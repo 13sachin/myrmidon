@@ -64,15 +64,20 @@ sources:
   locator: doi:10.1002/jcc.20035
 pitfalls:
 - LIGAND_HYDROGENS_ABSENT
+- LIGAND_FORMULA_DIFFERS_FROM_CCD
+- COMPLEX_DEFAULTS_MISMATCH
 - COMPLEX_RESTRAINTS_OUT_OF_RANGE
-- NDX_COMMAND_REJECTED
 validated_by:
 - >-
   tests/unit/test_gromacs_tools.py::test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it
+- >-
+  tests/unit/test_gromacs_tools.py::test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before
 notes: >-
   The tutorial parametrises its ligand with CGenFF for CHARMM36; this sequence keeps its shape and
   system and takes the Amber route (GAFF2, AM1-BCC), so the ligand and the protein share one combination
-  rule and fudge factors. The complex is built before the mandate is written (the complex-prep skill:
-  the chain and the ligand selected, the ligand parametrised through acpype, assembled, boxed, solvated,
-  neutralised, indexed), and what that made is the system it names.
-version: 6
+  rule and fudge factors, which the build checks against the force field's [ defaults ]. The complex is
+  built before the mandate is written, in three calls: structure_select (the chain, the ligand copy,
+  the protonation states named), ligand_parametrize (acpype, with the ligand's heavy-atom restraints
+  under -DPOSRES_<LIGAND>), and system_build (pdb2gmx, the ligand placed, box, water, counter-ions,
+  the index of the solute and its solvent); what that made is the system the mandate names.
+version: 7

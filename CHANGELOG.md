@@ -1,6 +1,26 @@
 # Changelog
 
 
+## Unreleased
+
+- **A system in three verbs.** `structure_select` curates a deposit, `ligand_parametrize`
+  parametrises each small molecule, and `system_build` assembles the system in one call:
+  pdb2gmx (or a topology brought), every component placed with its atom types deduplicated
+  and its `[ defaults ]` checked against the force field, box, water, counter-ions from the
+  force field's `ions.itp`, and an index of the solute and its solvent. A failed step returns
+  every completed step's files, so the step's own tool continues from there.
+- **Any deposit, any number of ligands.** `fetch_pdb` downloads mmCIF; `structure_select`
+  reads mmCIF (through gemmi, in the `structure` extra) or PDB, writes one file per ligand
+  copy with the Chemical Component Dictionary's facts beside it, and changes a residue's
+  identity by name: a protonation state (`A:HIS64->HIE`) or a mutation built by PDBFixer
+  (`A:LEU99->ALA`). The profile carries the crystallisation pH, the resolution and each
+  metal's coordinating atoms.
+- **A ligand held to what it is.** `ligand_parametrize` returns acpype's heavy-atom
+  restraints, checked and rescaled to the force constant asked, refuses a molecule whose
+  hydrogens disagree with the dictionary's formula at the stated charge, and refuses an
+  element GAFF cannot type, naming the route for a metal centre built outside.
+
+
 ## 0.6.0 (2026-11-04)
 
 First public release: an agent harness for molecular simulation. Your coding agent connects

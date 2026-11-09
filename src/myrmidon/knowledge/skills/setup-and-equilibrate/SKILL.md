@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
-  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup inputset_apply knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize complex_assemble gmx_pdb2gmx gmx_editconf gmx_solvate gmx_genion gmx_make_ndx gmx_genrestr observable_measure job_status study_report stage_prepare stage_run"
+  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup inputset_apply knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build complex_assemble gmx_pdb2gmx gmx_editconf gmx_solvate gmx_genion gmx_make_ndx gmx_genrestr observable_measure job_status study_report stage_prepare stage_run"
   myrmidon-protocols: "mimic_qmmm_solvated_solute protein_ligand_complex_in_water"
   myrmidon-stages: "gromacs.minimize gromacs.dynamics"
 ---
@@ -39,8 +39,11 @@ words fix:
 - the force field and the water model when no topology answers them, a box the question
   states, salt beyond neutrality, and the ceiling — words with no lock: the system files,
   the ceiling and the approval hold them;
-- for a complex: the chains, the ligand copy, its protonation and net charge, its atom
-  types and charge method;
+- for a complex: the chains, the ligand copies, each one's protonation and net charge, its
+  atom types and charge method;
+- a residue's protonation state where it matters (a histidine's tautomer, an active-site
+  aspartate protonated at the study's pH) and every mutation: both are residue names in
+  `structure_select`'s `mutations`, with their words in `said`;
 - the criterion for "equilibrated", when they ask for a verdict;
 - how each number they asked for is measured, when the question leaves it open: its atoms
   (heavy atoms or all, alike on every side), what an RMSD is superposed on and from which
@@ -53,24 +56,40 @@ names, sampling intervals the deliverables need, ranks.
 
 ## Drive
 
-Build in the session, one call at a time, using the file each call returns:
+A system is built in a few calls, each taking the files the one before returned:
 
-- A deposited complex: `structure_select` (chains kept, one ligand copy, the rest counted
-  and discarded, heavy atoms the deposit leaves out built and listed: name them in the
-  report) → `lookup source=ligand` with its residue code for what it is (name,
-  formula, the dictionary's reference charge; its protonation and net charge here stay the
-  researcher's) → `gmx_pdb2gmx` on the protein → `ligand_parametrize` →
-  `gmx_make_ndx` and `gmx_genrestr` on the ligand's own coordinates and topology →
-  `complex_assemble`, whose `net_charge` the neutralisation uses. The ligand's restraints
-  must exist before a stage can hold it.
-- Otherwise `gmx_pdb2gmx` only when no topology was given; a topology the user brings is
-  used as it is.
-- `gmx_editconf` with the box type and clearance the question or the protocol states; for a
-  solute that will carry a QM region, a cell whose clearance exceeds the run's cutoffs.
-- `gmx_solvate` returns a copy of the topology; every later call takes that copy.
-- `gmx_genion` when the net charge is not zero or the researcher asked for salt, with the
-  solvated structure and the returned topology; `output` is a bare file name.
-- `gmx_make_ndx` for the groups a stage needs: group names in double quotes, numbers bare.
+- `structure_select` on the deposit (`fetch_pdb`'s mmCIF, or a .pdb): the chains kept, the
+  ligand copies (`ligand` for one, `ligands` for every copy of each name: a cofactor and a
+  substrate, one cofactor per chain), the ions and pocket waters to `keep`, the
+  `mutations` the researcher stated. It returns one file per ligand copy with the
+  dictionary's formula and reference charge, the histidines, metals and what binds them,
+  and the crystallisation pH: name in the report what it built or changed.
+- `ligand_parametrize` once per organic species, with the protonation and net charge stated;
+  it returns the ligand's coordinates, .itp and heavy-atom restraints. A metal centre or a
+  heme is refused there; it comes as a component built outside.
+- `system_build`: the polymer's structure, `ligands` (each `structure`, `itp`,
+  `restraints`), the force field, the water model, the box type and clearance, salt beyond
+  neutrality. It runs pdb2gmx, places the components, boxes, solvates, neutralises and
+  writes the index, and returns the system's structure, topology and index, the net charge,
+  the subsystems and what pdb2gmx decided by itself (tautomers, disulfides, termini).
+
+By system class:
+
+- an apo protein or nucleic acid: `structure_select` → `system_build`;
+- a complex, a holo enzyme with its cofactor and metal (the metal in `keep`): +
+  `ligand_parametrize` per species before `system_build`;
+- a small molecule in water or in vacuum: `ligand_parametrize` → `system_build` with no
+  structure, the molecule as the one ligand (`solvate: false` and no water in vacuum);
+- a system built outside (a bilayer): `system_build` with its structure and topology,
+  `solvate: false`.
+
+A topology the user brings is used as it is. For a solute that will carry a QM region, a
+cell whose clearance exceeds the run's cutoffs. When `system_build` fails at a step it
+returns every completed step's files and the failing log: read the log, then continue with
+that step's own tool (`gmx_editconf`, `gmx_solvate`, `gmx_genion`, `gmx_make_ndx`) from the
+last good file, or call `system_build` again with what the log says changed. The granular
+tools are also the way to a step the build does not take (a group of your own:
+`gmx_make_ndx`, names in double quotes, numbers bare).
 
 Read the findings each build call returns before the next one. `protocol_lookup` names a
 published sequence whose stages are a starting point. Then `mandate_write`: the system files
@@ -99,8 +118,9 @@ asked.
 - A submission: say the job id and the core-hours booked, then stop.
 - A submission the gate did not make: say what it named; a different system or a bigger
   ceiling is `mandate_write` with `revise=true` and the reason.
-- A refusal from `gmx_solvate`, `gmx_genion` or `stage_prepare`: the system is not what the
-  sequence assumed; say what the engine said.
+- A refusal from `system_build`, `gmx_solvate`, `gmx_genion` or `stage_prepare` that no file
+  of the study answers: the system is not what the sequence assumed; say what the engine
+  said.
 - Another segment past the ceiling, or "equilibrated" with no criterion stated: theirs.
 
 ## Report
