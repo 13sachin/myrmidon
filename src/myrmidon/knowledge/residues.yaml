@@ -30,3 +30,14 @@ ions: [NA, CL, K, MG, CA, ZN, LI, RB, CS, BR, F, I, MN, FE, FE2, CU, CU1, NI, CO
 salt:
   positive: [NA, SOD, NA+]
   negative: [CL, CLA, CL-]
+# a residue's protonation states as each force-field family names them in its
+# aminoacids.rtp (GROMACS 2021.6: amber*, charmm*, oplsaa, gromos*): renaming a residue to
+# one of its family's names states that protonation to pdb2gmx, which keeps its own
+# heuristic for every residue not renamed
+protonation_variants:
+  amber: {HIS: [HID, HIE, HIP], ASP: [ASH], GLU: [GLH], LYS: [LYN], CYS: [CYM, CYX]}
+  charmm: {HIS: [HSD, HSE, HSP], ASP: [ASPP], GLU: [GLUP], LYS: [LSN]}
+  oplsaa: {HIS: [HISD, HISE, HISH], ASP: [ASPH], GLU: [GLUH], LYS: [LYSH], ARG: [ARGN],
+           CYS: [CYSH]}
+  gromos: {HIS: [HISA, HISB, HISH], ASP: [ASPH], GLU: [GLUH], LYS: [LYSH], ARG: [ARGN],
+           CYS: [CYSH]}

@@ -24,3 +24,19 @@ def salt_names() -> tuple[tuple[str, ...], tuple[str, ...]]:
     named, as force fields' ions.itp files name the molecules."""
     salt = yaml.safe_load(FILE.read_text()).get("salt", {})
     return tuple(salt.get("positive", ())), tuple(salt.get("negative", ()))
+
+
+@cache
+def _protonation_families() -> tuple[frozenset[str], ...]:
+    """Each residue's names under one force-field family: its standard name and the names
+    of its protonation states."""
+    table = yaml.safe_load(FILE.read_text()).get("protonation_variants", {})
+    return tuple(frozenset([base, *names]) for family in table.values()
+                 for base, names in family.items())
+
+
+def protonation_variant(old: str, new: str) -> bool:
+    """Whether ``new`` names another protonation state of the residue ``old`` names, under
+    one force-field family: a rename, not a mutation."""
+    old, new = old.upper(), new.upper()
+    return old != new and any({old, new} <= names for names in _protonation_families())

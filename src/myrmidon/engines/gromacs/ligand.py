@@ -62,7 +62,7 @@ def _stated_elements(path: Path) -> list[str] | None:
     if path.suffix.lower() != ".pdb":
         return None
     atoms, _, _ = parse_pdb_atoms(path.read_text(errors="replace"))
-    elements = [a.element if a.line[76:78].strip() else None for a in atoms]
+    elements = [a.element if a.element_stated else None for a in atoms]
     return elements if atoms and None not in elements else None
 
 

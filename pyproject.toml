@@ -33,8 +33,9 @@ dependencies = [
 
 [project.optional-dependencies]
 analysis = ["MDAnalysis>=2.7"]
-# structure_select builds the heavy atoms a deposited residue lacks with it
-structure = ["pdbfixer>=1.10"]
+# structure_select reads mmCIF with gemmi, and builds the heavy atoms a deposited residue
+# lacks and a mutated side chain with PDBFixer
+structure = ["pdbfixer>=1.10", "gemmi>=0.6"]
 # the model adapter of `run` and the wake. Pinned so runs are comparable across
 # machines; at this version the Anthropic provider needs anthropic<1.
 agent-pydantic = ["pydantic-ai-slim[openai,anthropic]==2.31.1", "anthropic<1"]

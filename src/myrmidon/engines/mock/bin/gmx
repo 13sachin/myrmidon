@@ -95,8 +95,36 @@ def mock_net_charge(topology):
 
 
 #: residue charges pdb2gmx gives at its default protonation (LYS/ARG protonated, ASP/GLU
-#: not, HIS neutral); a chain's charged termini cancel
-RESIDUE_CHARGE = {"LYS": 1, "ARG": 1, "ASP": -1, "GLU": -1}
+#: not, HIS neutral), and at the states a residue name states; a chain's charged termini
+#: cancel
+RESIDUE_CHARGE = {"LYS": 1, "ARG": 1, "ASP": -1, "GLU": -1, "HIP": 1, "HSP": 1, "HISH": 1,
+                  "CYM": -1}
+
+
+def pdb2gmx_decisions(path):
+    """What pdb2gmx prints of its own choices, in GROMACS 2021.6's words
+    (tests/fixtures/gromacs/pdb2gmx_1hel.out): a tautomer for each residue named HIS, each
+    chain's termini, and a disulfide for two CYS whose SG atoms are within 0.25 nm."""
+    chains, sg = {}, []
+    for ln in open(path, errors="replace"):
+        if not ln.startswith(("ATOM", "HETATM")):
+            continue
+        res, num = ln[17:21].strip(), int(ln[22:26])
+        chains.setdefault(ln[21], {})[num] = res
+        if res == "CYS" and ln[12:16].strip() == "SG":
+            sg.append((num, int(ln[6:11]),
+                       tuple(float(ln[i:i + 8]) for i in (30, 38, 46))))
+    out = []
+    for residues in chains.values():
+        out += [f"Will use HISD for residue {n}" for n, r in residues.items() if r == "HIS"]
+        first, last = min(residues), max(residues)
+        out += [f"Identified residue {residues[first]}{first} as a starting terminus.",
+                f"Identified residue {residues[last]}{last} as a ending terminus."]
+    for i, (n1, s1, x1) in enumerate(sg):
+        for n2, s2, x2 in sg[i + 1:]:
+            if math.dist(x1, x2) < 2.5:
+                out.append(f"Linking CYS-{n1} SG-{s1} and CYS-{n2} SG-{s2}...")
+    return out
 
 
 def pdb_protein(path):
@@ -114,7 +142,7 @@ def pdb_protein(path):
             n_h += 1
         else:
             n_heavy += 1
-        residues[(ln[21], ln[22:27])] = ln[17:20].strip()
+        residues[(ln[21], ln[22:27])] = ln[17:21].strip()
     charge = float(sum(RESIDUE_CHARGE.get(r, 0) for r in residues.values()))
     return (n_heavy + n_h if n_h else 2 * n_heavy), charge, len(residues)
 
@@ -633,6 +661,8 @@ def main():
                    f'; Include water topology\n#include "{ff}.ff/{water}.itp"\n\n'
                    f'; Include topology for ions\n#include "{ff}.ff/ions.itp"\n\n'
                    "[ system ]\nMock\n\n[ molecules ]\nProtein_chain_A 1\n")
+        decided = pdb2gmx_decisions(src) if src and src.endswith(".pdb") else []
+        print("\n".join(decided))
         print(f"Now there are {n_res} residues with {n_atoms} atoms\n\n"
               f"Total charge {charge:.3f} e\n\nWriting topology")
         return 0

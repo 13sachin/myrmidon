@@ -538,6 +538,90 @@ def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
         assert (obs.positive_ion, obs.negative_ion) == ("NA", "CL")
 
 
+STRUCTURES = GMX_FIXTURES.parent / "structure"
+
+
+def test_an_entry_fetched_as_mmcif_selects_to_the_atoms_its_pdb_file_holds(ws_ctx, monkeypatch):
+    """The same deposit as mmCIF (fetched, chain id AB) and as PDB (chain A): the selection
+    writes the same atoms, the mmCIF chain one character wide, its deposited label kept."""
+    import httpx
+
+    class Entry:
+        content = (STRUCTURES / "3htb_excerpt.cif").read_bytes()
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: Entry() if url.endswith("/3htb.cif")
+                        else (_ for _ in ()).throw(httpx.ConnectError(url)))
+    ws = ws_ctx.workspace
+    fetched = REGISTRY.call("fetch_pdb", ws_ctx, {"pdb_id": "3HTB"})
+    assert fetched.ok, fetched.summary
+    assert fetched.chains == ["AB"] and fetched.het_residues == ["BME", "JZ4", "PO4"]
+    assert (fetched.system_profile["experimental_ph"],
+            fetched.system_profile["resolution_a"]) == (6.5, 1.81)
+    pdb = ws.stage("input") / "3htb.pdb"
+    pdb.write_text((LIGAND_FIXTURES / "3htb_excerpt.pdb").read_text())
+    written = []
+    for path, chain in ((fetched.artifacts[0].path, "AB"), (ws.relpath(pdb), "A")):
+        sel = REGISTRY.call("structure_select", ws_ctx, {
+            "structure": path, "chains": [chain], "ligand": "JZ4", "keep": ["HOH"]})
+        assert sel.ok, sel.summary
+        written.append([[ln for ln in ws.resolve(a.path).read_text().splitlines()
+                         if ln.startswith(("ATOM", "HETATM"))] for a in sel.artifacts])
+        assert sel.residue_map[1] == f"{chain}:MET1"
+        assert sel.chain_ids == ({"AB": "A"} if chain == "AB" else {})
+    assert written[0] == written[1]
+
+
+#: a zinc two angstroms off His15's NE2, as a deposit would hold a coordinated metal
+ZINC = "HETATM 1002 ZN    ZN A 201    {:8.3f}{:8.3f}{:8.3f}  1.00 20.00          ZN"
+
+# (the residue identities changed, what pdb2gmx decides of the histidine, the chloride
+# ions the charge it reports takes, the finding the selection stops on): a protonation
+# state is a rename pdb2gmx keeps, another residue a side chain built on the backbone
+MUTATIONS = [
+    ([], ["HIS15: HISD"], 2, None),
+    (["A:HIS15->HIP"], [], 3, None),
+    (["A:LEU17->ALA"], ["HIS15: HISD"], 2, None),
+    (["A:LEU16->ALA"], None, None, "STRUCTURE_MUTATION_TARGET_NOT_FOUND"),
+]
+
+
+@pytest.mark.parametrize(("mutations", "tautomers", "chlorides", "finding"), MUTATIONS)
+def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, mutations, tautomers,
+                                                        chlorides, finding):
+    pytest.importorskip("pdbfixer")
+    ws = ws_ctx.workspace
+    text = (STRUCTURES / "1hel_excerpt.pdb").read_text()
+    ne2 = next(ln for ln in text.splitlines() if ln[17:26] == "HIS A  15" and " NE2" in ln)
+    x, y, z = (float(ne2[i:i + 8]) for i in (30, 38, 46))
+    pdb = ws.stage("fetch") / "1hel.pdb"
+    pdb.write_text(text.replace("END", ZINC.format(x + 2.1, y, z) + "\nEND"))
+    sel = REGISTRY.call("structure_select", ws_ctx, {"structure": ws.relpath(pdb),
+                                                     "chains": ["A"], "mutations": mutations})
+    assert sel.ok is (finding is None), sel.summary
+    if finding:
+        assert [f.id for f in sel.findings] == [finding]
+        return
+    profile = sel.system_profile
+    assert profile["metal_shells"] == ["A:ZN201: A:HIS15 NE2 2.10"]
+    assert profile.get("mutated_residues", []) == sel.mutated and len(sel.mutated) == len(
+        mutations)
+    atoms = [ln for ln in ws.resolve(sel.artifacts[0].path).read_text().splitlines()
+             if ln.startswith("ATOM")]
+    leu17 = {ln[12:16].strip() for ln in atoms if ln[22:26] == "  17"}
+    assert leu17 == ({"N", "CA", "C", "O", "CB"} if "A:LEU17->ALA" in mutations
+                     else {"N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"})
+    assert ("STRUCTURE_RESIDUES_MUTATED" in {f.id for f in sel.findings}) is (
+        "A:LEU17->ALA" in mutations)
+    built = REGISTRY.call("system_build", ws_ctx, {**SOLVATED, "structure": sel.artifacts[0].path})
+    assert built.ok, built.summary
+    assert built.system_profile.get("tautomers", []) == tautomers
+    assert built.system_profile["termini"] == ["LYS1: start", "TYR20: end"]
+    assert built.n_ions_negative == chlorides
+
+
 #: the dictionary's entries a selection looks up: JZ4 and BME as the CCD states them
 CCD = {"JZ4": ("2-propylphenol", "C9 H12 O"), "BME": ("BETA-MERCAPTOETHANOL", "C2 H6 O S")}
 #: a zinc centre built outside, as system_build takes one

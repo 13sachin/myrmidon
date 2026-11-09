@@ -15,7 +15,9 @@ from myrmidon.errors import MyrmidonError
 
 
 class PdbAtom(BaseModel):
-    record: str
+    """One atom record of a structure, whatever format it was read from."""
+
+    record: str  # ATOM or HETATM
     serial: int
     name: str
     altloc: str
@@ -24,11 +26,36 @@ class PdbAtom(BaseModel):
     resseq: int
     icode: str
     element: str
-    line: str
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    occupancy: float = 1.0
+    bfactor: float = 0.0
+    #: whether the file stated the element, or it was read off the atom's name
+    element_stated: bool = True
 
     @property
     def residue(self) -> tuple[str, int, str]:
         return (self.chain, self.resseq, self.icode)
+
+    @property
+    def xyz(self) -> tuple[float, float, float]:
+        return (self.x, self.y, self.z)
+
+    @property
+    def line(self) -> str:
+        """The atom as a PDB record (``pdb_atom_line``)."""
+        return pdb_atom_line(self.serial, self.name, self.resname, self.chain, self.resseq,
+                             self.icode, self.xyz, self.element, record=self.record,
+                             altloc=self.altloc, occupancy=self.occupancy,
+                             bfactor=self.bfactor, stated=self.element_stated)
+
+
+def _number(text: str, default: float) -> float:
+    try:
+        return float(text)
+    except ValueError:
+        return default
 
 
 def parse_pdb_atoms(text: str) -> tuple[list[PdbAtom], int, list[str]]:
@@ -56,11 +83,78 @@ def parse_pdb_atoms(text: str) -> tuple[list[PdbAtom], int, list[str]]:
             name = line[12:16].strip()
             element = line[76:78].strip() or name.lstrip("0123456789")[:1]
             atoms.append(PdbAtom(record=record, serial=serial, name=name,
-                                 altloc=line[16].strip(), resname=line[17:20].strip(),
+                                 altloc=line[16].strip(), resname=line[17:21].strip(),
                                  chain=line[21].strip(), resseq=resseq,
                                  icode=line[26].strip(), element=element.upper(),
-                                 line=line.rstrip()))
+                                 x=_number(line[30:38], 0.0), y=_number(line[38:46], 0.0),
+                                 z=_number(line[46:54], 0.0),
+                                 occupancy=_number(line[54:60], 1.0),
+                                 bfactor=_number(line[60:66], 0.0),
+                                 element_stated=bool(line[76:78].strip())))
     return atoms, max(models, 1), conect
+
+
+class Deposit(BaseModel):
+    """What a deposited file states besides its first model's atoms."""
+
+    models: int = 1
+    conect: list[str] = Field(default_factory=list)
+    #: residue label ("A:LYS141") -> the atoms the deposit says it did not observe
+    missing: dict[str, list[str]] = Field(default_factory=dict)
+    experimental_ph: float | None = None
+    resolution_a: float | None = None
+
+
+def read_structure_atoms(path: Path) -> tuple[list[PdbAtom], Deposit]:
+    """A deposited structure's first model as atom records, and what its header states: a
+    .pdb's own records, an mmCIF's (.cif) through gemmi, any chain id and serial kept as
+    deposited. Raises ImportError for an mmCIF file when gemmi is not installed."""
+    if path.suffix.lower() in (".cif", ".mmcif"):
+        return _read_mmcif(path)
+    text = path.read_text(errors="replace")
+    atoms, models, conect = parse_pdb_atoms(text)
+    ph = resolution = None
+    try:
+        import gemmi
+
+        st = gemmi.read_structure(str(path))
+        ph = next((c.ph for c in st.meta.crystals if not math.isnan(c.ph)), None)
+        resolution = st.resolution or None
+    except (ImportError, RuntimeError, ValueError):
+        pass
+    return atoms, Deposit(models=models, conect=conect, missing=remark_missing_atoms(text),
+                          experimental_ph=ph, resolution_a=resolution)
+
+
+def _read_mmcif(path: Path) -> tuple[list[PdbAtom], Deposit]:
+    import gemmi
+
+    st = gemmi.read_structure(str(path))
+    atoms: list[PdbAtom] = []
+    for chain in (st[0] if len(st) else []):
+        for res in chain:
+            for a in res:
+                atoms.append(PdbAtom(
+                    record="HETATM" if res.het_flag == "H" else "ATOM", serial=a.serial,
+                    name=a.name, altloc=a.altloc if a.altloc != "\x00" else "",
+                    resname=res.name, chain=chain.name, resseq=res.seqid.num,
+                    icode=res.seqid.icode.strip(), element=a.element.name.upper(),
+                    x=a.pos.x, y=a.pos.y, z=a.pos.z, occupancy=a.occ, bfactor=a.b_iso))
+    block = gemmi.cif.read(str(path)).sole_block()
+    ph = block.find_value("_exptl_crystal_grow.pH")
+    resolution = st.resolution or _number(block.find_value("_refine.ls_d_res_high") or "", 0)
+    missing: dict[str, list[str]] = {}
+    for row in block.find("_pdbx_unobs_or_zero_occ_atoms.", [
+            "auth_asym_id", "auth_comp_id", "auth_seq_id", "?PDB_ins_code", "auth_atom_id",
+            "?occupancy_flag"]):
+        if row.has(5) and row[5] != "1":
+            continue  # an atom of zero occupancy, which the model holds
+        icode = row[3] if row.has(3) and row[3] not in "?." else ""
+        missing.setdefault(f"{row[0]}:{row[1]}{row[2]}{icode}", []).append(
+            gemmi.cif.as_string(row[4]))
+    return atoms, Deposit(models=max(len(st), 1), missing=missing,
+                          experimental_ph=_number(ph, None) if ph not in (None, "?", ".")
+                          else None, resolution_a=resolution or None)
 
 
 CHAIN_IDS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -77,41 +171,48 @@ def hetero_chain_ids(names: list[str], used: set[str]) -> dict[str, str]:
     return dict(zip(names, free, strict=False))
 
 
-def rechained(line: str, chain: str, resseq: int) -> str:
-    """The record under another chain id (column 22) and residue number (columns 23-26),
-    with no insertion code: numbered within its new chain."""
-    return f"{line[:21]}{chain}{resseq:4d} {line[27:]}"
-
-
 def pdb_records(polymer: list[PdbAtom], hetero: list[PdbAtom], chains: dict[str, str],
                 header: str) -> str:
     """The macromolecule file: each polymer chain closed by TER, then each kept heteroatom
     residue name as a chain of its own, its residues numbered from 1, closed by TER. The
     numbering is the new chain's: two kept residues of one name from two selected chains
-    may share a deposited number, and pdb2gmx would read them as one residue."""
+    may share a deposited number, and pdb2gmx would read them as one residue. Serials run
+    from 1 in the order written."""
     lines = [header]
+    written = 0
+
+    def record(a: PdbAtom, **update) -> str:
+        nonlocal written
+        written += 1
+        return a.model_copy(update={"serial": written, **update}).line
+
     for i, a in enumerate(polymer):
-        lines.append(a.line)
+        lines.append(record(a))
         if i + 1 == len(polymer) or polymer[i + 1].chain != a.chain:
             lines.append("TER")
     for name, chain in chains.items():
         numbers: dict[tuple, int] = {}
         for a in (a for a in hetero if a.resname == name):
             n = numbers.setdefault(a.residue, len(numbers) + 1)
-            lines.append(rechained(a.line, chain, n))
+            lines.append(record(a, chain=chain, resseq=n, icode=""))
         lines.append("TER")
     return "\n".join([*lines, "END"]) + "\n"
 
 
 def pdb_atom_line(serial: int, name: str, resname: str, chain: str, resseq: int,
-                  icode: str, xyz: tuple[float, float, float], element: str) -> str:
-    """An ATOM record in the PDB's columns: a name shorter than four characters of a
-    one-letter element starts in column 14."""
+                  icode: str, xyz: tuple[float, float, float], element: str, *,
+                  record: str = "ATOM", altloc: str = "", occupancy: float = 1.0,
+                  bfactor: float = 0.0, stated: bool = True) -> str:
+    """An atom record in the PDB's columns: a name shorter than four characters of a
+    one-letter element starts in column 14; a residue name of four characters runs into
+    column 21, where GROMACS reads it. ``stated`` false leaves the element column blank,
+    as the file it came from left it."""
     field = f" {name:<3s}" if len(name) < 4 and len(element) == 1 else f"{name:<4s}"
     x, y, z = xyz
-    return (f"ATOM  {serial % 100000:5d} {field} {resname:>3s} {chain:1s}{resseq:4d}"
-            f"{icode or ' ':1s}   {x:8.3f}{y:8.3f}{z:8.3f}{1.0:6.2f}{0.0:6.2f}"
-            f"          {element:>2s}")
+    return (f"{record:<6s}{serial % 100000:5d} {field}{altloc or ' ':1s}{resname:>3s}"
+            f"{' ' if len(resname) <= 3 else ''}{chain:1s}{resseq:4d}"
+            f"{icode or ' ':1s}   {x:8.3f}{y:8.3f}{z:8.3f}{occupancy:6.2f}{bfactor:6.2f}"
+            f"          {element if stated else '':>2s}")
 
 
 def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0
@@ -145,13 +246,11 @@ def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0
             if atom.name not in wanted.get(k, ()) or k not in resnames:
                 continue
             serial += 1
-            xyz = tuple(fixer.positions[atom.index].value_in_unit(unit.angstrom))
-            element = atom.element.symbol.upper()
-            line = pdb_atom_line(serial, atom.name, resnames[k], *k, xyz, element)
+            x, y, z = fixer.positions[atom.index].value_in_unit(unit.angstrom)
             built.setdefault(k, []).append(PdbAtom(
                 record="ATOM", serial=serial, name=atom.name, altloc="",
-                resname=resnames[k], chain=k[0], resseq=k[1], icode=k[2], element=element,
-                line=line))
+                resname=resnames[k], chain=k[0], resseq=k[1], icode=k[2],
+                element=atom.element.symbol.upper(), x=x, y=y, z=z))
     out: list[PdbAtom] = []
     names: dict[str, list[str]] = {}
     for i, a in enumerate(polymer):
@@ -169,12 +268,12 @@ def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0
 _REMARK_470 = re.compile(r"^\s*(?:\d+\s+)?([A-Z0-9]{1,3})\s+(\S)\s*(-?\d+)([A-Z]?)\s+(.+)$")
 
 
-def remark_missing_atoms(text: str, chains: list[str]) -> dict[str, list[str]]:
-    """What the deposit's REMARK 470 says residues of ``chains`` lack (``"A:LYS141"``)."""
+def remark_missing_atoms(text: str) -> dict[str, list[str]]:
+    """What the deposit's REMARK 470 says residues lack (``"A:LYS141"``)."""
     out: dict[str, list[str]] = {}
     for ln in text.splitlines():
         m = _REMARK_470.match(ln[10:]) if ln.startswith("REMARK 470") else None
-        if m and m.group(2) in chains:
+        if m:
             out[f"{m.group(2)}:{m.group(1)}{int(m.group(3))}{m.group(4)}"] = m.group(5).split()
     return out
 
@@ -193,8 +292,7 @@ def resolve_altlocs(atoms: list[PdbAtom], keep: str) -> tuple[list[PdbAtom], int
         if not a.altloc:
             out.append(a)
         elif a.altloc == keep:
-            out.append(a.model_copy(update={"altloc": "",
-                                            "line": a.line[:16] + " " + a.line[17:]}))
+            out.append(a.model_copy(update={"altloc": ""}))
     return out, len(alternates), lacking
 
 
@@ -244,9 +342,11 @@ def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
 
 
 def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
-                    facts: dict[str, dict], source: str) -> list[dict]:
-    """Each ligand copy as ``<resname>_<chain><resid>.pdb`` with the CONECT rows among its
-    own atoms, and a sidecar beside it holding the dictionary's facts of its residue code;
+                    facts: dict[str, dict], source: str,
+                    chain_ids: dict[str, str] | None = None) -> list[dict]:
+    """Each ligand copy as ``<resname>_<chain><resid>.pdb`` (its deposited labels) with the
+    CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
+    maps it, and a sidecar beside it holding the dictionary's facts of its residue code;
     one record per copy: its label, file, atom and hydrogen counts, and its heavy atoms
     beside the dictionary's."""
     from collections import Counter
@@ -257,11 +357,17 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
     for inst in instances:
         a0 = inst[0]
         name = f"{a0.resname}_{a0.chain}{a0.resseq}{a0.icode}.pdb"
-        serials = {a.serial for a in inst}
-        bonds = [ln for ln in conect if all(
-            int(ln[i:i + 5]) in serials for i in range(6, len(ln.rstrip()), 5)
-            if ln[i:i + 5].strip().isdigit())]
-        (stage / name).write_text("\n".join([*(a.line for a in inst), *bonds, "END"]) + "\n")
+        serials = {a.serial: i for i, a in enumerate(inst, start=1)}
+        bonds = []
+        for ln in conect:
+            ids = [int(ln[i:i + 5]) for i in range(6, len(ln.rstrip()), 5)
+                   if ln[i:i + 5].strip().isdigit()]
+            if ids and all(n in serials for n in ids):
+                bonds.append("CONECT" + "".join(f"{serials[n]:5d}" for n in ids))
+        (stage / name).write_text("\n".join([
+            *(a.model_copy(update={"serial": serials[a.serial], "chain": (
+                chain_ids or {}).get(a.chain, a.chain)}).line for a in inst),
+            *bonds, "END"]) + "\n")
         heavy = Counter(a.element for a in inst if a.element not in ("H", "D"))
         ccd = facts.get(a0.resname) or {}
         dictionary = formula_counts(ccd.get("formula") or "")
@@ -275,6 +381,160 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
             {**record, "source": source, "written_by": "structure_select"}, indent=1))
         out.append(record)
+    return out
+
+
+def partition(atoms: list[PdbAtom], chains: list[str], keep: list[str], taken: set[int]):
+    """The deposit's atoms by what a selection does with them: (the polymer of the kept
+    chains, the heteroatoms kept with it, each kept name's residue count, each discarded
+    name's residue count, the chains whose polymer is discarded). ``taken`` holds the
+    ``id`` of atoms already split out (the ligands)."""
+    from collections import Counter
+
+    polymer: list[PdbAtom] = []
+    hetero: list[PdbAtom] = []
+    kept: Counter[str] = Counter()
+    discarded: Counter[str] = Counter()
+    other_chains: set[str] = set()
+    seen: set[tuple] = set()
+    for a in atoms:
+        if id(a) in taken:
+            continue
+        first = (a.residue, a.resname) not in seen
+        seen.add((a.residue, a.resname))
+        if a.record == "ATOM":
+            if a.chain in chains:
+                polymer.append(a)
+            else:
+                other_chains.add(a.chain)
+        elif a.resname in keep and a.chain in chains:
+            hetero.append(a)
+            kept[a.resname] += first
+        else:
+            discarded[a.resname] += first
+    return polymer, hetero, kept, discarded, other_chains
+
+
+def one_letter_chains(chains: list[str]) -> dict[str, str] | None:
+    """A one-character id for each chain written to a PDB file: its own where it has one,
+    else one no other chain takes; None when there are more chains than ids."""
+    taken = {c for c in chains if len(c) == 1}
+    free = iter(c for c in CHAIN_IDS if c not in taken)
+    out = {}
+    for c in dict.fromkeys(chains):
+        out[c] = c if len(c) == 1 else next(free, None)
+    return out if None not in out.values() else None
+
+
+def beyond_pdb_format(atoms: list[PdbAtom]) -> list[str]:
+    """What of these atoms a PDB file cannot hold as pdb2gmx reads it: more atoms than its
+    serials count, a residue number or name wider than its columns."""
+    out = []
+    if len(atoms) > 99999:
+        out.append(f"{len(atoms)} atoms (a PDB file numbers 99999)")
+    numbers = sorted({a.resseq for a in atoms})
+    if numbers and (numbers[0] < -999 or numbers[-1] > 9999):
+        out.append(f"residue numbers {numbers[0]}..{numbers[-1]} (four columns)")
+    long = sorted({a.resname for a in atoms if len(a.resname) > 4})
+    if long:
+        out.append(f"residue names {long} (four columns)")
+    return out
+
+
+_MUTATION = re.compile(r"^(?P<chain>[^:\s]+):(?P<old>[A-Za-z]{3,4})(?P<num>-?\d+)"
+                       r"(?P<icode>[A-Za-z]?)->(?P<new>[A-Za-z0-9]{3,4})$")
+
+
+def apply_mutations(polymer: list[PdbAtom], mutations: list[str]
+                    ) -> tuple[list[PdbAtom], list[str], tuple[str, Finding] | None]:
+    """The polymer with each residue identity change made: a protonation state of the
+    residue's family is a rename (``A:HIS64->HIE``), any other residue a side chain PDBFixer
+    builds from the new residue's template on the kept backbone (``A:LEU99->ALA``). Returns
+    the polymer, each change as made, and (summary, finding) for a target the polymer does
+    not hold. Raises ImportError when a side chain is to be built without PDBFixer."""
+    from myrmidon.knowledge.residues import protonation_variant
+
+    names = {a.residue: a.resname for a in polymer}
+    renames: dict[tuple, str] = {}
+    swaps: dict[tuple, tuple[str, str]] = {}
+    for spec in mutations:
+        m = _MUTATION.match(spec.strip())
+        key = (m.group("chain"), int(m.group("num")), m.group("icode")) if m else None
+        if m is None or names.get(key) != m.group("old").upper():
+            held = f"; {key[0]}:{names[key]}{key[1]}{key[2]} is there" if key in names else ""
+            return polymer, [], (f"no residue {spec}", selection_finding(
+                "STRUCTURE_MUTATION_TARGET_NOT_FOUND",
+                f"{spec!r} names no residue of the selected polymer by chain, name and "
+                f"number (as CHAIN:OLD<number>->NEW){held}",
+                "name the residue as the deposit does", ["mutations"]))
+        new = m.group("new").upper()
+        if protonation_variant(m.group("old"), new):
+            renames[key] = new
+        else:
+            swaps[key] = (m.group("old").upper(), new)
+    out = [a.model_copy(update={"resname": renames[a.residue]}) if a.residue in renames
+           else a for a in polymer]
+    made = [f"{k[0]}:{names[k]}{k[1]}{k[2]}->{v} (renamed)" for k, v in renames.items()]
+    if swaps:
+        out = _swap_side_chains(out, swaps)
+        made += [f"{k[0]}:{old}{k[1]}{k[2]}->{new} (side chain built by PDBFixer)"
+                 for k, (old, new) in swaps.items()]
+    return out, made, None
+
+
+def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]]
+                      ) -> list[PdbAtom]:
+    """PDBFixer's mutation of each residue named, its new side chain built and relaxed
+    against the rest held fixed; every other residue as given."""
+    import io
+
+    from openmm import unit
+    from pdbfixer import PDBFixer
+
+    fixer = PDBFixer(pdbfile=io.StringIO(pdb_records(polymer, [], {}, "REMARK")))
+    by_chain: dict[str, list[str]] = {}
+    for (chain, num, _), (old, new) in swaps.items():
+        by_chain.setdefault(chain, []).append(f"{old}-{num}-{new}")
+    for chain, specs in by_chain.items():
+        fixer.applyMutations(specs, chain)
+    fixer.missingResidues = {}
+    fixer.findMissingAtoms()
+    fixer.addMissingAtoms()
+    made: dict[tuple, list[PdbAtom]] = {}
+    for res in fixer.topology.residues():
+        key = (res.chain.id.strip(), int(res.id), res.insertionCode.strip())
+        if key not in swaps:
+            continue
+        for atom in res.atoms():
+            if atom.element is None or atom.element.symbol == "H":
+                continue
+            x, y, z = fixer.positions[atom.index].value_in_unit(unit.angstrom)
+            made.setdefault(key, []).append(PdbAtom(
+                record="ATOM", serial=0, name=atom.name, altloc="", resname=swaps[key][1],
+                chain=key[0], resseq=key[1], icode=key[2],
+                element=atom.element.symbol.upper(), x=x, y=y, z=z))
+    out: list[PdbAtom] = []
+    for a in polymer:
+        if a.residue not in swaps:
+            out.append(a)
+        elif a.residue in made:
+            out.extend(made.pop(a.residue))
+    return out
+
+
+def metal_shells(atoms: list[PdbAtom], cutoff: float = 3.0) -> list[str]:
+    """Each metal's coordinating atoms within ``cutoff`` Å, nearest first: what binds it,
+    from the polymer, a ligand or a water (``"A:ZN201: A:HIS94 NE2 2.05"``)."""
+    metals = [a for a in atoms if a.record == "HETATM"
+              and (a.resname in METAL_RESNAMES or a.element in METAL_RESNAMES)]
+    out = []
+    for m in metals:
+        near = sorted((_dist(m.xyz, a.xyz), a) for a in atoms
+                      if a is not m and a.element not in ("C", "H", "D")
+                      and a.resname not in METAL_RESNAMES and _dist(m.xyz, a.xyz) <= cutoff)
+        out.append(f"{m.chain}:{m.resname}{m.resseq}{m.icode}: " + (", ".join(
+            f"{a.chain}:{a.resname}{a.resseq}{a.icode} {a.name} {d:.2f}" for d, a in near)
+            or f"nothing within {cutoff:g} A"))
     return out
 
 
@@ -329,17 +589,16 @@ class SystemProfile(BaseModel):
     # topology 1-based resid -> deposited label "A:MET1", saved when numbering shifts
     residue_offset_examples: list[str] = Field(default_factory=list)
     has_residue_offset: bool = False
+    # what the deposit states of its crystal, and each metal's coordinating atoms
+    experimental_ph: float | None = None
+    resolution_a: float | None = None
+    metal_shells: list[str] = Field(default_factory=list)  # "A:ZN201: A:HIS94 NE2 2.05, ..."
+    # residue identities the selection changed: "A:LEU99->ALA (side chain built by PDBFixer)"
+    mutated_residues: list[str] = Field(default_factory=list)
     # what pdb2gmx decided by its own heuristics: "HIS15: HISD", "CYS6-CYS127", "LYS1: start"
     tautomers: list[str] = Field(default_factory=list)
     disulfides: list[str] = Field(default_factory=list)
     termini: list[str] = Field(default_factory=list)
-
-
-def _coords(line: str) -> tuple[float, float, float] | None:
-    try:
-        return (float(line[30:38]), float(line[38:46]), float(line[46:54]))
-    except (ValueError, IndexError):
-        return None
 
 
 def _dist(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
@@ -369,9 +628,12 @@ def inspect_pdb_atoms(
     ligand_atoms: list | None = None,
     ligand_hydrogens: int | None = None,
     ligands: list[str] | None = None,
+    deposit: Deposit | None = None,
+    mutated: list[str] | None = None,
 ) -> tuple[SystemProfile, dict[int, str]]:
     """Inspect parsed PdbAtom records to build a SystemProfile and a 1-based topology
-    residue numbering map."""
+    residue numbering map; with the deposit's header facts and the residues changed, when
+    given."""
     chains = selected_chains or sorted({a.chain for a in atoms if a.record == "ATOM"})
     polymer = [a for a in atoms if a.record == "ATOM" and a.chain in chains]
     res_map = build_residue_map(polymer)
@@ -388,9 +650,7 @@ def inspect_pdb_atoms(
             if a.resname in ("HIS", "HID", "HIE", "HIP", "HSD", "HSE", "HSP"):
                 histidines.append(f"{a.chain}:{a.resname}{a.resseq}{a.icode}")
         if a.resname in ("CYS", "CYX") and a.name == "SG":
-            xyz = _coords(a.line)
-            if xyz is not None:
-                sg_atoms.append((f"{a.chain}:{a.resname}{a.resseq}{a.icode}", xyz))
+            sg_atoms.append((f"{a.chain}:{a.resname}{a.resseq}{a.icode}", a.xyz))
 
     gaps: list[str] = []
     for chain, residues in by_chain.items():
@@ -417,16 +677,14 @@ def inspect_pdb_atoms(
                 seen_metals.add(a.residue)
                 metals.append(f"{a.chain}:{a.resname}{a.resseq}{a.icode}")
             elif a.resname in WATER_RESNAMES:
-                xyz = _coords(a.line)
-                if xyz is not None:
-                    water_coords.append(xyz)
+                water_coords.append(a.xyz)
 
     lig_list = ligand_atoms or (
         [a for a in atoms if a.record == "HETATM" and a.resname == ligand_name]
         if ligand_name else []
     )
-    lig_coords = [c for a in lig_list if (c := _coords(a.line)) is not None]
-    poly_coords = [c for a in polymer if (c := _coords(a.line)) is not None]
+    lig_coords = [a.xyz for a in lig_list]
+    poly_coords = [a.xyz for a in polymer]
     pocket_waters = 0
     if lig_coords and poly_coords and water_coords:
         for wc in water_coords:
@@ -453,9 +711,13 @@ def inspect_pdb_atoms(
         disulfide_candidates=disulfides,
         histidines=histidines[:20],
         metals=metals,
+        metal_shells=metal_shells(atoms),
         pocket_waters=pocket_waters,
         residue_offset_examples=offsets[:10],
         has_residue_offset=bool(offsets),
+        experimental_ph=deposit.experimental_ph if deposit else None,
+        resolution_a=deposit.resolution_a if deposit else None,
+        mutated_residues=mutated or [],
     )
     return profile, res_map
 

@@ -1,41 +1,43 @@
 """Structure tools: fetch a deposited structure, and select what it contributes to a system.
 
-A deposited PDB file carries more than the system a study simulates: crystal waters,
+A deposited structure carries more than the system a study simulates: crystal waters,
 buffer and cryo-protectant molecules, alternate locations, other copies of the chain.
 GROMACS reads what it is given: pdb2gmx keeps the first alternate location of every atom
 without saying so, and solvate refuses a box that already holds waters. The selection is
-made here, once, and every count it drops is reported."""
+made here, once, on the deposit read whole (an mmCIF entry of any size, with chain ids of
+any length), every count it drops reported, and the residues it changes listed."""
 
 from __future__ import annotations
-
-from collections import Counter
 
 import httpx
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.observation import (
-    Observation,
-)
+from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.structure import (
-    PdbAtom,
+    WATER_RESNAMES,
+    apply_mutations,
+    beyond_pdb_format,
     build_missing_atoms,
     hetero_chain_ids,
     inspect_pdb_atoms,
     ligand_instances,
-    parse_pdb_atoms,
+    one_letter_chains,
+    partition,
     pdb_records,
-    remark_missing_atoms,
+    read_structure_atoms,
     resolve_altlocs,
     save_residue_map,
     selection_finding,
     write_instances,
 )
 from myrmidon.knowledge.structures import ccd_facts
+
+_NO_GEMMI = "reading mmCIF needs gemmi (pip install 'myrmidon[structure]')"
 
 
 class FetchPdbParams(BaseModel):
@@ -44,56 +46,45 @@ class FetchPdbParams(BaseModel):
 
 @tool(
     "fetch_pdb",
-    description="Download a structure from RCSB PDB into the workspace; reports chains "
-    "and heteroatom residues parsed from the file.",
+    description="Download an entry from RCSB PDB as mmCIF, the format every entry has, into the "
+    "workspace; reports its chains, heteroatom residues, resolution and crystallisation pH.",
     tags={"knowledge", "structures"},
     contract=Contract(produces=(Produces("structure"),)),
 )
 def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
     pdb_id = params.pdb_id.strip().lower()
     if len(pdb_id) != 4 or not pdb_id.isalnum():
-        return Observation(
-            ok=False, summary=f"'{params.pdb_id}' is not a valid 4-character PDB id",
-            source=f"rcsb:{params.pdb_id}",
-        )
-    url = f"https://files.rcsb.org/download/{pdb_id}.pdb"
+        return Observation(ok=False, summary=f"'{params.pdb_id}' is not a valid 4-character "
+                           "PDB id", source=f"rcsb:{params.pdb_id}")
     try:
-        resp = httpx.get(url, timeout=60, follow_redirects=True)
+        resp = httpx.get(f"https://files.rcsb.org/download/{pdb_id}.cif", timeout=60,
+                         follow_redirects=True)
         resp.raise_for_status()
     except httpx.HTTPError as exc:
-        return Observation(
-            ok=False, summary=f"RCSB fetch failed for {pdb_id}: {exc}",
-            source=f"rcsb:{pdb_id}",
-        )
-    stage = ctx.workspace.stage("fetch")
-    path = stage / f"{pdb_id}.pdb"
+        return Observation(ok=False, summary=f"RCSB fetch failed for {pdb_id}: {exc}",
+                           source=f"rcsb:{pdb_id}")
+    path = ctx.workspace.stage("fetch") / f"{pdb_id}.cif"
     path.write_bytes(resp.content)
-    from myrmidon.engines.structure import inspect_pdb_atoms
-
-    atoms, _, _ = parse_pdb_atoms(resp.text)
-    profile, _ = inspect_pdb_atoms(atoms)
-    chains: set[str] = set()
-    hets: set[str] = set()
-    n_atoms = 0
-    for line in resp.text.splitlines():
-        if line.startswith(("ATOM", "HETATM")):
-            n_atoms += 1
-            chains.add(line[21].strip() or "?")
-        if line.startswith("HETATM"):
-            res = line[17:20].strip()
-            if res != "HOH":
-                hets.add(res)
+    fetched = [ArtifactRef.from_path(path, "structure", root=ctx.workspace.root)]
+    try:
+        atoms, deposit = read_structure_atoms(path)
+    except ImportError:
+        return Observation(ok=False, summary=f"Fetched {pdb_id.upper()}, which {_NO_GEMMI}",
+                           source=f"rcsb:{pdb_id}", artifacts=fetched, findings=[
+                               selection_finding("STRUCTURE_READER_MISSING", _NO_GEMMI,
+                                                 "install it", [])])
+    profile, _ = inspect_pdb_atoms(atoms, deposit=deposit)
+    chains = sorted({a.chain for a in atoms})
+    hets = sorted({a.resname for a in atoms if a.record == "HETATM"} - WATER_RESNAMES)
     return Observation(
         ok=True,
-        summary=f"Fetched {pdb_id.upper()}: {n_atoms} atoms, chains "
-        f"{sorted(chains)}, non-water heteroatoms {sorted(hets) or 'none'}",
-        source=f"rcsb:{pdb_id}",
-        artifacts=[ArtifactRef.from_path(path, "structure", root=ctx.workspace.root)],
-        n_atoms=n_atoms,
-        chains=sorted(chains),
-        het_residues=sorted(hets),
-        system_profile=profile.model_dump(exclude_defaults=True),
-    )
+        summary=f"Fetched {pdb_id.upper()}: {len(atoms)} atoms, chains {chains}, non-water "
+        f"heteroatoms {hets or 'none'}"
+        + (f", {deposit.resolution_a:g} A" if deposit.resolution_a else "")
+        + (f", crystallised at pH {deposit.experimental_ph:g}"
+           if deposit.experimental_ph is not None else ""),
+        source=f"rcsb:{pdb_id}", artifacts=fetched, n_atoms=len(atoms), chains=chains,
+        het_residues=hets, system_profile=profile.model_dump(exclude_defaults=True))
 
 
 def _listed(atoms: dict[str, list[str]]) -> str:
@@ -101,10 +92,10 @@ def _listed(atoms: dict[str, list[str]]) -> str:
 
 
 class StructureSelectParams(BaseModel):
-    structure: str = Field(description="deposited structure (.pdb), workspace-relative")
+    structure: str = Field(description="deposited structure (.cif or .pdb), workspace-relative")
     chains: list[str] = Field(
         min_length=1, description="chain ids whose polymer (ATOM records) is kept as the "
-        "macromolecule, e.g. ['A']")
+        "macromolecule, as the deposit names them, e.g. ['A']")
     ligand: str | None = Field(
         default=None, description="residue name of one ligand copy to split out (e.g. "
         "'JZ4'); null with no ligands is an apo system")
@@ -124,6 +115,12 @@ class StructureSelectParams(BaseModel):
         "structural metal such as 'ZN', crystal waters as 'HOH'), each written after TER "
         "as a chain of its own so pdb2gmx types it apart from the polymer; every other "
         "HETATM residue is discarded and counted")
+    mutations: list[str] = Field(
+        default_factory=list,
+        description="residue identity changes, as CHAIN:OLD<number>->NEW: a protonation "
+        "state is a rename ('A:HIS64->HIE', 'A:ASP25->ASH'), which pdb2gmx then keeps; any "
+        "other residue a side chain built by PDBFixer ('A:LEU99->ALA'). The states are the "
+        "researcher's")
     build_missing_atoms: bool = Field(
         default=True,
         description="build the heavy atoms residues of the kept chains lack (a side chain "
@@ -142,89 +139,100 @@ class StructureSelectParams(BaseModel):
         return self
 
 
+def _relabel(label: str, chains: dict[str, str]) -> str:
+    """``"X:REST"`` with its chain X as ``chains`` maps it."""
+    chain, sep, rest = label.partition(":")
+    return f"{chains.get(chain, chain)}{sep}{rest}"
 
 
 @tool(
     "structure_select",
-    description="Split a deposited structure into the macromolecule (the chains kept), the ligand "
-                "(one copy of a residue name) and what is discarded (waters, buffer, other chains,"
-                " alternate locations), with counts. The chains and the ligand are the "
-                "researcher's.",
+    description="Split a deposited structure (.cif or .pdb) into the macromolecule (chains kept, "
+                "residues mutated or protonated as named), one file per ligand copy, and what "
+                "is discarded (waters, buffer, other chains, alternate locations), with counts "
+                "and dictionary facts.",
     tags={"prep", "structures"},
     contract=Contract(consumes={"structure": "structure"},
-                      produces=(Produces("structure"),
-                                Produces("structure"))),
+                      produces=(Produces("structure"),)),
 )
-def structure_select(ctx: ToolContext,
-                     params: StructureSelectParams) -> Observation:
+def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observation:
     source = resolve_in_ws(ctx, params.structure)
-    text = source.read_text(errors="replace")
-    raw, models, conect = parse_pdb_atoms(text)
-    atoms, n_alt, lacking = resolve_altlocs(raw, params.altloc)
 
     def refuse(summary: str, finding: Finding) -> Observation:
-        return Observation(ok=False, summary=summary, findings=[finding],
-                                             models=models)
+        return Observation(ok=False, summary=summary, findings=[finding])
 
+    try:
+        raw, deposit = read_structure_atoms(source)
+    except ImportError:
+        return refuse(f"{params.structure} is mmCIF", selection_finding(
+            "STRUCTURE_READER_MISSING", _NO_GEMMI, "install it, or give the entry as .pdb", []))
+    atoms, n_alt, lacking = resolve_altlocs(raw, params.altloc)
     if lacking:
         return refuse(
             f"{len(lacking)} residue(s) have alternate locations without {params.altloc!r}",
             selection_finding("STRUCTURE_ALTLOC_MISSING",
-                     f"residues {', '.join(lacking[:10])} have alternate locations, none of "
-                     f"them {params.altloc!r}",
-                     "name the location they have in altloc", ["altloc"]))
+                              f"residues {', '.join(lacking[:10])} have alternate locations, "
+                              f"none of them {params.altloc!r}",
+                              "name the location they have in altloc", ["altloc"]))
     present = sorted({a.chain for a in atoms if a.record == "ATOM"})
     missing = [c for c in params.chains if c not in present]
     if missing:
         return refuse(
             f"no polymer chain {', '.join(missing)} in {params.structure}",
             selection_finding("STRUCTURE_CHAIN_NOT_FOUND",
-                     f"chains {missing} carry no ATOM records; the file's chains are "
-                     f"{present}", "name chains the file has", ["chains"]))
-
+                              f"chains {missing} carry no ATOM records; the file's chains are "
+                              f"{present}", "name chains the file has", ["chains"]))
     instances, refusal = ligand_instances(
         atoms, params.chains, params.ligands,
         (params.ligand, params.ligand_chain, params.ligand_resid) if params.ligand else None)
     if refusal is not None:
         return refuse(*refusal)
     ligand_atoms = [a for inst in instances for a in inst]
-    ligand_ids = {id(a) for a in ligand_atoms}
-    polymer: list[PdbAtom] = []
-    hetero: list[PdbAtom] = []
-    kept_hetero: Counter[str] = Counter()
-    discarded: Counter[str] = Counter()
-    discarded_chains: set[str] = set()
-    seen: set[tuple] = set()
-    for a in atoms:
-        if id(a) in ligand_ids:
-            continue
-        first = (a.residue, a.resname) not in seen
-        seen.add((a.residue, a.resname))
-        if a.record == "ATOM":
-            if a.chain in params.chains:
-                polymer.append(a)
-            else:
-                discarded_chains.add(a.chain)
-        elif a.resname in params.keep and a.chain in params.chains:
-            hetero.append(a)
-            kept_hetero[a.resname] += first
-        else:
-            discarded[a.resname] += first
+    polymer, hetero, kept, discarded, other_chains = partition(
+        atoms, params.chains, params.keep, {id(a) for a in ligand_atoms})
 
-    advisory = []
+    # the selected subset as the PDB format holds it: one-character chains, its own serials
+    chain_ids = one_letter_chains([a.chain for a in polymer + hetero + ligand_atoms])
+    beyond = beyond_pdb_format(polymer + hetero)
+    if chain_ids is None or beyond:
+        return refuse("the selection does not fit a PDB file", selection_finding(
+            "STRUCTURE_EXCEEDS_PDB_FORMAT",
+            "the selected atoms hold " + "; ".join(
+                beyond or ["more chains than a PDB file has one-character ids"]),
+            "select fewer chains; pdb2gmx reads no larger file", ["chains"]))
+    deposited = {v: k for k, v in chain_ids.items()}
+    polymer = [a.model_copy(update={"chain": chain_ids[a.chain]}) for a in polymer]
+    advisory: list[Finding] = []
+    try:
+        polymer, mutated, refusal = apply_mutations(
+            polymer, [_relabel(m, chain_ids) for m in params.mutations])
+    except ImportError:
+        return refuse("PDBFixer is not installed", selection_finding(
+            "STRUCTURE_PDBFIXER_MISSING", "building a mutated side chain needs PDBFixer "
+            "(pip install 'myrmidon[structure]')", "install it", ["mutations"]))
+    if refusal is not None:
+        return refuse(*refusal)
+    mutated = [_relabel(m, deposited) for m in mutated]
+    if any("PDBFixer" in m for m in mutated):
+        advisory.append(Finding(
+            id="STRUCTURE_RESIDUES_MUTATED",
+            message="side chains built for " + ", ".join(m for m in mutated if "PDBFixer" in m)
+            + ": their positions are modelled, not observed",
+            suggestion="say so in the report"))
+
     built: dict[str, list[str]] = {}
     unbuilt = "build_missing_atoms is false"
     if params.build_missing_atoms:
         try:
-            polymer, built = build_missing_atoms(polymer, max(
-                (a.serial for a in hetero), default=0))
+            polymer, built = build_missing_atoms(polymer)
+            built = {_relabel(k, deposited): v for k, v in built.items()}
             unbuilt = "PDBFixer did not build them (no template, or not in the kept polymer)"
         except ImportError:
             unbuilt = "PDBFixer is not installed (pip install 'myrmidon[structure]')"
         except Exception as exc:  # noqa: BLE001 - the residues stay as deposited, said
             unbuilt = f"PDBFixer could not build them: {exc}"
-    lacking_atoms = {r: n for r, n in remark_missing_atoms(text, params.chains).items()
-                     if r not in built}
+    lacking_atoms = {r: n for r, n in deposit.missing.items()
+                     if r.split(":", 1)[0] in params.chains and r not in built}
     if built:
         advisory.append(Finding(
             id="STRUCTURE_ATOMS_BUILT",
@@ -241,79 +249,67 @@ def structure_select(ctx: ToolContext,
             means="pdb2gmx refuses a residue without its heavy atoms"))
     # what is kept beside the macromolecule is written as chains of its own, after TER:
     # pdb2gmx types a chain by its residues and refuses one that mixes them
-    kept_chains = hetero_chain_ids(list(kept_hetero), {a.chain for a in atoms})
-    protein = polymer + hetero
+    kept_chains = hetero_chain_ids(list(kept), {a.chain for a in atoms if len(a.chain) == 1}
+                                   | set(chain_ids.values()))
     stage = ctx.workspace.stage("select")
     protein_path = stage_output(stage, params.protein_output)
     protein_path.write_text(pdb_records(
         polymer, hetero, kept_chains,
         f"REMARK   myrmidon structure_select from {source.name}: chains "
         f"{' '.join(params.chains)}, altloc {params.altloc}"
-        + (f"\nREMARK   built by PDBFixer: {_listed(built)}" if built else "")))
+        + "".join(f"\nREMARK   chain {k} written as {v}" for k, v in chain_ids.items()
+                  if k != v)
+        + (f"\nREMARK   built by PDBFixer: {_listed(built)}" if built else "")
+        + "".join(f"\nREMARK   mutated: {m}" for m in mutated)))
     artifacts = [ArtifactRef.from_path(protein_path, "structure", root=ctx.workspace.root)]
-    n_residues = len({a.residue for a in polymer})
     # one file per copy, each with its dictionary facts beside it: advisory, so an offline
     # selection still succeeds, and checked against the copy's own heavy atoms
     facts = {name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
-    ligands = write_instances(stage, instances, conect, facts, source.name)
-    for lig in ligands:
-        artifacts.append(ArtifactRef.from_path(stage / lig["file"], "structure",
-                                               root=ctx.workspace.root))
-    partial = [f"{lig['label']} ({lig['heavy_atoms']} of {lig['ccd_heavy_atoms']})"
-               for lig in ligands if lig["ccd_heavy_atoms"] > lig["heavy_atoms"]]
-    if partial:
-        advisory.append(Finding(
-            id="STRUCTURE_LIGAND_ATOMS_MISSING",
-            message=f"{', '.join(partial)} heavy atoms of the dictionary's are in the deposit: "
-            "a partially resolved ligand",
-            means="parametrised as it is, it is another molecule than the one named"))
-    bare = [lig["label"] for lig in ligands if lig["hydrogens"] == 0]
-    if bare:
-        advisory.append(Finding(
-            id="LIGAND_HAS_NO_HYDROGENS",
-            message=f"{', '.join(bare)} as deposited carr{'ies' if len(bare) == 1 else 'y'} "
-            "no hydrogens: the protonation state is not in the file",
-            suggestion="state the protonation and the net charge when each is parametrised"))
-    if models > 1:
+    ligands = write_instances(stage, instances, deposit.conect, facts, source.name, chain_ids)
+    artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
+                                        root=ctx.workspace.root) for lig in ligands]
+    advisory += _ligand_findings(ligands)
+    if deposit.models > 1:
         advisory.append(Finding(
             id="STRUCTURE_FIRST_MODEL",
-            message=f"{params.structure} holds {models} models; the first is selected",
-        ))
+            message=f"{params.structure} holds {deposit.models} models; the first is selected"))
     if n_alt:
         advisory.append(Finding(
             id="STRUCTURE_ALTLOC_CHOSEN",
             message=f"{n_alt} atoms have alternate locations; location {params.altloc!r} "
-            "is kept for each", suggestion="name another in altloc to keep it instead",
-        ))
+            "is kept for each", suggestion="name another in altloc to keep it instead"))
     one = ligands[0] if len(ligands) == 1 else None
     profile, res_map = inspect_pdb_atoms(
         atoms, selected_chains=params.chains,
         ligand_name=one["resname"] if one else None, ligand_atoms=ligand_atoms,
         ligand_hydrogens=one["hydrogens"] if one else None,
         ligands=[f"{lig['label']} ({lig['atoms']} atoms, {lig['hydrogens']} hydrogens)"
-                 for lig in ligands])
+                 for lig in ligands], deposit=deposit, mutated=mutated)
     save_residue_map(ctx.workspace.root, res_map)
+    n_residues = len({a.residue for a in polymer})
     dropped = ", ".join(f"{n} {name}" for name, n in sorted(discarded.items())) or "nothing"
     return Observation(
         ok=True,
         summary=f"Selected chains {', '.join(params.chains)} ({n_residues} residues, "
-        f"{len(protein)} atoms)"
+        f"{len(polymer) + len(hetero)} atoms)"
         + ("; ligands " + ", ".join(f"{lig['label']} ({lig['atoms']} atoms, "
                                     f"{lig['hydrogens']} hydrogens)" for lig in ligands)
            if ligands else "; no ligand")
-        + "".join(f"; kept {kept_hetero[name]} {name} as chain {cid} after TER"
+        + "".join(f"; kept {kept[name]} {name} as chain {cid} after TER"
                   for name, cid in kept_chains.items())
         + f"; discarded {dropped}"
-        + (f" and chains {', '.join(sorted(discarded_chains))}" if discarded_chains else "")
+        + (f" and chains {', '.join(sorted(other_chains))}" if other_chains else "")
         + (f"; altloc {params.altloc} kept for {n_alt} atoms" if n_alt else "")
+        + "".join(f"; {m}" for m in mutated)
         + (f"; built {sum(map(len, built.values()))} missing heavy atoms in "
            f"{', '.join(built)}" if built else ""),
         artifacts=artifacts,
         findings=advisory,
         chains=params.chains,
-        protein_atoms=len(protein),
+        chain_ids={k: v for k, v in chain_ids.items() if k != v},
+        protein_atoms=len(polymer) + len(hetero),
         protein_residues=n_residues,
-        kept_hetero=dict(kept_hetero),
+        kept_hetero=dict(kept),
         kept_chains=kept_chains,
         ligands=ligands,
         ligand=one["resname"] if one else None,
@@ -321,13 +317,36 @@ def structure_select(ctx: ToolContext,
         ligand_resid=one["resid"] if one else None,
         ligand_atoms=one["atoms"] if one else None,
         ligand_hydrogens=one["hydrogens"] if one else None,
+        mutated=mutated,
         discarded=dict(discarded),
-        discarded_chains=sorted(discarded_chains),
+        discarded_chains=sorted(other_chains),
         altloc=params.altloc if n_alt else None,
         altloc_atoms=n_alt,
         built_atoms=built,
         missing_atoms=lacking_atoms,
-        models=models,
+        models=deposit.models,
         residue_map=res_map,
         system_profile=profile.model_dump(exclude_defaults=True),
     )
+
+
+def _ligand_findings(ligands: list[dict]) -> list[Finding]:
+    """What a ligand copy as deposited says before it is parametrised: fewer heavy atoms than
+    the dictionary's molecule, and no hydrogens."""
+    out = []
+    partial = [f"{lig['label']} ({lig['heavy_atoms']} of {lig['ccd_heavy_atoms']})"
+               for lig in ligands if lig["ccd_heavy_atoms"] > lig["heavy_atoms"]]
+    if partial:
+        out.append(Finding(
+            id="STRUCTURE_LIGAND_ATOMS_MISSING",
+            message=f"{', '.join(partial)} heavy atoms of the dictionary's are in the deposit: "
+            "a partially resolved ligand",
+            means="parametrised as it is, it is another molecule than the one named"))
+    bare = [lig["label"] for lig in ligands if lig["hydrogens"] == 0]
+    if bare:
+        out.append(Finding(
+            id="LIGAND_HAS_NO_HYDROGENS",
+            message=f"{', '.join(bare)} as deposited carr{'ies' if len(bare) == 1 else 'y'} "
+            "no hydrogens: the protonation state is not in the file",
+            suggestion="state the protonation and the net charge when each is parametrised"))
+    return out

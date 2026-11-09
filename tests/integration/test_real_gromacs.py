@@ -167,9 +167,10 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
 
 
 LIGAND = Path(__file__).parent.parent / "fixtures" / "ligand" / "3htb_excerpt.pdb"
+MUTANT = Path(__file__).parent.parent / "fixtures" / "structure" / "1hel_excerpt.pdb"
 
 
-@pytest.mark.parametrize("system", ["trp-cage", "complex"])
+@pytest.mark.parametrize("system", ["trp-cage", "complex", "mutant"])
 def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
     """One system_build on the real engines: pdb2gmx's decisions read back, the ligand's own
     restraints placed, water, counter-ions, the index's solute and solvent partitioning the
@@ -178,7 +179,7 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
     call(ctx, "study_create", name=f"build-{system}", description="integration test")
     ws = ctx.workspace
     fetched = ws.stage("fetch") / "deposit.pdb"
-    shutil.copy(FIXTURE if system == "trp-cage" else LIGAND, fetched)
+    shutil.copy({"trp-cage": FIXTURE, "complex": LIGAND, "mutant": MUTANT}[system], fetched)
     params = {"structure": ws.relpath(fetched), "forcefield": "amber99sb-ildn",
               "water": "tip3p", "box_type": "dodecahedron", "distance_nm": 1.0,
               "ignore_hydrogens": True}
@@ -194,9 +195,16 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
         params.update(structure=sel.artifacts[0].path, ligands=[{
             "structure": made["structure"], "itp": made["itp"],
             "restraints": made["position_restraints"]}])
+    if system == "mutant":  # a histidine protonated by its name, a leucine cut to alanine
+        sel = call(ctx, "structure_select", structure=ws.relpath(fetched), chains=["A"],
+                   mutations=["A:HIS15->HIP", "A:LEU17->ALA"])
+        params["structure"] = sel.artifacts[0].path
     built = call(ctx, "system_build", **params)
     assert built.net_charge == pytest.approx(0.0, abs=1e-3)
-    if system == "trp-cage":
+    if system == "mutant":  # pdb2gmx keeps the state named: no tautomer of its own, +3
+        assert built.system_profile.get("tautomers", []) == []
+        assert built.n_ions_negative == 3
+    elif system == "trp-cage":
         assert built.n_ions_negative == 1  # one Cl- neutralizes the +1
         assert built.system_profile["termini"] == ["ASN1: start", "SER20: end"]
     else:
