@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
@@ -25,12 +25,17 @@ from myrmidon.engines.structure import (
     PdbAtom,
     build_missing_atoms,
     hetero_chain_ids,
+    inspect_pdb_atoms,
+    ligand_instances,
     parse_pdb_atoms,
     pdb_records,
     remark_missing_atoms,
     resolve_altlocs,
+    save_residue_map,
     selection_finding,
+    write_instances,
 )
+from myrmidon.knowledge.structures import ccd_facts
 
 
 class FetchPdbParams(BaseModel):
@@ -95,23 +100,24 @@ def _listed(atoms: dict[str, list[str]]) -> str:
     return "; ".join(f"{r} {' '.join(n)}" for r, n in atoms.items())
 
 
-WATER_RESIDUES = frozenset({"HOH", "WAT", "DOD", "SOL"})
-
-
 class StructureSelectParams(BaseModel):
     structure: str = Field(description="deposited structure (.pdb), workspace-relative")
     chains: list[str] = Field(
         min_length=1, description="chain ids whose polymer (ATOM records) is kept as the "
         "macromolecule, e.g. ['A']")
     ligand: str | None = Field(
-        description="residue name of the ligand to split out (e.g. 'JZ4'), or null for "
-        "none: an apo system")
+        default=None, description="residue name of one ligand copy to split out (e.g. "
+        "'JZ4'); null with no ligands is an apo system")
     ligand_chain: str | None = Field(
-        default=None, description="the ligand copy's chain, when the residue name occurs "
-        "in more than one chain")
+        default=None, description="that copy's chain, when the residue name occurs in more "
+        "than one chain")
     ligand_resid: int | None = Field(
-        default=None, description="the ligand copy's residue number, when the residue "
-        "name occurs more than once")
+        default=None, description="that copy's residue number, when the residue name occurs "
+        "more than once")
+    ligands: list[str] = Field(
+        default_factory=list, description="residue names split out at every copy in the kept "
+        "chains (a cofactor and a substrate; one cofactor per chain of a dimer), each copy "
+        "its own file")
     keep: list[str] = Field(
         default_factory=list,
         description="residue names of heteroatoms kept with the macromolecule (a "
@@ -128,7 +134,12 @@ class StructureSelectParams(BaseModel):
         default="A", min_length=1, max_length=1,
         description="the alternate location kept where atoms have more than one")
     protein_output: str = Field(default="protein.pdb", description="bare file name")
-    ligand_output: str = Field(default="ligand.pdb", description="bare file name")
+
+    @model_validator(mode="after")
+    def _named_once(self) -> StructureSelectParams:
+        if self.ligand is not None and self.ligand in self.ligands:
+            raise ValueError(f"{self.ligand} is named in ligand and in ligands; name it once")
+        return self
 
 
 
@@ -171,31 +182,12 @@ def structure_select(ctx: ToolContext,
                      f"chains {missing} carry no ATOM records; the file's chains are "
                      f"{present}", "name chains the file has", ["chains"]))
 
-    ligand_atoms: list[PdbAtom] = []
-    if params.ligand:
-        copies = sorted({a.residue for a in atoms if a.resname == params.ligand
-                         and (params.ligand_chain is None or a.chain == params.ligand_chain)
-                         and (params.ligand_resid is None or a.resseq == params.ligand_resid)})
-        if not copies:
-            hets = sorted({a.resname for a in atoms if a.record == "HETATM"}
-                          - WATER_RESIDUES)
-            return refuse(
-                f"no residue {params.ligand} in {params.structure}",
-                selection_finding("STRUCTURE_LIGAND_NOT_FOUND",
-                         f"no residue named {params.ligand!r} matches; the file's "
-                         f"heteroatom residues are {hets}",
-                         "name one of them in ligand", ["ligand"]))
-        if len(copies) > 1:
-            listed = ", ".join(f"chain {c} resid {r}{i}" for c, r, i in copies)
-            return refuse(
-                f"{len(copies)} copies of {params.ligand}",
-                selection_finding("STRUCTURE_LIGAND_AMBIGUOUS",
-                         f"{params.ligand} occurs {len(copies)} times ({listed}); one copy "
-                         "is the ligand of the system", "name one with ligand_chain and "
-                         "ligand_resid", ["ligand_chain", "ligand_resid"]))
-        ligand_atoms = [a for a in atoms if a.residue == copies[0]
-                        and a.resname == params.ligand]
-
+    instances, refusal = ligand_instances(
+        atoms, params.chains, params.ligands,
+        (params.ligand, params.ligand_chain, params.ligand_resid) if params.ligand else None)
+    if refusal is not None:
+        return refuse(*refusal)
+    ligand_atoms = [a for inst in instances for a in inst]
     ligand_ids = {id(a) for a in ligand_atoms}
     polymer: list[PdbAtom] = []
     hetero: list[PdbAtom] = []
@@ -260,26 +252,28 @@ def structure_select(ctx: ToolContext,
         + (f"\nREMARK   built by PDBFixer: {_listed(built)}" if built else "")))
     artifacts = [ArtifactRef.from_path(protein_path, "structure", root=ctx.workspace.root)]
     n_residues = len({a.residue for a in polymer})
-    ligand_h = None
-    if ligand_atoms:
-        serials = {a.serial for a in ligand_atoms}
-        bonds = [ln for ln in conect if all(
-            int(ln[i:i + 5]) in serials for i in range(6, len(ln.rstrip()), 5)
-            if ln[i:i + 5].strip().isdigit())]
-        ligand_path = stage_output(stage, params.ligand_output)
-        ligand_path.write_text("\n".join(
-            [*(a.line for a in ligand_atoms), *bonds, "END"]) + "\n")
-        artifacts.append(ArtifactRef.from_path(ligand_path, "structure",
+    # one file per copy, each with its dictionary facts beside it: advisory, so an offline
+    # selection still succeeds, and checked against the copy's own heavy atoms
+    facts = {name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
+    ligands = write_instances(stage, instances, conect, facts, source.name)
+    for lig in ligands:
+        artifacts.append(ArtifactRef.from_path(stage / lig["file"], "structure",
                                                root=ctx.workspace.root))
-        ligand_h = sum(a.element in ("H", "D") for a in ligand_atoms)
-        if ligand_h == 0:
-            advisory.append(Finding(
-                id="LIGAND_HAS_NO_HYDROGENS",
-                message=f"{params.ligand} as deposited carries no hydrogens: its "
-                "protonation state is not in the file",
-                suggestion="state the protonation and the net charge when it is "
-                "parametrised",
-            ))
+    partial = [f"{lig['label']} ({lig['heavy_atoms']} of {lig['ccd_heavy_atoms']})"
+               for lig in ligands if lig["ccd_heavy_atoms"] > lig["heavy_atoms"]]
+    if partial:
+        advisory.append(Finding(
+            id="STRUCTURE_LIGAND_ATOMS_MISSING",
+            message=f"{', '.join(partial)} heavy atoms of the dictionary's are in the deposit: "
+            "a partially resolved ligand",
+            means="parametrised as it is, it is another molecule than the one named"))
+    bare = [lig["label"] for lig in ligands if lig["hydrogens"] == 0]
+    if bare:
+        advisory.append(Finding(
+            id="LIGAND_HAS_NO_HYDROGENS",
+            message=f"{', '.join(bare)} as deposited carr{'ies' if len(bare) == 1 else 'y'} "
+            "no hydrogens: the protonation state is not in the file",
+            suggestion="state the protonation and the net charge when each is parametrised"))
     if models > 1:
         advisory.append(Finding(
             id="STRUCTURE_FIRST_MODEL",
@@ -291,24 +285,22 @@ def structure_select(ctx: ToolContext,
             message=f"{n_alt} atoms have alternate locations; location {params.altloc!r} "
             "is kept for each", suggestion="name another in altloc to keep it instead",
         ))
-    lig = ligand_atoms[0] if ligand_atoms else None
-    from myrmidon.engines.structure import inspect_pdb_atoms, save_residue_map
-
+    one = ligands[0] if len(ligands) == 1 else None
     profile, res_map = inspect_pdb_atoms(
-        atoms,
-        selected_chains=params.chains,
-        ligand_name=lig.resname if lig else None,
-        ligand_atoms=ligand_atoms,
-        ligand_hydrogens=ligand_h,
-    )
+        atoms, selected_chains=params.chains,
+        ligand_name=one["resname"] if one else None, ligand_atoms=ligand_atoms,
+        ligand_hydrogens=one["hydrogens"] if one else None,
+        ligands=[f"{lig['label']} ({lig['atoms']} atoms, {lig['hydrogens']} hydrogens)"
+                 for lig in ligands])
     save_residue_map(ctx.workspace.root, res_map)
     dropped = ", ".join(f"{n} {name}" for name, n in sorted(discarded.items())) or "nothing"
     return Observation(
         ok=True,
         summary=f"Selected chains {', '.join(params.chains)} ({n_residues} residues, "
         f"{len(protein)} atoms)"
-        + (f"; ligand {lig.resname} chain {lig.chain} resid {lig.resseq} "
-           f"({len(ligand_atoms)} atoms, {ligand_h} hydrogens)" if lig else "; no ligand")
+        + ("; ligands " + ", ".join(f"{lig['label']} ({lig['atoms']} atoms, "
+                                    f"{lig['hydrogens']} hydrogens)" for lig in ligands)
+           if ligands else "; no ligand")
         + "".join(f"; kept {kept_hetero[name]} {name} as chain {cid} after TER"
                   for name, cid in kept_chains.items())
         + f"; discarded {dropped}"
@@ -317,18 +309,18 @@ def structure_select(ctx: ToolContext,
         + (f"; built {sum(map(len, built.values()))} missing heavy atoms in "
            f"{', '.join(built)}" if built else ""),
         artifacts=artifacts,
-        inputs=[ArtifactRef.from_path(source, "structure", root=ctx.workspace.root)],
         findings=advisory,
         chains=params.chains,
         protein_atoms=len(protein),
         protein_residues=n_residues,
         kept_hetero=dict(kept_hetero),
         kept_chains=kept_chains,
-        ligand=lig.resname if lig else None,
-        ligand_chain=lig.chain if lig else None,
-        ligand_resid=lig.resseq if lig else None,
-        ligand_atoms=len(ligand_atoms) if lig else None,
-        ligand_hydrogens=ligand_h,
+        ligands=ligands,
+        ligand=one["resname"] if one else None,
+        ligand_chain=one["chain"] if one else None,
+        ligand_resid=one["resid"] if one else None,
+        ligand_atoms=one["atoms"] if one else None,
+        ligand_hydrogens=one["hydrogens"] if one else None,
         discarded=dict(discarded),
         discarded_chains=sorted(discarded_chains),
         altloc=params.altloc if n_alt else None,

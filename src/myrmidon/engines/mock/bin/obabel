@@ -1,16 +1,35 @@
 #!/usr/bin/env python3
 """Mock Open Babel (3.2.1) for unit tests: `obabel IN -O OUT -h` and `-p PH`.
 
-Completes each heavy atom's valence with hydrogens, its neighbours read from distance
-(single bonds only: a real run perceives bond orders, so an aromatic carbon gets one
-fewer here). Writes OUT as a PDB of the input's atoms followed by the hydrogens, all named
-H as Open Babel names them, and prints Open Babel's line to stderr.
+Completes each heavy atom's valence with hydrogens, its neighbours read from distance.
+Bond orders are perceived as far as aromatic six-membered rings of carbon and nitrogen go
+(each ring atom one valence fewer); every other bond is single. Writes OUT as a PDB of
+the input's atoms followed by the hydrogens, all named H as Open Babel names them, and
+prints Open Babel's line to stderr.
 """
 
 import math
 import sys
 
 VALENCE = {"C": 4, "N": 3, "O": 2, "S": 2}
+
+
+def ring_atoms(near, allowed):
+    """The atoms of six-membered rings whose members are all ``allowed``."""
+    found = set()
+
+    def walk(path):
+        if len(path) == 6:
+            if path[0] in near[path[-1]]:
+                found.update(path)
+            return
+        for j in near[path[-1]]:
+            if j in allowed and j not in path and j > path[0]:
+                walk(path + [j])
+
+    for i in allowed:
+        walk([i])
+    return found
 
 
 def main():
@@ -26,12 +45,15 @@ def main():
                           float(line[46:54]), element])
     rows = [a[0] + f"{a[1]:8.3f}{a[2]:8.3f}{a[3]:8.3f}  1.00  0.00          {a[4]:>2}"
             for a in atoms]
+    heavy = [i for i, a in enumerate(atoms) if a[4] != "H"]
+    near = {i: {j for j in heavy if j != i and math.dist(atoms[i][1:4], atoms[j][1:4]) < 1.9}
+            for i in heavy}
+    aromatic = ring_atoms(near, {i for i in heavy if atoms[i][4] in ("C", "N")})
     serial = len(atoms)
-    for a in atoms:
+    for i, a in enumerate(atoms):
         if a[4] not in VALENCE:
             continue
-        bonded = sum(1 for b in atoms if b is not a and b[4] != "H"
-                     and math.dist(a[1:4], b[1:4]) < 1.9)
+        bonded = len(near[i]) + (i in aromatic)
         for k in range(max(0, VALENCE[a[4]] - bonded)):
             serial += 1
             head = f"HETATM{serial:5d}  H  " + a[0][17:30]

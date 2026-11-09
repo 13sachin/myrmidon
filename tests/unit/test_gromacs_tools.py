@@ -9,6 +9,7 @@ from tests.unit.findings_catalog import blocking
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import parse_itp_atoms
+from myrmidon.engines.structure import pdb_atom_line
 
 GOOD_MDP = (
     "integrator = md\ndt = 0.002\nconstraints = h-bonds\nnsteps = 5000\n"
@@ -356,8 +357,9 @@ ASSEMBLIES = [
     ("real", "real", range(1, 11), None),
     ("acpype_top", "real", range(1, 11), "COMPLEX_LIGAND_DEFAULTS"),
     ("real", "real", range(1, 31), "COMPLEX_RESTRAINTS_OUT_OF_RANGE"),
-    ("real", "mock", range(1, 11), "COMPLEX_LIGAND_ATOM_ORDER"),
+    ("real", "reordered", range(1, 11), "COMPLEX_LIGAND_ATOM_ORDER"),
     ("real", "real", None, None),
+    ("listed", "real", range(1, 11), None),  # the same ligand as the list's one component
 ]
 
 
@@ -395,11 +397,14 @@ def test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it(
     (stage / "posre.itp").write_text("[ position_restraints ]\n1 1 1000 1000 1000\n")
     (stage / "protein.gro").write_text(PROTEIN_GRO)
     real_itp = (LIGAND_FIXTURES / "jz4_gaff2_bcc.itp").read_text()
-    (stage / "lig.itp").write_text(real_itp if itp == "real" else made["topology"].read_text())
-    real_gro = "".join(f"    1  JZ4{a['name']:>5}{i:5d}   2.000   2.000   2.000\n"
-                       for i, a in enumerate(parse_itp_atoms(real_itp)["JZ4"], start=1))
-    (stage / "lig.gro").write_text(made["structure"].read_text() if coords == "mock"
-                                   else f"JZ4\n   22\n{real_gro}   3.0 3.0 3.0\n")
+    (stage / "lig.itp").write_text(made["topology"].read_text() if itp == "acpype_top"
+                                   else real_itp)
+    names = [a["name"] for a in parse_itp_atoms(real_itp)["JZ4"]]
+    if coords == "reordered":
+        names = names[1:] + names[:1]
+    real_gro = "".join(f"    1  JZ4{name:>5}{i:5d}   2.000   2.000   2.000\n"
+                       for i, name in enumerate(names, start=1))
+    (stage / "lig.gro").write_text(f"JZ4\n   22\n{real_gro}   3.0 3.0 3.0\n")
     params = {"structure": ws.relpath(stage / "protein.gro"),
               "topology": ws.relpath(stage / "protein.top"),
               "ligand_structure": ws.relpath(stage / "lig.gro"),
@@ -408,6 +413,11 @@ def test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it(
         (stage / "posre_lig.itp").write_text("[ position_restraints ]\n" + "".join(
             f"{i} 1 1000 1000 1000\n" for i in restrained))
         params["ligand_restraints"] = ws.relpath(stage / "posre_lig.itp")
+    if itp == "listed":
+        params["ligands"] = [{"structure": params.pop("ligand_structure"),
+                              "itp": params.pop("ligand_itp"),
+                              "restraints": params.pop("ligand_restraints"),
+                              "restraints_define": "POSRES_LIG"}]
     obs = REGISTRY.call("complex_assemble", ws_ctx, params)
     assert obs.ok is (finding is None), obs.summary
     if finding:
@@ -526,6 +536,114 @@ def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
         assert obs.convention_unchecked == []
     if "genion" in steps:
         assert (obs.positive_ion, obs.negative_ion) == ("NA", "CL")
+
+
+#: the dictionary's entries a selection looks up: JZ4 and BME as the CCD states them
+CCD = {"JZ4": ("2-propylphenol", "C9 H12 O"), "BME": ("BETA-MERCAPTOETHANOL", "C2 H6 O S")}
+#: a zinc centre built outside, as system_build takes one
+ZINC_ITP = ("[ atomtypes ]\nZn2 30 65.38 0.0 A 1.95998e-01 1.04600e-01\n\n[ moleculetype ]\n"
+            "ZNC 1\n\n[ atoms ]\n1 Zn2 1 ZNC ZN 1 2.0 65.38\n")
+ZINC_GRO = "zinc\n    1\n    1ZNC     ZN    1   1.500   1.500   1.500\n   3.0 3.0 3.0\n"
+
+# (what the components are, the call that stops on it and the finding it stops on): two
+# species each from its own copy, held to the dictionary and placed in one topology with
+# their atom types once; a molecule the deposit resolves in part, a protonation the formula
+# does not have, a type redefined, a convention not the force field's; a metal centre is
+# not GAFF's, and comes in built outside
+COMPONENTS = [
+    ("two species", None, None),
+    ("partially resolved", "ligand_parametrize", "LIGAND_FORMULA_DIFFERS_FROM_CCD"),
+    ("phenolate", "ligand_parametrize", "LIGAND_FORMULA_DIFFERS_FROM_CCD"),
+    ("type redefined", "system_build", "COMPLEX_ATOMTYPE_CONFLICT"),
+    ("other convention", "system_build", "COMPLEX_DEFAULTS_MISMATCH"),
+    ("zinc centre", "ligand_parametrize", "LIGAND_OUTSIDE_GAFF"),
+]
+
+
+@pytest.mark.parametrize(("case", "stops", "finding"), COMPONENTS)
+def test_components_are_selected_held_to_the_dictionary_and_placed_together(
+        ws_ctx, monkeypatch, case, stops, finding):
+    import httpx
+
+    entries = dict(CCD)
+    if case == "partially resolved":  # the dictionary's molecule has a carbon more
+        entries["JZ4"] = ("2-butylphenol", "C10 H14 O")
+
+    class Answer:
+        status_code = 200
+
+        def __init__(self, code):
+            name, formula = entries[code]
+            self.data = {"chem_comp": {"id": code, "name": name, "formula": formula,
+                                       "pdbx_formal_charge": 0},
+                         "rcsb_chem_comp_descriptor": {"SMILES": "C"}}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.data
+
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: Answer(url.rsplit("/", 1)[-1]))
+    ws = ws_ctx.workspace
+    pdb = ws.stage("fetch") / "3htb.pdb"
+    pdb.write_text((LIGAND_FIXTURES / "3htb_excerpt.pdb").read_text())
+    sel = REGISTRY.call("structure_select", ws_ctx, {"structure": ws.relpath(pdb),
+                                                     "chains": ["A"], "ligands": ["JZ4", "BME"]})
+    assert sel.ok, sel.summary
+    assert [lig["file"] for lig in sel.ligands] == ["JZ4_A167.pdb", "BME_A168.pdb"]
+    assert [lig["ccd"]["formula"] for lig in sel.ligands] == [
+        entries["JZ4"][1], entries["BME"][1]]
+    assert ("STRUCTURE_LIGAND_ATOMS_MISSING" in {f.id for f in sel.findings}) is (
+        case == "partially resolved")
+    assert len(sel.system_profile["ligands"]) == 2
+    copies = {lig["resname"]: art.path for lig, art in zip(sel.ligands, sel.artifacts[1:],
+                                                           strict=True)}
+    if case == "zinc centre":
+        zinc = ws.stage("input") / "zinc.pdb"
+        zinc.write_text(pdb_atom_line(1, "ZN", "ZNC", "A", 1, "", (15.0, 15.0, 15.0), "ZN")
+                        .replace("ATOM  ", "HETATM") + "\nEND\n")
+        copies["ZNC"] = ws.relpath(zinc)
+    refused = {"partially resolved": "JZ4", "phenolate": "JZ4", "zinc centre": "ZNC"}.get(case)
+    made = {}
+    for name, path in copies.items():
+        par = REGISTRY.call("ligand_parametrize", ws_ctx, {
+            "structure": path, "net_charge": -1 if case == "phenolate" and name == "JZ4" else 0,
+            "hydrogens": "add_by_valence", "atom_types": "gaff2", "charge_method": "bcc"})
+        if name == refused:
+            assert finding in {f.id for f in par.findings}, par.summary
+            continue
+        assert par.ok, par.summary
+        made[name] = {a.role: a.path for a in par.artifacts}
+    ligands = [{"structure": m["structure"], "itp": m["itp"],
+                "restraints": m["position_restraints"]} for m in made.values()]
+    if case == "zinc centre":  # the centre built outside: its molecule and coordinates
+        (ws.stage("input") / "zinc.itp").write_text(ZINC_ITP)
+        (ws.stage("input") / "zinc.gro").write_text(ZINC_GRO)
+        ligands.append({"structure": ws.relpath(ws.stage("input") / "zinc.gro"),
+                        "itp": ws.relpath(ws.stage("input") / "zinc.itp")})
+    if case == "type redefined":  # BME's c3 with JZ4's name and other numbers
+        itp = ws.resolve(made["BME"]["itp"])
+        itp.write_text(itp.read_text().replace("3.39771e-01", "3.50000e-01"))
+    if case == "other convention":  # BME parametrised for a 1-4 scaling of 1
+        top = ws.resolve(made["BME"]["itp"]).with_suffix(".top")
+        top.write_text(top.read_text().replace("0.5     0.8333333333", "1.0     1.0"))
+    if stops == "ligand_parametrize" and case != "zinc centre":
+        return
+    built = REGISTRY.call("system_build", ws_ctx, {**SOLVATED, "structure": sel.artifacts[0].path,
+                                                   "ligands": ligands})
+    assert built.ok is (stops != "system_build"), built.summary
+    if stops == "system_build":
+        assert finding in {f.id for f in built.findings}
+        assert built.completed_steps == ["pdb2gmx"]
+        return
+    molecules = [c["molecule"] for c in built.components]
+    assert molecules == list(copies)
+    assert built.convention_unchecked == (["ZNC"] if case == "zinc centre" else [])
+    top = ws.resolve(built.topology).read_text()
+    types = ws.resolve(built.topology).with_name("complex_atomtypes.itp").read_text()
+    assert [ln.split()[0] for ln in types.splitlines()[2:]].count("c3") == 1
+    assert all(f'#include "{m}.itp"' in top for m in molecules)
 
 
 def _ar1(phi, n, seed, transient=0.0, tau_ps=0.0, dt_ps=2.0):

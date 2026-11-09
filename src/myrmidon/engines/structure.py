@@ -204,6 +204,80 @@ def selection_finding(fid: str, message: str, suggestion: str,
                         suggestion=suggestion, needs=needs)
 
 
+def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
+                     one: tuple[str, str | None, int | None] | None
+                     ) -> tuple[list[list[PdbAtom]], tuple[str, Finding] | None]:
+    """Each ligand copy's atoms: the one copy ``one`` names (residue name, chain, number),
+    then every copy of each of ``names`` in the kept chains; or (summary, finding) when one
+    is not there or ``one`` names several."""
+    hets = sorted({a.resname for a in atoms if a.record == "HETATM"} - WATER_RESNAMES)
+
+    def absent(name: str, param: str) -> tuple[str, Finding]:
+        return (f"no residue {name}", selection_finding(
+            "STRUCTURE_LIGAND_NOT_FOUND", f"no residue named {name!r} matches"
+            + (f" in chains {chains}" if param == "ligands" else "")
+            + f"; the file's heteroatom residues are {hets}",
+            f"name one of them in {param}", [param]))
+
+    out: list[list[PdbAtom]] = []
+    if one is not None:
+        name, chain, resid = one
+        copies = sorted({a.residue for a in atoms if a.resname == name
+                         and (chain is None or a.chain == chain)
+                         and (resid is None or a.resseq == resid)})
+        if not copies:
+            return [], absent(name, "ligand")
+        if len(copies) > 1:
+            listed = ", ".join(f"chain {c} resid {r}{i}" for c, r, i in copies)
+            return [], (f"{len(copies)} copies of {name}", selection_finding(
+                "STRUCTURE_LIGAND_AMBIGUOUS",
+                f"{name} occurs {len(copies)} times ({listed}); ligand is one copy",
+                "name one with ligand_chain and ligand_resid, or every copy in ligands",
+                ["ligand_chain", "ligand_resid"]))
+        out.append([a for a in atoms if a.residue == copies[0] and a.resname == name])
+    for name in names:
+        copies = sorted({a.residue for a in atoms if a.resname == name and a.chain in chains})
+        if not copies:
+            return [], absent(name, "ligands")
+        out += [[a for a in atoms if a.residue == c and a.resname == name] for c in copies]
+    return out, None
+
+
+def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
+                    facts: dict[str, dict], source: str) -> list[dict]:
+    """Each ligand copy as ``<resname>_<chain><resid>.pdb`` with the CONECT rows among its
+    own atoms, and a sidecar beside it holding the dictionary's facts of its residue code;
+    one record per copy: its label, file, atom and hydrogen counts, and its heavy atoms
+    beside the dictionary's."""
+    from collections import Counter
+
+    from myrmidon.knowledge.structures import formula_counts
+
+    out = []
+    for inst in instances:
+        a0 = inst[0]
+        name = f"{a0.resname}_{a0.chain}{a0.resseq}{a0.icode}.pdb"
+        serials = {a.serial for a in inst}
+        bonds = [ln for ln in conect if all(
+            int(ln[i:i + 5]) in serials for i in range(6, len(ln.rstrip()), 5)
+            if ln[i:i + 5].strip().isdigit())]
+        (stage / name).write_text("\n".join([*(a.line for a in inst), *bonds, "END"]) + "\n")
+        heavy = Counter(a.element for a in inst if a.element not in ("H", "D"))
+        ccd = facts.get(a0.resname) or {}
+        dictionary = formula_counts(ccd.get("formula") or "")
+        record = {
+            "label": f"{a0.chain}:{a0.resname}{a0.resseq}{a0.icode}", "file": name,
+            "resname": a0.resname, "chain": a0.chain, "resid": a0.resseq,
+            "atoms": len(inst), "hydrogens": sum(a.element in ("H", "D") for a in inst),
+            "heavy_atoms": sum(heavy.values()),
+            "ccd_heavy_atoms": sum(n for el, n in dictionary.items() if el not in ("H", "D")),
+            "ccd": ccd}
+        (stage / (name + ".myrmidon.json")).write_text(json.dumps(
+            {**record, "source": source, "written_by": "structure_select"}, indent=1))
+        out.append(record)
+    return out
+
+
 def atom_count(path) -> int | None:
     """How many atoms a structure file holds: a .gro's count line, a PDB's ATOM and HETATM
     records of the first model; None for a file it cannot read so."""
@@ -242,6 +316,7 @@ class SystemProfile(BaseModel):
     ligand: str | None = None
     ligand_atoms: int = 0
     ligand_hydrogens: int | None = None
+    ligands: list[str] = Field(default_factory=list)  # "A:JZ4167 (10 atoms, 0 hydrogens)"
     sequence_gaps: list[str] = Field(default_factory=list)  # e.g. "A:2-21"
     disulfide_candidates: list[str] = Field(default_factory=list)  # e.g. "A:CYS14-A:CYS38 (2.04 A)"
     histidines: list[str] = Field(default_factory=list)  # e.g. "A:HIS31"
@@ -293,6 +368,7 @@ def inspect_pdb_atoms(
     ligand_name: str | None = None,
     ligand_atoms: list | None = None,
     ligand_hydrogens: int | None = None,
+    ligands: list[str] | None = None,
 ) -> tuple[SystemProfile, dict[int, str]]:
     """Inspect parsed PdbAtom records to build a SystemProfile and a 1-based topology
     residue numbering map."""
@@ -372,6 +448,7 @@ def inspect_pdb_atoms(
         ligand=ligand_name,
         ligand_atoms=len(lig_list),
         ligand_hydrogens=ligand_hydrogens,
+        ligands=ligands or [],
         sequence_gaps=gaps,
         disulfide_candidates=disulfides,
         histidines=histidines[:20],

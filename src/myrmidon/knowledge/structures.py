@@ -59,7 +59,7 @@ def search_pdb(ctx: ToolContext, params: PdbSearchParams) -> Observation:
     )
 
 
-def chem_component(code: str) -> Observation:
+def chem_component(code: str, timeout: float = 30) -> Observation:
     """What a residue code of the PDB names: its chemical component's name, formula,
     weight, SMILES and the charge of the dictionary's reference form — not the charge it
     carries at a study's pH, which is the protonation the researcher states."""
@@ -68,7 +68,7 @@ def chem_component(code: str) -> Observation:
         return Observation(ok=False, summary=f"{code!r} is no PDB residue code: 1-5 letters "
                            "or digits, as the deposit names the residue")
     try:
-        resp = httpx.get(_RCSB_CHEMCOMP.format(code=code), timeout=30)
+        resp = httpx.get(_RCSB_CHEMCOMP.format(code=code), timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
     except httpx.HTTPStatusError as exc:
@@ -94,3 +94,22 @@ def chem_component(code: str) -> Observation:
         molecular_weight=comp.get("formula_weight"), reference_charge=charge,
         smiles=descriptor.get("SMILES_stereo") or descriptor.get("SMILES"),
     )
+
+
+#: the facts of a residue code a selection carries beside each copy it writes
+CCD_FACTS = ("name", "formula", "reference_charge", "smiles")
+
+
+def ccd_facts(code: str) -> dict:
+    """The dictionary's name, formula, reference charge and SMILES of a residue code; empty
+    when they cannot be looked up (offline, or a code the dictionary does not hold)."""
+    found = chem_component(code, timeout=10)
+    return {key: getattr(found, key, None) for key in CCD_FACTS} if found.ok else {}
+
+
+def formula_counts(formula: str) -> dict[str, int]:
+    """Element (upper case) -> count of a dictionary formula such as ``C9 H12 O``."""
+    out: dict[str, int] = {}
+    for symbol, n in re.findall(r"([A-Za-z]+)(\d*)", formula or ""):
+        out[symbol.upper()] = out.get(symbol.upper(), 0) + int(n or 1)
+    return out

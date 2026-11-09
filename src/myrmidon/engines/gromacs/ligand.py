@@ -12,6 +12,7 @@ for it)."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -115,6 +116,38 @@ def with_force_constant(text: str, fc: float) -> str:
     return "\n".join(out) + "\n"
 
 
+def formula_finding(source: Path, structure: Path, net_charge: int) -> Precondition | None:
+    """The molecule about to be parametrised held to its residue code's dictionary formula,
+    when its selection wrote one beside it: the dictionary's heavy atoms, and its hydrogens
+    shifted by the protons the stated charge adds to its reference form's. None when they
+    agree or there is nothing to hold it to."""
+    from myrmidon.knowledge.structures import formula_counts
+
+    try:
+        ccd = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())["ccd"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    counts = formula_counts((ccd or {}).get("formula") or "")
+    if not counts or structure.suffix.lower() != ".pdb" or ccd.get("reference_charge") is None:
+        return None
+    atoms, _, _ = parse_pdb_atoms(structure.read_text(errors="replace"))
+    h = sum(a.element in ("H", "D") for a in atoms)
+    heavy = len(atoms) - h
+    want_h = counts.get("H", 0) + net_charge - int(ccd["reference_charge"])
+    want_heavy = sum(n for el, n in counts.items() if el not in ("H", "D"))
+    if (h, heavy) == (want_h, want_heavy):
+        return None
+    return Precondition(
+        id="LIGAND_FORMULA_DIFFERS_FROM_CCD",
+        message=f"{heavy} heavy atoms and {h} hydrogens, where the dictionary's {ccd['formula']} "
+        f"(reference charge {ccd['reference_charge']}) at net charge {net_charge} has "
+        f"{want_heavy} and {want_h}",
+        means="the protonation or the coordinates are another molecule than the one named: "
+        "a hydrogen too many or too few, or atoms the deposit does not resolve",
+        suggestion="state the net charge of the protonation meant, protonate otherwise, or "
+        "complete the molecule", needs=["net_charge", "hydrogens"])
+
+
 def ligand_findings(ctx: ToolContext, params) -> list:
     """What stops a ligand's parametrisation before anything runs: no structure, a structure
     said to carry hydrogens that has none, an element GAFF has no type for."""
@@ -176,6 +209,10 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 
+    differs = formula_finding(source, structure, params.net_charge)
+    if differs is not None:
+        return Observation(ok=False, molecule=name, hydrogens_added=added,
+                           summary=f"{name}: {differs.message}", findings=[differs])
     z = nuclear_charge(structure)
     if params.charge_method == "bcc" and z is not None and (z - params.net_charge) % 2:
         h = hydrogen_count(structure)

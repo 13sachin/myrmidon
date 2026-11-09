@@ -242,9 +242,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 + " names no sodium and chloride molecules here",
                 suggestion="name positive_ion and negative_ion as the force field's ions.itp "
                 "names its molecules", needs=["positive_ion", "negative_ion"])])
-        facts.update(positive_ion=pos, negative_ion=neg, ions_from=", ".join(
+        facts.update(positive_ion=pos, negative_ion=neg, ions_from=", ".join(dict.fromkeys(
             "given" if given else f"{forcefield}.ff/ions.itp"
-            for given in (p.positive_ion, p.negative_ion)))
+            for given in (p.positive_ion, p.negative_ion))))
         tpr, files, proc = genion_run_input(ctx, run, gro, top)
         written += files
         if tpr is None:

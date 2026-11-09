@@ -24,6 +24,20 @@ def fixture_sets() -> InputSetStore:
 MOCKBIN = mock.BIN
 
 
+@pytest.fixture(autouse=True)
+def no_network(request, monkeypatch):
+    """A unit test reaches no network: a lookup a tool makes on its own (a residue code's
+    dictionary facts) fails as it does offline, unless the test answers it."""
+    if "/unit/" not in str(request.node.path):
+        return
+    import httpx
+
+    def offline(url, *args, **kwargs):
+        raise httpx.ConnectError(f"unit tests reach no network: {url}")
+
+    monkeypatch.setattr(httpx, "get", offline)
+
+
 @pytest.fixture
 def mock_engines(monkeypatch):
     """Put the mock gmx/sbatch binaries first on PATH."""
