@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from myrmidon.engines.gromacs import layout, mdp, parse, run, system
+from myrmidon.engines.gromacs import build, layout, ligand, mdp, parse, run, system
 from myrmidon.engines.gromacs.batch import collect_minimized
 from myrmidon.engines.gromacs.collect import collect_run, diagnose_log
 from myrmidon.engines.gromacs.collect import run_progress as mdrun_progress
@@ -83,5 +83,7 @@ ADAPTER = EngineAdapter(
     forcefield=system.forcefield,
     input_findings=_input_findings,
     checks=mdp.CHECKS,
+    parametrize_ligand=ligand.parametrize_ligand,
+    build_system=build.build_system,
     run_reads=("mdp", "tpr", "checkpoint", "structure", "topology", "index", "trajectory"),
 )

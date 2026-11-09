@@ -161,9 +161,13 @@ class Produces:
 
 @dataclass(frozen=True)
 class Contract:
-    """What a tool consumes (parameter -> the kind, or kinds, it accepts) and produces."""
+    """What a tool consumes (parameter -> the kind, or kinds, it accepts) and produces. A
+    parameter that lists components, each a mapping of files, maps each field to its kind
+    (``{"ligands": {"structure": "structure", "itp": "itp"}}``): the file recorded under
+    ``ligands[0].itp`` is read as an ``itp``."""
 
-    consumes: Mapping[str, str | tuple[str, ...]] = field(default_factory=dict)
+    consumes: Mapping[str, str | tuple[str, ...] | Mapping[str, str]] = field(
+        default_factory=dict)
     produces: tuple[Produces, ...] = ()
     #: the parameter naming the file this tool's outputs take their scientific content from
     upstream: str | None = None
@@ -172,9 +176,13 @@ class Contract:
     #: a parameter mapping artifact kinds to files: each entry is read as the kind it is under
     by_kind: str | None = None
 
-    def accepts(self, param: str) -> tuple[str, ...]:
+    def accepts(self, param: str, field: str | None = None) -> tuple[str, ...]:
+        """The kinds a parameter accepts; for a list of components, its ``field``'s, or every
+        field's when none is named."""
         kinds = self.consumes[param]
-        return (kinds,) if isinstance(kinds, str) else tuple(kinds)
+        if isinstance(kinds, Mapping):
+            kinds = kinds.get(field, ()) if field is not None else tuple(kinds.values())
+        return (kinds,) if isinstance(kinds, str) else tuple(dict.fromkeys(kinds))
 
     def params_named(self) -> set[str]:
         out = set(self.consumes) | ({self.by_kind} if self.by_kind else set())

@@ -1,72 +1,136 @@
 """Ligand parameters from acpype: GAFF or GAFF2 atom types and AM1-BCC or Gasteiger
-charges, as a GROMACS molecule.
+charges, as a GROMACS molecule with its heavy atoms' position restraints.
 
 The force-field family, the protonation and the net charge are the researcher's. A
 deposited ligand carries no hydrogens, and AM1-BCC charges computed for a molecule without
 them describe a radical: hydrogens are added by Open Babel only when asked, and a ligand
 said to carry its hydrogens that has none is refused before sqm runs. The charges are read
-back from the written topology and must sum to the net charge stated."""
+back from the written topology and must sum to the net charge stated. acpype writes the
+restraints of the molecule's heavy atoms, numbered within it; they are checked against the
+molecule's atoms, and their force constant set when another is asked (acpype has no flag
+for it)."""
 
 from __future__ import annotations
 
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
-from typing import Literal
-
-from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation
-from myrmidon.core.tool import ToolContext, precheck, tool
+from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Precondition
 from myrmidon.engines.gromacs.itp import itp_rows, parse_itp_atoms
 from myrmidon.engines.inputs import require_input, resolve_in_ws
-from myrmidon.engines.ligand import hydrogen_count, nuclear_charge, residue_name, run_acpype
+from myrmidon.engines.structure import parse_pdb_atoms
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
 
-
 #: what acpype writes when a run fails without a non-zero exit
 _ACPYPE_ERROR = re.compile(r"^\s*(?:ERROR|Error)\b.*$", re.MULTILINE)
 
-
-class LigandParams(BaseModel):
-    structure: str = Field(description="the ligand's coordinates (.pdb or .mol2), one "
-                           "molecule; structure_select's ligand output for a deposited one")
-    net_charge: int = Field(description="the ligand's net charge in its protonation state")
-    hydrogens: Literal["present", "add_by_valence", "add_at_ph"] = Field(
-        description="'present': the structure carries every hydrogen; 'add_by_valence': "
-        "Open Babel completes every valence (each group neutral); 'add_at_ph': Open Babel "
-        "protonates for the pH given in ph")
-    ph: float | None = Field(default=None, description="the pH, with add_at_ph")
-    atom_types: Literal["gaff2", "gaff"] = Field(description="the atom-type family")
-    charge_method: Literal["bcc", "gas"] = Field(
-        description="'bcc': AM1-BCC, from an AM1 calculation with sqm; 'gas': Gasteiger")
-    name: str | None = Field(
-        default=None, max_length=5,
-        description="the molecule and residue name in the topology (default: the "
-        "structure's residue name)")
-
-    @model_validator(mode="after")
-    def _ph_with_ph(self) -> LigandParams:
-        if (self.hydrogens == "add_at_ph") != (self.ph is not None):
-            raise ValueError("give ph exactly when hydrogens is 'add_at_ph'")
-        return self
+#: atomic numbers of the elements GAFF and GAFF2 type: a small organic molecule's
+ATOMIC_NUMBER = {"H": 1, "D": 1, "B": 5, "C": 6, "N": 7, "O": 8, "F": 9, "SI": 14, "P": 15,
+                 "S": 16, "CL": 17, "SE": 34, "BR": 35, "I": 53}
 
 
+def residue_name(path: Path) -> str | None:
+    if path.suffix.lower() == ".mol2":
+        rows = path.read_text(errors="replace").split("@<TRIPOS>ATOM", 1)
+        fields = rows[1].split("@<TRIPOS>", 1)[0].split() if len(rows) > 1 else []
+        return fields[7] if len(fields) > 7 else None
+    atoms, _, _ = parse_pdb_atoms(path.read_text(errors="replace"))
+    return atoms[0].resname if atoms else None
 
 
-def ligand_gate(ctx: ToolContext, params: LigandParams):
-    checked = ["input_files"]
+def hydrogen_count(path: Path) -> int | None:
+    if path.suffix.lower() != ".pdb":
+        return None
+    atoms, _, _ = parse_pdb_atoms(path.read_text(errors="replace"))
+    return sum(a.element in ("H", "D") for a in atoms)
+
+
+def _stated_elements(path: Path) -> list[str] | None:
+    """The element of each atom of a PDB molecule, as its element column states it; None for
+    another format or a record without the column (a name such as CL1 does not say whether
+    it is chlorine)."""
+    if path.suffix.lower() != ".pdb":
+        return None
+    atoms, _, _ = parse_pdb_atoms(path.read_text(errors="replace"))
+    elements = [a.element if a.line[76:78].strip() else None for a in atoms]
+    return elements if atoms and None not in elements else None
+
+
+def nuclear_charge(path: Path) -> int | None:
+    """The sum of a PDB molecule's atomic numbers: its electron count when neutral. None
+    when its elements are not all stated, or one is outside ATOMIC_NUMBER."""
+    elements = _stated_elements(path)
+    if elements is None or any(e not in ATOMIC_NUMBER for e in elements):
+        return None
+    return sum(ATOMIC_NUMBER[e] for e in elements)
+
+
+def run_acpype(argv: list[str], cwd: Path, env: dict, timeout: int) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True,  # noqa: S603
+                          timeout=timeout)
+
+
+def heavy_atoms(itp_text: str) -> list[int]:
+    """The numbers of a molecule's atoms heavier than hydrogen, read from the mass column of
+    its ``[ atoms ]`` (the type's mass where the column is absent: a GAFF hydrogen type
+    starts with h)."""
+    out = []
+    for _, section, f in itp_rows(itp_text):
+        if section != "atoms" or len(f) < 7 or not f[0].isdigit():
+            continue
+        try:
+            light = float(f[7]) < 1.5 if len(f) > 7 else f[1].lower().startswith("h")
+        except ValueError:
+            light = f[1].lower().startswith("h")
+        if not light:
+            out.append(int(f[0]))
+    return out
+
+
+def restrained_atoms(text: str) -> list[int]:
+    return [int(f[0]) for _, s, f in itp_rows(text)
+            if s == "position_restraints" and f[0].isdigit()]
+
+
+def with_force_constant(text: str, fc: float) -> str:
+    """The restraints with every row's three force constants set to ``fc`` (kJ/mol/nm²)."""
+    out, section = [], None
+    for line in text.splitlines():
+        body = line.split(";")[0].split()
+        m = re.match(r"^\s*\[\s*(\w+)\s*\]", line)
+        if m:
+            section = m.group(1).lower()
+        elif section == "position_restraints" and len(body) >= 5 and body[0].isdigit():
+            line = f"{int(body[0]):6d} {body[1]:>5} {fc:g} {fc:g} {fc:g}"
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def ligand_findings(ctx: ToolContext, params) -> list:
+    """What stops a ligand's parametrisation before anything runs: no structure, a structure
+    said to carry hydrogens that has none, an element GAFF has no type for."""
     structure, missing = require_input(ctx, "structure", params.structure)
     if missing:
-        return [missing], checked
-    checked.append("hydrogens")
+        return [missing]
+    elements = _stated_elements(structure) or []
+    outside = sorted({e for e in elements if e not in ATOMIC_NUMBER})
+    if outside:
+        return [Precondition(
+            id="LIGAND_OUTSIDE_GAFF",
+            message=f"{params.structure} holds {', '.join(outside)}, for which GAFF and GAFF2 "
+            "have no atom type: a metal centre or an element outside a small organic molecule",
+            suggestion="bring the component's parameters built outside (its structure, .itp "
+            "and restraints) as one of system_build's ligands",
+            needs=["structure"])]
     if params.hydrogens == "present" and hydrogen_count(structure) == 0:
         return [Precondition(
             id="LIGAND_HYDROGENS_ABSENT",
@@ -74,25 +138,13 @@ def ligand_gate(ctx: ToolContext, params: LigandParams):
             "would be a radical's",
             suggestion="state the protonation: hydrogens 'add_by_valence' or 'add_at_ph', "
             "or give a structure that carries them",
-            needs=["hydrogens"],
-        )], checked
-    return [], checked
+            needs=["hydrogens"])]
+    return []
 
 
-@tool(
-    "ligand_parametrize",
-    description="Parametrise a small molecule with acpype (antechamber, sqm, parmchk2): GAFF2/GAFF"
-                " types, AM1-BCC/Gasteiger charges, a GROMACS .itp, .gro and topology. Atom types,"
-                " charge method, protonation and net charge are the researcher's; the charges must"
-                " sum to the net charge.",
-    tags={"prep", "ligand"},
-    requires={"acpype"},
-    contract=Contract(consumes={"structure": "structure"},
-                      produces=(Produces("structure"), Produces("itp"),
-                                Produces("topology"))),
-)
-def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
-    precheck(ctx, ligand_gate(ctx, params)[0])
+def parametrize_ligand(ctx: ToolContext, params) -> Observation:
+    """acpype on one molecule: its .gro, .itp, topology and heavy-atom restraints."""
+    precheck(ctx, ligand_findings(ctx, params))
     info = ctx.engines.get("acpype")
     if info is None or not info.available:
         raise EngineNotFoundError("acpype", info.hint if info is not None else "")
@@ -118,9 +170,9 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
         proc = run_acpype(argv, run, env, timeout)
         if proc.returncode != 0 or not structure.is_file():
             return Observation(ok=False, molecule=name,
-                                     summary=f"Open Babel could not add hydrogens to "
-                                     f"{params.structure} (exit {proc.returncode})",
-                                     command=argv, log_tail=tail(proc.stderr + proc.stdout))
+                               summary=f"Open Babel could not add hydrogens to "
+                               f"{params.structure} (exit {proc.returncode})",
+                               command=argv, log_tail=tail(proc.stderr + proc.stdout))
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 
@@ -147,6 +199,7 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
     proc = run_acpype(argv, run, env, timeout)
     out_dir = run / f"{name}.acpype"
     itp, gro, top = (out_dir / f"{name}_GMX{ext}" for ext in (".itp", ".gro", ".top"))
+    posre = out_dir / f"posre_{name}.itp"
     log = proc.stdout + proc.stderr
     errors = _ACPYPE_ERROR.findall(log)
     if proc.returncode != 0 or errors or not (itp.is_file() and gro.is_file()):
@@ -164,10 +217,14 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
     sqm = out_dir / "sqm.out"
     completed = ("Calculation Completed" in sqm.read_text(errors="replace")
                  if params.charge_method == "bcc" and sqm.is_file() else None)
+    heavy = heavy_atoms(text)
+    restrained = restrained_atoms(posre.read_text()) if posre.is_file() else []
     method = CHARGE_METHODS[params.charge_method]
+    define = f"POSRES_{name.upper()}"
     base = dict(molecule=name, n_atoms=len(atoms), hydrogens_added=added, net_charge=total,
                 charge_method=method, atom_types=params.atom_types, atomtypes=atomtypes,
-                sqm_completed=completed, command=argv)
+                sqm_completed=completed, restrained_atoms=len(restrained),
+                restraint_fc=params.restraint_fc, command=argv)
     findings = []
     if abs(total - params.net_charge) > 1e-3:
         findings.append(Precondition(
@@ -183,14 +240,23 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
             id="LIGAND_SQM_INCOMPLETE",
             message="sqm did not report a completed AM1 calculation; the AM1-BCC charges "
             "are not from a converged one"))
+    if sorted(restrained) != heavy:
+        findings.append(Precondition(
+            id="LIGAND_RESTRAINTS_MISNUMBERED",
+            message=f"{posre.name} restrains atoms {_ranges(restrained) or 'none'}, and the "
+            f"heavy atoms of {name} are {_ranges(heavy)}: the restraints are not the "
+            "molecule's heavy atoms numbered within it"))
     if findings:
         return Observation(ok=False, summary=f"{name}: {findings[0].message}",
-                                 findings=findings, log_tail=tail(log, 30), **base)
-    # acpype nests its products in <name>.acpype/; the ones the study builds on are also
-    # written at the top of the ligand's own directory, where the next calls look for them
-    for f in (gro, itp, top, *out_dir.glob("posre_*.itp")):  # and the restraints it includes
+                           findings=findings, log_tail=tail(log, 30), **base)
+    # acpype nests its products in <name>.acpype/; the ones the study builds on are written
+    # at the top of the ligand's own directory, where the next calls look for them
+    for f in (gro, itp, top):
         shutil.copy2(f, run / f.name)
     gro, itp, top = (run / f.name for f in (gro, itp, top))
+    restraints = run / posre.name
+    restraints.write_text(posre.read_text() if params.restraint_fc == 1000.0
+                          else with_force_constant(posre.read_text(), params.restraint_fc))
     root = ctx.workspace.root
     hydro = {"present": "hydrogens as given",
              "add_by_valence": f"{added} hydrogens added by valence with Open Babel",
@@ -200,10 +266,23 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
         ok=True,
         summary=f"{name} parametrised: {params.atom_types.upper()} atom types, {method} "
         f"charges summing to {total:g} e, {len(atoms)} atoms ({hydro}); "
-        f"{len(atomtypes)} atom types defined in the itp",
+        f"{len(atomtypes)} atom types defined in the itp; {len(restrained)} heavy atoms "
+        f"restrained at {params.restraint_fc:g} kJ/mol/nm² under -D{define}",
         artifacts=[ArtifactRef.from_path(gro, "structure", root=root),
                    ArtifactRef.from_path(itp, "itp", root=root),
-                   ArtifactRef.from_path(top, "topology", root=root)],
-        inputs=[ArtifactRef.from_path(source, "structure", root=root)],
+                   ArtifactRef.from_path(top, "topology", root=root),
+                   ArtifactRef.from_path(restraints, "position_restraints", root=root)],
+        restraints_define=define,
         **base,
     )
+
+
+def _ranges(numbers: list[int]) -> str:
+    """1-5, 9 for [1, 2, 3, 4, 5, 9]."""
+    runs: list[list[int]] = []
+    for n in sorted(numbers):
+        if runs and runs[-1][1] == n - 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return ", ".join(f"{a}-{b}" if b > a else str(a) for a, b in runs)

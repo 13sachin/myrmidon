@@ -24,3 +24,9 @@ cofactor: [HEM, HEME, HEC, HEA, HEB, FAD, FMN, NAD, NAI, NAP, NDP, ATP, ADP, AMP
   GNP, ANP, SAM, SAH, COA, ACO, PLP, TPP, TDP, BCL, SF4, FES, F3S, MOS, MGD, B12, CNC]
 ions: [NA, CL, K, MG, CA, ZN, LI, RB, CS, BR, F, I, MN, FE, FE2, CU, CU1, NI, CO, CD, SOD,
   CLA, POT, CAL, MG2, ZN2, NA+, CL-, K+]
+# the salt a build adds when the researcher names no ions: sodium chloride, under the
+# molecule names each force field's ions.itp gives it (amber*, oplsaa: NA CL; charmm*: SOD CLA
+# in CHARMM36, NA CL in charmm27)
+salt:
+  positive: [NA, SOD, NA+]
+  negative: [CL, CLA, CL-]

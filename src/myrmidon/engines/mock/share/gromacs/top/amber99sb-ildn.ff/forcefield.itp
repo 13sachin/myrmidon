@@ -1,0 +1,10 @@
+; GROMACS 2021.6 amber99sb-ildn.ff/forcefield.itp: its defines and [ defaults ]. The
+; nonbonded and bonded parameters it includes (ffnonbonded.itp, ffbonded.itp) are not
+; part of the mock installation.
+
+#define _FF_AMBER
+#define _FF_AMBER99SBILDN
+
+[ defaults ]
+; nbfunc        comb-rule       gen-pairs       fudgeLJ fudgeQQ
+1               2               yes             0.5     0.8333

@@ -51,8 +51,12 @@ _KEY_PARAMS = {
     "fetch_pdb": ("pdb_id",),
     "structure_select": ("structure", "chains", "ligand", "keep", "altloc"),
     "ligand_parametrize": ("structure", "net_charge", "hydrogens", "ph", "atom_types",
-                           "charge_method"),
-    "complex_assemble": ("structure", "ligand_itp", "ligand_restraints", "restraints_define"),
+                           "charge_method", "restraint_fc"),
+    "complex_assemble": ("structure", "ligands", "ligand_itp", "ligand_restraints",
+                         "restraints_define"),
+    "system_build": ("structure", "topology", "ligands", "forcefield", "water", "box_type",
+                     "distance_nm", "solvate", "neutralize", "concentration_mol_l",
+                     "positive_ion", "negative_ion"),
 }
 
 

@@ -222,6 +222,13 @@ class EngineAdapter:
     region_questions: Callable[..., list] | None = None
     #: (ctx, mandate, stage, the structure it starts from) -> what stops the stage's render
     prepare_findings: Callable[..., list] | None = None
+    #: (ctx, ligand_parametrize's parameters) -> a small molecule as this engine reads it: its
+    #: coordinates, molecule file, topology and heavy-atom restraints
+    parametrize_ligand: Callable[..., object] | None = None
+    #: (ctx, system_build's parameters) -> a system built from a structure and its
+    #: components: topology, box, solvent, ions and index, every completed step's files
+    #: returned when a later one fails
+    build_system: Callable[..., object] | None = None
 
 
 @cache

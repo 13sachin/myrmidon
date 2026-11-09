@@ -7,6 +7,7 @@ import pytest
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY
+from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import parse_itp_atoms
 
 GOOD_MDP = (
@@ -379,6 +380,10 @@ def test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it(
     assert par.ok, par.summary
     assert (par.molecule, par.net_charge, par.charge_method) == ("JZ4", 0.0, "AM1-BCC (sqm)")
     assert par.n_atoms == 10 + par.hydrogens_added
+    # acpype's restraints, checked: the ten heavy atoms, numbered within the molecule
+    assert {a.role for a in par.artifacts} == {"structure", "itp", "topology",
+                                               "position_restraints"}
+    assert (par.restrained_atoms, par.restraints_define) == (10, "POSRES_JZ4")
     radical = REGISTRY.call("ligand_parametrize", ws_ctx, {
         "structure": ligand, "net_charge": 1, "hydrogens": "add_by_valence",
         "atom_types": "gaff2", "charge_method": "bcc"})
@@ -413,7 +418,7 @@ def test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it(
     assert obs.restrained_atoms == (10 if restrained else 0)
     top = (ws.root / next(a.path for a in obs.artifacts if a.role == "topology")).read_text()
     lines = [ln.strip() for ln in top.splitlines()]
-    assert lines.index('#include "JZ4_atomtypes.itp"') < lines.index("[ moleculetype ]")
+    assert lines.index('#include "complex_atomtypes.itp"') < lines.index("[ moleculetype ]")
     assert lines.index("[ moleculetype ]") < lines.index('#include "JZ4.itp"') \
         < lines.index('#include "amber99sb-ildn.ff/tip3p.itp"')
     assert ("#ifdef POSRES_LIG" in lines) is bool(restrained)
@@ -425,6 +430,102 @@ def test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it(
     assert (sel.system_profile["ligand_hydrogens"], sel.system_profile["has_residue_offset"]) \
         == (0, True)
     assert obs.system_profile["ligand_atoms"] == 22
+
+
+# (a real pdb2gmx's output, what it decided without being asked)
+DECISIONS = [
+    ("pdb2gmx_1hel.out", {"tautomers": ["HIS15: HISD"], "termini": ["LYS1: start", "LEU129: end"],
+                          "disulfides": ["CYS6-CYS127", "CYS30-CYS115", "CYS64-CYS80",
+                                         "CYS76-CYS94"]}),
+    ("pdb2gmx_1l2y.out", {"tautomers": [], "termini": [], "disulfides": []}),
+]
+
+
+@pytest.mark.parametrize(("output", "decided"), DECISIONS)
+def test_what_pdb2gmx_decides_by_itself_is_read_from_its_output(output, decided):
+    from myrmidon.engines.gromacs.prep import pdb2gmx_decisions
+
+    assert pdb2gmx_decisions((GMX_FIXTURES / output).read_text()) == decided
+
+
+def _selected(ws_ctx, keep=()):
+    """The 3htb excerpt selected (chain A, JZ4, ``keep``) and its ligand parametrised:
+    (the polymer's .pdb, the ligand as system_build takes it)."""
+    ws = ws_ctx.workspace
+    pdb = ws.stage("fetch") / "3htb.pdb"
+    pdb.write_text((LIGAND_FIXTURES / "3htb_excerpt.pdb").read_text())
+    sel = REGISTRY.call("structure_select", ws_ctx, {"structure": ws.relpath(pdb),
+                                                     "chains": ["A"], "ligand": "JZ4",
+                                                     "keep": list(keep)})
+    par = REGISTRY.call("ligand_parametrize", ws_ctx, {
+        "structure": sel.artifacts[1].path, "net_charge": 0, "hydrogens": "add_by_valence",
+        "atom_types": "gaff2", "charge_method": "bcc"})
+    made = {a.role: a.path for a in par.artifacts}
+    return sel.artifacts[0].path, {"structure": made["structure"], "itp": made["itp"],
+                                   "restraints": made["position_restraints"]}
+
+
+SOLVATED = {"forcefield": "amber99sb-ildn", "water": "tip3p", "box_type": "cubic",
+            "distance_nm": 1.0}
+# (what is built, the steps it completes, the finding it stops on). The excerpt's polymer
+# is neutral, so ions come only with salt; a system already solvated takes no second shell.
+BUILDS = [
+    ("apo", {}, ["pdb2gmx", "editconf", "solvate", "index"], None),
+    ("apo", {"concentration_mol_l": 0.15},
+     ["pdb2gmx", "editconf", "solvate", "genion", "index"], None),
+    ("complex", {}, ["pdb2gmx", "components", "editconf", "solvate", "index"], None),
+    ("pocket waters", {}, ["pdb2gmx", "editconf", "solvate", "index"], None),
+    ("small molecule", {}, ["components", "editconf", "solvate", "index"], None),
+    ("small molecule", {"water": "none", "solvate": False}, ["components", "editconf", "index"],
+     None),
+    ("presolvated", {"solvate": False}, ["index"], None),
+    ("presolvated", {"water": "tip3p"}, [], "SOLVATE_ALREADY_SOLVATED"),
+    ("apo", {"forcefield": "charmm27", "concentration_mol_l": 0.15},
+     ["pdb2gmx", "editconf", "solvate"], "BUILD_IONS_UNRESOLVED"),
+    ("genion fails", {"concentration_mol_l": 0.15}, ["pdb2gmx", "editconf", "solvate"], None),
+]
+
+
+@pytest.mark.parametrize(("system", "params", "steps", "finding"), BUILDS)
+def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
+        ws_ctx, monkeypatch, system, params, steps, finding):
+    ws = ws_ctx.workspace
+    protein, ligand = _selected(ws_ctx, ["HOH"] if system == "pocket waters" else ())
+    call = {"structure": protein, **SOLVATED}
+    if system == "complex":
+        call["ligands"] = [ligand]
+    elif system == "small molecule":
+        call = {**SOLVATED, "ligands": [ligand]}
+    elif system == "presolvated":
+        first = REGISTRY.call("system_build", ws_ctx, call)
+        call = {"structure": first.structure, "topology": first.topology}
+    elif system == "genion fails":
+        monkeypatch.setenv("MOCK_GMX_FAIL", "genion")
+    obs = REGISTRY.call("system_build", ws_ctx, {**call, **params})
+    assert obs.ok is (finding is None and system != "genion fails"), obs.summary
+    assert obs.completed_steps == steps
+    assert finding is None or finding in {f.id for f in obs.findings}
+    if system == "genion fails":  # gmx_genion finishes from the last good files
+        monkeypatch.delenv("MOCK_GMX_FAIL")
+        made = {a.role: a.path for a in obs.artifacts if "solvated" in a.path}
+        rest = REGISTRY.call("gmx_genion", ws_ctx, {**made, "concentration_mol_l": 0.15})
+        assert rest.ok, rest.summary
+    if not obs.ok:
+        return
+    assert [a.role for a in obs.artifacts[:3]] == ["structure", "topology", "index"]
+    groups = dict(ndx_groups(ws.resolve(obs.index).read_text()))
+    top = ws.resolve(obs.topology).read_text()
+    if "solvate" in steps or system == "presolvated":
+        assert len(groups["Water_and_ions"]) + len(groups["Solute"]) == obs.n_atoms
+    else:
+        assert "Water_and_ions" not in groups and "SOL" not in top
+    assert ("JZ4" in obs.subsystems.get("ligand", {}).get("molecules", [])) is (
+        system in ("complex", "small molecule"))
+    if system == "complex":
+        assert "-DPOSRES_JZ4" in obs.system_profile["restraint_defines"]
+        assert obs.convention_unchecked == []
+    if "genion" in steps:
+        assert (obs.positive_ion, obs.negative_ion) == ("NA", "CL")
 
 
 def _ar1(phi, n, seed, transient=0.0, tau_ps=0.0, dt_ps=2.0):

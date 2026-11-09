@@ -3,8 +3,8 @@
 
 Writes what acpype -o gmx writes into <basename>.acpype/ for the molecule it is given:
 <b>_GMX.itp opening with its [ atomtypes ], <b>_GMX.gro in the input's pose (nm),
-<b>_GMX.top with [ defaults ] and the itp's #include, posre_<b>.itp, and sqm.out for -c bcc;
-and prints acpype's own lines, recorded from a real run. Atom types follow the element (a
+<b>_GMX.top with [ defaults ] and the itp's #include, posre_<b>.itp of its heavy atoms,
+and sqm.out for -c bcc; and prints acpype's own lines, recorded from a real run. Atom types follow the element (a
 real run perceives them); the charges sum to -n exactly, as antechamber's do. Duplicate
 atom names are numbered as acpype numbers them (H, H1, H2, ...).
 
@@ -102,9 +102,14 @@ def main():
                  f'; Ligand position restraints\n#ifdef POSRES_LIG\n#include "posre_{base}.itp"'
                  f"\n#endif\n\n[ system ]\n {base}\n\n[ molecules ]\n"
                  f"; Compound        nmols\n {base:<16} 1     \n")
+    # the atoms whose type is no hydrogen's, numbered within the molecule, as acpype's
+    # writePosreFile writes them
+    heavy = [i for i, a in enumerate(atoms, start=1)
+             if not TYPES.get(a[2], TYPES["C"])[0].upper().startswith("H")]
     with open(os.path.join(out, f"posre_{base}.itp"), "w") as fh:
-        fh.write("\n[ position_restraints ]\n; atom  type      fx      fy      fz\n" + "".join(
-            f"{i:6d}     1  1000  1000  1000\n" for i in range(1, len(atoms) + 1)))
+        fh.write(f"; posre_{base}.itp {stamp}\n\n[ position_restraints ]\n"
+                 "; atom  type      fx      fy      fz\n"
+                 + "".join(f"{i:>6d}     1  1000  1000  1000\n" for i in heavy))
     if method == "bcc":
         with open(os.path.join(out, "sqm.out"), "w") as fh:
             fh.write("| QMMM: AM1\n\n           --------- Calculation Completed ----------\n")

@@ -165,6 +165,25 @@ def write_gro(path, n_atoms, box="2.50000   2.50000   2.50000"):
     path_write(path, "\n".join(lines) + "\n")
 
 
+def read_gro_rows(path):
+    """(title, atom lines, box lengths) of a .gro."""
+    with open(path) as fh:
+        lines = fh.read().splitlines()
+    n = int(lines[1].split()[0])
+    box = [float(x) for x in lines[2 + n].split()[:3]] if len(lines) > 2 + n else [3.2] * 3
+    return lines[0], lines[2:2 + n], box
+
+
+def gro_xyz(row):
+    return float(row[20:28]), float(row[28:36]), float(row[36:44])
+
+
+def write_gro_rows(path, title, rows, box):
+    renumbered = [f"{r[:15]}{(i + 1) % 100000:5d}{r[20:]}" for i, r in enumerate(rows)]
+    path_write(path, "\n".join([title, f"{len(rows):5d}", *renumbered,
+                                "   " + "   ".join(f"{b:.5f}" for b in box)]) + "\n")
+
+
 def write_final_gro(path, tpr_fields, step):
     """The structure a run leaves: the atoms its tpr holds, moved by a hundredth of a nm and titled
     with its last step as a real one is, so that it is never what the run started from. A tpr
@@ -573,6 +592,8 @@ def mock_genrestr():
 def main():
     if "--version" in sys.argv:
         print("GROMACS version:    2024.2-mock")
+        # the installation's data: <prefix>/share/gromacs/top holds the force fields' files
+        print(f"Data prefix:  {os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}")
         return 0
     sub = sys.argv[1]
     # real gmx prints help and writes nothing: `gmx mdrun -h` must not reach the mdrun
@@ -617,17 +638,41 @@ def main():
         return 0
 
     if sub == "editconf":
-        write_gro(arg_after("-o"), 22, box="3.20000   3.20000   3.20000")
+        src = arg_after("-f")
+        if src and src.endswith(".gro"):
+            # the atoms given, in a cubic box their extent plus -d on each side
+            title, rows, _ = read_gro_rows(src)
+            xyz = [gro_xyz(r) for r in rows]
+            d = float(arg_after("-d", "1.0"))
+            edge = max(max(c[k] for c in xyz) - min(c[k] for c in xyz) for k in range(3)) \
+                + 2 * d if xyz else 2 * d
+            write_gro_rows(arg_after("-o"), title, rows, (edge, edge, edge))
+        else:
+            write_gro(arg_after("-o"), 22, box="3.20000   3.20000   3.20000")
         return 0
 
     if sub == "solvate":
-        # 216 waters of three atoms around what -cp holds
-        write_gro(arg_after("-o"), gro_atoms(arg_after("-cp"), 22) + 648,
-                  box="3.20000   3.20000   3.20000")
+        # waters of three atoms around what -cp holds, in its box: liquid water's 33.4 per
+        # nm³ less what the solute takes, or 216 for a structure without a box
+        cp = arg_after("-cp")
+        n_water = 216
+        if cp and cp.endswith(".gro"):
+            title, rows, box = read_gro_rows(cp)
+            n_water = max(1, int(33.4 * box[0] * box[1] * box[2]) - len(rows) // 3)
+            water = []
+            for k in range(n_water):
+                x, y, z = (0.1 * k) % box[0], (0.37 * k) % box[1], (0.61 * k) % box[2]
+                for j, name in enumerate(("OW", "HW1", "HW2")):
+                    water.append(f"{(len(rows) + k + 1) % 100000:5d}SOL  {name:>5s}"
+                                 f"{0:5d}{x + 0.05 * j:8.3f}{y:8.3f}{z:8.3f}")
+            write_gro_rows(arg_after("-o"), title, rows + water, box)
+        else:
+            write_gro(arg_after("-o"), gro_atoms(cp, 22) + 648,
+                      box="3.20000   3.20000   3.20000")
         top = arg_after("-p")
         with open(top, "a") as fh:
-            fh.write("SOL 216\n")
-        sys.stderr.write("Number of solvent molecules:    216\n")
+            fh.write(f"SOL {n_water}\n")
+        sys.stderr.write(f"Number of solvent molecules:  {n_water:5d}\n")
         return 0
 
     if sub == "genion":
@@ -657,9 +702,23 @@ def main():
         if fail == "genion":
             sys.stderr.write(f"Fatal error:\nFile input/output error:\n{arg_after('-o')}\n")
             return 1
-        # each ion replaces a three-atom water
-        write_gro(arg_after("-o"), gro_atoms(arg_after("-s"), 670) - 2 * (n_pos + n_neg),
-                  box="3.20000   3.20000   3.20000")
+        # each ion replaces a three-atom water of the run input's coordinates
+        conf = tpr_fields_of(arg_after("-s")).get("mock-conf")
+        lines = base64.b64decode(conf).decode().splitlines() if conf else []
+        rows = lines[2:2 + int(lines[1])] if lines else []
+        sol = [i for i, r in enumerate(rows) if r[5:10].strip() == group and
+               r[10:15].strip() in ("OW", "O")]
+        if rows and len(sol) >= n_pos + n_neg:
+            taken = sol[len(sol) - n_pos - n_neg:]
+            ions = [f"{0:5d}{name:<5s}{name:>5s}{0:5d}{rows[i][20:44]}"
+                    for name, i in zip([pname] * n_pos + [nname] * n_neg, taken)]
+            gone = {j for i in taken for j in (i, i + 1, i + 2)}
+            box = [float(x) for x in lines[2 + len(rows)].split()[:3]]
+            write_gro_rows(arg_after("-o"), lines[0],
+                           [r for i, r in enumerate(rows) if i not in gone] + ions, box)
+        else:
+            write_gro(arg_after("-o"), gro_atoms(arg_after("-s"), 670) - 2 * (n_pos + n_neg),
+                      box="3.20000   3.20000   3.20000")
         sys.stderr.write(f"Will try to add {n_pos} {pname} ions and {n_neg} {nname} ions.\n")
         return 0
 

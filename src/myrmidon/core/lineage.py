@@ -210,7 +210,8 @@ class Lineage:
 def kind_read(tool: str, role: str) -> str | None:
     """The kind a registered tool's contract reads under this recorded role; None for a tool
     or a parameter the contracts do not name. An entry of a mapping of kinds to files is the
-    kind it sits under (``inputs.tpr``)."""
+    kind it sits under (``inputs.tpr``); a field of a listed component is its field's kind
+    (``ligands[0].itp``)."""
     from myrmidon.core.contracts import canonical
     from myrmidon.core.tool import contract_of
 
@@ -221,7 +222,9 @@ def kind_read(tool: str, role: str) -> str | None:
     if contract.by_kind == param and "." in role:
         return canonical(role.split(".", 1)[1].split(".", 1)[0])
     if param in contract.consumes:
-        return canonical(contract.accepts(param)[0])
+        field = role.split(".", 1)[1].split(".", 1)[0] if "." in role else None
+        kinds = contract.accepts(param, field)
+        return canonical(kinds[0]) if kinds else None
     return canonical(contract.reads[param]) if param in contract.reads else None
 
 

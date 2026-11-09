@@ -1,8 +1,11 @@
-"""What system preparation reads back: the solvent residues a structure holds, and an
-output as an artifact of the study."""
+"""What system preparation reads back: the solvent a structure holds and how densely, what
+pdb2gmx decided without being asked, the run input genion reads, and an output as an
+artifact of the study."""
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
@@ -16,6 +19,10 @@ def artifact(ctx: ToolContext, path: Path, role: str) -> ArtifactRef:
 #: residue names that mean "this is already solvent". GROMACS' own water models plus the
 #: two spellings the PDB uses.
 SOLVENT_RESIDUES = frozenset({"SOL", "WAT", "HOH", "TIP3", "TIP3P", "SPC", "SPCE", "T3P"})
+
+#: water molecules per nm³ above which a box is solvated: bulk water holds about 33, and a
+#: handful of crystal waters kept in a fresh box well under 1
+SOLVATED_DENSITY = 5.0
 
 
 def count_solvent_residues(structure: Path) -> tuple[int, str]:
@@ -33,3 +40,63 @@ def count_solvent_residues(structure: Path) -> tuple[int, str]:
             name = residue
             seen.add(line[:10])
     return len(seen), name
+
+
+def water_density(structure: Path) -> tuple[int, str, float | None]:
+    """(water molecules, their name, molecules per nm³ of the box) of a .gro; the density is
+    None when the box has no volume. A triclinic box's volume is its diagonal's product."""
+    count, name = count_solvent_residues(structure)
+    try:
+        box = [float(x) for x in structure.read_text().splitlines()[-1].split()[:3]]
+    except (OSError, ValueError, IndexError):
+        return count, name, None
+    volume = box[0] * box[1] * box[2] if len(box) == 3 else 0.0
+    return count, name, (count / volume if volume > 0 else None)
+
+
+_HIS = re.compile(r"Will use (\S+) for residue (\d+)")
+_SS = re.compile(r"Linking (\w+)-(\d+) \S+ and (\w+)-(\d+) \S+")
+_TERMINUS = re.compile(r"Identified residue (\S+) as a (starting|ending) terminus")
+
+
+def pdb2gmx_decisions(text: str) -> dict[str, list[str]]:
+    """What pdb2gmx decided from its own heuristics, read from its output: each histidine's
+    tautomer (``"HIS15: HISD"``), each disulfide it linked (``"CYS6-CYS127"``), each chain's
+    termini (``"LYS1: start"``)."""
+    return {
+        "tautomers": [f"HIS{m.group(2)}: {m.group(1)}" for m in _HIS.finditer(text)],
+        "disulfides": [f"{m.group(1)}{m.group(2)}-{m.group(3)}{m.group(4)}"
+                       for m in _SS.finditer(text)],
+        "termini": [f"{m.group(1)}: {m.group(2)[:-3] if m.group(2) == 'starting' else 'end'}"
+                    for m in _TERMINUS.finditer(text)],
+    }
+
+
+def genion_run_input(ctx: ToolContext, stage: Path, coords: Path, topology: Path):
+    """(the .tpr genion reads, the files written for it, grompp's finished process). Rendered
+    from the gromacs.genion template, with its sidecar, and preprocessed by grompp, so that no
+    caller builds the scaffold by hand; the .tpr is None when grompp failed."""
+    from myrmidon.engines.gromacs.common import run_gmx
+    from myrmidon.engines.gromacs.mdp import render_mdp
+    from myrmidon.knowledge.stage import TemplateStore, flattened
+
+    store = TemplateStore.default()
+    template = store.get("gromacs.genion")
+    forms, sources = flattened(template, store)
+    # every key a plain value: genion's run input reads nothing of a stage or the system
+    values = {key: form.value for key, form in forms.items() if form.value is not None}
+    origin = {key: f"template:{template.ref}" for key in values}
+    mdp = stage / "ions.mdp"
+    mdp.write_text(render_mdp(values, origin, [
+        "written by myrmidon: the run input genion reads",
+        f"inputset: {template.id} v{template.version}"]))
+    mdp.with_name(mdp.name + ".myrmidon.json").write_text(json.dumps({
+        "inputset": template.id, "protocol_version": template.version, "renders": "mdp",
+        "values": values, "origin": origin, "overrides": {}, "invariants": [],
+        "sources": [x.model_dump(exclude_none=True) for x in sources],
+        "written_by": "genion"}, indent=1, sort_keys=True))
+    tpr = stage / "ions.tpr"
+    proc = run_gmx(ctx, ["grompp", "-f", str(mdp), "-c", str(coords), "-p", str(topology),
+                         "-o", str(tpr), "-po", str(stage / "ions_mdout.mdp")], cwd=stage)
+    ok = proc.returncode == 0 and tpr.exists()
+    return (tpr if ok else None), [(mdp, "mdp"), *([(tpr, "tpr")] if ok else [])], proc

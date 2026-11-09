@@ -1,0 +1,98 @@
+"""A simulation system built in one call from a structure and its components: topology,
+box, water, ions and index.
+
+The force field, the water model, the box and the ions are the researcher's; the engine's
+adapter runs each step on files of its own and returns every completed step's files when a
+later one fails, so the step's own tool continues from there."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field, model_validator
+
+from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.observation import Observation
+from myrmidon.core.tool import ToolContext, tool
+from myrmidon.engines.registry import adapter_with
+
+
+class ComponentIn(BaseModel):
+    structure: str = Field(description="its coordinates (.gro) in the system's frame: "
+                           "ligand_parametrize's structure")
+    itp: str = Field(description="its molecule (.itp): ligand_parametrize's, or one built "
+                     "outside (a metal centre, a cofactor)")
+    restraints: str | None = Field(
+        default=None, description="its heavy atoms' [ position_restraints ], numbered within "
+        "it: ligand_parametrize's position_restraints; null leaves it unrestrained")
+    restraints_define: str | None = Field(
+        default=None, description="the define that switches them on (default "
+        "POSRES_<MOLECULE>, as ligand_parametrize reports it)")
+
+
+#: what a component's files are read as
+COMPONENT_KINDS = {"structure": "structure", "itp": "itp", "restraints": "position_restraints"}
+
+
+class BuildParams(BaseModel):
+    structure: str | None = Field(
+        default=None, description="the polymer's structure (.pdb: structure_select's), or "
+        "with topology an already parametrised system (.gro); null builds the components "
+        "alone in the force field")
+    topology: str | None = Field(
+        default=None, description="the structure's topology when it is already parametrised "
+        "(a membrane system built outside); null runs pdb2gmx on the structure")
+    ligands: list[ComponentIn] = Field(default_factory=list,
+                                       description="the components placed beside it, in order")
+    forcefield: str | None = Field(default=None, description="force field, e.g. "
+                                   "'amber99sb-ildn'; required without topology")
+    water: str | None = Field(default=None, description="water model, e.g. 'tip3p'; required "
+                              "to solvate, null in vacuum")
+    ignore_hydrogens: bool = Field(default=False, description="pdb2gmx -ignh")
+    box_type: str | None = Field(default=None, description="cubic | triclinic | dodecahedron "
+                                 "| octahedron; null keeps the structure's box")
+    distance_nm: float | None = Field(default=None, description="solute-box distance, nm")
+    solvate: bool = Field(default=True, description="fill the box with the water model")
+    neutralize: bool = Field(default=True, description="add counter-ions to a net charge")
+    concentration_mol_l: float | None = Field(default=None, description="salt, mol/l")
+    positive_ion: str | None = Field(default=None, description="cation molecule name "
+                                     "(default: sodium as the force field's ions.itp names it)")
+    negative_ion: str | None = Field(default=None, description="anion molecule name "
+                                     "(default: chloride as the force field's ions.itp names it)")
+    output_prefix: str = Field(default="system", description="bare name of the .gro/.top")
+
+    @model_validator(mode="after")
+    def _complete(self) -> BuildParams:
+        if self.structure is None and not self.ligands:
+            raise ValueError("give a structure, ligands, or both")
+        if self.topology is None and self.forcefield is None:
+            raise ValueError("give forcefield: without a topology the system is parametrised "
+                             "in it")
+        if self.topology is not None:
+            if self.structure is None or not self.structure.endswith(".gro"):
+                raise ValueError("a topology describes a structure: give that .gro")
+            if self.forcefield is not None:
+                raise ValueError("the topology names its force field; leave forcefield unset")
+        if (self.box_type is None) != (self.distance_nm is None):
+            raise ValueError("give box_type and distance_nm together")
+        if self.solvate and self.box_type is None and self.topology is None:
+            raise ValueError("a box to solvate: give box_type and distance_nm")
+        if self.solvate and self.water is None:
+            raise ValueError("name the water model to solvate with")
+        return self
+
+
+@tool(
+    "system_build",
+    description="Build a simulation system in one call: topology (pdb2gmx, or the one given), "
+                "components placed, box, water, ions, index. Returns the final files, net charge "
+                "and subsystems; on a failure, every completed step's files and the failing log.",
+    tags={"prep"},
+    contract=Contract(consumes={"structure": "structure", "topology": "topology",
+                                "ligands": COMPONENT_KINDS},
+                      produces=(Produces("structure"), Produces("topology"),
+                                Produces("index"))),
+)
+def system_build(ctx: ToolContext, params: BuildParams) -> Observation:
+    engine = adapter_with("build_system")
+    if engine is None:
+        return Observation(ok=False, summary="no engine here builds a simulation system")
+    return engine.build_system(ctx, params)

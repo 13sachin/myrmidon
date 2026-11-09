@@ -254,6 +254,10 @@ class SystemProfile(BaseModel):
     # topology 1-based resid -> deposited label "A:MET1", saved when numbering shifts
     residue_offset_examples: list[str] = Field(default_factory=list)
     has_residue_offset: bool = False
+    # what pdb2gmx decided by its own heuristics: "HIS15: HISD", "CYS6-CYS127", "LYS1: start"
+    tautomers: list[str] = Field(default_factory=list)
+    disulfides: list[str] = Field(default_factory=list)
+    termini: list[str] = Field(default_factory=list)
 
 
 def _coords(line: str) -> tuple[float, float, float] | None:

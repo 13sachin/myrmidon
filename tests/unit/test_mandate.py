@@ -617,6 +617,52 @@ def test_a_file_the_topology_includes_is_the_system_and_an_input(ws_ctx, complex
 
 
 
+# (where a component system_build places comes from, whether the built system descends
+# from the deposit): each file of a listed component is read as its kind, so a molecule file
+# no recorded call made from the deposit is outside the system, as a structure would be
+DESCENTS = [("parametrised", True), ("brought from elsewhere", False)]
+
+
+@pytest.mark.parametrize("itp,descends", DESCENTS)
+def test_a_built_system_descends_from_the_deposit_through_each_component(ws_ctx, itp,
+                                                                         descends):
+    from tests.conftest import NVT_STAGE, approved_study
+    from tests.unit.test_gromacs_tools import LIGAND_FIXTURES
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import lineage
+
+    ws = ws_ctx.workspace
+    deposit = ws.stage("fetch") / "3htb.pdb"
+    deposit.write_text((LIGAND_FIXTURES / "3htb_excerpt.pdb").read_text())
+    sel = REGISTRY.call("structure_select", ws_ctx, {"structure": ws.relpath(deposit),
+                                                     "chains": ["A"], "ligand": "JZ4"})
+    par = REGISTRY.call("ligand_parametrize", ws_ctx, {
+        "structure": sel.artifacts[1].path, "net_charge": 0, "hydrogens": "add_by_valence",
+        "atom_types": "gaff2", "charge_method": "bcc"})
+    made = {a.role: a.path for a in par.artifacts}
+    if itp == "brought from elsewhere":
+        brought = ws.stage("input") / "jz4.itp"
+        brought.write_text("; written by hand\n" + ws.resolve(made["itp"]).read_text())
+        made["itp"] = ws.relpath(brought)
+    built = REGISTRY.call("system_build", ws_ctx, {
+        "structure": sel.artifacts[0].path, "forcefield": "amber99sb-ildn", "water": "tip3p",
+        "box_type": "cubic", "distance_nm": 1.0, "ligands": [{
+            "structure": made["structure"], "itp": made["itp"],
+            "restraints": made["position_restraints"]}]})
+    assert built.ok, built.summary
+    gro = ws.resolve(built.structure)
+    found = lineage(ws).fits(built.structure, sha256_file(gro), "structure",
+                             {sha256_file(deposit)})
+    assert found.ok is descends
+    assert descends or found.chain[-1] == (made["itp"], "itp")
+    if descends:  # and a mandate over the built system runs on it
+        approved_study(ws_ctx, built.structure, built.topology, [NVT_STAGE])
+        assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
+        preview = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
+        assert preview.ok, preview.summary
+
+
 # (what the call writes, what the written mandate holds): priced on this machine; the
 # subsystems and the force field's method read from the topology when left unstated; a
 # Hamiltonian in one word, a residue range however spelled, a ligand numbered as the

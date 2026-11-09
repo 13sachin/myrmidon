@@ -20,7 +20,13 @@ from myrmidon.engines.gromacs.common import (
     stage_topology,
     tail,
 )
-from myrmidon.engines.gromacs.prep import artifact, count_solvent_residues
+from myrmidon.engines.gromacs.prep import (
+    SOLVATED_DENSITY,
+    artifact,
+    genion_run_input,
+    pdb2gmx_decisions,
+    water_density,
+)
 from myrmidon.engines.inputs import require_input, resolve_in_ws, stage_output
 
 #: GROMACS' two wordings for a structure file with no atom records
@@ -101,6 +107,7 @@ def gmx_pdb2gmx(ctx: ToolContext, params: Pdb2gmxParams) -> Observation:
         forcefield=params.forcefield,
         restraint_defines=defines_list,
         tc_grps=tc_fact.value,
+        **pdb2gmx_decisions(proc.stdout + proc.stderr),
     )
     return Observation(
         ok=True,
@@ -202,11 +209,12 @@ def solvate_gate(ctx: ToolContext, params: SolvateParams):
     if missing:
         return [missing], checked
     checked.append("already_solvated")
-    count, residue = count_solvent_residues(structure)
-    if count:
+    count, residue, density = water_density(structure)
+    if density is not None and density > SOLVATED_DENSITY:
         warnings.append(Finding(
             id="SOLVATE_ALREADY_SOLVATED",
-            message=f"{params.structure} already holds {count} {residue} molecule(s): "
+            message=f"{params.structure} already holds {count} {residue} molecules, "
+            f"{density:.1f} per nm³ of its box: "
             "solvating it again wraps a second shell around a solvated box and the "
             "system is not the one you meant. The entry to a solvation is the "
             "bare solute; an equilibrated box is some earlier stage's output.",
@@ -384,38 +392,14 @@ def gmx_genion(ctx: ToolContext, params: GenionParams) -> Observation:
 
 
 def _genion_run_input(ctx: ToolContext, stage: Path, structure: str, topology: Path):
-    """(the .tpr genion reads, its artifacts, a failed observation or None). Rendered from
-    the gromacs.genion template, with its sidecar, and preprocessed by grompp, so that no
-    caller has to build the scaffold by hand."""
-    import json
-
-    from myrmidon.engines.gromacs.mdp import render_mdp
+    """(the .tpr genion reads, its artifacts, a failed observation or None)."""
     from myrmidon.engines.gromacs.run import grompp_warnings
-    from myrmidon.knowledge.stage import TemplateStore, flattened
 
-    store = TemplateStore.default()
-    template = store.get("gromacs.genion")
-    forms, sources = flattened(template, store)
-    # every key a plain value: genion's run input reads nothing of a stage or the system
-    values = {key: form.value for key, form in forms.items() if form.value is not None}
-    origin = {key: f"template:{template.ref}" for key in values}
-    mdp = stage / "ions.mdp"
-    mdp.write_text(render_mdp(values, origin, [
-        "written by myrmidon gmx_genion: the run input genion reads",
-        f"inputset: {template.id} v{template.version}"]))
-    mdp.with_name(mdp.name + ".myrmidon.json").write_text(json.dumps({
-        "inputset": template.id, "protocol_version": template.version, "renders": "mdp",
-        "values": values, "origin": origin, "overrides": {}, "invariants": [],
-        "sources": [x.model_dump(exclude_none=True) for x in sources],
-        "written_by": "gmx_genion"}, indent=1, sort_keys=True))
-    coords = resolve_in_ws(ctx, structure)
-    tpr = stage / "ions.tpr"
-    proc = run_gmx(ctx, ["grompp", "-f", str(mdp), "-c", str(coords), "-p", str(topology),
-                         "-o", str(tpr), "-po", str(stage / "ions_mdout.mdp")], cwd=stage)
-    if proc.returncode != 0 or not tpr.exists():
+    tpr, files, proc = genion_run_input(ctx, stage, resolve_in_ws(ctx, structure), topology)
+    if tpr is None:
         return None, [], Observation(
             ok=False, summary=f"grompp could not make genion's run input from {structure} "
             f"and {ctx.workspace.relpath(topology)} (exit {proc.returncode}) — see log tail",
             command=list(proc.args), findings=grompp_warnings(proc.stderr),
             log_tail=tail(proc.stderr, 30))
-    return tpr, [artifact(ctx, mdp, "mdp"), artifact(ctx, tpr, "tpr")], None
+    return tpr, [artifact(ctx, path, role) for path, role in files], None

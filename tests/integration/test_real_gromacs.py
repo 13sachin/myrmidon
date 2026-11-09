@@ -164,3 +164,54 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
     commands = " ".join(" ".join(ev.command) for ev in events if ev.command)
     for fragment in ("pdb2gmx", "solvate", "genion", "grompp", "mdrun"):
         assert fragment in commands
+
+
+LIGAND = Path(__file__).parent.parent / "fixtures" / "ligand" / "3htb_excerpt.pdb"
+
+
+@pytest.mark.parametrize("system", ["trp-cage", "complex"])
+def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
+    """One system_build on the real engines: pdb2gmx's decisions read back, the ligand's own
+    restraints placed, water, counter-ions, the index's solute and solvent partitioning the
+    system, and a run input grompp compiles from it."""
+    ctx = real_ctx
+    call(ctx, "study_create", name=f"build-{system}", description="integration test")
+    ws = ctx.workspace
+    fetched = ws.stage("fetch") / "deposit.pdb"
+    shutil.copy(FIXTURE if system == "trp-cage" else LIGAND, fetched)
+    params = {"structure": ws.relpath(fetched), "forcefield": "amber99sb-ildn",
+              "water": "tip3p", "box_type": "dodecahedron", "distance_nm": 1.0,
+              "ignore_hydrogens": True}
+    if system == "complex":
+        if not ctx.engines.get("acpype") or not ctx.engines["acpype"].available:
+            pytest.skip("acpype is not here")
+        sel = call(ctx, "structure_select", structure=ws.relpath(fetched), chains=["A"],
+                   ligand="JZ4")
+        par = call(ctx, "ligand_parametrize", structure=sel.artifacts[1].path, net_charge=0,
+                   hydrogens="add_by_valence", atom_types="gaff2", charge_method="bcc")
+        assert par.restrained_atoms == 10
+        made = {a.role: a.path for a in par.artifacts}
+        params.update(structure=sel.artifacts[0].path, ligands=[{
+            "structure": made["structure"], "itp": made["itp"],
+            "restraints": made["position_restraints"]}])
+    built = call(ctx, "system_build", **params)
+    assert built.net_charge == pytest.approx(0.0, abs=1e-3)
+    if system == "trp-cage":
+        assert built.n_ions_negative == 1  # one Cl- neutralizes the +1
+        assert built.system_profile["termini"] == ["ASN1: start", "SER20: end"]
+    else:
+        assert "-DPOSRES_JZ4" in built.system_profile["restraint_defines"]
+    # coupled as the solute and its solvent: two groups that partition the system
+    from myrmidon.engines.gromacs.index import ndx_groups
+
+    groups = dict(ndx_groups(ws.resolve(built.index).read_text()))
+    solute, solvent = built.system_profile["tc_grps"].split()
+    assert solvent == "Water_and_ions"
+    assert sorted(groups[solute] + groups[solvent]) == list(range(1, built.n_atoms + 1))
+
+    approve_mandate(
+        ctx, f"Minimize the built {system}", 16.0,
+        stages=[{"name": "em", "kind": "minimize", "steps": 100}],
+        structure=built.structure, topology=built.topology)
+    prepared = call(ctx, "stage_prepare", stage="em")
+    assert "tpr" in prepared.files

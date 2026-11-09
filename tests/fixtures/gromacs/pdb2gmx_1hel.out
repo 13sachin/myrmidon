@@ -1,0 +1,57 @@
+# gmx_mpi_d pdb2gmx -f 1hel_chainA.pdb -ff amber99sb-ildn -water tip3p -ignh, GROMACS 2021.6, the lines a parser reads
+Processing chain 1 'A' (1001 atoms, 129 residues)
+Analysing hydrogen-bonding network for automated assignment of histidine
+ protonation. 213 donors and 184 acceptors were found.
+There are 262 hydrogen bonds
+Will use HISD for residue 15
+
+Identified residue LYS1 as a starting terminus.
+
+Identified residue LEU129 as a ending terminus.
+8 out of 8 lines of specbond.dat converted successfully
+Special Atom Distance matrix:
+                    CYS6   MET12   HIS15   CYS30   CYS64   CYS76   CYS80
+                    SG48    SD87  NE2118   SG238   SG513   SG601   SG630
+   MET12    SD87   1.161
+   HIS15  NE2118   1.768   1.024
+   CYS30   SG238   1.428   1.064   2.083
+   CYS64   SG513   2.832   1.790   1.772   2.232
+   CYS76   SG601   2.715   1.568   1.455   2.145   0.764
+   CYS80   SG630   2.960   1.949   1.899   2.383   0.200   0.940
+   CYS94   SG724   2.548   1.409   1.367   1.983   0.670   0.209   0.860
+  MET105   SD799   1.819   0.907   1.693   0.885   1.845   1.495   2.033
+  CYS115   SG889   1.608   1.100   2.095   0.211   2.101   2.017   2.254
+  CYS127   SG981   0.199   1.069   1.722   1.331   2.796   2.634   2.935
+                   CYS94  MET105  CYS115
+                   SG724   SD799   SG889
+  MET105   SD799   1.389
+  CYS115   SG889   1.859   0.782
+  CYS127   SG981   2.474   1.675   1.509
+Linking CYS-6 SG-48 and CYS-127 SG-981...
+Linking CYS-30 SG-238 and CYS-115 SG-889...
+Linking CYS-64 SG-513 and CYS-80 SG-630...
+Linking CYS-76 SG-601 and CYS-94 SG-724...
+
+Checking for duplicate atoms....
+
+Generating any missing hydrogen atoms and/or adding termini.
+
+Now there are 129 residues with 1960 atoms
+
+Making bonds...
+
+Number of bonds was 1985, now 1984
+
+Generating angles, dihedrals and pairs...
+Before cleaning: 5142 pairs
+Before cleaning: 5454 dihedrals
+Keeping all generated dihedrals
+
+Making cmap torsions...
+
+There are 5454 dihedrals,  426 impropers, 3547 angles
+          5106 pairs,     1984 bonds and     0 virtual sites
+
+Total mass 14313.332 a.m.u.
+
+Total charge 8.000 e

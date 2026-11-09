@@ -1,16 +1,73 @@
-"""A ligand's atom types split from its molecule, and its coordinates placed after the
-protein's: the topology and coordinate edits a protein–ligand complex is assembled from."""
+"""Components placed into a system: one coordinate file and one topology.
+
+grompp reads a topology top to bottom: every ``[ atomtypes ]`` before the first
+``[ moleculetype ]``, a molecule's position restraints inside its own moleculetype, and the
+``[ molecules ]`` rows in the order the coordinates lay the atoms out. A component's .itp as
+acpype writes it opens with its own ``[ atomtypes ]``, so including it where the molecule
+belongs puts atom types after the host's moleculetype, which grompp refuses. The assembly
+splits each component's atom types from its molecule, keeps one row per atom-type name
+(two components of one family define the same types with the same numbers; a name with two
+parameter sets is refused), checks that each component was built for the force field's
+combination rule and fudge factors, places each where grompp reads it, and appends the
+components' coordinates after the host's."""
 
 from __future__ import annotations
 
+import math
 import re
+import shutil
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.gromacs.itp import (
+    expanded_topology,
+    itp_rows,
+    molecule_layout,
+    parse_itp_atoms,
+)
 
 _SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
 _FORCEFIELD_INCLUDE = re.compile(r'^\s*#include\s+"[^"]*forcefield\.itp"')
 _FF_INCLUDE = re.compile(r'^\s*#include\s+"[^"/]+\.ff/[^"]+"')
+
+
+@dataclass
+class Component:
+    """One component's files, and how a finding names it (``ligands[1]``)."""
+
+    structure: Path
+    itp: Path
+    restraints: Path | None = None
+    define: str | None = None  # None: POSRES_<MOLECULE>
+    label: str = "ligand"
+
+
+@dataclass
+class Placed:
+    molecule: str
+    atoms: int
+    restrained: int
+    define: str | None
+    #: whether its [ defaults ] were compared with the force field's
+    convention_checked: bool
+
+
+@dataclass
+class Assembly:
+    gro: Path
+    top: Path
+    placed: list[Placed]
+    host_atoms: int
+    n_atoms: int
+    net_charge: float | None
+    unresolved: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Refusal:
+    summary: str
+    findings: list[Finding]
 
 
 def split_atomtypes(text: str) -> tuple[str, str]:
@@ -25,25 +82,32 @@ def split_atomtypes(text: str) -> tuple[str, str]:
     return "\n".join(types).strip() + "\n", "\n".join(rest).strip() + "\n"
 
 
-def place_ligand(top: str, molecule: str, types_itp: str, mol_itp: str,
-                 posre_itp: str | None, define: str) -> str | None:
-    """The topology with the ligand's atom types after the force field, its molecule
-    before the first force-field include that follows (water, ions) or ``[ system ]``,
-    and one copy at the end of ``[ molecules ]``; None when it has no force field include."""
+def place_components(top: str, types_itp: str | None,
+                     blocks: list[tuple[str, str, str | None, str]]) -> str | None:
+    """The topology with the components' atom types after the force field, each molecule
+    (``(molecule, its .itp, its restraints' .itp or None, their define)``) before the first
+    force-field include that follows (water, ions) or ``[ system ]``, and one copy of each at
+    the end of ``[ molecules ]``, in order; None when it has no force field include."""
     lines = top.splitlines()
     ff = next((i for i, ln in enumerate(lines) if _FORCEFIELD_INCLUDE.match(ln)), None)
     if ff is None:
         return None
-    lines[ff + 1:ff + 1] = ["", "; ligand atom types: before any moleculetype",
-                            f'#include "{types_itp}"']
-    at = next((i for i, ln in enumerate(lines) if i > ff + 3 and (
+    after = ff + 1
+    if types_itp:
+        lines[after:after] = ["", "; component atom types: before any moleculetype",
+                              f'#include "{types_itp}"']
+        after += 3
+    at = next((i for i, ln in enumerate(lines) if i >= after and (
         _FF_INCLUDE.match(ln) or (_SECTION.match(ln) and "system" in ln.lower()))), len(lines))
-    while at > 0 and lines[at - 1].lstrip().startswith(";"):
+    while at > after and lines[at - 1].lstrip().startswith(";"):
         at -= 1  # keep the next block's comment with it
-    block = ["; Include ligand topology", f'#include "{mol_itp}"']
-    if posre_itp:
-        block += [f"#ifdef {define}", f'#include "{posre_itp}"', "#endif"]
-    lines[at:at] = [*block, ""]
+    placed: list[str] = []
+    for molecule, mol_itp, posre_itp, define in blocks:
+        placed += [f"; Include {molecule} topology", f'#include "{mol_itp}"']
+        if posre_itp:
+            placed += [f"#ifdef {define}", f'#include "{posre_itp}"', "#endif"]
+        placed.append("")
+    lines[at:at] = placed
     section = None
     last = len(lines) - 1
     for i, ln in enumerate(lines):
@@ -52,7 +116,7 @@ def place_ligand(top: str, molecule: str, types_itp: str, mol_itp: str,
             section = m.group(1).lower()
         elif section == "molecules" and ln.split(";")[0].strip():
             last = i
-    lines.insert(last + 1, f"{molecule:<20}1")
+    lines[last + 1:last + 1] = [f"{molecule:<20}1" for molecule, _, _, _ in blocks]
     return "\n".join(lines) + "\n"
 
 
@@ -69,3 +133,169 @@ def read_gro(path: Path) -> tuple[str, list[str], str]:
     lines = path.read_text().splitlines()
     n = int(lines[1].strip())
     return lines[0], lines[2:2 + n], lines[2 + n]
+
+
+def defaults_of(text: str) -> list[str] | None:
+    """The ``[ defaults ]`` row of a topology: nbfunc, comb-rule, gen-pairs, fudgeLJ,
+    fudgeQQ; None when it states none."""
+    return next((f for _, s, f in itp_rows(text) if s == "defaults" and len(f) >= 2), None)
+
+
+def same_defaults(a: list[str], b: list[str]) -> bool:
+    """Whether two ``[ defaults ]`` rows state one convention: the integers equal, the
+    fudge factors to three decimals (0.8333 and 0.8333333333 are one)."""
+    pad = ["1", "1", "no", "1.0", "1.0"]
+    a, b = (list(x) + pad[len(x):] for x in (a, b))
+    try:
+        return (int(a[0]), int(a[1]), a[2].lower()) == (int(b[0]), int(b[1]), b[2].lower()) \
+            and all(math.isclose(float(x), float(y), abs_tol=1e-3) for x, y in
+                    zip(a[3:5], b[3:5], strict=True))
+    except ValueError:
+        return a[:5] == b[:5]
+
+
+def _same_type(a: list[str], b: list[str]) -> bool:
+    """Whether two ``[ atomtypes ]`` rows give one type the same Lennard-Jones numbers."""
+    try:
+        return all(math.isclose(float(x), float(y), rel_tol=1e-4, abs_tol=1e-9)
+                   for x, y in zip(a[-2:], b[-2:], strict=True))
+    except ValueError:
+        return a[-2:] == b[-2:]
+
+
+def assemble(host_gro: Path | None, host_top: Path, components: list[Component], stage: Path,
+             prefix: str, search: tuple[Path, ...]) -> Assembly | Refusal:
+    """The host (a polymer's coordinates and topology, or a force field's alone) with each
+    component placed in order: ``<prefix>.gro`` and ``<prefix>.top`` in ``stage``, beside
+    each component's molecule, restraints and the atom types they bring."""
+    host_text, _ = expanded_topology(host_top, search)
+    taken = set(parse_itp_atoms(host_text)) | {
+        f[0] for _, s, f in itp_rows(host_text) if s == "moleculetype" and f}
+    ff_types = {f[0]: f for _, s, f in itp_rows(host_text) if s == "atomtypes"}
+    ff_defaults = defaults_of(host_text)
+    kept_types: dict[str, list[str]] = {}
+    type_rows: list[str] = []
+    blocks: list[tuple[str, str, str | None, str]] = []
+    placed: list[Placed] = []
+    coords: list[tuple[str, list[str]]] = []
+
+    for c in components:
+        itp_text = c.itp.read_text(errors="replace")
+        if "defaults" in {s for _, s, _ in itp_rows(itp_text)}:
+            return Refusal(f"{c.label}'s .itp defines [ defaults ]", [itp_block(
+                "COMPLEX_LIGAND_DEFAULTS",
+                f"{c.itp.name} ({c.label}) carries a [ defaults ] section, which only the "
+                "force field states once; give the molecule's .itp, not a whole topology",
+                [c.label])])
+        molecules = parse_itp_atoms(itp_text)
+        if len(molecules) != 1:
+            return Refusal(f"{c.itp.name} defines {len(molecules)} molecules", [itp_block(
+                "COMPLEX_LIGAND_NOT_ONE_MOLECULE",
+                f"{c.itp.name} ({c.label}) defines {sorted(molecules)}; a component is one "
+                "moleculetype", [c.label])])
+        molecule, itp_atoms = next(iter(molecules.items()))
+        if molecule in taken:
+            return Refusal(f"a moleculetype {molecule} is already defined", [itp_block(
+                "COMPLEX_MOLECULE_NAME_TAKEN",
+                f"a moleculetype {molecule!r} is already in the system; {c.label} needs a "
+                "name of its own (ligand_parametrize's name)", [c.label])])
+        taken.add(molecule)
+        clashes = []
+        for _, s, f in itp_rows(itp_text):
+            if s != "atomtypes" or not f:
+                continue
+            known = ff_types.get(f[0]) or kept_types.get(f[0])
+            if known is None:
+                kept_types[f[0]] = f
+                type_rows.append(" ".join(f))
+            elif not _same_type(known, f):
+                clashes.append(f[0])
+        if clashes:
+            return Refusal(f"{c.label} redefines atom types {sorted(set(clashes))}", [itp_block(
+                "COMPLEX_ATOMTYPE_CONFLICT",
+                f"atom types {sorted(set(clashes))} of {c.itp.name} ({c.label}) are defined "
+                "with other parameters by the force field or another component; grompp keeps "
+                "one definition for every molecule")])
+        sibling = c.itp.with_suffix(".top")
+        own = defaults_of(sibling.read_text(errors="replace")) if sibling.is_file() else None
+        if own is not None and ff_defaults is not None and not same_defaults(own, ff_defaults):
+            return Refusal(f"{c.label} was built for another convention", [itp_block(
+                "COMPLEX_DEFAULTS_MISMATCH",
+                f"{sibling.name} states [ defaults ] {' '.join(own[:5])}, and the force field "
+                f"{' '.join(ff_defaults[:5])}: {molecule} was parametrised for another "
+                "combination rule or 1-4 scaling, and one topology has one", [c.label])])
+        _, lines, _ = read_gro(c.structure)
+        gro_names = [ln[10:15].strip() for ln in lines]
+        itp_names = [a["name"] for a in itp_atoms]
+        if gro_names != itp_names:
+            pairs = enumerate(zip(gro_names, itp_names, strict=False))
+            first = next((i for i, (a, b) in pairs if a != b),
+                         min(len(gro_names), len(itp_names)))
+            return Refusal(f"{c.label}'s coordinates and its .itp list different atoms",
+                           [itp_block(
+                               "COMPLEX_LIGAND_ATOM_ORDER",
+                               f"{c.structure.name} has {len(gro_names)} atoms and "
+                               f"{c.itp.name} {len(itp_names)}; they first differ at atom "
+                               f"{first + 1}: the coordinates must be the ones the .itp was "
+                               "written with", [c.label])])
+        restrained: list[int] = []
+        if c.restraints is not None:
+            restrained = [int(f[0]) for _, s, f in itp_rows(c.restraints.read_text())
+                          if s == "position_restraints" and f[0].isdigit()]
+            if not restrained or max(restrained) > len(itp_atoms):
+                return Refusal(f"{c.label}'s restraints are not numbered within it", [itp_block(
+                    "COMPLEX_RESTRAINTS_OUT_OF_RANGE",
+                    f"{c.restraints.name} restrains atoms up to {max(restrained, default=0)}, "
+                    f"and {molecule} has {len(itp_atoms)}; restraints are numbered from the "
+                    "molecule's first atom", [c.label])])
+        define = c.define or f"POSRES_{molecule.upper()}"
+        _, mol_text = split_atomtypes(itp_text)
+        (stage / f"{molecule}.itp").write_text(mol_text)
+        posre = None
+        if c.restraints is not None:
+            posre = f"posre_{molecule}.itp"
+            if c.restraints.resolve() != (stage / posre).resolve():
+                shutil.copy(c.restraints, stage / posre)
+        blocks.append((molecule, f"{molecule}.itp", posre, define))
+        placed.append(Placed(molecule, len(lines), len(restrained),
+                             define if restrained else None,
+                             own is not None and ff_defaults is not None))
+        coords.append((molecule, lines))
+
+    types_itp = None
+    if type_rows:
+        types_itp = f"{prefix}_atomtypes.itp"
+        (stage / types_itp).write_text(
+            "[ atomtypes ]\n;name   bond_type     mass     charge   ptype   sigma   epsilon\n"
+            + "\n".join(type_rows) + "\n")
+    text = place_components(host_top.read_text(errors="replace"), types_itp, blocks)
+    if text is None:
+        return Refusal(f"{host_top.name} includes no forcefield.itp", [itp_block(
+            "COMPLEX_NO_FORCEFIELD_INCLUDE",
+            f"{host_top.name} has no #include of a force field's forcefield.itp, after which "
+            "the components' atom types go", ["topology"])])
+    top = stage / f"{prefix}.top"
+    top.write_text(text)
+
+    if host_gro is not None:
+        title, rows, box = read_gro(host_gro)
+    else:
+        title, rows, box = "", [], read_gro(components[0].structure)[2]
+    host_atoms = len(rows)
+    merged = list(rows)
+    resnr = int(rows[-1][:5]) if rows else 0
+    for _, lines in coords:
+        resnr += 1
+        merged += [gro_line(ln, resnr, len(merged) + i + 1) for i, ln in enumerate(lines)]
+    gro = stage / f"{prefix}.gro"
+    names = " + ".join(m for m, _ in coords)
+    gro.write_text("\n".join([f"{title.strip()} + {names}".strip(" +"), f"{len(merged):5d}",
+                              *merged, box]) + "\n")
+
+    written, unresolved = expanded_topology(top, search)
+    charges = {m: sum(a["charge"] for a in atoms)
+               for m, atoms in parse_itp_atoms(written).items()}
+    layout = molecule_layout(written)
+    net = (round(sum(n * charges[m] for m, n, _ in layout), 4)
+           if all(m in charges for m, _, _ in layout) else None)
+    return Assembly(gro, top, placed, host_atoms, len(merged), net, unresolved)
