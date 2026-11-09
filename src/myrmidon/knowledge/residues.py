@@ -40,3 +40,9 @@ def protonation_variant(old: str, new: str) -> bool:
     one force-field family: a rename, not a mutation."""
     old, new = old.upper(), new.upper()
     return old != new and any({old, new} <= names for names in _protonation_families())
+
+
+def solvent_template(water: str) -> str:
+    """The solvent coordinate file a box is filled with for this water model."""
+    table = yaml.safe_load(FILE.read_text()).get("solvent_templates", {})
+    return table.get(water.lower(), table.get("three_site", "spc216.gro"))

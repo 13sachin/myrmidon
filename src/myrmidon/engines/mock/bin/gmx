@@ -101,6 +101,14 @@ RESIDUE_CHARGE = {"LYS": 1, "ARG": 1, "ASP": -1, "GLU": -1, "HIP": 1, "HSP": 1, 
                   "CYM": -1}
 
 
+def kept_waters(path):
+    """The water residues a structure holds, which pdb2gmx writes as the water model's."""
+    if not path or not path.endswith(".pdb"):
+        return 0
+    return len({ln[17:27] for ln in open(path, errors="replace")
+                if ln.startswith(("ATOM", "HETATM")) and ln[17:20] in ("HOH", "WAT")})
+
+
 def pdb2gmx_decisions(path):
     """What pdb2gmx prints of its own choices, in GROMACS 2021.6's words
     (tests/fixtures/gromacs/pdb2gmx_1hel.out): a tautomer for each residue named HIS, each
@@ -115,11 +123,14 @@ def pdb2gmx_decisions(path):
             sg.append((num, int(ln[6:11]),
                        tuple(float(ln[i:i + 8]) for i in (30, 38, 46))))
     out = []
-    for residues in chains.values():
+    for k, (chain, residues) in enumerate(chains.items(), start=1):
+        out.append(f"Processing chain {k} '{chain}' ({len(residues)} residues)")
         out += [f"Will use HISD for residue {n}" for n, r in residues.items() if r == "HIS"]
         first, last = min(residues), max(residues)
         out += [f"Identified residue {residues[first]}{first} as a starting terminus.",
                 f"Identified residue {residues[last]}{last} as a ending terminus."]
+        q = sum(RESIDUE_CHARGE.get(r, 0) for r in residues.values())
+        out.append(f"Total charge {q:.3f} e")
     for i, (n1, s1, x1) in enumerate(sg):
         for n2, s2, x2 in sg[i + 1:]:
             if math.dist(x1, x2) < 2.5:
@@ -660,11 +671,17 @@ def main():
                    "[ moleculetype ]\nProtein_chain_A 3\n\n"
                    f'; Include water topology\n#include "{ff}.ff/{water}.itp"\n\n'
                    f'; Include topology for ions\n#include "{ff}.ff/ions.itp"\n\n'
-                   "[ system ]\nMock\n\n[ molecules ]\nProtein_chain_A 1\n")
+                   "[ system ]\nMock\n\n[ molecules ]\nProtein_chain_A 1\n"
+                   # crystal waters kept after the polymer, as the water model's molecule
+                   + (f"SOL {kept_waters(src)}\n" if kept_waters(src) else ""))
+        # each chain's total as it is processed; over the system when there are several
         decided = pdb2gmx_decisions(src) if src and src.endswith(".pdb") else []
         print("\n".join(decided))
-        print(f"Now there are {n_res} residues with {n_atoms} atoms\n\n"
-              f"Total charge {charge:.3f} e\n\nWriting topology")
+        n_chains = sum(ln.startswith("Processing chain") for ln in decided)
+        print(f"Now there are {n_res} residues with {n_atoms} atoms\n")
+        print(f"Total charge in system {charge:.3f} e" if n_chains > 1
+              else f"Total charge {charge:.3f} e" if not n_chains else "")
+        print("Writing topology")
         return 0
 
     if sub == "editconf":
@@ -709,6 +726,15 @@ def main():
         top = arg_after("-p")
         pname, nname = arg_after("-pname", "NA"), arg_after("-nname", "CL")
         group = sys.stdin.readline().strip() or "SOL"
+        # without an index, the group is every molecule of that name: genion refuses one
+        # whose [ molecules ] rows another molecule interrupts
+        rows = [ln.split(";")[0].split() for ln in open(top)] if top and \
+            os.path.exists(top) else []
+        rows = [r[0] for r in rows if len(r) == 2 and r[1].isdigit()]
+        named = [i for i, r in enumerate(rows) if r == group]
+        if arg_after("-n") is None and named and named[-1] - named[0] + 1 != len(named):
+            sys.stderr.write(f"Fatal error:\nThe solvent group {group} is not continuous\n")
+            return 1
         q = round(mock_net_charge(top)) if "-neutral" in sys.argv else 0
         n_pos, n_neg = max(0, -q), max(0, q)
         if top and os.path.exists(top):

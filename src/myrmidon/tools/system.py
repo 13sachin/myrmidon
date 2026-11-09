@@ -7,7 +7,7 @@ later one fails, so the step's own tool continues from there."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation
@@ -58,6 +58,11 @@ class BuildParams(BaseModel):
     negative_ion: str | None = Field(default=None, description="anion molecule name "
                                      "(default: chloride as the force field's ions.itp names it)")
     output_prefix: str = Field(default="system", description="bare name of the .gro/.top")
+
+    @field_validator("water")
+    @classmethod
+    def _no_water(cls, water: str | None) -> str | None:
+        return None if water is None or water.lower() == "none" else water
 
     @model_validator(mode="after")
     def _complete(self) -> BuildParams:

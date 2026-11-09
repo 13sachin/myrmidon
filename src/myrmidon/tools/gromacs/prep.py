@@ -24,6 +24,7 @@ from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
     artifact,
     genion_run_input,
+    pdb2gmx_charge,
     pdb2gmx_decisions,
     water_density,
 )
@@ -90,10 +91,7 @@ def gmx_pdb2gmx(ctx: ToolContext, params: Pdb2gmxParams) -> Observation:
             findings=advisory,
         )
     n_atoms, box = read_gro_info(gro)
-    charge = None
-    m = re.search(r"[Tt]otal charge(?: in system)?\s*[:=]?\s*(-?[\d.]+)", proc.stderr + proc.stdout)
-    if m:
-        charge = float(m.group(1))
+    charge = pdb2gmx_charge(proc.stderr + proc.stdout)
     from myrmidon.engines.gromacs.system import coupling_groups, restraint_defines
     from myrmidon.engines.structure import SystemProfile
 
@@ -295,7 +293,11 @@ class GenionParams(BaseModel):
     )
     positive_ion: str = Field(default="NA")
     negative_ion: str = Field(default="CL")
-    replace_group: str = Field(default="SOL")
+    replace_group: str = Field(default="SOL", description="the group of solvent molecules "
+                               "replaced, named as the molecule [ molecules ] lists them")
+    index: str | None = Field(default=None, description="an index holding replace_group, "
+                              "when it is not a default group (the bulk water apart from "
+                              "crystal waters kept before a ligand)")
 
     @model_validator(mode="after")
     def _one_input(self) -> GenionParams:
@@ -314,7 +316,7 @@ class GenionParams(BaseModel):
     tags={"gromacs", "prep"},
     requires={"gromacs"},
     contract=Contract(consumes={"tpr": "tpr", "structure": "structure",
-                                "topology": "topology"},
+                                "topology": "topology", "index": "index"},
                       produces=(Produces("structure"),
                                 Produces("topology"))),
 )
@@ -340,6 +342,8 @@ def gmx_genion(ctx: ToolContext, params: GenionParams) -> Observation:
         args.append("-neutral")
     if params.concentration_mol_l is not None:
         args += ["-conc", str(params.concentration_mol_l)]
+    if params.index:
+        args += ["-n", str(resolve_in_ws(ctx, params.index))]
     proc = run_gmx(ctx, args, cwd=stage, stdin=params.replace_group + "\n")
     command = list(proc.args)
     if proc.returncode != 0 or not out.exists():

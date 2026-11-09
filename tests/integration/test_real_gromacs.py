@@ -170,7 +170,7 @@ LIGAND = Path(__file__).parent.parent / "fixtures" / "ligand" / "3htb_excerpt.pd
 MUTANT = Path(__file__).parent.parent / "fixtures" / "structure" / "1hel_excerpt.pdb"
 
 
-@pytest.mark.parametrize("system", ["trp-cage", "complex", "mutant"])
+@pytest.mark.parametrize("system", ["trp-cage", "complex", "mutant", "holo", "two chains"])
 def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
     """One system_build on the real engines: pdb2gmx's decisions read back, the ligand's own
     restraints placed, water, counter-ions, the index's solute and solvent partitioning the
@@ -179,15 +179,23 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
     call(ctx, "study_create", name=f"build-{system}", description="integration test")
     ws = ctx.workspace
     fetched = ws.stage("fetch") / "deposit.pdb"
-    shutil.copy({"trp-cage": FIXTURE, "complex": LIGAND, "mutant": MUTANT}[system], fetched)
+    shutil.copy({"trp-cage": FIXTURE, "mutant": MUTANT}.get(system, LIGAND), fetched)
+    if system == "two chains":  # the neutral excerpt as chain A, a +2 fragment as chain B
+        fetched.write_text("".join(ln + "\n" for ln in LIGAND.read_text().splitlines()
+                                   if ln.startswith("ATOM")) + "TER\n" + "".join(
+            ln[:21] + "B" + ln[22:] + "\n" for ln in MUTANT.read_text().splitlines()
+            if ln.startswith("ATOM")) + "END\n")
     params = {"structure": ws.relpath(fetched), "forcefield": "amber99sb-ildn",
               "water": "tip3p", "box_type": "dodecahedron", "distance_nm": 1.0,
               "ignore_hydrogens": True}
-    if system == "complex":
+    if system in ("complex", "holo"):
         if not ctx.engines.get("acpype") or not ctx.engines["acpype"].available:
             pytest.skip("acpype is not here")
+        # holo: crystal waters kept beside the ligand, salt added to the bulk water only
         sel = call(ctx, "structure_select", structure=ws.relpath(fetched), chains=["A"],
-                   ligand="JZ4")
+                   ligand="JZ4", keep=["HOH"] if system == "holo" else [])
+        if system == "holo":
+            params["concentration_mol_l"] = 0.15
         par = call(ctx, "ligand_parametrize", structure=sel.artifacts[1].path, net_charge=0,
                    hydrogens="add_by_valence", atom_types="gaff2", charge_method="bcc")
         assert par.restrained_atoms == 10
@@ -204,10 +212,12 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
     if system == "mutant":  # pdb2gmx keeps the state named: no tautomer of its own, +3
         assert built.system_profile.get("tautomers", []) == []
         assert built.n_ions_negative == 3
+    elif system == "two chains":  # the system's charge, not the first chain's
+        assert built.n_ions_negative == 2
     elif system == "trp-cage":
         assert built.n_ions_negative == 1  # one Cl- neutralizes the +1
-        assert built.system_profile["termini"] == ["ASN1: start", "SER20: end"]
-    else:
+        assert built.system_profile["termini"] == ["A:ASN1: start", "A:SER20: end"]
+    elif system in ("complex", "holo"):
         assert "-DPOSRES_JZ4" in built.system_profile["restraint_defines"]
     # coupled as the solute and its solvent: two groups that partition the system
     from myrmidon.engines.gromacs.index import ndx_groups

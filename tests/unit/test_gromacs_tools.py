@@ -444,7 +444,8 @@ def test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it(
 
 # (a real pdb2gmx's output, what it decided without being asked)
 DECISIONS = [
-    ("pdb2gmx_1hel.out", {"tautomers": ["HIS15: HISD"], "termini": ["LYS1: start", "LEU129: end"],
+    ("pdb2gmx_1hel.out", {"tautomers": ["A:HIS15: HISD"],
+                          "termini": ["A:LYS1: start", "A:LEU129: end"],
                           "disulfides": ["CYS6-CYS127", "CYS30-CYS115", "CYS64-CYS80",
                                          "CYS76-CYS94"]}),
     ("pdb2gmx_1l2y.out", {"tautomers": [], "termini": [], "disulfides": []}),
@@ -478,7 +479,9 @@ def _selected(ws_ctx, keep=()):
 SOLVATED = {"forcefield": "amber99sb-ildn", "water": "tip3p", "box_type": "cubic",
             "distance_nm": 1.0}
 # (what is built, the steps it completes, the finding it stops on). The excerpt's polymer
-# is neutral, so ions come only with salt; a system already solvated takes no second shell.
+# is neutral, so ions come only with salt; crystal waters kept beside a ligand stay apart
+# from the bulk water ions replace; a second chain's charge is the system's too; a system
+# already solvated takes no second shell, and one whose charge is not read is neutralised.
 BUILDS = [
     ("apo", {}, ["pdb2gmx", "editconf", "solvate", "index"], None),
     ("apo", {"concentration_mol_l": 0.15},
@@ -488,7 +491,12 @@ BUILDS = [
     ("small molecule", {}, ["components", "editconf", "solvate", "index"], None),
     ("small molecule", {"water": "none", "solvate": False}, ["components", "editconf", "index"],
      None),
-    ("presolvated", {"solvate": False}, ["index"], None),
+    ("holo", {"concentration_mol_l": 0.15},
+     ["pdb2gmx", "components", "editconf", "solvate", "genion", "index"], None),
+    ("two chains", {}, ["pdb2gmx", "editconf", "solvate", "genion", "index"], None),
+    ("presolvated", {"solvate": False}, ["genion", "index"], None),
+    ("dry topology", {"water": "tip3p", "box_type": "cubic", "distance_nm": 1.0},
+     ["editconf", "solvate", "genion", "index"], None),
     ("presolvated", {"water": "tip3p"}, [], "SOLVATE_ALREADY_SOLVATED"),
     ("apo", {"forcefield": "charmm27", "concentration_mol_l": 0.15},
      ["pdb2gmx", "editconf", "solvate"], "BUILD_IONS_UNRESOLVED"),
@@ -500,15 +508,32 @@ BUILDS = [
 def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
         ws_ctx, monkeypatch, system, params, steps, finding):
     ws = ws_ctx.workspace
-    protein, ligand = _selected(ws_ctx, ["HOH"] if system == "pocket waters" else ())
+    protein, ligand = _selected(ws_ctx, ["HOH"] if system in ("pocket waters", "holo") else ())
     call = {"structure": protein, **SOLVATED}
-    if system == "complex":
+    if system in ("complex", "holo"):
         call["ligands"] = [ligand]
+    elif system == "two chains":  # a neutral chain A, and chain B of charge +2
+        lines = [ln for ln in ws.resolve(protein).read_text().splitlines()
+                 if ln.startswith("ATOM")]
+        lines += ["TER"] + [ln[:21] + "B" + ln[22:] for ln in (
+            STRUCTURES / "1hel_excerpt.pdb").read_text().splitlines() if ln.startswith("ATOM")]
+        two = ws.stage("input") / "two.pdb"
+        two.write_text("\n".join([*lines, "END"]) + "\n")
+        call["structure"] = ws.relpath(two)
     elif system == "small molecule":
         call = {**SOLVATED, "ligands": [ligand]}
     elif system == "presolvated":
         first = REGISTRY.call("system_build", ws_ctx, call)
         call = {"structure": first.structure, "topology": first.topology}
+    elif system == "dry topology":  # a topology brought without its water model
+        prep = REGISTRY.call("gmx_pdb2gmx", ws_ctx, {"structure": protein, **{
+            k: SOLVATED[k] for k in ("forcefield", "water")}})
+        made = {a.role: ws.resolve(a.path) for a in prep.artifacts}
+        made["topology"].write_text("".join(
+            ln for ln in made["topology"].read_text().splitlines(keepends=True)
+            if "tip3p.itp" not in ln))
+        call = {"structure": ws.relpath(made["structure"]),
+                "topology": ws.relpath(made["topology"])}
     elif system == "genion fails":
         monkeypatch.setenv("MOCK_GMX_FAIL", "genion")
     obs = REGISTRY.call("system_build", ws_ctx, {**call, **params})
@@ -530,7 +555,11 @@ def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
     else:
         assert "Water_and_ions" not in groups and "SOL" not in top
     assert ("JZ4" in obs.subsystems.get("ligand", {}).get("molecules", [])) is (
-        system in ("complex", "small molecule"))
+        system in ("complex", "small molecule", "holo"))
+    if system == "two chains":
+        assert obs.n_ions_negative == 2
+    if system == "dry topology":
+        assert '#include "amber99sb-ildn.ff/tip3p.itp"' in top
     if system == "complex":
         assert "-DPOSRES_JZ4" in obs.system_profile["restraint_defines"]
         assert obs.convention_unchecked == []
@@ -581,9 +610,9 @@ ZINC = "HETATM 1002 ZN    ZN A 201    {:8.3f}{:8.3f}{:8.3f}  1.00 20.00         
 # ions the charge it reports takes, the finding the selection stops on): a protonation
 # state is a rename pdb2gmx keeps, another residue a side chain built on the backbone
 MUTATIONS = [
-    ([], ["HIS15: HISD"], 2, None),
+    ([], ["A:HIS15: HISD"], 2, None),
     (["A:HIS15->HIP"], [], 3, None),
-    (["A:LEU17->ALA"], ["HIS15: HISD"], 2, None),
+    (["A:LEU17->ALA"], ["A:HIS15: HISD"], 2, None),
     (["A:LEU16->ALA"], None, None, "STRUCTURE_MUTATION_TARGET_NOT_FOUND"),
 ]
 
@@ -618,7 +647,7 @@ def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, mutations, tauto
     built = REGISTRY.call("system_build", ws_ctx, {**SOLVATED, "structure": sel.artifacts[0].path})
     assert built.ok, built.summary
     assert built.system_profile.get("tautomers", []) == tautomers
-    assert built.system_profile["termini"] == ["LYS1: start", "TYR20: end"]
+    assert built.system_profile["termini"] == ["A:LYS1: start", "A:TYR20: end"]
     assert built.n_ions_negative == chlorides
 
 

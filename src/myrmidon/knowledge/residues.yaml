@@ -41,3 +41,13 @@ protonation_variants:
            CYS: [CYSH]}
   gromos: {HIS: [HISA, HISB, HISH], ASP: [ASPH], GLU: [GLUH], LYS: [LYSH], ARG: [ARGN],
            CYS: [CYSH]}
+# the solvent coordinates GROMACS fills a box with, by the water model's geometry
+# (share/gromacs/top): a four- or five-site model needs its own sites placed, every
+# three-site model takes the equilibrated SPC box
+solvent_templates:
+  tip5p: tip5p.gro
+  tip4p: tip4p.gro
+  tip4pew: tip4p.gro
+  tip4p2005: tip4p.gro
+  opc: tip4p.gro
+  three_site: spc216.gro

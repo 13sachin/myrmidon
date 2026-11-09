@@ -54,22 +54,41 @@ def water_density(structure: Path) -> tuple[int, str, float | None]:
     return count, name, (count / volume if volume > 0 else None)
 
 
+_CHAIN = re.compile(r"Processing chain \d+ '(\S*)'")
 _HIS = re.compile(r"Will use (\S+) for residue (\d+)")
 _SS = re.compile(r"Linking (\w+)-(\d+) \S+ and (\w+)-(\d+) \S+")
 _TERMINUS = re.compile(r"Identified residue (\S+) as a (starting|ending) terminus")
+_CHARGE = re.compile(r"[Tt]otal charge( in system)?\s*[:=]?\s*(-?[\d.]+)")
+
+
+def pdb2gmx_charge(text: str) -> float | None:
+    """The net charge pdb2gmx reports: its total over the system when it prints one (a
+    structure of several chains), else the one chain's."""
+    found = _CHARGE.findall(text)
+    if not found:
+        return None
+    totals = [q for in_system, q in found if in_system] or [q for _, q in found]
+    return float(totals[-1])
 
 
 def pdb2gmx_decisions(text: str) -> dict[str, list[str]]:
-    """What pdb2gmx decided from its own heuristics, read from its output: each histidine's
-    tautomer (``"HIS15: HISD"``), each disulfide it linked (``"CYS6-CYS127"``), each chain's
-    termini (``"LYS1: start"``)."""
-    return {
-        "tautomers": [f"HIS{m.group(2)}: {m.group(1)}" for m in _HIS.finditer(text)],
-        "disulfides": [f"{m.group(1)}{m.group(2)}-{m.group(3)}{m.group(4)}"
-                       for m in _SS.finditer(text)],
-        "termini": [f"{m.group(1)}: {m.group(2)[:-3] if m.group(2) == 'starting' else 'end'}"
-                    for m in _TERMINUS.finditer(text)],
-    }
+    """What pdb2gmx decided from its own heuristics, read from its output, by the chain it
+    was processing: each histidine's tautomer (``"A:HIS15: HISD"``), each chain's termini
+    (``"A:LYS1: start"``), each disulfide it linked (``"CYS6-CYS127"``, by residue number
+    as pdb2gmx says it)."""
+    out: dict[str, list[str]] = {"tautomers": [], "disulfides": [], "termini": []}
+    chain = ""
+    for line in text.splitlines():
+        if m := _CHAIN.search(line):
+            chain = f"{m.group(1)}:" if m.group(1) else ""
+        elif m := _HIS.search(line):
+            out["tautomers"].append(f"{chain}HIS{m.group(2)}: {m.group(1)}")
+        elif m := _TERMINUS.search(line):
+            out["termini"].append(
+                f"{chain}{m.group(1)}: {'start' if m.group(2) == 'starting' else 'end'}")
+        elif m := _SS.search(line):
+            out["disulfides"].append(f"{m.group(1)}{m.group(2)}-{m.group(3)}{m.group(4)}")
+    return out
 
 
 def genion_run_input(ctx: ToolContext, stage: Path, coords: Path, topology: Path):

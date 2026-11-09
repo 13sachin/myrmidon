@@ -27,23 +27,17 @@ from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, par
 from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
     genion_run_input,
+    pdb2gmx_charge,
     pdb2gmx_decisions,
     water_density,
 )
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.structure import SystemProfile
+from myrmidon.knowledge.residues import solvent_template
 from myrmidon.text import tail
 
-#: the solvent template each water model's geometry needs; a three-site model takes spc216
-_TEMPLATES = (("tip5p", "tip5p.gro"), ("tip4p", "tip4p.gro"))
-_CHARGE = re.compile(r"[Tt]otal charge(?: in system)?\s*[:=]?\s*(-?[\d.]+)")
 _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
 _SOLVENT = re.compile(r"Number of solvent molecules:\s*(\d+)")
-
-
-def solvent_template(water: str) -> str:
-    return next((gro for model, gro in _TEMPLATES if water.lower().startswith(model)),
-                "spc216.gro")
 
 
 def ion_charges(itp: Path) -> dict[str, int]:
@@ -62,37 +56,69 @@ def salt_of(ions: dict[str, int]) -> tuple[str | None, str | None]:
             next((n for n in negative if ions.get(n) == -1), None))
 
 
-def layout_groups(top: Path, n_atoms: int, search: tuple[Path, ...]
-                  ) -> tuple[list[int], list[int]] | None:
-    """(the solute's atoms, the water's and ions') as the topology lays the structure out;
-    None when the layout cannot be followed. A molecule whose definition is not read is
-    sized from the structure's atom count when it is the only one."""
-    text, _ = expanded_topology(top, search)
-    layout = molecule_layout(text)
+def laid_out(top: Path, n_atoms: int, search: tuple[Path, ...]
+             ) -> list[tuple[str, int, int, int]] | None:
+    """(molecule, copies, atoms per copy, its first atom) for every [ molecules ] row, as
+    the topology lays the structure's ``n_atoms`` out; None when the layout cannot be
+    followed. A molecule whose definition is not read is sized from the atom count when it
+    is the only one, in one copy."""
+    layout = molecule_layout(expanded_topology(top, search)[0])
     unknown = [i for i, (_, _, size) in enumerate(layout) if size is None]
     known = sum(n * size for _, n, size in layout if size is not None)
     if len(unknown) > 1 or (unknown and layout[unknown[0]][1] != 1):
         return None
-    sizes = [size if size is not None else n_atoms - known for _, _, size in layout]
-    if (unknown and sizes[unknown[0]] <= 0) or sum(
-            n * s for (_, n, _), s in zip(layout, sizes, strict=True)) != n_atoms:
-        return None
-    parts = system.subsystems_of(top, list(search))
-    solvent = {m for part in parts.values() if part["kind"] in ("solvent", "ions")
-               for m in part["molecules"]}
-    solute, water = [], []
-    start = 1
-    for (mol, n, _), size in zip(layout, sizes, strict=True):
-        atoms = list(range(start, start + n * size))
-        (water if mol in solvent else solute).extend(atoms)
+    out, start = [], 1
+    for mol, n, size in layout:
+        size = size if size is not None else n_atoms - known
+        if size <= 0:
+            return None
+        out.append((mol, n, size, start))
         start += n * size
-    return solute, water
+    return out if start - 1 == n_atoms else None
 
 
-def index_with(ndx: Path, groups: list[tuple[str, list[int]]]) -> None:
-    """The index file with ``groups`` in place of any of the same name, appended."""
+def _solvent_molecules(top: Path, search: tuple[Path, ...]) -> tuple[set[str], set[str]]:
+    """(the water molecules, the ions) of a topology, as its subsystems read them."""
+    parts = system.subsystems_of(top, list(search))
+    kinds = [{m for part in parts.values() if part["kind"] == kind for m in part["molecules"]}
+             for kind in ("solvent", "ions")]
+    return kinds[0], kinds[1]
+
+
+def layout_groups(top: Path, n_atoms: int, search: tuple[Path, ...]
+                  ) -> tuple[list[int], list[int]] | None:
+    """(the solute's atoms, the water's and ions') as the topology lays the structure out;
+    None when the layout cannot be followed."""
+    rows = laid_out(top, n_atoms, search)
+    if rows is None:
+        return None
+    water, ions = _solvent_molecules(top, search)
+    solute, solvent = [], []
+    for mol, n, size, start in rows:
+        (solvent if mol in water | ions else solute).extend(range(start, start + n * size))
+    return solute, solvent
+
+
+def bulk_water(top: Path, n_atoms: int, search: tuple[Path, ...]
+               ) -> tuple[str, list[int]] | None:
+    """(the molecule, the atoms) of the system's last water row: the bulk solvent genion
+    replaces, apart from crystal waters kept before a component; None when the layout
+    cannot be followed or holds no water."""
+    rows = laid_out(top, n_atoms, search)
+    water, _ = _solvent_molecules(top, search)
+    last = next((r for r in reversed(rows or []) if r[0] in water), None)
+    if last is None:
+        return None
+    mol, n, size, start = last
+    return mol, list(range(start, start + n * size))
+
+
+def index_with(ndx: Path, groups: list[tuple[str, list[int]]], keep: bool = True) -> None:
+    """The index file with ``groups`` in place of any of the same name, appended to the
+    groups it holds (``keep``) or alone."""
     names = {name.lower() for name, _ in groups}
-    kept = [g for g in ndx_groups(ndx.read_text()) if g[0].lower() not in names]
+    kept = [g for g in ndx_groups(ndx.read_text()) if g[0].lower() not in names] if keep \
+        else []
     out = []
     for name, atoms in [*kept, *groups]:
         out.append(f"[ {name} ]")
@@ -141,8 +167,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
             return failed("pdb2gmx", f"exit {proc.returncode}", proc)
         out = proc.stdout + proc.stderr
         decisions = pdb2gmx_decisions(out)
-        m = _CHARGE.search(out)
-        charge = float(m.group(1)) if m else None
+        charge = pdb2gmx_charge(out)
         forcefield = p.forcefield
         written += [(gro, "structure"), (top, "topology")]
         done.append("pdb2gmx")
@@ -213,9 +238,15 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 suggestion="build it with solvate false, or from the bare solute",
                 needs=["solvate"])])
 
-        # (d) water, from the template of the water model's geometry
+        # (d) water, from the template of the water model's geometry, its molecule defined
         solvated, top_s = run / "solvated.gro", run / "solvated.top"
         shutil.copy(top, top_s)
+        if "SOL" not in parse_itp_atoms(expanded_topology(top_s, search)[0]) and forcefield:
+            text = top_s.read_text()
+            m = re.search(r"^\s*\[\s*system\s*\]", text, re.MULTILINE | re.IGNORECASE)
+            at = m.start() if m else len(text)
+            include = f'; Include water topology\n#include "{forcefield}.ff/{p.water}.itp"\n\n'
+            top_s.write_text(text[:at] + include + text[at:])
         proc = run_gmx(ctx, ["solvate", "-cp", str(gro), "-cs", solvent_template(p.water),
                              "-o", str(solvated), "-p", str(top_s)], cwd=run)
         if proc.returncode != 0 or not solvated.exists():
@@ -229,7 +260,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
 
     # (e) ions, when the system is charged or salt is asked
     charged = charge is None or abs(charge) > 1e-3
-    if p.solvate and ((p.neutralize and charged) or p.concentration_mol_l):
+    # water to replace: this call's, or a box brought solvated; crystal waters kept in a
+    # vacuum build are solute, never counter-ions
+    density = water_density(gro)[2]
+    wet = p.solvate or (density is not None and density > SOLVATED_DENSITY)
+    if wet and ((p.neutralize and charged) or p.concentration_mol_l):
         ions_itp = next((d / f"{forcefield}.ff" / "ions.itp" for d in (run, *search)
                          if forcefield and (d / f"{forcefield}.ff" / "ions.itp").is_file()), None)
         salt = salt_of(ion_charges(ions_itp)) if ions_itp is not None else (None, None)
@@ -252,10 +287,17 @@ def build_system(ctx: ToolContext, p) -> Observation:
                           f"(exit {proc.returncode})", proc)
         ionized, top_i = run / "ionized.gro", run / "ionized.top"
         shutil.copy(top, top_i)
+        # genion replaces molecules of one continuous group, named as the molecule it edits
+        # in [ molecules ]: the bulk water alone, not crystal waters kept before a component
+        bulk = bulk_water(top, read_gro_info(gro)[0], search)
+        group = bulk[0] if bulk else "SOL"
         args = ["genion", "-s", str(tpr), "-o", str(ionized), "-p", str(top_i),
                 "-pname", pos, "-nname", neg, *(["-neutral"] if p.neutralize else []),
                 *(["-conc", str(p.concentration_mol_l)] if p.concentration_mol_l else [])]
-        proc = run_gmx(ctx, args, cwd=run, stdin="SOL\n")
+        if bulk is not None:
+            index_with(run / "genion.ndx", [bulk], keep=False)
+            args += ["-n", str(run / "genion.ndx")]
+        proc = run_gmx(ctx, args, cwd=run, stdin=f"{group}\n")
         if proc.returncode != 0 or not ionized.exists():
             return failed("genion", f"exit {proc.returncode}", proc)
         m = _IONS.search(proc.stdout + proc.stderr)
@@ -267,10 +309,10 @@ def build_system(ctx: ToolContext, p) -> Observation:
         said.append(f"+{n_pos} {pos} / -{n_neg} {neg} ({facts['ions_from']})")
         if charge is not None and n_pos is not None:
             charge = round(charge + n_pos - n_neg, 4)
-    elif p.solvate:
+    elif wet:
         said.append("neutral: no ions added")
     elif charged and p.neutralize:
-        said.append("not solvated: no ions added")
+        said.append("no water: no ions added")
 
     # the system's own names, then (f) its index: make_ndx's default groups, and the solute
     # and its solvent as the topology lays them out

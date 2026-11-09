@@ -359,11 +359,12 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
         name = f"{a0.resname}_{a0.chain}{a0.resseq}{a0.icode}.pdb"
         serials = {a.serial: i for i, a in enumerate(inst, start=1)}
         bonds = []
-        for ln in conect:
+        for ln in conect:  # an atom's bonds to atoms of this copy; one to elsewhere dropped
             ids = [int(ln[i:i + 5]) for i in range(6, len(ln.rstrip()), 5)
                    if ln[i:i + 5].strip().isdigit()]
-            if ids and all(n in serials for n in ids):
-                bonds.append("CONECT" + "".join(f"{serials[n]:5d}" for n in ids))
+            inside = [n for n in ids[1:] if n in serials]
+            if ids and ids[0] in serials and inside:
+                bonds.append("CONECT" + "".join(f"{serials[n]:5d}" for n in [ids[0], *inside]))
         (stage / name).write_text("\n".join([
             *(a.model_copy(update={"serial": serials[a.serial], "chain": (
                 chain_ids or {}).get(a.chain, a.chain)}).line for a in inst),
@@ -476,16 +477,25 @@ def apply_mutations(polymer: list[PdbAtom], mutations: list[str]
            else a for a in polymer]
     made = [f"{k[0]}:{names[k]}{k[1]}{k[2]}->{v} (renamed)" for k, v in renames.items()]
     if swaps:
-        out = _swap_side_chains(out, swaps)
+        out, unbuilt = _swap_side_chains(out, swaps)
+        if unbuilt:
+            listed = ", ".join(f"{k[0]}:{swaps[k][0]}{k[1]}{k[2]}->{swaps[k][1]}"
+                               for k in unbuilt)
+            return polymer, [], (f"PDBFixer built no {listed}", selection_finding(
+                "STRUCTURE_MUTATION_UNBUILT",
+                f"PDBFixer returned no residue for {listed}: no template for the new "
+                "residue, or the residue is not one it mutates", "name a standard residue",
+                ["mutations"]))
         made += [f"{k[0]}:{old}{k[1]}{k[2]}->{new} (side chain built by PDBFixer)"
                  for k, (old, new) in swaps.items()]
     return out, made, None
 
 
 def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]]
-                      ) -> list[PdbAtom]:
+                      ) -> tuple[list[PdbAtom], list[tuple]]:
     """PDBFixer's mutation of each residue named, its new side chain built and relaxed
-    against the rest held fixed; every other residue as given."""
+    against the rest held fixed, every other residue as given; and the residues named that
+    PDBFixer returned none for."""
     import io
 
     from openmm import unit
@@ -513,25 +523,39 @@ def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]
                 record="ATOM", serial=0, name=atom.name, altloc="", resname=swaps[key][1],
                 chain=key[0], resseq=key[1], icode=key[2],
                 element=atom.element.symbol.upper(), x=x, y=y, z=z))
+    unbuilt = [k for k in swaps if k not in made]
     out: list[PdbAtom] = []
     for a in polymer:
         if a.residue not in swaps:
             out.append(a)
         elif a.residue in made:
             out.extend(made.pop(a.residue))
-    return out
+    return out, unbuilt
 
 
 def metal_shells(atoms: list[PdbAtom], cutoff: float = 3.0) -> list[str]:
     """Each metal's coordinating atoms within ``cutoff`` Å, nearest first: what binds it,
-    from the polymer, a ligand or a water (``"A:ZN201: A:HIS94 NE2 2.05"``)."""
+    from the polymer, a ligand or a water (``"A:ZN201: A:HIS94 NE2 2.05"``). Atoms are
+    binned in cells of ``cutoff``, so a metal is held against its own and the neighbouring
+    cells only."""
     metals = [a for a in atoms if a.record == "HETATM"
               and (a.resname in METAL_RESNAMES or a.element in METAL_RESNAMES)]
+    if not metals:
+        return []
+
+    def cell(a: PdbAtom) -> tuple[int, int, int]:
+        return (int(a.x // cutoff), int(a.y // cutoff), int(a.z // cutoff))
+
+    grid: dict[tuple[int, int, int], list[PdbAtom]] = {}
+    for a in atoms:
+        if a.element not in ("C", "H", "D") and a.resname not in METAL_RESNAMES:
+            grid.setdefault(cell(a), []).append(a)
     out = []
     for m in metals:
-        near = sorted((_dist(m.xyz, a.xyz), a) for a in atoms
-                      if a is not m and a.element not in ("C", "H", "D")
-                      and a.resname not in METAL_RESNAMES and _dist(m.xyz, a.xyz) <= cutoff)
+        cx, cy, cz = cell(m)
+        near = sorted(((d, a) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
+                       for a in grid.get((cx + dx, cy + dy, cz + dz), ())
+                       if (d := _dist(m.xyz, a.xyz)) <= cutoff), key=lambda t: t[0])
         out.append(f"{m.chain}:{m.resname}{m.resseq}{m.icode}: " + (", ".join(
             f"{a.chain}:{a.resname}{a.resseq}{a.icode} {a.name} {d:.2f}" for d, a in near)
             or f"nothing within {cutoff:g} A"))

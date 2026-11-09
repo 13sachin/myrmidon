@@ -145,7 +145,8 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Precondit
         means="the protonation or the coordinates are another molecule than the one named: "
         "a hydrogen too many or too few, or atoms the deposit does not resolve",
         suggestion="state the net charge of the protonation meant, protonate otherwise, or "
-        "complete the molecule", needs=["net_charge", "hydrogens"])
+        "complete the molecule; dictionary_formula false for a molecule meant to differ",
+        needs=["net_charge", "hydrogens", "dictionary_formula"])
 
 
 def ligand_findings(ctx: ToolContext, params) -> list:
@@ -209,7 +210,8 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 
-    differs = formula_finding(source, structure, params.net_charge)
+    differs = (formula_finding(source, structure, params.net_charge)
+               if params.dictionary_formula else None)
     if differs is not None:
         return Observation(ok=False, molecule=name, hydrogens_added=added,
                            summary=f"{name}: {differs.message}", findings=[differs])
