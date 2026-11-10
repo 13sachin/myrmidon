@@ -1,0 +1,361 @@
+import shutil
+from pathlib import Path
+
+import pytest
+
+from myrmidon.config import ComputeDefaults
+from myrmidon.core.lineage import satisfies
+from myrmidon.core.mandate import Mandate, Ramp, Stage
+from myrmidon.engines.facts import system_facts
+from myrmidon.engines.mimic.diagnostics import seconds_per_step
+from myrmidon.knowledge.catalog import SystemFact
+from myrmidon.knowledge.stage import (
+    PS_PER,
+    MethodStore,
+    Pace,
+    TemplateStore,
+    booked_minutes,
+    compile_stage,
+    expected_keys,
+    methods_for,
+    price_stage,
+    qm_walltime,
+    ramp_started,
+    templates_for,
+)
+
+FIXTURES = Path(__file__).parents[2] / "fixtures"
+
+#: a protein and a ligand, each with the position restraints its own switch turns on
+COMPLEX_TOP = """#include "amber03.ff/forcefield.itp"
+
+[ moleculetype ]
+Protein_chain_A  3
+[ atoms ]
+1  CT  1  ALA  CA  1  0.10  12.01
+2  CT  1  ALA  CB  2 -0.10  12.01
+#ifdef POSRES
+[ position_restraints ]
+1  1  1000  1000  1000
+2  1  1000  1000  1000
+#endif
+
+[ moleculetype ]
+JZ4  3
+[ atoms ]
+1  c3  1  JZ4  C1  1  0.05  12.01
+2  c3  1  JZ4  C2  2 -0.05  12.01
+#ifdef POSRES_LIG
+[ position_restraints ]
+1  1  1000  1000  1000
+2  1  1000  1000  1000
+#endif
+
+[ system ]
+complex in vacuum
+
+[ molecules ]
+Protein_chain_A  1
+JZ4              1
+"""
+#: the complex at rest, and as a run leaves it, moving
+AT_REST = ("complex\n    4\n"
+           "    1ALA     CA    1   1.000   1.000   1.000\n"
+           "    1ALA     CB    2   1.100   1.000   1.000\n"
+           "    2JZ4     C1    3   1.500   1.000   1.000\n"
+           "    2JZ4     C2    4   1.600   1.000   1.000\n"
+           "   3.00000   3.00000   3.00000\n")
+MOVING = "".join(line + ("  0.1000  0.1000  0.1000" if line.startswith("    ") else "") + "\n"
+                 for line in AT_REST.splitlines())
+
+STAGES = [
+    {"name": "em", "kind": "minimize"},
+    {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+     "duration_ps": 100, "restraints": ["protein", "ligand"]},
+    {"name": "npt", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+     "pressure_bar": 1, "duration_ps": 100, "restraints": ["protein", "ligand"]},
+    {"name": "production", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+     "pressure_bar": 1, "duration_ps": 1000, "sampling_ps": 2},
+]
+LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
+         {"said": "300 K", "locks": {"*.temperature_k": 300}}]
+EQUILIBRATION = Mandate.model_validate({
+    "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
+    "method": {"stages": STAGES}, "decisions": {"yours": LOCKS}})
+
+
+def _compiled(mandate, stage, facts, overrides=None, engine="gromacs"):
+    templates = TemplateStore.builtin()
+    methods = methods_for(mandate, MethodStore.builtin(), "amber03")
+    (template,) = templates_for(mandate.method.stage(stage).model_dump(mode="json"), templates,
+                                engine)
+    return compile_stage(mandate, stage, template, templates=templates, methods=methods,
+                         facts=facts, overrides=overrides)
+
+
+def _system(tmp_path, gro):
+    (tmp_path / "topol.top").write_text(COMPLEX_TOP)
+    shutil.copytree(FIXTURES / "acetone" / "amber03.ff", tmp_path / "amber03.ff")
+    (tmp_path / "conf.gro").write_text(gro)
+    return system_facts({"topology": tmp_path / "topol.top", "structure": tmp_path / "conf.gro"})
+
+
+# (the structure the stage starts from, the stage, what its file holds): production continues
+# the moving box under Parrinello-Rahman; from rest it relaxes first; a temperature is set for
+# each coupling group
+RENDERED = [
+    (MOVING, "production", {"nsteps": 500000, "dt": 0.002, "pcoupl": "Parrinello-Rahman",
+                            "continuation": "yes"}),
+    (AT_REST, "production", {"pcoupl": "C-rescale", "gen-vel": "yes"}),
+    (AT_REST, "nvt", {"nsteps": 50000, "ref-t": "300 300"}),
+]
+
+
+@pytest.mark.parametrize("gro,stage,holds", RENDERED)
+def test_a_stage_compiles_to_what_its_engine_reads(tmp_path, gro, stage, holds):
+    values = _compiled(EQUILIBRATION, stage, _system(tmp_path, gro)).values
+    assert {key: values[key] for key in holds} == holds
+
+
+# (the stage, what the call overrides, the value its file holds, whether it breaks what the
+# researcher locked): any spelling of a key is the key
+OVERRIDDEN = [
+    ("production", {"nsteps": 125000}, ("nsteps", 125000), True),
+    ("npt", {"ref-t": 310}, ("ref-t", "310 310"), True),
+    ("npt", {"ref_t": 310}, ("ref-t", "310 310"), True),
+    ("npt", {"tau-t": 0.5}, ("tau-t", "0.5 0.5"), False),
+]
+
+
+@pytest.mark.parametrize("stage,overrides,held,breaks", OVERRIDDEN)
+def test_an_override_is_written_and_held_to_the_locks_on_its_key(tmp_path, stage, overrides,
+                                                                 held, breaks):
+    facts = _system(tmp_path, AT_REST)
+    compiled = _compiled(EQUILIBRATION, stage, facts, overrides)
+    key, value = held
+    locked, _ = expected_keys(EQUILIBRATION, stage, "gromacs", templates=TemplateStore.builtin(),
+                              methods=methods_for(EQUILIBRATION, MethodStore.builtin(),
+                                                  "amber03"), facts=facts)
+    assert (compiled.values[key], key in locked and not satisfies(value, locked[key][0])) == (
+        value, breaks)
+
+
+QMMM = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
+                        "coupling": {"scheme": "mimic"}}}
+
+
+def _qmmm_stage(**over):
+    return {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
+            "temperature_k": 300, "steps": 1000,
+            "qm_region": {"components": ["solute"], "charge": 0}, **over}
+
+
+def _locked(system, stage, locks, engine, kinds):
+    mandate = Mandate.model_validate({"question": "q", "system": system,
+                                      "method": {"stages": [stage]},
+                                      "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
+    facts = {"component_kinds": SystemFact(key="component_kinds", value=kinds, rule="test")}
+    templates = TemplateStore.builtin()
+    methods = methods_for(mandate, MethodStore.builtin())
+    view = mandate.method.stage(stage["name"]).model_dump(mode="json")
+    (template,) = templates_for(view, templates, engine)
+    compiled = compile_stage(mandate, stage["name"], template, templates=templates,
+                             methods=methods, facts=facts)
+    expected, _ = expected_keys(mandate, stage["name"], engine, templates=templates,
+                                methods=methods, facts=facts)
+    return compiled.values, {k: c for k, (c, _, _) in expected.items()}
+
+
+# (the system — its components' kinds as its manifest reads them —, the stage, its locks, the
+# engine, what it compiles to, what a file must hold there, a value a file may hold, a value
+# it may not). A lock binds the keys whose value follows the locked field — a length binds
+# the step too —, on a CPMD line its first number only, the thermostat's frequency after it
+# the template's.
+COMPILES = [
+    ({"hamiltonian": {"mm": "amber"}}, "protein solvent", STAGES[3],
+     {"production.duration_ps": 1000}, "gromacs",
+     {"nsteps": 500000, "dt": 0.002}, ("dt", 0.002), "0.002", "0.004"),
+    (QMMM, "", _qmmm_stage(), {"prod.temperature_k": {"min": 290, "max": 310}}, "cpmd",
+     {"&CPMD/NOSE IONS": "300 4000", "&CPMD/MAXSTEP": 1000},
+     ("&CPMD/NOSE IONS", {"min": [290, None], "max": [310, None]}), "300 2500", "320 4000"),
+    (QMMM, "", _qmmm_stage(qm_region={"components": ["solute"], "charge": 0, "multiplicity": 2}),
+     {"prod.qm_region": {"multiplicity": 2}}, "cpmd",
+     {"&CPMD/LSD": True, "&SYSTEM/MULTIPLICITY": 2},
+     ("&SYSTEM/MULTIPLICITY", 2), "2", "1"),
+    ({"hamiltonian": {"mm": "charmm36"}}, "membrane solvent", STAGES[3],
+     {"production.pressure_bar": 1}, "gromacs",
+     {"pcoupltype": "semiisotropic", "ref-p": "1 1", "compressibility": "4.5e-05 4.5e-05",
+      "rcoulomb": 1.2, "vdw-modifier": "force-switch"}, ("ref-p", 1), "1 1", "1 2"),
+]
+
+
+@pytest.mark.parametrize("system,kinds,stage,locks,engine,compiles,expects,meets,breaks",
+                         COMPILES)
+def test_a_stage_compiles_for_its_system_and_engine(system, kinds, stage, locks, engine,
+                                                    compiles, expects, meets, breaks):
+    values, _ = _locked(system, stage, locks, engine, kinds)
+    assert {key: values[key] for key in compiles} == compiles
+
+
+@pytest.mark.parametrize("system,kinds,stage,locks,engine,compiles,expects,meets,breaks",
+                         COMPILES)
+def test_a_lock_binds_the_keys_that_follow_the_locked_field(system, kinds, stage, locks, engine,
+                                                            compiles, expects, meets, breaks):
+    _, expected = _locked(system, stage, locks, engine, kinds)
+    key, constraint = expects
+    assert (expected[key], satisfies(meets, constraint), satisfies(breaks, constraint)) == (
+        constraint, True, False)
+
+
+def _anywhere(locks, key):
+    mandate = Mandate.model_validate({
+        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
+        "method": {"stages": STAGES},
+        "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
+    facts = {"define": SystemFact(key="define", value="", rule="restraint_coverage",
+                                  parts={"protein:heavy": "-DPOSRES",
+                                         "ligand:heavy + protein:heavy": "-DPOSRES -DPOSRES_LIG"})}
+    expected, unresolved = expected_keys(
+        mandate, None, "gromacs", templates=TemplateStore.builtin(),
+        methods=methods_for(mandate, MethodStore.builtin()), facts=facts)
+    return expected[key], unresolved
+
+
+# (an every-stage lock, the key a file of no named stage is held on, what it must hold, whose
+# words, whether leaving it unset breaks it): a range binds every group's number and a file
+# need not thermostat; a restraint list binds the switch that holds exactly those atoms, an
+# empty one no switch at all
+ANYWHERE = [
+    ({"*.temperature_k": {"min": 290, "max": 310}}, "ref-t",
+     ({"min": 290, "max": 310}, "theirs", False)),
+    ({"*.restraints": ["protein"]}, "define", ("-DPOSRES", "theirs", True)),
+    ({"*.restraints": []}, "define", ("", "theirs", True)),
+]
+
+
+@pytest.mark.parametrize("locks,key,holds", ANYWHERE)
+def test_a_run_of_no_named_stage_is_held_to_every_stages_locks_as_stated(locks, key, holds):
+    assert _anywhere(locks, key) == (holds, [])
+
+
+def test_a_temperature_range_is_met_by_every_group_within_it():
+    (constraint, _, _), _ = _anywhere({"*.temperature_k": {"min": 290, "max": 310}}, "ref-t")
+    assert (satisfies("300 300", constraint), satisfies("320", constraint)) == (True, False)
+
+
+# (what the mandate names the MM Hamiltonian, the force field the topology includes, the
+# method that computes it — or None, said as missing). A name must agree with the topology;
+# one that resolves to nothing falls back to it; the longest prefix wins.
+RESOLUTIONS = [
+    ("amber", "amber99sb-ildn", "amber"),
+    ("charmm36", "amber99sb-ildn", None),  # an id must agree too
+    ("amber99sb-ildn", "amber99sb-ildn", "amber"),
+    ("amber99sb-ildn", "charmm36-jul2022", None),
+    ("ambr", "amber99sb-ildn", "amber"),
+    ("", "oplsaa", None),
+    ("amber14sb-foo", "", "amber14sb"),
+]
+
+
+@pytest.mark.parametrize("named,included,resolved", RESOLUTIONS)
+def test_the_force_field_resolves_to_the_method_that_computes_it(tmp_path, named, included,
+                                                                 resolved):
+    site = tmp_path / "methods"
+    site.mkdir()
+    text = (MethodStore.builtin_dir() / "amber.yaml").read_text()
+    (site / "amber14sb.yaml").write_text(text.replace("id: amber", "id: amber14sb").replace(
+        "forcefields: [amber]", "forcefields: [amber14sb]"))
+    mandate = Mandate.model_validate({"question": "q",
+                                      "system": {"hamiltonian": {"mm": named}}})
+    methods = methods_for(mandate, MethodStore(site_path=site), included or None)
+    assert ((methods.specs["mm"].id if "mm" in methods.specs else None),
+            bool(methods.missing)) == (resolved, resolved is None)
+
+
+# (the stage's temperature ramp, the ramp a render tells the engine): a ramp starts where its
+# stage-before ended and reaches the target its template's hold (5000 a.u.) before the end of
+# 1500 steps of 10 a.u.; a stated start or rate stands
+RAMPS = [({"to_k": 300}, (3.4, 300, 0.02966)),
+         ({"to_k": 300, "rate_k_per_au": 0.05}, (3.4, 300, 0.05)),
+         ({"to_k": 300, "start_k": 10}, (10, 300, 0.029))]
+
+
+def _heated(temperature):
+    stage = Stage.model_validate(_qmmm_stage(name="heat", temperature_k=temperature,
+                                             steps=1500))
+    return ramp_started(stage, 3.4, 10 * PS_PER["au"], hold_au=5000).temperature_k
+
+
+@pytest.mark.parametrize("temperature,ramp", RAMPS)
+def test_a_ramp_starts_where_the_stage_before_ended(temperature, ramp):
+    out = _heated(temperature)
+    assert (out.start_k, out.to_k, out.rate_k_per_au) == ramp
+
+
+def test_a_stage_held_at_one_temperature_is_not_ramped():
+    assert not isinstance(_heated(300), Ramp)
+
+
+#: the real step lines of a CPMD log: 15.27 s and 14.46 s
+SECONDS = seconds_per_step((FIXTURES / "cpmd" / "nose_steps.out").read_text())
+
+# (the paces measured here, whether the price is measured, the walltime booked on 48 cores):
+# unmeasured, the machine's reference step of this region, 3.2 s on 5 cores, scaled to the
+# node's 48; measured, 1000 steps × 15.27 s × 1.5; another region's pace prices nothing; a
+# pace on 12 cores scales to 48 by the catalog's exponent, half the seconds; all in the
+# scheduler's 5-min steps
+COUPLED_PRICES = [
+    ([], False, 30),
+    ([Pace(engine="cpmd", atoms=10, cores=48, s_per_step=SECONDS, cutoff_ry=70.0)], True, 385),
+    ([Pace(engine="cpmd", atoms=3, cores=48, s_per_step=0.05)], False, 30),
+    ([Pace(engine="cpmd", atoms=10, cores=12, s_per_step=SECONDS, cutoff_ry=70.0)], True, 195),
+]
+
+
+@pytest.mark.parametrize("paces,measured,minutes", COUPLED_PRICES)
+def test_a_coupled_stage_is_priced_from_the_seconds_a_qmmm_step_took_here(paces, measured,
+                                                                          minutes):
+    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+                                      "method": {"stages": [_qmmm_stage(steps=1000)]}})
+    priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
+                         methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
+                         paces=paces, qm_atoms=10,
+                         compute=ComputeDefaults(cores_per_node=48, node_exclusive=True))
+    assert (priced.measured, priced.walltime_min) == (measured, minutes)
+
+
+def test_a_coupled_run_is_booked_in_the_schedulers_steps():
+    booked, _ = qm_walltime(steps=1000, qm_atoms=10, cutoff_ry=70.0, cores=48, paces=[
+        Pace(engine="cpmd", atoms=10, cores=12, s_per_step=SECONDS, cutoff_ry=70.0)])
+    assert booked_minutes(booked) == 195
+
+
+#: coupled stages that state no sampling, or their own
+STRIDED = Mandate.model_validate({"question": "q", "system": QMMM, "method": {"stages": [
+    _qmmm_stage(name="cool", kind="minimize", ensemble=None),
+    _qmmm_stage(name="stated", sampling_ps=0.0483776865),
+    {"name": "single", "kind": "single_point", "regime": "qmmm",
+     "qm_region": {"components": ["solute"], "charge": 0}},
+    _qmmm_stage()]}})
+
+
+def _by_engine(stage: str) -> dict[str, dict]:
+    templates = TemplateStore.builtin()
+    view = STRIDED.method.stage(stage).model_dump(mode="json")
+    return {t.engine: compile_stage(STRIDED, stage, t, templates=templates,
+                                    methods=methods_for(STRIDED, MethodStore.builtin())).values
+            for t in templates_for(view, templates)}
+
+
+@pytest.mark.parametrize("stage", ["cool", "stated", "single", "prod"])
+def test_a_coupled_stage_is_told_to_its_two_engines_and_no_rerun(stage):
+    assert sorted(_by_engine(stage)) == ["cpmd", "gromacs"]
+
+
+# (the stage, its stride): its kind's from the method, else its own
+@pytest.mark.parametrize("stage,stride", [("cool", 10), ("stated", 200), ("single", 1),
+                                          ("prod", 100)])
+def test_both_engines_write_a_coupled_stage_at_one_stride(stage, stride):
+    cpmd, gromacs = _by_engine(stage)["cpmd"], _by_engine(stage)["gromacs"]
+    assert (cpmd.get("&CPMD/FORCE_MATCHING", cpmd.get("&CPMD/TRAJECTORY SAMPLE")),
+            gromacs["nstxout"], gromacs["nstenergy"]) == (stride, stride, stride)

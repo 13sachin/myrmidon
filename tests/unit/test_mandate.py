@@ -10,9 +10,8 @@ import pytest
 from tests.conftest import ACETONE, REGION, coupled_study
 from tests.unit.findings_catalog import blocking
 
-from myrmidon.core.mandate import Mandate, read_mandate
+from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
-from myrmidon.knowledge.stage import templates_for
 
 #: a protein and a ligand, each with the position restraints its own switch turns on
 COMPLEX_TOP = """#include "amber03.ff/forcefield.itp"
@@ -320,133 +319,6 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
         "stage:nvt", "stage:npt", "stage:production"}
 
 
-def test_a_schema_1_file_reads_and_hashes_as_it_was_written():
-    from myrmidon.core.mandate import Mandate
-
-    written = {"schema": 1, "question": "q",
-               "system": {"description": "", "files": [
-                   {"path": "01_input/topol.top", "kind": "topology", "sha256": "a" * 64}]},
-               "method": {"protocol": "", "stages": ["minimise", "NPT 200 ps"]},
-               "decisions": {"yours": [{"said": "300 K", "target": "gromacs.npt",
-                                        "keys": {"ref_t": 300}}], "proposed": []},
-               "deliverables": [{"name": "density", "tool": "observable_measure", "over": "npt"}],
-               "cost": {"estimate_core_h": 1.0, "ceiling_core_h": 10.0},
-               "recovery": {"reruns": 1, "model_fixes": 2, "deadline_h": None},
-               "status": "ready", "questions": [], "revision": 1, "reason": ""}
-    mandate = Mandate.model_validate({**written, "digest": "d"})
-    assert mandate.method.described == ["minimise", "NPT 200 ps"]
-    assert mandate.body() == written
-
-
-def _compiler(mandate, stage, engine, **facts):
-    from myrmidon.knowledge.catalog import SystemFact
-    from myrmidon.knowledge.stage import (
-        MethodStore,
-        TemplateStore,
-        compile_stage,
-        expected_keys,
-        methods_for,
-        templates_for,
-    )
-
-    templates = TemplateStore.builtin()
-    methods = methods_for(mandate, MethodStore.builtin())
-    facts = {k: SystemFact(key=k, value=v, rule="test") for k, v in facts.items()}
-    view = mandate.method.stage(stage).model_dump(mode="json")
-    (template,) = templates_for(view, templates, engine)
-    compiled = compile_stage(mandate, stage, template, templates=templates, methods=methods,
-                             facts=facts)
-    expected, _ = expected_keys(mandate, stage, engine, templates=templates, methods=methods,
-                                facts=facts)
-    return compiled.values, {k: c for k, (c, _, _) in expected.items()}
-
-
-QMMM = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
-                        "coupling": {"scheme": "mimic"}}}
-
-
-def _qmmm_stage(**over):
-    return {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
-            "temperature_k": 300, "steps": 1000,
-            "qm_region": {"components": ["solute"], "charge": 0}, **over}
-
-
-# (the system — its components' kinds as its manifest reads them —, the stage, its locks,
-# the engine, what it compiles to, what a file must hold
-# there, a value a file may hold, a value it may not). A lock binds the keys whose value
-# follows the locked field — a length binds the step too —, on a CPMD line its first number
-# only, the thermostat's frequency after it the template's.
-COMPILES = [
-    ({"hamiltonian": {"mm": "amber"}}, {**STAGES[3]},
-     {"production.duration_ps": 1000}, "gromacs",
-     {"nsteps": 500000, "dt": 0.002}, ("dt", 0.002), "0.002", "0.004"),
-    (QMMM, _qmmm_stage(), {"prod.temperature_k": {"min": 290, "max": 310}}, "cpmd",
-     {"&CPMD/NOSE IONS": "300 4000", "&CPMD/MAXSTEP": 1000},
-     ("&CPMD/NOSE IONS", {"min": [290, None], "max": [310, None]}), "300 2500", "320 4000"),
-    (QMMM, _qmmm_stage(qm_region={"components": ["solute"], "charge": 0, "multiplicity": 2}),
-     {"prod.qm_region": {"multiplicity": 2}}, "cpmd",
-     {"&CPMD/LSD": True, "&SYSTEM/MULTIPLICITY": 2},
-     ("&SYSTEM/MULTIPLICITY", 2), "2", "1"),
-    ({"hamiltonian": {"mm": "charmm36"}, "kinds": "membrane solvent"},
-     {**STAGES[3], "name": "production"}, {"production.pressure_bar": 1}, "gromacs",
-     {"pcoupltype": "semiisotropic", "ref-p": "1 1", "compressibility": "4.5e-05 4.5e-05",
-      "rcoulomb": 1.2, "vdw-modifier": "force-switch"}, ("ref-p", 1), "1 1", "1 2"),
-]
-
-
-@pytest.mark.parametrize("system,stage,locks,engine,compiles,expects,meets,breaks", COMPILES)
-def test_a_stage_compiles_and_its_locks_bind_what_follows_them(
-        system, stage, locks, engine, compiles, expects, meets, breaks):
-    from myrmidon.core.lineage import satisfies
-    from myrmidon.core.mandate import Mandate
-
-    mandate = Mandate.model_validate({
-        "question": "q", "system": {k: v for k, v in system.items() if k != "kinds"},
-        "method": {"stages": [stage]},
-        "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
-    kinds = {"component_kinds": system["kinds"]} if "kinds" in system else {}
-    values, expected = _compiler(mandate, stage["name"], engine, **kinds)
-    for key, value in compiles.items():
-        assert values[key] == value, values
-    key, constraint = expects
-    assert expected[key] == constraint, expected
-    assert satisfies(meets, constraint) and not satisfies(breaks, constraint)
-
-
-# (an every-stage lock, the key a file of no named stage is held on, (what it must hold,
-# whose words, whether leaving it unset breaks it), a value that meets it, one that breaks
-# it): a range binds every group's number and a file need not thermostat; a restraint list
-# binds the switch that holds exactly those atoms, an empty one no switch at all
-ANYWHERE = [
-    ({"*.temperature_k": {"min": 290, "max": 310}}, "ref-t",
-     ({"min": 290, "max": 310}, "theirs", False), "300 300", "320"),
-    ({"*.restraints": ["protein"]}, "define", ("-DPOSRES", "theirs", True), None, None),
-    ({"*.restraints": []}, "define", ("", "theirs", True), None, None),
-]
-
-
-@pytest.mark.parametrize("locks,key,holds,meets,breaks", ANYWHERE)
-def test_a_run_of_no_named_stage_is_held_to_every_stages_locks_as_stated(
-        locks, key, holds, meets, breaks):
-    from myrmidon.core.lineage import satisfies
-    from myrmidon.core.mandate import Mandate
-    from myrmidon.knowledge.catalog import SystemFact
-    from myrmidon.knowledge.stage import MethodStore, TemplateStore, expected_keys, methods_for
-
-    mandate = Mandate.model_validate({
-        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-        "method": {"stages": STAGES},
-        "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
-    facts = {"define": SystemFact(key="define", value="", rule="restraint_coverage",
-                                  parts={"protein:heavy": "-DPOSRES",
-                                         "ligand:heavy + protein:heavy": "-DPOSRES -DPOSRES_LIG"})}
-    expected, unresolved = expected_keys(
-        mandate, None, "gromacs", templates=TemplateStore.builtin(),
-        methods=methods_for(mandate, MethodStore.builtin()), facts=facts)
-    assert unresolved == [] and expected[key] == holds, expected[key]
-    assert meets is None or (satisfies(meets, holds[0]) and not satisfies(breaks, holds[0]))
-
-
 def test_a_stage_file_edited_by_hand_is_still_held_to_its_stage(ws_ctx, complex_system):
     import re
 
@@ -469,76 +341,6 @@ DELIVERABLES = [
      "target": "ligand", "reference": "protein", "over": "production",
      "statistics": ["mean", "min"]},
 ]
-
-
-def _two_chains():
-    """A manifest of two protein chains and a ligand, and the atoms each side names."""
-    from myrmidon.analysis.selection import resolve
-    from myrmidon.core.manifest import Component, Manifest, TemplateAtom
-
-    def atoms(resname, *names):
-        return [TemplateAtom(name=n, resname=resname, resnr=1, charge=0.0) for n in names]
-
-    templates = {"Protein_chain_A": atoms("ALA", "N", "CA", "C", "H"),
-                 "Protein_chain_B": atoms("GLY", "N", "CA", "C", "O"),
-                 "JZ4": atoms("JZ4", "C1", "C2", "H1")}
-    comps = [Component(id=f"{m}#1", molecule=m, kind=k, index=1, start=start,
-                       atoms_per_copy=len(templates[m]))
-             for m, k, start in (("Protein_chain_A", "protein", 1),
-                                 ("Protein_chain_B", "protein", 5), ("JZ4", "ligand", 9))]
-    manifest = Manifest(n_atoms=11, templates=templates, components=comps).sealed()
-    sides = {"receptor": resolve(manifest, "Protein_chain_A#1"),
-             "peptide": resolve(manifest, "Protein_chain_B#1"),
-             "ligand": resolve(manifest, "JZ4"), "pocket": resolve(manifest, "pocket")}
-    return manifest, sides
-
-
-BACKBONE = "name N CA C O P O5' C5' C3' O3'"
-# (the deliverable, a parameter it compiles to — or None, a problem keeps it from being
-# measured as stated). Each side is the atoms its reference resolved to, by their ordinals
-# 0-based, held to one atom filter; a superposed ligand by its heavy atoms on the receptor's
-# backbone from the stage's first frame; a filter a side has no atoms for, a reference that
-# resolved to none, and a measurement the harness cannot make, are said.
-OBSERVABLES = [
-    ({"property": "min_distance", "target": "peptide", "reference": "receptor"},
-     ("selection2", "index 0:3 and not name H*")),
-    ({"property": "rmsd", "target": "peptide", "atoms": "backbone"},
-     ("selection", f"index 4:7 and {BACKBONE}")),
-    ({"property": "rmsd", "target": "ligand", "atoms": "backbone"}, None),
-    ({"property": "rmsd", "target": "pocket"}, None),
-    ({"property": "rmsd", "target": "ligand", "reference_frame": "minimised"},
-     None),
-    ({"property": "pair_distance", "target": "ligand"}, None),
-    ({"property": "thermodynamics"}, ("terms", ["Temperature", "Pressure", "Density",
-                                                "Potential"])),
-    ({"property": "rmsd", "target": "ligand", "atoms": "heavy",
-      "align_to": {"subsystem": "receptor", "atoms": "backbone"}},
-     ("fit_selection", f"index 0:3 and {BACKBONE}")),
-    # superposed on itself, a ligand's RMSD is its change of shape: measured, and noted
-    ({"property": "rmsd", "target": "ligand", "atoms": "heavy",
-      "align_to": {"subsystem": "ligand", "atoms": "heavy"}},
-     ("fit_selection", "index 8:10 and not name H*")),
-    ({"property": "rmsd", "target": "ligand", "atoms": "heavy"}, ("reference_frame", 0)),
-    ({"property": "min_distance", "target": "ligand", "reference": "receptor",
-      "atoms": "heavy"}, ("selection", "index 8:10 and not name H*")),
-]
-
-
-@pytest.mark.parametrize("deliverable,compiles", OBSERVABLES)
-def test_a_deliverable_compiles_to_its_measurement_or_says_why_it_cannot(deliverable,
-                                                                         compiles):
-    from myrmidon.core.mandate import Deliverable, Mandate
-    from myrmidon.knowledge.observables import compile_deliverable
-
-    manifest, sides = _two_chains()
-    out = compile_deliverable(Mandate(question="q"), Deliverable(name="d", **deliverable),
-                              sides, manifest)
-    if compiles is None:
-        assert len(out.problems) == 1, out.problems
-    else:
-        assert out.problems == [] and out.params[compiles[0]] == compiles[1], out
-        assert bool(out.notes) is (deliverable.get("align_to", {}).get("subsystem")
-                                   == deliverable.get("target") == "ligand")
 
 
 def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, complex_system,
@@ -635,46 +437,6 @@ def test_a_run_books_the_walltime_its_length_needs_at_the_measured_pace(
     _run_input(ws_ctx, complex_system, {"stage": stage}, stage)
     obs = REGISTRY.call("stage_run", ws_ctx, {"stage": stage, "preview": True})
     assert (obs.ok, obs.walltime_min) == (True, minutes), obs.summary
-
-
-def test_a_coupled_stage_is_priced_from_the_seconds_a_qmmm_step_took_here():
-    from pathlib import Path
-
-    from myrmidon.config import ComputeDefaults
-    from myrmidon.core.mandate import Mandate
-    from myrmidon.engines.mimic.diagnostics import seconds_per_step
-    from myrmidon.knowledge.stage import (
-        MethodStore,
-        Pace,
-        TemplateStore,
-        booked_minutes,
-        methods_for,
-        price_stage,
-        qm_walltime,
-    )
-
-    log = Path(__file__).parents[1] / "fixtures" / "cpmd" / "nose_steps.out"
-    seconds = seconds_per_step(log.read_text())  # the real step lines: 15.27 s and 14.46 s
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
-                                      "method": {"stages": [_qmmm_stage(steps=1000)]}})
-    priced = [price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
-                          methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
-                          paces=paces, qm_atoms=10, compute=ComputeDefaults(cores_per_node=48,
-                                                                            node_exclusive=True))
-              for paces in ([], [Pace(engine="cpmd", atoms=10, cores=48, s_per_step=seconds,
-                                      cutoff_ry=70.0)],
-                            [Pace(engine="cpmd", atoms=3, cores=48, s_per_step=0.05)],
-                            [Pace(engine="cpmd", atoms=10, cores=12, s_per_step=seconds,
-                                  cutoff_ry=70.0)])]
-    # unmeasured, the machine's reference step of this region, 3.2 s on 5 cores, scaled to the
-    # node's 48; measured, 1000 steps × 15.27 s × 1.5; another region's pace prices nothing; a
-    # pace on 12 cores scales to 48 by the catalog's exponent, half the seconds, and books the
-    # same; all in the scheduler's 5-min steps
-    assert [p.measured for p in priced] == [False, True, False, True]
-    assert [p.walltime_min for p in priced] == [30, 385, 30, 195]
-    booked, _ = qm_walltime(steps=1000, qm_atoms=10, cutoff_ry=70.0, cores=48, paces=[
-        Pace(engine="cpmd", atoms=10, cores=12, s_per_step=seconds, cutoff_ry=70.0)])
-    assert booked_minutes(booked) == 195
 
 
 @pytest.mark.parametrize("home", ["study", "earlier study"])
@@ -823,67 +585,6 @@ def test_a_mandate_spelled_otherwise_is_written_as_meant(ws_ctx, complex_system,
     written = _write(ws_ctx, complex_system, **change)
     assert written.ok, written.summary
     assert holds(read_mandate(ws_ctx.workspace), written)
-
-
-# (what the mandate names the MM Hamiltonian, the force field the topology includes, the
-# method that computes it — or None, said as missing). A name must agree with the
-# topology; one that resolves to nothing falls back to it; the longest prefix wins.
-RESOLUTIONS = [
-    ("amber", "amber99sb-ildn", "amber"),
-    ("charmm36", "amber99sb-ildn", None),  # an id must agree too
-    ("amber99sb-ildn", "amber99sb-ildn", "amber"),
-    ("amber99sb-ildn", "charmm36-jul2022", None),
-    ("ambr", "amber99sb-ildn", "amber"),
-    ("", "oplsaa", None),
-    ("amber14sb-foo", "", "amber14sb"),
-]
-
-
-@pytest.mark.parametrize("named,included,resolved", RESOLUTIONS)
-def test_the_force_field_resolves_to_the_method_that_computes_it(tmp_path, named, included,
-                                                                 resolved):
-    import shutil
-
-    from myrmidon.core.mandate import Mandate
-    from myrmidon.knowledge.stage import MethodStore, methods_for
-
-    site = tmp_path / "methods"
-    site.mkdir()
-    shutil.copy(MethodStore.builtin_dir() / "amber.yaml", site / "amber14sb.yaml")
-    text = (site / "amber14sb.yaml").read_text()
-    (site / "amber14sb.yaml").write_text(text.replace("id: amber", "id: amber14sb").replace(
-        "forcefields: [amber]", "forcefields: [amber14sb]"))
-    store = MethodStore(site_path=site)
-    mandate = Mandate.model_validate({"question": "q",
-                                      "system": {"hamiltonian": {"mm": named}}})
-    methods = methods_for(mandate, store, included or None)
-    assert (methods.specs["mm"].id if "mm" in methods.specs else None) == resolved
-    assert bool(methods.missing) is (resolved is None)
-
-
-# (the stage's temperature, the ramp a render tells the engine): a ramp starts where its
-# stage-before ended and reaches the target its template's hold (5000 a.u.) before the end
-# of 1500 steps of 10 a.u.; a stated start or rate stands
-RAMPS = [({"to_k": 300}, (3.4, 300, 0.02966)),
-         ({"to_k": 300, "rate_k_per_au": 0.05}, (3.4, 300, 0.05)),
-         ({"to_k": 300, "start_k": 10}, (10, 300, 0.029)),
-         (300, None)]
-
-
-@pytest.mark.parametrize("temperature,ramp", RAMPS)
-def test_a_ramp_starts_where_the_stage_before_ended(temperature, ramp):
-    from myrmidon.core.mandate import Ramp, Stage
-    from myrmidon.knowledge.stage import PS_PER, ramp_started
-
-    stage = Stage.model_validate(_qmmm_stage(name="heat", temperature_k=temperature,
-                                             steps=1500))
-    out = ramp_started(stage, 3.4, 10 * PS_PER["au"], hold_au=5000).temperature_k
-    assert ((out.start_k, out.to_k, out.rate_k_per_au) if isinstance(out, Ramp)
-            else None) == ramp
-
-
-
-
 
 
 def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx):
@@ -1151,35 +852,6 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
                  for stage in ("md", "hot")}
     assert diagnosed["md"].finished_normally is True, diagnosed["md"].summary
     assert diagnosed["hot"].finished_normally is True, diagnosed["hot"].summary
-
-
-def test_a_coupled_stage_writes_both_engines_at_one_stride(ws_ctx):
-    """A coupled stage that states no sampling takes its kind's stride from the method, and a
-    stated one is its own; both engines' output keys read that one number."""
-    from myrmidon.knowledge.stage import MethodStore, TemplateStore, compile_stage, methods_for
-
-    templates = TemplateStore.builtin()
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM, "method": {"stages": [
-        _qmmm_stage(name="cool", kind="minimize", ensemble=None),
-        _qmmm_stage(name="stated", sampling_ps=0.0483776865),
-        {"name": "single", "kind": "single_point", "regime": "qmmm",
-         "qm_region": {"components": ["solute"], "charge": 0}},
-        _qmmm_stage()]}})
-    methods = methods_for(mandate, MethodStore.builtin())
-    wanted = {"cool": 10, "stated": 200, "single": 1, "prod": 100}
-    for stage in mandate.method.stages:
-        view = stage.model_dump(mode="json")
-        by_engine = {}
-        for template in templates_for(view, templates):
-            by_engine[template.engine] = compile_stage(
-                mandate, stage, template, templates=templates, methods=methods).values
-        # a coupled stage is told to its two engines, and to no classical rerun's input
-        assert len(by_engine) == len(templates_for(view, templates)) == 2
-        stride = wanted[stage.name]
-        cpmd = by_engine["cpmd"]
-        assert cpmd.get("&CPMD/FORCE_MATCHING", cpmd.get("&CPMD/TRAJECTORY SAMPLE")) == stride
-        assert by_engine["gromacs"]["nstxout"] == stride
-        assert by_engine["gromacs"]["nstenergy"] == stride
 
 
 def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx):
