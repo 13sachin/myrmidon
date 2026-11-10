@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import sys
 import time
 import uuid
@@ -35,6 +34,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.backend import JobSpec, JobState, Resources
 from myrmidon.execution.collect import collector
@@ -292,15 +292,14 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
     cwd = Path(spec.cwd)
     limit = ctx.config.session.max_minutes
     killed = None
-    try:
-        with open(cwd / spec.stdout, "w") as out, open(cwd / spec.stderr, "w") as err:
-            proc = subprocess.run(  # noqa: S603
-                argv, cwd=cwd, env={**os.environ, **spec.env}, stdout=out, stderr=err,
-                timeout=limit * 60, check=False,
-            )
+    try:  # the researcher's program, run through the process port as an engine's is
+        proc = process.run(ctx, "script", argv, cwd, env={**os.environ, **spec.env},
+                           timeout=limit * 60)
+        (cwd / spec.stdout).write_text(proc.stdout)
+        (cwd / spec.stderr).write_text(proc.stderr)
         exit_code = proc.returncode
         state = JobState.COMPLETED if exit_code == 0 else JobState.FAILED
-    except subprocess.TimeoutExpired:
+    except process.TimeoutExpired:
         exit_code, state = None, JobState.FAILED
         killed = (f"killed at the session envelope's {limit} min: work of that size is a "
                   "job — state walltime_min above the envelope and it is submitted")
@@ -344,7 +343,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         stderr=f"{script.stem}-{token}.err",
         resources=script_resources(params),
     )
-    commit, dirty = git_state(script)
+    commit, dirty = git_state(ctx, script)
     inputs = [ArtifactRef.from_path(script, "script", root=ws.root)] + [
         ArtifactRef.from_path(_resolve_input(ctx, p, params.cwd), "input", root=ws.root)
         for p in params.inputs

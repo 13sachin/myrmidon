@@ -44,9 +44,10 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
     """Run ``argv`` (its first word the engine's binary) in ``cwd`` (the current directory
     when None) and wait for it.
 
-    ``engine`` names the engine the binary belongs to (``gromacs``, ``mimicpy``, ``acpype``,
-    ``obabel``). Raises ``subprocess.TimeoutExpired`` past ``timeout`` and ``OSError`` when
-    the binary cannot be started, as running it directly would."""
+    ``engine`` names what the binary is: an engine (``gromacs``, ``mimicpy``, ``acpype``,
+    ``obabel``), ``git``, or the researcher's ``script``. Raises ``subprocess.TimeoutExpired``
+    past ``timeout`` and ``OSError`` when the binary cannot be started, as running it
+    directly would."""
     argv = [str(a) for a in argv]
     port = getattr(ctx, "process", None)
     if port is not None:

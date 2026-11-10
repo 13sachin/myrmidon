@@ -56,7 +56,8 @@ def _scripted_run(monkeypatch, tmp_path, args, *replies):
     model = replies[0] if callable(replies[0]) else scripted(*replies)
     monkeypatch.setattr(pydantic_adapter, "PydanticCompletion", lambda **kw: model)
     path = tmp_path / "c.toml"
-    path.write_text(f'studies_root = "{tmp_path / "studies"}"\n')
+    # no acpype found: neither on PATH nor beside this interpreter, so nothing is run
+    path.write_text(f'studies_root = "{tmp_path / "studies"}"\nacpype_bin = "acpype-absent"\n')
     return CliRunner().invoke(app, ["run", "a question", "--model", "fake",
                                     "--config", str(path), *args])
 

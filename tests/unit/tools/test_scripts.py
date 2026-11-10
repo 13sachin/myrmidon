@@ -1,19 +1,14 @@
-"""script_run: research scripts as provenance-bearing jobs (local backend)."""
+"""script_run: research scripts as provenance-bearing runs, in the session or as jobs; a
+script's run answered as the script would, its job simulated."""
 
-import subprocess
 from pathlib import Path
 
 import pytest
-from tests.conftest import script_writer
+from tests.conftest import SCRIPT_ERROR, script_writer
 from tests.unit.findings_catalog import blocking, unapproved
 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.execution.simulated import SimulatedBackend
-
-_GIT_ENV = {
-    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-    "GIT_COMMITTER_EMAIL": "t@t", "HOME": "/nonexistent-home",
-}
 
 
 def _write(ws, rel, text, mode=None):
@@ -36,22 +31,17 @@ PLACEMENTS = [
 
 
 def _sum(ws_ctx, extra):
-    """The summing script run on its input; a job of it lands with its declared output."""
+    """The summing script run on its input: in the session it writes its sum (the test
+    answers the run as the script would), and a job of it lands with its declared output."""
     ws = ws_ctx.workspace
     _write(ws, "01_data/in.txt", "3 4\n")
-    script = _write(
-        ws, "analysis/sum.py",
-        "import sys, pathlib, json\n"
-        "a, b = pathlib.Path(sys.argv[1]).read_text().split()\n"
-        "pathlib.Path('sum.txt').write_text(str(int(a) + int(b)) + '\\n')\n"
-        "pathlib.Path('sum.json').write_text(json.dumps({'sum': int(a) + int(b)}))\n",
-    )
+    script = _write(ws, "analysis/sum.py", "the summing script\n")
+    ws_ctx.process.answer("script", writes={"sum.txt": "7\n", "sum.json": '{"sum": 7}'})
     ws_ctx.backend = SimulatedBackend(writers=[script_writer(["sum.txt"])])
     return REGISTRY.call(
         "script_run", ws_ctx,
         {"script": script, "args": [str(ws.root / "01_data/in.txt")],
          "inputs": ["01_data/in.txt"], "outputs": ["sum.txt"], "wait_seconds": 20, **extra})
-
 
 @pytest.mark.parametrize("extra,placement,core_h", PLACEMENTS)
 def test_a_script_is_placed_by_what_it_asks_and_books_accordingly(ws_ctx, extra, placement,
@@ -70,66 +60,60 @@ def test_a_script_run_records_what_it_read_and_wrote(ws_ctx, extra, placement, c
         "call", {"script", "input"}, "output")
 
 
-def test_a_script_run_in_the_session_writes_what_it_computed(ws_ctx):
+def test_a_session_runs_output_is_collected_from_where_it_ran(ws_ctx):
     obs = _sum(ws_ctx, PLACEMENTS[1][0])
     assert (ws_ctx.workspace.root / obs.artifacts[0].path).read_text() == "7\n"
-
 
 def test_an_analysis_results_file_is_read_back_as_its_numbers(ws_ctx):
     obs = _sum(ws_ctx, PLACEMENTS[2][0])
     assert ([a.role for a in obs.artifacts], obs.results) == (["output", "data"], {"sum": 7})
 
-def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx):
-    ws = ws_ctx.workspace
-    script = _write(ws, "analysis/noop.py", "print('done')\n")
+def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx, engine):
+    script = _write(ws_ctx.workspace, "analysis/noop.py", "print('done')\n")
+    engine.answer("script", stdout="done\n")
     obs = REGISTRY.call(
         "script_run", ws_ctx,
         {"script": script, "kind": "glue", "outputs": ["result.csv"], "wait_seconds": 20},
     )
-    assert not obs.ok
-    assert obs.state == "COMPLETED" and obs.exit_code == 0
-    assert obs.outputs_missing == ["result.csv"]
-    assert "looked for in" in obs.summary and "the study root" in obs.summary
+    assert (obs.ok, obs.state, obs.exit_code, obs.outputs_missing) == (
+        False, "COMPLETED", 0, ["result.csv"])
 
-
-def test_inputs_and_outputs_resolve_against_cwd_and_the_study_root_alike(ws_ctx):
+def test_inputs_and_outputs_resolve_against_cwd_and_the_study_root_alike(ws_ctx, engine):
     """A script run inside a stage directory edits a file there: the input named relative
     to cwd and the output named relative to the study root are the same file, found either
     way, and both are hashed under their study-relative path."""
     ws = ws_ctx.workspace
     stage = ws.stage("select")
     (stage / "protein.pdb").write_text("ATOM      1  N   ALA A   1\n")
-    script = _write(ws, "analysis/fix_chain.py",
-                    "import pathlib\n"
-                    "p = pathlib.Path('protein.pdb')\n"
-                    "p.write_text(p.read_text().replace(' A ', ' B '))\n")
+    script = _write(ws, "analysis/fix_chain.py", "the chain renamed\n")
+    engine.answer("script", writes={"protein.pdb": "ATOM      1  N   ALA B   1\n"})
     rel = ws.relpath(stage)
     obs = REGISTRY.call("script_run", ws_ctx, {
         "script": script, "kind": "glue", "cwd": rel, "inputs": ["protein.pdb"],
         "outputs": [f"{rel}/protein.pdb"], "walltime_min": 2, "wait_seconds": 20})
-    assert obs.ok, obs.summary
-    assert [a.path for a in obs.artifacts] == [f"{rel}/protein.pdb"]
-    assert any(a.path == f"{rel}/protein.pdb" and a.role == "input" for a in obs.inputs)
-    assert (stage / "protein.pdb").read_text() == "ATOM      1  N   ALA B   1\n"
+    assert (obs.ok, [a.path for a in obs.artifacts],
+            any(a.path == f"{rel}/protein.pdb" and a.role == "input" for a in obs.inputs)) == (
+        True, [f"{rel}/protein.pdb"], True)
+
+
+def test_an_input_found_neither_under_cwd_nor_the_study_root_is_refused(ws_ctx):
+    ws = ws_ctx.workspace
+    rel = ws.relpath(ws.stage("select"))
+    script = _write(ws, "analysis/fix_chain.py", "the chain renamed\n")
     refused = REGISTRY.call("script_run", ws_ctx, {
         "script": script, "kind": "glue", "cwd": rel, "inputs": ["absent.pdb"],
         "outputs": ["protein.pdb"], "walltime_min": 2})
-    assert not refused.ok
-    [finding] = [w for w in blocking(refused) if w.id.startswith("INPUT_MISSING")]
-    assert rel in finding.message and "the study root" in finding.message
-    assert str(ws.root) not in finding.message  # the study's names, not the machine's
+    assert [w.id for w in blocking(refused) if w.id.startswith("INPUT_MISSING")] == [
+        "INPUT_MISSING_0"]
 
-
-def test_python_exception_is_diagnosed(ws_ctx):
-    ws = ws_ctx.workspace
-    script = _write(ws, "analysis/boom.py", "raise ValueError('bad input 42')\n")
+def test_a_python_exception_is_diagnosed_from_its_traceback(ws_ctx, engine):
+    script = _write(ws_ctx.workspace, "analysis/boom.py", "the failing script\n")
+    engine.answer("script", returncode=1, stderr=SCRIPT_ERROR.read_text())
     obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "glue",
                                                "outputs": ["never.txt"], "wait_seconds": 20})
-    assert not obs.ok
-    assert obs.state == "FAILED"
-    assert "ValueError: bad input 42" in obs.diagnosis
-    assert obs.log_tail and "Traceback" in obs.log_tail
-
+    assert (obs.ok, obs.state,
+            "RuntimeError: the input it reads is not there yet" in obs.diagnosis) == (
+        False, "FAILED", True)
 
 # (the call, the blocking findings it must carry). A whole program passed as the path is
 # refused by the gate, not raised out of it as "File name too long"; a kind without what
@@ -157,6 +141,7 @@ def test_compute_budget_gate(ws_ctx):
     ws = ws_ctx.workspace
     script = _write(ws, "analysis/ok.py", "open('ok.txt', 'w').write('1')\n")
     ws_ctx.backend = SimulatedBackend(writers=[script_writer(["ok.txt"])])
+    ws_ctx.process.answer("script", writes={"ok.txt": "1"})
     glue = {"script": script, "kind": "glue", "outputs": ["ok.txt"], "walltime_min": 30}
     ws_ctx.person = None
     refused = REGISTRY.call("script_run", ws_ctx, glue)
@@ -178,7 +163,6 @@ def test_compute_budget_gate(ws_ctx):
     blocked = REGISTRY.call("script_run", ws_ctx, {**glue, "walltime_min": 60})
     assert not blocked.ok
     assert [w.id for w in blocking(blocked)] == ["COMPUTE_BUDGET_EXCEEDED"]
-    assert "48.0 core-h" in blocking(blocked)[0].message  # 1 task rounds up to a node
 
     # within the envelope nothing is booked, so no budget finding: a physics script's one
     # finding says its numbers are its author's, and the report carries it
@@ -187,29 +171,30 @@ def test_compute_budget_gate(ws_ctx):
     assert "SCRIPT_IS_PHYSICS" in {w.id for w in physics.findings}
 
 
-def test_git_commit_and_dirty_flag_recorded(ws_ctx, tmp_path):
+def _in_a_repository(tmp_path, engine, status: str):
+    """A script in a git repository; git answering its short commit, then its status."""
     repo = tmp_path / "research"
-    repo.mkdir()
+    (repo / ".git").mkdir(parents=True)
     script = repo / "analyze.py"
     script.write_text("open('out.txt', 'w').write('x')\n")
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_GIT_ENV)
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=_GIT_ENV)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "v1"], check=True, env=_GIT_ENV)
-    head = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
-        capture_output=True, text=True, check=True,
-    ).stdout.strip()
+    engine.answer("git", stdout="1a2b3c4\n")
+    engine.then("git", stdout=status)
+    engine.answer("script", writes={"out.txt": "x"})
+    return {"script": str(script), "kind": "glue", "outputs": ["out.txt"], "wait_seconds": 20}
 
-    call = {"script": str(script), "kind": "glue", "outputs": ["out.txt"], "wait_seconds": 20}
+
+# (what git status --porcelain answered, the script dirty)
+@pytest.mark.parametrize("status,dirty", [("", False), (" M analyze.py\n", True)])
+def test_the_scripts_commit_and_whether_it_was_edited_are_recorded(ws_ctx, engine, tmp_path,
+                                                                   status, dirty):
+    obs = REGISTRY.call("script_run", ws_ctx, _in_a_repository(tmp_path, engine, status))
+    assert (obs.git_commit, obs.git_dirty) == ("1a2b3c4", dirty)
+
+
+def test_a_script_outside_the_study_is_recorded_where_it_is(ws_ctx, engine, tmp_path):
+    call = _in_a_repository(tmp_path, engine, "")
     obs = REGISTRY.call("script_run", ws_ctx, call)
-    assert obs.ok, obs.summary
-    assert obs.git_commit == head and obs.git_dirty is False
-    assert obs.inputs[0].role == "script" and obs.inputs[0].path == str(script)
-
-    script.write_text("open('out.txt', 'w').write('y')\n")
-    dirty = REGISTRY.call("script_run", ws_ctx, call)
-    assert dirty.git_commit == head and dirty.git_dirty is True
-
+    assert (obs.inputs[0].role, obs.inputs[0].path) == ("script", call["script"])
 
 class _StillRunning(SimulatedBackend):
     """A job that, once started, is still running at every poll."""

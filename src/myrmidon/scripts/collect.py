@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -152,24 +150,21 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     )
 
 
-def git_state(path: Path) -> tuple[str | None, bool | None]:
-    """(short commit, dirty) of the git repo containing ``path``; (None, None)
-    when it is not under git or git is unavailable."""
+def git_state(ctx, path: Path) -> tuple[str | None, bool | None]:
+    """(short commit, dirty) of the git repo containing ``path``, as git answers through the
+    process port; (None, None) when it is not under git or git is unavailable."""
+    from myrmidon.engines import process
+
     enclosing = [path.parent, *path.parent.parents]
-    if shutil.which("git") is None or not any((d / ".git").exists() for d in enclosing):
+    if not any((d / ".git").exists() for d in enclosing):
         return None, None
     try:
-        head = subprocess.run(  # noqa: S603
-            ["git", "-C", str(path.parent), "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=20,
-        )
+        head = process.run(ctx, "git", ["git", "-C", path.parent, "rev-parse", "--short",
+                                        "HEAD"], timeout=20)
         if head.returncode != 0:
             return None, None
-        status = subprocess.run(  # noqa: S603
-            ["git", "-C", str(path.parent), "status", "--porcelain",
-             "--untracked-files=no"],
-            capture_output=True, text=True, timeout=20,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        status = process.run(ctx, "git", ["git", "-C", path.parent, "status", "--porcelain",
+                                          "--untracked-files=no"], timeout=20)
+    except (OSError, process.TimeoutExpired):
         return None, None
     return head.stdout.strip(), bool(status.stdout.strip())
