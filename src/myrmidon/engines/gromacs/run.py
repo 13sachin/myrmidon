@@ -184,7 +184,7 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
                             message=first[0].message if first
                             else f"grompp exited {proc.returncode}", hint=hint),
         )
-    _write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, structure))
+    _write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, structure, mdp))
     return Observation(
         ok=True,
         summary=f"Run input written: {ctx.workspace.relpath(tpr)}"
@@ -294,14 +294,17 @@ def _write_sidecar(tpr: Path, **fields) -> Path:
     return sidecar
 
 
-def compiled_facts(tpr: Path, mdout: Path, structure: Path) -> dict[str, str]:
+def compiled_facts(tpr: Path, mdout: Path, structure: Path, mdp: Path | None = None
+                   ) -> dict[str, str]:
     """The :data:`TPR_FIELDS` and :data:`OUTPUT_FIELDS` of a run input as its compile stated
-    them (the mdp grompp processed, the structure's atom count) and the structure it was
-    compiled from, with the run input's sha256 they hold for."""
+    them (what grompp processed of the mdp, the mdp itself for a key that record lacks; the
+    structure's atom count) and the structure it was compiled from, with the
+    run input's sha256 they hold for."""
     from myrmidon.engines.gromacs.common import read_gro_info
     from myrmidon.engines.gromacs.mdp import canonical, parse_mdp_file
 
-    params = parse_mdp_file(mdout) if mdout.is_file() else {}
+    params = {**(parse_mdp_file(mdp) if mdp is not None and mdp.is_file() else {}),
+              **(parse_mdp_file(mdout) if mdout.is_file() else {})}
     facts = {key: params[canonical(key)] for key in (*TPR_FIELDS, *OUTPUT_FIELDS)
              if canonical(key) in params}
     facts["structure"] = str(structure.resolve())

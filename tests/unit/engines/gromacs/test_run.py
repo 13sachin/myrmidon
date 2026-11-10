@@ -76,6 +76,21 @@ def _compiled(tmp_path: Path) -> Path:
     return tpr
 
 
+# (what grompp's record holds, what the mdp states, the run length the facts hold): grompp's
+# processed value stands, and the mdp states a key the record lacks
+STATED = [("nsteps = 500\n", "nsteps = 400\n", "500"), ("dt = 0.002\n", "nsteps = 400\n", "400")]
+
+
+@pytest.mark.parametrize("processed,stated,nsteps", STATED)
+def test_a_compiles_facts_are_grompps_record_then_the_mdp(tmp_path, processed, stated, nsteps):
+    (tmp_path / "mdout.mdp").write_text(processed)
+    (tmp_path / "run.mdp").write_text(stated)
+    (tmp_path / "nvt.tpr").write_bytes(b"compiled")
+    facts = compiled_facts(tmp_path / "nvt.tpr", tmp_path / "mdout.mdp",
+                           ACETONE / "acetone_equilibrated.gro", tmp_path / "run.mdp")
+    assert facts["nsteps"] == nsteps
+
+
 def test_a_compiled_run_input_is_read_from_its_sidecar_without_the_engine(tmp_path, engine):
     facts = tpr_facts(_gmx(engine), _compiled(tmp_path))
     assert (facts, engine.calls) == ({"nsteps": "500", "dt": "0.002", "init-step": "0",
