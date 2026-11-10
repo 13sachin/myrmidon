@@ -13,7 +13,7 @@ from myrmidon.engines.gromacs.mdp import parse_mdp, render_mdp
 from myrmidon.knowledge.catalog import load, shipped_versions
 from myrmidon.knowledge.inputsets import InputSetStore, Source, resolve
 
-ACETONE = Path(__file__).parents[1] / "fixtures" / "acetone"
+ACETONE = Path(__file__).parents[2] / "fixtures" / "acetone"
 
 
 def test_builtin_protocols_have_resolvable_sources():

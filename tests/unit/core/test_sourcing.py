@@ -21,7 +21,7 @@ MDP = (
 )
 
 
-ACETONE_GRO = Path(__file__).parents[1] / "fixtures" / "acetone" / "acetone_stageA_entry.gro"
+ACETONE_GRO = Path(__file__).parents[2] / "fixtures" / "acetone" / "acetone_stageA_entry.gro"
 
 def _inputs(ws_ctx):
     """conf.gro and topol.top planted as workspace inputs, as a user would."""
@@ -39,7 +39,7 @@ def _select_qm(ws_ctx, template=None):
     stage = ws.stage("prep")
     for name in ("acetone_stageA_entry.top", "acetone.itp"):  # prepqm sums its charges
         (stage / name.replace("acetone_stageA_entry", "topol")).write_text(
-            (Path(__file__).parents[1] / "fixtures" / "acetone" / name).read_text())
+            (Path(__file__).parents[2] / "fixtures" / "acetone" / name).read_text())
     (stage / "conf.gro").write_text(ACETONE_GRO.read_text())
     prepqm_answers(ws_ctx.process, "act")
     call = {

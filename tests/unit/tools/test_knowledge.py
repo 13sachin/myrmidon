@@ -127,7 +127,7 @@ def test_every_engine_check_carries_a_source():
     ids = [c.id for c in checks]
     assert checks and len(ids) == len(set(ids))
     assert [c.id for c in checks if not c.sources] == []
-    root = Path(__file__).parents[2]
+    root = Path(__file__).parents[3]
     for check in (c for c in checks if c.sha256):
         fixture = root / check.sources[0]
         assert hashlib.sha256(fixture.read_bytes()).hexdigest() == check.sha256, check.id

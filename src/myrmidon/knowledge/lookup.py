@@ -18,7 +18,7 @@ def skills_dir() -> Path:
 def read_skill_properties(skill_md: Path) -> dict[str, str]:
     """A SKILL.md's frontmatter, as the listing and the contract test both need it.
 
-    One parser, two readers: `skill_lookup` and `tests/unit/test_skill_contract.py` must
+    One parser, two readers: `skill_lookup` and `tests/unit/knowledge/test_skills.py` must
     agree about what a skill declares, or the contract checks a different file from the one
     the agent is served. `skills-ref` is the spec's own parser and is what the contract
     validates with; it is a dev dependency, so a release environment falls back to a

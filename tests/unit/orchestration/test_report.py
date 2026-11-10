@@ -13,7 +13,7 @@ from tests.unit.findings_catalog import blocking
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.facts import run_values
 
-FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 CPMD = FIXTURES / "cpmd"
 
 # What a run's log states, from real CPMD 4.3 and GROMACS 2021.6 logs, told apart by the

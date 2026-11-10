@@ -47,7 +47,7 @@ dev = [
     "ruff>=0.5",
     # `lint-imports` holds the package layers ([tool.importlinter] below)
     "import-linter>=2.1",
-    # the Agent Skills spec's own validator: tests/unit/test_skill_contract.py calls
+    # the Agent Skills spec's own validator: tests/unit/knowledge/test_skills.py calls
     # skills_ref.validate() so the shipped SKILL.md files are judged by the spec.
     # Pinned: 0.1.1 is the version whose ALLOWED_FIELDS the contract test is written against.
     "skills-ref==0.1.1",

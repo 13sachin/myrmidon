@@ -11,7 +11,7 @@ import pytest
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.mimic.diagnostics import parse_cpmd_output
 
-FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 CPMD = FIXTURES / "cpmd"
 SINGLEPOINT = FIXTURES / "cpmd_singlepoint"
 

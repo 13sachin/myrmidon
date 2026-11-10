@@ -82,7 +82,7 @@ def test_the_manifest_fields_are_the_ones_written(tmp_path):
 def test_a_run_writes_only_documented_fields(ws_ctx, tmp_path):
     """A run through every common event, and one ended by a model error: each record's keys
     are the ones its event documents."""
-    from tests.unit.test_model_trace import Recorder, reply
+    from tests.unit.agent.test_transcript import Recorder, reply
 
     from myrmidon.agent.session import build_loop
 

@@ -28,7 +28,7 @@ except ImportError as exc:  # pragma: no cover - the environment, not the code, 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.knowledge.lookup import read_skill_properties
 
-REPO = Path(__file__).resolve().parent.parent.parent
+REPO = Path(__file__).resolve().parents[3]
 SKILLS = REPO / "src" / "myrmidon" / "knowledge" / "skills"
 
 MAX_LINES = 120  # a skill is read in full, every time, by a model paying for the context

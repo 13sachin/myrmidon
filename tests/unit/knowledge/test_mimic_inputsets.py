@@ -39,8 +39,8 @@ from myrmidon.knowledge.stage import (
     with_inherited,
 )
 
-TUTORIAL = Path(__file__).parent.parent / "fixtures" / "mimic_tutorial"
-ACETONE = Path(__file__).parent.parent / "fixtures" / "acetone"
+TUTORIAL = Path(__file__).parents[2] / "fixtures" / "mimic_tutorial"
+ACETONE = Path(__file__).parents[2] / "fixtures" / "acetone"
 PER_SYSTEM = {"PATHS", "BOX", "OVERLAPS"}  # prepqm writes these, a stage cannot
 
 
@@ -323,7 +323,7 @@ def test_rendering_a_cpmd_stage_writes_its_input_and_sidecar(ws_ctx):
     assert obs.origin["&CPMD/TIMESTEP"].startswith("method:")
 
 
-FM_FIXTURES = Path(__file__).parent.parent / "fixtures" / "acetone"
+FM_FIXTURES = Path(__file__).parents[2] / "fixtures" / "acetone"
 
 
 def test_the_force_matching_stage_reproduces_the_harness_fixtures():
