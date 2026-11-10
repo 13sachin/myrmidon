@@ -121,11 +121,13 @@ def minimisation_warning(
 
 
 def posres_defines(mdp: Path) -> list[str]:
-    """The ``-DPOSRES*`` switches the mdp's ``define`` turns on."""
+    """The restraint switches the mdp's ``define`` turns on: the ``-DPOSRES*`` a topology's
+    builders write, and the one rows generated for a stage are guarded by."""
     from myrmidon.engines.gromacs.mdp import parse_mdp_file
+    from myrmidon.engines.gromacs.restraints import GENERATED
 
     return [d for d in parse_mdp_file(mdp).get("define", "").split()
-            if d.startswith("-DPOSRES")]
+            if d.startswith("-DPOSRES") or d == f"-D{GENERATED}"]
 
 
 def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: Path | None,

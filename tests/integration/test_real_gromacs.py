@@ -10,6 +10,7 @@ lives under the configured ``studies_root`` (compute nodes cannot see the
 login node's /tmp).
 """
 
+import json
 import shutil
 import time
 import uuid
@@ -249,12 +250,23 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
     assert solvent == "Water_and_ions"
     assert sorted(groups[solute] + groups[solvent]) == list(range(1, built.n_atoms + 1))
 
+    # restrained: the solute's heavy atoms by the switches the build wrote, the protein's
+    # backbone by rows generated for it; grompp's own preprocessing holds exactly those
+    held = ["protein", *(["ligand"] if system in ("complex", "holo") else [])]
+    hold = {"kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
     approve_mandate(
         ctx, f"Minimize the built {system}", 16.0,
-        stages=[{"name": "em", "kind": "minimize", "steps": 100}],
+        stages=[{"name": "em", "kind": "minimize", "steps": 100},
+                {"name": "heavy", **hold, "restraints": held},
+                {"name": "backbone", **hold, "starts_from": "em",
+                 "restraints": [{"target": "protein", "atoms": "backbone"}]}],
         structure=built.structure, topology=built.topology)
     prepared = call(ctx, "stage_prepare", stage="em")
     assert "tpr" in prepared.files
     assert built.manifest["status"] == "resolved"
     assert_the_manifest_is_the_run_inputs(ctx, built.structure, built.topology,
                                           prepared.files["tpr"])
+    for stage in ("heavy", "backbone"):
+        restrained = call(ctx, "stage_prepare", stage=stage, structure=built.structure)
+        record = json.loads(ws.resolve(restrained.files["tpr"] + ".myrmidon.json").read_text())
+        assert (record["layout"], record["restraints"]) == ("verified", "exact"), record

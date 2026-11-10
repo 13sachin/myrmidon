@@ -295,12 +295,16 @@ def test_the_charge_prepqm_rounded_is_reported_with_its_sum(ws_ctx, selections, 
 
 
 # (topology, coordinates, the commands of a real prepqm capture in tests/fixtures/mimicpy):
-# a solute with one atom deleted, and one residue's side chain cut from a protein. Both
-# regions' charges sum to a non-integer, which prepqm rounds into &SYSTEM CHARGE.
+# a solute with one atom deleted, one residue's side chain cut from a protein, and atoms
+# named by id. Each region's charges sum to a non-integer, which prepqm rounds into &SYSTEM
+# CHARGE.
 PREPQM_CAPTURES = [
     ("acetone/acetone_equilibrated.top", "acetone/acetone_equilibrated.gro",
      "prepqm_rejected_commands"),
     ("mimicpy/trpcage_atoms.top", "gromacs/trpcage_water.gro", "prepqm_lys_side_chain"),
+    # atoms by id, compared and grouped, written in the order they were added
+    ("acetone/acetone_equilibrated.top", "acetone/acetone_equilibrated.gro",
+     "prepqm_id_selection"),
 ]
 
 

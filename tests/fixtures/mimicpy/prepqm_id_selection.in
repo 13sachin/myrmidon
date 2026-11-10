@@ -1,0 +1,5 @@
+add id >= 11 and id <= 13
+add (id > 0 and id < 4)
+add id is 4
+delete id is 4
+q

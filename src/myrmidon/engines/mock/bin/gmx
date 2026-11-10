@@ -920,6 +920,10 @@ def main():
                        if w.startswith("-D")}
             lines = []
             missing = preprocess(arg_after("-p"), defined, search, lines)
+            # a restraint any switch turns on reads its reference coordinates from -r,
+            # whatever the switch is called
+            restrained = any(ln.split(";")[0].strip().lower().replace(" ", "")
+                             == "[position_restraints]" for ln in lines)
             if "-pp" in sys.argv:
                 path_write(arg_after("-pp"), "\n".join(lines) + "\n")
             if missing:
@@ -943,7 +947,8 @@ def main():
                 f"values and {len(mdp.get('tau-t', []))} tau-t values\n" + FATAL_FOOTER
             )
             return 1
-        if any(d.startswith("-DPOSRES") for d in mdp.get("define", [])) \
+        if (restrained if arg_after("-p") and os.path.exists(arg_after("-p")) else any(
+                d.startswith("-DPOSRES") for d in mdp.get("define", []))) \
                 and arg_after("-r") is None:
             sys.stderr.write(
                 "Fatal error:\n"

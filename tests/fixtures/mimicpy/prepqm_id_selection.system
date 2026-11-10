@@ -1,0 +1,6 @@
+&SYSTEM
+    CELL
+        24.4 0.8 1.0 0.0 0.0 0.0
+    CHARGE
+        0
+&END

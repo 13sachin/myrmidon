@@ -178,8 +178,9 @@ def matches(atom, sel):
 def select(atoms, commands):
     """Apply prepqm's commands in order. A command it cannot apply is printed after its
     prompt and skipped, as the real prompt does (tests/fixtures/mimicpy/
-    prepqm_rejected_commands.out)."""
-    chosen = set()
+    prepqm_rejected_commands.out); the atoms in the order they were added
+    (prepqm_id_selection.ndx)."""
+    chosen = {}  # the order atoms were added in, as prepqm writes them
     for cmd in commands:
         print("> ", end="")
         verb, _, sel = cmd.partition(" ")
@@ -196,12 +197,16 @@ def select(atoms, commands):
             except SelectionError as exc:
                 print(exc)
                 continue
-            chosen = chosen - hit if verb == "delete" else chosen | hit
+            if verb == "delete":
+                chosen = {i: None for i in chosen if i not in hit}
+            else:
+                chosen.update((a[3], None) for a in atoms if a[3] in hit and a[3] not in chosen)
         else:
             print(f"{verb} is an invalid command! Please try again. Type 'help' for more "
                   "information.")
     print("> ", end="")  # the prompt that reads 'q'
-    return [a for a in atoms if a[3] in chosen]
+    by_id = {a[3]: a for a in atoms}
+    return [by_id[i] for i in chosen]
 
 
 def h5_configs(path):
