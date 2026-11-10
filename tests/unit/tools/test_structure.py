@@ -1,0 +1,236 @@
+from pathlib import Path
+
+import pytest
+
+from myrmidon.core.tool import REGISTRY
+
+FIXTURES = Path(__file__).parents[2] / "fixtures"
+#: a deposited excerpt of 3HTB: three residues of chain A, nine atoms with a B location, the
+#: ligand JZ4, two phosphates, a buffer molecule, three crystal waters
+EXCERPT = (FIXTURES / "ligand" / "3htb_excerpt.pdb").read_text()
+#: 1HEL's first twenty residues
+LYSOZYME = (FIXTURES / "structure" / "1hel_excerpt.pdb").read_text()
+
+
+def _deposit(ctx, text=EXCERPT, name="3htb.pdb") -> str:
+    pdb = ctx.workspace.stage("fetch") / name
+    pdb.write_text(text)
+    return ctx.workspace.relpath(pdb)
+
+
+def _select(ctx, structure=None, **params):
+    return REGISTRY.call("structure_select", ctx, {"structure": structure or _deposit(ctx),
+                                                   **params})
+
+
+def _atoms(ctx, path) -> list[str]:
+    return [ln for ln in ctx.workspace.resolve(path).read_text().splitlines()
+            if ln.startswith(("ATOM", "HETATM"))]
+
+
+# (what is selected, fields of the selection)
+SELECTED = [
+    ({"chains": ["A"], "ligand": "JZ4"},
+     {"protein_atoms": 23, "protein_residues": 3, "ligand_atoms": 10, "ligand_hydrogens": 0,
+      "discarded": {"PO4": 2, "BME": 1, "HOH": 3}, "altloc": "A", "altloc_atoms": 9}),
+    # kept heteroatoms leave the polymer's chain: pdb2gmx refuses a chain of mixed types
+    ({"chains": ["A"], "ligand": None, "keep": ["HOH"]},
+     {"protein_atoms": 26, "ligand": None, "kept_hetero": {"HOH": 3},
+      "kept_chains": {"HOH": "B"}, "discarded": {"JZ4": 1, "PO4": 2, "BME": 1}}),
+    ({"chains": ["A"], "ligand": "JZ4", "altloc": "B"}, {"protein_atoms": 23}),
+    ({"chains": ["A"], "ligand": "PO4", "ligand_resid": 166}, {"ligand_atoms": 5}),
+]
+
+
+@pytest.mark.parametrize("params,fields", SELECTED)
+def test_a_deposit_splits_into_protein_ligand_and_discard(ws_ctx, params, fields):
+    sel = _select(ws_ctx, **params)
+    assert {key: getattr(sel, key) for key in fields} == fields
+
+
+# (what is asked, the finding it is refused on)
+REFUSED = [
+    ({"chains": ["B"], "ligand": "JZ4"}, "STRUCTURE_CHAIN_NOT_FOUND"),
+    ({"chains": ["A"], "ligand": "ATP"}, "STRUCTURE_LIGAND_NOT_FOUND"),
+    ({"chains": ["A"], "ligand": "PO4"}, "STRUCTURE_LIGAND_AMBIGUOUS"),
+    ({"chains": ["A"], "ligand": "JZ4", "altloc": "C"}, "STRUCTURE_ALTLOC_MISSING"),
+]
+
+
+@pytest.mark.parametrize("params,finding", REFUSED)
+def test_a_selection_the_deposit_cannot_make_is_refused(ws_ctx, params, finding):
+    sel = _select(ws_ctx, **params)
+    assert (sel.ok, finding in {f.id for f in sel.findings}) == (False, True)
+
+
+def test_the_protein_written_is_its_atoms_at_one_location(ws_ctx):
+    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
+    atoms = _atoms(ws_ctx, sel.artifacts[0].path)
+    assert (len(atoms), {ln[16] for ln in atoms}) == (sel.protein_atoms, {" "})
+
+
+def test_kept_heteroatoms_follow_the_polymer_under_a_chain_of_their_own_numbered_from_one(
+        ws_ctx):
+    sel = _select(ws_ctx, chains=["A"], ligand=None, keep=["HOH"])
+    lines = ws_ctx.workspace.resolve(sel.artifacts[0].path).read_text().splitlines()
+    hetero = [ln for ln in lines if ln.startswith("HETATM")]
+    assert (lines[lines.index(hetero[0]) - 1], {ln[21] for ln in hetero},
+            sorted({int(ln[22:26]) for ln in hetero})) == ("TER", {"B"}, [1, 2, 3])
+
+
+def test_a_selection_states_the_deposits_numbering_and_the_ligands_hydrogens(ws_ctx):
+    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
+    assert (sel.residue_map, sel.system_profile["ligand_hydrogens"],
+            sel.system_profile["has_residue_offset"]) == (
+        {1: "A:MET1", 2: "A:ASN2", 3: "A:THR21"}, 0, True)
+
+
+def _incomplete(ctx) -> str:
+    """The excerpt with THR A 21's OG1 and CG2 gone, as its REMARK 470 says."""
+    lines = EXCERPT.splitlines()
+    return _deposit(ctx, "\n".join(["REMARK 470     THR A  21    OG1  CG2", *(
+        ln for ln in lines if not (ln[17:26] == "THR A  21" and ln[12:16].strip() in
+                                   ("OG1", "CG2")))]) + "\n")
+
+
+def test_a_residue_the_deposit_leaves_incomplete_is_named_from_its_remark(ws_ctx):
+    """pdb2gmx refuses a residue without its heavy atoms."""
+    sel = _select(ws_ctx, _incomplete(ws_ctx), chains=["A"], ligand="JZ4",
+                  build_missing_atoms=False)
+    assert (sel.missing_atoms, sel.protein_atoms, "STRUCTURE_ATOMS_MISSING" in {
+        f.id for f in sel.findings}) == ({"A:THR21": ["OG1", "CG2"]}, 21, True)
+
+
+def test_a_residue_the_deposit_leaves_incomplete_is_built_when_asked(ws_ctx):
+    pytest.importorskip("pdbfixer")
+    sel = _select(ws_ctx, _incomplete(ws_ctx), chains=["A"], ligand="JZ4",
+                  build_missing_atoms=True)
+    assert ({k: sorted(v) for k, v in sel.built_atoms.items()}, sel.protein_atoms,
+            "STRUCTURE_ATOMS_BUILT" in {f.id for f in sel.findings}) == (
+        {"A:THR21": ["CG2", "OG1"]}, 23, True)
+
+
+@pytest.fixture
+def fetched(ws_ctx, monkeypatch):
+    """The excerpt as the PDB serves it, mmCIF with the chain id AB."""
+    import httpx
+
+    class Entry:
+        content = (FIXTURES / "structure" / "3htb_excerpt.cif").read_bytes()
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: Entry() if url.endswith("/3htb.cif")
+                        else (_ for _ in ()).throw(httpx.ConnectError(url)))
+    return REGISTRY.call("fetch_pdb", ws_ctx, {"pdb_id": "3HTB"})
+
+
+def test_a_fetched_entry_states_its_chains_ligands_and_conditions(fetched):
+    assert (fetched.chains, fetched.het_residues, fetched.system_profile["experimental_ph"],
+            fetched.system_profile["resolution_a"]) == (["AB"], ["BME", "JZ4", "PO4"], 6.5, 1.81)
+
+
+def test_an_entry_fetched_as_mmcif_selects_to_the_atoms_its_pdb_file_holds(ws_ctx, fetched):
+    """Its chain written one character wide, its deposited label kept."""
+    written = []
+    for path, chain in ((fetched.artifacts[0].path, "AB"), (_deposit(ws_ctx), "A")):
+        sel = _select(ws_ctx, path, chains=[chain], ligand="JZ4", keep=["HOH"])
+        written.append([_atoms(ws_ctx, a.path) for a in sel.artifacts])
+    assert written[0] == written[1]
+
+
+def test_a_chain_written_one_character_wide_keeps_its_deposited_label(ws_ctx, fetched):
+    sel = _select(ws_ctx, fetched.artifacts[0].path, chains=["AB"], ligand="JZ4")
+    assert (sel.residue_map[1], sel.chain_ids) == ("AB:MET1", {"AB": "A"})
+
+
+def test_a_chain_of_one_character_is_written_as_deposited(ws_ctx):
+    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
+    assert (sel.residue_map[1], sel.chain_ids) == ("A:MET1", {})
+
+
+#: a zinc two angstroms off His15's NE2, as a deposit would hold a coordinated metal
+ZINC = "HETATM 1002 ZN    ZN A 201    {:8.3f}{:8.3f}{:8.3f}  1.00 20.00          ZN"
+
+
+def _with_zinc(ctx) -> str:
+    ne2 = next(ln for ln in LYSOZYME.splitlines() if ln[17:26] == "HIS A  15" and " NE2" in ln)
+    x, y, z = (float(ne2[i:i + 8]) for i in (30, 38, 46))
+    return _deposit(ctx, LYSOZYME.replace("END", ZINC.format(x + 2.1, y, z) + "\nEND"),
+                    "1hel.pdb")
+
+
+def test_a_coordinated_metal_is_stated_with_the_atom_it_sits_by(ws_ctx):
+    sel = _select(ws_ctx, _with_zinc(ws_ctx), chains=["A"])
+    assert sel.system_profile["metal_shells"] == ["A:ZN201: A:HIS15 NE2 2.10"]
+
+
+# (the residue identities changed, the atoms residue 17 has, whether the selection says it
+# mutated a residue): a protonation state is a rename pdb2gmx keeps; another residue a side
+# chain built on the backbone
+MUTATIONS = [
+    ([], {"N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"}, False),
+    (["A:HIS15->HIP"], {"N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"}, False),
+    (["A:LEU17->ALA"], {"N", "CA", "C", "O", "CB"}, True),
+]
+
+
+@pytest.mark.parametrize("mutations,leu17,said", MUTATIONS)
+def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, mutations, leu17, said):
+    pytest.importorskip("pdbfixer")
+    sel = _select(ws_ctx, _with_zinc(ws_ctx), chains=["A"], mutations=mutations)
+    atoms = {ln[12:16].strip() for ln in _atoms(ws_ctx, sel.artifacts[0].path)
+             if ln.startswith("ATOM") and ln[22:26] == "  17"}
+    assert (atoms, len(sel.mutated), sel.system_profile.get("mutated_residues", []),
+            "STRUCTURE_RESIDUES_MUTATED" in {f.id for f in sel.findings}) == (
+        leu17, len(mutations), sel.mutated, said)
+
+
+def test_a_mutation_of_a_residue_the_deposit_does_not_have_is_refused(ws_ctx):
+    pytest.importorskip("pdbfixer")
+    sel = _select(ws_ctx, _with_zinc(ws_ctx), chains=["A"], mutations=["A:LEU16->ALA"])
+    assert [f.id for f in sel.findings] == ["STRUCTURE_MUTATION_TARGET_NOT_FOUND"]
+
+
+#: the dictionary's entries a selection looks up: JZ4 and BME as the CCD states them
+CCD = {"JZ4": ("2-propylphenol", "C9 H12 O"), "BME": ("BETA-MERCAPTOETHANOL", "C2 H6 O S")}
+
+
+def _dictionary(monkeypatch, entries):
+    import httpx
+
+    class Answer:
+        status_code = 200
+
+        def __init__(self, code):
+            name, formula = entries[code]
+            self.data = {"chem_comp": {"id": code, "name": name, "formula": formula,
+                                       "pdbx_formal_charge": 0},
+                         "rcsb_chem_comp_descriptor": {"SMILES": "C"}}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.data
+
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: Answer(url.rsplit("/", 1)[-1]))
+
+
+def test_two_ligands_are_each_written_from_their_own_copy_with_the_dictionarys_formula(
+        ws_ctx, monkeypatch):
+    _dictionary(monkeypatch, CCD)
+    sel = _select(ws_ctx, chains=["A"], ligands=["JZ4", "BME"])
+    assert ([lig["file"] for lig in sel.ligands], [lig["ccd"]["formula"] for lig in sel.ligands],
+            len(sel.system_profile["ligands"])) == (
+        ["JZ4_A167.pdb", "BME_A168.pdb"], ["C9 H12 O", "C2 H6 O S"], 2)
+
+
+@pytest.mark.parametrize("jz4,missing", [(CCD["JZ4"], False), (("2-butylphenol", "C10 H14 O"),
+                                                                True)])
+def test_a_ligand_the_deposit_resolves_in_part_is_said(ws_ctx, monkeypatch, jz4, missing):
+    """The dictionary's molecule may have more atoms than the deposit resolves."""
+    _dictionary(monkeypatch, {**CCD, "JZ4": jz4})
+    sel = _select(ws_ctx, chains=["A"], ligands=["JZ4", "BME"])
+    assert ("STRUCTURE_LIGAND_ATOMS_MISSING" in {f.id for f in sel.findings}) is missing
