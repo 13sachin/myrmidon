@@ -189,29 +189,9 @@ def test_the_systems_manifest_is_said_with_what_each_restraint_switch_holds(stud
 
 
 @pytest.mark.parametrize("residues", [["1"], ["1-163"]])
-def test_a_selections_residues_are_a_number_or_a_range_as_the_structure_numbers_them(
-        study, residues):
+def test_a_selections_residues_are_resolved_as_the_structure_numbers_them(study, residues):
     _write(study, selections={"site": {"of": "protein", "residues": residues}})
     assert _held(study).system.resolved["site"].atoms == 2
-
-
-@pytest.mark.parametrize("hamiltonian", ["mm", " MM ", "amber", {"mm": "amber"},
-                                         {"mm": "amber99sb-ildn"}])
-def test_a_hamiltonian_named_in_a_word_is_the_one_meant(study, hamiltonian):
-    _write(study, hamiltonian=hamiltonian)
-    assert _held(study).system.hamiltonian.mm == "amber"
-
-
-def test_a_lock_of_nothing_on_a_list_field_is_an_empty_list(study):
-    _write(study, decisions_yours=[*LOCKS, {"said": "unrestrained production",
-                                           "locks": {"production.restraints": None}}])
-    assert _held(study).decisions.yours[-1].locks == {"production.restraints": []}
-
-
-def test_a_property_named_by_its_tools_word_is_the_one_meant(study):
-    _write(study, deliverables=[{"name": "contact", "property": "mindist", "target": "ligand",
-                                 "reference": "protein", "over": "production"}])
-    assert _held(study).deliverables[0].property == "min_distance"
 
 
 @pytest.fixture

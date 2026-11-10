@@ -1,4 +1,7 @@
-from myrmidon.core.mandate import Mandate
+import pytest
+
+from myrmidon.core.mandate import Decision, Hamiltonian, Mandate, Subsystem
+from myrmidon.core.manifest import SelectionDefinition
 
 #: a mandate of schema 1, as the harness wrote it
 SCHEMA_1 = {"schema": 1, "question": "q",
@@ -20,3 +23,40 @@ def test_a_schema_1_mandates_stages_are_read_as_its_words():
 
 def test_a_schema_1_mandate_hashes_as_it_was_written():
     assert Mandate.model_validate({**SCHEMA_1, "digest": "d"}).body() == SCHEMA_1
+
+
+# (a Hamiltonian as a call writes it, the MM method it names — "" left to the topology)
+HAMILTONIANS = [("mm", ""), (" MM ", ""), ("classical", ""), ("amber", "amber"),
+                ({"mm": "amber"}, "amber"), ({"mm": "amber99sb-ildn"}, "amber99sb-ildn")]
+
+
+@pytest.mark.parametrize("given,mm", HAMILTONIANS)
+def test_a_hamiltonian_named_in_a_word_is_read_as_its_method(given, mm):
+    assert Hamiltonian.model_validate(given).mm == mm
+
+
+# (a selection's residues as a call writes them, as read): a number or a range, as words
+@pytest.mark.parametrize("given", [["1"], ["1-163"], ["A:57", "A:HIS57"]])
+def test_a_selections_residues_are_read_as_written(given):
+    assert SelectionDefinition.model_validate({"of": "protein", "residues": given}).residues \
+        == given
+
+
+# (a schema 2 subsystem's residue numbers as a model writes them, as read): a range as
+# "first-last" or a pair of numbers inside the list; a flat pair is two residues
+RESID = [([[1, 163]], ["1-163"]), (7, [7]), ([1, 163], [1, 163]), ("5-9", ["5-9"])]
+
+
+@pytest.mark.parametrize("given,read", RESID)
+def test_a_subsystems_residue_numbers_are_read_as_numbers_or_ranges(given, read):
+    assert Subsystem.model_validate({"kind": "protein", "resid": given}).resid == read
+
+
+# (a lock as written, as read): a lock of nothing on a list field is the empty list
+LOCKS = [({"production.restraints": None}, {"production.restraints": []}),
+         ({"production.duration_ps": 1000}, {"production.duration_ps": 1000})]
+
+
+@pytest.mark.parametrize("given,read", LOCKS)
+def test_a_lock_of_nothing_on_a_list_field_is_the_empty_list(given, read):
+    assert Decision.model_validate({"said": "x", "locks": given}).locks == read

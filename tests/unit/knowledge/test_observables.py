@@ -3,7 +3,7 @@ import pytest
 from myrmidon.analysis.selection import resolve
 from myrmidon.core.mandate import Deliverable, Mandate
 from myrmidon.core.manifest import Component, Manifest, TemplateAtom
-from myrmidon.knowledge.observables import compile_deliverable
+from myrmidon.knowledge.observables import compile_deliverable, property_named
 
 
 def _atoms(resname, *names):
@@ -80,3 +80,11 @@ def test_a_ligand_superposed_on_itself_is_measured_as_its_change_of_shape(align_
     out = _compiled({"property": "rmsd", "target": "ligand", "atoms": "heavy",
                      "align_to": {"subsystem": align_to, "atoms": "heavy"}})
     assert bool(out.notes) is noted
+
+
+# (a property's name, the property it means): itself, or the one its extractor calls so
+@pytest.mark.parametrize("name,meant", [("min_distance", "min_distance"),
+                                        ("mindist", "min_distance"), ("rmsd", "rmsd"),
+                                        ("unknown", "unknown")])
+def test_a_property_named_by_its_extractors_word_is_the_one_meant(name, meant):
+    assert property_named(name) == meant
