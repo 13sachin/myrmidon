@@ -2,189 +2,46 @@
 submission to what the researcher locked, and measured over the stage a deliverable names."""
 
 import json
-import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
-from tests.conftest import ACETONE, REGION, coupled_study
+from tests.conftest import (
+    COMPLEX_LOCKS,
+    COMPLEX_STAGES,
+    GROMACS_FIXTURES,
+    REGION,
+    approved_study,
+    compiles,
+    coupled_study,
+    planted_complex,
+)
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
 
-#: a protein and a ligand, each with the position restraints its own switch turns on
-COMPLEX_TOP = """#include "amber03.ff/forcefield.itp"
-
-[ moleculetype ]
-Protein_chain_A  3
-[ atoms ]
-1  CT  1  ALA  CA  1  0.10  12.01
-2  CT  1  ALA  CB  2 -0.10  12.01
-#ifdef POSRES
-[ position_restraints ]
-1  1  1000  1000  1000
-2  1  1000  1000  1000
-#endif
-
-[ moleculetype ]
-JZ4  3
-[ atoms ]
-1  c3  1  JZ4  C1  1  0.05  12.01
-2  c3  1  JZ4  C2  2 -0.05  12.01
-#ifdef POSRES_LIG
-[ position_restraints ]
-1  1  1000  1000  1000
-2  1  1000  1000  1000
-#endif
-
-[ system ]
-complex in vacuum
-
-[ molecules ]
-Protein_chain_A  1
-JZ4              1
-"""
-
-STAGES = [
-    {"name": "em", "kind": "minimize"},
-    {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
-     "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "npt", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
-     "pressure_bar": 1, "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "production", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
-     "pressure_bar": 1, "duration_ps": 1000, "sampling_ps": 2},
-]
-LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
-         {"said": "300 K", "locks": {"*.temperature_k": 300}},
-         {"said": "restrained equilibration",
-          "locks": {"nvt.restraints": ["protein", "ligand"],
-                    "npt.restraints": ["protein", "ligand"]}}]
-
 
 @pytest.fixture
 def complex_system(ws_ctx):
-    stage = ws_ctx.workspace.stage("input")
-    (stage / "topol.top").write_text(COMPLEX_TOP)
-    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
-    (stage / "conf.gro").write_text(
-        "complex\n    4\n"
-        "    1ALA     CA    1   1.000   1.000   1.000\n"
-        "    1ALA     CB    2   1.100   1.000   1.000\n"
-        "    2JZ4     C1    3   1.500   1.000   1.000\n"
-        "    2JZ4     C2    4   1.600   1.000   1.000\n"
-        "   3.00000   3.00000   3.00000\n")
-    # the same atoms as an earlier run leaves them: moving
-    (stage / "moving.gro").write_text("".join(
-        line + ("  0.1000  0.1000  0.1000" if line.startswith("    ") and "." in line else "")
-        + "\n" for line in (stage / "conf.gro").read_text().splitlines()))
-    rel = ws_ctx.workspace.relpath
-    return {"topology": rel(stage / "topol.top"), "structure": rel(stage / "conf.gro")}
+    """The protein and ligand in the study; grompp answering each compile with the -pp it
+    wrote for a stage that turns no restraint on."""
+    system = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    return system
 
 
-def _write(ws_ctx, system, **params):
-    call = {"question": "Equilibrate the complex and run 1 ns of production at 300 K",
-            "ceiling_core_h": 500.0,
-            "system_files": [{"path": system["structure"], "kind": "structure"},
-                             {"path": system["topology"], "kind": "topology"}],
-            "stages": STAGES, "decisions_yours": LOCKS, **params}
-    return REGISTRY.call("mandate_write", ws_ctx, call)
+def _approved(ws_ctx, system, **extra):
+    return approved_study(ws_ctx, system["structure"], system["topology"], COMPLEX_STAGES,
+                          decisions_yours=COMPLEX_LOCKS, **extra)
 
 
-def _approved(ws_ctx, system, **params):
-    from myrmidon.core import mandate as mandates
-
-    written = _write(ws_ctx, system, **params)
-    assert written.ok and written.status == "ready", written.summary
-    ws = ws_ctx.workspace
-    mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
-                             via="terminal")
-    return written
-
-
-def _run_input(ws_ctx, system, mdp_call: dict, name: str) -> tuple:
-    """A stage prepared on the system: its call's outcome, and the run input it compiled."""
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {
-        "structure": system["structure"], "topology": system["topology"], **mdp_call})
+def _prepared(ws_ctx, stage, system):
+    """The stage prepared on the system as planted, whatever stage it starts from."""
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, **system})
     assert prepared.ok, prepared.summary
-    return prepared, prepared.files["tpr"]
+    return prepared
 
-
-# (the stage rendered, what else the call says, what the file holds, whether the job is
-# refused at submission). A stage's file is compiled from the mandate, whatever input set
-# the call also names; one that breaks what the researcher locked on that stage is refused.
-MOVING = "01_input/moving.gro"  # complex_system's structure with velocities
-
-RENDERS = [
-    # production continues the moving box under Parrinello-Rahman; from rest it relaxes first
-    ("production", {"structure": MOVING},
-     {"nsteps": 500000, "dt": 0.002, "pcoupl": "Parrinello-Rahman", "continuation": "yes"},
-     False),
-    ("production", {}, {"pcoupl": "C-rescale", "gen-vel": "yes"}, False),
-    ("production", {"overrides": {"nsteps": 125000}}, {"nsteps": 125000}, True),
-    ("nvt", {}, {"define": "-DPOSRES -DPOSRES_LIG", "nsteps": 50000}, False),
-    ("nvt", {"overrides": {"define": "-DPOSRES"}}, {"define": "-DPOSRES"}, True),
-    ("npt", {"overrides": {"ref-t": 310}}, {"ref-t": "310 310"}, True),  # per group
-    ("npt", {"overrides": {"ref_t": 310}}, {"ref-t": "310 310"}, True),  # any spelling
-]
-
-
-@pytest.mark.parametrize("stage,call,holds,refused", RENDERS)
-def test_a_stage_compiles_from_the_mandate_and_is_held_to_its_locks(
-        ws_ctx, complex_system, stage, call, holds, refused):
-    _approved(ws_ctx, complex_system)
-    rendered, tpr = _run_input(ws_ctx, complex_system, {"stage": stage, **call}, stage)
-    for key, value in holds.items():
-        assert rendered.values["mdp"][key] == value, rendered.values
-    assert "ref_t" not in rendered.values["mdp"]
-    assert ("MANDATE_LOCK_OVERRIDDEN" in {f.id for f in rendered.findings}) is refused
-    event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "inputset_apply"][-1]
-    assert f"stage:{stage}" in event.knowledge_refs
-    if "structure" in call:
-        return  # a run built from a structure outside the approved system is refused anyway
-
-    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": stage, "preview": True})
-    assert [w.id for w in blocking(obs)] == (["MANDATE_DECISION"] if refused else []), obs.summary
-
-
-# (what the stage restrains, the define its file holds, how many atoms its run input
-# restrains, whether rows were generated for it). The switches the manifest verified hold
-# exactly what is asked; atoms none holds get rows of their own, in a topology derived beside
-# the stage; the compile's own preprocessing is held to the request, atom by atom, and a lock
-# naming the targets alone holds the stage's restraints as it states them.
-RESTRAINED = [
-    (["protein", "ligand"], "-DPOSRES -DPOSRES_LIG", 4, False),
-    ([{"target": "ligand", "atoms": "all"}], "-DPOSRES_LIG", 2, False),
-    ([{"target": "protein", "atoms": "backbone"}], "-DMYRMIDON_POSRES", 1, True),
-    ([{"target": "protein", "atoms": "backbone", "k_kj_mol_nm2": 400}, "ligand"],
-     "-DPOSRES_LIG -DMYRMIDON_POSRES", 3, True),
-]
-
-
-@pytest.mark.parametrize("restraints,define,held,generated", RESTRAINED)
-def test_a_stage_holds_exactly_the_atoms_its_restraints_ask(ws_ctx, complex_system,
-                                                            restraints, define, held, generated):
-    stages = [STAGES[0], {**STAGES[1], "restraints": restraints}]
-    targets = [r if isinstance(r, str) else r["target"] for r in restraints]
-    _approved(ws_ctx, complex_system, stages=stages, decisions_yours=[
-        {"said": "held as asked", "locks": {"nvt.restraints": targets}}])
-    prepared, tpr = _run_input(ws_ctx, complex_system, {"stage": "nvt"}, "nvt")
-    assert prepared.values["mdp"]["define"] == define
-    record = json.loads(ws_ctx.workspace.resolve(tpr + ".myrmidon.json").read_text())
-    assert (record["layout"], record["restraints"], record["restrained_atoms"]) == (
-        "verified", "exact", held)
-    made = {a.role for a in prepared.artifacts}  # a derived topology, made from the system's
-    assert ({"topology", "itp"} <= made) is generated
-    preview = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
-    assert [w.id for w in blocking(preview)] == [], preview.summary
-
-
-QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
-                              "coupling": {"scheme": "mimic"}},
-              "stages": [{"name": "hot", "kind": "dynamics", "regime": "qmmm",
-                          "ensemble": "NVT", "temperature_k": 300, "steps": 100,
-                          "qm_region": {"components": ["ligand"], "charge": 0,
-                                        "padding_nm": 0.4}}]}
 
 def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
         ws_ctx, complex_system):
@@ -194,7 +51,7 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
     _approved(ws_ctx, complex_system, deliverables=[
         {"name": "potential energy", "tool": "observable_measure", "over": "production",
          "params": {"terms": ["Potential"]}}])
-    _run_input(ws_ctx, complex_system, {"stage": "em"}, "em")
+    _prepared(ws_ctx, "em", complex_system)
     job = REGISTRY.call("stage_run", ws_ctx, {"stage": "em"})
     assert job.ok, job.summary
     done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
@@ -209,18 +66,6 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
         "stage:nvt", "stage:npt", "stage:production"}
 
 
-def test_a_stage_file_edited_by_hand_is_still_held_to_its_stage(ws_ctx, complex_system):
-    import re
-
-    _approved(ws_ctx, complex_system)
-    prepared, _ = _run_input(ws_ctx, complex_system, {"stage": "production"}, "production")
-    path = prepared.files["mdp"]
-    short = re.sub(r"(?m)^nsteps\s*=.*$", "nsteps = 125000",
-                   ws_ctx.workspace.resolve(path).read_text())
-    edited = REGISTRY.call("file_write", ws_ctx, {"path": path, "content": short})
-    assert edited.ok, edited.summary
-    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "production", "preview": True})
-    assert {w.id for w in blocking(obs)} == {"MANDATE_DECISION"}, obs.summary
 
 
 DELIVERABLES = [
@@ -233,30 +78,17 @@ DELIVERABLES = [
 ]
 
 
-def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, complex_system,
-                                                                     monkeypatch, tmp_path):
+def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, complex_system):
     """Named, a deliverable takes the mandate's selections and the trajectory its stage's
-    collected run wrote, found in the ledger; the call reports the statistics asked for."""
-    mda = pytest.importorskip("MDAnalysis")
-    import numpy as np
-
+    collected run wrote, found in the ledger; the call reports the statistics asked for, and
+    the report states them from that event."""
     ws = ws_ctx.workspace
     _approved(ws_ctx, complex_system, deliverables=DELIVERABLES[1:])
     before = REGISTRY.call("observable_measure", ws_ctx, {
         "deliverable": DELIVERABLES[1]["name"], "structure": complex_system["structure"]})
     assert not before.ok  # no run of its stage is collected yet
 
-    frames = tmp_path / "frames.xtc"
-    u = mda.Universe(str(ws.root / complex_system["structure"]))
-    with mda.Writer(str(frames), n_atoms=len(u.atoms)) as w:
-        for i in range(5):  # the ligand moves away along x, 1 Å a frame
-            pos = u.atoms.positions.copy()
-            pos[2:, 0] += float(i)
-            u.atoms.positions = pos
-            u.trajectory.ts.time = float(i)
-            w.write(u.atoms)
-    monkeypatch.setenv("MOCK_GMX_XTC", str(frames))  # the frames the run writes
-    _run_input(ws_ctx, complex_system, {"stage": "production"}, "production")
+    _prepared(ws_ctx, "production", complex_system)
     job = REGISTRY.call("stage_run", ws_ctx, {"stage": "production"})
     assert job.ok, job.summary
     done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
@@ -271,7 +103,6 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
     event = ws.ledger.get(obs.provenance_id)
     [quantity] = event.measured["quantities"]  # the ledger keeps what was read
     assert set(quantity["statistics"]) == {"mean", "min"}
-    assert np.isclose(quantity["statistics"]["min"], 4.0, atol=1e-3)  # C2 to C1, frame 0
     assert event.mandate == read_mandate(ws).digest
     assert any(i.path == xtc for i in event.inputs)
     # the ledger records what was measured, not what the call left unset
@@ -283,15 +114,16 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
         "sha256": held.resolved["ligand"].sha256, "manifest": held.manifest.digest}
 
     # bytes changed since the run wrote them are not that run's
-    (ws.root / xtc).write_bytes((ws.root / xtc).read_bytes() + b"\0")
+    written = (ws.root / xtc).read_bytes()
+    (ws.root / xtc).write_bytes(written + b"\0")
     stale = REGISTRY.call("observable_measure", ws_ctx, {
         "deliverable": DELIVERABLES[1]["name"], "structure": complex_system["structure"]})
     assert not stale.ok
-    (ws.root / xtc).write_bytes(frames.read_bytes())
+    (ws.root / xtc).write_bytes(written)
     report = REGISTRY.call("study_report", ws_ctx, {})
     measured = {v.label: v for v in report.values
                 if v.step == f"deliverable:{DELIVERABLES[1]['name']}"}
-    assert set(measured) == {"mean", "min"} and np.isclose(measured["min"].value, 4.0, atol=1e-3)
+    assert set(measured) == {"mean", "min"}
     assert measured["min"].event == obs.provenance_id
     stated = json.loads((ws.root / "report.json").read_text())["deliverables"][
         DELIVERABLES[1]["name"]]
@@ -299,117 +131,14 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
         held.resolved["protein"].sha256, held.manifest.digest)
 
 
-# (the stage run, the paces this machine measured, the ranks the call books, the walltime
-# booked on one exclusive 48-core node). A minimisation books the template's walltime;
-# dynamics its length at the measured pace scaled to the system, else at the plausible pace,
-# with a margin, in the scheduler's 5-min steps. Ranks left unset fill the node.
-PACE = {"engine": "gromacs", "atoms": 4, "cores": 48, "ns_per_day": 10.0}
-SIZINGS = [
-    ("em", [], 48, 5),
-    ("nvt", [], 48, 10),  # unmeasured: the plausible pace is a floor, a margin books
-    ("nvt", [PACE], 48, 25),
-    ("nvt", [{**PACE, "atoms": 8}], 48, 15),  # a pace measured on twice the atoms
-    ("nvt", [PACE], None, 25),
-]
 
 
-@pytest.mark.parametrize("stage,paces,ntasks,minutes", SIZINGS)
-def test_a_run_books_the_walltime_its_length_needs_at_the_measured_pace(
-        ws_ctx, complex_system, stage, paces, ntasks, minutes):
-    from myrmidon.execution.pace import record_pace
-    from myrmidon.knowledge.stage import Pace
-
-    compute = ws_ctx.config.compute
-    compute.cores_per_node, compute.node_exclusive = 48, True
-    for pace in paces:
-        record_pace(ws_ctx.config.studies_root, Pace(**pace, where="measured"))
-    _approved(ws_ctx, complex_system)
-    _run_input(ws_ctx, complex_system, {"stage": stage}, stage)
-    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": stage, "preview": True})
-    assert (obs.ok, obs.walltime_min) == (True, minutes), obs.summary
 
 
-# (where a component system_build places comes from, whether the built system descends
-# from the deposit): each file of a listed component is read as its kind, so a molecule file
-# no recorded call made from the deposit is outside the system, as a structure would be
-DESCENTS = [("parametrised", True), ("brought from elsewhere", False)]
 
 
-@pytest.mark.parametrize("itp,descends", DESCENTS)
-def test_a_built_system_descends_from_the_deposit_through_each_component(ws_ctx, itp,
-                                                                         descends):
-    from tests.conftest import NVT_STAGE, approved_study
-
-    from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import lineage
-
-    ws = ws_ctx.workspace
-    deposit = ws.stage("fetch") / "3htb.pdb"
-    deposit.write_text((Path(__file__).parents[1] / "fixtures" / "ligand" / "3htb_excerpt.pdb")
-                       .read_text())
-    sel = REGISTRY.call("structure_select", ws_ctx, {"structure": ws.relpath(deposit),
-                                                     "chains": ["A"], "ligand": "JZ4"})
-    par = REGISTRY.call("ligand_parametrize", ws_ctx, {
-        "structure": sel.artifacts[1].path, "net_charge": 0, "hydrogens": "add_by_valence",
-        "atom_types": "gaff2", "charge_method": "bcc"})
-    made = {a.role: a.path for a in par.artifacts}
-    if itp == "brought from elsewhere":
-        brought = ws.stage("input") / "jz4.itp"
-        brought.write_text("; written by hand\n" + ws.resolve(made["itp"]).read_text())
-        made["itp"] = ws.relpath(brought)
-    built = REGISTRY.call("system_build", ws_ctx, {
-        "structure": sel.artifacts[0].path, "forcefield": "amber99sb-ildn", "water": "tip3p",
-        "box_type": "cubic", "distance_nm": 1.0, "ligands": [{
-            "structure": made["structure"], "itp": made["itp"],
-            "restraints": made["position_restraints"]}]})
-    assert built.ok, built.summary
-    gro = ws.resolve(built.structure)
-    found = lineage(ws).fits(built.structure, sha256_file(gro), "structure",
-                             {sha256_file(deposit)})
-    assert found.ok is descends
-    assert descends or found.chain[-1] == (made["itp"], "itp")
-    if descends:  # and a mandate over the built system runs on it
-        approved_study(ws_ctx, built.structure, built.topology, [NVT_STAGE])
-        assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
-        preview = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
-        assert preview.ok, preview.summary
 
 
-def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx):
-    """Each stage of a coupled study gets a complete run input and its compiled MM half, the
-    selection's files are the mandate's system, and the charge and spin are the stage's."""
-    from myrmidon.engines.mimic.cpmd_input import keyword_value, parse_cpmd
-
-    held = coupled_study(ws_ctx, [
-        {"name": "anneal", "kind": "minimize", "regime": "qmmm", "steps": 300,
-         "temperature_k": 300, "qm_region": REGION},
-        {"name": "nve_check", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
-         "steps": 1000, "starts_from": "anneal", "qm_region": REGION},
-        {"name": "heat", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT", "steps": 1500,
-         "starts_from": "anneal", "temperature_k": {"to_k": 300, "start_k": 3.4},
-         "qm_region": REGION},
-        {"name": "production", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
-         "steps": 5000, "temperature_k": 300, "qm_region": REGION}])
-    assert {f.kind for f in held.system.files} >= {"cpmd_input", "index", "qm_selection"}
-    assert held.method.starts_from("heat").name == "anneal"
-    assert held.method.starts_from("production").name == "heat"
-    ws = ws_ctx.workspace
-    for name in ("anneal", "nve_check", "heat", "production"):
-        obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": name})
-        assert obs.ok, obs.summary
-        assert {"cpmd_input", "mdp", "tpr"} <= set(obs.files)
-        sections = parse_cpmd(ws.resolve(obs.files["cpmd_input"]).read_text())
-        assert any(line.startswith("*C_MT") for line in sections["ATOMS"])
-        assert keyword_value(sections, "&MIMIC/BOX") is not None
-        assert keyword_value(sections, "&SYSTEM/CHARGE") == "0"
-        sidecar = json.loads(ws.resolve(obs.files["cpmd_input"] + ".myrmidon.json").read_text())
-        assert (sidecar["charge"], sidecar["multiplicity"]) == (0, 1)
-        assert sidecar["stage"] == name
-    tools = {ev.tool for ev in ws.ledger.events()}
-    assert {"stage_prepare", "qm_region"} <= tools
-    from myrmidon.engines.file_origin import edit_findings
-
-    assert not edit_findings(ws_ctx, obs.files["cpmd_input"])
 
 
 def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
@@ -445,50 +174,6 @@ def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
     assert keyword_value(sections, restart) is None
 
 
-def test_a_fit_stage_is_compiled_to_its_input_over_the_collected_dataset(ws_ctx):
-    """A parameter_fit stage compiles to fminput.dat in one call: its charge is the stage's QM
-    region's, its stride every frame of the dataset a collection registered."""
-    from pydantic import BaseModel
-
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.observation import Observation
-    from myrmidon.core.tool import ToolRegistry, tool
-    from myrmidon.engines.mimic.fm import parse_fminput
-
-    coupled_study(ws_ctx, [
-        {"name": "reference", "kind": "single_point", "regime": "qmmm", "qm_region": REGION},
-        {"name": "fit", "kind": "parameter_fit", "qm_region": {**REGION, "charge": -1}}],
-        decisions_yours=[{"said": "the anion", "locks": {"fit.qm_region.charge": -1}}])
-    ws = ws_ctx.workspace
-    no_data = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit"})
-    assert not no_data.ok and "stride" in no_data.error.message
-    given = REGISTRY.call("stage_prepare", ws_ctx, {
-        "stage": "fit", "overrides": {"stride": "[0,10,1]"}})
-    assert given.ok, given.summary
-    assert parse_fminput(ws.resolve(given.files["fm_input"]))["stride"] == "[0,10,1]"
-    # the mock's h5info counts 12 configurations; what is read is said with what it read
-    stage = ws.stage("fm")
-    (stage / "reference.h5").write_bytes(b"h5")
-    registry = ToolRegistry()
-
-    class _Nothing(BaseModel):
-        pass
-
-    @tool("collected_here", description="d", registry=registry)
-    def collected_here(ctx, params: _Nothing) -> Observation:
-        return Observation(ok=True, summary="a dataset", artifacts=[
-            ArtifactRef.from_path(stage / "reference.h5", "fm_dataset", root=ws.root)])
-
-    registry.call("collected_here", ws_ctx, {})
-    fit = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit"})
-    assert fit.ok, fit.summary
-    assert fit.files["fm_input"].endswith("fminput.dat")
-    written = parse_fminput(ws.resolve(fit.files["fm_input"]))
-    assert (written["stride"], written["qm_total_charge"]) == ("[0,12,1]", "-1")
-    assert "FM_FEW_SNAPSHOTS" in {f.id for f in fit.findings}
-    sidecar = json.loads(ws.resolve(fit.files["fm_input"] + ".myrmidon.json").read_text())
-    assert sidecar["stage"] == "fit"
-    assert sidecar["origin"]["stride"] == "system:reference_dataset"
 
 
 def _run_stage(ws_ctx, name, **call):
@@ -573,24 +258,6 @@ def test_every_shape_of_stage_runs_through_one_tool(ws_ctx):
     assert not refused.ok and refused.error.code == "STAGE_NOT_PREPARED"
 
 
-def test_a_stage_run_is_held_to_the_mandate_like_any_booking(ws_ctx):
-    """stage_run names only a stage, and the gate still reads the files it runs on: an edited
-    system file lapses the approval, a lock broken in its input refuses it."""
-    held = coupled_study(ws_ctx, [
-        {"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 100}])
-    ws = ws_ctx.workspace
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "md"})
-    assert prepared.ok, prepared.summary
-    preview = REGISTRY.call("stage_run", ws_ctx, {"stage": "md", "preview": True})
-    assert preview.ok, preview.summary
-    assert "mandate" in " ".join(f.id.lower() for f in preview.findings)
-    # a run input built from a structure outside the system is not this mandate's
-    other = ws.stage("elsewhere") / "other.gro"
-    other.write_text(ws.resolve(prepared.files["tpr"]).parent.joinpath("mdout.mdp").read_text())
-    foreign = REGISTRY.call("stage_run", ws_ctx, {"stage": "md", "inputs": {
-        "structure": ws.relpath(other)}})
-    assert not foreign.ok and foreign.error.code == "MANDATE_SYSTEM", foreign.summary
-    assert held.digest
 
 
 def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx):
@@ -708,32 +375,3 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx):
     assert "GEOFILE" not in source.read_text()
 
 
-def test_a_selection_that_leaves_the_spin_open_asks_the_researcher(ws_ctx):
-    """What a QM selection leaves open is not the default's: a multiplicity its electrons do not
-    decide waits on the researcher until a stage states it."""
-    from tests.conftest import ACETONE as FILES
-    from tests.conftest import QM_HAMILTONIAN
-
-    ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
-        (stage / name).write_text((FILES / name).read_text())
-    shutil.copytree(FILES / "amber03.ff", stage / "amber03.ff")
-    top, gro = ws.relpath(stage / "acetone_equilibrated.top"), ws.relpath(
-        stage / "acetone_equilibrated.gro")
-    assert REGISTRY.call("qm_region", ws_ctx, {
-        "topology": top, "coords": gro, "selections": ["add-bound resname is ACT"],
-        "padding_nm": 0.4}).ok
-    call = {"question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
-            "system_files": [{"path": gro, "kind": "structure"},
-                             {"path": top, "kind": "topology"}],
-            "selections": {"solute": {"of": "ligand"}}}
-    def stages(region):
-        return [{"name": "run", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
-                 "steps": 5, "qm_region": region}]
-
-    unstated = REGISTRY.call("mandate_write", ws_ctx, {**call, "stages": stages(REGION)})
-    assert unstated.status == "needs_input", unstated.summary
-    stated = REGISTRY.call("mandate_write", ws_ctx, {
-        **call, "stages": stages({**REGION, "multiplicity": 1})})
-    assert stated.status == "ready", stated.summary

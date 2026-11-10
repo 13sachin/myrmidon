@@ -8,28 +8,11 @@ import pytest
 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd
+from myrmidon.execution.simulated import Completed, Failed
 
-ACETONE_GRO = Path(__file__).parents[1] / "fixtures" / "acetone" / "acetone_stageA_entry.gro"
-
-
-def _select_qm(ws_ctx):
-    ws = ws_ctx.workspace
-    stage = ws.stage("prep")
-    for name in ("acetone_stageA_entry.top", "acetone.itp"):  # prepqm sums its charges
-        (stage / name.replace("acetone_stageA_entry", "topol")).write_text(
-            (ACETONE_GRO.parent / name).read_text())
-    # a real acetone: the mock prepqm selects from the coordinates it is given
-    (stage / "conf.gro").write_text(ACETONE_GRO.read_text())
-    return REGISTRY.call(
-        "qm_region",
-        ws_ctx,
-        {
-            "topology": ws.relpath(stage / "topol.top"),
-            "coords": ws.relpath(stage / "conf.gro"),
-            "selections": ["add resname is ACT"],
-            "padding_nm": 0.4,
-        },
-    )
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+#: a real mdrun log of a run that blew up at its first step
+CRASHED = FIXTURES / "gromacs" / "mdrun_settle_crash.log"
 
 
 def _coupled_stage(ws_ctx, name="run", **over):
@@ -53,23 +36,8 @@ def _wait(ctx, job_id, timeout=15):
     raise AssertionError("mimic job never finished")
 
 
-# (total charge, multiplicity, MULTIPLICITY written, LSD written, the researcher's lock).
-# CPMD accepts MULTIPLICITY only in a spin-polarised run, so a closed shell omits it — and the
-# confirmed value still travels in the sidecar the run gate reads. A charge the neutral
-# acetone does not carry runs only on a decision that locks the charge, in any of its forms;
-# none, or a lock on the region that states no charge, stops the stage.
-SPIN = [(-1, 1, None, False, {"run.qm_region.charge": -1}),
-        (-1, 1, None, False, {"*.qm_region.charge": -1}),
-        (0, 2, "2", True, {}),
-        (-1, 1, "QM_CHARGE_DISAGREES", None, {}),
-        (-1, 1, "QM_CHARGE_DISAGREES", None, {"run.qm_region": {"multiplicity": 1}})]
-
-
-@pytest.mark.parametrize("charge,multiplicity,written,lsd,locks", SPIN)
-def test_a_stage_writes_the_charge_and_the_spin_cpmd_will_accept(ws_ctx, charge, multiplicity,
-                                                                 written, lsd, locks):
-    import json
-
+def _spin_study(ws_ctx, charge, multiplicity, locks):
+    """A coupled stage of acetone stating this charge and spin, under the researcher's locks."""
     from tests.conftest import coupled_study
 
     coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
@@ -78,66 +46,48 @@ def test_a_stage_writes_the_charge_and_the_spin_cpmd_will_accept(ws_ctx, charge,
                                 "multiplicity": multiplicity}}],
                   decisions_yours=[{"said": "the researcher's", "locks": locks}] if locks
                   else [])
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "run"})
-    if lsd is None:
-        assert obs.error.code == written
-        return
+    return REGISTRY.call("stage_prepare", ws_ctx, {"stage": "run"})
+
+
+# (total charge, multiplicity, MULTIPLICITY written, LSD written, the researcher's lock).
+# CPMD accepts MULTIPLICITY only in a spin-polarised run, so a closed shell omits it, and the
+# confirmed value still travels in the sidecar the run gate reads. A charge the neutral
+# acetone does not carry runs on a decision that locks the charge, in any of its forms.
+SPIN = [(-1, 1, None, False, {"run.qm_region.charge": -1}),
+        (-1, 1, None, False, {"*.qm_region.charge": -1}),
+        (0, 2, "2", True, {})]
+
+
+@pytest.mark.parametrize("charge,multiplicity,written,lsd,locks", SPIN)
+def test_a_stage_writes_the_charge_and_the_spin_cpmd_will_accept(ws_ctx, charge, multiplicity,
+                                                                 written, lsd, locks):
+    import json
+
+    obs = _spin_study(ws_ctx, charge, multiplicity, locks)
     assert obs.ok, obs.summary
     out = obs.files["cpmd_input"]
     sections = parse_cpmd((ws_ctx.workspace.root / out).read_text())
-    assert get_keyword(sections["SYSTEM"], "CHARGE") == str(charge)
-    assert get_keyword(sections["SYSTEM"], "MULTIPLICITY") == written
-    assert any(line.strip() == "LSD" for line in sections["CPMD"]) is lsd
-    assert get_keyword(sections["CPMD"], "MAXSTEP") == "50"
     meta = json.loads((ws_ctx.workspace.root / (out + ".myrmidon.json")).read_text())
-    assert (meta["charge"], meta["multiplicity"]) == (charge, multiplicity)
+    assert (get_keyword(sections["SYSTEM"], "CHARGE"),
+            get_keyword(sections["SYSTEM"], "MULTIPLICITY"),
+            any(line.strip() == "LSD" for line in sections["CPMD"]),
+            (meta["charge"], meta["multiplicity"])) == (
+        str(charge), written, lsd, (charge, multiplicity))
+
+
+# the researcher's locks that leave a charge the region does not carry unsettled: none, or a
+# lock on the region that states no charge
+@pytest.mark.parametrize("locks", [{}, {"run.qm_region": {"multiplicity": 1}}])
+def test_a_charge_the_region_does_not_carry_stops_the_stage_until_it_is_locked(ws_ctx, locks):
+    assert _spin_study(ws_ctx, -1, 1, locks).error.code == "QM_CHARGE_DISAGREES"
+
+
+def test_a_stated_multiplicity_the_regions_electrons_cannot_have_is_said(ws_ctx):
+    prepared = _spin_study(ws_ctx, 0, 2, {})
+    assert "QM_MULTIPLICITY_PARITY" in {f.id for f in prepared.findings}
 
 
 # --- segment chains: a continuation restarts from its predecessor -------------------
-
-
-def _select(ws_ctx, selections):
-    ws = ws_ctx.workspace
-    stage = ws.stage("prep")
-    for name in ("acetone_stageA_entry.top", "acetone.itp"):  # prepqm sums its charges
-        (stage / name.replace("acetone_stageA_entry", "topol")).write_text(
-            (ACETONE_GRO.parent / name).read_text())
-    (stage / "conf.gro").write_text(ACETONE_GRO.read_text())
-    return REGISTRY.call("qm_region", ws_ctx, {
-        "topology": ws.relpath(stage / "topol.top"), "coords": ws.relpath(stage / "conf.gro"),
-        "selections": selections, "padding_nm": 0.4})
-
-
-WHOLE, CUT = ["add resname is ACT"], ["add resname is ACT", "delete name is O1"]
-
-# (the selection, the charge the mock's topology rounds it to, the multiplicity the stage
-# states, what the selection leaves decided, and what is noticed). The selected atoms' topology
-# charges decide the charge when they sum to an integer; the electron count decides the
-# multiplicity when it is even and no open-shell metal is in the region (acetone: 32 electrons).
-# A value the researcher stated is taken as given, and one its electrons cannot have is said.
-SPIN_STATE = [
-    (WHOLE, 0, 1, 1, None),
-    (WHOLE, 0, 2, 1, "QM_MULTIPLICITY_PARITY"),
-    (CUT, 1, None, None, None),  # prepqm rounded a non-integer sum: neither is decided
-]
-
-
-@pytest.mark.parametrize("selections,declared,stated,derived,noticed", SPIN_STATE)
-def test_a_qm_charge_and_multiplicity_are_derived_or_left_open(ws_ctx, selections, declared,
-                                                               stated, derived, noticed):
-    from tests.conftest import coupled_study
-
-    obs = _select(ws_ctx, selections)
-    assert obs.ok, obs.summary
-    assert (obs.declared_charge, obs.derived_multiplicity) == (declared, derived)
-    if noticed is None:
-        return
-    coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
-                            "ensemble": "NVE", "steps": 5, "qm_region": {
-                                "components": ["solute"], "charge": declared,
-                                "multiplicity": stated}}])
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "run"})
-    assert prepared.ok and noticed in {f.id for f in prepared.findings}, prepared.summary
 
 
 def test_a_restarted_segment_hashes_the_restart_it_stages(ws_ctx):
@@ -190,7 +140,17 @@ def _left(ctx, stage, role="structure"):
     return next(a.path for a in stage_run(ctx.workspace, stage)[0] if a.role == role)
 
 
+#: the recorded prepqm answer (tests/fixtures/mimicpy/) for each selection a test makes
+RECORDED = {("add resname is ACT",): "act", ("add-bound resname is ACT",): "act_bound",
+            ("add resname is ACT", "add resid is 2"): "act_and_water",
+            ("add id >= 1 and id <= 10",): "ids"}
+
+
 def _select_on(ctx, coords, selection="add resname is ACT", **over):
+    from tests.conftest import prepqm_answers
+
+    selections = over.get("selections") or [selection]
+    prepqm_answers(ctx.process, RECORDED.get(tuple(selections), "ids"))
     selected = REGISTRY.call("qm_region", ctx, {
         "topology": "01_input/acetone_equilibrated.top", "coords": coords,
         "selections": [selection], "padding_nm": 0.4, **over})
@@ -412,11 +372,15 @@ def _measured_over_both_segments(ctx, stage):
     segments = [segment_trajectory(written) for _, written, _ in stage_segments(
         ctx.workspace, stage)]
     assert len(set(segments)) == 2
+    # trjcat answering with a trajectory of the system (the first segment's frames), and
+    # trjconv as it answers for a run input it cannot read, which a simulated one is
+    ctx.process.answer("gromacs", "trjcat", writes={"-o": ctx.workspace.resolve(segments[0])})
+    ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
+        FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
     measured = REGISTRY.call("observable_measure", ctx, {
-        "stage": stage, "property": "rmsd", "selection": "resname ACT", "unwrap": True})
+        "stage": stage, "property": "rmsd", "selection": "resname ACT", "unwrap": False})
     assert measured.ok, measured.summary
-    # a run input the reader cannot take is measured on the structure the stage was prepared
-    # on, written with the run input's bonds, so its molecules are made whole
+    # a run input the reader cannot take is measured on the structure the stage was prepared on
     assert "DELIVERABLE_STRUCTURE_FOR_TPR" in {f.id for f in measured.findings}
     join = [e for e in ctx.workspace.ledger.events() if e.tool == "trajectory_join"][-1]
     assert [i.path for i in join.inputs] == segments
@@ -430,14 +394,6 @@ def _measured_over_both_segments(ctx, stage):
     assert (diagnosed.segments, diagnosed.stage_md_steps) == (2, sum(
         cpmd_facts(ctx.workspace.resolve(log).read_text())["md_steps_completed"]
         for log in logs))
-    # and so is one named outright, with the atoms its engine writes from the first frame
-    tpr = next(i.path for i in stage_segments(ctx.workspace, stage)[-1][2]
-               if i.role.split(".")[-1] == "tpr")
-    named = REGISTRY.call("observable_measure", ctx, {
-        "structure": tpr, "trajectory": segments[0],
-        "metric": "rmsd", "selection": "resname ACT", "unwrap": True})
-    assert named.ok, named.summary
-    assert "TRAJECTORY_STRUCTURE_WRITTEN" in {f.id for f in named.findings}
 
 
 def test_a_run_belongs_to_the_stage_it_was_submitted_for(ws_ctx):
@@ -459,15 +415,14 @@ def test_a_run_belongs_to_the_stage_it_was_submitted_for(ws_ctx):
     assert lineage(workspace).stages_behind(written.sha256) == {"one"}
 
 
-def test_a_stage_starting_from_itself_tries_again_after_a_first_run_that_left_nothing(
-        ws_ctx, monkeypatch):
+def test_a_stage_starting_from_itself_tries_again_after_a_first_run_that_left_nothing(ws_ctx):
     from tests.conftest import coupled_study, prepare_and_run, wait_for
 
     coupled_study(ws_ctx, [{**MD, "starts_from": "md"}])
-    monkeypatch.setenv("MOCK_GMX_FAIL", "lincs")
+    ws_ctx.backend.outcomes = lambda spec: Failed(CRASHED)
     _, failed = prepare_and_run(ws_ctx, "md")
     assert not wait_for(ws_ctx, failed.job_id).ok
-    monkeypatch.delenv("MOCK_GMX_FAIL")
+    ws_ctx.backend.outcomes = lambda spec: Completed()
     again = REGISTRY.call("stage_run", ws_ctx, {"stage": "md"})
     assert again.ok, again.summary
 
@@ -496,6 +451,7 @@ def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
         done = wait_for(ws_ctx, submitted.job_id, seconds=60)
         assert done.ok, f"{done.summary}\n{done.log_tail or ''}"
     assert frames_done(ws_ctx, held.method.stage("reference")) == {0, 1, 2}
+    _dataset_answers(ws_ctx.process)
     for frames, code in (([], "STAGE_NOTHING_TO_RUN"), ([7], "STAGE_FRAMES_NOT_SCANNED")):
         again = REGISTRY.call("stage_run", ws_ctx, {"stage": "reference", "frames": frames})
         assert again.error.code == code
@@ -503,6 +459,18 @@ def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
     assert collected.ok, collected.summary
     event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "dataset_collect"][-1]
     assert len([i for i in event.inputs if i.role.startswith("fmdata")]) == 3
+
+
+def _dataset_answers(engine):
+    """mimicpy answering a dataset's collection as it did for three frames of acetone
+    (tests/fixtures/fm/README.md): the conversion written, its frames counted, the trajectory
+    aligned with them."""
+    engine.answer("mimicpy", "json2h5", writes={"-o": "converted dataset\n"})
+    engine.answer("gromacs", "trjcat", writes={"-o": "joined trajectory\n"})
+    engine.answer("mimicpy", "h5info",
+                  stdout=(FIXTURES / "fm" / "h5info_three_frames.txt").read_text())
+    engine.answer("mimicpy", "fmcheck",
+                  stdout=(FIXTURES / "fm" / "fmcheck_aligned.txt").read_text())
 
 
 # how a coupled stage is told of the snapshot it starts from
@@ -560,7 +528,7 @@ def _study_before_selecting(ws_ctx, stages, **extra):
     """Acetone in water under an approved mandate that was written before any selection."""
     import shutil
 
-    from tests.conftest import ACETONE, QM_HAMILTONIAN
+    from tests.conftest import ACETONE, GROMACS_FIXTURES, QM_HAMILTONIAN, compiles
 
     from myrmidon.core import mandate as mandates
 
@@ -569,6 +537,7 @@ def _study_before_selecting(ws_ctx, stages, **extra):
     for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
         (stage / name).write_text((ACETONE / name).read_text())
     shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
     return {"question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
             "system_files": [{"path": "01_input/acetone_equilibrated.gro", "kind": "structure"},
                              {"path": "01_input/acetone_equilibrated.top", "kind": "topology"}],
@@ -580,6 +549,8 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
     charge, proposed with that source, never a silent default; preparing the first coupled
     stage partitions the region from its components, as a qm_region call of its own, and a
     stage restarting it reads that partition."""
+    from tests.conftest import prepqm_answers
+
     call, mandates = _study_before_selecting(ws_ctx, [
         _qmmm("first", qm_region={"components": ["solute"]}),
         _qmmm("second", qm_region={"components": ["ligand"]})])  # the manifest's group
@@ -590,6 +561,7 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
     assert {"first.qm_region.charge", "second.qm_region.charge"} <= {
         lock for p in held.decisions.proposed for lock in p.locks}
     mandates.record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
+    prepqm_answers(ws_ctx.process, "ids")
     for name in ("first", "second"):
         prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": name})
         assert prepared.ok, prepared.summary

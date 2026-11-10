@@ -12,8 +12,9 @@ law, and the harness has no standing to hold it as one.
 
 import pytest
 import yaml
-from tests.conftest import fixture_sets
+from tests.conftest import GROMACS_FIXTURES, compiles, fixture_sets, prepqm_answers
 
+from myrmidon.core.mandate import read_mandate, record_approval
 from myrmidon.core.tool import REGISTRY
 from myrmidon.knowledge.protocols import ProtocolStore
 
@@ -39,33 +40,49 @@ def _wf(tmp_path, **over):
 # --- the shipped store ------------------------------------------------------------
 
 
-def test_a_mandate_is_written_from_a_protocol(ws_ctx, solvated):
-    """A protocol is what a mandate is instantiated from: named alone, its stages, their
-    deliverables and its Hamiltonian are the mandate's, and the researcher's edits are the
-    mandate's own."""
-    protocol = ProtocolStore.builtin().get("mimic_qmmm_solvated_solute")
+PROTOCOL = "mimic_qmmm_solvated_solute"
+
+
+@pytest.fixture
+def from_protocol(ws_ctx, solvated):
+    """A mandate written from the protocol alone, over acetone in water."""
     written = REGISTRY.call("mandate_write", ws_ctx, {
-        "question": "acetone under QM/MM", "ceiling_core_h": 5000.0,
-        "protocol": protocol.id,
+        "question": "acetone under QM/MM", "ceiling_core_h": 5000.0, "protocol": PROTOCOL,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}]})
     assert written.ok, written.summary
-    from myrmidon.core.mandate import read_mandate
+    return read_mandate(ws_ctx.workspace)
 
-    held = read_mandate(ws_ctx.workspace)
-    assert held.method.protocol == protocol.ref
+
+def test_a_mandate_written_from_a_protocol_holds_its_stages_deliverables_and_hamiltonian(
+        from_protocol):
+    protocol = ProtocolStore.builtin().get(PROTOCOL)
+    held = from_protocol
+    assert (held.method.protocol, [s.name for s in held.method.stages],
+            [d.name for d in held.deliverables], held.system.hamiltonian.qm.method) == (
+        protocol.ref, [s.name for s in protocol.stages], [d.name for d in protocol.deliverables],
+        protocol.hamiltonian.qm.method)
+
+
+def test_an_unknown_protocol_is_refused(ws_ctx):
     unknown = REGISTRY.call("mandate_write", ws_ctx, {"question": "q", "protocol": "no_such"})
     assert unknown.error.code == "PROTOCOL_UNKNOWN"
-    assert [s.name for s in held.method.stages] == [s.name for s in protocol.stages]
-    assert [d.name for d in held.deliverables] == [d.name for d in protocol.deliverables]
-    assert held.system.hamiltonian.qm.method == protocol.hamiltonian.qm.method
-    # a protocol states no charge: the region's is the topology's, proposed with its source
-    assert held.method.stage("production").qm_region.charge == 0
-    assert "production.qm_region.charge" in {k for p in held.decisions.proposed for k in p.locks}
-    # the ligand charged anew, a revision reads its charge again: a proposal is no statement
-    from myrmidon.core.mandate import record_approval
 
-    record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
+
+def test_a_protocols_region_charge_is_the_topologys_proposed_with_its_source(from_protocol):
+    """A protocol states no charge: the region's is the topology's, proposed for the
+    researcher to lock."""
+    held = from_protocol
+    assert (held.method.stage("production").qm_region.charge,
+            "production.qm_region.charge" in {k for p in held.decisions.proposed
+                                               for k in p.locks}) == (0, True)
+
+
+@pytest.fixture
+def recharged(ws_ctx, solvated, from_protocol):
+    """The approved mandate's ligand charged anew in its topology: one atom's charge lowered
+    by one; grompp preprocessing it as it then reads."""
+    record_approval(ws_ctx.workspace, from_protocol, approver="researcher", via="terminal")
     itp = ws_ctx.workspace.resolve(solvated["topology"]).parent / "acetone.itp"
     rows = itp.read_text().splitlines()
     at = next(i for i, ln in enumerate(rows) if ln.strip().startswith("[ atoms ]")) + 1
@@ -75,18 +92,25 @@ def test_a_mandate_is_written_from_a_protocol(ws_ctx, solvated):
     cols[6] = f"{float(cols[6]) - 1:.4f}"
     rows[at] = " ".join(cols)
     itp.write_text("\n".join(rows) + "\n")
-    revised = REGISTRY.call("mandate_write", ws_ctx, {
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_anion.top")
+    return ws_ctx
+
+
+def test_a_revision_reads_a_recharged_ligands_charge_again(recharged):
+    """A proposal is no statement: revised, the mandate reads the charge anew."""
+    revised = REGISTRY.call("mandate_write", recharged, {
         "question": "acetone under QM/MM", "revise": True, "reason": "the ligand reprotonated"})
-    assert revised.ok, revised.summary
-    assert read_mandate(ws_ctx.workspace).method.stage("production").qm_region.charge == -1
-    # a charge the researcher locks stands against the topology's: a state it does not hold
+    assert (revised.ok, read_mandate(recharged.workspace).method.stage("production")
+            .qm_region.charge) == (True, -1)
+
+
+def test_a_charge_the_researcher_locks_stands_against_the_topologys(recharged):
     oxidised = {"said": "the radical cation", "locks": {"production.qm_region.charge": 0}}
-    locked = REGISTRY.call("mandate_write", ws_ctx, {
+    locked = REGISTRY.call("mandate_write", recharged, {
         "question": "acetone under QM/MM", "revise": True, "reason": "the oxidised state",
         "decisions_yours": [oxidised]})
-    assert locked.ok, locked.summary
-    assert read_mandate(ws_ctx.workspace).method.stage("production").qm_region.charge == 0
-
+    assert (locked.ok, read_mandate(recharged.workspace).method.stage("production")
+            .qm_region.charge) == (True, 0)
 
 # --- what the schema refuses -------------------------------------------------------
 
@@ -177,6 +201,7 @@ def test_a_protocols_stages_are_built_on_the_system_and_priced_for_its_length(
     """Given the built system, each prepared stage is rendered and built by the engine's
     preprocessor in a throwaway study — the study's ledger records none of it — and a run
     is priced for the length the study sets."""
+    prepqm_answers(ws_ctx.process, "ids")  # the region each coupled stage partitions
     before = len(list(ws_ctx.workspace.ledger.events()))
     obs = REGISTRY.call("protocol_preview", ws_ctx, {
         "protocol": "mimic_qmmm_solvated_solute", **solvated,

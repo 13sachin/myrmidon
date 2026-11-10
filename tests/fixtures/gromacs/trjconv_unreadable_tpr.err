@@ -1,0 +1,56 @@
+            :-) GROMACS - gmx trjconv, 2021.6 (double precision) (-:
+
+                            GROMACS is written by:
+     Andrey Alekseenko              Emile Apol              Rossen Apostolov     
+         Paul Bauer           Herman J.C. Berendsen           Par Bjelkmar       
+       Christian Blau           Viacheslav Bolnykh             Kevin Boyd        
+     Aldert van Buuren           Rudi van Drunen             Anton Feenstra      
+    Gilles Gouaillardet             Alan Gray               Gerrit Groenhof      
+       Anca Hamuraru            Vincent Hindriksen          M. Eric Irrgang      
+      Aleksei Iupinov           Christoph Junghans             Joe Jordan        
+    Dimitrios Karkoulis            Peter Kasson                Jiri Kraus        
+      Carsten Kutzner              Per Larsson              Justin A. Lemkul     
+       Viveca Lindahl            Magnus Lundborg             Erik Marklund       
+        Pascal Merz             Pieter Meulenhoff            Teemu Murtola       
+        Szilard Pall               Sander Pronk              Roland Schulz       
+       Michael Shirts            Alexey Shvetsov             Alfons Sijbers      
+       Peter Tieleman              Jon Vincent              Teemu Virolainen     
+     Christian Wennberg            Maarten Wolf              Artem Zhmurov       
+                           and the project leaders:
+        Mark Abraham, Berk Hess, Erik Lindahl, and David van der Spoel
+
+Copyright (c) 1991-2000, University of Groningen, The Netherlands.
+Copyright (c) 2001-2022, The GROMACS development team at
+Uppsala University, Stockholm University and
+the Royal Institute of Technology, Sweden.
+check out http://www.gromacs.org for more information.
+
+GROMACS is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+GROMACS:      gmx trjconv, version 2021.6 (double precision)
+Executable:   /opt/gromacs/bin/gmx_mpi_d
+Data prefix:  /opt/gromacs
+Working dir:  /run
+Command line:
+  gmx_mpi_d trjconv -s run.tpr -f conf.gro -o out.pdb -conect
+
+Will write pdb: Protein data bank file
+<PSP:r0000000:Backtrace after SIGSEGV (Invalid memory reference):>
+<PSP:r0000000:# 0: /opt/mpi/lib/libpscom.so.5(+0xdb91) [0x14ec3be4ab91]>
+<PSP:r0000000:# 1: /usr/lib64/libc.so.6(+0x3fb30) [0x14ec3e03fb30]>
+<PSP:r0000000:# 2: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_Z10xdr_stringP3XDRPPcj+0xbc) [0x14ec58a331fc]>
+<PSP:r0000000:# 3: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_Z18gmx_fio_doe_stringP8t_fileioPcPKcS3_i+0x6e) [0x14ec58a35e9e]>
+<PSP:r0000000:# 4: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_ZN3gmx19FileIOXdrSerializer8doStringEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE+0x41) [0x14ec58a36001]>
+<PSP:r0000000:# 5: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(+0xc74152) [0x14ec58a81152]>
+<PSP:r0000000:# 6: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_Z13readTpxHeaderPKcb+0x5c) [0x14ec58a81ebc]>
+<PSP:r0000000:# 7: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_Z19readConfAndTopologyPKcPbP10gmx_mtop_tP7PbcTypePPA3_dS8_S7_+0x5c) [0x14ec58a2724c]>
+<PSP:r0000000:# 8: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_Z13read_tps_confPKcP10t_topologyP7PbcTypePPA3_dS7_S6_b+0x81) [0x14ec58a27451]>
+<PSP:r0000000:# 9: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_Z11gmx_trjconviPPc+0x1d6f) [0x14ec587b64af]>
+<PSP:r0000000:#10: /opt/gromacs/lib64/libgromacs_mpi_d.so.6(_ZN3gmx24CommandLineModuleManager3runEiPPc+0x280) [0x14ec58306000]>
+<PSP:r0000000:#11: gmx_mpi_d() [0x405e3a]>
+<PSP:r0000000:#12: /usr/lib64/libc.so.6(+0x2a610) [0x14ec3e02a610]>
+<PSP:r0000000:#13: /usr/lib64/libc.so.6(__libc_start_main+0x80) [0x14ec3e02a6c0]>
+<PSP:r0000000:#14: gmx_mpi_d() [0x405ea5]>

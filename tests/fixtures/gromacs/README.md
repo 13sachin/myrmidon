@@ -18,4 +18,17 @@ paths are relative to the run directory.
 | `build_grompp_pp.top`, `build_grompp_ions_undefined.err` | `grompp -pp` on the solvated acetone (the preprocessed topology), and on the salted one, whose brought topology includes no ions.itp: stderr, "No such moleculetype NA" |
 | `make_ndx_renamed_water.ndx`, `.out` | `make_ndx -f acetate_water.gro -o renamed.ndx`, stdin `name 1 water`, `q`: group 1 (Other) renamed to a name the Water group has (stdout) |
 | `make_ndx_renamed_solute.ndx`, `.out` | the same, stdin `name 1 Solute`, `q`: a name no other group has |
+| `grompp_pp_acetone_equilibrated.top` | `grompp -pp` (`integrator = steep`, `nsteps = 0`, `-maxwarn 99`) on `../acetone/acetone_equilibrated.gro` and `.top` with `../acetone/amber03.ff` (GROMACS 2021.6) |
 | `grompp_pp_two_acetones.top`, `grompp_pp_two_acetones_posres.top` | `grompp -pp` (`integrator = steep`, `nsteps = 0`, `-maxwarn 99`) on `../acetone/two_acetones.gro` and `.top`, without and with `define = -DPOSRES_ACT` |
+
+`mdrun_settle_crash.log`, `mdrun_settle_crash.err`: `srun -n 4 gmx_mpi_d mdrun -s crash.tpr -deffnm crash -ntomp 1` (GROMACS 2021.6, one node of a batch partition) on acetone in water (`../acetone/acetone_equilibrated.*`) compiled with `dt = 0.012`, `constraints = h-bonds`, `gen-vel = yes` at 300 K: SETTLE fails at step 0 and a PME rank stops on particles moved out of their cell. The log and stderr as written; paths and host made neutral.
+
+`trjconv_unreadable_tpr.err`: `echo 0 | gmx_mpi_d trjconv -s run.tpr -f conf.gro -o out.pdb -conect` (GROMACS 2021.6, login node) where `run.tpr` is a line of text, not a run input: it stops reading the header, exit 1; stdout empty. Paths made neutral.
+
+`trjconv_conect_acetone_alone.pdb`: `echo 0 | gmx_mpi_d trjconv -s run.tpr -f acetone_alone.gro -o bonded.pdb -conect` (GROMACS 2021.6), `run.tpr` compiled by `grompp` (`integrator = steep`, `nsteps = 0`) from `../acetone/acetone_alone.gro` and `.top`.
+
+`grompp_pp_complex_<switches>.top`: the `-pp` of the compile `stage_prepare` runs (`gmx_mpi_d grompp -f <stage>.mdp -c conf.gro -r conf.gro -p <topology> -pp <stage>.pp.top`, GROMACS 2021.6) on the protein and ligand in vacuum of `tests/conftest.py` (`COMPLEX_TOP`, `COMPLEX_GRO`, with `../acetone/amber03.ff`), for the restraint switches its mdp turns on: `none`; `posres`; `posres_lig`; `posres_posres_lig`; `generated_backbone` (`-DMYRMIDON_POSRES` on the backbone rows the harness generates, in the topology it derives); `posres_lig_generated_backbone_k400` (those rows at 400 kJ/mol/nm², and `-DPOSRES_LIG`).
+
+`grompp_pp_acetone_anion.top`: the same `grompp -pp` as `grompp_pp_acetone_equilibrated.top`, with the charge of the first atom of `../acetone/acetone.itp` lowered by 1 (the acetone anion a revision reads).
+
+`energy_spaced_term.err`, `energy_total.xvg`: `gmx_mpi_d energy -f md.edr` (GROMACS 2021.6) on the energy file of a short classical acetone run, stdin `Total Energy` (stderr; nothing selected, exit 1) and `Total-Energy` (the .xvg it wrote). Paths, user and host made neutral.

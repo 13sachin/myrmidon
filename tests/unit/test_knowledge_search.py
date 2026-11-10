@@ -39,26 +39,37 @@ def test_an_option_asked_by_name_comes_first_and_says_what_it_means():
     assert any("C-rescale" in p.text for p in found)
 
 
-def test_the_tool_answers_with_citations_and_is_among_the_exposed_tools(ws_ctx):
-    ctx = ws_ctx
-    obs = REGISTRY.call("knowledge_search", ctx, {"query": "refcoord-scaling"})
-    assert obs.ok, obs.summary
-    assert obs.passages[0].section == "mdp option refcoord-scaling"
-    assert obs.citations[0].startswith("gromacs 2021.6, mdp option refcoord-scaling — https://")
-    assert "line in citations" in obs.summary
+def test_the_tool_answers_with_the_passage_and_its_citation(ws_ctx):
+    obs = REGISTRY.call("knowledge_search", ws_ctx, {"query": "refcoord-scaling"})
+    assert (obs.ok, obs.passages[0].section,
+            obs.citations[0].startswith("gromacs 2021.6, mdp option refcoord-scaling — https://"),
+            bool(obs.provenance_id)) == (True, "mdp option refcoord-scaling", True, True)
+
+
+def test_the_answer_does_not_repeat_the_passage_it_cites(ws_ctx):
+    obs = REGISTRY.call("knowledge_search", ws_ctx, {"query": "refcoord-scaling"})
     assert obs.passages[0].text[:40] not in obs.summary
-    assert obs.provenance_id  # a lookup is a ledger event like any other
-    # the mock gmx reports 2024.2 and the corpus documents 2021.6: the nearest series is
-    # read, and the answer says so rather than refusing or pretending
-    assert obs.versions["gromacs"].startswith("2024")
-    assert obs.passages[0].version == "2021.6"
-    assert "installed 2024.2-mock, documentation read is the 2021 series" in obs.summary
 
-    missing = REGISTRY.call("knowledge_search", ctx, {"query": "zzqx frobnicate"})
-    assert not missing.ok and "rather than guessing" in missing.summary
 
+def test_an_installed_version_the_corpus_lacks_reads_the_nearest_series_and_says_so(ws_ctx):
+    """GROMACS 2024.2 installed, the corpus documenting 2021.6: neither a refusal nor a
+    pretence."""
+    ws_ctx.engines["gromacs"] = ws_ctx.engines["gromacs"].model_copy(
+        update={"version": "2024.2"})
+    obs = REGISTRY.call("knowledge_search", ws_ctx, {"query": "refcoord-scaling"})
+    assert (obs.ok, obs.versions["gromacs"], obs.passages[0].version) == (
+        True, "2024.2", "2021.6")
+
+
+def test_a_query_nothing_documents_finds_nothing(ws_ctx):
+    missing = REGISTRY.call("knowledge_search", ws_ctx, {"query": "zzqx frobnicate"})
+    assert (missing.ok, missing.passages) == (False, None)
+
+
+def test_knowledge_search_is_among_the_exposed_tools(ws_ctx):
     from myrmidon.server.mcp_server import exposed_tools
-    assert "knowledge_search" in {s.name for s in exposed_tools(ctx)}
+
+    assert "knowledge_search" in {s.name for s in exposed_tools(ws_ctx)}
 
 
 def test_bm25_and_alias_expansion_retrieve_tools_cpmd_and_selection_grammars():

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.conftest import compiles, prepqm_answers
 
 from myrmidon.core.sourcing import parameter_source
 from myrmidon.core.tool import REGISTRY
@@ -39,8 +40,8 @@ def _select_qm(ws_ctx, template=None):
     for name in ("acetone_stageA_entry.top", "acetone.itp"):  # prepqm sums its charges
         (stage / name.replace("acetone_stageA_entry", "topol")).write_text(
             (Path(__file__).parents[1] / "fixtures" / "acetone" / name).read_text())
-    # a real acetone: the mock prepqm selects from the coordinates it is given
     (stage / "conf.gro").write_text(ACETONE_GRO.read_text())
+    prepqm_answers(ws_ctx.process, "act")
     call = {
         "topology": ws.relpath(stage / "topol.top"),
         "coords": ws.relpath(stage / "conf.gro"),
@@ -114,22 +115,26 @@ def test_every_parameter_file_says_where_its_values_came_from(ws_ctx, make, prov
     assert list(origin.via or []) == via
 
 
+def _mandated(ws_ctx):
+    """The protein and ligand under an approved mandate of one NVT stage; grompp answering
+    each compile with the -pp it wrote for a stage that restrains nothing."""
+    from tests.conftest import GROMACS_FIXTURES, NVT_STAGE, approved_study, planted_complex
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
+
+
 def _run_rendered(ws_ctx):
     """A stage's run, on what its preparation rendered."""
-    from tests.conftest import NVT_STAGE, approved_study
-
-    gro, top = _inputs(ws_ctx)
-    approved_study(ws_ctx, gro, top, [NVT_STAGE])
+    _mandated(ws_ctx)
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
     return REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
 
 
 def _run_written(ws_ctx):
     """A stage's run, told to read a parameter file somebody typed."""
-    from tests.conftest import NVT_STAGE, approved_study
-
-    gro, top = _inputs(ws_ctx)
-    approved_study(ws_ctx, gro, top, [NVT_STAGE])
+    _mandated(ws_ctx)
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
     return REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True,
                                                "inputs": {"mdp": _written(ws_ctx)}})

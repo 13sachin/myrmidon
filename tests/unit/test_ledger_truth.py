@@ -34,6 +34,22 @@ def _plant(ws):
     return stage
 
 
+def _planted(ctx):
+    """The protein and ligand in the study under an approved mandate of one NVT stage;
+    grompp answering each compile with the -pp it wrote for a stage that restrains nothing."""
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        NVT_STAGE,
+        approved_study,
+        compiles,
+        planted_complex,
+    )
+
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ctx, files["structure"], files["topology"], [NVT_STAGE])
+
+
 def _event(ws, tool_name):
     return [ev for ev in ws.ledger.events() if ev.tool == tool_name][-1]
 
@@ -42,13 +58,10 @@ def test_every_file_a_call_reads_is_an_input_and_an_output_is_the_next_calls_inp
     """A stage's preparation records what it compiled from, each under the kind it is and with
     the hash it had; its run reads the run input it wrote, by hash — the edge the study's data
     flow is made of."""
-    from tests.conftest import NVT_STAGE, approved_study
-
     from myrmidon.core.artifacts import sha256_file
 
     ws = ws_ctx.workspace
-    _plant(ws)
-    approved_study(ws_ctx, "01_input/conf.gro", "01_input/topol.top", [NVT_STAGE])
+    _planted(ws_ctx)
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
     assert prepared.ok, prepared.summary
     inputs = {ref.role: ref for ref in _event(ws, "stage_prepare").inputs}
@@ -68,11 +81,10 @@ def test_a_later_study_of_the_project_is_told_what_an_earlier_one_wrote_and_read
     """What an earlier study's collected runs wrote is listed by study_open in a later study of
     the same project, each file by the <study>/<path> the later study names it by; a call there
     reads it and records it, hashed, as its input."""
-    from tests.conftest import NVT_STAGE, approved_study, wait_for
+    from tests.conftest import wait_for
 
     ws = ws_ctx.workspace
-    _plant(ws)
-    approved_study(ws_ctx, "01_input/conf.gro", "01_input/topol.top", [NVT_STAGE])
+    _planted(ws_ctx)
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
     run = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "walltime_min": 5})
     done = wait_for(ws_ctx, run.job_id)
@@ -158,12 +170,17 @@ def test_a_tool_that_records_its_own_inputs_keeps_them_as_they_were_read(ws_ctx)
     """gmx_solvate names the topology it copied out of the way: the
     registry's walk must not displace or duplicate the tool's own record, and the hash
     recorded is the state the call started from."""
+    from tests.conftest import GROMACS_FIXTURES
+
     from myrmidon.core.artifacts import sha256_file
 
     ws = ws_ctx.workspace
     stage = _plant(ws)
     (stage / "boxed.gro").write_text(GRO)
     before = (stage / "topol.top").read_text()
+    ws_ctx.process.answer("gromacs", "solvate", writes={
+        "-o": GROMACS_FIXTURES / "build_solvate.gro"},
+        stderr=(GROMACS_FIXTURES / "build_solvate.err").read_text())
     obs = REGISTRY.call("gmx_solvate", ws_ctx, {
         "structure": "01_input/boxed.gro", "topology": "01_input/topol.top",
     })
@@ -207,11 +224,9 @@ def test_a_refused_call_records_what_it_would_have_consumed(ws_ctx, tmp_path):
 
 
 def _run_a_job(ws_ctx):
-    from tests.conftest import NVT_STAGE, approved_study, prepare_and_run
+    from tests.conftest import prepare_and_run
 
-    ws = ws_ctx.workspace
-    _plant(ws)
-    approved_study(ws_ctx, "01_input/conf.gro", "01_input/topol.top", [NVT_STAGE])
+    _planted(ws_ctx)
     _, run = prepare_and_run(ws_ctx, "nvt", walltime_min=5)
     for _ in range(200):
         st = REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id, "wait_seconds": 1})
@@ -251,67 +266,5 @@ def test_every_call_records_the_params_schema_it_was_made_against(ws_ctx):
     assert len(ev.params_schema) == 12
 
 
-# (how a structure came to be after pdb2gmx wrote the system's, how its atoms stand to that
-# one's): a chain of calls that each declare they keep their input's atoms keeps them; a
-# call that declares nothing (solvate adds water) or a file with the same atoms no call
-# vouches for establishes nothing, whatever the count; a declared mapping is a mapping to
-# translate, never the same atoms, and one whose mapping was not read is nothing
-DESCENTS = [
-    ("pdb2gmx", "same"),
-    ("editconf", "same"),
-    ("editconf twice", "same"),
-    ("solvate", "unresolved"),
-    ("same atoms by hand", "unresolved"),
-    ("mapped", "mapped"),
-    ("mapped without its mapping", "unresolved"),
-]
 
 
-@pytest.mark.parametrize("made,status", DESCENTS)
-def test_an_outputs_atoms_are_an_inputs_only_as_its_call_declared(ws_ctx, made, status):
-    from pathlib import Path
-
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.contracts import Contract, Produces, layout_records
-    from myrmidon.core.lineage import atom_descent
-    from myrmidon.core.provenance import ProvenanceEvent
-
-    ws = ws_ctx.workspace
-    pdb = ws.stage("input") / "trpcage.pdb"
-    pdb.write_text((Path(__file__).parents[1] / "fixtures" / "1l2y_model1.pdb").read_text())
-    built = REGISTRY.call("gmx_pdb2gmx", ws_ctx, {
-        "structure": ws.relpath(pdb), "forcefield": "amber99sb-ildn", "water": "tip3p"})
-    origin = next(a for a in built.artifacts if a.role == "structure")
-    top = next(a for a in built.artifacts if a.role == "topology")
-    file = origin
-    if made.startswith("editconf"):
-        for n in range(2 if made == "editconf twice" else 1):
-            boxed = REGISTRY.call("gmx_editconf", ws_ctx, {
-                "structure": file.path, "box_type": "cubic", "distance_nm": 1.0 + n,
-                "output": f"boxed{n}.gro"})
-            file = boxed.artifacts[0]
-    elif made == "solvate":
-        boxed = REGISTRY.call("gmx_editconf", ws_ctx, {
-            "structure": origin.path, "box_type": "cubic", "distance_nm": 1.0})
-        solvated = REGISTRY.call("gmx_solvate", ws_ctx, {
-            "structure": boxed.artifacts[0].path, "topology": top.path})
-        file = next(a for a in solvated.artifacts if a.role == "structure")
-    elif made == "same atoms by hand":
-        copy = ws.stage("input") / "moved.gro"
-        copy.write_text(ws.resolve(origin.path).read_text().replace("Mock system", "moved"))
-        file = ArtifactRef.from_path(copy, "structure", ws.root)
-    elif made.startswith("mapped"):
-        mapping = ws.stage("input") / "map.dat"
-        mapping.write_text("1 1\n")
-        file = ArtifactRef(path="input/out.gro", role="structure", sha256="b" * 64,
-                           size_bytes=1)
-        contract = Contract(consumes={"structure": "structure", "mapping": "data"},
-                            produces=(Produces("structure",
-                                               layout_of=lambda _p: ("mapped", "mapping")),))
-        read = [origin.model_copy(update={"role": "structure"})]
-        if made == "mapped":
-            read.append(ArtifactRef.from_path(mapping, "mapping", ws.root))
-        ws.ledger.append(ProvenanceEvent(tool="t", inputs=read, outputs=[file],
-                                         layouts=layout_records(contract, ws_ctx, {}, read,
-                                                                [file])))
-    assert atom_descent(ws, file.sha256, origin.sha256) == status

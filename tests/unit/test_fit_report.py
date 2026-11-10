@@ -1,11 +1,8 @@
-"""A fit's tables: the campaign report from the ledger — parsers on real-format .itp text,
-round linking by artifact paths, the mocked chain end to end."""
+"""A fit's tables: parsers on real-format .itp text, and the charge and bonded diffs."""
 
-import time
 
 import pytest
 
-from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.gromacs.itp import parse_itp_atoms, parse_itp_bonded
 from myrmidon.orchestration.fit_report import bonded_diff, charge_diff
 
@@ -78,65 +75,8 @@ def test_charge_and_bonded_diff():
     assert b["n_at_floor"] == 1 and b["changed_by_section"] == {"bonds": 1, "dihedrals": 1}
 
 
-def _wait(ctx, job_id, timeout=15):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        st = REGISTRY.call("job_status", ctx, {"job_id": job_id})
-        if st.state in ("COMPLETED", "FAILED", "CANCELLED"):
-            return st
-        time.sleep(0.1)
-    raise AssertionError("fm job did not finish")
 
 
 
-# a fit study's deliverables, one row per property kind it states: (property, the stage it is
-# measured over, whether it can be measured here: the rerun never runs, the QM region is held)
-FIT_DELIVERABLES = [("force_rmse", "rerun", False), ("qm_forces", "rerun", False),
-                    ("boundary_bonds", "fit", True)]
 
 
-@pytest.mark.parametrize("prop,over,measurable", FIT_DELIVERABLES)
-def test_a_fit_studys_report_states_its_rounds_stages_and_deliverables(ws_ctx, prop, over,
-                                                                       measurable):
-    """A fit study's report.json carries the fit's rounds beside the stages and the
-    deliverables, every one stated as measured or not, whatever its property."""
-    import json
-
-    from tests.conftest import REGION, coupled_study
-    from tests.workflow.test_fit import _dataset_files
-
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION},
-                           {"name": "rerun", "kind": "single_point", "regime": "mm",
-                            "parameters_from": "fit"}],
-                  deliverables=[{"name": "it", "property": prop, "over": over}])
-    files = _dataset_files(ws_ctx.workspace)
-    assert REGISTRY.call("dataset_collect", ws_ctx, {
-        "fmdata": files["fmdata"], "trajectory": files["trajectory"],
-        "topology": files["topology"], "coords": files["coords"],
-        "selection": files["selection"]}).ok
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "rerun",
-                                                   "structure": files["coords"]}).ok
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit",
-                                                   "overrides": {"stride": "[0,10,1]"}}).ok
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "fit", "cores": 2,
-                                              "fit_mode": "charges"})
-    assert job.ok, job.summary
-    assert _wait(ws_ctx, job.job_id).ok
-
-    report = REGISTRY.call("study_report", ws_ctx, {})
-    assert report.ok, report.summary
-    record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
-    assert [r["stage"] for r in record["rounds"]] == ["fit"]
-    assert {row["stage"]: row["reached"] != "not run" for row in record["stages"]} == {
-        "rerun": False, "fit": True}
-    assert record["deliverables"]["it"]["property"] == prop
-    # the parameter set its stage runs on, as the mandate names it
-    assert record["deliverables"]["it"]["parameters_from"] == ("fit" if over == "rerun" else "")
-    assert record["deliverables"]["it"]["measured"] is False  # nothing has measured it yet
-    measure = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "it"})
-    assert measure.ok is measurable, measure.summary
-    assert REGISTRY.call("study_report", ws_ctx, {}).ok
-    it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
-    assert it["measured"] is measurable
-    if measurable:
-        assert it["event"] == measure.provenance_id and it["quantities"]

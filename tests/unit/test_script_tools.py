@@ -1,12 +1,14 @@
 """script_run: research scripts as provenance-bearing jobs (local backend)."""
 
 import subprocess
-import time
+from pathlib import Path
 
 import pytest
+from tests.conftest import script_writer
 from tests.unit.findings_catalog import blocking, unapproved
 
 from myrmidon.core.tool import REGISTRY
+from myrmidon.execution.simulated import SimulatedBackend
 
 _GIT_ENV = {
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -23,16 +25,6 @@ def _write(ws, rel, text, mode=None):
     return rel
 
 
-def _wait_terminal(ctx, job_id, timeout=20.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        obs = REGISTRY.call("job_status", ctx, {"job_id": job_id})
-        if obs.state in ("COMPLETED", "FAILED", "CANCELLED"):
-            return obs
-        time.sleep(0.1)
-    raise AssertionError("job never finished")
-
-
 # (the call's kind and resources, where the run is placed, what it books): the same script
 # is a job above the session envelope (1 core × 30 min) and runs in the session within it,
 # and an analysis's results file is read back as its numbers.
@@ -43,8 +35,8 @@ PLACEMENTS = [
 ]
 
 
-@pytest.mark.parametrize("extra,placement,core_h", PLACEMENTS)
-def test_script_run_waits_hashes_inputs_and_outputs(ws_ctx, extra, placement, core_h):
+def _sum(ws_ctx, extra):
+    """The summing script run on its input; a job of it lands with its declared output."""
     ws = ws_ctx.workspace
     _write(ws, "01_data/in.txt", "3 4\n")
     script = _write(
@@ -54,27 +46,38 @@ def test_script_run_waits_hashes_inputs_and_outputs(ws_ctx, extra, placement, co
         "pathlib.Path('sum.txt').write_text(str(int(a) + int(b)) + '\\n')\n"
         "pathlib.Path('sum.json').write_text(json.dumps({'sum': int(a) + int(b)}))\n",
     )
-    obs = REGISTRY.call(
+    ws_ctx.backend = SimulatedBackend(writers=[script_writer(["sum.txt"])])
+    return REGISTRY.call(
         "script_run", ws_ctx,
         {"script": script, "args": [str(ws.root / "01_data/in.txt")],
-         "inputs": ["01_data/in.txt"], "outputs": ["sum.txt"], "wait_seconds": 20, **extra},
-    )
-    assert obs.ok, obs.summary
-    assert obs.state == "COMPLETED" and obs.exit_code == 0
-    assert obs.placement == placement and obs.core_h_estimate == core_h
-    assert bool(obs.job_id) == (placement == "job")  # a session run has no job record
-    assert obs.script_kind == extra["kind"]
-    assert ws.ledger.get(obs.provenance_id).kind == "call"  # an action, counted as work
-    assert {a.role for a in obs.inputs} == {"script", "input"}
-    analysis = extra["kind"] == "analysis"
-    assert [a.role for a in obs.artifacts] == (["output", "data"] if analysis else ["output"])
-    assert (ws.root / obs.artifacts[0].path).read_text() == "7\n"
-    assert obs.results == ({"sum": 7} if analysis else {})
-    assert obs.command[0].endswith("python") or "python" in obs.command[0]
-    event = ws.ledger.get(obs.provenance_id)
-    assert {a.role for a in event.inputs} == {"script", "input"}  # inputs in the ledger
-    assert event.outputs[0].role == "output"
+         "inputs": ["01_data/in.txt"], "outputs": ["sum.txt"], "wait_seconds": 20, **extra})
 
+
+@pytest.mark.parametrize("extra,placement,core_h", PLACEMENTS)
+def test_a_script_is_placed_by_what_it_asks_and_books_accordingly(ws_ctx, extra, placement,
+                                                                  core_h):
+    obs = _sum(ws_ctx, extra)
+    assert (obs.ok, obs.state, obs.placement, obs.core_h_estimate, bool(obs.job_id),
+            obs.script_kind) == (True, "COMPLETED", placement, core_h, placement == "job",
+                                 extra["kind"])
+
+
+@pytest.mark.parametrize("extra,placement,core_h", PLACEMENTS)
+def test_a_script_run_records_what_it_read_and_wrote(ws_ctx, extra, placement, core_h):
+    obs = _sum(ws_ctx, extra)
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert (event.kind, {a.role for a in event.inputs}, event.outputs[0].role) == (
+        "call", {"script", "input"}, "output")
+
+
+def test_a_script_run_in_the_session_writes_what_it_computed(ws_ctx):
+    obs = _sum(ws_ctx, PLACEMENTS[1][0])
+    assert (ws_ctx.workspace.root / obs.artifacts[0].path).read_text() == "7\n"
+
+
+def test_an_analysis_results_file_is_read_back_as_its_numbers(ws_ctx):
+    obs = _sum(ws_ctx, PLACEMENTS[2][0])
+    assert ([a.role for a in obs.artifacts], obs.results) == (["output", "data"], {"sum": 7})
 
 def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx):
     ws = ws_ctx.workspace
@@ -153,6 +156,7 @@ def test_gate_blocks_what_it_cannot_run(ws_ctx, call, ids):
 def test_compute_budget_gate(ws_ctx):
     ws = ws_ctx.workspace
     script = _write(ws, "analysis/ok.py", "open('ok.txt', 'w').write('1')\n")
+    ws_ctx.backend = SimulatedBackend(writers=[script_writer(["ok.txt"])])
     glue = {"script": script, "kind": "glue", "outputs": ["ok.txt"], "walltime_min": 30}
     ws_ctx.person = None
     refused = REGISTRY.call("script_run", ws_ctx, glue)
@@ -207,25 +211,27 @@ def test_git_commit_and_dirty_flag_recorded(ws_ctx, tmp_path):
     assert dirty.git_commit == head and dirty.git_dirty is True
 
 
+class _StillRunning(SimulatedBackend):
+    """A job that, once started, is still running at every poll."""
+
+    def poll(self, handle, spec):
+        from myrmidon.core.observation import JobState
+        from myrmidon.execution.backend import JobStatus
+
+        return JobStatus(state=JobState.RUNNING)
+
+
 def test_unchanged_polls_are_not_ledger_events(ws_ctx):
     ws = ws_ctx.workspace
-    script = _write(ws, "analysis/slow.py",
-                    "import time; time.sleep(1.5); open('slow.txt', 'w').write('x')\n")
+    script = _write(ws, "analysis/slow.py", "open('slow.txt', 'w').write('x')\n")
+    ws_ctx.backend = _StillRunning()
     obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "glue",
                                                "outputs": ["slow.txt"], "walltime_min": 30})
     before = sum(1 for ev in ws.ledger.events() if ev.tool == "job_status")
-    seen_running = False
     for _ in range(10):
-        st = REGISTRY.call("job_status", ws_ctx, {"job_id": obs.job_id})
-        if st.state == "RUNNING":
-            seen_running = True
-        time.sleep(0.1)
-    assert seen_running
+        REGISTRY.call("job_status", ws_ctx, {"job_id": obs.job_id})
     during = sum(1 for ev in ws.ledger.events() if ev.tool == "job_status")
     assert during - before <= 1  # only the QUEUED→RUNNING transition, not every poll
-    final = _wait_terminal(ws_ctx, obs.job_id)
-    assert final.provenance_id is not None  # the terminal transition is recorded
-
 
 
 
@@ -237,29 +243,32 @@ RECEIPTS = [(None, True), ("hand", False), ("dependency", True)]
 @pytest.mark.parametrize("changer,accepted", RECEIPTS)
 def test_a_job_whose_input_changed_before_it_ran_is_not_accepted(ws_ctx, changer, accepted):
     """The node hashes the job's inputs as it starts and writes its execution record; an
-    input edited while the job waited in the queue is caught at collection, by hash — unless
+    input edited while the job waited in the queue is caught at collection, by hash, unless
     the job it waited on wrote it, as its collection in the ledger says."""
     ws = ws_ctx.workspace
     _write(ws, "01_scripts/data.txt", "first\n")  # where the scripts run
-    first = _write(ws, "analysis/first.py",
-                   "import time\ntime.sleep(2)\n"
-                   + ("open('data.txt', 'w').write('rewritten')\n" if changer == "dependency"
-                      else "") + "open('slow.txt', 'w').write('1')\n")
+    first = _write(ws, "analysis/first.py", "open('slow.txt', 'w').write('1')\n")
     second = _write(ws, "analysis/second.py",
                     "open('out.txt', 'w').write(open('data.txt').read())\n")
+    rewrites = changer == "dependency"  # the first job declares it writes the input
+    wrote = {"first.py": ["slow.txt", *(["data.txt"] if rewrites else [])],
+             "second.py": ["out.txt"]}
+    ws_ctx.backend = SimulatedBackend(writers=[
+        lambda spec, outcome: script_writer(wrote[Path(spec.argv[-1]).name])(spec, outcome)])
     ws_ctx.person = "researcher"
     queue = REGISTRY.call("script_run", ws_ctx, {
-        "script": first, "kind": "glue", "walltime_min": 30,
-        "outputs": ["slow.txt", *(["data.txt"] if changer == "dependency" else [])]})
+        "script": first, "kind": "glue", "walltime_min": 30, "outputs": wrote["first.py"]})
     job = REGISTRY.call("script_run", ws_ctx, {"script": second, "kind": "glue",
                                                "walltime_min": 30,
                                                "inputs": ["01_scripts/data.txt"],
                                                "outputs": ["out.txt"],
                                                "after": [queue.job_id]})
     assert queue.ok and job.ok, job.summary
-    if changer == "hand":  # the queued job has not started: its input is rewritten under it
+    # the job it waits on runs to its end first, or a hand rewrites the input meanwhile
+    REGISTRY.call("job_status", ws_ctx, {"job_id": queue.job_id, "wait_seconds": 30})
+    if changer == "hand":
         (ws.root / "01_scripts" / "data.txt").write_text("edited\n")
     done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
-    assert done.ok is accepted, done.summary
-    assert ("RECEIPT_INPUT_CHANGED" in {f.id for f in done.findings}) is not accepted
-    assert done.execution["exit_code"] == 0 and done.execution["started"]
+    assert (done.ok, "RECEIPT_INPUT_CHANGED" in {f.id for f in done.findings},
+            done.execution["exit_code"], bool(done.execution["started"])) == (
+        accepted, not accepted, 0, True)

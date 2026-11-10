@@ -2,7 +2,10 @@
 
 
 
+from tests.conftest import script_writer
+
 from myrmidon.core.tool import REGISTRY
+from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.orchestration.summary import render, statusline
 
 
@@ -17,6 +20,7 @@ def test_session_summary_counts_everything_that_went_through(ws_ctx):
     ws = ws_ctx.workspace
     REGISTRY.call("file_write", ws_ctx, {"path": "notes/a.txt", "content": "hi"})
     ok = _script(ws, "ok.py", "open('r.txt','w').write('1')\n")
+    ws_ctx.backend = SimulatedBackend(writers=[script_writer(["r.txt"])])
     run = REGISTRY.call(
         "script_run", ws_ctx,
         {"script": ok, "kind": "glue", "outputs": ["r.txt"], "wait_seconds": 20,

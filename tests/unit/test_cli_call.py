@@ -38,14 +38,22 @@ def planted(ws_ctx):
 
 def test_a_call_from_the_terminal_lands_in_the_ledger(runner, cli_env, planted):
     result = runner.invoke(app, [
-        "call", "gmx_editconf", "--study", str(planted.root),
-        "structure=01_input/acetone.gro", "box_type=cubic", "distance_nm=1.0384",
-    ])
-    assert result.exit_code == 0, result.output
-    assert "02_prep/boxed.gro" in result.output
-    events = [ev for ev in planted.ledger.events() if ev.tool == "gmx_editconf"]
-    assert len(events) == 1 and events[0].ok
-    assert events[0].params["distance_nm"] == 1.0384  # not the string
+        "call", "file_write", "--study", str(planted.root),
+        "path=notes/a.txt", "content=written at a terminal"])
+    events = [ev for ev in planted.ledger.events() if ev.tool == "file_write"]
+    assert (result.exit_code, [ev.ok for ev in events]) == (0, [True])
+
+
+# (what a person types, the value the call is given): a number is a number, not its string
+TYPED = [("distance_nm=1.0384", "distance_nm", 1.0384), ("box_type=cubic", "box_type", "cubic")]
+
+
+@pytest.mark.parametrize("typed,key,value", TYPED)
+def test_a_typed_assignment_is_given_as_its_fields_type(typed, key, value):
+    from myrmidon.cli_call import parse_assignments
+    from myrmidon.tools.gromacs.prep import EditconfParams
+
+    assert parse_assignments([typed], EditconfParams, "gmx_editconf") == {key: value}
 
 
 def test_a_gate_refusal_exits_one_and_an_advisory_is_printed_with_the_call(

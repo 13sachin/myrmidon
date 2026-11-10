@@ -63,14 +63,24 @@ FAILED = [
 def test_a_failed_run_returns_the_engines_own_words(ws_ctx, cpmd_out, err, local_error,
                                                      words, error):
     obs = _diagnose(ws_ctx, cpmd_out, err, local_error)
-    assert not obs.ok
-    assert words in obs.log_tail
-    assert ("--- stderr ---" in obs.log_tail) is bool(err)
-    if error:
-        assert error in obs.cpmd_error and obs.diagnosis.startswith("CPMD aborted")
-    else:
-        assert obs.cpmd_error is None and obs.diagnosis is None
+    assert (obs.ok, words in obs.log_tail, "--- stderr ---" in obs.log_tail) == (
+        False, True, bool(err))
 
+
+@pytest.mark.parametrize("cpmd_out,err,local_error,words,error",
+                         [row for row in FAILED if row[4]])
+def test_a_run_cpmd_aborted_says_cpmds_own_message(ws_ctx, cpmd_out, err, local_error, words,
+                                                   error):
+    obs = _diagnose(ws_ctx, cpmd_out, err, local_error)
+    assert (error in obs.cpmd_error, obs.diagnosis.startswith("CPMD aborted")) == (True, True)
+
+
+@pytest.mark.parametrize("cpmd_out,err,local_error,words,error",
+                         [row for row in FAILED if not row[4]])
+def test_a_run_that_left_no_message_of_its_own_is_not_given_one(ws_ctx, cpmd_out, err,
+                                                                local_error, words, error):
+    obs = _diagnose(ws_ctx, cpmd_out, err, local_error)
+    assert (obs.cpmd_error, obs.diagnosis) == (None, None)
 
 FINISHED = _fixture(CPMD / "mimic_nve_finished.out")  # a real 1000-step coupled NVE run
 SCF_LINE = " ! SELF-CONSISTENCY NOT REACHED IN 100 STEPS\n"
@@ -111,38 +121,8 @@ def test_a_completed_run_is_judged_by_its_facts_and_cpmds_error_file(
     assert (obs.log_tail is None) is ok
 
 
-@pytest.mark.parametrize("mode,words,error", [
-    ("lsd", "INCOMPATIBLE WITH LDA", "Multiplicity requires"),
-    ("segv", "Caught signal 11", "mimic_short_range"),
-    ("scf", "SELF-CONSISTENCY NOT REACHED", None),
-    ("pp", "ECPFILE NOT FOUND", None),
-])
-def test_the_mock_fails_the_way_the_real_engine_does(ws_ctx, monkeypatch, mode, words, error):
-    """Every mock run stands on this: a mock failure leaves the real engine's words."""
-    from tests.workflow.test_coupled import _coupled_stage, _wait
-
-    stage = _coupled_stage(ws_ctx)
-    monkeypatch.setenv("MOCK_CPMD_FAIL", mode)
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": stage})
-    assert _wait(ws_ctx, job.job_id).state == "FAILED"
-    diag = REGISTRY.call("run_diagnose", ws_ctx, {"stage": stage})
-    assert not diag.ok and words in diag.log_tail
-    assert (error or "") in (diag.cpmd_error or "")
 
 
-def test_a_single_point_at_its_step_cap_is_collected_as_a_run_that_did_not_work(
-        ws_ctx, monkeypatch):
-    """The job ends with exit 0 and a RESTART; its own facts say the wavefunction did not
-    converge, so collection does not call it a success, and the log goes with it."""
-    from tests.workflow.test_coupled import _coupled_stage, _wait
-
-    stage = _coupled_stage(ws_ctx)
-    monkeypatch.setenv("MOCK_CPMD_FAIL", "stepcap")
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": stage})
-    obs = _wait(ws_ctx, job.job_id)
-    assert obs.state == "COMPLETED" and not obs.ok
-    assert obs.diagnosis and "MAXIMUM NUMBER OF STEP" in obs.log_tail
-    assert any(a.role == "restart" for a in obs.artifacts)
 
 
 def test_a_running_bomd_log_reads_its_energies_and_timings():

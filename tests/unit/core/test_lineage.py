@@ -73,3 +73,109 @@ COLLECTIONS = [(True, [], True), (False, [], True), (False, ["RECEIPT_INPUT_CHAN
 def test_a_runs_checkpoint_is_its_submissions_however_it_ended(ok, refs, reached):
     verdict = _run(ok, refs).fits("md.cpt", "md.cpt", "checkpoint", {"sys.gro"})
     assert (verdict.ok and verdict.reached) is reached
+
+
+def _built(itp: str) -> Lineage:
+    """A deposit's chain and ligand selected, the ligand parametrised, and a system built from
+    the chain and that ligand, its molecule file ``itp``: the calls as the ledger records
+    them, read with the kinds the tools' contracts declare."""
+    import myrmidon.tools as basic
+    from myrmidon.core.contracts import IDENTITY, parameter_kinds
+    from myrmidon.core.lineage import kind_read
+
+    basic.register_all()
+
+    def ev(eid, tool, inputs, outputs):
+        return NS(event_id=eid, tool=tool, ok=True, kind="call", knowledge_refs=[],
+                  inputs=[NS(path=p, role=r, sha256=p) for p, r in inputs],
+                  outputs=[NS(path=p, sha256=p) for p in outputs])
+
+    events = [
+        ev("e1", "structure_select", [("3htb.pdb", "structure")], ["chain.pdb", "jz4.pdb"]),
+        ev("e2", "ligand_parametrize", [("jz4.pdb", "structure")],
+           ["jz4.gro", "jz4.itp", "posre_jz4.itp"]),
+        ev("e3", "system_build", [("chain.pdb", "structure"),
+                                  ("jz4.gro", "ligands[0].structure"),
+                                  (itp, "ligands[0].itp"),
+                                  ("posre_jz4.itp", "ligands[0].restraints")], ["built.gro"])]
+    return Lineage(NS(ledger=NS(events=lambda: iter(events))), kind_read, set(IDENTITY),
+                   parameter_kinds())
+
+
+def test_a_system_built_from_a_parametrised_ligand_descends_from_the_deposit():
+    verdict = _built("jz4.itp").fits("built.gro", "built.gro", "structure", {"3htb.pdb"})
+    assert (verdict.ok, verdict.reached) == (True, True)
+
+
+def test_a_molecule_file_no_call_made_from_the_deposit_is_outside_the_system():
+    """Each file of a listed component is read as its kind: a molecule file brought from
+    elsewhere is what the built system does not descend through."""
+    verdict = _built("brought.itp").fits("built.gro", "built.gro", "structure", {"3htb.pdb"})
+    assert (verdict.ok, verdict.chain[-1]) == (False, ("brought.itp", "itp"))
+
+
+#: the structure pdb2gmx wrote for the system: what a manifest's atoms are read from
+ORIGIN = "0" * 64
+
+
+def _ref(n: int, role: str = "structure"):
+    from myrmidon.core.artifacts import ArtifactRef
+
+    return ArtifactRef(path=f"input/{n}.gro", role=role, sha256=f"{n}" * 64, size_bytes=1)
+
+
+def _recorded(ws_ctx, tool_name, read, wrote, contract=None, params=None):
+    """A call of ``tool_name`` as the ledger records it, its layouts declared by its
+    contract."""
+    from myrmidon.core.contracts import layout_records
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.tool import REGISTRY
+
+    contract = contract or REGISTRY.get(tool_name).contract
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(
+        tool=tool_name, inputs=read, outputs=[wrote],
+        layouts=layout_records(contract, ws_ctx, params or {}, read, [wrote])))
+
+
+# (the calls that made a structure from the system's, in turn; how its atoms stand to the
+# system's): a chain of calls that each declare they keep their input's atoms keeps them; a
+# call that declares nothing (solvate adds water) establishes nothing, whatever the count
+CHAINS = [([], "same"), (["gmx_editconf"], "same"), (["gmx_editconf", "gmx_editconf"], "same"),
+          (["gmx_editconf", "gmx_solvate"], "unresolved")]
+
+
+@pytest.mark.parametrize("chain,status", CHAINS)
+def test_an_outputs_atoms_are_an_inputs_only_as_its_call_declared(ws_ctx, chain, status):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.lineage import atom_descent
+
+    file = ArtifactRef(path="input/conf.gro", role="structure", sha256=ORIGIN, size_bytes=1)
+    for n, name in enumerate(chain, start=1):
+        made = _ref(n)
+        _recorded(ws_ctx, name, [file], made, params={"structure": file.path})
+        file = made
+    assert atom_descent(ws_ctx.workspace, file.sha256, ORIGIN) == status
+
+
+def test_a_file_with_the_same_atoms_no_call_vouches_for_establishes_nothing(ws_ctx):
+    from myrmidon.core.lineage import atom_descent
+
+    assert atom_descent(ws_ctx.workspace, _ref(7).sha256, ORIGIN) == "unresolved"
+
+
+# (whether the call read the mapping it declares, how the output's atoms stand): a declared
+# mapping is a mapping to translate, never the same atoms; one whose mapping was not read is
+# nothing
+@pytest.mark.parametrize("read_mapping,status", [(True, "mapped"), (False, "unresolved")])
+def test_a_declared_mapping_is_one_to_translate(ws_ctx, read_mapping, status):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.contracts import Contract, Produces
+    from myrmidon.core.lineage import atom_descent
+
+    origin = ArtifactRef(path="input/conf.gro", role="structure", sha256=ORIGIN, size_bytes=1)
+    contract = Contract(consumes={"structure": "structure", "mapping": "data"},
+                        produces=(Produces("structure",
+                                           layout_of=lambda _p: ("mapped", "mapping")),))
+    read = [origin, *([_ref(8, "mapping")] if read_mapping else [])]
+    _recorded(ws_ctx, "t", read, _ref(9), contract=contract)
+    assert atom_descent(ws_ctx.workspace, _ref(9).sha256, ORIGIN) == status

@@ -13,25 +13,17 @@ from tests.conftest import (
     planted_complex,
     planted_system,
 )
+from tests.conftest import (
+    COMPLEX_LOCKS as LOCKS,
+)
+from tests.conftest import (
+    COMPLEX_STAGES as STAGES,
+)
 
 from myrmidon.analysis.selection import SelectionFinding, mandate_selection
 from myrmidon.core import mandate as mandates
 from myrmidon.core.tool import REGISTRY
 
-STAGES = [
-    {"name": "em", "kind": "minimize"},
-    {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
-     "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "npt", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
-     "pressure_bar": 1, "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "production", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
-     "pressure_bar": 1, "duration_ps": 1000, "sampling_ps": 2},
-]
-LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
-         {"said": "300 K", "locks": {"*.temperature_k": 300}},
-         {"said": "restrained equilibration",
-          "locks": {"nvt.restraints": ["protein", "ligand"],
-                    "npt.restraints": ["protein", "ligand"]}}]
 QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                               "coupling": {"scheme": "mimic"}},
               "stages": [{"name": "hot", "kind": "dynamics", "regime": "qmmm",
@@ -426,3 +418,37 @@ def test_a_measurement_otherwise_than_the_deliverables_sharing_its_first_paramet
     said = mandates.deliverable_findings(two_rmsds, "observable_measure",
                                          {"metric": "rmsd", "fit_selection": "protein"})
     assert [f.id for f in said] == ["DELIVERABLE_MEASURED_OTHERWISE"] * 2
+
+
+def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, engine):
+    """A multiplicity the selected electrons do not decide is not the default's: the mandate
+    waits until a stage states it."""
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        QM_HAMILTONIAN,
+        REGION,
+        compiles,
+        prepqm_answers,
+    )
+
+    stage = ws_ctx.workspace.stage("input")
+    for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
+        shutil.copy(ACETONE / name, stage / name)
+    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
+    top, gro = "01_input/acetone_equilibrated.top", "01_input/acetone_equilibrated.gro"
+    prepqm_answers(engine, "act_bound")
+    compiles(engine, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    assert REGISTRY.call("qm_region", ws_ctx, {
+        "topology": top, "coords": gro, "selections": ["add-bound resname is ACT"],
+        "padding_nm": 0.4}).ok
+
+    def written(region):
+        return REGISTRY.call("mandate_write", ws_ctx, {
+            "question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
+            "system_files": [{"path": gro, "kind": "structure"},
+                             {"path": top, "kind": "topology"}],
+            "selections": {"solute": {"of": "ligand"}},
+            "stages": [{"name": "run", "kind": "dynamics", "regime": "qmmm",
+                        "ensemble": "NVE", "steps": 5, "qm_region": region}]}).status
+
+    assert (written(REGION), written({**REGION, "multiplicity": 1})) == ("needs_input", "ready")

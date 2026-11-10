@@ -15,6 +15,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from tests.conftest import GROMACS_FIXTURES, compiles, prepqm_answers
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.invariants import evaluate_invariants
@@ -280,6 +281,8 @@ def _qm_study(ws_ctx, protocol: str, stages: list[dict] | None = None) -> dict:
         shutil.copy(ACETONE / name, stage / name)
     shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
     (stage / "index.ndx").write_text("[ System ]\n1 2 3 4\n[ QMatoms ]\n1 2 3\n")
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    prepqm_answers(ws_ctx.process, "ids")  # the region the harness partitions, by its atoms
     rel = ws_ctx.workspace.relpath
     files = {"structure": rel(stage / "acetone_equilibrated.gro"),
              "topology": rel(stage / "acetone_equilibrated.top"),

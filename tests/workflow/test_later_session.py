@@ -16,27 +16,23 @@ import pytest
 from myrmidon.core.tool import REGISTRY
 
 
-def _submit_mdrun(ctx, planted):
-    """A real submission through the registry: a stage prepared and run on the mock engines."""
-    from tests.conftest import NVT_STAGE, approved_study, prepare_and_run
-
-    approved_study(ctx, "01_input/conf.gro", "01_input/topol.top", [NVT_STAGE])
-    return prepare_and_run(ctx, "nvt", walltime_min=5)[1].job_id
-
-
 @pytest.fixture
 def submitted(ws_ctx):
-    """A workspace with one job submitted through the tools, as a session leaves it."""
-    ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    (stage / "conf.gro").write_text(
-        "mock\n 3\n" + "    1ALA     CA    1   0.1   0.2   0.3\n" * 3 + "   2.5 2.5 2.5\n")
-    (stage / "topol.top").write_text("[ system ]\nMock\n[ molecules ]\nProtein 1\n")
-    (stage / "nvt.mdp").write_text(
-        "integrator = md\ndt = 0.002\nnsteps = 500\nconstraints = h-bonds\n"
-        "constraint_algorithm = lincs\ntcoupl = v-rescale\ntc-grps = System\n"
-        "tau_t = 0.1\nref_t = 300\ncoulombtype = PME\ngen_vel = yes\ngen_seed = 1\n")
-    return ws_ctx, _submit_mdrun(ws_ctx, stage)
+    """A workspace with one stage's run submitted through the tools, as a session leaves
+    it."""
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        NVT_STAGE,
+        approved_study,
+        compiles,
+        planted_complex,
+        prepare_and_run,
+    )
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
+    return ws_ctx, prepare_and_run(ws_ctx, "nvt", walltime_min=5)[1].job_id
 
 
 def _wait(ctx, job_id):
@@ -50,7 +46,7 @@ def _wait(ctx, job_id):
         import time
 
         time.sleep(0.2)
-    raise AssertionError("mock job never finished")
+    raise AssertionError("the job never finished")
 
 
 def _fresh_context(ctx):

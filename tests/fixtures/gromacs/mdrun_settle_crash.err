@@ -1,0 +1,100 @@
+             :-) GROMACS - gmx mdrun, 2021.6 (double precision) (-:
+
+                            GROMACS is written by:
+     Andrey Alekseenko              Emile Apol              Rossen Apostolov     
+         Paul Bauer           Herman J.C. Berendsen           Par Bjelkmar       
+       Christian Blau           Viacheslav Bolnykh             Kevin Boyd        
+     Aldert van Buuren           Rudi van Drunen             Anton Feenstra      
+    Gilles Gouaillardet             Alan Gray               Gerrit Groenhof      
+       Anca Hamuraru            Vincent Hindriksen          M. Eric Irrgang      
+      Aleksei Iupinov           Christoph Junghans             Joe Jordan        
+    Dimitrios Karkoulis            Peter Kasson                Jiri Kraus        
+      Carsten Kutzner              Per Larsson              Justin A. Lemkul     
+       Viveca Lindahl            Magnus Lundborg             Erik Marklund       
+        Pascal Merz             Pieter Meulenhoff            Teemu Murtola       
+        Szilard Pall               Sander Pronk              Roland Schulz       
+       Michael Shirts            Alexey Shvetsov             Alfons Sijbers      
+       Peter Tieleman              Jon Vincent              Teemu Virolainen     
+     Christian Wennberg            Maarten Wolf              Artem Zhmurov       
+                           and the project leaders:
+        Mark Abraham, Berk Hess, Erik Lindahl, and David van der Spoel
+
+Copyright (c) 1991-2000, University of Groningen, The Netherlands.
+Copyright (c) 2001-2022, The GROMACS development team at
+Uppsala University, Stockholm University and
+the Royal Institute of Technology, Sweden.
+check out http://www.gromacs.org for more information.
+
+GROMACS is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+GROMACS:      gmx mdrun, version 2021.6 (double precision)
+Executable:   /opt/gromacs/bin/gmx_mpi_d
+Data prefix:  /opt/gromacs
+Working dir:  /run
+Command line:
+  gmx_mpi_d mdrun -s crash.tpr -deffnm crash -ntomp 1
+
+Reading file crash.tpr, VERSION 2021.6 (double precision)
+Can not increase nstlist because an NVE ensemble is used
+Using 4 MPI processes
+
+Non-default thread affinity set, disabling internal thread affinity
+
+Using 1 OpenMP thread per MPI process
+
+starting mdrun 'Acetone molecule in water'
+5000 steps,     60.0 ps.
+
+Step 0, time 0 (ps)  LINCS WARNING
+relative constraint deviation after LINCS:
+rms 0.009410, max 0.009662 (between atoms 2 and 7)
+bonds that rotated more than 30 degrees:
+ atom 1 atom 2  angle  previous, current, constraint length
+      2      5   50.9    0.1092   0.1100      0.1092
+      2      6   32.1    0.1092   0.1101      0.1092
+
+step 0: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+
+Step 0, time 0 (ps)  LINCS WARNING
+relative constraint deviation after LINCS:
+rms nan, max 0.008023 (between atoms 2 and 6)
+bonds that rotated more than 30 degrees:
+ atom 1 atom 2  angle  previous, current, constraint length
+      2      6   32.1    0.1092   0.1101      0.1092
+      2      5   50.9    0.1092   0.1100      0.1092
+
+step 0: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+
+step 0: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+
+step 0: One or more water molecules can not be settled.
+Check for bad contacts and/or reduce the timestep if appropriate.
+Wrote pdb files with previous and current coordinates
+Wrote pdb files with previous and current coordinates
+Wrote pdb files with previous and current coordinates
+Wrote pdb files with previous and current coordinates
+
+-------------------------------------------------------
+Program:     gmx mdrun, version 2021.6
+Source file: src/gromacs/ewald/pme_redistribute.cpp (line 305)
+MPI rank:    2 (out of 4)
+
+Fatal error:
+16 particles communicated to PME rank 2 are more than 2/3 times the cut-off
+out of the domain decomposition cell of their charge group in dimension x.
+This usually means that your system is not well equilibrated.
+
+For more information and tips for troubleshooting, please check the GROMACS
+website at http://www.gromacs.org/Documentation/Errors
+-------------------------------------------------------
+application called MPI_Abort(comm=0x84000003, 1) - process 2
+pspmix_service_abort: on users request from rank 2: application called MPI_Abort(comm=0x84000003, 1) - process 2
+srun: error: node0001: tasks 0-1,3: Killed
+srun: error: node0001: task 2: Exited with exit code 1
+srun: Force Terminated StepId=15833061.0

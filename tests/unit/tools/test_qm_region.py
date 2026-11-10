@@ -6,13 +6,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from tests.conftest import prepqm_answers
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
 ACETONE = FIXTURES / "acetone"
-PREPQM = FIXTURES / "mimicpy"
 
 
 @pytest.fixture
@@ -25,15 +25,6 @@ def selecting(ws_ctx, engine):
     return replace(ws_ctx, process=engine)
 
 
-def _answered(engine, case: str):
-    """prepqm answering as it did for ``case``: what it printed, and what it wrote."""
-    wrote = {name: PREPQM / f"prepqm_sel_{case}{suffix}"
-             for name, suffix in (("cpmd.inp", ".inp"), ("index.ndx", ".ndx"))
-             if (PREPQM / f"prepqm_sel_{case}{suffix}").is_file()}
-    engine.answer("mimicpy", "prepqm", stdout=(PREPQM / f"prepqm_sel_{case}.out").read_text(),
-                  stderr=(PREPQM / f"prepqm_sel_{case}.err").read_text(), writes=wrote)
-
-
 def _select(ctx, selections):
     return REGISTRY.call("qm_region", ctx, {
         "topology": "01_prep/topol.top", "coords": "01_prep/conf.gro",
@@ -41,7 +32,7 @@ def _select(ctx, selections):
 
 
 def test_the_commands_are_sent_to_prepqm_and_ended_with_its_quit(selecting, engine):
-    _answered(engine, "act")
+    prepqm_answers(engine, "act")
     _select(selecting, ["add resname is ACT"])
     assert [stdin for e, _, stdin in engine.calls] == ["add resname is ACT\nq\n"]
 
@@ -70,7 +61,7 @@ def test_a_command_prepqm_does_not_have_is_refused_before_it_runs(selecting, eng
 ])
 def test_a_selection_prepqm_skipped_a_command_of_is_not_a_qm_region(selecting, engine, case,
                                                                     selections):
-    _answered(engine, case)
+    prepqm_answers(engine, case)
     obs = _select(selecting, selections)
     assert (obs.ok, "QM_SELECTION_REJECTED" in {w.id for w in [*obs.findings, *blocking(obs)]}
             ) == (False, True)
@@ -91,7 +82,7 @@ ROUNDED = [
 @pytest.mark.parametrize("case,selections,charge,rounded_from", ROUNDED)
 def test_the_charge_prepqm_rounded_is_reported_with_its_sum(selecting, engine, case, selections,
                                                             charge, rounded_from):
-    _answered(engine, case)
+    prepqm_answers(engine, case)
     obs = _select(selecting, selections)
     assert (obs.declared_charge, obs.rounded_from,
             "QM_CHARGE_ROUNDED" in {w.id for w in obs.findings}) == (
@@ -101,7 +92,7 @@ def test_the_charge_prepqm_rounded_is_reported_with_its_sum(selecting, engine, c
 @pytest.fixture
 def acetone(selecting, engine):
     """The acetone molecule selected."""
-    _answered(engine, "act")
+    prepqm_answers(engine, "act")
     return selecting, _select(selecting, ["add resname is ACT"])
 
 

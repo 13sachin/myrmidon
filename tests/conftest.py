@@ -1,5 +1,5 @@
 import copy
-import os
+import itertools
 import shutil
 from pathlib import Path
 
@@ -7,10 +7,10 @@ import pytest
 
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.tool import ToolContext
-from myrmidon.engines import mock
-from myrmidon.engines.discovery import discover
+from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.process import Completed
-from myrmidon.execution.local import LocalBackend
+from myrmidon.execution import simulated
+from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.protocols import ProtocolStore
 
@@ -21,8 +21,6 @@ FIXTURE_INPUTSETS = Path(__file__).parent / "fixtures" / "inputsets"
 
 def fixture_sets() -> InputSetStore:
     return InputSetStore(builtin_path=FIXTURE_INPUTSETS)
-
-MOCKBIN = mock.BIN
 
 
 @pytest.fixture(autouse=True)
@@ -39,27 +37,18 @@ def no_network(request, monkeypatch):
     monkeypatch.setattr(httpx, "get", offline)
 
 
-@pytest.fixture
-def mock_engines(monkeypatch):
-    """Put the mock gmx/sbatch binaries first on PATH."""
-    monkeypatch.setenv("PATH", f"{MOCKBIN}:{os.environ['PATH']}")
-
-
-_DISCOVERED = {}
-
-
-def _mock_engines(config):
-    """The mock engines, discovered once: discovery runs each binary for its version, the
-    answer is the same for every test, and doing it per test was most of the suite's setup.
-    A copy each time, so no test changes another's."""
-    if "engines" not in _DISCOVERED:
-        _DISCOVERED["engines"] = discover(config)
-    return copy.deepcopy(_DISCOVERED["engines"])
+#: the engines a test's context names: where each would be found, never run. A quick call
+#: is answered by the test's ``engine`` stub, a booked run by SimulatedBackend.
+ENGINES = {name: EngineInfo(name=name, path=path, version=version, available=True)
+           for name, path, version in (("gromacs", "gmx", "2021.6"), ("cpmd", "cpmd.x", "4.3"),
+                                       ("mimicpy", "mimicpy", "0.3"),
+                                       ("acpype", "acpype", "2023.10.27"))}
 
 
 @pytest.fixture
-def ctx(tmp_path, mock_engines):
-    """A ToolContext wired for tests: mock engines, tmp workspaces, local backend."""
+def ctx(tmp_path, engine):
+    """A ToolContext wired for tests: engines named but never run (quick calls answered by
+    ``engine``), study workspaces under tmp, and runs booked on SimulatedBackend."""
     import myrmidon.tools as basic
 
     basic.register_all()
@@ -69,11 +58,12 @@ def ctx(tmp_path, mock_engines):
     return ToolContext(
         config=config,
         workspace=None,
-        backend=LocalBackend(),
-        engines=_mock_engines(config),
+        backend=SimulatedBackend(),
+        engines=copy.deepcopy(ENGINES),
         inputsets=fixture_sets(),
         protocols=ProtocolStore.builtin(),
         person="researcher",
+        process=engine,
     )
 
 
@@ -129,6 +119,55 @@ class EngineStub:
     def argv(self, engine: str, subcommand: str) -> list[list[str]]:
         """The command lines the test's calls sent to ``engine subcommand``."""
         return [a for e, a, _ in self.calls if e == engine and a[1:2] == [subcommand]]
+
+
+GROMACS_FIXTURES = Path(__file__).parent / "fixtures" / "gromacs"
+MIMICPY_FIXTURES = Path(__file__).parent / "fixtures" / "mimicpy"
+
+
+def compiles(engine, preprocessed: Path | None = None):
+    """grompp answering every call as one that compiled: a run input written where ``-o``
+    names, its record of the values the mdp leaves to the engine (GROMACS 2021.6's defaults)
+    where ``-po`` names, and with ``preprocessed`` the system's recorded ``-pp``."""
+    engine.answer("gromacs", "grompp", writes={
+        "-o": "run input\n", "-po": GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp", **(
+        {"-pp": preprocessed} if preprocessed else {})})
+
+
+def prepqm_answers(engine, case: str):
+    """prepqm answering as it did for ``case`` (tests/fixtures/mimicpy/README.md): what it
+    printed, and the CPMD input and index it wrote."""
+    wrote = {name: MIMICPY_FIXTURES / f"prepqm_sel_{case}{suffix}"
+             for name, suffix in (("cpmd.inp", ".inp"), ("index.ndx", ".ndx"))
+             if (MIMICPY_FIXTURES / f"prepqm_sel_{case}{suffix}").is_file()}
+    engine.answer("mimicpy", "prepqm",
+                  stdout=(MIMICPY_FIXTURES / f"prepqm_sel_{case}.out").read_text(),
+                  stderr=(MIMICPY_FIXTURES / f"prepqm_sel_{case}.err").read_text(), writes=wrote)
+
+
+#: a script's own words when it stops on an error (tests/fixtures/scripts/README.md)
+SCRIPT_ERROR = Path(__file__).parent / "fixtures" / "scripts" / "runtime_error.err"
+
+
+def failing_first(n: int, log: Path = SCRIPT_ERROR):
+    """SimulatedBackend's outcomes for a job that fails ``n`` times on ``log``, then
+    completes: each landing is the next attempt."""
+    landed = itertools.count()
+    return lambda spec: simulated.Failed(log) if next(landed) < n else simulated.Completed()
+
+
+def script_writer(outputs: list[str]):
+    """A run writer for a test's script job: what it declares it writes, written when it
+    completes, its own words on stderr when it fails."""
+    def write(spec, outcome) -> int:
+        cwd = Path(spec.cwd)
+        if isinstance(outcome, simulated.Failed):
+            shutil.copy(outcome.log, cwd / spec.stderr)
+            return 1
+        for name in outputs:
+            (cwd / name).write_text("written by a simulated run\n")
+        return 0
+    return write
 
 
 @pytest.fixture
@@ -208,8 +247,8 @@ Protein_chain_A  3
 [ moleculetype ]
 JZ4  3
 [ atoms ]
-1  c3  1  JZ4  C1  1  0.05  12.01
-2  c3  1  JZ4  C2  2 -0.05  12.01
+1  CT  1  JZ4  C1  1  0.05  12.01
+2  CT  1  JZ4  C2  2 -0.05  12.01
 #ifdef POSRES_LIG
 [ position_restraints ]
 1  1  1000  1000  1000
@@ -272,6 +311,23 @@ def complex_manifest():
             "gromacs:define:POSRES_LIG": switch("-DPOSRES_LIG", "JZ4", "JZ4#1")})
 
 
+#: the complex's stages: minimised, equilibrated under its restraints, and run
+COMPLEX_STAGES = [
+    {"name": "em", "kind": "minimize"},
+    {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+     "duration_ps": 100, "restraints": ["protein", "ligand"]},
+    {"name": "npt", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+     "pressure_bar": 1, "duration_ps": 100, "restraints": ["protein", "ligand"]},
+    {"name": "production", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+     "pressure_bar": 1, "duration_ps": 1000, "sampling_ps": 2},
+]
+#: what the researcher locked of them
+COMPLEX_LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
+         {"said": "300 K", "locks": {"*.temperature_k": 300}},
+         {"said": "restrained equilibration",
+          "locks": {"nvt.restraints": ["protein", "ligand"],
+                    "npt.restraints": ["protein", "ligand"]}}]
+
 def planted_complex(ctx) -> dict[str, str]:
     """The complex planted in the study with its manifest and the force field it includes."""
     shutil.copytree(ACETONE / "amber03.ff", ctx.workspace.stage("input") / "amber03.ff")
@@ -316,28 +372,27 @@ def solvated(ws_ctx):
     shutil.copy(ACETONE / "acetone.itp", stage / "acetone.itp")
     shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
     shutil.copy(ACETONE / "acetone_equilibrated.gro", stage / "conf.gro")
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
     rel = ws_ctx.workspace.relpath
     return {"topology": rel(stage / "topol.top"), "structure": rel(stage / "conf.gro")}
 
 
 @pytest.fixture
 def planted_run(ws_ctx):
-    """A workspace in which one prepared stage has run on the mock engine under an approved
-    mandate and the job has been collected — a run with a ledger and a job store, which is
-    what `watch` follows."""
+    """A workspace in which one prepared stage has run under an approved mandate and the job
+    has been collected — a run with a ledger and a job store, which is what `watch`
+    follows."""
     ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    (stage / "conf.gro").write_text(
-        "mock\n 3\n" + "    1ALA     CA    1   0.1   0.2   0.3\n" * 3 + "   2.5 2.5 2.5\n")
-    (stage / "topol.top").write_text("[ system ]\nMock\n[ molecules ]\nProtein 1\n")
-    approved_study(ws_ctx, "01_input/conf.gro", "01_input/topol.top", [NVT_STAGE])
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
     prepared, run = prepare_and_run(ws_ctx, "nvt", walltime_min=5)
     _registry().call("job_status", ws_ctx, {"job_id": run.job_id, "wait_seconds": 20})
     return ws_ctx, ws
 
 
 @pytest.fixture
-def cli_env(tmp_path, monkeypatch, mock_engines):
+def cli_env(tmp_path, monkeypatch):
     """What the `myrmidon` command sees in a test: a machine config of its own.
 
     The CLI builds its own ToolContext from MyrmidonConfig.load(), so without this a
@@ -348,8 +403,13 @@ def cli_env(tmp_path, monkeypatch, mock_engines):
     config.write_text(
         'backend = "local"\n'
         f'studies_root = "{root}"\n'
+        # found nowhere: not on its PATH, and not beside this interpreter
+        'acpype_bin = "acpype-absent"\n'
     )
     monkeypatch.setenv("MYRMIDON_CONFIG", str(config))
+    # no engine on its PATH: what a command does is the registry's, not this machine's
+    (tmp_path / "no-engines").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "no-engines"))
     # the input sets the machinery tests resolve stand in for the package's pack here too
     monkeypatch.setattr(InputSetStore, "builtin_dir", classmethod(lambda cls: FIXTURE_INPUTSETS))
     return root
@@ -441,6 +501,8 @@ def coupled_study(ws_ctx, stages, project: Path | None = None, **extra):
     for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
         (stage / name).write_text((ACETONE / name).read_text())
     shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
+    prepqm_answers(ws_ctx.process, "act")
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
     rel = ws.relpath
     if project is not None:  # named as the researcher names them, from the project
         meta = json.loads((ws.root / META_FILENAME).read_text())
@@ -468,7 +530,7 @@ def wait_for(ctx, job_id, seconds=15):
     deadline = time.time() + seconds
     while time.time() < deadline:
         done = _registry().call("job_status", ctx, {"job_id": job_id})
-        if done.state in ("COMPLETED", "FAILED", "CANCELLED"):
+        if done.state in ("COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"):
             return done
         time.sleep(0.1)
     raise AssertionError(f"{job_id} never finished")

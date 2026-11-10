@@ -1,0 +1,33 @@
+# This file was created Tue Nov 10 19:20:00 2026
+# Created by:
+#            :-) GROMACS - gmx energy, 2021.6 (double precision) (-:
+# 
+# Executable:   /opt/gromacs/bin/gmx_mpi_d
+# Data prefix:  /opt/gromacs
+# Working dir:  /run
+# Command line:
+#   gmx_mpi_d energy -f md.edr -o total.xvg
+# gmx energy is part of G R O M A C S:
+#
+# GROMACS
+#
+@    title "GROMACS Energies"
+@    xaxis  label "Time (ps)"
+@    yaxis  label "(kJ/mol)"
+@TYPE xy
+@ view 0.15, 0.15, 0.75, 0.85
+@ legend on
+@ legend box on
+@ legend loctype view
+@ legend 0.78, 0.8
+@ legend length 2
+@ s0 legend "Total Energy"
+    0.000000  -17731.714754
+    0.050000  -17803.221020
+    0.100000  -17787.301833
+    0.150000  -17831.513268
+    0.200000  -17844.853502
+    0.250000  -17869.175578
+    0.300000  -17837.229372
+    0.350000  -17893.915913
+    0.400000  -17943.684620

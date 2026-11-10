@@ -105,15 +105,18 @@ GATE = [
 @pytest.mark.parametrize("edit,finding", GATE)
 def test_the_gate_reports_the_edit_before_the_run(ws_ctx, edit, finding):
     """A stage's file edited after it was rendered is said before its run, on the record."""
-    from tests.conftest import NVT_STAGE, approved_study
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        NVT_STAGE,
+        approved_study,
+        compiles,
+        planted_complex,
+    )
 
     ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    (stage / "conf.gro").write_text(
-        "mock\n 3\n" + "    1ALA     CA    1   0.1   0.2   0.3\n" * 3 + "   2.5 2.5 2.5\n"
-    )
-    (stage / "topol.top").write_text("[ system ]\nMock\n[ molecules ]\nProtein 1\n")
-    approved_study(ws_ctx, "01_input/conf.gro", "01_input/topol.top", [NVT_STAGE])
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
     assert prepared.ok, prepared.summary
     _edit(ws, *edit, path=prepared.files["mdp"])
