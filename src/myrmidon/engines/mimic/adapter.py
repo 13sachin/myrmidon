@@ -14,6 +14,7 @@ from myrmidon.engines.mimic import (
     layout,
     partition,
     qm_region,
+    simulated,
     system,
     trajectory,
 )
@@ -80,6 +81,7 @@ def _stage_text(request: StageRender) -> StageText:
 
 ADAPTER = EngineAdapter(
     name="cpmd",
+    simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
     system_facts=_system_facts,
     renders=("cpmd_inp",),

@@ -27,7 +27,10 @@ from myrmidon.execution.backend import ChainDep, ExecutionBackend, JobSpec, JobS
 
 @dataclass(frozen=True)
 class Completed:
-    """The run went to its end."""
+    """The run went to its end; with ``log``, on the words of a real engine log of a run that
+    ended so (a wavefunction stopped at its iteration cap, which exits as a success)."""
+
+    log: Path | None = None
 
 
 @dataclass(frozen=True)

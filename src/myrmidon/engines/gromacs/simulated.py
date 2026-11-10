@@ -88,7 +88,9 @@ def _final_gro(path: Path, u, step: int) -> None:
     rows = []
     for i, atom in enumerate(u.atoms):
         x, y, z = (atom.position / 10.0) + [0.01, 0.0, 0.0]
-        rows.append(f"{atom.resid % 100000:5d}{atom.resname[:5]:<5s}{atom.name[:5]:>5s}"
+        resid, resname, name = (getattr(atom, attr, default) for attr, default in (
+            ("resid", 1), ("resname", "MOL"), ("name", "X")))
+        rows.append(f"{resid % 100000:5d}{resname[:5]:<5s}{name[:5]:>5s}"
                     f"{(i + 1) % 100000:5d}{x:8.3f}{y:8.3f}{z:8.3f}"
                     f"{0.0:8.4f}{0.0:8.4f}{0.0:8.4f}")
     box = u.dimensions[:3] / 10.0 if u.dimensions is not None else [3.0, 3.0, 3.0]
@@ -141,6 +143,8 @@ def simulate(spec, outcome) -> int | None:
     from myrmidon.execution.simulated import Failed, TimedOut
 
     argv = [str(a) for a in spec.argv]
+    if "myrmidon.engines.gromacs.batch" in argv:
+        return _minimised(Path(spec.cwd), Path(argv[-1]), outcome)
     if "mdrun" not in argv:
         return None
     cwd = Path(spec.cwd)
@@ -203,6 +207,39 @@ def simulate(spec, outcome) -> int | None:
     _final_gro(cwd / f"{deffnm}.gro", u, end)
     if integrator != "mimic":  # a coupled run's state is CPMD's RESTART
         _checkpoint(cwd / f"{deffnm}.cpt", end, deffnm)
+    return 0
+
+
+def _minimised(cwd: Path, params: Path, outcome) -> int:
+    """A batch minimising frames one by one: each frame minimised and converged, the
+    minimised frames' trajectory, and the results the collector reads
+    (batch.collect_minimized)."""
+    import MDAnalysis as mda
+
+    from myrmidon.engines.gromacs.batch import LOG_FILENAME, RESULTS_FILENAME
+    from myrmidon.execution.simulated import Failed
+
+    p = json.loads(params.read_text())
+    if isinstance(outcome, Failed):
+        shutil.copy(outcome.log, cwd / LOG_FILENAME)
+        _mark(cwd / LOG_FILENAME, outcome="failed")
+        return 1
+    frames = [{"index": f, "ok": True, "converged": True, "steps": 10,
+               "final_potential_kj_mol": -4200.0, "final_max_force_kj_mol_nm": 900.0}
+              for f in p["frames"]]
+    u = mda.Universe(p["structure"], p["trajectory"])
+    with mda.Writer(str(cwd / p["output"]), n_atoms=len(u.atoms)) as w:
+        for f in p["frames"]:
+            u.trajectory[f]
+            w.write(u.atoms)
+    _mark(cwd / p["output"], frames=len(frames))
+    (cwd / RESULTS_FILENAME).write_text(json.dumps({
+        "frames": frames, "n_requested": len(frames), "n_minimised": len(frames),
+        "output": p["output"]}, indent=1) + "\n")
+    (cwd / LOG_FILENAME).write_text("".join(f"frame {f}: minimised (simulated)\n"
+                                            for f in p["frames"]))
+    for name in (RESULTS_FILENAME, LOG_FILENAME):
+        _mark(cwd / name)
     return 0
 
 

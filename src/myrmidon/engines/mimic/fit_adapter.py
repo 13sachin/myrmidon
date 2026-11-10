@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from myrmidon.core.validation import Check
 from myrmidon.engines.gromacs.itp import BONDED_N_ATOMS, parse_itp_atoms, parse_itp_bonded
-from myrmidon.engines.mimic import fit_collect, fm, fm_dataset
+from myrmidon.engines.mimic import fit_collect, fm, fm_dataset, simulated
 from myrmidon.engines.registry import EngineAdapter, FitReaders, StageRender, StageText
 
 FEW_SNAPSHOTS = Check(id="FM_FEW_SNAPSHOTS", sources=(
@@ -26,6 +26,7 @@ def _stage_text(request: StageRender) -> StageText:
 
 ADAPTER = EngineAdapter(
     name="mimicpy",
+    simulate=simulated.simulate,
     renders=("fminput",),
     render=lambda values, origin, header: fm.render_fminput(values, origin, header),
     stage_text=_stage_text,
