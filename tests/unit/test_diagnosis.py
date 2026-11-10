@@ -119,7 +119,7 @@ def test_a_completed_run_is_judged_by_its_facts_and_cpmds_error_file(
 ])
 def test_the_mock_fails_the_way_the_real_engine_does(ws_ctx, monkeypatch, mode, words, error):
     """Every mock run stands on this: a mock failure leaves the real engine's words."""
-    from tests.unit.test_mimic import _coupled_stage, _wait
+    from tests.workflow.test_coupled import _coupled_stage, _wait
 
     stage = _coupled_stage(ws_ctx)
     monkeypatch.setenv("MOCK_CPMD_FAIL", mode)
@@ -134,7 +134,7 @@ def test_a_single_point_at_its_step_cap_is_collected_as_a_run_that_did_not_work(
         ws_ctx, monkeypatch):
     """The job ends with exit 0 and a RESTART; its own facts say the wavefunction did not
     converge, so collection does not call it a success, and the log goes with it."""
-    from tests.unit.test_mimic import _coupled_stage, _wait
+    from tests.workflow.test_coupled import _coupled_stage, _wait
 
     stage = _coupled_stage(ws_ctx)
     monkeypatch.setenv("MOCK_CPMD_FAIL", "stepcap")

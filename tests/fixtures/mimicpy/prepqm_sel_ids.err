@@ -1,0 +1,21 @@
+netCDF4 is not available. Writing AMBER ncdf files will be slow.
+Cannot find path to GROMACS installation
+Could not find forcefield.itp in local or GROMACS data directory. Skipping.
+Could not find spc.itp in local or GROMACS data directory. Skipping.
+
+Some atom types had no atom number information.
+They were guessed as follows:
+
++---------------------+
+| Atom Type | Element |
++---------------------+
+|     c     |    C    |
++---------------------+
+|     c3    |    C    |
++---------------------+
+|     o     |    O    |
++---------------------+
+|     hc    |    H    |
++---------------------+
+Wrote Gromacs index file to index.ndx
+Wrote new CPMD input script to cpmd.inp
