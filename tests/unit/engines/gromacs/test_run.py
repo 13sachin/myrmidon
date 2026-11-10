@@ -151,3 +151,11 @@ def test_a_failed_compile_is_refused_on_grompps_error_not_on_the_reference_note(
                   stderr=(GMX / "grompp_include_missing.err").read_text())
     made = _compile(ctx, stage)
     assert (made.ok, made.error.code) == (False, "GROMPP_FATAL")
+
+
+def test_a_multi_model_structures_atoms_are_those_of_its_first_model(tmp_path):
+    model = "ATOM      1  CA  ALA A   1       0.000   0.000   0.000\n"
+    (tmp_path / "nmr.pdb").write_text(f"MODEL 1\n{model * 3}ENDMDL\nMODEL 2\n{model * 3}ENDMDL\n")
+    (tmp_path / "nvt.tpr").write_bytes(b"compiled")
+    facts = compiled_facts(tmp_path / "nvt.tpr", tmp_path / "mdout.mdp", tmp_path / "nmr.pdb")
+    assert facts["natoms"] == "3"

@@ -297,9 +297,10 @@ def write_sidecar(tpr: Path, **fields) -> Path:
 def compiled_facts(tpr: Path, mdout: Path, structure: Path, mdp: Path | None = None
                    ) -> dict[str, str]:
     """The :data:`TPR_FIELDS` and :data:`OUTPUT_FIELDS` of a run input as its compile stated
-    them (the mdp it was given, and grompp's record of the values it left to the engine; the
-    structure's atom count) and the structure it was compiled from, with the
-    run input's sha256 they hold for."""
+    them, with the structure it was compiled from and the run input's sha256 they hold for.
+    A value the mdp states is the run input's: grompp compiles these fields as given or stops
+    on them, never alters one; grompp's record (``-po``) adds the defaults the mdp leaves to
+    the engine; the structure gives the atom count."""
     from myrmidon.engines.gromacs.common import read_gro_info
     from myrmidon.engines.gromacs.mdp import canonical, parse_mdp_file
 
@@ -310,9 +311,10 @@ def compiled_facts(tpr: Path, mdout: Path, structure: Path, mdp: Path | None = N
     facts["structure"] = str(structure.resolve())
     if structure.suffix == ".gro":
         facts["natoms"] = str(read_gro_info(structure)[0])
-    elif structure.suffix == ".pdb":
-        facts["natoms"] = str(sum(ln.startswith(("ATOM", "HETATM"))
-                                  for ln in structure.read_text(errors="replace").splitlines()))
+    elif structure.suffix == ".pdb":  # the atoms of its first model
+        lines = structure.read_text(errors="replace").splitlines()
+        end = next((i for i, ln in enumerate(lines) if ln.startswith("ENDMDL")), len(lines))
+        facts["natoms"] = str(sum(ln.startswith(("ATOM", "HETATM")) for ln in lines[:end]))
     return {"sha256": sha256_cached(tpr), **facts}
 
 
@@ -584,8 +586,8 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         if converted.returncode != 0 or not extended.exists():
             raise ValueError(f"convert-tpr failed (exit {converted.returncode}): "
                              f"{converted.stderr[-400:]}")
-        if "nsteps" in held and "dt" in held:  # the extension carries the run on: its
-            # length is the parent's and more
+        if "nsteps" in held and "dt" in held and int(held["nsteps"]) >= 0:  # the extension
+            # carries the run on: its length is the parent's and more (an endless one stays so)
             more = round(request.extend_ps / float(held["dt"])) if request.extend_ps else 0
             write_sidecar(extended, run_input={**held, "sha256": sha256_cached(extended),
                                                 "nsteps": str(int(held["nsteps"]) + more)})
