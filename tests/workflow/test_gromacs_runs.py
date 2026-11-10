@@ -156,3 +156,16 @@ def test_a_stage_prepared_afresh_continues_its_new_line_not_an_older_extension(w
     assert wait_for(ws_ctx, again.job_id).ok
     goes_on = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True})
     assert _steps_of(ws_ctx, goes_on) == NVT_STAGE["steps"]
+
+
+def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, ran_once):
+    """Nothing ran: the study's record, the stage read from its run, and the run's
+    collection on the ledger each say so."""
+    import json
+
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
+    collected = [e for e in ws_ctx.workspace.ledger.events()
+                 if e.tool == "job_status" and e.kind == "call"]
+    assert (record["synthetic"], [row["synthetic"] for row in record["stages"]],
+            [e.synthetic for e in collected]) == (True, [True], [True])

@@ -74,6 +74,9 @@ class ProvenanceEvent(BaseModel):
     # declared for these parameters (core/contracts.layout_records), bound to the hashes
     # of the files this call read and wrote
     layouts: list[dict] = Field(default_factory=list)
+    # the call read or wrote a file a simulated run wrote, or one made from such a file: its
+    # numbers are invented, whatever it computed from them
+    synthetic: bool = False
 
 
 class ProvenanceLedger:
@@ -93,6 +96,10 @@ class ProvenanceLedger:
                 line = line.strip()
                 if line:
                     yield ProvenanceEvent.model_validate_json(line)
+
+    def synthetic_outputs(self) -> set[str]:
+        """The SHA-256 of every file a synthetic call wrote."""
+        return {art.sha256 for ev in self.events() if ev.synthetic for art in ev.outputs}
 
     def get(self, event_id: str) -> ProvenanceEvent | None:
         for ev in self.events():

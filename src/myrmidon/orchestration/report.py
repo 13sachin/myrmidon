@@ -10,7 +10,11 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import dipole_values, engine_log, is_run_log, run_values
 from myrmidon.errors import UnknownToolError
+from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.orchestration.summary import summarize
+
+#: the backend of a run nothing ran (``--mock``)
+SIMULATED = SimulatedBackend.name
 
 #: calls the report does not count as work besides the navigation tools (which declare
 #: it: `ToolSpec.navigation`): session bookkeeping, a look at a file, interactive viewers,
@@ -272,6 +276,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "revision": mandate.revision,
               "approval_event": held.event_id if held is not None else "",
               "core_h_booked": booked, "core_h_ceiling": mandate.cost.ceiling_core_h,
+              "synthetic": any(rec.backend == SIMULATED for rec in runs),
               "deliverables": delivered, "stages": stages,
               "refused_or_failed_calls": raw, "deviations": deviations}
     return s, values, record
@@ -309,7 +314,9 @@ def stage_rows(mandate, staged, segments: dict[str, list]) -> tuple[list[str], l
         rows.append({"stage": stage.name, "kind": kind, "target": target, "reached": reached,
                      "checks": [{"label": label, "value": v, "unit": unit}
                                 for label, v, unit in checks],
-                     "jobs": len(jobs), "core_h_booked": core_h})
+                     "jobs": len(jobs), "core_h_booked": core_h,
+                     # read from runs nothing ran: every number of them is invented
+                     "synthetic": any(rec.backend == SIMULATED for rec in done)})
     return lines, rows
 
 
@@ -425,6 +432,7 @@ def deliverable_record(d, ev, parameters_from: str = "") -> dict:
     selections = ev.measured.get("selections", {}) if ev is not None else {}
     return {"property": d.property, "stage": d.over, "parameters_from": parameters_from,
             "measured": ev is not None,
+            "synthetic": ev is not None and ev.synthetic,
             "event": ev.event_id if ev is not None else "",
             "file": ev.measured.get("file", "") if ev is not None else "",
             "quantities": ev.measured.get("quantities", []) if ev is not None else [],
