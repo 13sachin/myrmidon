@@ -191,6 +191,94 @@ def four_atoms_manifest():
                         "deposit": Correspondence(status="absent")})
 
 
+#: a protein and a ligand in vacuum, each with the position restraints its own switch turns on
+COMPLEX_TOP = """#include "amber03.ff/forcefield.itp"
+
+[ moleculetype ]
+Protein_chain_A  3
+[ atoms ]
+1  CT  1  ALA  CA  1  0.10  12.01
+2  CT  1  ALA  CB  2 -0.10  12.01
+#ifdef POSRES
+[ position_restraints ]
+1  1  1000  1000  1000
+2  1  1000  1000  1000
+#endif
+
+[ moleculetype ]
+JZ4  3
+[ atoms ]
+1  c3  1  JZ4  C1  1  0.05  12.01
+2  c3  1  JZ4  C2  2 -0.05  12.01
+#ifdef POSRES_LIG
+[ position_restraints ]
+1  1  1000  1000  1000
+2  1  1000  1000  1000
+#endif
+
+[ system ]
+complex in vacuum
+
+[ molecules ]
+Protein_chain_A  1
+JZ4              1
+"""
+COMPLEX_GRO = ("complex\n    4\n"
+               "    1ALA     CA    1   1.000   1.000   1.000\n"
+               "    1ALA     CB    2   1.100   1.000   1.000\n"
+               "    2JZ4     C1    3   1.500   1.000   1.000\n"
+               "    2JZ4     C2    4   1.600   1.000   1.000\n"
+               "   3.00000   3.00000   3.00000\n")
+
+
+def complex_manifest():
+    """The complex's manifest, as its preprocessing reads it: two components, and the atoms
+    each restraint switch holds."""
+    from myrmidon.core.manifest import (
+        Capability,
+        Component,
+        Correspondence,
+        Coverage,
+        Manifest,
+        ResidueLabel,
+        TemplateAtom,
+    )
+
+    def switch(define, molecule, component):
+        return Capability(context={"defines": [define]}, coverage=[Coverage(
+            molecule=molecule, atoms=[1, 2], parameters=[["1", "1000", "1000", "1000"]] * 2,
+            components=[component])])
+
+    return Manifest(
+        n_atoms=4, closure_verified=True,
+        templates={"Protein_chain_A": [TemplateAtom(name="CA", resname="ALA", resnr=1, charge=0.1),
+                                       TemplateAtom(name="CB", resname="ALA", resnr=1,
+                                                    charge=-0.1)],
+                   "JZ4": [TemplateAtom(name="C1", resname="JZ4", resnr=1, charge=0.05),
+                           TemplateAtom(name="C2", resname="JZ4", resnr=1, charge=-0.05)]},
+        components=[
+            Component(id="Protein_chain_A#1", molecule="Protein_chain_A", kind="protein",
+                      index=1, start=1, atoms_per_copy=2, charge=0.0,
+                      residues=[ResidueLabel(offset=0, resname="ALA", number=1)]),
+            Component(id="JZ4#1", molecule="JZ4", kind="ligand", index=1, start=3,
+                      atoms_per_copy=2, charge=0.0,
+                      residues=[ResidueLabel(offset=0, resname="JZ4", number=2)])],
+        groups={"protein": ["Protein_chain_A#1"], "ligand": ["JZ4#1"]},
+        correspondence={"structure": Correspondence(status="verified"),
+                        "deposit": Correspondence(status="absent")},
+        capabilities={
+            "gromacs:forcefield": Capability(context={}, value="amber03"),
+            "gromacs:define:POSRES": switch("-DPOSRES", "Protein_chain_A", "Protein_chain_A#1"),
+            "gromacs:define:POSRES_LIG": switch("-DPOSRES_LIG", "JZ4", "JZ4#1")})
+
+
+def planted_complex(ctx) -> dict[str, str]:
+    """The complex planted in the study with its manifest and the force field it includes."""
+    shutil.copytree(ACETONE / "amber03.ff", ctx.workspace.stage("input") / "amber03.ff")
+    files = planted_system(ctx, complex_manifest(), COMPLEX_TOP, COMPLEX_GRO)
+    return {kind: files[kind] for kind in ("topology", "structure")}
+
+
 def planted_system(ctx, manifest=None, topology: str = FOUR_ATOMS_TOP,
                    structure: str = FOUR_ATOMS_GRO, stage: str = "input",
                    run_input: dict[str, str] | None = None) -> dict[str, str]:
