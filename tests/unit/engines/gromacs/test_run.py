@@ -159,3 +159,22 @@ def test_a_multi_model_structures_atoms_are_those_of_its_first_model(tmp_path):
     (tmp_path / "nvt.tpr").write_bytes(b"compiled")
     facts = compiled_facts(tmp_path / "nvt.tpr", tmp_path / "mdout.mdp", tmp_path / "nmr.pdb")
     assert facts["natoms"] == "3"
+
+
+def test_a_checkpoints_outputs_are_read_with_gmx_dump(tmp_path, engine):
+    from myrmidon.engines.gromacs.run import checkpoint_output_names
+
+    (tmp_path / "md.cpt").write_bytes(b"checkpoint")
+    engine.answer("gromacs", "dump", stdout=(GMX / "dump_cp_md.out").read_text())
+    assert checkpoint_output_names(_gmx(engine), tmp_path / "md.cpt") == [
+        "md.log", "md.xtc", "md.edr"]
+
+
+def test_a_simulated_runs_checkpoint_states_its_outputs_without_the_engine(tmp_path, engine):
+    from myrmidon.engines.gromacs.run import checkpoint_output_names
+    from myrmidon.engines.synthetic import mark
+
+    (tmp_path / "md.cpt").write_bytes(b"checkpoint")
+    mark(tmp_path / "md.cpt", step=250, outputs=["md.log", "md.xtc"])
+    assert (checkpoint_output_names(_gmx(engine), tmp_path / "md.cpt"), engine.calls) == (
+        ["md.log", "md.xtc"], [])

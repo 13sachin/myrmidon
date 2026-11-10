@@ -34,3 +34,5 @@ paths are relative to the run directory.
 `energy_spaced_term.err`, `energy_total.xvg`: `gmx_mpi_d energy -f md.edr` (GROMACS 2021.6) on the energy file of a short classical acetone run, stdin `Total Energy` (stderr; nothing selected, exit 1) and `Total-Energy` (the .xvg it wrote). Paths, user and host made neutral.
 
 `pdb2gmx_hydrogen_not_in_rtp.out`, `.err`: `gmx_mpi_d pdb2gmx -f protein.pdb -o p.gro -p p.top -i posre.itp -ff amber99sb-ildn -water tip3p` (GROMACS 2021.6, login node) on chain A of 1L2Y model 1 with its hydrogens: it stops on `HB3` of the N-terminal ASN, not in the `NASN` entry (exit 1). Paths made neutral.
+
+`dump_cp_md.out`: `gmx_mpi_d dump -cp md.cpt` (GROMACS 2021.6) on the checkpoint of a short classical acetone run, trimmed to its header and its energy history and output files (the per-atom state arrays left out). Program path and host made neutral.
