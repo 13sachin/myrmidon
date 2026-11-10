@@ -40,3 +40,25 @@ def test_a_single_point_stopped_at_its_step_cap_is_collected_as_a_run_that_did_n
     assert (code, obs.ok, "wavefunction optimisation stopped" in obs.diagnosis,
             bool(obs.log_tail), any(a.role == "restart" for a in obs.artifacts)) == (
         0, False, True, True, True)
+
+
+def _told_to_read_geometry(tmp_path):
+    from myrmidon.engines.mimic.collect import _reads_geometry
+
+    source = tmp_path / "restarting.inp"
+    source.write_text("&CPMD\n RESTART COORDINATES VELOCITIES WAVEFUNCTION\n&END\n")
+    run_dir = tmp_path / "01_hot"
+    run_dir.mkdir()
+    return source, _reads_geometry(source, run_dir)
+
+
+def test_a_restarting_input_is_told_to_read_the_snapshots_geometry(tmp_path):
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+
+    _, told = _told_to_read_geometry(tmp_path)
+    assert parse_cpmd(told.read_text())["CPMD"][0].strip().endswith("GEOFILE")
+
+
+def test_the_input_as_written_is_left_as_it_was(tmp_path):
+    source, _ = _told_to_read_geometry(tmp_path)
+    assert "GEOFILE" not in source.read_text()

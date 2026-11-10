@@ -35,8 +35,7 @@ pytestmark = [
     pytest.mark.mimic,
     pytest.mark.timeout(3600),
     pytest.mark.skipif(
-        not all(ENGINES[e].available for e in ("gromacs", "cpmd", "mimicpy"))
-        or "mock" in ENGINES["gromacs"].version,
+        not all(ENGINES[e].available for e in ("gromacs", "cpmd", "mimicpy")),
         reason="real CPMD + GROMACS + mimicpy not all available",
     ),
 ]

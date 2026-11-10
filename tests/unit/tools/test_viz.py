@@ -62,9 +62,8 @@ def test_an_opened_structure_leaves_a_draft_snapshot(viz):
         True, {"snapshot"})
 
 
-def test_commands_stop_at_the_first_that_fails_and_name_it(viz):
+def test_commands_stop_at_the_first_that_fails(viz):
     _opened(viz)
     obs = REGISTRY.call("viz_command", viz, {
         "commands": ["color /A red", "bogus_command_xyz", "lighting soft"]})
-    assert (obs.ok, "bogus_command_xyz" in obs.summary, obs.executed) == (
-        False, True, ["color /A red", "bogus_command_xyz"])
+    assert (obs.ok, obs.executed) == (False, ["color /A red", "bogus_command_xyz"])

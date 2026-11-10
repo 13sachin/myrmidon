@@ -235,22 +235,15 @@ def test_unchanged_polls_are_not_ledger_events(ws_ctx):
 
 
 
-# (who changes the queued job's input, whether its result is accepted): nobody; a hand
-# while it waits; the job it waits on, which writes it as its declared output
-RECEIPTS = [(None, True), ("hand", False), ("dependency", True)]
-
-
-@pytest.mark.parametrize("changer,accepted", RECEIPTS)
-def test_a_job_whose_input_changed_before_it_ran_is_not_accepted(ws_ctx, changer, accepted):
-    """The node hashes the job's inputs as it starts and writes its execution record; an
-    input edited while the job waited in the queue is caught at collection, by hash, unless
-    the job it waited on wrote it, as its collection in the ledger says."""
+def _waiting_on_another(ws_ctx, rewrites: bool):
+    """A job reading 01_scripts/data.txt submitted to run after another, which has run to its
+    end and, when ``rewrites``, wrote that file as its declared output: (the study, the job).
+    The node hashes the job's inputs as it starts and writes its execution record."""
     ws = ws_ctx.workspace
     _write(ws, "01_scripts/data.txt", "first\n")  # where the scripts run
     first = _write(ws, "analysis/first.py", "open('slow.txt', 'w').write('1')\n")
     second = _write(ws, "analysis/second.py",
                     "open('out.txt', 'w').write(open('data.txt').read())\n")
-    rewrites = changer == "dependency"  # the first job declares it writes the input
     wrote = {"first.py": ["slow.txt", *(["data.txt"] if rewrites else [])],
              "second.py": ["out.txt"]}
     ws_ctx.backend = SimulatedBackend(writers=[
@@ -264,11 +257,32 @@ def test_a_job_whose_input_changed_before_it_ran_is_not_accepted(ws_ctx, changer
                                                "outputs": ["out.txt"],
                                                "after": [queue.job_id]})
     assert queue.ok and job.ok, job.summary
-    # the job it waits on runs to its end first, or a hand rewrites the input meanwhile
     REGISTRY.call("job_status", ws_ctx, {"job_id": queue.job_id, "wait_seconds": 30})
-    if changer == "hand":
-        (ws.root / "01_scripts" / "data.txt").write_text("edited\n")
-    done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
-    assert (done.ok, "RECEIPT_INPUT_CHANGED" in {f.id for f in done.findings},
-            done.execution["exit_code"], bool(done.execution["started"])) == (
-        accepted, not accepted, 0, True)
+    return ws, job.job_id
+
+
+def _collected(ws_ctx, job_id):
+    done = REGISTRY.call("job_status", ws_ctx, {"job_id": job_id, "wait_seconds": 30})
+    return done.ok, "RECEIPT_INPUT_CHANGED" in {f.id for f in done.findings}
+
+
+def test_a_job_whose_inputs_held_until_it_ran_is_accepted(ws_ctx):
+    _, job = _waiting_on_another(ws_ctx, rewrites=False)
+    assert _collected(ws_ctx, job) == (True, False)
+
+
+def test_a_job_whose_input_a_hand_changed_while_it_waited_is_not_accepted(ws_ctx):
+    ws, job = _waiting_on_another(ws_ctx, rewrites=False)
+    (ws.root / "01_scripts" / "data.txt").write_text("edited\n")
+    assert _collected(ws_ctx, job) == (False, True)
+
+
+def test_a_job_whose_input_the_job_it_waited_on_wrote_is_accepted(ws_ctx):
+    _, job = _waiting_on_another(ws_ctx, rewrites=True)
+    assert _collected(ws_ctx, job) == (True, False)
+
+
+def test_a_jobs_execution_record_says_it_started_and_how_it_ended(ws_ctx):
+    _, job = _waiting_on_another(ws_ctx, rewrites=False)
+    done = REGISTRY.call("job_status", ws_ctx, {"job_id": job, "wait_seconds": 30})
+    assert (done.execution["exit_code"], bool(done.execution["started"])) == (0, True)

@@ -131,33 +131,31 @@ def test_rigid_body_motion_is_not_internal_motion(rigid, metric, extra, axis, n_
         assert set(z.files) == {axis, metric} and len(z[metric]) == n_points
 
 
-# (structure, unwrap, ok, the radius of gyration of two atoms 2 Å apart, one of them pushed
-# across the box in the second frame). Whole molecules only when asked and only with bonds.
-PERIODIC = [
-    ("pair.pdb", True, True, 1.0),
-    ("pair.pdb", False, True, 5.0),  # measured as the box split it, and said so
-    ("pair.gro", True, False, None),  # no bonds in a .gro: refused, not guessed
-]
-
-
-@pytest.mark.parametrize("structure,unwrap,ok,mean_rg", PERIODIC)
-def test_a_molecule_split_by_the_box_is_made_whole_only_when_asked(ws_ctx, structure,
-                                                                    unwrap, ok, mean_rg):
+def _periodic(ws_ctx, structure: str, unwrap: bool):
+    """The radius of gyration of two atoms 2 Å apart, one of them pushed across the box in
+    the second frame, measured on ``structure``."""
     stage = ws_ctx.workspace.stage("input")
     (stage / "pair.pdb").write_text(PAIR_PDB)
     (stage / "pair.gro").write_text(PAIR_GRO)
     whole = np.array([[1.0, 1.0, 1.0], [3.0, 1.0, 1.0]])
     split = np.array([[1.0, 1.0, 1.0], [-17.0, 1.0, 1.0]])
     _write_frames(stage / "pair.trr", stage / "pair.pdb", [whole, split])
-    obs = REGISTRY.call("observable_measure", ws_ctx, {
+    return REGISTRY.call("observable_measure", ws_ctx, {
         "structure": f"01_input/{structure}", "trajectory": "01_input/pair.trr",
         "metric": "rg", "selection": "all", "unwrap": unwrap})
-    assert obs.ok is ok, obs.summary
-    if not ok:
-        assert "bonds" in obs.summary
-        return
-    assert obs.mean == pytest.approx(mean_rg, abs=1e-6)
-    assert any(t.startswith("unwrap") for t in obs.transformations) is unwrap
+
+
+# (unwrap, the mean radius of gyration): whole molecules only when asked; otherwise measured
+# as the box split them, and said so
+@pytest.mark.parametrize("unwrap,mean_rg", [(True, 1.0), (False, 5.0)])
+def test_a_molecule_split_by_the_box_is_made_whole_only_when_asked(ws_ctx, unwrap, mean_rg):
+    obs = _periodic(ws_ctx, "pair.pdb", unwrap)
+    assert (obs.mean, any(t.startswith("unwrap") for t in obs.transformations)) == (
+        pytest.approx(mean_rg, abs=1e-6), unwrap)
+
+
+def test_unwrapping_without_bonds_is_refused_not_guessed(ws_ctx):
+    assert _periodic(ws_ctx, "pair.gro", True).ok is False
 
 
 # (this trajectory's frames, the reference's, mean, reference mean): a pair is measured

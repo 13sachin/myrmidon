@@ -54,8 +54,6 @@ def real_ctx(tmp_path):
     )
     if not ctx.engines["gromacs"].available:
         pytest.skip(ctx.engines["gromacs"].hint)
-    if "mock" in ctx.engines["gromacs"].version:
-        pytest.skip("mock gmx shadows the real one on PATH")
     return ctx
 
 

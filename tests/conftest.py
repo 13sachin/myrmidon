@@ -323,10 +323,11 @@ COMPLEX_STAGES = [
 ]
 #: what the researcher locked of them
 COMPLEX_LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
-         {"said": "300 K", "locks": {"*.temperature_k": 300}},
-         {"said": "restrained equilibration",
-          "locks": {"nvt.restraints": ["protein", "ligand"],
-                    "npt.restraints": ["protein", "ligand"]}}]
+                 {"said": "300 K", "locks": {"*.temperature_k": 300}},
+                 {"said": "restrained equilibration",
+                  "locks": {"nvt.restraints": ["protein", "ligand"],
+                            "npt.restraints": ["protein", "ligand"]}}]
+
 
 def planted_complex(ctx) -> dict[str, str]:
     """The complex planted in the study with its manifest and the force field it includes."""

@@ -1,4 +1,4 @@
-"""Coupled studies through the stage tools, on the mock engines: what a stage compiles on, what it
+"""Coupled studies through the stage tools, their runs simulated: what a stage compiles on, what it
 starts from, how it continues, and what a run leaves."""
 
 import time
@@ -514,7 +514,8 @@ def _harness_lines_unedited(ctx, run_input: Path) -> bool:
 
 
 def test_a_classical_snapshot_starts_a_stage_of_the_same_system(ws_ctx):
-    """A frame of a mock run reads as a real one does, and stands on the run it was cut from."""
+    """A frame of a simulated run reads as a run's does, and stands on the run it was cut
+    from."""
     from tests.conftest import coupled_study
 
     coupled_study(ws_ctx, [MD, {**MD, "name": "next", "starts_from": "md"}])

@@ -32,8 +32,7 @@ pytestmark = [
     pytest.mark.mimic,
     pytest.mark.timeout(3600),
     pytest.mark.skipif(
-        not all(ENGINES[e].available for e in ("gromacs", "mimicpy"))
-        or "mock" in ENGINES["gromacs"].version,
+        not all(ENGINES[e].available for e in ("gromacs", "mimicpy")),
         reason="real GROMACS + mimicpy not available",
     ),
     pytest.mark.skipif(
@@ -115,7 +114,7 @@ def test_force_matching_on_reference_dataset(ctx, approve_mandate):
     assert done.n_charges == 10
     assert done.max_abs_charge_delta is not None and 0 < done.max_abs_charge_delta < 1.0
     assert {a.role for a in done.artifacts} >= {"fm_log", "fitted_topology", "topology"}
-    # mimicpy names a fitted file after the include it rewrote, as the mock does, and the
+    # mimicpy names a fitted file after the include it rewrote, and the
     # candidate topology is assembled from it
     fitted = {Path(a.path).name for a in done.artifacts if a.role == "fitted_topology"}
     assert fitted & {"opt_acetone.itp", "resp_acetone.itp"}, fitted

@@ -35,8 +35,7 @@ pytestmark = [
         reason="reference-data generation is opt-in: set MYRMIDON_FM_GENERATE=1",
     ),
     pytest.mark.skipif(
-        not all(ENGINES[e].available for e in ("gromacs", "cpmd", "mimicpy"))
-        or "mock" in ENGINES["gromacs"].version,
+        not all(ENGINES[e].available for e in ("gromacs", "cpmd", "mimicpy")),
         reason="real CPMD + GROMACS + mimicpy not all available",
     ),
 ]

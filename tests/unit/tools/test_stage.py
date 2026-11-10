@@ -114,7 +114,8 @@ def test_a_run_input_that_breaks_a_lock_is_refused_at_submission(ws_ctx, complex
     _approved(ws_ctx, complex_system)
     _prepared(ws_ctx, complex_system, switches, stage=stage, **call)
     obs = REGISTRY.call("stage_run", ws_ctx, {"stage": stage, "preview": True})
-    assert [w.id for w in blocking(obs)] == (["MANDATE_DECISION"] if breaks else [])
+    ids = [w.id for w in blocking(obs)]
+    assert (ids == ["MANDATE_DECISION"], ids in ([], ["MANDATE_DECISION"])) == (breaks, True)
 
 
 def test_a_stages_compile_is_recorded_as_that_stages(ws_ctx, complex_system):

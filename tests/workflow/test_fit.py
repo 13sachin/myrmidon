@@ -16,7 +16,7 @@ FM = Path(__file__).parents[1] / "fixtures" / "fm"
 def _dataset_files(ws, stage="prep"):
     s = ws.stage(stage)
     for name in ("ref.h5", "traj.trr", "topol.top", "conf.gro", "sele.dat", "index.ndx"):
-        (s / name).write_text(f"mock {name}\n")
+        (s / name).write_text(f"planted {name}\n")
     return {k: ws.relpath(s / v) for k, v in {
         "fmdata": "ref.h5", "trajectory": "traj.trr", "topology": "topol.top",
         "coords": "conf.gro", "selection": "sele.dat", "index": "index.ndx"}.items()}

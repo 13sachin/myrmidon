@@ -46,69 +46,97 @@ LOGS = [
 ]
 
 
+def _read(log: str) -> dict:
+    return {label: value for label, value, _ in run_values((FIXTURES / log).read_text())}
+
+
 @pytest.mark.parametrize("log,expected", LOGS)
 def test_a_runs_values_are_read_from_its_log(log, expected):
-    found = {label: value for label, value, _ in run_values((FIXTURES / log).read_text())}
-    for label, value in expected.items():
-        assert found[label] == (pytest.approx(value, rel=1e-3)
-                                if isinstance(value, float) else value), label
-    if "conserved-energy drift" not in expected:  # only an unthermostatted run has one
-        assert "conserved-energy drift" not in found
+    found = _read(log)
+    assert {label: found.get(label) for label in expected} == {
+        label: pytest.approx(value, rel=1e-3) if isinstance(value, float) else value
+        for label, value in expected.items()}
 
 
-# (the prose, the file name, the finding that refuses it)
-NARRATED = [
-    ({}, "report.md", None),
-    ({"results": "The run is the production segment the mandate asked for."}, "report.md",
-     None),
-    # the prose is the model's and stands as written; the values are the section's
-    ({"question": "The question is about 100 ps of dynamics."}, "report.md", None),
-    ({"results": "It sampled 4242 MD steps."}, "report.md", None),
-    # a fixed section whatever the key's case and spacing; another name a section of its own
-    ({"Results ": "Read as the results.", "What_ran": "Four stages.", "summary": "All went well.",
-      "SUMMARY": "Said twice."}, "report.md", None),
-    ({}, "../report.md", "REPORT_OUTPUT_NOT_IN_STUDY"),
-]
+# only an unthermostatted run states a conserved-energy drift
+@pytest.mark.parametrize("log,expected", LOGS)
+def test_a_drift_is_read_only_from_a_run_that_conserves_its_energy(log, expected):
+    assert ("conserved-energy drift" in _read(log)) is ("conserved-energy drift" in expected)
 
 
-@pytest.mark.parametrize("narrative,output,finding", NARRATED)
-def test_the_report_states_parsed_values_and_prose_around_them(ws_ctx, narrative, output,
-                                                               finding):
+@pytest.fixture
+def ran(ws_ctx):
+    """A coupled production stage, thermostatted so it writes its dipole, run to its end."""
     from tests.conftest import REGION, coupled_study, wait_for
 
     coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics", "regime": "qmmm",
                             "ensemble": "NVT", "temperature_k": 300, "steps": 5,
-                            "qm_region": REGION}])  # a thermostatted stage writes its dipole
+                            "qm_region": REGION}])
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production"}).ok
     job = REGISTRY.call("stage_run", ws_ctx, {"stage": "production", "cores": 2,
                                               "walltime_min": 10})
     assert job.ok, job.summary
     wait_for(ws_ctx, job.job_id)
+    return ws_ctx
 
-    obs = REGISTRY.call("study_report", ws_ctx, {"narrative": narrative, "output": output})
-    if finding:
-        assert not obs.ok
-        assert [w.id for w in blocking(obs)] == [finding]
-        return
+
+def _reported(ctx, narrative):
+    obs = REGISTRY.call("study_report", ctx, {"narrative": narrative, "output": "report.md"})
     assert obs.ok, obs.summary
-    ledger = {ev.event_id: ev for ev in ws_ctx.workspace.ledger.events()}
-    assert obs.values and all(ledger[v.event].tool == "stage_run" for v in obs.values)
-    assert [v.value for v in obs.values if v.label == "finished normally"] == [True]
-    assert [v.file.endswith("/DIPOLE") for v in obs.values
-            if v.label == "mean magnitude of the QM dipole"] == [True]
-    written = (ws_ctx.workspace.root / output).read_text()
-    assert all(text in written for text in narrative.values())
-    record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
-    assert record["mandate_digest"] and record["rounds"] == []
-    assert [row["stage"] for row in record["stages"]] == ["production"]
-    assert record["stages"][0]["reached"] != "not run" and record["deviations"] == []
-    assert len(record["values"]) == len(obs.values)
-    headings = [line for line in written.splitlines() if line.startswith("## ")]
-    assert len(set(headings)) == len(headings)
-    if "summary" in narrative:
-        assert written.index("## Summary") > written.index("## Record")
-        assert written.index("Read as the results.") < written.index("## Deviations")
+    return obs, (ctx.workspace.root / "report.md").read_text()
 
+
+# the prose a report is given: none; the model's, standing as written whatever value it
+# names; a fixed section under any case and spacing of its key, another name a section of
+# its own
+NARRATED = [
+    {},
+    {"results": "The run is the production segment the mandate asked for."},
+    {"question": "The question is about 100 ps of dynamics."},
+    {"results": "It sampled 4242 MD steps."},
+    {"Results ": "Read as the results.", "What_ran": "Four stages.", "summary": "All went well.",
+     "SUMMARY": "Said twice."},
+]
+
+
+@pytest.mark.parametrize("narrative", NARRATED)
+def test_every_value_a_report_states_is_read_from_a_run(ran, narrative):
+    obs, _ = _reported(ran, narrative)
+    ledger = {ev.event_id: ev for ev in ran.workspace.ledger.events()}
+    assert (bool(obs.values), {ledger[v.event].tool for v in obs.values},
+            [v.value for v in obs.values if v.label == "finished normally"],
+            [v.file.endswith("/DIPOLE") for v in obs.values
+             if v.label == "mean magnitude of the QM dipole"]) == (
+        True, {"stage_run"}, [True], [True])
+
+
+@pytest.mark.parametrize("narrative", NARRATED)
+def test_the_prose_stands_as_written_once_under_each_heading(ran, narrative):
+    _, written = _reported(ran, narrative)
+    headings = [line for line in written.splitlines() if line.startswith("## ")]
+    assert ([text in written for text in narrative.values()], len(set(headings))) == (
+        [True] * len(narrative), len(headings))
+
+
+def test_the_reports_record_states_its_stages_and_values(ran):
+    obs, _ = _reported(ran, {})
+    record = json.loads((ran.workspace.root / "report.json").read_text())
+    assert (bool(record["mandate_digest"]), record["rounds"],
+            [row["stage"] for row in record["stages"]],
+            record["stages"][0]["reached"] != "not run", record["deviations"],
+            len(record["values"])) == (True, [], ["production"], True, [], len(obs.values))
+
+
+def test_a_summary_follows_the_record_and_named_results_precede_the_deviations(ran):
+    _, written = _reported(ran, NARRATED[-1])
+    assert (written.index("## Summary") > written.index("## Record"),
+            written.index("Read as the results.") < written.index("## Deviations")) == (
+        True, True)
+
+
+def test_a_report_written_outside_the_study_is_refused(ran):
+    obs = REGISTRY.call("study_report", ran, {"narrative": {}, "output": "../report.md"})
+    assert [w.id for w in blocking(obs)] == ["REPORT_OUTPUT_NOT_IN_STUDY"]
 
 # (the extractor, the property, what its observation states, the statistics the deliverable
 # asks for) -> the quantity the ledger keeps, and the statistics the report states of it

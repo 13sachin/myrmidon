@@ -166,8 +166,9 @@ def test_a_file_with_the_same_atoms_no_call_vouches_for_establishes_nothing(ws_c
 # (whether the call read the mapping it declares, how the output's atoms stand): a declared
 # mapping is a mapping to translate, never the same atoms; one whose mapping was not read is
 # nothing
-@pytest.mark.parametrize("read_mapping,status", [(True, "mapped"), (False, "unresolved")])
-def test_a_declared_mapping_is_one_to_translate(ws_ctx, read_mapping, status):
+@pytest.mark.parametrize("also_read,status", [([_ref(8, "mapping")], "mapped"),
+                                             ([], "unresolved")])
+def test_a_declared_mapping_is_one_to_translate(ws_ctx, also_read, status):
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.contracts import Contract, Produces
     from myrmidon.core.lineage import atom_descent
@@ -176,6 +177,5 @@ def test_a_declared_mapping_is_one_to_translate(ws_ctx, read_mapping, status):
     contract = Contract(consumes={"structure": "structure", "mapping": "data"},
                         produces=(Produces("structure",
                                            layout_of=lambda _p: ("mapped", "mapping")),))
-    read = [origin, *([_ref(8, "mapping")] if read_mapping else [])]
-    _recorded(ws_ctx, "t", read, _ref(9), contract=contract)
+    _recorded(ws_ctx, "t", [origin, *also_read], _ref(9), contract=contract)
     assert atom_descent(ws_ctx.workspace, _ref(9).sha256, ORIGIN) == status
