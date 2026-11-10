@@ -155,7 +155,8 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
 def git_state(path: Path) -> tuple[str | None, bool | None]:
     """(short commit, dirty) of the git repo containing ``path``; (None, None)
     when it is not under git or git is unavailable."""
-    if shutil.which("git") is None:
+    enclosing = [path.parent, *path.parent.parents]
+    if shutil.which("git") is None or not any((d / ".git").exists() for d in enclosing):
         return None, None
     try:
         head = subprocess.run(  # noqa: S603
