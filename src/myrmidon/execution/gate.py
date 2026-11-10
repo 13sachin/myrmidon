@@ -14,7 +14,7 @@ from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import submission_findings
 from myrmidon.core.provenance import CALL_MANDATE
 from myrmidon.core.tool import ToolContext
-from myrmidon.core.validation import Finding, Theirs
+from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.execution.accounting import budget_warnings
 from myrmidon.execution.jobs import booked_under_mandates
 from myrmidon.execution.placement import place
@@ -39,6 +39,9 @@ def submission_gate(ctx: ToolContext, params, tool: str
                 message=f"runs in the session and books nothing: {placement.reason}",
             )], checked
     checked.append("compute_budget")
+    on_synthetic = _on_synthetic(ctx, params)
+    if on_synthetic:
+        return on_synthetic, [*checked, "synthetic_inputs"]
     if ctx.config.backend == "local":
         checked.append("machine_fit")
     est, findings = budget_warnings(resources, ctx.config.compute, ctx.config.backend)
@@ -61,6 +64,27 @@ def submission_gate(ctx: ToolContext, params, tool: str
                 suggestion="mandate_write with the question, the system and the ceiling; "
                 "say its cost and digest and end the turn: the researcher approves it")
             ], checked
+
+
+def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
+    """A job booked for real on what a simulated run invented runs on placeholders: refused
+    before it books (a booking that is itself simulated is not)."""
+    from myrmidon.core.artifacts import consumed_inputs
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    ws = ctx.workspace
+    if ctx.backend is None or ctx.backend.name == SimulatedBackend.name or ws is None:
+        return []
+    read = consumed_inputs(params.model_dump(mode="json", exclude_none=True), ws.root,
+                           ws.origin)
+    if not ws.ledger.synthetic(read):
+        return []
+    return [Precondition(
+        id="BOOKING_ON_SYNTHETIC_INPUT",
+        message="the job reads files a simulated run (--mock) wrote, whose numbers are "
+        "invented: a real run on them computes nothing the study can use",
+        suggestion="prepare the stage again from the system's own files, or keep "
+        "simulating with --mock")]
 
 
 def lock_expectations(ctx: ToolContext, held: mandates.Mandate):

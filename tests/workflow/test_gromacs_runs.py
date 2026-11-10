@@ -169,3 +169,15 @@ def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, ran_on
                  if e.tool == "job_status" and e.kind == "call"]
     assert (record["synthetic"], [row["synthetic"] for row in record["stages"]],
             [e.synthetic for e in collected]) == (True, [True], [True])
+
+
+def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, ran_once):
+    """The study ran simulated; its continuation booked for real would run on placeholders."""
+    from tests.unit.findings_catalog import blocking
+
+    from myrmidon.execution.local import LocalBackend
+
+    ws_ctx.backend = LocalBackend()
+    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True,
+                                              "extend_ps": 1.0, "preview": True})
+    assert "BOOKING_ON_SYNTHETIC_INPUT" in {f.id for f in blocking(obs)}

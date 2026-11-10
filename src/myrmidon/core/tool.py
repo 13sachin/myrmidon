@@ -456,24 +456,9 @@ class ToolRegistry:
             measured=obs.measured,
             layouts=layout_records(spec.contract, ctx, params, event_inputs, obs.artifacts)
             if spec.contract is not None and obs.ok else [],
-            synthetic=_synthetic(workspace, event_inputs, obs.artifacts),
+            synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
         )
         obs.provenance_id = workspace.ledger.append(event)
-
-
-def _synthetic(workspace, inputs: list[ArtifactRef], outputs: list[ArtifactRef]) -> bool:
-    """Whether a call read or wrote a file a simulated run wrote (its sidecar says so), or
-    read, at its path and in its bytes, one a synthetic call wrote."""
-    for ref in (*inputs, *outputs):
-        path = workspace.root / ref.path
-        try:
-            if json.loads(path.with_name(path.name + ".myrmidon.json").read_text()).get(
-                    "synthetic"):
-                return True
-        except (OSError, ValueError, AttributeError):
-            continue
-    return bool(inputs) and bool({(ref.path, ref.sha256) for ref in inputs}
-                                 & workspace.ledger.synthetic_outputs())
 
 
 def _checks_first(fn: ToolFn) -> bool:

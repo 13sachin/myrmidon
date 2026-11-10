@@ -83,7 +83,7 @@ class ProvenanceEvent(BaseModel):
 _SYNTHETIC_OUTPUTS: dict = {}
 
 
-def _said_synthetic(path: Path) -> bool:
+def said_synthetic(path: Path) -> bool:
     """Whether the sidecar beside ``path`` says a simulated run wrote it."""
     try:
         return bool(json.loads(path.with_name(path.name + ".myrmidon.json").read_text())
@@ -110,6 +110,16 @@ class ProvenanceLedger:
                 if line:
                     yield ProvenanceEvent.model_validate_json(line)
 
+    def synthetic(self, inputs, outputs=()) -> bool:
+        """Whether a call that read ``inputs`` and wrote ``outputs`` stands on a simulated run:
+        one of its files says a simulated run wrote it, or it read, at its path and in its
+        bytes, one a synthetic call wrote."""
+        root = self.path.parent
+        if any(said_synthetic(root / ref.path) for ref in (*inputs, *outputs)):
+            return True
+        return bool(inputs) and bool({(ref.path, ref.sha256) for ref in inputs}
+                                     & self.synthetic_outputs())
+
     def synthetic_outputs(self) -> set[tuple[str, str]]:
         """(path, SHA-256) of every file a synthetic call wrote, but a copy of a real file it
         read; read once per state of the ledger."""
@@ -124,7 +134,7 @@ class ProvenanceLedger:
                 if ev.synthetic:
                     real = {ref.sha256 for ref in ev.inputs
                             if (ref.path, ref.sha256) not in found
-                            and not _said_synthetic(self.path.parent / ref.path)}
+                            and not said_synthetic(self.path.parent / ref.path)}
                     found |= {(a.path, a.sha256) for a in ev.outputs if a.sha256 not in real}
             _SYNTHETIC_OUTPUTS.update(key=key, found=found)
         return _SYNTHETIC_OUTPUTS["found"]
