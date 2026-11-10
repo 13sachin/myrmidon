@@ -249,10 +249,10 @@ class SlurmBackend(ExecutionBackend):
                 )
             time.sleep(wait_s)
             attempt += 1
-        m = re.search(r"Submitted batch job (\d+)", proc.stdout)
-        if not m:
+        job_id = submitted_job_id(proc.stdout)
+        if job_id is None:
             raise MyrmidonError(f"could not parse sbatch output: {proc.stdout[:200]!r}")
-        return m.group(1)
+        return job_id
 
     def poll(self, handle: str, spec: JobSpec) -> JobStatus:
         squeue = subprocess.run(  # noqa: S603
@@ -261,11 +261,9 @@ class SlurmBackend(ExecutionBackend):
             text=True,
             timeout=60,
         )
-        state_text = squeue.stdout.strip().splitlines()
-        if squeue.returncode == 0 and state_text:
-            raw = state_text[0].strip()
-            state = _SQUEUE_STATE.get(raw, JobState.UNKNOWN)
-            return JobStatus(state=state, detail=f"squeue: {raw}")
+        queued = squeue_status(squeue.stdout) if squeue.returncode == 0 else None
+        if queued is not None:
+            return queued
 
         sacct = subprocess.run(  # noqa: S603
             [self.sacct, "-j", handle, "-n", "-X", "-P", "-o", "State,ExitCode"],
@@ -273,17 +271,9 @@ class SlurmBackend(ExecutionBackend):
             text=True,
             timeout=60,
         )
-        for line in sacct.stdout.strip().splitlines():
-            fields = line.strip().split("|")
-            if len(fields) < 2:
-                continue
-            raw = fields[0].split()[0].rstrip("+")  # e.g. "CANCELLED by 123"
-            exit_code = None
-            m = re.match(r"(\d+):", fields[1])
-            if m:
-                exit_code = int(m.group(1))
-            state = _SQUEUE_STATE.get(raw, JobState.UNKNOWN)
-            return JobStatus(state=state, exit_code=exit_code, detail=f"sacct: {raw}")
+        ended = sacct_status(sacct.stdout)
+        if ended is not None:
+            return ended
         return JobStatus(
             state=JobState.UNKNOWN,
             detail="job unknown to both squeue and sacct (accounting lag?)",
@@ -307,11 +297,47 @@ class SlurmBackend(ExecutionBackend):
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
-        for line in sacct.stdout.strip().splitlines():
-            fields = line.strip().split("|")
-            if len(fields) < 3 or not all(f.isdigit() for f in fields[:3]):
-                continue
-            nodes, cpus, elapsed = (int(f) for f in fields[:3])
-            cores = nodes * self.cores_per_node if self.cores_per_node else cpus
-            return round(cores * elapsed / 3600.0, 3)
+        return sacct_core_hours(sacct.stdout, self.cores_per_node)
+
+
+def submitted_job_id(stdout: str) -> str | None:
+    """The job id sbatch says it submitted; None when it says none."""
+    m = re.search(r"Submitted batch job (\d+)", stdout)
+    return m.group(1) if m else None
+
+
+def squeue_status(stdout: str) -> JobStatus | None:
+    """A queued or running job's state as ``squeue -o %T`` prints it; None when squeue
+    holds no such job (it has ended)."""
+    lines = stdout.strip().splitlines()
+    if not lines:
         return None
+    raw = lines[0].strip()
+    return JobStatus(state=_SQUEUE_STATE.get(raw, JobState.UNKNOWN), detail=f"squeue: {raw}")
+
+
+def sacct_status(stdout: str) -> JobStatus | None:
+    """An ended job's state and exit code as ``sacct -o State,ExitCode -P`` prints them;
+    None when accounting holds no line for it yet."""
+    for line in stdout.strip().splitlines():
+        fields = line.strip().split("|")
+        if len(fields) < 2:
+            continue
+        raw = fields[0].split()[0].rstrip("+")  # e.g. "CANCELLED by 123"
+        m = re.match(r"(\d+):", fields[1])
+        return JobStatus(state=_SQUEUE_STATE.get(raw, JobState.UNKNOWN),
+                         exit_code=int(m.group(1)) if m else None, detail=f"sacct: {raw}")
+    return None
+
+
+def sacct_core_hours(stdout: str, cores_per_node: int | None) -> float | None:
+    """Core-hours from ``sacct -o AllocNodes,AllocCPUS,ElapsedRaw -P``: whole nodes on a
+    node-exclusive site (``cores_per_node``), else the CPUs allocated."""
+    for line in stdout.strip().splitlines():
+        fields = line.strip().split("|")
+        if len(fields) < 3 or not all(f.isdigit() for f in fields[:3]):
+            continue
+        nodes, cpus, elapsed = (int(f) for f in fields[:3])
+        cores = nodes * cores_per_node if cores_per_node else cpus
+        return round(cores * elapsed / 3600.0, 3)
+    return None
