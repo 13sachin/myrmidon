@@ -277,3 +277,74 @@ def test_the_mock_fit_chain_counts_and_refits_what_it_is_given(tmp_path):
     assert [a["charge"] for a in after] != [a["charge"] for a in before]
     assert sum(a["charge"] for a in after) == pytest.approx(sum(a["charge"] for a in before),
                                                             abs=1e-5)
+
+
+#: a molecule, its restraints behind a define, and a water model from the force field
+PP_TOP = """; kept: grompp -pp keeps comments
+#include "amber99sb-ildn.ff/forcefield.itp"
+[ moleculetype ]
+MOL 3
+[ atoms ]
+1 c3 1 MOL C1 1 0.1 12
+2 hc 1 MOL H1 2 -0.1 1
+#ifdef POSRES
+#include "posre_mol.itp"
+#endif
+#include "amber99sb-ildn.ff/tip3p.itp"
+[ system ]
+x
+[ molecules ]
+MOL 1
+SOL 1
+"""
+
+
+@pytest.mark.parametrize("define", ["", "-DPOSRES"])
+def test_the_mock_grompp_preprocesses_as_gromacs_does(ws_ctx, define):
+    """grompp -pp as real 2021.6 writes it (tests/fixtures/gromacs/
+    grompp_pp_trpcage_posres.top): every include inlined, no # line left, comments kept, a
+    conditional decided by the mdp's define; a missing include and a coordinate count the
+    topology does not lay out stop it with the engine's own words."""
+    from myrmidon.engines.gromacs.itp import molecule_layout
+    from myrmidon.engines.gromacs.manifest import _restraints, _templates
+    from myrmidon.engines.gromacs.run import grompp_errors
+
+    real = (GMX_FIXTURES / "grompp_pp_trpcage_posres.top").read_text()
+    assert not [ln for ln in real.splitlines() if ln.startswith("#")]
+    assert molecule_layout(real) == [("Protein_chain_A", 1, 304), ("SOL", 1876, 3),
+                                     ("CL", 1, 1)]
+    restrained = {i for i, _ in _restraints(real)["Protein_chain_A"]}
+    assert restrained == {i + 1 for i, a in enumerate(_templates(real)["Protein_chain_A"])
+                          if not a.name.startswith("H")}
+
+    stage = ws_ctx.workspace.stage("prep")
+    (stage / "topol.top").write_text(PP_TOP)
+    (stage / "posre_mol.itp").write_text("[ position_restraints ]\n1 1 1000 1000 1000\n")
+    (stage / "conf.gro").write_text("x\n    5\n" + "".join(
+        f"    1{rn:<5s}{an:>5s}{i + 1:5d}   1.0   1.0   1.0\n" for i, (rn, an) in enumerate(
+            [("MOL", "C1"), ("MOL", "H1"), ("SOL", "OW"), ("SOL", "HW1"), ("SOL", "HW2")]))
+        + "   2.0 2.0 2.0\n")
+    (stage / "pp.mdp").write_text(f"integrator = steep\ndefine = {define}\n")
+
+    def grompp(top="topol.top", conf="conf.gro"):
+        return subprocess.run([ws_ctx.engines["gromacs"].path, "grompp", "-f", "pp.mdp",
+                               "-c", conf, "-r", conf, "-p", top, "-pp", "pp.top",
+                               "-o", "pp.tpr"], cwd=stage, capture_output=True, text=True)
+
+    assert grompp().returncode == 0
+    mock = (stage / "pp.top").read_text()
+    assert not [ln for ln in mock.splitlines() if ln.startswith("#")]
+    assert mock.startswith("; kept") and molecule_layout(mock) == [("MOL", 1, 2), ("SOL", 1, 3)]
+    assert ("MOL" in _restraints(mock)) is bool(define)
+    (stage / "missing.top").write_text(PP_TOP.replace(
+        '#ifdef POSRES\n#include "posre_mol.itp"\n#endif\n', '#include "absent.itp"\n'))
+    (stage / "short.gro").write_text("".join((stage / "conf.gro").read_text()
+                                             .replace("    5\n", "    4\n", 1)
+                                             .splitlines(keepends=True)[:-2]) + "   2 2 2\n")
+    for (top, conf), fixture in ((("missing.top", "conf.gro"), "grompp_include_missing.err"),
+                                 (("topol.top", "short.gro"), "grompp_coordinate_count.err")):
+        stopped = grompp(top, conf)
+        real_words = grompp_errors((GMX_FIXTURES / fixture).read_text())[0].message
+        mock_words = grompp_errors(stopped.stderr)[0].message
+        assert stopped.returncode != 0
+        assert mock_words.split()[:3] == real_words.split()[:3]

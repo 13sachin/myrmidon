@@ -4,6 +4,7 @@ a run's log, each read by the adapter of the engine that wrote them
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from myrmidon.engines.registry import adapter_of_log, adapters, adapters_reading
@@ -115,3 +116,38 @@ def system_parts(files: dict, data_dir: Path | None = None) -> dict[str, dict]:
         if engine.system_parts is not None:
             parts.update(engine.system_parts(files, data_dir))
     return parts
+
+
+def manifest_location(ws, top: Path) -> Path:
+    """Where a topology's manifest lives: beside it (``<topology>.system.json``) when it is
+    a file of the study, else in the study's ``system/`` under the same name, so a
+    read-only source is never written to."""
+    name = top.name + ".system.json"
+    try:
+        top.resolve().relative_to(Path(ws.root).resolve())
+        inside = True
+    except ValueError:
+        inside = False
+    if inside and os.access(top.parent, os.W_OK):
+        return top.with_name(name)
+    return Path(ws.root) / "system" / name
+
+
+def system_manifest(ctx, files: dict, context=None):
+    """The manifest of the system ``files`` (kind -> path) holds, published by the engine
+    that reads them, under ``context`` (core/manifest.Context; None adopts the recorded
+    one); None when no engine here publishes one for these files."""
+    from myrmidon.engines.structure import RESIDUE_MAP_FILE, load_residue_map
+
+    ws = ctx.workspace
+    top = files.get("topology")
+    if top is None or ws is None:
+        return None
+    residue_map = None
+    if (Path(ws.root) / RESIDUE_MAP_FILE).is_file():
+        residue_map = (Path(ws.root) / RESIDUE_MAP_FILE, load_residue_map(Path(ws.root)))
+    for engine in adapters_reading(files):
+        if engine.system_manifest is not None:
+            return engine.system_manifest(ctx, files, data_dir_of(ctx.engines), context,
+                                          manifest_location(ws, top), residue_map)
+    return None

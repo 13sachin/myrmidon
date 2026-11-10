@@ -1,0 +1,420 @@
+"""A GROMACS system's manifest: grompp preprocesses the topology under the stated context,
+and Python reads what it wrote.
+
+    topology + structure + context (defines, include paths)
+      ──► include walk ──► the files the context reads, each hashed; inactive restraint
+                           includes too, since the capability scan reads them
+      ──► manifest beside the topology still holds? ──► reuse
+      ──► grompp -pp <scratch>/preprocessed.top (bounded: one minimal step, all in scratch)
+            ├─ fatal ──► manifest unresolved, grompp's own words as its finding
+            └─ ok ──► templates, components, groups from the preprocessed text
+                      structure ──► atom names and residues checked ordinal by ordinal
+                      deposit residue map ──► labels when every polymer residue agrees
+                      each restraint switch the include walk finds ──► grompp -pp again
+                        under the context plus that switch ──► the atoms it restrains
+      ──► <topology>.system.json, written whole
+
+The include walk names files; it never decides a fact. Every atom, charge and restraint is
+read from what grompp itself preprocessed, and the walk is checked against it: the
+molecules it reads under the context must be the ones grompp read, in order, or the
+closure is unverified and the manifest is never reused.
+"""
+
+from __future__ import annotations
+
+import re
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+
+from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.manifest import (
+    Capability,
+    Component,
+    Context,
+    Correspondence,
+    Coverage,
+    FileRead,
+    Manifest,
+    ResidueLabel,
+    TemplateAtom,
+    read_manifest,
+    write_atomically,
+)
+from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
+
+#: this reader's version: a manifest another version wrote is produced again
+EXTRACTOR = "gromacs-manifest/1"
+#: the kinds a [ molecules ] row is laid out as one population of copies
+POPULATIONS = {"solvent", "ions"}
+
+_INCLUDE = re.compile(r'^\s*#\s*include\s+(["<])([^">]+)[">]')
+_DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\s*(\S*)")
+_SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
+
+
+def _rel(path: Path, base: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(base.resolve()))
+    except ValueError:
+        return str(path.resolve())
+
+
+class Closure:
+    """What an include walk under one context reads: every file it reaches (inactive
+    branches too, each a file the restraint scan reads), the molecules it defines in the
+    active branches, in order, and whether it could follow every directive."""
+
+    def __init__(self, top: Path, search: list[Path], defines: list[str]):
+        self.files: list[tuple[Path, bool]] = []  # (path, found)
+        self.molecules: list[str] = []
+        self.raw: list[str] = []  # every line, every branch: what the restraint scan reads
+        self.verifiable = True
+        self._search = search
+        self._defined = {d[2:].split("=", 1)[0] for d in defines if d.startswith("-D")}
+        self._walk(top, active=True, depth=0)
+
+    def _walk(self, path: Path, active: bool, depth: int) -> None:
+        if depth > 20:
+            self.verifiable = False
+            return
+        stack: list[tuple[bool, bool]] = []  # (this branch taken, the enclosing active)
+        expect_mol = False
+        for line in path.read_text(errors="replace").splitlines():
+            on = active and all(taken for taken, _ in stack)
+            inc = _INCLUDE.match(line)
+            if inc:
+                self.raw.append(line)
+                bracket, name = inc.groups()
+                if bracket == "<" or "$" in name:
+                    self.verifiable = False
+                    continue
+                found = next((base / name for base in (path.parent, *self._search)
+                              if (base / name).is_file()), None)
+                target = found if found is not None else Path(name)
+                if all(p != target for p, _ in self.files):
+                    self.files.append((target, found is not None))
+                if found is not None:
+                    self._walk(found, on, depth + 1)
+                elif on:
+                    self.verifiable = False
+                continue
+            d = _DIRECTIVE.match(line)
+            if d and line.lstrip().startswith("#"):
+                self.raw.append(line)
+                kind, name = d.groups()
+                if kind == "ifdef":
+                    stack.append((name in self._defined, on))
+                elif kind == "ifndef":
+                    stack.append((name not in self._defined, on))
+                elif kind == "else" and stack:
+                    stack[-1] = (not stack[-1][0], stack[-1][1])
+                elif kind == "endif" and stack:
+                    stack.pop()
+                elif kind == "define" and on:
+                    self._defined.add(name)
+                elif kind == "undef" and on:
+                    self._defined.discard(name)
+                elif kind not in ("define", "undef", "else", "endif"):
+                    self.verifiable = False  # a directive this walk does not follow
+                continue
+            self.raw.append(line)
+            body = line.split(";")[0].strip()
+            s = _SECTION.match(body)
+            if s:
+                expect_mol = s.group(1).lower() == "moleculetype"
+                continue
+            if expect_mol and body:
+                expect_mol = False
+                if on:
+                    self.molecules.append(body.split()[0])
+
+
+def _defined_molecules(text: str) -> list[str]:
+    return list(dict.fromkeys(mol for mol, _s, _f in itp_rows(text) if mol is not None))
+
+
+def _templates(text: str) -> dict[str, list[TemplateAtom]]:
+    out: dict[str, list[TemplateAtom]] = {}
+    for mol, section, f in itp_rows(text):
+        if section != "atoms" or mol is None or len(f) < 5:
+            continue
+        try:
+            charge = float(f[6]) if len(f) > 6 else None
+            out.setdefault(mol, []).append(
+                TemplateAtom(name=f[4], resname=f[3], resnr=int(f[2]), charge=charge))
+        except ValueError:
+            continue
+    return out
+
+
+def _restraints(text: str) -> dict[str, list[tuple[int, list[str]]]]:
+    """moleculetype -> (atom within it, the parameters after it) for every
+    ``[ position_restraints ]`` row the preprocessed text holds."""
+    out: dict[str, list[tuple[int, list[str]]]] = {}
+    for mol, section, f in itp_rows(text):
+        if section == "position_restraints" and mol is not None and f and f[0].isdigit():
+            out.setdefault(mol, []).append((int(f[0]), f[1:]))
+    return out
+
+
+def _structure_atoms(path: Path) -> list[tuple[int, str, str]] | None:
+    """(residue number, residue name, atom name) of every atom of a .gro or .pdb, in
+    order; None for a file this cannot read."""
+    try:
+        if path.suffix.lower() == ".gro":
+            lines = path.read_text(errors="replace").splitlines()
+            n = int(lines[1].split()[0])
+            return [(int(ln[0:5]), ln[5:10].strip(), ln[10:15].strip())
+                    for ln in lines[2:2 + n]]
+        if path.suffix.lower() == ".pdb":
+            return [(int(ln[22:26]), ln[17:21].strip(), ln[12:16].strip())
+                    for ln in path.read_text(errors="replace").splitlines()
+                    if ln.startswith(("ATOM", "HETATM"))]
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _preprocess(ctx, top: Path, structure: Path, context: Context, scratch: Path,
+                name: str) -> tuple[str | None, list[str], list]:
+    """(the preprocessed text, what stopped grompp, its notes and warnings) under exactly
+    this context."""
+    from myrmidon.engines.gromacs.common import run_gmx
+    from myrmidon.engines.gromacs.run import grompp_errors, grompp_warnings
+
+    mdp = scratch / f"{name}.mdp"
+    mdp.write_text("integrator = steep\nnsteps = 0\n"
+                   + (f"define = {' '.join(context.defines)}\n" if context.defines else "")
+                   + ("include = " + " ".join(f"-I{p}" for p in context.include_paths) + "\n"
+                      if context.include_paths else ""))
+    out = scratch / f"{name}.top"
+    args = ["grompp", "-f", str(mdp), "-c", str(structure), "-p", str(top), "-pp", str(out),
+            "-o", str(scratch / f"{name}.tpr"), "-po", str(scratch / f"{name}.out.mdp"),
+            "-maxwarn", "99"]
+    if any(d.startswith("-D") for d in context.defines):
+        args += ["-r", str(structure)]
+    proc = run_gmx(ctx, args, cwd=scratch)
+    notes = grompp_warnings(proc.stderr)
+    if proc.returncode != 0:
+        stopped = [f.message for f in grompp_errors(proc.stderr)] or [
+            f"grompp exited {proc.returncode}"]
+        return None, stopped, notes
+    return out.read_text(errors="replace"), [], notes
+
+
+def _components(text: str, templates, kinds: dict[str, str]) -> tuple[list[Component], int]:
+    comps: list[Component] = []
+    seen: dict[str, int] = {}
+    start = 1
+    for mol, copies, size in molecule_layout(text):
+        atoms = templates.get(mol, [])
+        size = len(atoms) or (size or 0)
+        charges = [a.charge for a in atoms]
+        charge = (round(sum(charges), 4) + 0.0) if atoms and None not in charges else None
+        kind = kinds.get(mol, "ligand")
+        first = seen.get(mol, 0) + 1
+        seen[mol] = first + copies - 1
+        if kind in POPULATIONS and copies > 1:
+            comps.append(Component(id=f"{mol}#{first}-{first + copies - 1}", molecule=mol,
+                                   kind=kind, index=first, copies=copies, start=start,
+                                   atoms_per_copy=size, charge=charge))
+        else:
+            comps += [Component(id=f"{mol}#{first + k}", molecule=mol, kind=kind,
+                                index=first + k, start=start + k * size, atoms_per_copy=size,
+                                charge=charge) for k in range(copies)]
+        start += copies * size
+    return comps, start - 1
+
+
+def _residues(comps: list[Component], templates, atoms) -> None:
+    """Each molecule copy's residues: where they start, and the structure's numbers."""
+    for comp in comps:
+        if comp.copies > 1:
+            continue
+        rows, last = [], None
+        for i, a in enumerate(templates.get(comp.molecule, [])):
+            if (a.resnr, a.resname) != last:
+                last = (a.resnr, a.resname)
+                at = comp.start + i - 1
+                number = atoms[at][0] if atoms is not None and at < len(atoms) else None
+                rows.append(ResidueLabel(offset=i, resname=a.resname, number=number))
+        comp.residues = rows
+
+
+def _structure_match(atoms, comps, templates) -> Correspondence:
+    if atoms is None:
+        return Correspondence(status="unresolved", finding="the structure could not be read")
+    expected = [(a.resname, a.name) for c in comps for _ in range(c.copies)
+                for a in templates.get(c.molecule, [])]
+    if len(expected) != len(atoms):
+        return Correspondence(status="unresolved", finding=f"the structure holds "
+                              f"{len(atoms)} atoms, the topology lays out {len(expected)}")
+    differ = [i for i, (want, got) in enumerate(zip(expected, atoms, strict=True))
+              if want[1] != got[2]]
+    if differ:
+        i = differ[0]
+        return Correspondence(
+            status="unresolved",
+            finding=f"{len(differ)} atom name(s) differ between topology and structure, "
+            f"first at atom {i + 1}: {expected[i][0]} {expected[i][1]} in the topology, "
+            f"{atoms[i][1]} {atoms[i][2]} in the structure")
+    return Correspondence(status="verified")
+
+
+def _deposit_labels(comps: list[Component], residue_map: dict[int, str]) -> Correspondence:
+    """Label every polymer residue with the deposit's, when the map holds as many residues
+    as the polymer components do and each name agrees (a protonation state renamed)."""
+    from myrmidon.knowledge.residues import protonation_variant
+
+    polymer = [r for c in comps if c.kind in ("protein", "nucleic") for r in c.residues]
+    if not residue_map or not polymer:
+        return Correspondence(status="absent")
+    labels = [residue_map[k] for k in sorted(residue_map)]
+    if len(polymer) != len(labels):
+        return Correspondence(status="unresolved", finding=f"the deposit's residue map holds "
+                              f"{len(labels)} polymer residues, the system {len(polymer)}")
+    for res, label in zip(polymer, labels, strict=True):
+        deposited = re.sub(r"-?\d+[A-Za-z]?$", "", label.split(":", 1)[-1])
+        if deposited != res.resname and not protonation_variant(deposited, res.resname):
+            return Correspondence(status="unresolved", finding=f"residue {res.number} is "
+                                  f"{res.resname} in the system and {label} in the deposit")
+    for res, label in zip(polymer, labels, strict=True):
+        res.label = label
+    return Correspondence(status="verified")
+
+
+def _coverage(text: str, comps: list[Component]) -> list[Coverage]:
+    out = []
+    for mol, rows in _restraints(text).items():
+        params = [p for _, p in rows]
+        uniform = all(p == params[0] for p in params)
+        out.append(Coverage(molecule=mol, atoms=[i for i, _ in rows],
+                            parameters=[params[0]] if uniform else params,
+                            components=[c.id for c in comps if c.molecule == mol]))
+    return out
+
+
+def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str,
+                  comps, scratch: Path, data_dir: Path | None, ndx: Path | None
+                  ) -> dict[str, Capability]:
+    from myrmidon.engines.gromacs.system import coupling_groups, forcefield, guarded_restraints
+
+    caps: dict[str, Capability] = {}
+    if (ff := forcefield(top)) is not None:
+        caps["gromacs:forcefield"] = Capability(context=context, value=ff.value)
+    if ndx is not None and ndx.is_file():
+        search = [data_dir] if data_dir is not None else []
+        residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
+        caps["gromacs:tc-grps"] = Capability(
+            context=context, value=coupling_groups(top, search, ndx, residuetypes).value)
+    base_layout = (molecule_layout(base_text), _templates(base_text))
+    switches = list(dict.fromkeys(name for name, _ in guarded_restraints(closure.raw)))
+    for i, name in enumerate(switches):
+        flag = f"-D{name}"
+        if flag in context.defines:
+            caps[f"gromacs:define:{name}"] = Capability(
+                context=context, coverage=_coverage(base_text, comps))
+            continue
+        under = Context(defines=[*context.defines, flag], include_paths=context.include_paths)
+        text, stopped, _ = _preprocess(ctx, top, structure, under, scratch, f"switch{i}")
+        if text is None:
+            caps[f"gromacs:define:{name}"] = Capability(context=under, status="unresolved",
+                                                        finding="; ".join(stopped))
+        elif (molecule_layout(text), _templates(text)) != base_layout:
+            caps[f"gromacs:define:{name}"] = Capability(
+                context=under, status="unresolved",
+                finding=f"switching {flag} on changes the system's atoms or their charges")
+        else:
+            caps[f"gromacs:define:{name}"] = Capability(context=under,
+                                                        coverage=_coverage(text, comps))
+    return caps
+
+
+def _files(top: Path, closure: Closure, structure: Path, extra: Mapping[str, Path | None]
+           ) -> list[FileRead]:
+    base = top.parent
+    out = [FileRead(role="topology", path=_rel(top, base), sha256=sha256_file(top))]
+    out += [FileRead(role="include", path=_rel(p, base) if found else str(p),
+                     sha256=sha256_file(p) if found else None) for p, found in closure.files]
+    out.append(FileRead(role="structure", path=_rel(structure, base),
+                        sha256=sha256_file(structure)))
+    out += [FileRead(role=role, path=_rel(p, base), sha256=sha256_file(p))
+            for role, p in extra.items() if p is not None and p.is_file()]
+    return out
+
+
+def _producer(ctx) -> dict[str, str]:
+    gmx = (getattr(ctx, "engines", None) or {}).get("gromacs")
+    return {"extractor": EXTRACTOR, "gromacs": getattr(gmx, "version", "unknown")}
+
+
+def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
+                    context: Context | None, out: Path,
+                    residue_map: tuple[Path, dict[int, str]] | None = None) -> Manifest | None:
+    """The manifest of the system ``files`` holds (a topology and its structure), read under
+    ``context`` — None adopts the one the manifest at ``out`` was read under, else the empty
+    one — reused from ``out`` while every file it was derived from still hashes the same,
+    else produced and written there. None without a topology."""
+    top, structure = files.get("topology"), files.get("structure")
+    if top is None or not top.is_file():
+        return None
+    held = read_manifest(out) if out.is_file() else None
+    if context is None:
+        context = held.context if held is not None else Context()
+    search = [*(Path(p) for p in context.include_paths), *([data_dir] if data_dir else [])]
+    closure = Closure(top, search, context.defines)
+    ndx = files.get("index")
+    extra = {"index": ndx, "residue_map": residue_map[0] if residue_map else None}
+    if structure is None or not structure.is_file():
+        return Manifest(producer=_producer(ctx), status="unresolved", context=context,
+                        findings=["no structure: the topology's atoms have no coordinates "
+                                  "to be checked against"]).sealed()
+    expected = _files(top, closure, structure, extra)
+    if (held is not None and held.closure_verified and held.context == context
+            and held.producer == _producer(ctx) and held.files == expected):
+        return held
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".manifest-") as tmp:
+        scratch = Path(tmp)
+        text, stopped, notes = _preprocess(ctx, top, structure, context, scratch, "system")
+        made = Manifest(producer=_producer(ctx), context=context, files=expected)
+        if text is None:
+            made.status, made.findings = "unresolved", stopped
+        else:
+            made = _read(ctx, made, text, notes, top, structure, closure, scratch,
+                         data_dir, ndx, residue_map[1] if residue_map else {})
+    made = made.sealed()
+    write_atomically(out, made)
+    return made
+
+
+def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closure,
+          scratch: Path, data_dir: Path | None, ndx: Path | None,
+          residue_map: dict[int, str]) -> Manifest:
+    from myrmidon.engines.gromacs.system import molecule_kinds, parts_of_text
+
+    residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
+    templates = _templates(text)
+    comps, n_atoms = _components(text, templates, molecule_kinds(text, residuetypes))
+    atoms = _structure_atoms(structure)
+    _residues(comps, templates, atoms)
+    made.closure_verified = closure.verifiable and closure.molecules == _defined_molecules(text)
+    made.n_atoms = n_atoms
+    made.templates = templates
+    made.components = comps
+    made.groups = {name: [c.id for c in comps if c.molecule in part["molecules"]]
+                   for name, part in parts_of_text(text, residuetypes).items()}
+    made.correspondence = {"structure": _structure_match(atoms, comps, templates),
+                           "deposit": _deposit_labels(comps, residue_map)}
+    made.capabilities = _capabilities(ctx, top, structure, made.context, closure, text, comps,
+                                      scratch, data_dir, ndx)
+    unknown = [c.molecule for c in comps if c.charge is None]
+    # grompp's warnings on the system as given; its notes are on this reader's own mdp
+    made.findings = [n.message for n in notes if n.id != "GROMPP_NOTE"]
+    if unknown:
+        made.findings.append(f"no partial charges read for {', '.join(dict.fromkeys(unknown))}")
+    if made.correspondence["structure"].status != "verified":
+        made.status = "unresolved"
+        made.findings.append(made.correspondence["structure"].finding)
+    return made

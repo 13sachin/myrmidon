@@ -134,6 +134,10 @@ class EngineAdapter:
     system_facts: Callable[[Mapping[str, Path], Path | None, set[str] | None], dict] | None = None
     #: (files by kind, the engine's data directory) -> the system's parts by name
     system_parts: Callable[[Mapping[str, Path], Path | None], dict] | None = None
+    #: (ctx, files by kind, the engine's data directory, the interpretation context or None
+    #: to adopt the recorded one, where the manifest lives, (the deposit's residue map, its
+    #: labels) or None) -> the system's manifest (core/manifest.py), reused while it holds
+    system_manifest: Callable[..., object] | None = None
     #: the kinds of input file it renders (knowledge/inputsets.RENDERED_FILES)
     renders: tuple[str, ...] = ()
     #: (values, origin of each, header lines) -> the file's text

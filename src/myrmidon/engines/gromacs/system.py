@@ -90,12 +90,9 @@ def _walk(path: Path, search_dirs: list[Path], depth: int = 0):
             yield Path(inc).stem
 
 
-def restraint_defines(top: Path, search_dirs: list[Path]) -> SystemFact:
-    """The `define` that switches on the solute's position restraints: every name an
-    `#ifdef` guarding a `[ position_restraints ]` block tests, for molecules other than
-    water and ions, and by molecule in ``parts``. Empty when the topology has none."""
-    lines = list(_walk(top, search_dirs))
-    sizes = _atoms_per_molecule("\n".join(lines))
+def guarded_restraints(lines) -> list[tuple[str, str | None]]:
+    """(the define, the molecule) for every ``[ position_restraints ]`` block an ``#ifdef``
+    guards, in the order the lines hold them."""
     stack: list[str | None] = []
     mol = None
     found: list[tuple[str, str | None]] = []
@@ -123,9 +120,18 @@ def restraint_defines(top: Path, search_dirs: list[Path]) -> SystemFact:
             continue
         if expect_mol and body:
             mol, expect_mol = body.split()[0], False
+    return found
+
+
+def restraint_defines(top: Path, search_dirs: list[Path]) -> SystemFact:
+    """The `define` that switches on the solute's position restraints: every name an
+    `#ifdef` guarding a `[ position_restraints ]` block tests, for molecules other than
+    water and ions, and by molecule in ``parts``. Empty when the topology has none."""
+    lines = list(_walk(top, search_dirs))
+    sizes = _atoms_per_molecule("\n".join(lines))
     names: list[str] = []
     parts: dict[str, list[str]] = {}
-    for name, molecule in found:
+    for name, molecule in guarded_restraints(lines):
         if _solvent(molecule, sizes):
             continue
         if name not in names:
@@ -243,24 +249,59 @@ def subsystems_of(top: Path, search_dirs: list[Path],
     are several —, with the residue names its atoms carry and its net charge over its
     copies (None for a molecule whose definition was not read). A proposal the model
     confirms or corrects."""
+    return parts_of_text(expanded_topology(top, search_dirs)[0], residuetypes)
+
+
+def molecule_kinds(text: str, residuetypes: Path | None = None) -> dict[str, str]:
+    """moleculetype -> what it is (protein, nucleic, solvent, ions, membrane, cofactor,
+    ligand), for every molecule the text's ``[ molecules ]`` lays out."""
     from myrmidon.knowledge.residues import residue_classes
 
-    text, _ = expanded_topology(top, search_dirs)
-    layout = molecule_layout(text)
-    resnames: dict[str, list[str]] = {}
-    charges: dict[str, float] = {}
-    for mol, section, f in itp_rows(text):
-        if section != "atoms" or mol is None or len(f) < 7:
-            continue
-        if f[3] not in resnames.setdefault(mol, []):
-            resnames[mol].append(f[3])
-        with contextlib.suppress(ValueError):
-            charges[mol] = charges.get(mol, 0.0) + float(f[6])
+    resnames = _resnames(text)
     types = {}
     if residuetypes is not None and residuetypes.is_file():
         types = {f[0]: f[1] for line in residuetypes.read_text().splitlines()
                  if len(f := line.split()) >= 2}
     classes = residue_classes()
+    kinds: dict[str, str] = {}
+    for mol, _copies, size in molecule_layout(text):
+        residues = {types.get(r) for r in resnames.get(mol, [])}
+        named = {classes.get(r.upper()) for r in resnames.get(mol) or [mol]}
+        if mol.upper().startswith("PROTEIN") or (residues and residues <= {"Protein"}):
+            kinds[mol] = "protein"
+        elif (residues and residues <= {"DNA", "RNA"}) or mol.upper().startswith(
+                ("DNA", "RNA")):
+            kinds[mol] = "nucleic"
+        elif mol.upper() in WATER or residues == {"Water"}:
+            kinds[mol] = "solvent"
+        elif named == {"ions"} or residues == {"Ion"} or (size == 1):
+            kinds[mol] = "ions"
+        elif named == {"membrane"}:
+            kinds[mol] = "membrane"
+        else:
+            kinds[mol] = "cofactor" if named == {"cofactor"} else "ligand"
+    return kinds
+
+
+def _resnames(text: str) -> dict[str, list[str]]:
+    resnames: dict[str, list[str]] = {}
+    for mol, section, f in itp_rows(text):
+        if section == "atoms" and mol is not None and len(f) >= 7 \
+                and f[3] not in resnames.setdefault(mol, []):
+            resnames[mol].append(f[3])
+    return resnames
+
+
+def parts_of_text(text: str, residuetypes: Path | None = None) -> dict[str, dict]:
+    """:func:`subsystems_of` over a topology's text, its includes already in it."""
+    layout = molecule_layout(text)
+    resnames = _resnames(text)
+    charges: dict[str, float] = {}
+    for mol, section, f in itp_rows(text):
+        if section == "atoms" and mol is not None and len(f) >= 7:
+            with contextlib.suppress(ValueError):
+                charges[mol] = charges.get(mol, 0.0) + float(f[6])
+    kinds = molecule_kinds(text, residuetypes)
     parts: dict[str, dict] = {}
     singles: dict[str, list[tuple[str, int, int | None]]] = {"ligand": [], "cofactor": []}
 
@@ -278,22 +319,11 @@ def subsystems_of(top: Path, search_dirs: list[Path],
                                     3) + 0.0) if known else None
 
     for mol, copies, size in layout:
-        residues = {types.get(r) for r in resnames.get(mol, [])}
-        named = {classes.get(r.upper()) for r in resnames.get(mol) or [mol]}
-        if mol.upper().startswith("PROTEIN") or (residues and residues <= {"Protein"}):
-            add("protein", "protein", mol, copies, size, False)
-        elif (residues and residues <= {"DNA", "RNA"}) or mol.upper().startswith(
-                ("DNA", "RNA")):
-            add("nucleic", "nucleic", mol, copies, size, False)
-        elif mol.upper() in WATER or residues == {"Water"}:
-            add("solvent", "solvent", mol, copies, size, True)
-        elif named == {"ions"} or residues == {"Ion"} or (size == 1):
-            add("ions", "ions", mol, copies, size, True)
-        elif named == {"membrane"}:
-            add("membrane", "membrane", mol, copies, size, True)
-        else:
-            kind = "cofactor" if named == {"cofactor"} else "ligand"
+        kind = kinds[mol]
+        if kind in singles:
             singles[kind].append((mol, copies, size))
+        else:
+            add(kind, kind, mol, copies, size, kind not in ("protein", "nucleic"))
     for kind, mols in singles.items():
         for mol, copies, size in mols:
             add(kind if len(mols) == 1 else mol.lower(), kind, mol, copies, size, True)

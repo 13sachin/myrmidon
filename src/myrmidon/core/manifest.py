@@ -1,0 +1,232 @@
+"""A system's manifest: the identity of every atom an engine reads, published once by the
+engine that reads the system's files, and the one thing a reference to a part of the system
+is resolved against.
+
+    files (topology, structure, what they include) + interpretation context
+      ──► engine adapter ──► Manifest
+            atoms        1-based ordinals, laid out by components over molecule templates
+            components   one per molecule copy; a repeated population (water, ions) as one
+                         range of copies, each copy still addressable
+            groups       named unions of component ids
+            capabilities what the engine can switch on, each verified under its context
+            files        every input a published fact was derived from, with its SHA-256
+      ──► digest: SHA-256 of the canonical payload, the identity a study pins
+
+The kernel knows no engine: a capability is keyed in its engine's namespace and its
+content is the engine's to state.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+#: the manifest's schema; a manifest of another is produced again, never read
+SCHEMA = 1
+
+Status = Literal["resolved", "unresolved"]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class FileRead(_Model):
+    """One input a published fact was derived from: ``sha256`` None when it was named and
+    not found, so a later read finds it and produces again."""
+
+    role: str
+    path: str
+    sha256: str | None = None
+
+
+class Context(_Model):
+    """How the engine was told to read the files: the switches its preprocessor sees and
+    where it looks for included files. An empty context is a stated default, not a proof
+    that no switch is wanted."""
+
+    defines: list[str] = Field(default_factory=list)
+    include_paths: list[str] = Field(default_factory=list)
+
+
+class TemplateAtom(_Model):
+    name: str
+    resname: str
+    resnr: int  # as the molecule's own definition numbers its residues
+    charge: float | None = None
+
+
+class ResidueLabel(_Model):
+    """One residue of a component: where it starts in the component's template, the number
+    the structure file gives it, and the deposit's label for it when correspondence with
+    the deposit is established (``A:HIS57``, an insertion code kept: ``A:GLY100A``)."""
+
+    offset: int  # 0-based index of its first atom within the copy
+    resname: str
+    number: int | None = None
+    label: str | None = None
+
+
+class Component(_Model):
+    """One copy of a molecule, or a population of identical consecutive copies (``copies``
+    > 1, each addressable as ``<molecule>#<n>``). ``kind`` describes; membership is the
+    ordinal range alone."""
+
+    id: str
+    molecule: str
+    kind: str
+    index: int  # 1-based, counted over every copy of the molecule in the system
+    copies: int = 1
+    start: int  # the first atom's ordinal
+    atoms_per_copy: int
+    #: per copy, from the topology's partial charges; None when unresolved
+    charge: float | None = None
+    residues: list[ResidueLabel] = Field(default_factory=list)
+
+    @property
+    def end(self) -> int:
+        """The last atom's ordinal."""
+        return self.start + self.copies * self.atoms_per_copy - 1
+
+    def copy_ids(self) -> list[str]:
+        return [f"{self.molecule}#{n}" for n in range(self.index, self.index + self.copies)]
+
+    def span_of(self, n: int) -> tuple[int, int]:
+        """(first, last) ordinal of copy ``n`` of the molecule, which this entry holds."""
+        first = self.start + (n - self.index) * self.atoms_per_copy
+        return first, first + self.atoms_per_copy - 1
+
+
+class Coverage(_Model):
+    """The atoms a capability acts on in one molecule: indices within a copy, 1-based, and
+    the parameters it applies to each, as the engine wrote them; the components (copies)
+    it reaches."""
+
+    molecule: str
+    atoms: list[int]
+    parameters: list[list[str]] = Field(default_factory=list)
+    components: list[str] = Field(default_factory=list)
+
+
+class Capability(_Model):
+    """What the engine does when a context switches it on, read from the engine's own
+    preprocessing of exactly that context."""
+
+    context: Context
+    status: Status = "resolved"
+    coverage: list[Coverage] = Field(default_factory=list)
+    value: str = ""  # for a capability that is a value (a force field), not coverage
+    finding: str = ""
+
+
+class Correspondence(_Model):
+    """Whether one source of identity agrees with the topology's atoms, ordinal by
+    ordinal: ``absent`` when the source is not there to check."""
+
+    status: Literal["verified", "unresolved", "absent"]
+    finding: str = ""
+
+
+class Manifest(_Model):
+    schema_version: int = SCHEMA
+    #: extractor -> version, engine -> version
+    producer: dict[str, str] = Field(default_factory=dict)
+    status: Status = "resolved"
+    #: what kept a fact unresolved, in the engine's words where it gave them
+    findings: list[str] = Field(default_factory=list)
+    context: Context = Field(default_factory=Context)
+    files: list[FileRead] = Field(default_factory=list)
+    #: whether the files listed are exactly the ones the engine read under the context
+    closure_verified: bool = False
+    n_atoms: int = 0
+    templates: dict[str, list[TemplateAtom]] = Field(default_factory=dict)
+    components: list[Component] = Field(default_factory=list)
+    groups: dict[str, list[str]] = Field(default_factory=dict)
+    correspondence: dict[str, Correspondence] = Field(default_factory=dict)
+    #: ``<engine>:<name>`` -> what it does
+    capabilities: dict[str, Capability] = Field(default_factory=dict)
+    digest: str = ""
+
+    def payload_digest(self) -> str:
+        """SHA-256 of the canonical payload, its own digest left out."""
+        body = self.model_dump(mode="json", exclude={"digest"})
+        return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"))
+                              .encode()).hexdigest()
+
+    def sealed(self) -> Manifest:
+        return self.model_copy(update={"digest": self.payload_digest()})
+
+    def component(self, cid: str) -> tuple[Component, int] | None:
+        """(the entry holding the copy ``cid`` names, its copy number); None when no entry
+        does. An id is ``<molecule>#<n>``."""
+        molecule, _, n = cid.rpartition("#")
+        if not molecule or not n.isdigit():
+            return None
+        for comp in self.components:
+            if comp.molecule == molecule and comp.index <= int(n) < comp.index + comp.copies:
+                return comp, int(n)
+        return None
+
+    def ids(self) -> list[str]:
+        """Every component id, in layout order."""
+        return [cid for comp in self.components for cid in comp.copy_ids()]
+
+    def atom(self, ordinal: int) -> tuple[str, TemplateAtom] | None:
+        """(the component id, its template atom) of one ordinal; None outside the system."""
+        for comp in self.components:
+            if comp.start <= ordinal <= comp.end:
+                n, index = divmod(ordinal - comp.start, comp.atoms_per_copy)
+                return f"{comp.molecule}#{comp.index + n}", self.templates[comp.molecule][index]
+        return None
+
+
+    def view(self) -> dict:
+        """What an observation shows of it: each component with its kind, atoms and charge,
+        the groups, what each capability covers and under which context, and whether each
+        source of identity agrees."""
+        def comp(c: Component) -> dict:
+            row = {"id": c.id, "kind": c.kind, "atoms": c.copies * c.atoms_per_copy,
+                   "charge": c.charge if c.charge is not None else "unresolved"}
+            if c.copies > 1:
+                row["copies"] = c.copies
+            return row
+
+        return {
+            "digest": self.digest, "status": self.status, "atoms": self.n_atoms,
+            "context": self.context.model_dump(),
+            "components": [comp(c) for c in self.components],
+            "groups": self.groups,
+            "coverage": {key: {"status": cap.status, "defines": cap.context.defines,
+                               **({"atoms": {cov.molecule: len(cov.atoms)
+                                             for cov in cap.coverage}} if cap.coverage else {}),
+                               **({"value": cap.value} if cap.value else {}),
+                               **({"finding": cap.finding} if cap.finding else {})}
+                         for key, cap in self.capabilities.items()},
+            "correspondence": {k: v.status for k, v in self.correspondence.items()},
+            **({"findings": self.findings} if self.findings else {}),
+        }
+
+
+def write_atomically(path: Path, manifest: Manifest) -> None:
+    """The manifest at ``path``, whole or not at all."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(manifest.model_dump_json(indent=1))
+    os.replace(tmp, path)
+
+
+def read_manifest(path: Path) -> Manifest | None:
+    """The manifest at ``path``; None when it is missing, corrupt, of another schema or its
+    digest is not its payload's."""
+    try:
+        found = Manifest.model_validate_json(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if found.schema_version != SCHEMA or found.digest != found.payload_digest():
+        return None
+    return found

@@ -16,9 +16,11 @@ import shutil
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.manifest import Context
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs import system
 from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topology
 from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
@@ -341,6 +343,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
     net = _net_charge(final_top, search)
     net = net if net is not None else charge
     final = [(final_gro, "structure"), (final_top, "topology"), (ndx, "index")]
+    manifest = system_manifest(ctx, {"topology": final_top, "structure": final_gro,
+                                     "index": ndx}, Context())
     return Observation(
         ok=True,
         summary=f"Built {ws.relpath(final_gro)}: " + "; ".join(said)
@@ -351,6 +355,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         index=ws.relpath(ndx), completed_steps=done, n_atoms=n_atoms,
         net_charge=net,
         subsystems=system.subsystems_of(final_top, list(search), residuetypes),
+        manifest=manifest.view() if manifest is not None else None,
         system_profile=profile.model_dump(exclude_defaults=True),
         **{**facts, "box_nm": box})
 

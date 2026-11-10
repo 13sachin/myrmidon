@@ -158,6 +158,32 @@ def pdb_protein(path):
     return (n_heavy + n_h if n_h else 2 * n_heavy), charge, len(residues)
 
 
+def pdb2gmx_atoms(path):
+    """The atoms pdb2gmx writes for a PDB, in its order: (resnr, resname, name, charge,
+    xyz in nm). A residue's charge sits on its first atom; hydrogens present are kept, and
+    a PDB without them gets one per heavy atom, which only the atom count depends on; a
+    kept water is the water model's three atoms."""
+    rows = [ln for ln in open(path, errors="replace") if ln.startswith(("ATOM", "HETATM"))]
+    has_h = any((ln[76:78].strip() or ln[12:16].strip()[:1]) == "H" for ln in rows)
+    out, seen = [], set()
+    for ln in rows:
+        resname, resnr, name = ln[17:21].strip(), int(ln[22:26]), ln[12:16].strip()
+        xyz = tuple(float(ln[30 + 8 * k:38 + 8 * k]) / 10 for k in range(3))
+        key = (ln[21], ln[22:27])
+        first = key not in seen
+        seen.add(key)
+        if resname in ("HOH", "WAT"):
+            out += [(resnr, "SOL", n, q, (xyz[0] + 0.01 * j, xyz[1], xyz[2]))
+                    for j, (n, q) in enumerate((("OW", -0.834), ("HW1", 0.417),
+                                                ("HW2", 0.417)))]
+            continue
+        out.append((resnr, resname, name,
+                    float(RESIDUE_CHARGE.get(resname, 0)) if first else 0.0, xyz))
+        if not has_h:
+            out.append((resnr, resname, ("H" + name)[:4], 0.0, (xyz[0] + 0.1, xyz[1], xyz[2])))
+    return out
+
+
 def gro_atoms(path, default):
     """The atom count on a .gro's second line; the default for anything else (a .tpr)."""
     try:
@@ -628,6 +654,73 @@ def mock_genrestr():
     return 0
 
 
+def preprocess(path, defined, search, out, depth=0):
+    """The topology as grompp -pp writes it: every #include inlined (beside the file that
+    names it, then each -I path, then the force-field library), every conditional decided
+    by the defines, every # line gone, comments kept
+    (tests/fixtures/gromacs/grompp_pp_trpcage_posres.top). Returns the include it could
+    not find, or None."""
+    stack = []
+    for raw in open(path, errors="replace"):
+        line = raw.rstrip("\n")
+        words = line.split()
+        on = all(stack)
+        if words and words[0] == "#include":
+            if not on:
+                continue
+            name = words[1].strip('"<>')
+            found = next((os.path.join(d, name) for d in (os.path.dirname(path), *search)
+                          if os.path.isfile(os.path.join(d, name))), None)
+            if found is None:
+                return name
+            missing = preprocess(found, defined, search, out, depth + 1) if depth < 20 \
+                else None
+            if missing:
+                return missing
+            continue
+        if words and words[0].startswith("#"):
+            directive, name = words[0], (words[1] if len(words) > 1 else "")
+            if directive == "#ifdef":
+                stack.append(name in defined)
+            elif directive == "#ifndef":
+                stack.append(name not in defined)
+            elif directive == "#else" and stack:
+                stack[-1] = not stack[-1]
+            elif directive == "#endif" and stack:
+                stack.pop()
+            elif directive == "#define" and on:
+                defined.add(name)
+            elif directive == "#undef" and on:
+                defined.discard(name)
+            continue
+        if on:
+            out.append(line)
+    return None
+
+
+def laid_out_atoms(lines):
+    """The atoms the preprocessed topology's [ molecules ] lays out; None when it lays out
+    none, or a molecule in it has no definition."""
+    sizes, rows, section, mol = {}, [], None, None
+    for ln in lines:
+        body = ln.split(";")[0].strip()
+        if not body:
+            continue
+        if body.startswith("["):
+            section = body.strip("[] ").lower()
+            continue
+        cols = body.split()
+        if section == "moleculetype":
+            mol = cols[0]
+        elif section == "atoms" and mol:
+            sizes[mol] = sizes.get(mol, 0) + 1
+        elif section == "molecules" and len(cols) >= 2 and cols[1].isdigit():
+            rows.append((cols[0], int(cols[1])))
+    if not rows or any(name not in sizes for name, _ in rows):
+        return None
+    return sum(sizes[name] * n for name, n in rows)
+
+
 def main():
     if "--version" in sys.argv:
         print("GROMACS version:    2024.2-mock")
@@ -663,17 +756,39 @@ def main():
                 return 1
         n_atoms, charge, n_res = pdb_protein(src) if src and src.endswith(".pdb") \
             else (22, 0.0, 1)
-        write_gro(arg_after("-o"), n_atoms)
-        marker = f"; MOCK_NET_CHARGE {charge:+.0f}\n" if charge else ""
         ff, water = arg_after("-ff", "amber99sb-ildn"), arg_after("-water", "tip3p")
+        if src and src.endswith(".pdb"):
+            # the gro and the topology lay out the same atoms, as pdb2gmx writes them;
+            # crystal waters kept come after the polymer, as the water model's molecule
+            atoms = pdb2gmx_atoms(src)
+            polymer = [a for a in atoms if a[1] != "SOL"]
+            ordered = polymer + [a for a in atoms if a[1] == "SOL"]
+            n_atoms = len(ordered)
+            write_gro_rows(arg_after("-o"), "Mock system", [
+                f"{r % 100000:5d}{rn:<5s}{an:>5s}{(i + 1) % 100000:5d}"
+                f"{x:8.3f}{y:8.3f}{z:8.3f}"
+                for i, (r, rn, an, _, (x, y, z)) in enumerate(ordered)],
+                (2.5, 2.5, 2.5))
+            body = "[ atoms ]\n" + "".join(
+                f"{i + 1:6d} {'CT':>4s} {r:5d} {rn:>5s} {an:>5s} {i + 1:5d} {q:8.4f} 12.01\n"
+                for i, (r, rn, an, q, _) in enumerate(polymer))
+        else:
+            write_gro(arg_after("-o"), n_atoms)
+            body = ""
+        marker = f"; MOCK_NET_CHARGE {charge:+.0f}\n" if charge and not body else ""
         path_write(arg_after("-p"), "; mock topology\n" + marker +
                    f'#include "{ff}.ff/forcefield.itp"\n\n'
-                   "[ moleculetype ]\nProtein_chain_A 3\n\n"
+                   "[ moleculetype ]\nProtein_chain_A 3\n\n" + body + "\n"
+                   + (f'#ifdef POSRES\n#include "{arg_after("-i", "posre.itp")}"\n#endif\n\n'
+                      if body else "") +
                    f'; Include water topology\n#include "{ff}.ff/{water}.itp"\n\n'
                    f'; Include topology for ions\n#include "{ff}.ff/ions.itp"\n\n'
                    "[ system ]\nMock\n\n[ molecules ]\nProtein_chain_A 1\n"
-                   # crystal waters kept after the polymer, as the water model's molecule
                    + (f"SOL {kept_waters(src)}\n" if kept_waters(src) else ""))
+        if body:  # its heavy atoms restrained, as pdb2gmx -i writes them
+            heavy = [i + 1 for i, a in enumerate(polymer) if not a[2].startswith("H")]
+            path_write(arg_after("-i", "posre.itp"), "[ position_restraints ]\n" + "".join(
+                f"{i:6d}     1  1000  1000  1000\n" for i in heavy))
         # each chain's total as it is processed; over the system when there are several
         decided = pdb2gmx_decisions(src) if src and src.endswith(".pdb") else []
         print("\n".join(decided))
@@ -793,6 +908,34 @@ def main():
                 key, eq, value = ln.split(";")[0].partition("=")
                 if eq:
                     mdp[key.strip().lower().replace("_", "-")] = value.split()
+        if arg_after("-p") and os.path.exists(arg_after("-p")):
+            # the topology preprocessed under the mdp's define and include, as grompp reads
+            # it (-pp writes it out); a missing include and a count the coordinates do not
+            # match are fatal (tests/fixtures/gromacs/grompp_{include_missing,
+            # coordinate_count}.err)
+            prefix = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            search = [w[2:] for w in mdp.get("include", []) if w.startswith("-I")]
+            search.append(os.path.join(prefix, "share", "gromacs", "top"))
+            defined = {w[2:].split("=", 1)[0] for w in mdp.get("define", [])
+                       if w.startswith("-D")}
+            lines = []
+            missing = preprocess(arg_after("-p"), defined, search, lines)
+            if "-pp" in sys.argv:
+                path_write(arg_after("-pp"), "\n".join(lines) + "\n")
+            if missing:
+                sys.stderr.write(f"Fatal error:\nTopology include file \"{missing}\" not "
+                                 "found\n" + FATAL_FOOTER)
+                return 1
+            want, conf = laid_out_atoms(lines), arg_after("-c")
+            if want is not None and conf and os.path.exists(conf):
+                have = gro_atoms(conf, want)
+                if have != want:
+                    sys.stderr.write(
+                        "Fatal error:\nnumber of coordinates in coordinate file\n"
+                        f"({os.path.basename(conf)},\n{have:7d})\n             does not "
+                        f"match topology ({os.path.basename(arg_after('-p'))}, {want})\n"
+                        + FATAL_FOOTER)
+                    return 1
         if mdp.get("tcoupl", ["no"])[0].lower() not in ("no", "") and not mdp.get("tc-grps"):
             sys.stderr.write(
                 "Fatal error:\n"

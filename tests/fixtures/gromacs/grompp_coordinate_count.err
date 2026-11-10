@@ -1,0 +1,17 @@
+-------------------------------------------------------
+Program:     gmx grompp, version 2021.6
+Source file: src/gromacs/gmxpreprocess/grompp.cpp (line 681)
+
+Fatal error:
+number of coordinates in coordinate file
+(system.gro,
+7771)
+             does not match topology (system.top, 7768)
+
+For more information and tips for troubleshooting, please check the GROMACS
+website at http://www.gromacs.org/Documentation/Errors
+-------------------------------------------------------
+application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0
+[unset]: PMIU_write error; fd=-1 buf=:cmd=abort exitcode=1 message=application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0
+:
+system msg for write_line failure : Bad file descriptor

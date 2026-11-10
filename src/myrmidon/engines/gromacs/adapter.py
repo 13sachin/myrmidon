@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from myrmidon.engines.gromacs import build, layout, ligand, mdp, parse, run, system
+from myrmidon.engines.gromacs import build, layout, ligand, manifest, mdp, parse, run, system
 from myrmidon.engines.gromacs.batch import collect_minimized
 from myrmidon.engines.gromacs.collect import collect_run, diagnose_log
 from myrmidon.engines.gromacs.collect import run_progress as mdrun_progress
@@ -59,6 +59,7 @@ ADAPTER = EngineAdapter(
     file_kinds=("topology", "index", "structure"),
     system_facts=_system_facts,
     system_parts=_system_parts,
+    system_manifest=manifest.system_manifest,
     renders=("mdp",),
     render=lambda values, origin, header: mdp.render_mdp(values, origin, header),
     reads_key=lambda key: not key.startswith("&"),

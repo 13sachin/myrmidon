@@ -481,7 +481,7 @@ SOLVATED = {"forcefield": "amber99sb-ildn", "water": "tip3p", "box_type": "cubic
 # (what is built, the steps it completes, the finding it stops on). The excerpt's polymer
 # is neutral, so ions come only with salt; crystal waters kept beside a ligand stay apart
 # from the bulk water ions replace; a second chain's charge is the system's too; a system
-# already solvated takes no second shell, and one whose charge is not read is neutralised.
+# already solvated takes no second shell, and one brought charged is neutralised.
 BUILDS = [
     ("apo", {}, ["pdb2gmx", "editconf", "solvate", "index"], None),
     ("apo", {"concentration_mol_l": 0.15},
@@ -496,7 +496,7 @@ BUILDS = [
     ("two chains", {}, ["pdb2gmx", "editconf", "solvate", "genion", "index"], None),
     ("presolvated", {"solvate": False}, ["genion", "index"], None),
     ("dry topology", {"water": "tip3p", "box_type": "cubic", "distance_nm": 1.0},
-     ["editconf", "solvate", "genion", "index"], None),
+     ["editconf", "solvate", "index"], None),
     ("presolvated", {"water": "tip3p"}, [], "SOLVATE_ALREADY_SOLVATED"),
     ("apo", {"forcefield": "charmm27", "concentration_mol_l": 0.15},
      ["pdb2gmx", "editconf", "solvate"], "BUILD_IONS_UNRESOLVED"),
@@ -512,7 +512,7 @@ def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
     call = {"structure": protein, **SOLVATED}
     if system in ("complex", "holo"):
         call["ligands"] = [ligand]
-    elif system == "two chains":  # a neutral chain A, and chain B of charge +2
+    elif system in ("two chains", "presolvated"):  # a neutral chain A, and chain B of +2
         lines = [ln for ln in ws.resolve(protein).read_text().splitlines()
                  if ln.startswith("ATOM")]
         lines += ["TER"] + [ln[:21] + "B" + ln[22:] for ln in (
@@ -522,8 +522,8 @@ def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
         call["structure"] = ws.relpath(two)
     elif system == "small molecule":
         call = {**SOLVATED, "ligands": [ligand]}
-    elif system == "presolvated":
-        first = REGISTRY.call("system_build", ws_ctx, call)
+    if system == "presolvated":  # solvated, its charge left for this build
+        first = REGISTRY.call("system_build", ws_ctx, {**call, "neutralize": False})
         call = {"structure": first.structure, "topology": first.topology}
     elif system == "dry topology":  # a topology brought without its water model
         prep = REGISTRY.call("gmx_pdb2gmx", ws_ctx, {"structure": protein, **{
@@ -548,6 +548,21 @@ def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
     if not obs.ok:
         return
     assert [a.role for a in obs.artifacts[:3]] == ["structure", "topology", "index"]
+    # the built system's manifest: every atom in a component, the structure's atoms the
+    # topology's, the deposit's residues where the polymer is the one selected, crystal
+    # waters a population apart from the bulk, each restraint switch with what it holds
+    manifest = obs.manifest
+    assert (manifest["status"], manifest["correspondence"]["structure"]) == (
+        "resolved", "verified")
+    assert sum(c["atoms"] for c in manifest["components"]) == obs.n_atoms
+    assert manifest["correspondence"]["deposit"] == (
+        "absent" if system == "small molecule" else "unresolved" if system in (
+            "two chains", "presolvated") else "verified")
+    waters = [c for c in manifest["components"] if c["kind"] == "solvent"]
+    assert len(waters) == (2 if system in ("pocket waters", "holo") else 1 if waters else 0)
+    if system in ("complex", "holo", "small molecule"):
+        assert manifest["groups"]["ligand"] == ["JZ4#1"]
+        assert manifest["coverage"]["gromacs:define:POSRES_JZ4"]["atoms"] == {"JZ4": 10}
     groups = dict(ndx_groups(ws.resolve(obs.index).read_text()))
     top = ws.resolve(obs.topology).read_text()
     if "solvate" in steps or system == "presolvated":
@@ -1099,3 +1114,148 @@ def test_a_run_stopped_at_its_walltime_measures_the_pace_its_retry_is_sized_from
         assert pace is None
     else:
         assert (pace.atoms, pace.cores, round(pace.ns_per_day, 2)) == (33506, 48, ns_per_day)
+
+
+LIG_ITP = """[ moleculetype ]
+LIG 3
+[ atoms ]
+#ifdef ALT
+1 c3 1 LIG C1 1 -0.2 12
+#else
+1 c3 1 LIG C1 1 0.1 12
+#endif
+2 c3 1 LIG C2 2 0.0 12
+3 c3 1 LIG C3 3 0.0 12
+"""
+MANIFEST_TOP = """#include "amber99sb-ildn.ff/forcefield.itp"
+#include "lig.itp"
+#ifdef POSRES_LIG
+#include "posre_lig.itp"
+#endif
+#include "amber99sb-ildn.ff/tip3p.itp"
+[ system ]
+x
+[ molecules ]
+LIG 2
+SOL 2
+"""
+_ROWS = [(1, "LIG", "C1"), (1, "LIG", "C2"), (1, "LIG", "C3"), (2, "LIG", "C1"),
+         (2, "LIG", "C2"), (2, "LIG", "C3"), (3, "SOL", "OW"), (3, "SOL", "HW1"),
+         (3, "SOL", "HW2"), (4, "SOL", "OW"), (4, "SOL", "HW1"), (4, "SOL", "HW2")]
+
+
+def _manifest_system(stage, rows=_ROWS, top=MANIFEST_TOP):
+    (stage / "lig.itp").write_text(LIG_ITP)
+    (stage / "posre_lig.itp").write_text("[ position_restraints ]\n1 1 1000 1000 1000\n")
+    (stage / "topol.top").write_text(top)
+    (stage / "conf.gro").write_text("x\n" + f"{len(rows):5d}\n" + "".join(
+        f"{r:5d}{rn:<5s}{an:>5s}{i + 1:5d}{0.1 * i:8.3f}{0.2:8.3f}{0.3:8.3f}\n"
+        for i, (r, rn, an) in enumerate(rows)) + "   2.0 2.0 2.0\n")
+    return {"topology": stage / "topol.top", "structure": stage / "conf.gro"}
+
+
+# (what changes after the manifest is written, whether it is reused): it holds while every
+# file it was read from hashes the same under the same context, inactive restraint includes
+# and the deposit's residue map among them; a corrupt one, or one of another schema, is
+# produced again, to the same digest when nothing it reads has changed
+MANIFEST_REUSE = [
+    (None, True),
+    ("included itp", False),
+    ("inactive restraint include", False),
+    ("residue map", False),
+    ("defines", False),
+    ("include path resolves another source", False),
+    ("corrupt", False),
+    ("other schema", False),
+]
+
+
+@pytest.mark.parametrize("change,reused", MANIFEST_REUSE)
+def test_a_systems_manifest_is_reused_only_while_what_it_was_read_from_holds(
+        ws_ctx, change, reused):
+    import json
+
+    from myrmidon.core.manifest import Context
+    from myrmidon.engines.facts import manifest_location, system_manifest
+    from myrmidon.engines.structure import RESIDUE_MAP_FILE
+
+    stage = ws_ctx.workspace.stage("input")
+    files = _manifest_system(stage)
+    first = system_manifest(ws_ctx, files)
+    where = manifest_location(ws_ctx.workspace, files["topology"])
+    assert where == stage / "topol.top.system.json" and where.is_file()
+    assert first.status == "resolved" and first.closure_verified
+    context = None
+    if change == "included itp":
+        (stage / "lig.itp").write_text(LIG_ITP.replace("0.0 12", "0.00 12", 1))
+    elif change == "inactive restraint include":
+        (stage / "posre_lig.itp").write_text("[ position_restraints ]\n2 1 1000 1000 1000\n")
+    elif change == "residue map":
+        (ws_ctx.workspace.root / RESIDUE_MAP_FILE).write_text(json.dumps({"1": "A:LIG1"}))
+    elif change == "defines":
+        context = Context(defines=["-DALT"])
+    elif change == "include path resolves another source":
+        other = stage / "other"
+        other.mkdir()
+        (other / "lig.itp").write_text(LIG_ITP)
+        (stage / "lig.itp").unlink()
+        context = Context(include_paths=[str(other)])
+    elif change == "corrupt":
+        where.write_text(where.read_text()[:-40])
+    elif change == "other schema":
+        where.write_text(where.read_text().replace('"schema_version": 1', '"schema_version": 0'))
+    held = where.read_bytes()
+    again = system_manifest(ws_ctx, files, context)
+    assert (where.read_bytes() == held) is reused
+    # the same inputs read the same way are the same manifest, whether reused or not
+    assert (again.digest == first.digest) is (change in (None, "corrupt", "other schema"))
+    if change == "defines":  # the supplied context and the parameters it selects
+        assert again.context.defines == ["-DALT"] and again.n_atoms == first.n_atoms
+        assert again.templates["LIG"][0].charge == -0.2
+    assert system_manifest(ws_ctx, files, context).model_dump() == again.model_dump()
+
+
+# (the system, what the manifest states): identical ligands are distinct components; a
+# restraint switch covers each copy; an include grompp cannot find and a count the
+# coordinates do not match are grompp's findings, with no ranges; atom names that differ
+# leave the structure's correspondence unresolved even though grompp ran
+MANIFEST_STATES = [
+    ("two ligands", {"components": ["LIG#1", "LIG#2", "SOL#1-2"],
+                     "posres": ["LIG#1", "LIG#2"], "structure": "verified"}),
+    ("missing include", {"components": [], "finding": "GROMPP_FATAL"}),
+    ("count mismatch", {"components": [], "finding": "GROMPP_FATAL"}),
+    ("names differ", {"components": ["LIG#1", "LIG#2", "SOL#1-2"],
+                      "structure": "unresolved"}),
+]
+
+
+@pytest.mark.parametrize("system,states", MANIFEST_STATES)
+def test_what_a_systems_manifest_states(ws_ctx, system, states):
+    from myrmidon.engines.facts import system_manifest
+    from myrmidon.engines.gromacs.run import grompp_errors
+
+    stage = ws_ctx.workspace.stage("input")
+    rows, top = _ROWS, MANIFEST_TOP
+    if system == "missing include":
+        top = top.replace('"lig.itp"', '"absent.itp"')
+    elif system == "count mismatch":
+        rows = _ROWS[:-3]
+    elif system == "names differ":
+        rows = [(1, "LIG", "CX"), *_ROWS[1:]]
+    made = system_manifest(ws_ctx, _manifest_system(stage, rows, top))
+    assert [c.id for c in made.components] == states["components"]
+    if "finding" in states:
+        assert made.status == "unresolved" and made.n_atoms == 0
+        fixture = {"missing include": "grompp_include_missing.err",
+                   "count mismatch": "grompp_coordinate_count.err"}[system]
+        assert grompp_errors((GMX_FIXTURES / fixture).read_text())[0].id == states["finding"]
+        return
+    assert made.correspondence["structure"].status == states["structure"]
+    assert (made.status == "resolved") is (states["structure"] == "verified")
+    if "posres" in states:
+        cover = made.capabilities["gromacs:define:POSRES_LIG"]
+        assert cover.context.defines == ["-DPOSRES_LIG"]
+        assert [(c.molecule, c.atoms, c.components) for c in cover.coverage] == [
+            ("LIG", [1], states["posres"])]
+        assert [made.atom(o)[0] for o in (1, 4, 7, 12)] == ["LIG#1", "LIG#2", "SOL#1",
+                                                             "SOL#2"]

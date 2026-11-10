@@ -1,0 +1,14 @@
+-------------------------------------------------------
+Program:     gmx grompp, version 2021.6
+Source file: src/gromacs/gmxpreprocess/gmxcpp.cpp (line 298)
+
+Fatal error:
+Topology include file "NOPE.itp" not found
+
+For more information and tips for troubleshooting, please check the GROMACS
+website at http://www.gromacs.org/Documentation/Errors
+-------------------------------------------------------
+application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0
+[unset]: PMIU_write error; fd=-1 buf=:cmd=abort exitcode=1 message=application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0
+:
+system msg for write_line failure : Bad file descriptor
