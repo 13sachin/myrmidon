@@ -377,3 +377,38 @@ def test_the_published_schema_admits_the_spellings_the_registry_reads(tool, args
     if tool == "mandate_write":
         array = model.model_json_schema()["properties"]["questions"]["anyOf"][0]
         assert array["maxItems"] == 3
+
+
+class _Staged(BaseModel):
+    simulated: str
+    real: str
+    target: str
+
+
+def test_a_real_file_a_synthetic_call_copied_stays_real(ws_ctx):
+    """A call on a simulated run's file that also stages a real one: what reads the staged
+    copy reads real bytes."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.contracts import Contract
+
+    registry = _copier()
+
+    @tool("stage_beside", description="s", registry=registry,
+          contract=Contract(consumes={"simulated": "data", "real": "data"}))
+    def stage_beside(ctx, params: _Staged) -> Observation:
+        root = ctx.workspace.root
+        (root / params.target).write_text((root / params.real).read_text())
+        return Observation(ok=True, summary="staged", artifacts=[
+            ArtifactRef.from_path(root / params.target, "data", root=root)])
+
+    simulated = _planted(ws_ctx, True)
+    real = ws_ctx.workspace.stage("input") / "real.dat"
+    real.write_text("measured\n")
+    staged = registry.call("stage_beside", ws_ctx, {
+        "simulated": simulated, "real": ws_ctx.workspace.relpath(real),
+        "target": "01_run/staged.dat"})
+    read = registry.call("copy_file", ws_ctx, {"source": "01_run/staged.dat",
+                                               "target": "01_run/again.dat"})
+    ledger = ws_ctx.workspace.ledger
+    assert (ledger.get(staged.provenance_id).synthetic, read.ok,
+            ledger.get(read.provenance_id).synthetic) == (True, True, False)

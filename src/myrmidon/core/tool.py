@@ -463,7 +463,7 @@ class ToolRegistry:
 
 def _synthetic(workspace, inputs: list[ArtifactRef], outputs: list[ArtifactRef]) -> bool:
     """Whether a call read or wrote a file a simulated run wrote (its sidecar says so), or
-    read one a synthetic call wrote."""
+    read, at its path and in its bytes, one a synthetic call wrote."""
     for ref in (*inputs, *outputs):
         path = workspace.root / ref.path
         try:
@@ -472,7 +472,7 @@ def _synthetic(workspace, inputs: list[ArtifactRef], outputs: list[ArtifactRef])
                 return True
         except (OSError, ValueError, AttributeError):
             continue
-    return bool(inputs) and bool({ref.sha256 for ref in inputs}
+    return bool(inputs) and bool({(ref.path, ref.sha256) for ref in inputs}
                                  & workspace.ledger.synthetic_outputs())
 
 
