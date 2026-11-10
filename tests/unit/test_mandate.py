@@ -700,6 +700,12 @@ WRITTEN = [
     ({"subsystems": {}}, lambda m, o: o.facts and (
         m.system.subsystems["ligand"].resnames, m.system.subsystems["protein"].molecules,
         m.system.hamiltonian.mm) == (["JZ4"], ["Protein_chain_A"], "amber")),
+    # the system's manifest beside it: its components, and what each restraint switch holds
+    ({}, lambda m, o: (
+        [c["id"] for c in o.manifest["components"]], o.manifest["groups"]["ligand"],
+        o.manifest["coverage"]["gromacs:define:POSRES_LIG"]["atoms"],
+        o.manifest["correspondence"]["structure"]) == (
+            ["Protein_chain_A#1", "JZ4#1"], ["JZ4#1"], {"JZ4": 1}, "verified")),
     *(({"subsystems": {**SUBSYSTEMS, "protein": {**SUBSYSTEMS["protein"], "resid": given}}},
        lambda m, o, selects=selects: _protein_selection(m) == selects)
       for given, selects in ((["1-163"], "protein and resid 1:163"),

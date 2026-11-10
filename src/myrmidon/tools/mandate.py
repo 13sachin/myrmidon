@@ -368,6 +368,18 @@ def _topology_parts(ctx: ToolContext, mandate: mandates.Mandate) -> dict[str, di
     return system_parts(files, data_dir_of(ctx.engines))
 
 
+def _manifest_view(ctx: ToolContext, mandate: mandates.Mandate) -> dict | None:
+    """The manifest of the mandate's system files (engines/facts.system_manifest), as an
+    observation shows it: its components, groups and restraint coverage, under the context
+    it was read with; None when no engine publishes one for them."""
+    from myrmidon.engines.facts import system_manifest
+
+    files = {f.kind: ctx.workspace.resolve(f.path) for f in mandate.system.files
+             if ctx.workspace.resolve(f.path).is_file()}
+    made = system_manifest(ctx, files)
+    return made.view() if made is not None else None
+
+
 def _read_system(ctx: ToolContext, mandate: mandates.Mandate, params: MandateWriteParams,
                  facts: dict, parts: dict[str, dict]) -> str:
     """What the mandate leaves unstated of the system, read from its files into it: the
@@ -728,6 +740,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     obs.findings = [*(Finding(id="MANDATE_NOTE", message=m) for m in comp.notes),
                     *(Finding(id="MANDATE_SUBSYSTEM_NOTE", message=m) for m in subsystem_notes)]
     obs.facts = [read] if read else []  # what was read from the system, to confirm
+    obs.manifest = _manifest_view(ctx, mandate)
     # the model wrote it; the researcher reads it rendered, and the approval's receipt, the
     # digest, is theirs: it stays on the record, not in what the model is shown to say
     obs.quiet = {"text", "digest"}
