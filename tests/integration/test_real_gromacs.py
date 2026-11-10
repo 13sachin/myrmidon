@@ -78,6 +78,26 @@ def wait_job(ctx, job_id, timeout=None):
     raise AssertionError(f"{job_id} did not finish within {timeout}s")
 
 
+def assert_the_manifest_is_the_run_inputs(ctx, structure, topology, tpr):
+    """The system's manifest, read from grompp's own preprocessing, holds the atoms the
+    compiled run input holds, ordinal by ordinal: name, molecule and partial charge."""
+    import MDAnalysis as mda
+
+    from myrmidon.engines.facts import system_manifest
+
+    ws = ctx.workspace
+    manifest = system_manifest(ctx, {"topology": ws.resolve(topology),
+                                     "structure": ws.resolve(structure)})
+    assert (manifest.status, manifest.closure_verified) == ("resolved", True), manifest.findings
+    assert manifest.correspondence["structure"].status == "verified"
+    u = mda.Universe(str(ws.resolve(tpr)))
+    assert len(u.atoms) == manifest.n_atoms
+    for atom in u.atoms:
+        cid, held = manifest.atom(atom.index + 1)
+        assert (held.name, cid.rsplit("#", 1)[0]) == (atom.name, atom.moltype)
+        assert held.charge == pytest.approx(atom.charge, abs=1e-4)
+
+
 def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
     ctx = real_ctx
     call(ctx, "study_create", name="1l2y-nvt", description="integration test")
@@ -123,7 +143,9 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
         structure=art(ionized, "structure"), topology=art(ionized, "topology"))
 
     # --- energy minimization, then NVT from the structure it leaves ---
-    call(ctx, "stage_prepare", stage="em")
+    em = call(ctx, "stage_prepare", stage="em")
+    assert_the_manifest_is_the_run_inputs(ctx, art(ionized, "structure"),
+                                          art(ionized, "topology"), em.files["tpr"])
     em_job = call(ctx, "stage_run", stage="em")
     em_done = wait_job(ctx, em_job.job_id)
     assert em_done.state == "COMPLETED", em_done.summary
@@ -233,3 +255,6 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
         structure=built.structure, topology=built.topology)
     prepared = call(ctx, "stage_prepare", stage="em")
     assert "tpr" in prepared.files
+    assert built.manifest["status"] == "resolved"
+    assert_the_manifest_is_the_run_inputs(ctx, built.structure, built.topology,
+                                          prepared.files["tpr"])
