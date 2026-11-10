@@ -102,3 +102,35 @@ def test_grompp_writes_what_the_run_input_holds_beside_it(ws_ctx, engine):
     held = json.loads(tpr.with_name("run.tpr.myrmidon.json").read_text())["run_input"]
     assert {k: v for k, v in held.items() if k != "sha256"} == {
         "integrator": "md", "dt": "0.001", "nsteps": "0", "init-step": "0", "natoms": "1528"}
+
+
+@pytest.fixture
+def restrained(ws_ctx, engine):
+    """An mdp switching position restraints on, and no reference structure named."""
+    stage = ws_ctx.workspace.stage("run")
+    (stage / "nvt.mdp").write_text("integrator = md\ndefine = -DPOSRES\n")
+    return replace(ws_ctx, process=engine), stage
+
+
+def _compile(ctx, stage):
+    return grompp(ctx, stage / "nvt.mdp", ACETONE / "acetone_equilibrated.gro",
+                  ACETONE / "acetone_equilibrated.top", None, None, stage / "nvt.tpr", stage)
+
+
+def test_restraints_with_no_reference_hold_atoms_where_the_run_starts(restrained, engine):
+    ctx, stage = restrained
+    engine.answer("gromacs", "grompp", writes={"-o": "run input\n"})
+    made = _compile(ctx, stage)
+    (sent,) = engine.argv("gromacs", "grompp")
+    assert (sent[sent.index("-r") + 1], [(f.id, f.severity) for f in made.findings]) == (
+        str(ACETONE / "acetone_equilibrated.gro"),
+        [("GROMPP_RESTRAINT_REFERENCE_DEFAULTED", "info")])
+
+
+def test_a_failed_compile_is_refused_on_grompps_error_not_on_the_reference_note(
+        restrained, engine):
+    ctx, stage = restrained
+    engine.answer("gromacs", "grompp", returncode=1,
+                  stderr=(GMX / "grompp_include_missing.err").read_text())
+    made = _compile(ctx, stage)
+    assert (made.ok, made.error.code) == (False, "GROMPP_FATAL")

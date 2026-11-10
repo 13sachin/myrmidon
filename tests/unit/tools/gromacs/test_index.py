@@ -83,3 +83,25 @@ def test_restraints_on_a_layout_that_cannot_be_followed_are_written_unchecked(
     restrained = _genrestr(restraining, "2")
     assert (restrained.ok, [f.id for f in restrained.findings]) == (
         True, ["GENRESTR_LAYOUT_UNKNOWN"])
+
+
+def _make_ndx(ctx, commands):
+    return REGISTRY.call("gmx_make_ndx", ctx, {"structure": "01_input/conf.gro",
+                                               "commands": commands, "output": "index.ndx"})
+
+
+def test_a_name_the_default_groups_repeat_for_one_set_of_atoms_is_not_a_finding(
+        restraining, engine):
+    """The defaults name OAC and NA twice each (make_ndx_renamed_solute.ndx)."""
+    engine.answer("gromacs", "make_ndx", stdout=(GMX / "make_ndx_renamed_solute.out").read_text(),
+                  writes={"-o": GMX / "make_ndx_renamed_solute.ndx"})
+    made = _make_ndx(restraining, ["name 1 Solute"])
+    assert (made.ok, made.findings) == (True, [])
+
+
+def test_a_name_two_groups_of_other_atoms_share_is_a_finding(restraining, engine):
+    """GROMACS matches the name whatever its case: water and Water are one name."""
+    engine.answer("gromacs", "make_ndx", stdout=(GMX / "make_ndx_renamed_water.out").read_text(),
+                  writes={"-o": GMX / "make_ndx_renamed_water.ndx"})
+    made = _make_ndx(restraining, ["name 1 water"])
+    assert [f.id for f in made.findings] == ["NDX_GROUP_NAME_REPEATED"]

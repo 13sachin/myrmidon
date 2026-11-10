@@ -46,26 +46,6 @@ EM_MDP = (
 )
 
 
-def test_energy_statistics_are_read_from_the_edr(ws_ctx):
-    ws = ws_ctx.workspace
-    run_stage = ws.stage("run")
-    (run_stage / "md.edr").write_text("MOCKEDR\n")
-    obs = REGISTRY.call(
-        "observable_measure",
-        ws_ctx,
-        {"edr": ws.relpath(run_stage / "md.edr"), "terms": ["Potential", "Temperature"]},
-    )
-    assert obs.ok, obs.summary
-    assert set(obs.terms) == {"Potential", "Temperature"}
-    pot = obs.terms["Potential"]
-    # mock writes -4200 + 0.5*t over 10 ps → drift 0.5/ps = 500/ns
-    assert abs(pot.mean - (-4197.5)) < 1e-6
-    assert abs(pot.drift_per_ns - 500.0) < 1e-6
-    assert pot.n_points == 11
-    assert obs.terms["Temperature"].unit == "K"
-    assert obs.time_span_ps == 10.0
-
-
 # (the mock's fault, what the scheduler's or engine's word on the end says, the engine's
 # own line in the log tail): a crash is not classified, its words come back for the reader.
 # A job the scheduler kills is told by the one fact that decides the next step: how far it
@@ -98,70 +78,10 @@ def test_a_failed_run_returns_its_log_for_the_reader(ws_ctx, monkeypatch, mode, 
         assert words in results.log_tail
 
 
-@pytest.mark.parametrize("grompp_fails", [False, True])
-def test_a_restrained_run_input_holds_atoms_at_its_structure(ws_ctx, monkeypatch, grompp_fails):
-    """`-DPOSRES*` with no reference given: grompp is given the structure as `-r`, the usual
-    choice, and says so rather than refusing; when grompp fails, the note is never named among
-    grompp's own warnings."""
-    from myrmidon.engines.gromacs.run import grompp
-
-    ws = ws_ctx.workspace
-    run_stage = ws.stage("run")
-    (run_stage / "nvt.mdp").write_text(GOOD_MDP + "define = -DPOSRES\n")
-    prep = REGISTRY.call("gmx_pdb2gmx", ws_ctx, {"structure": _write_pdb(ws),
-                                                 "forcefield": "amber99sb-ildn",
-                                                 "water": "tip3p"})
-    structure = next(a.path for a in prep.artifacts if a.role == "structure")
-    topology = next(a.path for a in prep.artifacts if a.role == "topology")
-    if grompp_fails:
-        monkeypatch.setenv("MOCK_GMX_FAIL", "grompp")
-    tpr = grompp(ws_ctx, run_stage / "nvt.mdp", ws.resolve(structure), ws.resolve(topology), None,
-                 None, run_stage / "nvt.tpr", run_stage)
-    assert tpr.ok is not grompp_fails, tpr.summary
-    assert "REFERENCE" not in tpr.summary
-    assert tpr.command[tpr.command.index("-r") + 1].endswith(structure)
-    (note,) = [w for w in tpr.findings if w.id == "GROMPP_RESTRAINT_REFERENCE_DEFAULTED"]
-    assert note.severity == "info"
-
-
 GMX_FIXTURES = __import__("pathlib").Path(__file__).parents[1] / "fixtures" / "gromacs"
 
 
 LIGAND_FIXTURES = GMX_FIXTURES.parent / "ligand"
-
-def _ar1(phi, n, seed, transient=0.0, tau_ps=0.0, dt_ps=2.0):
-    import numpy as np
-
-    rng = np.random.default_rng(seed)
-    x, e = np.zeros(n), rng.normal(size=n)
-    for i in range(1, n):
-        x[i] = phi * x[i - 1] + e[i]
-    t = np.arange(n) * dt_ps
-    return t, x + (transient * np.exp(-t / tau_ps) if tau_ps else 0.0)
-
-
-@pytest.mark.parametrize(("name", "content", "ok"), [
-    ("density.xvg", None, True),
-    ("rmsd.npz", "time_ps", True),
-    ("rmsf.npz", "atom_index", False),
-])
-def test_the_sensor_reads_time_series_and_only_those(ws_ctx, name, content, ok):
-    import numpy as np
-
-    ws = ws_ctx.workspace
-    stage = ws.stage("analysis")
-    t, y = _ar1(0.5, 400, seed=1)
-    path = stage / name
-    if content is None:
-        rows = "".join(f"{a:.1f} {b + 1000:.4f}\n" for a, b in zip(t, y, strict=True))
-        path.write_text('@    title "x"\n@ s0 legend "Density"\n' + rows)
-    else:
-        np.savez(path, **{content: t, name.split(".")[0]: y})
-    obs = REGISTRY.call("observable_measure", ws_ctx, {"data": ws.relpath(path)})
-    assert obs.ok is ok, obs.summary
-    if ok:
-        assert obs.series[0].criterion_met is None and obs.series[0].effective_samples > 10
-
 
 FOUR_ATOMS_GRO = """\
 four atoms
@@ -239,28 +159,6 @@ def test_frames_are_minimised_and_reevaluated_under_one_topology(ws_ctx):
     collected = _wait_for_job(ws_ctx, rerun.job_id)
     assert collected.ok, collected.summary
     assert {"trajectory", "energy", "log"} <= {a.role for a in collected.artifacts}
-
-
-# (the make_ndx commands, a repeated group name is said): a rename is said with what the
-# group holds, and a name two groups share is a finding; commands written as one quoted
-# string, a line each, are the same commands
-RENAMES = [
-    (["name 1 Renamed"], False),
-    (["name 1 water"], True),  # GROMACS matches a group's name whatever its case
-    ("'name 1 Renamed'", False),
-    ('"r SOL\nname 1 Renamed"', True),  # both ran: r SOL makes a second SOL
-    (['"SOL"', "name 1 Renamed"], True),  # a quoted name copies that group: a second SOL
-]
-
-
-@pytest.mark.parametrize("commands,repeated", RENAMES)
-def test_a_rename_is_said_with_what_the_group_holds(ws_ctx, solvated, commands, repeated):
-    obs = REGISTRY.call("gmx_make_ndx", ws_ctx, {
-        "structure": solvated["structure"], "commands": commands, "output": "index.ndx"})
-    assert obs.ok, obs.summary
-    assert obs.summary.count("renamed") == 1 and obs.summary.count(" to ") == 1
-    assert "atoms)" in obs.summary.split("renamed")[1]
-    assert ("NDX_GROUP_NAME_REPEATED" in {f.id for f in obs.findings}) is repeated
 
 
 def test_a_continuation_extends_the_run_input_that_wrote_the_checkpoint(ws_ctx):

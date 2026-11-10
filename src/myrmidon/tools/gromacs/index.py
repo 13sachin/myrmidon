@@ -161,10 +161,12 @@ def gmx_make_ndx(ctx: ToolContext, params: MakeNdxParams) -> Observation:
             number = int(parts[1])
             if number < len(groups) and groups[number].name == parts[2]:
                 renamed.append(groups[number])
-    seen: dict[str, int] = {}
-    for g in groups:  # GROMACS matches a group's name whatever its case
-        seen[g.name.lower()] = seen.get(g.name.lower(), 0) + 1
-    repeated = sorted({g.name for g in groups if seen[g.name.lower()] > 1})
+    # GROMACS matches a group's name whatever its case; its default groups repeat a name for
+    # one set of atoms (a residue and its molecule), which any of them means alike
+    held: dict[str, set[tuple[int, ...]]] = {}
+    for name, members in ndx_groups(out.read_text()):
+        held.setdefault(name.lower(), set()).add(tuple(members))
+    repeated = sorted({g.name for g in groups if len(held[g.name.lower()]) > 1})
     return Observation(
         ok=True,
         summary=f"index with {len(groups)} groups; made "
@@ -177,8 +179,8 @@ def gmx_make_ndx(ctx: ToolContext, params: MakeNdxParams) -> Observation:
         created=created,
         findings=[*([Finding(
             id="NDX_GROUP_NAME_REPEATED",
-            message="more than one group is named " + ", ".join(repeated) + ": a run "
-            "parameter naming it takes the first, whatever the others hold",
+            message="groups holding different atoms are named " + ", ".join(repeated)
+            + ": a run parameter naming it takes the first, whatever the others hold",
             suggestion="build the index again with one group per name")] if repeated else []),
             *resolution],
     )
