@@ -3,10 +3,11 @@ booked walltime can cover the dynamics or the minimisation it carries."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef, fresh_path
+from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
 from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
@@ -139,8 +140,9 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
     Restraints the mdp switches on hold atoms where the run starts unless told otherwise."""
     from myrmidon.engines.gromacs.common import tail
 
+    mdout = cwd / "mdout.mdp"
     args = ["grompp", "-f", str(mdp), "-c", str(structure), "-p", str(topology),
-            "-o", str(tpr), "-po", str(cwd / "mdout.mdp"), "-maxwarn", str(max_warn)]
+            "-o", str(tpr), "-po", str(mdout), "-maxwarn", str(max_warn)]
     if preprocessed is not None:
         args += ["-pp", str(preprocessed)]
     if index is not None:
@@ -182,6 +184,7 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
                             message=first[0].message if first
                             else f"grompp exited {proc.returncode}", hint=hint),
         )
+    _write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, structure))
     return Observation(
         ok=True,
         summary=f"Run input written: {ctx.workspace.relpath(tpr)}"
@@ -238,16 +241,13 @@ def _held_to_manifest(ctx: ToolContext, out: Observation, tpr: Path, pp: Path,
     """The compiled run input as its preprocessed topology stands to the system's manifest,
     written beside it (``<tpr>.myrmidon.json``); refused when its atoms are not the
     manifest's or its restraints hold other atoms than the stage asks."""
-    import json
-
     from myrmidon.engines.gromacs.restraints import preprocessed_check
 
     record, refused = preprocessed_check(pp.read_text(errors="replace"), system["manifest"],
                                          system.get("restrained"))
     record = {"written_by": "stage_prepare", "preprocessed": ctx.workspace.relpath(pp),
               **record}
-    sidecar = tpr.with_name(tpr.name + ".myrmidon.json")
-    sidecar.write_text(json.dumps(record, indent=1))
+    sidecar = _write_sidecar(tpr, **record)
     out.artifacts.append(ArtifactRef.from_path(sidecar, "provenance", root=ctx.workspace.root))
     if refused:
         code = "RUN_INPUT_LAYOUT" if record["layout"] != "verified" else "RESTRAINT_COVERAGE"
@@ -272,8 +272,51 @@ _TPR_FIELD_RE = re.compile(
 EM_INTEGRATORS = frozenset({"steep", "cg", "l-bfgs"})
 
 
+#: the fields of a run input its booking and its checks read, as ``gmx dump -s`` names them
+TPR_FIELDS = ("nsteps", "dt", "init-step", "integrator", "natoms")
+
+
+def _sidecar(tpr: Path) -> Path:
+    return tpr.with_name(tpr.name + ".myrmidon.json")
+
+
+def _write_sidecar(tpr: Path, **fields) -> Path:
+    """``fields`` written into the run input's sidecar, beside what it already holds."""
+    sidecar = _sidecar(tpr)
+    try:
+        held = json.loads(sidecar.read_text())
+    except (OSError, ValueError):
+        held = {}
+    sidecar.write_text(json.dumps({**held, **fields}, indent=1))
+    return sidecar
+
+
+def compiled_facts(tpr: Path, mdout: Path, structure: Path) -> dict[str, str]:
+    """The :data:`TPR_FIELDS` of a run input as its compile stated them (the mdp grompp
+    processed, the structure's atom count), with the run input's sha256 they hold for."""
+    from myrmidon.engines.gromacs.common import read_gro_info
+    from myrmidon.engines.gromacs.mdp import canonical, parse_mdp_file
+
+    params = parse_mdp_file(mdout) if mdout.is_file() else {}
+    facts = {key: params[canonical(key)] for key in TPR_FIELDS if canonical(key) in params}
+    if structure.suffix == ".gro":
+        facts["natoms"] = str(read_gro_info(structure)[0])
+    elif structure.suffix == ".pdb":
+        facts["natoms"] = str(sum(ln.startswith(("ATOM", "HETATM"))
+                                  for ln in structure.read_text(errors="replace").splitlines()))
+    return {"sha256": sha256_cached(tpr), **facts}
+
+
 def tpr_facts(ctx: ToolContext, tpr) -> dict[str, str]:
-    """What the .tpr says about the run it carries, read with ``gmx dump -s``."""
+    """What the .tpr says about the run it carries: the facts its compile wrote beside it,
+    while the file is the one compiled and they are all there; else read with
+    ``gmx dump -s``."""
+    try:
+        held = json.loads(_sidecar(tpr).read_text()).get("run_input", {})
+    except (OSError, ValueError, AttributeError):
+        held = {}
+    if held.get("sha256") == sha256_cached(tpr) and all(k in held for k in TPR_FIELDS):
+        return {k: held[k] for k in TPR_FIELDS}
     proc = run_gmx(ctx, ["dump", "-s", str(tpr)], cwd=tpr.parent)
     return dict(_TPR_FIELD_RE.findall(proc.stdout))
 

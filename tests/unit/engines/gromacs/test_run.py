@@ -1,0 +1,104 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from myrmidon.core.tool import ToolContext
+from myrmidon.engines.discovery import EngineInfo
+from myrmidon.engines.gromacs.run import (
+    _write_sidecar,
+    compiled_facts,
+    grompp,
+    grompp_errors,
+    grompp_warnings,
+    tpr_facts,
+)
+
+FIXTURES = Path(__file__).parents[3] / "fixtures"
+GMX = FIXTURES / "gromacs"
+ACETONE = FIXTURES / "acetone"
+#: the troubleshooting text the MPI build of GROMACS 2021.6 ends every fatal error with
+FOOTER = (GMX / "grompp_error_mpi_footer.err").read_text()
+
+# (what grompp 2021.6 printed, what stopped it)
+STOPPED = [
+    ("grompp_error_mpi_footer.err",
+     [("GROMPP_ERROR", "complex.top, line 24844: No such moleculetype SOL")]),
+    ("grompp_include_missing.err",
+     [("GROMPP_FATAL", 'Topology include file "NOPE.itp" not found')]),
+    ("grompp_coordinate_count.err",
+     [("GROMPP_FATAL", "number of coordinates in coordinate file (system.gro, 7771) does not "
+                       "match topology (system.top, 7768)")]),
+    ("grompp_netcharge_pme.err", []),
+    ("grompp_pr_genvel.err", []),
+]
+
+
+@pytest.mark.parametrize(("output", "stopped"), STOPPED)
+def test_what_stopped_grompp_is_read_from_its_output(output, stopped):
+    assert [(f.id, f.message) for f in grompp_errors((GMX / output).read_text())] == stopped
+
+
+# (what grompp printed, the findings it reads as). A fatal error that only counts the
+# warnings before it adds nothing.
+WARNED = [
+    ((GMX / "grompp_netcharge_pme.err").read_text(), ["GROMPP_NET_CHARGE"]),
+    ((GMX / "grompp_netcharge_cutoff.err").read_text(), ["GROMPP_NOTE", "GROMPP_NOTE"]),
+    ((GMX / "grompp_pr_genvel.err").read_text(), ["GROMPP_WARNING"]),
+    ("Fatal error:\nToo many warnings (1).\nIf you are sure, use -maxwarn.\n", []),
+]
+
+
+@pytest.mark.parametrize(("output", "ids"), WARNED)
+def test_what_grompp_warned_of_is_read_from_its_output(output, ids):
+    assert [f.id for f in grompp_warnings(output)] == ids
+
+
+def test_an_mdp_error_is_named_by_its_file_alone():
+    first = grompp_warnings("ERROR 1 [file run.mdp]:\n  Invalid T coupling input\n\n" + FOOTER)[0]
+    assert first.message == "run.mdp: Invalid T coupling input"
+
+
+def _gmx(engine) -> ToolContext:
+    return ToolContext(engines={"gromacs": EngineInfo(name="gromacs", path="gmx",
+                                                      available=True)}, process=engine)
+
+
+def _compiled(tmp_path: Path) -> Path:
+    """A run input and the facts its compile wrote beside it."""
+    tpr = tmp_path / "nvt.tpr"
+    tpr.write_bytes(b"compiled")
+    mdout = tmp_path / "mdout.mdp"
+    mdout.write_text("integrator = md\nnsteps = 500\ndt = 0.002\ninit-step = 0\n")
+    _write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, ACETONE / "acetone_equilibrated.gro"))
+    return tpr
+
+
+def test_a_compiled_run_input_is_read_from_its_sidecar_without_the_engine(tmp_path, engine):
+    facts = tpr_facts(_gmx(engine), _compiled(tmp_path))
+    assert (facts, engine.calls) == ({"nsteps": "500", "dt": "0.002", "init-step": "0",
+                                      "integrator": "md", "natoms": "1528"}, [])
+
+
+def test_a_run_input_changed_since_its_compile_is_read_with_gmx_dump(tmp_path, engine):
+    tpr = _compiled(tmp_path)
+    tpr.write_bytes(b"compiled again elsewhere")
+    engine.answer("gromacs", "dump", stdout=(GMX / "dump_s_acetone.out").read_text())
+    assert tpr_facts(_gmx(engine), tpr) == {"integrator": "md", "dt": "0.002", "nsteps": "500",
+                                            "init-step": "0", "natoms": "10"}
+
+
+def test_grompp_writes_what_the_run_input_holds_beside_it(ws_ctx, engine):
+    stage = ws_ctx.workspace.stage("run")
+    (stage / "run.mdp").write_text("integrator = md\n")
+    engine.answer("gromacs", "grompp", writes={"-o": GMX / "dump_s_acetone.out",
+                                               "-po": GMX / "mdout_2021.6_defaults.mdp"})
+    tpr = stage / "run.tpr"
+    made = grompp(replace(ws_ctx, process=engine), stage / "run.mdp",
+                  ACETONE / "acetone_equilibrated.gro", ACETONE / "acetone_equilibrated.top",
+                  None, None, tpr, stage)
+    assert made.ok, made.summary
+    held = json.loads(tpr.with_name("run.tpr.myrmidon.json").read_text())["run_input"]
+    assert {k: v for k, v in held.items() if k != "sha256"} == {
+        "integrator": "md", "dt": "0.001", "nsteps": "0", "init-step": "0", "natoms": "1528"}

@@ -1,0 +1,591 @@
+act.tpr:
+inputrec:
+   integrator                     = md
+   tinit                          = 0
+   dt                             = 0.002
+   nsteps                         = 500
+   init-step                      = 0
+   simulation-part                = 1
+   mts                            = false
+   comm-mode                      = Linear
+   nstcomm                        = 100
+   bd-fric                        = 0
+   ld-seed                        = 989494483
+   emtol                          = 10
+   emstep                         = 0.01
+   niter                          = 20
+   fcstep                         = 0
+   nstcgsteep                     = 1000
+   nbfgscorr                      = 10
+   rtpi                           = 0.05
+   nstxout                        = 0
+   nstvout                        = 0
+   nstfout                        = 0
+   nstlog                         = 1000
+   nstcalcenergy                  = 100
+   nstenergy                      = 1000
+   nstxout-compressed             = 0
+   compressed-x-precision         = 1000
+   cutoff-scheme                  = Verlet
+   nstlist                        = 10
+   pbc                            = xyz
+   periodic-molecules             = false
+   verlet-buffer-tolerance        = 0.005
+   rlist                          = 1.028
+   coulombtype                    = Cut-off
+   coulomb-modifier               = Potential-shift
+   rcoulomb-switch                = 0
+   rcoulomb                       = 1
+   epsilon-r                      = 1
+   epsilon-rf                     = inf
+   vdw-type                       = Cut-off
+   vdw-modifier                   = Potential-shift
+   rvdw-switch                    = 0
+   rvdw                           = 1
+   DispCorr                       = No
+   table-extension                = 1
+   fourierspacing                 = 0.12
+   fourier-nx                     = 0
+   fourier-ny                     = 0
+   fourier-nz                     = 0
+   pme-order                      = 4
+   ewald-rtol                     = 1e-05
+   ewald-rtol-lj                  = 0.001
+   lj-pme-comb-rule               = Geometric
+   ewald-geometry                 = 0
+   epsilon-surface                = 0
+   tcoupl                         = No
+   nsttcouple                     = -1
+   nh-chain-length                = 0
+   print-nose-hoover-chain-variables = false
+   pcoupl                         = No
+   pcoupltype                     = Isotropic
+   nstpcouple                     = -1
+   tau-p                          = 1
+   compressibility (3x3):
+      compressibility[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      compressibility[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      compressibility[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   ref-p (3x3):
+      ref-p[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      ref-p[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      ref-p[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   refcoord-scaling               = No
+   posres-com (3):
+      posres-com[0]= 0.00000e+00
+      posres-com[1]= 0.00000e+00
+      posres-com[2]= 0.00000e+00
+   posres-comB (3):
+      posres-comB[0]= 0.00000e+00
+      posres-comB[1]= 0.00000e+00
+      posres-comB[2]= 0.00000e+00
+   QMMM                           = false
+qm-opts:
+   ngQM                           = 0
+   constraint-algorithm           = Lincs
+   continuation                   = false
+   Shake-SOR                      = false
+   shake-tol                      = 0.0001
+   lincs-order                    = 4
+   lincs-iter                     = 1
+   lincs-warnangle                = 30
+   nwall                          = 0
+   wall-type                      = 9-3
+   wall-r-linpot                  = -1
+   wall-atomtype[0]               = -1
+   wall-atomtype[1]               = -1
+   wall-density[0]                = 0
+   wall-density[1]                = 0
+   wall-ewald-zfac                = 3
+   pull                           = false
+   awh                            = false
+   rotation                       = false
+   interactiveMD                  = false
+   disre                          = No
+   disre-weighting                = Conservative
+   disre-mixed                    = false
+   dr-fc                          = 1000
+   dr-tau                         = 0
+   nstdisreout                    = 100
+   orire-fc                       = 0
+   orire-tau                      = 0
+   nstorireout                    = 100
+   free-energy                    = no
+   cos-acceleration               = 0
+   deform (3x3):
+      deform[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      deform[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      deform[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   simulated-tempering            = false
+   swapcoords                     = no
+   userint1                       = 0
+   userint2                       = 0
+   userint3                       = 0
+   userint4                       = 0
+   userreal1                      = 0
+   userreal2                      = 0
+   userreal3                      = 0
+   userreal4                      = 0
+   applied-forces:
+     electric-field:
+       x:
+         E0                       = 0
+         omega                    = 0
+         t0                       = 0
+         sigma                    = 0
+       y:
+         E0                       = 0
+         omega                    = 0
+         t0                       = 0
+         sigma                    = 0
+       z:
+         E0                       = 0
+         omega                    = 0
+         t0                       = 0
+         sigma                    = 0
+     density-guided-simulation:
+       active                     = false
+       group                      = protein
+       similarity-measure         = inner-product
+       atom-spreading-weight      = unity
+       force-constant             = 1e+09
+       gaussian-transform-spreading-width = 0.2
+       gaussian-transform-spreading-range-in-multiples-of-width = 4
+       reference-density-filename = reference.mrc
+       nst                        = 1
+       normalize-densities        = true
+       adaptive-force-scaling     = false
+       adaptive-force-scaling-time-constant = 4
+       shift-vector               = 
+       transformation-matrix      = 
+grpopts:
+   nrdf:          27
+   ref-t:           0
+   tau-t:           0
+annealing:          No
+annealing-npoints:           0
+   acc:	           0           0           0
+   nfreeze:           N           N           N
+   energygrp-flags[  0]: 0
+header:
+   bIr    = present
+   bBox   = present
+   bTop   = present
+   bX     = present
+   bV     = present
+   bF     = not present
+   natoms = 10
+   lambda = 0.000000e+00
+   buffer size = 6695
+topology:
+   name="Acetone molecule in water"
+   #atoms                         = 10
+   #molblock                      = 1
+   molblock (0):
+      moltype              = 0 "ACT"
+      #molecules                     = 1
+      #posres_xA                     = 0
+      #posres_xB                     = 0
+   bIntermolecularInteractions    = false
+   ffparams:
+      atnr=4
+      ntypes=27
+         functype[0]=LJ_SR, c6= 2.22213631e-03, c12= 3.43076739e-06
+         functype[1]=LJ_SR, c6= 2.50628423e-03, c12= 3.86946478e-06
+         functype[2]=LJ_SR, c6= 2.32490533e-03, c12= 2.40325584e-06
+         functype[3]=LJ_SR, c6= 4.70823798e-04, c12= 3.60467482e-07
+         functype[4]=LJ_SR, c6= 2.50628423e-03, c12= 3.86946478e-06
+         functype[5]=LJ_SR, c6= 2.82676657e-03, c12= 4.36425907e-06
+         functype[6]=LJ_SR, c6= 2.62219447e-03, c12= 2.71056378e-06
+         functype[7]=LJ_SR, c6= 5.31028746e-04, c12= 4.06561002e-07
+         functype[8]=LJ_SR, c6= 2.32490533e-03, c12= 2.40325584e-06
+         functype[9]=LJ_SR, c6= 2.62219447e-03, c12= 2.71056378e-06
+         functype[10]=LJ_SR, c6= 2.36347385e-03, c12= 1.58939060e-06
+         functype[11]=LJ_SR, c6= 4.67792069e-04, c12= 2.27716536e-07
+         functype[12]=LJ_SR, c6= 4.70823798e-04, c12= 3.60467482e-07
+         functype[13]=LJ_SR, c6= 5.31028746e-04, c12= 4.06561002e-07
+         functype[14]=LJ_SR, c6= 4.67792069e-04, c12= 2.27716536e-07
+         functype[15]=LJ_SR, c6= 9.09001013e-05, c12= 3.14468693e-08
+         functype[16]=BONDS, b0A= 1.09200e-01, cbA= 2.82250e+05, b0B= 1.09200e-01, cbB= 2.82250e+05
+         functype[17]=BONDS, b0A= 1.50800e-01, cbA= 2.74720e+05, b0B= 1.50800e-01, cbB= 2.74720e+05
+         functype[18]=BONDS, b0A= 1.21400e-01, cbA= 5.42250e+05, b0B= 1.21400e-01, cbB= 5.42250e+05
+         functype[19]=ANGLES, thA= 1.09680e+02, ctA= 3.94970e+02, thB= 1.09680e+02, ctB= 3.94970e+02
+         functype[20]=ANGLES, thA= 1.08350e+02, ctA= 3.29700e+02, thB= 1.08350e+02, ctB= 3.29700e+02
+         functype[21]=ANGLES, thA= 1.16050e+02, ctA= 5.25510e+02, thB= 1.16050e+02, ctB= 5.25510e+02
+         functype[22]=ANGLES, thA= 1.23110e+02, ctA= 5.69020e+02, thB= 1.23110e+02, ctB= 5.69020e+02
+         functype[23]=RBDIHS, rbcA[0]= 3.68192000e+00, rbcA[1]=-4.35136000e+00, rbcA[2]= 0.00000000e+00, rbcA[3]= 1.33888000e+00, rbcA[4]= 0.00000000e+00, rbcA[5]= 0.00000000e+00
+rbcB[0]= 3.68192000e+00, rbcB[1]=-4.35136000e+00, rbcB[2]= 0.00000000e+00, rbcB[3]= 1.33888000e+00, rbcB[4]= 0.00000000e+00, rbcB[5]= 0.00000000e+00
+         functype[24]=RBDIHS, rbcA[0]= 8.78640000e+01, rbcA[1]= 0.00000000e+00, rbcA[2]=-8.78640000e+01, rbcA[3]= 0.00000000e+00, rbcA[4]= 0.00000000e+00, rbcA[5]= 0.00000000e+00
+rbcB[0]= 8.78640000e+01, rbcB[1]= 0.00000000e+00, rbcB[2]=-8.78640000e+01, rbcB[3]= 0.00000000e+00, rbcB[4]= 0.00000000e+00, rbcB[5]= 0.00000000e+00
+         functype[25]=LJ14, c6A= 2.65514373e-04, c12A= 2.03280501e-07, c6B= 2.65514373e-04, c12B= 2.03280501e-07
+         functype[26]=LJ14, c6A= 2.33896034e-04, c12A= 1.13858268e-07, c6B= 2.33896034e-04, c12B= 1.13858268e-07
+      reppow                         = 12
+      fudgeQQ                        = 0.8333
+cmap
+   atomtypes:
+      atomtype[  0]={atomnumber=  -1}
+      atomtype[  1]={atomnumber=  -1}
+      atomtype[  2]={atomnumber=  -1}
+      atomtype[  3]={atomnumber=  -1}
+   moltype (0):
+      name="ACT"
+      atoms:
+         atom (10):
+            atom[     0]={type=  0, typeB=  0, ptype=    Atom, m= 1.20000e+01, q= 8.10200e-01, mB= 1.20000e+01, qB= 8.10200e-01, resind=    0, atomnumber= -1}
+            atom[     1]={type=  1, typeB=  1, ptype=    Atom, m= 1.20000e+01, q=-4.76700e-01, mB= 1.20000e+01, qB=-4.76700e-01, resind=    0, atomnumber= -1}
+            atom[     2]={type=  1, typeB=  1, ptype=    Atom, m= 1.20000e+01, q=-4.76700e-01, mB= 1.20000e+01, qB=-4.76700e-01, resind=    0, atomnumber= -1}
+            atom[     3]={type=  2, typeB=  2, ptype=    Atom, m= 1.60000e+01, q=-5.86400e-01, mB= 1.60000e+01, qB=-5.86400e-01, resind=    0, atomnumber= -1}
+            atom[     4]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 1.21600e-01, mB= 1.00000e+00, qB= 1.21600e-01, resind=    0, atomnumber= -1}
+            atom[     5]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 1.21600e-01, mB= 1.00000e+00, qB= 1.21600e-01, resind=    0, atomnumber= -1}
+            atom[     6]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 1.21600e-01, mB= 1.00000e+00, qB= 1.21600e-01, resind=    0, atomnumber= -1}
+            atom[     7]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 1.21600e-01, mB= 1.00000e+00, qB= 1.21600e-01, resind=    0, atomnumber= -1}
+            atom[     8]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 1.21600e-01, mB= 1.00000e+00, qB= 1.21600e-01, resind=    0, atomnumber= -1}
+            atom[     9]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 1.21600e-01, mB= 1.00000e+00, qB= 1.21600e-01, resind=    0, atomnumber= -1}
+         atom (10):
+            atom[0]={name="C1"}
+            atom[1]={name="C2"}
+            atom[2]={name="C3"}
+            atom[3]={name="O1"}
+            atom[4]={name="H1"}
+            atom[5]={name="H2"}
+            atom[6]={name="H3"}
+            atom[7]={name="H4"}
+            atom[8]={name="H5"}
+            atom[9]={name="H6"}
+         type (10):
+            type[0]={name="c",nameB="c"}
+            type[1]={name="c3",nameB="c3"}
+            type[2]={name="c3",nameB="c3"}
+            type[3]={name="o",nameB="o"}
+            type[4]={name="hc",nameB="hc"}
+            type[5]={name="hc",nameB="hc"}
+            type[6]={name="hc",nameB="hc"}
+            type[7]={name="hc",nameB="hc"}
+            type[8]={name="hc",nameB="hc"}
+            type[9]={name="hc",nameB="hc"}
+         residue (1):
+            residue[0]={name="ACT", nr=1, ic=' '}
+      excls:
+         numLists=10
+         numElements=82
+         excls[0][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[1][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[2][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[3][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[4][num=7]={0, 1, 2, 3, 4, 5, 6}
+         excls[5][num=7]={0, 1, 2, 3, 4, 5, 6}
+         excls[6][num=7]={0, 1, 2, 3, 4, 5, 6}
+         excls[7][num=7]={0, 1, 2, 3, 7, 8, 9}
+         excls[8][num=7]={0, 1, 2, 3, 7, 8, 9}
+         excls[9][num=7]={0, 1, 2, 3, 7, 8, 9}
+      Bond:
+         nr: 27
+         iatoms:
+            0 type=16 (BONDS)   1   4
+            1 type=16 (BONDS)   1   5
+            2 type=16 (BONDS)   1   6
+            3 type=16 (BONDS)   2   7
+            4 type=16 (BONDS)   2   8
+            5 type=16 (BONDS)   2   9
+            6 type=17 (BONDS)   0   1
+            7 type=17 (BONDS)   0   2
+            8 type=18 (BONDS)   0   3
+      G96Bond:
+         nr: 0
+      Morse:
+         nr: 0
+      Cubic Bonds:
+         nr: 0
+      Connect Bonds:
+         nr: 0
+      Harmonic Pot.:
+         nr: 0
+      FENE Bonds:
+         nr: 0
+      Tab. Bonds:
+         nr: 0
+      Tab. Bonds NC:
+         nr: 0
+      Restraint Pot.:
+         nr: 0
+      Angle:
+         nr: 60
+         iatoms:
+            0 type=19 (ANGLES)   0   1   4
+            1 type=19 (ANGLES)   0   1   5
+            2 type=19 (ANGLES)   0   1   6
+            3 type=19 (ANGLES)   0   2   7
+            4 type=19 (ANGLES)   0   2   8
+            5 type=19 (ANGLES)   0   2   9
+            6 type=20 (ANGLES)   4   1   5
+            7 type=20 (ANGLES)   4   1   6
+            8 type=20 (ANGLES)   5   1   6
+            9 type=20 (ANGLES)   7   2   8
+            10 type=20 (ANGLES)   7   2   9
+            11 type=20 (ANGLES)   8   2   9
+            12 type=21 (ANGLES)   1   0   2
+            13 type=22 (ANGLES)   1   0   3
+            14 type=22 (ANGLES)   2   0   3
+      G96Angle:
+         nr: 0
+      Restricted Angles:
+         nr: 0
+      Lin. Angle:
+         nr: 0
+      Bond-Cross:
+         nr: 0
+      BA-Cross:
+         nr: 0
+      U-B:
+         nr: 0
+      Quartic Angles:
+         nr: 0
+      Tab. Angles:
+         nr: 0
+      Proper Dih.:
+         nr: 0
+      Ryckaert-Bell.:
+         nr: 35
+         iatoms:
+            0 type=23 (RBDIHS)   3   0   1   4
+            1 type=23 (RBDIHS)   3   0   1   5
+            2 type=23 (RBDIHS)   3   0   1   6
+            3 type=23 (RBDIHS)   3   0   2   7
+            4 type=23 (RBDIHS)   3   0   2   8
+            5 type=23 (RBDIHS)   3   0   2   9
+            6 type=24 (RBDIHS)   3   0   2   1
+      Restricted Dih.:
+         nr: 0
+      CBT Dih.:
+         nr: 0
+      Fourier Dih.:
+         nr: 0
+      Improper Dih.:
+         nr: 0
+      Improper Dih.:
+         nr: 0
+      Tab. Dih.:
+         nr: 0
+      CMAP Dih.:
+         nr: 0
+      GB 1-2 Pol. (unused):
+         nr: 0
+      GB 1-3 Pol. (unused):
+         nr: 0
+      GB 1-4 Pol. (unused):
+         nr: 0
+      GB Polarization (unused):
+         nr: 0
+      Nonpolar Sol. (unused):
+         nr: 0
+      LJ-14:
+         nr: 36
+         iatoms:
+            0 type=25 (LJ14)   1   7
+            1 type=25 (LJ14)   1   8
+            2 type=25 (LJ14)   1   9
+            3 type=25 (LJ14)   2   4
+            4 type=25 (LJ14)   2   5
+            5 type=25 (LJ14)   2   6
+            6 type=26 (LJ14)   3   4
+            7 type=26 (LJ14)   3   5
+            8 type=26 (LJ14)   3   6
+            9 type=26 (LJ14)   3   7
+            10 type=26 (LJ14)   3   8
+            11 type=26 (LJ14)   3   9
+      Coulomb-14:
+         nr: 0
+      LJC-14 q:
+         nr: 0
+      LJC Pairs NB:
+         nr: 0
+      LJ (SR):
+         nr: 0
+      Buck.ham (SR):
+         nr: 0
+      LJ (unused):
+         nr: 0
+      B.ham (unused):
+         nr: 0
+      Disper. corr.:
+         nr: 0
+      Coulomb (SR):
+         nr: 0
+      Coul (unused):
+         nr: 0
+      RF excl.:
+         nr: 0
+      Coul. recip.:
+         nr: 0
+      LJ recip.:
+         nr: 0
+      DPD:
+         nr: 0
+      Polarization:
+         nr: 0
+      Water Pol.:
+         nr: 0
+      Thole Pol.:
+         nr: 0
+      Anharm. Pol.:
+         nr: 0
+      Position Rest.:
+         nr: 0
+      Flat-bottom posres:
+         nr: 0
+      Dis. Rest.:
+         nr: 0
+      D.R.Viol. (nm):
+         nr: 0
+      Orient. Rest.:
+         nr: 0
+      Ori. R. RMSD:
+         nr: 0
+      Angle Rest.:
+         nr: 0
+      Angle Rest. Z:
+         nr: 0
+      Dih. Rest.:
+         nr: 0
+      Dih. Rest. Viol.:
+         nr: 0
+      Constraint:
+         nr: 0
+      Constr. No Conn.:
+         nr: 0
+      Settle:
+         nr: 0
+      Virtual site 1:
+         nr: 0
+      Virtual site 2:
+         nr: 0
+      Virtual site 2fd:
+         nr: 0
+      Virtual site 3:
+         nr: 0
+      Virtual site 3fd:
+         nr: 0
+      Virtual site 3fad:
+         nr: 0
+      Virtual site 3out:
+         nr: 0
+      Virtual site 4fd:
+         nr: 0
+      Virtual site 4fdn:
+         nr: 0
+      Virtual site N:
+         nr: 0
+      COM Pull En.:
+         nr: 0
+      Density fitting:
+         nr: 0
+      Quantum En.:
+         nr: 0
+      Potential:
+         nr: 0
+      Kinetic En.:
+         nr: 0
+      Total Energy:
+         nr: 0
+      Conserved En.:
+         nr: 0
+      Temperature:
+         nr: 0
+      Vir. Temp. (not used):
+         nr: 0
+      Pres. DC:
+         nr: 0
+      Pressure:
+         nr: 0
+      dH/dl constr.:
+         nr: 0
+      dVremain/dl:
+         nr: 0
+      dEkin/dl:
+         nr: 0
+      dVcoul/dl:
+         nr: 0
+      dVvdw/dl:
+         nr: 0
+      dVbonded/dl:
+         nr: 0
+      dVrestraint/dl:
+         nr: 0
+      dVtemperature/dl:
+         nr: 0
+grp[T-Coupling  ] nr=1, name=[ rest]
+grp[Energy Mon. ] nr=1, name=[ rest]
+grp[Acceleration] nr=1, name=[ rest]
+grp[Freeze      ] nr=1, name=[ rest]
+grp[User1       ] nr=1, name=[ rest]
+grp[User2       ] nr=1, name=[ rest]
+grp[VCM         ] nr=1, name=[ rest]
+grp[Compressed X] nr=1, name=[ rest]
+grp[Or. Res. Fit] nr=1, name=[ rest]
+grp[QMMM        ] nr=1, name=[ rest]
+   grpname (4):
+      grpname[0]={name="System"}
+      grpname[1]={name="Other"}
+      grpname[2]={name="ACT"}
+      grpname[3]={name="rest"}
+   groups           T-Cou Energ Accel Freez User1 User2   VCM Compr Or. R  QMMM
+   allocated            0     0     0     0     0     0     0     0     0     0
+   groupnr[    *] =    0     0     0     0     0     0     0     0     0     0 
+box (3x3):
+   box[    0]={ 3.00000e+00,  0.00000e+00,  0.00000e+00}
+   box[    1]={ 0.00000e+00,  3.00000e+00,  0.00000e+00}
+   box[    2]={ 0.00000e+00,  0.00000e+00,  3.00000e+00}
+box_rel (3x3):
+   box_rel[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   box_rel[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   box_rel[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+boxv (3x3):
+   boxv[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   boxv[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   boxv[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+pres_prev (3x3):
+   pres_prev[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   pres_prev[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   pres_prev[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+svir_prev (3x3):
+   svir_prev[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   svir_prev[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   svir_prev[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+fvir_prev (3x3):
+   fvir_prev[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   fvir_prev[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   fvir_prev[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+nosehoover_xi: not available
+x (10x3):
+   x[    0]={ 1.21200e+00,  1.26400e+00,  1.20100e+00}
+   x[    1]={ 1.22200e+00,  1.13500e+00,  1.28000e+00}
+   x[    2]={ 1.32600e+00,  1.36200e+00,  1.21000e+00}
+   x[    3]={ 1.11000e+00,  1.29500e+00,  1.14300e+00}
+   x[    4]={ 1.19700e+00,  1.04600e+00,  1.22300e+00}
+   x[    5]={ 1.32100e+00,  1.12100e+00,  1.32400e+00}
+   x[    6]={ 1.15400e+00,  1.13500e+00,  1.36500e+00}
+   x[    7]={ 1.39300e+00,  1.31400e+00,  1.13900e+00}
+   x[    8]={ 1.29900e+00,  1.45700e+00,  1.16400e+00}
+   x[    9]={ 1.36000e+00,  1.37300e+00,  1.31400e+00}
+v (10x3):
+   v[    0]={-2.29000e-01, -9.93000e-02, -4.59000e-02}
+   v[    1]={ 4.93100e-01,  1.20600e-01,  2.34100e-01}
+   v[    2]={-2.64100e-01, -1.06400e-01,  4.78900e-01}
+   v[    3]={-1.04100e-01,  1.13000e-01, -1.53000e-01}
+   v[    4]={ 2.09400e-01, -1.09200e+00,  2.16490e+00}
+   v[    5]={ 5.20300e-01, -3.12990e+00, -6.08500e-01}
+   v[    6]={ 9.21300e-01, -1.07280e+00,  5.90500e-01}
+   v[    7]={-1.94700e+00,  1.48000e-01, -1.37870e+00}
+   v[    8]={ 1.54770e+00,  1.72800e-01, -9.34000e-02}
+   v[    9]={-1.14660e+00, -5.68500e-01,  8.26600e-01}
+Group statistics
+T-Coupling  :      10  (total 10 atoms)
+Energy Mon. :      10  (total 10 atoms)
+Acceleration:      10  (total 10 atoms)
+Freeze      :      10  (total 10 atoms)
+User1       :      10  (total 10 atoms)
+User2       :      10  (total 10 atoms)
+VCM         :      10  (total 10 atoms)
+Compressed X:      10  (total 10 atoms)
+Or. Res. Fit:      10  (total 10 atoms)
+QMMM        :      10  (total 10 atoms)
