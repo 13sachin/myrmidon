@@ -297,14 +297,14 @@ def _write_sidecar(tpr: Path, **fields) -> Path:
 def compiled_facts(tpr: Path, mdout: Path, structure: Path, mdp: Path | None = None
                    ) -> dict[str, str]:
     """The :data:`TPR_FIELDS` and :data:`OUTPUT_FIELDS` of a run input as its compile stated
-    them (what grompp processed of the mdp, the mdp itself for a key that record lacks; the
+    them (the mdp it was given, and grompp's record of the values it left to the engine; the
     structure's atom count) and the structure it was compiled from, with the
     run input's sha256 they hold for."""
     from myrmidon.engines.gromacs.common import read_gro_info
     from myrmidon.engines.gromacs.mdp import canonical, parse_mdp_file
 
-    params = {**(parse_mdp_file(mdp) if mdp is not None and mdp.is_file() else {}),
-              **(parse_mdp_file(mdout) if mdout.is_file() else {})}
+    params = {**(parse_mdp_file(mdout) if mdout.is_file() else {}),
+              **(parse_mdp_file(mdp) if mdp is not None and mdp.is_file() else {})}
     facts = {key: params[canonical(key)] for key in (*TPR_FIELDS, *OUTPUT_FIELDS)
              if canonical(key) in params}
     facts["structure"] = str(structure.resolve())

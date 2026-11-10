@@ -76,13 +76,13 @@ def _compiled(tmp_path: Path) -> Path:
     return tpr
 
 
-# (what grompp's record holds, what the mdp states, the run length the facts hold): grompp's
-# processed value stands, and the mdp states a key the record lacks
-STATED = [("nsteps = 500\n", "nsteps = 400\n", "500"), ("dt = 0.002\n", "nsteps = 400\n", "400")]
+# (what grompp's record holds, what the mdp states, the run length the facts hold): the mdp's
+# value stands, and grompp's record holds what the mdp leaves to the engine
+STATED = [("nsteps = 500\n", "nsteps = 400\n", "400"), ("nsteps = 500\n", "dt = 0.002\n", "500")]
 
 
 @pytest.mark.parametrize("processed,stated,nsteps", STATED)
-def test_a_compiles_facts_are_grompps_record_then_the_mdp(tmp_path, processed, stated, nsteps):
+def test_a_compiles_facts_are_the_mdp_then_grompps_record(tmp_path, processed, stated, nsteps):
     (tmp_path / "mdout.mdp").write_text(processed)
     (tmp_path / "run.mdp").write_text(stated)
     (tmp_path / "nvt.tpr").write_bytes(b"compiled")
