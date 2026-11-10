@@ -23,6 +23,7 @@ from myrmidon.engines.mimic.cpmd_input import (
 from myrmidon.engines.mimic.diagnostics import (
     cpmd_facts,
     dipole_facts,
+    force_references,
     parse_cpmd_output,
     read_local_errors,
 )
@@ -645,7 +646,7 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
         if not obs.ok:
             obs.log_tail = "\n".join(part for part in (
                 obs.log_tail, "--- cpmd.out ---", tail(text, LOG_TAIL_LINES)) if part)
-    for fm_json in sorted(cwd.glob("FMTRAJECTORY*.json")):
+    for fm_json in force_references(cwd):
         obs.artifacts.append(ArtifactRef.from_path(fm_json, "fm_reference", root=root))
     # what the next segment restarts from, and what a decision about it reads. Without
     # these a continuation has nothing to reference, and CPMD stops in ZHRWF when no

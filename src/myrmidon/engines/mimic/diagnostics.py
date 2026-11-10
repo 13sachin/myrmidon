@@ -69,6 +69,13 @@ def incomplete_run_note(facts: dict) -> str:
     return "the log states no step count or convergence to judge it by"
 
 
+def force_references(directory: Path) -> list[Path]:
+    """The reference force files (FMTRAJECTORY*.json) a run wrote in ``directory``, without
+    the sidecars written beside them."""
+    return sorted(p for p in directory.glob("FMTRAJECTORY*.json")
+                  if not p.name.endswith(".myrmidon.json"))
+
+
 def read_local_errors(directory: Path) -> str | None:
     """CPMD writes LocalError-<rank>.log on abort; return its error message(s)."""
     messages: list[str] = []

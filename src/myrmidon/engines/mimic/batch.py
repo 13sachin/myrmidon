@@ -221,7 +221,7 @@ def collect_scan(ctx, record, state, exit_code):
     and whether it finished; ``ok`` when any frame did."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation
-    from myrmidon.engines.mimic.diagnostics import parse_cpmd_output
+    from myrmidon.engines.mimic.diagnostics import force_references, parse_cpmd_output
     from myrmidon.text import tail
 
     run_dir, root = Path(record.spec.cwd), ctx.workspace.root
@@ -236,7 +236,7 @@ def collect_scan(ctx, record, state, exit_code):
         work = run_dir / point_name(frame)
         log = work / "cpmd.out"
         facts = parse_cpmd_output(log.read_text(errors="replace")) if log.is_file() else {}
-        forces = sorted(work.glob("FMTRAJECTORY*.json"))
+        forces = force_references(work)
         trajectory = work / f"{deffnm}.trr"
         ok = bool(facts.get("finished_normally") and forces and trajectory.is_file()
                   and facts.get("wavefunction_converged", True))
