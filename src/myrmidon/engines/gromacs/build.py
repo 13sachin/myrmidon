@@ -115,6 +115,15 @@ def bulk_water(top: Path, n_atoms: int, search: tuple[Path, ...]
     return mol, list(range(start, start + n * size))
 
 
+def with_water_model(text: str, forcefield: str, water: str) -> str:
+    """A topology that defines no water, with the force field's model of ``water`` included
+    before its ``[ system ]``, where grompp reads molecule definitions."""
+    m = re.search(r"^\s*\[\s*system\s*\]", text, re.MULTILINE | re.IGNORECASE)
+    at = m.start() if m else len(text)
+    return text[:at] + f'; Include water topology\n#include "{forcefield}.ff/{water}.itp"\n\n' \
+        + text[at:]
+
+
 def index_with(ndx: Path, groups: list[tuple[str, list[int]]], keep: bool = True) -> None:
     """The index file with ``groups`` in place of any of the same name, appended to the
     groups it holds (``keep``) or alone."""
@@ -244,11 +253,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         solvated, top_s = run / "solvated.gro", run / "solvated.top"
         shutil.copy(top, top_s)
         if "SOL" not in parse_itp_atoms(expanded_topology(top_s, search)[0]) and forcefield:
-            text = top_s.read_text()
-            m = re.search(r"^\s*\[\s*system\s*\]", text, re.MULTILINE | re.IGNORECASE)
-            at = m.start() if m else len(text)
-            include = f'; Include water topology\n#include "{forcefield}.ff/{p.water}.itp"\n\n'
-            top_s.write_text(text[:at] + include + text[at:])
+            top_s.write_text(with_water_model(top_s.read_text(), forcefield, p.water))
         proc = run_gmx(ctx, ["solvate", "-cp", str(gro), "-cs", solvent_template(p.water),
                              "-o", str(solvated), "-p", str(top_s)], cwd=run)
         if proc.returncode != 0 or not solvated.exists():

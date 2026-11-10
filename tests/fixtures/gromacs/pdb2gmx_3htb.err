@@ -1,0 +1,64 @@
+            :-) GROMACS - gmx pdb2gmx, 2021.6 (double precision) (-:
+
+                            GROMACS is written by:
+     Andrey Alekseenko              Emile Apol              Rossen Apostolov     
+         Paul Bauer           Herman J.C. Berendsen           Par Bjelkmar       
+       Christian Blau           Viacheslav Bolnykh             Kevin Boyd        
+     Aldert van Buuren           Rudi van Drunen             Anton Feenstra      
+    Gilles Gouaillardet             Alan Gray               Gerrit Groenhof      
+       Anca Hamuraru            Vincent Hindriksen          M. Eric Irrgang      
+      Aleksei Iupinov           Christoph Junghans             Joe Jordan        
+    Dimitrios Karkoulis            Peter Kasson                Jiri Kraus        
+      Carsten Kutzner              Per Larsson              Justin A. Lemkul     
+       Viveca Lindahl            Magnus Lundborg             Erik Marklund       
+        Pascal Merz             Pieter Meulenhoff            Teemu Murtola       
+        Szilard Pall               Sander Pronk              Roland Schulz       
+       Michael Shirts            Alexey Shvetsov             Alfons Sijbers      
+       Peter Tieleman              Jon Vincent              Teemu Virolainen     
+     Christian Wennberg            Maarten Wolf              Artem Zhmurov       
+                           and the project leaders:
+        Mark Abraham, Berk Hess, Erik Lindahl, and David van der Spoel
+
+Copyright (c) 1991-2000, University of Groningen, The Netherlands.
+Copyright (c) 2001-2022, The GROMACS development team at
+Uppsala University, Stockholm University and
+the Royal Institute of Technology, Sweden.
+check out http://www.gromacs.org for more information.
+
+GROMACS is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+GROMACS:      gmx pdb2gmx, version 2021.6 (double precision)
+Executable:   /opt/gromacs/bin/gmx_mpi_d
+Data prefix:  /opt/gromacs
+Working dir:  /run
+Command line:
+  gmx_mpi_d pdb2gmx -f protein.pdb -o processed.gro -p processed.top -i posre.itp -ff amber99sb-ildn -water tip3p
+
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/aminoacids.r2b
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/dna.r2b
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/rna.r2b
+there were 0 atoms with zero occupancy and 9 atoms with          occupancy unequal to one (out of 23 atoms). Check your pdb file.
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/atomtypes.atp
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/aminoacids.rtp
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/dna.rtp
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/rna.rtp
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/aminoacids.hdb
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/dna.hdb
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/rna.hdb
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/aminoacids.n.tdb
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/aminoacids.c.tdb
+8 out of 8 lines of specbond.dat converted successfully
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/aminoacids.arn
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/dna.arn
+Opening force field file /opt/gromacs/share/gromacs/top/amber99sb-ildn.ff/rna.arn
+
+Long Bond (32-34 = 2.11655 nm)
+Before cleaning: 111 pairs
+Before cleaning: 121 dihedrals
+Keeping all generated dihedrals
+
+Thanx for Using GROMACS - Have a Nice Day
+

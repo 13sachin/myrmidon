@@ -1,0 +1,57 @@
+            :-) GROMACS - gmx genion, 2021.6 (double precision) (-:
+
+                            GROMACS is written by:
+     Andrey Alekseenko              Emile Apol              Rossen Apostolov     
+         Paul Bauer           Herman J.C. Berendsen           Par Bjelkmar       
+       Christian Blau           Viacheslav Bolnykh             Kevin Boyd        
+     Aldert van Buuren           Rudi van Drunen             Anton Feenstra      
+    Gilles Gouaillardet             Alan Gray               Gerrit Groenhof      
+       Anca Hamuraru            Vincent Hindriksen          M. Eric Irrgang      
+      Aleksei Iupinov           Christoph Junghans             Joe Jordan        
+    Dimitrios Karkoulis            Peter Kasson                Jiri Kraus        
+      Carsten Kutzner              Per Larsson              Justin A. Lemkul     
+       Viveca Lindahl            Magnus Lundborg             Erik Marklund       
+        Pascal Merz             Pieter Meulenhoff            Teemu Murtola       
+        Szilard Pall               Sander Pronk              Roland Schulz       
+       Michael Shirts            Alexey Shvetsov             Alfons Sijbers      
+       Peter Tieleman              Jon Vincent              Teemu Virolainen     
+     Christian Wennberg            Maarten Wolf              Artem Zhmurov       
+                           and the project leaders:
+        Mark Abraham, Berk Hess, Erik Lindahl, and David van der Spoel
+
+Copyright (c) 1991-2000, University of Groningen, The Netherlands.
+Copyright (c) 2001-2022, The GROMACS development team at
+Uppsala University, Stockholm University and
+the Royal Institute of Technology, Sweden.
+check out http://www.gromacs.org for more information.
+
+GROMACS is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+GROMACS:      gmx genion, version 2021.6 (double precision)
+Executable:   /opt/gromacs/bin/gmx_mpi_d
+Data prefix:  /opt/gromacs
+Working dir:  /run
+Command line:
+  gmx_mpi_d genion -s ions.tpr -o ionized.gro -p ionized.top -pname NA -nname CL -neutral -conc 0.15
+
+Reading file ions.tpr, VERSION 2021.6 (double precision)
+Reading file ions.tpr, VERSION 2021.6 (double precision)
+Group     0 (         System) has   997 elements
+Group     1 (          Other) has    10 elements
+Group     2 (            ACT) has    10 elements
+Group     3 (          Water) has   987 elements
+Group     4 (            SOL) has   987 elements
+Group     5 (      non-Water) has    10 elements
+Select a group: Number of (3-atomic) solvent molecules: 329
+
+Back Off! I just backed up ionized.top to ./#ionized.top.1#
+Using random seed -17041601.
+Replacing solvent molecule 222 (atom 676) with NA
+Replacing solvent molecule 65 (atom 205) with CL
+
+
+Thanx for Using GROMACS - Have a Nice Day
+

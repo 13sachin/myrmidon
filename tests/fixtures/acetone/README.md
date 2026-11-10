@@ -18,3 +18,5 @@ equilibrated box given as stage A's input solvates an already-solvated system in
 
 The published tutorial inputs, hashed against the MiMiC project's own archive, are in
 `tests/fixtures/mimic_tutorial/`.
+
+`acetone_alone.gro` and `acetone_alone.top`: the acetone molecule of `acetone_equilibrated.gro` alone, in a 3 nm box, and its topology without the water.

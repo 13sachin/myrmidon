@@ -1,0 +1,63 @@
+Using the Amber99sb-ildn force field in directory amber99sb-ildn.ff
+
+going to rename amber99sb-ildn.ff/aminoacids.r2b
+
+going to rename amber99sb-ildn.ff/dna.r2b
+
+going to rename amber99sb-ildn.ff/rna.r2b
+Reading protein.pdb...
+Read '', 23 atoms
+
+Analyzing pdb file
+Splitting chemical chains based on TER records or chain id changing.
+
+There are 1 chains and 0 blocks of water and 3 residues with 23 atoms
+
+  chain  #res #atoms
+
+  1 'A'     3     23  
+
+there were 0 atoms with zero occupancy and 9 atoms with          occupancy unequal to one (out of 23 atoms). Check your pdb file.
+
+Reading residue database... (Amber99sb-ildn)
+
+Processing chain 1 'A' (23 atoms, 3 residues)
+
+Identified residue MET1 as a starting terminus.
+
+Identified residue THR21 as a ending terminus.
+
+Checking for duplicate atoms....
+
+Generating any missing hydrogen atoms and/or adding termini.
+
+Now there are 3 residues with 48 atoms
+
+Making bonds...
+
+Long Bond (32-34 = 2.11655 nm)
+
+Number of bonds was 48, now 47
+
+Generating angles, dihedrals and pairs...
+
+Making cmap torsions...
+
+There are  121 dihedrals,    7 impropers,   83 angles
+           111 pairs,       47 bonds and     0 virtual sites
+
+Total mass 364.422 a.m.u.
+
+Total charge 0.000 e
+
+Writing topology
+
+Writing coordinate file...
+
+		--------- PLEASE NOTE ------------
+
+You have successfully generated a topology from: protein.pdb.
+
+The Amber99sb-ildn force field and the tip3p water model are used.
+
+		--------- ETON ESAELP ------------

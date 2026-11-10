@@ -85,29 +85,45 @@ class EngineStub:
     the call names after a flag."""
 
     def __init__(self):
-        self.answers: dict[tuple[str, str | None], tuple[Completed, dict[str, Path]]] = {}
+        self.answers: dict[tuple[str, str | None],
+                           list[tuple[Completed, dict[str, Path | str]]]] = {}
         self.calls: list[tuple[str, list[str], str | None]] = []
 
     def answer(self, engine: str, subcommand: str | None = None, *, stdout: str = "",
-               stderr: str = "", returncode: int = 0, writes: dict[str, Path] | None = None):
-        """How ``engine subcommand`` answers (None: any subcommand); ``writes`` maps a flag
-        (``-o``) to the fixture copied to the path that follows it, or a path relative to the
-        call's directory (``JZ4.acpype/JZ4_GMX.itp``) to the fixture copied there."""
-        self.answers[(engine, subcommand)] = (Completed([], returncode, stdout, stderr),
-                                              writes or {})
+               stderr: str = "", returncode: int = 0,
+               writes: dict[str, Path | str] | None = None):
+        """How ``engine subcommand`` answers (None: any subcommand), in place of what it was
+        told before. ``writes`` maps a flag (``-o``) to what is written at the path that
+        follows it, when the call names the flag, or a path relative to the call's directory
+        (``JZ4.acpype/JZ4_GMX.itp``) to what is written there: a fixture copied, or a line of
+        text for a file nothing reads back (a run input passed on)."""
+        self.answers[(engine, subcommand)] = [
+            (Completed([], returncode, stdout, stderr), writes or {})]
+
+    def then(self, engine: str, subcommand: str | None = None, **answer):
+        """How the call after the ones already answered answers: the calls take the answers
+        in the order given, the last one standing."""
+        queued = self.answers.setdefault((engine, subcommand), [])
+        self.answer(engine, subcommand, **answer)
+        self.answers[(engine, subcommand)] = [*queued, *self.answers[(engine, subcommand)]]
 
     def __call__(self, engine, argv, cwd, stdin, env, timeout):
         self.calls.append((engine, list(argv), stdin))
         sub = argv[1] if len(argv) > 1 else None
-        found = self.answers.get((engine, sub)) or self.answers.get((engine, None))
-        if found is None:
+        queued = self.answers.get((engine, sub)) or self.answers.get((engine, None))
+        if not queued:
             raise AssertionError(f"the test gave no answer for {engine} {sub}")
-        done, writes = found
+        done, writes = queued.pop(0) if len(queued) > 1 else queued[0]
         for where, fixture in writes.items():
+            if where.startswith("-") and where not in argv:
+                continue
             target = Path(argv[argv.index(where) + 1] if where.startswith("-") else where)
             target = target if target.is_absolute() else cwd / target
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(fixture, target)
+            if isinstance(fixture, Path):
+                shutil.copy(fixture, target)
+            else:
+                target.write_text(fixture)
         return Completed(list(argv), done.returncode, done.stdout, done.stderr)
 
     def argv(self, engine: str, subcommand: str) -> list[list[str]]:

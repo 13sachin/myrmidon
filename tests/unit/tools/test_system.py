@@ -1,0 +1,175 @@
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from myrmidon.core.tool import REGISTRY
+
+FIXTURES = Path(__file__).parents[2] / "fixtures"
+GMX = FIXTURES / "gromacs"
+ACETONE = FIXTURES / "acetone"
+#: a force field's ions as its ions.itp names them
+IONS = ("[ moleculetype ]\nNA 1\n[ atoms ]\n1 NA 1 NA NA 1 1.0\n"
+        "[ moleculetype ]\nCL 1\n[ atoms ]\n1 CL 1 CL CL 1 -1.0\n")
+
+
+def _answers(engine):
+    """What GROMACS answered each step of building one acetone molecule in water (build_* in
+    tests/fixtures/gromacs/README.md)."""
+    engine.answer("gromacs", "editconf", writes={"-o": GMX / "build_editconf.gro"})
+    engine.answer("gromacs", "solvate", stderr=(GMX / "build_solvate.err").read_text(),
+                  writes={"-o": GMX / "build_solvate.gro", "-p": GMX / "build_solvate.top"})
+    engine.answer("gromacs", "grompp", writes={"-o": "run input genion reads\n",
+                                               "-pp": GMX / "build_grompp_pp.top"})
+    engine.answer("gromacs", "genion", stdout=(GMX / "build_genion.out").read_text(),
+                  stderr=(GMX / "build_genion.err").read_text(),
+                  writes={"-o": GMX / "build_genion.gro", "-p": GMX / "build_genion.top"})
+    engine.answer("gromacs", "make_ndx", writes={"-o": GMX / "build_make_ndx.ndx"})
+    engine.answer("gromacs", "pdb2gmx", stdout=(GMX / "pdb2gmx_3htb.out").read_text(),
+                  stderr=(GMX / "pdb2gmx_3htb.err").read_text(),
+                  writes={"-o": GMX / "pdb2gmx_3htb.gro", "-p": GMX / "pdb2gmx_3htb.top",
+                          "-i": GMX / "pdb2gmx_3htb_posre.itp"})
+
+
+def _forcefield(tmp_path: Path, ions: bool = True) -> Path:
+    """The data directory of amber03's water model and, unless told otherwise, its ions."""
+    ff = tmp_path / "top" / "amber03.ff"
+    ff.mkdir(parents=True)
+    (ff / "spc.itp").write_text((ACETONE / "amber03.ff" / "spc.itp").read_text())
+    if ions:
+        (ff / "ions.itp").write_text(IONS)
+    return ff.parent
+
+
+def _on(ctx, engine, data_dir):
+    gromacs = ctx.engines["gromacs"].model_copy(update={"data_dir": str(data_dir)})
+    return replace(ctx, engines={**ctx.engines, "gromacs": gromacs}, process=engine)
+
+
+@pytest.fixture
+def building(ws_ctx, engine, tmp_path):
+    """A study holding one acetone molecule and its topology, its quick engine calls answered
+    with what GROMACS answered building it in water."""
+    stage = ws_ctx.workspace.stage("input")
+    for name in ("acetone_alone.gro", "acetone_alone.top", "acetone.itp"):
+        (stage / name).write_text((ACETONE / name).read_text())
+    _answers(engine)
+    return _on(ws_ctx, engine, _forcefield(tmp_path))
+
+
+#: the acetone molecule in a cubic box 0.85 nm clear of it, in SPC water
+SOLVATED = {"structure": "01_input/acetone_alone.gro", "topology": "01_input/acetone_alone.top",
+            "water": "spc", "box_type": "cubic", "distance_nm": 0.85}
+
+
+def _build(ctx, **params):
+    return REGISTRY.call("system_build", ctx, {**SOLVATED, **params})
+
+
+def _salted(ctx, engine, **params):
+    """Built with salt: genion's run input compiles, and the system's manifest is refused, as
+    the topology brought includes no ions (build_grompp_ions_undefined.err)."""
+    engine.then("gromacs", "grompp", returncode=1,
+                stderr=(GMX / "build_grompp_ions_undefined.err").read_text())
+    return _build(ctx, concentration_mol_l=0.15, **params)
+
+
+# (what is asked beyond the box and the water, the steps it takes): a neutral system takes no
+# ions; a system brought without water is boxed and indexed
+STEPS = [
+    ({}, ["editconf", "solvate", "index"]),
+    ({"solvate": False, "water": None}, ["editconf", "index"]),
+]
+
+
+@pytest.mark.parametrize("params,steps", STEPS)
+def test_a_system_is_built_in_the_steps_its_call_asks(building, params, steps):
+    built = _build(building, **params)
+    assert (built.ok, built.completed_steps) == (True, steps)
+
+
+def test_salt_asked_of_a_neutral_system_adds_ions_after_the_water(building, engine):
+    assert _salted(building, engine).completed_steps == ["editconf", "solvate", "genion",
+                                                          "index"]
+
+
+def test_the_box_is_asked_of_editconf_centred_and_clear_of_the_solute(building, engine):
+    _build(building)
+    (editconf,) = engine.argv("gromacs", "editconf")
+    assert editconf[editconf.index("-d"):] + ["-c" in editconf] == ["-d", "0.85", "-bt", "cubic",
+                                                                     True]
+
+
+def test_water_is_taken_from_the_template_of_the_water_models_geometry(building, engine):
+    _build(building)
+    (solvate,) = engine.argv("gromacs", "solvate")
+    assert solvate[solvate.index("-cs") + 1] == "spc216.gro"
+
+
+def test_the_waters_solvate_added_are_read_from_its_output(building):
+    assert _build(building).n_solvent == 329
+
+
+def test_salt_is_asked_of_genion_under_the_force_fields_ion_names_in_the_bulk_water(
+        building, engine):
+    _salted(building, engine)
+    ((genion, stdin),) = [(a, s) for e, a, s in engine.calls if a[1] == "genion"]
+    assert ([genion[genion.index(flag) + 1] for flag in ("-pname", "-nname", "-conc")],
+            stdin) == (["NA", "CL", "0.15"], "SOL\n")
+
+
+def test_the_ions_genion_added_are_read_from_its_output(building, engine):
+    built = _salted(building, engine)
+    assert (built.n_ions_positive, built.n_ions_negative) == (1, 1)
+
+
+def test_a_failed_step_returns_the_files_of_the_steps_before_it(building, engine):
+    engine.answer("gromacs", "genion", returncode=1)
+    built = _build(building, concentration_mol_l=0.15)
+    assert (built.ok, built.failed_step, built.completed_steps,
+            [a.path.rsplit("/", 1)[-1] for a in built.artifacts if a.role == "structure"]) == (
+        False, "genion", ["editconf", "solvate"], ["boxed.gro", "solvated.gro"])
+
+
+def test_salt_under_a_force_field_whose_ions_are_not_here_is_refused(
+        ws_ctx, engine, tmp_path):
+    for name in ("acetone_alone.gro", "acetone_alone.top", "acetone.itp"):
+        (ws_ctx.workspace.stage("input") / name).write_text((ACETONE / name).read_text())
+    _answers(engine)
+    built = _build(_on(ws_ctx, engine, _forcefield(tmp_path, ions=False)),
+                   concentration_mol_l=0.15)
+    assert (built.failed_step, "BUILD_IONS_UNRESOLVED" in {f.id for f in built.findings}) == (
+        "genion", True)
+
+
+def test_a_box_closer_to_the_solute_than_a_cutoff_is_said(building):
+    """At 0.85 nm the solute may see its periodic image under a 1.0 nm cutoff."""
+    assert [f.id for f in _build(building).findings] == ["BOX_CLEARANCE_TIGHT"]
+
+
+def test_a_box_that_already_holds_its_water_is_not_solvated_again(building, engine):
+    stage = building.workspace.stage("input")
+    (stage / "solvated.gro").write_text((ACETONE / "acetone_equilibrated.gro").read_text())
+    built = _build(building, structure="01_input/solvated.gro", box_type=None, distance_nm=None)
+    assert ([f.id for f in built.findings], engine.calls) == (["SOLVATE_ALREADY_SOLVATED"], [])
+
+
+def test_a_structure_is_given_its_topology_by_pdb2gmx_with_the_force_field_and_water_asked(
+        building, engine):
+    stage = building.workspace.stage("input")
+    (stage / "protein.pdb").write_text("protein\n")
+    REGISTRY.call("system_build", building, {
+        "structure": "01_input/protein.pdb", "forcefield": "amber99sb-ildn", "water": "tip3p",
+        "box_type": "cubic", "distance_nm": 1.0})
+    (pdb2gmx,) = engine.argv("gromacs", "pdb2gmx")
+    assert [pdb2gmx[pdb2gmx.index(flag) + 1] for flag in ("-ff", "-water")] == [
+        "amber99sb-ildn", "tip3p"]
+
+
+def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(building):
+    stage = building.workspace.stage("input")
+    (stage / "protein.pdb").write_text("protein\n")
+    built = REGISTRY.call("system_build", building, {
+        "structure": "01_input/protein.pdb", "forcefield": "amber99sb-ildn", "water": "tip3p",
+        "box_type": "cubic", "distance_nm": 1.0})
+    assert built.system_profile["termini"] == ["A:MET1: start", "A:THR21: end"]
