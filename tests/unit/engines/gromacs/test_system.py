@@ -1,0 +1,97 @@
+from pathlib import Path
+
+import pytest
+
+from myrmidon.engines.gromacs.system import (
+    coupling_groups,
+    forcefield,
+    restraint_defines,
+    starting_state,
+    subsystems_of,
+)
+
+FIXTURES = Path(__file__).parents[3] / "fixtures"
+ACETONE_TOP = FIXTURES / "acetone" / "acetone_equilibrated.top"
+TRPCAGE_TOP = FIXTURES / "gromacs" / "pdb2gmx_trpcage" / "topol.top"
+TRPCAGE_ATOMS, TRPCAGE_ALL = 304, 334  # 304 protein atoms and 10 three-site waters
+SPLIT_NDX = (f"[ System ]\n{' '.join(map(str, range(1, TRPCAGE_ALL + 1)))}\n"
+             f"[ Protein_Other ]\n{' '.join(map(str, range(1, TRPCAGE_ATOMS + 1)))}\n"
+             "[ Water_and_ions ]\n"
+             f"{' '.join(map(str, range(TRPCAGE_ATOMS + 1, TRPCAGE_ALL + 1)))}\n")
+
+
+def _written(tmp_path, text: str) -> Path:
+    (tmp_path / "topol.top").write_text(text)
+    return tmp_path / "topol.top"
+
+
+# (topology, the force field it includes)
+FORCEFIELDS = [
+    (ACETONE_TOP, "amber03"),
+    (TRPCAGE_TOP, "amber99sb-ildn"),
+]
+
+
+@pytest.mark.parametrize("top,family", FORCEFIELDS)
+def test_a_systems_force_field_is_the_one_its_topology_includes(top, family):
+    assert forcefield(top).value == family
+
+
+@pytest.mark.parametrize("text,family", [
+    ('#include "charmm36-jul2022.ff/forcefield.itp"\n', "charmm36-jul2022")])
+def test_a_force_field_is_named_by_its_directory(tmp_path, text, family):
+    assert forcefield(_written(tmp_path, text)).value == family
+
+
+def test_a_topology_that_includes_no_force_field_names_none(tmp_path):
+    assert forcefield(_written(tmp_path, "[ system ]\nno force field named\n")) is None
+
+
+# pdb2gmx's own topology switches the protein's POSRES, never the water's POSRES_WATER
+@pytest.mark.parametrize("top,define", [(ACETONE_TOP, ""), (TRPCAGE_TOP, "-DPOSRES")])
+def test_the_restraints_a_topology_offers_are_its_solutes(top, define):
+    assert restraint_defines(top, []).value == define
+
+
+# (topology, index, tc-grps): an index that splits the system into solute and Water_and_ions
+# couples those two
+COUPLING = [
+    (ACETONE_TOP, None, "System"),
+    (TRPCAGE_TOP, None, "Protein Non-Protein"),
+    (TRPCAGE_TOP, SPLIT_NDX, "Protein_Other Water_and_ions"),
+]
+
+
+@pytest.mark.parametrize("top,ndx,tc_grps", COUPLING)
+def test_the_coupling_groups_are_read_from_the_systems_own_files(tmp_path, top, ndx, tc_grps):
+    index = tmp_path / "index.ndx"
+    index.write_text(ndx or "")
+    groups = coupling_groups(top, [], index if ndx else None)
+    assert (groups.value, groups.origin.startswith("system:coupling_groups")) == (tc_grps, True)
+
+
+# a structure with velocities continues a run; one without starts from rest
+@pytest.mark.parametrize("gro,state", [
+    (FIXTURES / "gromacs" / "trpcage_water.gro", {"continuation": "no", "gen-vel": "yes"}),
+    (FIXTURES / "acetone" / "acetone_equilibrated.gro", {"continuation": "yes", "gen-vel": "no"}),
+])
+def test_a_run_starts_from_rest_unless_its_structure_carries_velocities(gro, state):
+    assert {f.key: f.value for f in starting_state(gro)} == state
+
+
+def test_the_parts_of_a_system_are_read_from_its_topology(tmp_path):
+    parts = subsystems_of(_written(tmp_path, (
+        "[ moleculetype ]\nProtein_chain_A 3\n[ atoms ]\n"
+        "1 CT 1 ALA CA 1 0.1 12\n2 CT 1 ALA CB 2 0.0 12\n"
+        "[ moleculetype ]\nLIG 3\n[ atoms ]\n1 c3 1 LIG C1 1 0.5 12\n2 c3 1 LIG C2 2 0.5 12\n"
+        "[ moleculetype ]\nPOPC 3\n[ atoms ]\n1 c3 1 POPC C1 1 0 12\n2 c3 1 POPC C2 1 0 12\n"
+        '#include "heme.itp"\n#include "ions.itp"\n'
+        "[ system ]\nx\n[ molecules ]\n"
+        "Protein_chain_A 1\nLIG 2\nPOPC 64\nHEM 1\nSOL 100\nNA 3\nCL 2\n")), [])
+    assert ({k: v["kind"] for k, v in parts.items()}, parts["ligand"]["charge"],
+            parts["cofactor"]["charge"], parts["ions"]["molecules"]) == (
+        {"protein": "protein", "ligand": "ligand", "membrane": "membrane",
+         "cofactor": "cofactor", "solvent": "solvent", "ions": "ions"},
+        2.0,  # both copies
+        None,  # its definition was not read
+        ["NA", "CL"])

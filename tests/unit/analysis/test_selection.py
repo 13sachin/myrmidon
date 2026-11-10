@@ -1,0 +1,203 @@
+import pytest
+
+from myrmidon.analysis.selection import SelectionFinding, index_selection, legacy, resolve
+from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.mandate import Subsystem
+from myrmidon.core.manifest import (
+    Component,
+    Correspondence,
+    FileRead,
+    Manifest,
+    ResidueLabel,
+    SelectionDefinition,
+    TemplateAtom,
+)
+from myrmidon.core.workspace import Workspace
+
+#: (resnr, resname, name, x, y, z): chain A's residue 57 reaches the first ligand, the second
+#: water reaches it only across the periodic boundary of the 2 nm box
+ATOMS = [
+    (56, "ALA", "N", 1.2, 1.0, 1.0), (56, "ALA", "CA", 1.4, 1.0, 1.0),
+    (57, "HIE", "N", 0.8, 1.0, 1.0), (57, "HIE", "CA", 0.45, 1.0, 1.0),
+    (57, "GLY", "N", 1.0, 0.2, 1.0), (57, "GLY", "CA", 1.0, 0.4, 1.0),
+    (1, "LIG", "C1", 0.05, 1.0, 1.0), (1, "LIG", "C2", 0.15, 1.0, 1.0),
+    (1, "LIG", "C3", 0.25, 1.0, 1.0),
+    (2, "LIG", "C1", 1.0, 1.6, 1.0), (2, "LIG", "C2", 1.1, 1.6, 1.0),
+    (2, "LIG", "C3", 1.2, 1.6, 1.0),
+    (3, "SOL", "OW", 1.0, 1.0, 1.6), (3, "SOL", "HW1", 1.05, 1.0, 1.6),
+    (3, "SOL", "HW2", 0.95, 1.0, 1.6),
+    (4, "SOL", "OW", 1.95, 1.0, 1.0), (4, "SOL", "HW1", 1.90, 1.0, 1.0),
+    (4, "SOL", "HW2", 1.95, 1.3, 1.0),
+]
+GRO = ("x\n" + f"{len(ATOMS):5d}\n" + "".join(
+    f"{r:5d}{rn:<5s}{an:>5s}{i + 1:5d}{x:8.3f}{y:8.3f}{z:8.3f}\n"
+    for i, (r, rn, an, x, y, z) in enumerate(ATOMS)) + "   2.0 2.0 2.0\n")
+
+
+def _atoms(*rows):
+    return [TemplateAtom(name=n, resname=rn, resnr=nr, charge=q) for rn, nr, n, q in rows]
+
+
+@pytest.fixture
+def system(tmp_path):
+    """Two protein chains sharing a residue number, two copies of a ligand, two waters, as
+    a manifest reads them, with the deposit's labels for the protein; and the study holding
+    its structure, and a copy of it nothing relates to the system."""
+    ws = Workspace.create(tmp_path / "study", "selection")
+    stage = ws.stage("input")
+    (stage / "conf.gro").write_text(GRO)
+    (stage / "moved.gro").write_text(GRO.replace("x\n", "y\n", 1))
+    lig = ResidueLabel(offset=0, resname="LIG", number=1)
+    manifest = Manifest(
+        files=[FileRead(role="structure", path="01_input/conf.gro",
+                        sha256=sha256_file(stage / "conf.gro"))],
+        n_atoms=18,
+        templates={
+            "Protein_chain_A": _atoms(("ALA", 56, "N", -0.30), ("ALA", 56, "CA", 0.30),
+                                      ("HIE", 57, "N", -0.25), ("HIE", 57, "CA", 0.20)),
+            "Protein_chain_B": _atoms(("GLY", 57, "N", 0.0), ("GLY", 57, "CA", 0.0)),
+            "LIG": _atoms(("LIG", 1, "C1", 0.1), ("LIG", 1, "C2", 0.0), ("LIG", 1, "C3", 0.0)),
+            "SOL": _atoms(("SOL", 1, "OW", -0.834), ("SOL", 1, "HW1", 0.417),
+                          ("SOL", 1, "HW2", 0.417))},
+        components=[
+            Component(id="Protein_chain_A#1", molecule="Protein_chain_A", kind="protein",
+                      index=1, start=1, atoms_per_copy=4, charge=-0.05, residues=[
+                          ResidueLabel(offset=0, resname="ALA", number=56, label="A:ALA56"),
+                          ResidueLabel(offset=2, resname="HIE", number=57, label="A:HIS57")]),
+            Component(id="Protein_chain_B#1", molecule="Protein_chain_B", kind="protein",
+                      index=1, start=5, atoms_per_copy=2, charge=0.0, residues=[
+                          ResidueLabel(offset=0, resname="GLY", number=57, label="B:GLY57")]),
+            Component(id="LIG#1", molecule="LIG", kind="ligand", index=1, start=7,
+                      atoms_per_copy=3, charge=0.1, residues=[lig]),
+            Component(id="LIG#2", molecule="LIG", kind="ligand", index=2, start=10,
+                      atoms_per_copy=3, charge=0.1,
+                      residues=[lig.model_copy(update={"number": 2})]),
+            Component(id="SOL#1-2", molecule="SOL", kind="solvent", index=1, copies=2,
+                      start=13, atoms_per_copy=3, charge=0.0)],
+        groups={"protein": ["Protein_chain_A#1", "Protein_chain_B#1"],
+                "solvent": ["SOL#1-2"], "ligand": ["LIG#1", "LIG#2"]},
+        correspondence={"structure": Correspondence(status="verified"),
+                        "deposit": Correspondence(status="verified")}).sealed()
+    return manifest, ws
+
+
+#: the named definitions a reference may name
+POCKET = {"pocket": SelectionDefinition(of="protein", residues=["A:57"], numbering="deposit")}
+
+
+def _near(**within):
+    return SelectionDefinition.model_validate(
+        {"of": "solvent", "within": {"of": "LIG#1", "distance_nm": 0.3,
+                                     "coordinates": "01_input/conf.gro", **within}})
+
+
+def _of(**fields):
+    return SelectionDefinition.model_validate(fields)
+
+
+# (a reference or a definition, the atoms it denotes, their charge): a ligand copy is its own
+# id; a residue number two chains share selects both, a deposit label one; a subset's charge
+# is its own atoms' (fractional, and still a selection); a distance is measured once,
+# periodic unless told, and a residue is taken whole when asked
+RESOLVED = [
+    ("LIG#2", [(10, 12)], 0.1),
+    ("ligand", [(7, 12)], 0.2),
+    ("SOL#2", [(16, 18)], 0.0),
+    (_of(of="protein", residues=["57"]), [(3, 6)], -0.05),
+    (_of(of="protein", residues=["A:57"], numbering="deposit"), [(3, 4)], -0.05),
+    (_of(of="protein", residues=["A:HIS57"], numbering="deposit"), [(3, 4)], -0.05),
+    (_of(of="protein", residues=["56-57", "57"]), [(1, 6)], -0.05),  # one atom, once
+    (_near(include="residues"), [(16, 18)], 0.0),
+    (_near(), [(16, 17)], -0.417),
+    (_of(of="protein", within={"of": "LIG#1", "distance_nm": 0.25, "periodic": False,
+                               "coordinates": "01_input/conf.gro", "include": "residues"}),
+     [(3, 4)], -0.05),
+    ("pocket", [(3, 4)], -0.05),
+]
+
+
+@pytest.mark.parametrize("ref,spans,charge", RESOLVED)
+def test_a_reference_denotes_one_set_of_atoms_and_their_charge(system, ref, spans, charge):
+    manifest, ws = system
+    found = resolve(manifest, ref, POCKET, ws)
+    assert (found.spans, found.charge, found.manifest) == (spans, charge, manifest.digest)
+
+
+# (a reference or a definition, why it denotes no atoms, what it could have meant): a
+# molecule two copies share is an ambiguous alias; a residue inside a polymer names no
+# component; a residue number the polymer lacks is said with those it has; a distance outside
+# the box's image, or measured on a file nothing relates to the system's structure, selects
+# nothing
+ALL_IDS = ["Protein_chain_A#1", "Protein_chain_B#1", "LIG#1", "LIG#2", "SOL#1-2", "protein",
+           "solvent", "ligand", "pocket"]
+REFUSED = [
+    ("LIG", "SELECTION_AMBIGUOUS", ["LIG#1", "LIG#2"]),
+    ("ALA", "SELECTION_UNKNOWN", ALL_IDS),
+    (_of(of="protein", residues=["99"]), "SELECTION_RESIDUE_ABSENT", ["56", "57", "57"]),
+    (_near(periodic=False), "SELECTION_EMPTY", []),
+    (_near(coordinates="01_input/moved.gro"), "SELECTION_COORDINATES_UNRELATED", []),
+]
+
+
+@pytest.mark.parametrize("ref,code,candidates", REFUSED)
+def test_a_reference_that_denotes_no_one_set_of_atoms_says_why(system, ref, code, candidates):
+    manifest, ws = system
+    found = resolve(manifest, ref, POCKET, ws)
+    assert isinstance(found, SelectionFinding)
+    assert (found.code, found.candidates) == (code, candidates)
+
+
+# (a schema 2 subsystem: its name and what it states, the atoms it denotes, their charge): by
+# its name when the manifest has it, else its molecules, then its residue numbers
+SUBSYSTEMS = [
+    ("ligand", {"kind": "ligand", "resnames": ["LIG"]}, [(7, 12)], 0.2),
+    ("receptor", {"kind": "protein", "molecules": ["Protein_chain_A"]}, [(1, 4)], -0.05),
+    ("site", {"kind": "protein", "molecules": ["Protein_chain_A"], "resid": [57]}, [(3, 4)],
+     -0.05),
+]
+
+
+@pytest.mark.parametrize("name,stated,spans,charge", SUBSYSTEMS)
+def test_a_schema_2_subsystem_denotes_the_atoms_it_names(system, name, stated, spans, charge):
+    manifest, ws = system
+    found = legacy(manifest, name, Subsystem.model_validate(stated), ws)
+    assert (found.spans, found.charge) == (spans, charge)
+
+
+def test_a_schema_2_subsystem_named_by_its_chain_is_refused(system):
+    """The manifest carries no chain."""
+    manifest, ws = system
+    found = legacy(manifest, "peptide", Subsystem.model_validate(
+        {"kind": "protein", "molecules": ["Protein_chain_B"], "chains": ["B"]}), ws)
+    assert found.code == "SELECTION_LEGACY_CHAIN"
+
+
+def test_a_distance_selection_records_the_coordinates_it_was_measured_on(system):
+    manifest, ws = system
+    found = resolve(manifest, _near(), POCKET, ws)
+    assert (found.coordinates["frame"], found.coordinates["sha256"]) == (
+        0, sha256_file(ws.root / "01_input" / "conf.gro"))
+
+
+@pytest.mark.parametrize("ref", ["ligand", _near()])
+def test_one_definition_has_one_identity(system, ref):
+    manifest, ws = system
+    assert resolve(manifest, ref, POCKET, ws).digest == resolve(manifest, ref, POCKET, ws).digest
+
+
+def test_mdanalysis_reads_the_atoms_by_their_zero_based_index(system):
+    mda = pytest.importorskip("MDAnalysis")
+    manifest, ws = system
+    found = resolve(manifest, "ligand", POCKET, ws)
+    u = mda.Universe(str(ws.root / "01_input" / "conf.gro"))
+    assert [int(i) + 1 for i in u.select_atoms(index_selection(found.spans)).indices] == \
+        found.atoms()
+
+
+def test_prepqm_is_given_each_span_by_its_one_based_ids(system):
+    from myrmidon.engines.mimic.partition import atom_selections
+
+    manifest, ws = system
+    found = resolve(manifest, "ligand", POCKET, ws)
+    ids = {int(w) for cmd in atom_selections(found.spans) for w in cmd.split() if w.isdigit()}
+    assert ids == {a for span in found.spans for a in span}

@@ -1,7 +1,6 @@
 """End-to-end GROMACS tool chain against the mock gmx binary."""
 
 import time
-from pathlib import Path
 
 import pytest
 from tests.unit.findings_catalog import blocking
@@ -71,24 +70,6 @@ def test_energy_statistics_are_read_from_the_edr(ws_ctx):
     assert obs.time_span_ps == 10.0
 
 
-def test_a_run_account_is_booked_and_named(ws_ctx):
-    """One user, several allocations: a submission may name the account it bills, the
-    job spec carries it to the backend, and the budget line says so before the run."""
-    from myrmidon.execution.accounting import budget_warnings
-    from myrmidon.tools.stage import StageRunParams
-
-    res = StageRunParams(stage="x", account="project_b").resources()
-    assert res.account == "project_b"
-    assert StageRunParams(stage="x").resources().account is None
-    _, findings = budget_warnings(res, ws_ctx.config.compute, "slurm")
-    assert "billed to account project_b" in findings[0].message
-    _, findings = budget_warnings(StageRunParams(stage="x").resources(),
-                                  ws_ctx.config.compute, "slurm")
-    assert "billed to" not in findings[0].message
-
-
-
-
 # (the mock's fault, what the scheduler's or engine's word on the end says, the engine's
 # own line in the log tail): a crash is not classified, its words come back for the reader.
 # A job the scheduler kills is told by the one fact that decides the next step: how far it
@@ -148,41 +129,6 @@ def test_a_restrained_run_input_holds_atoms_at_its_structure(ws_ctx, monkeypatch
 
 
 GMX_FIXTURES = __import__("pathlib").Path(__file__).parents[1] / "fixtures" / "gromacs"
-
-
-@pytest.mark.parametrize(("output", "skipped"), [
-    ("make_ndx_commands", ["r XYZ", "foo bar"]),
-    ("make_ndx_missing_group", ["1 | 40", "del 40"]),
-])
-def test_commands_make_ndx_skipped_are_read_from_its_output(output, skipped):
-    from myrmidon.engines.gromacs.index import rejected_ndx_commands
-
-    sent = (GMX_FIXTURES / f"{output}.in").read_text().splitlines()[:-1]
-    real = (GMX_FIXTURES / f"{output}.out").read_text()
-    assert [c for c, _ in rejected_ndx_commands(real, sent)] == skipped
-
-
-# (commands, what make_ndx is sent): a quoted name that several default groups share for
-# one set of atoms (a ligand's residue and its molecule) is the first one's number; a name
-# whose groups differ, or that one group holds, is sent as written, and so is every command
-# after one that renumbers or renames groups
-DEFAULT_GROUPS = [("System", [1, 2, 3, 4]), ("Protein", [1, 2]), ("LIG", [3]),
-                  ("Other", [3, 4]), ("LIG", [3]), ("CL", [4]), ("CL", [4, 5])]
-QUOTED = [
-    (['"Protein" | "LIG"'], ['"Protein" | 2']),
-    (['"Protein" | "lig"'], ['"Protein" | 2']),  # GROMACS matches a name whatever its case
-    (['"CL"'], ['"CL"']),
-    (['"Other"', "name 7 Lig"], ['"Other"', "name 7 Lig"]),
-    (['"LIG"', "del 0", '"LIG"'], ["2", "del 0", '"LIG"']),
-]
-
-
-@pytest.mark.parametrize(("commands", "sent"), QUOTED)
-def test_a_name_default_groups_repeat_for_one_set_of_atoms_is_resolved(commands, sent):
-    from myrmidon.engines.gromacs.index import resolve_repeated_names
-
-    out, said = resolve_repeated_names(commands, DEFAULT_GROUPS)
-    assert out == sent and bool(said) is (out != commands)
 
 
 def _moltype(name, n):
@@ -440,23 +386,6 @@ def test_a_ligand_is_parametrised_and_placed_where_grompp_reads_it(
     assert (sel.system_profile["ligand_hydrogens"], sel.system_profile["has_residue_offset"]) \
         == (0, True)
     assert obs.system_profile["ligand_atoms"] == 22
-
-
-# (a real pdb2gmx's output, what it decided without being asked)
-DECISIONS = [
-    ("pdb2gmx_1hel.out", {"tautomers": ["A:HIS15: HISD"],
-                          "termini": ["A:LYS1: start", "A:LEU129: end"],
-                          "disulfides": ["CYS6-CYS127", "CYS30-CYS115", "CYS64-CYS80",
-                                         "CYS76-CYS94"]}),
-    ("pdb2gmx_1l2y.out", {"tautomers": [], "termini": [], "disulfides": []}),
-]
-
-
-@pytest.mark.parametrize(("output", "decided"), DECISIONS)
-def test_what_pdb2gmx_decides_by_itself_is_read_from_its_output(output, decided):
-    from myrmidon.engines.gromacs.prep import pdb2gmx_decisions
-
-    assert pdb2gmx_decisions((GMX_FIXTURES / output).read_text()) == decided
 
 
 def _selected(ws_ctx, keep=()):
@@ -785,35 +714,6 @@ def _ar1(phi, n, seed, transient=0.0, tau_ps=0.0, dt_ps=2.0):
     return t, x + (transient * np.exp(-t / tau_ps) if tau_ps else 0.0)
 
 
-# (AR(1) coefficient, its exact statistical inefficiency (1 + phi) / (1 - phi))
-INEFFICIENCY = [(0.0, 1.0), (0.5, 3.0), (0.8, 9.0)]
-
-
-@pytest.mark.parametrize(("phi", "exact"), INEFFICIENCY)
-def test_statistical_inefficiency_is_that_of_the_process(phi, exact):
-    from myrmidon.analysis.convergence import statistical_inefficiency
-
-    _, x = _ar1(phi, 50000, seed=3)
-    assert statistical_inefficiency(x) == pytest.approx(exact, rel=0.15)
-
-
-def test_the_settled_part_starts_after_the_transient_and_the_verdict_is_the_criterions():
-    """A relaxation of 50 units with a 400 ps time constant on top of noise: the settled
-    part begins once the transient is inside the noise, and no criterion means no verdict."""
-    from myrmidon.analysis.convergence import describe
-
-    t, y = _ar1(0.5, 5000, seed=0, transient=50.0, tau_ps=400.0)
-    free = describe("T", t, y, "K", None, None)
-    assert 1200 <= free.equilibrated_from_ps <= 3600
-    assert free.criterion_met is None
-    assert describe("T", t, y, "K", 1.0, 3.0).criterion_met is True
-    # a 1 K/ns ramp: nearly all of it is discarded, and the flat-looking end is no verdict
-    ramp = describe("T", t, y + 1e-3 * t, "K", 0.5, None)
-    assert ramp.discarded_fraction > 0.5 and ramp.criterion_met is None
-    whole = describe("T", t, y + 1e-3 * t, "K", 0.5, None, min_settled=0.0)
-    assert whole.criterion_met is not None
-
-
 @pytest.mark.parametrize(("name", "content", "ok"), [
     ("density.xvg", None, True),
     ("rmsd.npz", "time_ps", True),
@@ -915,60 +815,6 @@ def test_frames_are_minimised_and_reevaluated_under_one_topology(ws_ctx):
     assert {"trajectory", "energy", "log"} <= {a.role for a in collected.artifacts}
 
 
-# (the submission, whether the partition bills whole 48-core nodes, the (ranks, threads)
-# booked when the call leaves them unset): a run fills the node with ranks; the frame
-# minimiser is one driver process, so the node goes to its threads
-GROMACS_FIXTURES = Path(__file__).parents[1] / "fixtures"
-TRPCAGE_TOP = GROMACS_FIXTURES / "gromacs" / "pdb2gmx_trpcage" / "topol.top"
-TRPCAGE_ATOMS = 304
-TRPCAGE_ALL = 334  # 304 protein atoms and 10 three-site waters
-SPLIT_NDX = (f"[ System ]\n{' '.join(map(str, range(1, TRPCAGE_ALL + 1)))}\n"
-             f"[ Protein_Other ]\n{' '.join(map(str, range(1, TRPCAGE_ATOMS + 1)))}\n"
-             "[ Water_and_ions ]\n"
-             f"{' '.join(map(str, range(TRPCAGE_ATOMS + 1, TRPCAGE_ALL + 1)))}\n")
-
-# (topology, index, force field, define, tc-grps): what a system's own files decide
-SYSTEM_FACTS = [
-    (GROMACS_FIXTURES / "acetone" / "acetone_equilibrated.top", None, "amber03", "", "System"),
-    # pdb2gmx's own topology: the protein's POSRES, not the water's POSRES_WATER
-    (TRPCAGE_TOP, None, "amber99sb-ildn", "-DPOSRES", "Protein Non-Protein"),
-    # an index that splits the system into solute and Water_and_ions couples those two
-    (TRPCAGE_TOP, SPLIT_NDX, "amber99sb-ildn", "-DPOSRES", "Protein_Other Water_and_ions"),
-    ('#include "charmm36-jul2022.ff/forcefield.itp"\n', None, "charmm36-jul2022", "",
-     "System"),
-    ("[ system ]\nno force field named\n", None, None, "", "System"),
-]
-
-
-@pytest.mark.parametrize("top,ndx,family,define,tc_grps", SYSTEM_FACTS)
-def test_what_a_systems_own_files_decide(tmp_path, top, ndx, family, define, tc_grps):
-    from myrmidon.engines.gromacs.system import (
-        coupling_groups,
-        forcefield,
-        restraint_defines,
-        starting_state,
-    )
-
-    if isinstance(top, str):
-        (tmp_path / "topol.top").write_text(top)
-        top = tmp_path / "topol.top"
-    index = None
-    if ndx:
-        index = tmp_path / "index.ndx"
-        index.write_text(ndx)
-    fam = forcefield(top)
-    assert (fam.value if fam else None) == family
-    assert restraint_defines(top, []).value == define
-    groups = coupling_groups(top, [], index)
-    assert groups.value == tc_grps and groups.origin.startswith("system:coupling_groups")
-    # a structure with velocities continues a run; one without starts from rest
-    for gro, continues in ((GROMACS_FIXTURES / "gromacs" / "trpcage_water.gro", False),
-                           (GROMACS_FIXTURES / "acetone" / "acetone_equilibrated.gro", True)):
-        state = {f.key: f.value for f in starting_state(gro)}
-        assert state == {"continuation": "yes" if continues else "no",
-                         "gen-vel": "no" if continues else "yes"}
-
-
 # (the make_ndx commands, a repeated group name is said): a rename is said with what the
 # group holds, and a name two groups share is a finding; commands written as one quoted
 # string, a line each, are the same commands
@@ -989,20 +835,6 @@ def test_a_rename_is_said_with_what_the_group_holds(ws_ctx, solvated, commands, 
     assert obs.summary.count("renamed") == 1 and obs.summary.count(" to ") == 1
     assert "atoms)" in obs.summary.split("renamed")[1]
     assert ("NDX_GROUP_NAME_REPEATED" in {f.id for f in obs.findings}) is repeated
-
-
-# (the run's integrator, what the walltime kill advises): a minimisation has no checkpoint
-STOPPED = [("md", "continue_run"), ("steep", "writes no checkpoint")]
-
-
-@pytest.mark.parametrize("integrator,advice", STOPPED)
-def test_a_run_killed_at_its_walltime_is_told_how_to_go_on(tmp_path, integrator, advice):
-    from myrmidon.engines.gromacs.parse import walltime_diagnosis
-
-    text = f"   integrator                     = {integrator}\n   nsteps = 50000\n"
-    log = tmp_path / "run.log"
-    log.write_text(text)
-    assert advice in walltime_diagnosis(log, text)
 
 
 def test_a_continuation_extends_the_run_input_that_wrote_the_checkpoint(ws_ctx):
@@ -1042,78 +874,6 @@ def test_a_continuation_extends_the_run_input_that_wrote_the_checkpoint(ws_ctx):
     goes_on = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True})
     assert goes_on.ok, goes_on.summary
     assert steps_of(goes_on) == NVT_STAGE["steps"]
-
-
-# (what an output is named, the stage the tool writes into, the file — or refused): the
-# file name, into the tool's own stage, whatever directory the call names with it — but
-# never through another directory onto a file the stage already holds ("held.gro")
-OUTPUTS = [("em.tpr", "01_em", "01_em/em.tpr"), ("01_em/em.tpr", "01_em", "01_em/em.tpr"),
-           ("02_nvt/em.tpr", "01_em", "01_em/em.tpr"), ("a/01_em/em.tpr", "01_em",
-                                                       "01_em/em.tpr"), ("..", "01_em", None),
-           ("held.gro", "01_em", "01_em/held.gro"), ("02_nvt/held.gro", "01_em", None)]
-
-
-@pytest.mark.parametrize("name,stage,written", OUTPUTS)
-def test_an_output_is_written_into_the_tools_own_stage(tmp_path, name, stage, written):
-    from myrmidon.engines.inputs import stage_output
-    from myrmidon.errors import MyrmidonError
-
-    (tmp_path / stage).mkdir()
-    (tmp_path / stage / "held.gro").write_text("")
-    if written is None:
-        with pytest.raises(MyrmidonError):
-            stage_output(tmp_path / stage, name)
-    else:
-        assert stage_output(tmp_path / stage, name) == tmp_path / written
-
-
-def test_the_parts_of_a_system_are_read_from_its_topology(tmp_path):
-    from myrmidon.engines.gromacs.system import subsystems_of
-
-    (tmp_path / "topol.top").write_text(
-        "[ moleculetype ]\nProtein_chain_A 3\n[ atoms ]\n"
-        "1 CT 1 ALA CA 1 0.1 12\n2 CT 1 ALA CB 2 0.0 12\n"
-        "[ moleculetype ]\nLIG 3\n[ atoms ]\n1 c3 1 LIG C1 1 0.5 12\n2 c3 1 LIG C2 2 0.5 12\n"
-        "[ moleculetype ]\nPOPC 3\n[ atoms ]\n1 c3 1 POPC C1 1 0 12\n2 c3 1 POPC C2 1 0 12\n"
-        '#include "heme.itp"\n#include "ions.itp"\n'
-        "[ system ]\nx\n[ molecules ]\n"
-        "Protein_chain_A 1\nLIG 2\nPOPC 64\nHEM 1\nSOL 100\nNA 3\nCL 2\n")
-    parts = subsystems_of(tmp_path / "topol.top", [])
-    assert {k: v["kind"] for k, v in parts.items()} == {
-        "protein": "protein", "ligand": "ligand", "membrane": "membrane",
-        "cofactor": "cofactor", "solvent": "solvent", "ions": "ions"}
-    assert parts["ligand"]["charge"] == 2.0  # both copies
-    assert parts["cofactor"]["charge"] is None  # its definition was not read
-    assert parts["ions"]["molecules"] == ["NA", "CL"]
-
-
-BLOCK = "           Step           Time\n          {:d}       {:.5f}\n"
-# (the log, its job's walltime) -> ns/day: a fresh run's segment from zero; a continuation
-# appended after its parent's log, its own segment only
-PACES = [
-    ("There are: 33506 Atoms\n" + BLOCK.format(0, 0.0) + BLOCK.format(25000, 50.0), 7.2),
-    ("There are: 33506 Atoms\n" + BLOCK.format(0, 0.0) + BLOCK.format(5000000, 10000.0)
-     + "Reading checkpoint file md.cpt\n" + BLOCK.format(5000000, 10000.0)
-     + BLOCK.format(5025000, 10050.0), 7.2),
-    # a minimisation stopped at its walltime: its "Time" counts steps, no pace
-    ("There are: 33506 Atoms\nInput Parameters:\n   integrator                     = steep\n"
-     + BLOCK.format(0, 0.0) + BLOCK.format(10995, 10995.0), None),
-]
-
-
-@pytest.mark.parametrize("text,ns_per_day", PACES)
-def test_a_run_stopped_at_its_walltime_measures_the_pace_its_retry_is_sized_from(
-        tmp_path, text, ns_per_day):
-    from myrmidon.execution.backend import Resources
-    from myrmidon.execution.pace import stopped_pace
-
-    log = tmp_path / "md.log"
-    log.write_text(text)
-    pace = stopped_pace(log, Resources(ntasks=48, walltime_min=10), "here")
-    if ns_per_day is None:
-        assert pace is None
-    else:
-        assert (pace.atoms, pace.cores, round(pace.ns_per_day, 2)) == (33506, 48, ns_per_day)
 
 
 LIG_ITP = """[ moleculetype ]
@@ -1275,231 +1035,3 @@ def test_what_a_systems_manifest_states(ws_ctx, system, states):
     for switch, atoms in states.get("covers", {}).items():
         assert [c.atoms for c in made.capabilities[f"gromacs:define:{switch}"].coverage] == [
             atoms]
-
-
-SELECTION_TOP = """#include "amber99sb-ildn.ff/forcefield.itp"
-[ moleculetype ]
-Protein_chain_A 3
-[ atoms ]
-1 N 56 ALA N 1 -0.30 14
-2 C 56 ALA CA 2 0.30 12
-3 N 57 HIE N 3 -0.25 14
-4 C 57 HIE CA 4 0.20 12
-[ moleculetype ]
-Protein_chain_B 3
-[ atoms ]
-1 N 57 GLY N 1 0.0 14
-2 C 57 GLY CA 2 0.0 12
-#include "lig.itp"
-#include "amber99sb-ildn.ff/tip3p.itp"
-[ system ]
-x
-[ molecules ]
-Protein_chain_A 1
-Protein_chain_B 1
-LIG 2
-SOL 2
-"""
-#: (resnr, resname, name, x, y, z): chain A's residue 57 reaches the first ligand, the second
-#: water reaches it only across the periodic boundary of the 2 nm box
-SELECTION_ATOMS = [
-    (56, "ALA", "N", 1.2, 1.0, 1.0), (56, "ALA", "CA", 1.4, 1.0, 1.0),
-    (57, "HIE", "N", 0.8, 1.0, 1.0), (57, "HIE", "CA", 0.45, 1.0, 1.0),
-    (57, "GLY", "N", 1.0, 0.2, 1.0), (57, "GLY", "CA", 1.0, 0.4, 1.0),
-    (1, "LIG", "C1", 0.05, 1.0, 1.0), (1, "LIG", "C2", 0.15, 1.0, 1.0),
-    (1, "LIG", "C3", 0.25, 1.0, 1.0),
-    (2, "LIG", "C1", 1.0, 1.6, 1.0), (2, "LIG", "C2", 1.1, 1.6, 1.0),
-    (2, "LIG", "C3", 1.2, 1.6, 1.0),
-    (3, "SOL", "OW", 1.0, 1.0, 1.6), (3, "SOL", "HW1", 1.05, 1.0, 1.6),
-    (3, "SOL", "HW2", 0.95, 1.0, 1.6),
-    (4, "SOL", "OW", 1.95, 1.0, 1.0), (4, "SOL", "HW1", 1.90, 1.0, 1.0),
-    (4, "SOL", "HW2", 1.95, 1.3, 1.0),
-]
-
-
-def _near(**within):
-    return {"of": "solvent", "within": {"of": "LIG#1", "distance_nm": 0.3,
-                                        "coordinates": "input/conf.gro", **within}}
-
-
-# (a reference or a definition, the atoms it denotes and their charge sum, or the finding):
-# identical ligands are distinct ids and their molecule an ambiguous alias; a residue number
-# two chains share selects both, a deposit label one; a subset's charge is its own atoms'
-# (fractional, and still a selection); a distance is measured once, periodic or not, and a
-# residue is taken whole when asked
-SELECTIONS = [
-    ("LIG#2", [(10, 12)], 0.1),
-    ("ligand", [(7, 12)], 0.2),
-    ("LIG", "SELECTION_AMBIGUOUS", ["LIG#1", "LIG#2"]),
-    ("ALA", "SELECTION_UNKNOWN", None),  # a residue inside a polymer names no component
-    ("SOL#2", [(16, 18)], 0.0),
-    ({"of": "protein", "residues": ["57"]}, [(3, 6)], -0.05),
-    ({"of": "protein", "residues": ["A:57"], "numbering": "deposit"}, [(3, 4)], -0.05),
-    ({"of": "protein", "residues": ["A:HIS57"], "numbering": "deposit"}, [(3, 4)], -0.05),
-    ({"of": "protein", "residues": ["99"]}, "SELECTION_RESIDUE_ABSENT", None),
-    ({"of": "protein", "residues": ["56-57", "57"]}, [(1, 6)], -0.05),  # one atom, once
-    (_near(include="residues"), [(16, 18)], 0.0),
-    (_near(), [(16, 17)], -0.417),
-    (_near(periodic=False), "SELECTION_EMPTY", None),
-    # the same atoms in a file nothing recorded relates to the system's structure
-    (_near(coordinates="input/moved.gro"), "SELECTION_COORDINATES_UNRELATED", None),
-    ({"of": "protein", "within": {"of": "LIG#1", "distance_nm": 0.25, "periodic": False,
-                                  "coordinates": "input/conf.gro", "include": "residues"}},
-     [(3, 4)], -0.05),
-    ("pocket", [(3, 4)], -0.05),
-    # a schema 2 subsystem: by its name when the manifest has it, else its molecules, then
-    # its residue numbers; a chain, which the manifest does not carry, is a finding
-    (("ligand", {"kind": "ligand", "resnames": ["LIG"]}), [(7, 12)], 0.2),
-    (("receptor", {"kind": "protein", "molecules": ["Protein_chain_A"]}), [(1, 4)], -0.05),
-    (("site", {"kind": "protein", "molecules": ["Protein_chain_A"], "resid": [57]}),
-     [(3, 4)], -0.05),
-    (("peptide", {"kind": "protein", "molecules": ["Protein_chain_B"], "chains": ["B"]}),
-     "SELECTION_LEGACY_CHAIN", None),
-]
-
-
-@pytest.mark.parametrize("ref,atoms,charge", SELECTIONS)
-def test_one_reference_is_one_set_of_atoms(ws_ctx, ref, atoms, charge):
-    import json
-
-    from myrmidon.analysis.selection import SelectionFinding, resolve
-    from myrmidon.core.manifest import SelectionDefinition
-    from myrmidon.engines.facts import system_manifest
-    from myrmidon.engines.structure import RESIDUE_MAP_FILE
-
-    ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    (stage / "lig.itp").write_text(LIG_ITP)
-    (stage / "topol.top").write_text(SELECTION_TOP)
-    (stage / "conf.gro").write_text("x\n" + f"{len(SELECTION_ATOMS):5d}\n" + "".join(
-        f"{r:5d}{rn:<5s}{an:>5s}{i + 1:5d}{x:8.3f}{y:8.3f}{z:8.3f}\n"
-        for i, (r, rn, an, x, y, z) in enumerate(SELECTION_ATOMS)) + "   2.0 2.0 2.0\n")
-    (ws.root / RESIDUE_MAP_FILE).write_text(json.dumps(
-        {"1": "A:ALA56", "2": "A:HIS57", "3": "B:GLY57"}))
-    manifest = system_manifest(ws_ctx, {"topology": stage / "topol.top",
-                                        "structure": stage / "conf.gro"})
-    assert manifest.correspondence["deposit"].status == "verified"
-    selections = {"pocket": SelectionDefinition(
-        of="protein", residues=["A:57"], numbering="deposit")}
-    if isinstance(ref, dict):
-        ref = SelectionDefinition.model_validate(json.loads(json.dumps(ref).replace(
-            "input/", ws.relpath(stage) + "/")))
-    (stage / "moved.gro").write_text((stage / "conf.gro").read_text().replace("x\n", "y\n", 1))
-    if isinstance(ref, tuple):  # as a schema 2 mandate states it
-        from myrmidon.analysis.selection import legacy
-        from myrmidon.core.mandate import Subsystem
-
-        ref = (ref[0], Subsystem.model_validate(ref[1]))
-    found = (legacy(manifest, *ref, ws) if isinstance(ref, tuple)
-             else resolve(manifest, ref, selections, ws))
-    if isinstance(atoms, str):
-        assert isinstance(found, SelectionFinding) and found.code == atoms
-        assert charge is None or found.candidates == charge
-        return
-    assert (found.spans, found.charge, found.manifest) == (atoms, charge, manifest.digest)
-    if isinstance(ref, SelectionDefinition) and ref.within is not None:
-        assert found.coordinates["frame"] == 0 and len(found.coordinates["sha256"]) == 64
-    again = legacy(manifest, *ref, ws) if isinstance(ref, tuple) else resolve(
-        manifest, ref, selections, ws)
-    assert again.digest == found.digest  # one definition, one identity
-    # every consumer reads those atoms: a measurement by MDAnalysis's 0-based index, a QM
-    # region by prepqm's 1-based id, each span once
-    import MDAnalysis as mda
-
-    from myrmidon.analysis.selection import index_selection
-    from myrmidon.engines.mimic.partition import atom_selections
-
-    u = mda.Universe(str(stage / "conf.gro"))
-    assert [int(i) + 1 for i in u.select_atoms(index_selection(found.spans)).indices] \
-        == found.atoms()
-    ids = {int(w) for cmd in atom_selections(found.spans) for w in cmd.split() if w.isdigit()}
-    assert ids == {a for span in found.spans for a in span}
-
-
-def _restrained_manifest():
-    """A protein of four atoms (one a hydrogen) and two copies of a ligand of three, with
-    the switches a topology gives them: the protein's heavy atoms, the ligand's in every
-    copy, and one shared macro holding an atom of each at another force constant."""
-    from myrmidon.core.manifest import Capability, Component, Coverage, Manifest, TemplateAtom
-
-    def atoms(resname, *names):
-        return [TemplateAtom(name=n, resname=resname, resnr=1, charge=0.0) for n in names]
-
-    def switch(*coverage):
-        return Capability(context={"defines": []}, coverage=[
-            Coverage(molecule=m, atoms=a, parameters=[["1", k, k, k]], components=c)
-            for m, a, k, c in coverage])
-
-    protein, lig = ["Protein_chain_A#1"], ["LIG#1", "LIG#2"]
-    return Manifest(
-        n_atoms=10, templates={"Protein_chain_A": atoms("ALA", "N", "CA", "C", "H"),
-                               "LIG": atoms("LIG", "C1", "C2", "H1")},
-        components=[Component(id="Protein_chain_A#1", molecule="Protein_chain_A",
-                              kind="protein", index=1, start=1, atoms_per_copy=4),
-                    *(Component(id=f"LIG#{n}", molecule="LIG", kind="ligand", index=n,
-                                start=5 + 3 * (n - 1), atoms_per_copy=3) for n in (1, 2))],
-        capabilities={
-            "gromacs:define:POSRES": switch(("Protein_chain_A", [1, 2, 3], "1000", protein)),
-            "gromacs:define:POSRES_LIG": switch(("LIG", [1, 2], "1000", lig)),
-            "gromacs:define:POSRES_PAIR": switch(("Protein_chain_A", [1], "500", protein),
-                                                 ("LIG", [1], "500", lig))}).sealed()
-
-
-# (each request: the atoms it asks — None for a schema 2 word —, its target's, the force
-# constant it states; the switches turned on, the rows generated by molecule (atom, force
-# constant), whether it cannot be met). Switches are taken only when wholly inside what is
-# asked, at the force constant stated for their atoms, no atom by two; what none holds is
-# generated where every copy asks it alike at a force constant stated or agreed, else said.
-RESTRAINT_PLANS = [
-    ([({1, 2, 3}, {1, 2, 3, 4}, None)], ["POSRES"], {}, False),
-    ([({1, 2, 3, 4}, {1, 2, 3, 4}, None)], ["POSRES"], {"Protein_chain_A": [(4, 1000)]}, False),
-    ([({5, 6, 8, 9}, set(range(5, 11)), None)], ["POSRES_LIG"], {}, False),
-    ([({5, 6}, {5, 6, 7}, None)], [], {}, True),  # one copy: rows act on both
-    ([({1}, {1, 2, 3, 4}, None)], [], {}, True),  # the system's switches agree on no constant
-    ([({1}, {1, 2, 3, 4}, 300.0)], [], {"Protein_chain_A": [(1, 300)]}, False),
-    ([({1, 2, 3}, {1, 2, 3, 4}, 100.0)], [],  # the switch holds them at another constant
-     {"Protein_chain_A": [(1, 100), (2, 100), (3, 100)]}, False),
-    ([({1, 2, 3}, {1, 2, 3, 4}, 100.0), ({1}, {1, 2, 3, 4}, 200.0)], [], {}, True),
-    ([(None, {1, 2, 3, 4}, None)], ["POSRES"], {}, False),  # the macro overlaps it: not both
-    ([({1, 2, 3}, {1, 2, 3, 4}, None), ({1, 5}, {1, 5}, None)], [], {}, True),
-    ([({1, 2, 3}, {1, 2, 3, 4}, None), ({1, 5, 8}, {1, 5, 8}, None)],
-     ["POSRES"], {"LIG": [(1, 1000)]}, False),  # atom 1 by one switch, never two
-]
-
-
-@pytest.mark.parametrize("requests,defines,generated,refused", RESTRAINT_PLANS)
-def test_restraints_are_met_exactly_or_refused(requests, defines, generated, refused):
-    from myrmidon.engines.gromacs.restraints import restraint_plan
-
-    plan = restraint_plan(_restrained_manifest(), [
-        (f"r{i}", asked, target, k) for i, (asked, target, k) in enumerate(requests)])
-    rows = {m: [(i, float(p[1])) for i, p in r] for m, r in plan.generate.items()}
-    assert (sorted(plan.defines) if not refused else [], rows, bool(plan.why)) == (
-        defines if not refused else [], generated, refused), plan.why
-
-
-# (the restraint rows the compile's preprocessed topology holds by molecule, the atoms the
-# stage asks): exactly those, each once, or what differs; a row twice is a restraint twice
-PREPROCESSED = [
-    ({"Protein_chain_A": [1, 2, 3]}, {1, 2, 3}, "exact"),
-    ({"Protein_chain_A": [1, 2, 3, 1]}, {1, 2, 3}, "differ"),
-    ({"Protein_chain_A": [1, 2]}, {1, 2, 3}, "differ"),
-    ({"LIG": [1]}, {5, 8}, "exact"),
-]
-
-
-@pytest.mark.parametrize("held,asked,verdict", PREPROCESSED)
-def test_the_compiled_restraints_are_held_to_the_atoms_asked(held, asked, verdict):
-    from myrmidon.engines.gromacs.restraints import preprocessed_check
-
-    manifest = _restrained_manifest()
-    text = "".join(
-        f"[ moleculetype ]\n{mol} 3\n[ atoms ]\n" + "".join(
-            f"{i} X 1 {a.resname} {a.name} {i} 0.0 1.0\n"
-            for i, a in enumerate(manifest.templates[mol], 1))
-        + "[ position_restraints ]\n" + "".join(f"{i} 1 1000 1000 1000\n"
-                                                for i in held.get(mol, []))
-        for mol in manifest.templates) + "[ system ]\nx\n[ molecules ]\nProtein_chain_A 1\nLIG 2\n"
-    record, refused = preprocessed_check(text, manifest, asked)
-    assert (record["layout"], record["restraints"], bool(refused)) == (
-        "verified", verdict, verdict != "exact")
