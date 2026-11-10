@@ -43,6 +43,7 @@ def _sum(ws_ctx, extra):
         {"script": script, "args": [str(ws.root / "01_data/in.txt")],
          "inputs": ["01_data/in.txt"], "outputs": ["sum.txt"], "wait_seconds": 20, **extra})
 
+
 @pytest.mark.parametrize("extra,placement,core_h", PLACEMENTS)
 def test_a_script_is_placed_by_what_it_asks_and_books_accordingly(ws_ctx, extra, placement,
                                                                   core_h):
@@ -64,9 +65,11 @@ def test_a_session_runs_output_is_collected_from_where_it_ran(ws_ctx):
     obs = _sum(ws_ctx, PLACEMENTS[1][0])
     assert (ws_ctx.workspace.root / obs.artifacts[0].path).read_text() == "7\n"
 
+
 def test_an_analysis_results_file_is_read_back_as_its_numbers(ws_ctx):
     obs = _sum(ws_ctx, PLACEMENTS[2][0])
     assert ([a.role for a in obs.artifacts], obs.results) == (["output", "data"], {"sum": 7})
+
 
 def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx, engine):
     script = _write(ws_ctx.workspace, "analysis/noop.py", "print('done')\n")
@@ -77,6 +80,7 @@ def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx, engine):
     )
     assert (obs.ok, obs.state, obs.exit_code, obs.outputs_missing) == (
         False, "COMPLETED", 0, ["result.csv"])
+
 
 def test_inputs_and_outputs_resolve_against_cwd_and_the_study_root_alike(ws_ctx, engine):
     """A script run inside a stage directory edits a file there: the input named relative
@@ -105,6 +109,7 @@ def test_an_input_found_neither_under_cwd_nor_the_study_root_is_refused(ws_ctx):
         "outputs": ["protein.pdb"], "walltime_min": 2})
     assert [w.id for w in blocking(refused) if w.id.startswith("INPUT_MISSING")] == [
         "INPUT_MISSING_0"]
+
 
 def test_a_python_exception_is_diagnosed_from_its_traceback(ws_ctx, engine):
     script = _write(ws_ctx.workspace, "analysis/boom.py", "the failing script\n")
@@ -148,7 +153,6 @@ def test_compute_budget_gate(ws_ctx):
     assert not refused.ok
     assert [w.id for w in unapproved(refused)] == ["MANDATE_ABSENT"]
     assert "0.5 core-h" in unapproved(refused)[0].message
-
 
     structure_mandate(ws_ctx)
     sign(ws_ctx)
@@ -194,6 +198,7 @@ def test_a_script_outside_the_study_is_recorded_where_it_is(ws_ctx, engine, tmp_
     call = _in_a_repository(tmp_path, engine, "")
     obs = REGISTRY.call("script_run", ws_ctx, call)
     assert (obs.inputs[0].role, obs.inputs[0].path) == ("script", call["script"])
+
 
 class _StillRunning(SimulatedBackend):
     """A job that, once started, is still running at every poll."""
@@ -271,10 +276,6 @@ def test_a_jobs_execution_record_says_it_started_and_how_it_ended(ws_ctx):
     assert (done.execution["exit_code"], bool(done.execution["started"])) == (0, True)
 
 
-
-
-
-
 def _script_call(ws_ctx, person: bool):
     """A script job submitted, by the researcher's own call or unattended."""
     ws = ws_ctx.workspace
@@ -323,3 +324,17 @@ def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx):
             open_jobstore(ws).get(obs.job_id).meta["mandate"]) == (written.digest,
                                                                    written.digest)
 
+
+def test_a_script_killed_at_the_session_limit_keeps_what_it_wrote(ws_ctx):
+    """The run stopped at the envelope's minutes: what it printed is its log."""
+    from dataclasses import replace
+    from subprocess import TimeoutExpired
+
+    def killed(engine, argv, cwd, stdin, env, timeout):
+        raise TimeoutExpired(argv, timeout, output=b"started frame 1\n", stderr=b"slowing\n")
+
+    script = _write(ws_ctx.workspace, "analysis/long.py", "the long script\n")
+    obs = REGISTRY.call("script_run", replace(ws_ctx, process=killed), {
+        "script": script, "kind": "glue", "outputs": ["never.txt"], "walltime_min": 2})
+    assert (obs.state, "started frame 1" in (obs.log_tail or ""),
+            "slowing" in (obs.log_tail or "")) == ("FAILED", True, True)

@@ -547,7 +547,6 @@ def structure_mandate(ws_ctx, **params):
     return _registry().call("mandate_write", ws_ctx, call), stage / "conf.gro"
 
 
-
 def sign(ws_ctx) -> str:
     """The researcher's yes to the mandate on disk, as `myrmidon approve` records it."""
     from myrmidon.core import mandate as mandates
@@ -556,3 +555,20 @@ def sign(ws_ctx) -> str:
     return mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
                                     via="terminal")
 
+
+@pytest.fixture
+def nvt_system(ws_ctx):
+    """The protein and ligand in the study under an approved mandate of one NVT stage;
+    grompp answering each compile with the -pp it wrote for a stage that restrains nothing."""
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
+    return files
+
+
+@pytest.fixture
+def nvt_ran_once(ws_ctx, nvt_system):
+    """That system with its NVT stage run once, to its end."""
+    _, first = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_system["structure"]})
+    assert wait_for(ws_ctx, first.job_id).ok
+    return nvt_system

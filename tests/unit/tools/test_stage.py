@@ -15,7 +15,6 @@ from tests.conftest import (
 )
 from tests.conftest import (
     GROMACS_FIXTURES,
-    NVT_STAGE,
     REGION,
     approved_study,
     compiles,
@@ -59,24 +58,24 @@ def complex_system(ws_ctx):
     return system
 
 
-def _approved(ws_ctx, system, stages=STAGES, locks=LOCKS):
+def _approved(ws_ctx, nvt_system, stages=STAGES, locks=LOCKS):
     written = REGISTRY.call("mandate_write", ws_ctx, {
         "question": "Equilibrate the complex and run 1 ns of production at 300 K",
         "ceiling_core_h": 500.0,
-        "system_files": [{"path": system["structure"], "kind": "structure"},
-                         {"path": system["topology"], "kind": "topology"}],
+        "system_files": [{"path": nvt_system["structure"], "kind": "structure"},
+                         {"path": nvt_system["topology"], "kind": "topology"}],
         "stages": stages, "decisions_yours": locks})
     assert written.ok and written.status == "ready", written.summary
     mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
                              approver="researcher", via="terminal")
 
 
-def _prepared(ws_ctx, system, switches: str, **call):
-    """The stage prepared on the system, grompp answering with the -pp it wrote for the
+def _prepared(ws_ctx, nvt_system, switches: str, **call):
+    """The stage prepared on the nvt_system, grompp answering with the -pp it wrote for the
     restraint ``switches`` that stage's mdp turns on."""
     compiles(ws_ctx.process, GROMACS_FIXTURES / f"grompp_pp_complex_{switches}.top")
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {
-        "structure": system["structure"], "topology": system["topology"], **call})
+        "structure": nvt_system["structure"], "topology": nvt_system["topology"], **call})
     assert prepared.ok, prepared.summary
     return prepared
 
@@ -148,11 +147,11 @@ RESTRAINED = [
 ]
 
 
-def _restrained(ws_ctx, system, restraints, switches):
+def _restrained(ws_ctx, nvt_system, restraints, switches):
     targets = [r if isinstance(r, str) else r["target"] for r in restraints]
-    _approved(ws_ctx, system, stages=[STAGES[0], {**STAGES[1], "restraints": restraints}],
+    _approved(ws_ctx, nvt_system, stages=[STAGES[0], {**STAGES[1], "restraints": restraints}],
               locks=[{"said": "held as asked", "locks": {"nvt.restraints": targets}}])
-    return _prepared(ws_ctx, system, switches, stage="nvt")
+    return _prepared(ws_ctx, nvt_system, switches, stage="nvt")
 
 
 @pytest.mark.parametrize("restraints,switches,define,held,generated", RESTRAINED)
@@ -489,7 +488,7 @@ def _qmmm(name, **over):
 
 def _ran(ctx, stage, prepare=None, **run):
     """A stage prepared and run to its end: its submission."""
-    from tests.conftest import prepare_and_run, wait_for
+    from tests.conftest import wait_for
 
     _, submitted = prepare_and_run(ctx, stage, prepare, **run)
     done = wait_for(ctx, submitted.job_id)
@@ -659,7 +658,7 @@ def test_a_run_belongs_to_the_stage_it_was_submitted_for(ws_ctx):
 
 
 def test_a_stage_starting_from_itself_tries_again_after_a_first_run_that_left_nothing(ws_ctx):
-    from tests.conftest import coupled_study, prepare_and_run, wait_for
+    from tests.conftest import coupled_study, wait_for
 
     coupled_study(ws_ctx, [{**MD, "starts_from": "md"}])
     ws_ctx.backend.outcomes = lambda spec: Failed(CRASHED)
@@ -840,14 +839,6 @@ def test_a_stride_past_the_dataset_refuses_before_it_books(fit_ready):
     assert refused.error.code == "FM_STRIDE_BEYOND_DATASET"
 
 
-@pytest.fixture
-def system(ws_ctx):
-    """The protein and ligand in the study under an approved mandate of one NVT stage;
-    grompp answering each compile with the -pp it wrote for a stage that restrains nothing."""
-    files = planted_complex(ws_ctx)
-    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
-    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
-    return files
 
 
 @pytest.fixture
@@ -903,18 +894,13 @@ def test_frames_re_evaluated_leave_their_forces_energies_and_log(ws_ctx, frames)
     assert {"trajectory", "energy", "log"} <= {a.role for a in collected.artifacts}
 
 
-@pytest.fixture
-def ran_once(ws_ctx, system):
-    _, first = prepare_and_run(ws_ctx, "nvt", {"structure": system["structure"]})
-    assert wait_for(ws_ctx, first.job_id).ok
-    return system
 
 
-def test_a_stage_that_never_ran_has_nothing_to_extend(ws_ctx, system):
+def test_a_stage_that_never_ran_has_nothing_to_extend(ws_ctx, nvt_system):
     assert not REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "extend_ps": 1.0}).ok
 
 
-def test_an_extension_without_continuing_is_refused(ws_ctx, ran_once):
+def test_an_extension_without_continuing_is_refused(ws_ctx, nvt_ran_once):
     refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "extend_ps": 1.0})
     assert refused.error.code == "STAGE_EXTEND_WITHOUT_CONTINUE"
 

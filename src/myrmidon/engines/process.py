@@ -52,6 +52,9 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
     port = getattr(ctx, "process", None)
     if port is not None:
         return port(engine, argv, Path(cwd or Path.cwd()), stdin, env, timeout)
+    # a byte that is not UTF-8 (an engine's log, a script's output) is read as a stand-in
+    # character, never a failure of the call
     proc = subprocess.run(argv, cwd=cwd, input=stdin, env=env,  # noqa: S603
-                          capture_output=True, text=True, timeout=timeout)
+                          capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
     return Completed(argv, proc.returncode, proc.stdout, proc.stderr)

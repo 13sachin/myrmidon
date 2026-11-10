@@ -12,13 +12,11 @@ from tests.conftest import (
     COMPLEX_LOCKS,
     COMPLEX_STAGES,
     GROMACS_FIXTURES,
-    NVT_STAGE,
     REGION,
     approved_study,
     compiles,
     coupled_study,
     planted_complex,
-    prepare_and_run,
     wait_for,
 )
 from tests.unit.findings_catalog import blocking
@@ -280,24 +278,11 @@ def test_a_measured_deliverable_is_reported_from_its_event(ws_ctx):
     assert (it["event"], bool(it["quantities"])) == (measure.provenance_id, True)
 
 
-@pytest.fixture
-def system(ws_ctx):
-    """The protein and ligand in the study under an approved mandate of one NVT stage;
-    grompp answering each compile with the -pp it wrote for a stage that restrains nothing."""
-    files = planted_complex(ws_ctx)
-    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
-    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
-    return files
 
 
-@pytest.fixture
-def ran_once(ws_ctx, system):
-    _, first = prepare_and_run(ws_ctx, "nvt", {"structure": system["structure"]})
-    assert wait_for(ws_ctx, first.job_id).ok
-    return system
 
 
-def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, ran_once):
+def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, nvt_ran_once):
     """Nothing ran: the study's record, the stage read from its run, and the run's
     collection on the ledger each say so."""
     import json
@@ -319,14 +304,14 @@ def complex_system(ws_ctx):
     return system
 
 
-def _approved(ws_ctx, system, **extra):
-    return approved_study(ws_ctx, system["structure"], system["topology"], COMPLEX_STAGES,
+def _approved(ws_ctx, nvt_system, **extra):
+    return approved_study(ws_ctx, nvt_system["structure"], nvt_system["topology"], COMPLEX_STAGES,
                           decisions_yours=COMPLEX_LOCKS, **extra)
 
 
-def _prepared(ws_ctx, stage, system):
-    """The stage prepared on the system as planted, whatever stage it starts from."""
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, **system})
+def _prepared(ws_ctx, stage, nvt_system):
+    """The stage prepared on the nvt_system as planted, whatever stage it starts from."""
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, **nvt_system})
     assert prepared.ok, prepared.summary
     return prepared
 

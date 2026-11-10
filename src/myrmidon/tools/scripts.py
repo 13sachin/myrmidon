@@ -299,7 +299,10 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
         (cwd / spec.stderr).write_text(proc.stderr)
         exit_code = proc.returncode
         state = JobState.COMPLETED if exit_code == 0 else JobState.FAILED
-    except process.TimeoutExpired:
+    except process.TimeoutExpired as exc:  # what it wrote before it was killed is its log
+        for name, written in ((spec.stdout, exc.stdout), (spec.stderr, exc.stderr)):
+            text = written.decode(errors="replace") if isinstance(written, bytes) else written
+            (cwd / name).write_text(text or "")
         exit_code, state = None, JobState.FAILED
         killed = (f"killed at the session envelope's {limit} min: work of that size is a "
                   "job — state walltime_min above the envelope and it is submitted")
