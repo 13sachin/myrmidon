@@ -296,3 +296,153 @@ def test_a_system_adopted_from_an_earlier_study_records_where_it_came_from(ws_ct
     _write((replace(ws_ctx, process=engine), adopted))
     assert {f.kind: f.source for f in _held((ws_ctx, adopted)).system.files
             if f.kind != "itp"} == adopted
+
+
+@pytest.fixture
+def box(ws_ctx, engine):
+    """A study of one structure file, its quick engine calls answered by nothing."""
+    ctx = replace(ws_ctx, process=engine)
+    (ctx.workspace.stage("input") / "conf.gro").write_text("acetone in water\n")
+    return ctx
+
+
+def _box(ctx, **params):
+    """A mandate over the box, written through the tool."""
+    return REGISTRY.call("mandate_write", ctx, {
+        "question": "Equilibrate the box", "ceiling_core_h": 10.0,
+        "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}], **params})
+
+
+def _sign(ctx):
+    ws = ctx.workspace
+    return mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
+                                    via="terminal")
+
+
+def test_a_mandate_with_no_ceiling_asks_for_one(box):
+    unpriced = _box(box, ceiling_core_h=None, questions=["a?", "b?", "c?"])
+    assert unpriced.status == "needs_input"
+
+
+def test_a_written_mandate_holds_nothing_until_the_researcher_approves_it(box):
+    _box(box)
+    assert mandates.holding(box.workspace) is None
+
+
+def test_an_approved_mandate_holds_for_the_digest_approved(box):
+    written = _box(box)
+    _sign(box)
+    assert mandates.holding(box.workspace).digest == written.digest
+
+
+def test_a_system_file_changed_since_approval_lapses_it_until_restored(box):
+    written = _box(box)
+    _sign(box)
+    system = box.workspace.root / "01_input" / "conf.gro"
+    system.write_text("another system\n")
+    lapsed = mandates.holding(box.workspace)
+    system.write_text("acetone in water\n")
+    assert (lapsed, mandates.holding(box.workspace).digest) == (None, written.digest)
+
+
+def test_an_approved_mandate_is_changed_only_by_a_revision(box):
+    _box(box)
+    _sign(box)
+    refused = _box(box, ceiling_core_h=20.0)
+    assert (refused.ok, mandates.read_mandate(box.workspace).cost.ceiling_core_h) == (False, 10.0)
+
+
+def test_a_revision_through_the_server_keeps_what_it_does_not_state_and_awaits_approval(box):
+    import asyncio
+    import json
+
+    from myrmidon.server.mcp_server import build_server
+
+    _box(box)
+    _sign(box)
+    files = mandates.read_mandate(box.workspace).system.files
+    revised = json.loads(asyncio.run(build_server(ctx=box).call_tool("mandate_write", {
+        "ceiling_core_h": 20.0, "revise": True, "reason": "a longer run"})).content[0].text)
+    now = mandates.read_mandate(box.workspace)
+    assert ((revised["ok"], revised["data"]["revision"], revised["data"]["approved"]),
+            (now.question, now.system.files), mandates.holding(box.workspace)) == (
+        (True, 2, False), ("Equilibrate the box", files), None)
+
+
+def test_a_revision_keeps_every_mandate_before_it(box):
+    _box(box)
+    _sign(box)
+    _box(box, ceiling_core_h=20.0, revise=True, reason="a longer run")
+    assert len(list((box.workspace.state_dir / mandates.ARCHIVE_DIR).iterdir())) >= 2
+
+
+# (the decision's target and keys, whether the mandate is written). A lock on a key its
+# target reads is written; one nothing reads — on a tool, a set, or anywhere — would hold
+# nothing the researcher approved
+READ = [
+    ("gromacs.production", {"nsteps": 500000, "dt": 0.002}),
+    ("gromacs.nvt", {"define": "-DPOSRES -DPOSRES_LIG"}),
+    ("*", {"ref_t": 300}),
+    ("*", {"&SYSTEM/CHARGE": 0}),
+    ("*", {}),  # a choice the system files or the ceiling hold: words, no keys
+    ("gromacs.dynamics", {"nsteps": 500000}),  # a stage template, as a purpose set
+]
+UNREAD = [
+    ("script_run", {"max_segments": 5}),
+    ("*", {"production_ns": 1}),
+    ("*", {"SYSTEM/CHARGE": 0}),  # the gate reads a CPMD keyword by its & spelling
+    ("gromacs.interactions", {"nsteps": 1}),  # only extended: no render cites it
+    ("gromacs.genion", {"nstxout": 0}),  # genion's own run input, no job's
+    ("forcefield.amber", {"rcoulomb": 1.0}),  # read through its purpose set
+    ("box_qmmm_solute", {"distance_nm": 1.2}),  # renders no file
+]
+
+
+@pytest.mark.parametrize("target,keys", READ)
+def test_a_decision_on_keys_its_target_reads_is_written(box, target, keys):
+    assert _box(box, decisions_yours=[{"said": "x", "target": target, "keys": keys}]).ok
+
+
+@pytest.mark.parametrize("target,keys", UNREAD)
+def test_a_decision_nothing_reads_is_refused(box, target, keys):
+    obs = _box(box, decisions_yours=[{"said": "x", "target": target, "keys": keys}])
+    assert (obs.ok, obs.error.code) == (False, "MANDATE_TARGET_UNREAD")
+
+
+def test_a_deliverables_parameter_its_tool_does_not_take_is_refused(box):
+    refused = _box(box, deliverables=[{"name": "ligand RMSD", "tool": "observable_measure",
+                                       "params": {"metric": "rmsd", "fit": "x"}}])
+    assert refused.ok is False
+
+
+@pytest.fixture
+def two_rmsds(box):
+    """An approved mandate measuring RMSD two ways, and a count with no parameters."""
+    _box(box, deliverables=[
+        {"name": "ligand RMSD", "tool": "observable_measure",
+         "params": {"metric": "rmsd", "fit_selection": "backbone"}},
+        {"name": "backbone RMSD", "tool": "observable_measure",
+         "params": {"metric": "rmsd", "fit_selection": "name CA"}},
+        {"name": "the count"}])
+    _sign(box)
+    return box.workspace
+
+
+def test_a_deliverable_written_without_parameters_keeps_its_digest(two_rmsds):
+    assert "params" not in mandates.read_mandate(two_rmsds).body()["deliverables"][2]
+
+
+# a call that matches a deliverable wholly, or shares no first parameter with any, is told
+# nothing
+@pytest.mark.parametrize("params", [{"metric": "rmsd", "fit_selection": "backbone"},
+                                    {"metric": "rmsd", "fit_selection": "name CA"},
+                                    {"metric": "mindist"}])
+def test_a_measurement_as_a_deliverable_states_it_is_told_nothing(two_rmsds, params):
+    assert mandates.deliverable_findings(two_rmsds, "observable_measure", params) == []
+
+
+def test_a_measurement_otherwise_than_the_deliverables_sharing_its_first_parameter_is_said(
+        two_rmsds):
+    said = mandates.deliverable_findings(two_rmsds, "observable_measure",
+                                         {"metric": "rmsd", "fit_selection": "protein"})
+    assert [f.id for f in said] == ["DELIVERABLE_MEASURED_OTHERWISE"] * 2

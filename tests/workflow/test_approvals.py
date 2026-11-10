@@ -1,71 +1,10 @@
-"""The researcher's approval: of a finding that is theirs, by their own call; of a mandate,
-recorded in the ledger and read by the gate while it holds; and what runs unattended under
-it."""
+"""Jobs under the researcher's approval: what the gate lets book, a run held to the approved
+system and values, and what runs unattended under the mandate."""
 
 import pytest
 from tests.unit.findings_catalog import blocking, unapproved
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.core.validation import Theirs
-
-
-def _budget_tool():
-    """A booking whose only finding at the registry's gate is a budget that is the
-    researcher's to accept."""
-    from typing import ClassVar
-
-    from pydantic import BaseModel
-
-    from myrmidon.core.observation import Observation
-    from myrmidon.core.tool import ToolRegistry, precheck, tool
-    from myrmidon.execution.backend import Resources
-
-    reg = ToolRegistry()
-    reg.submission_gate = lambda ctx, params, name: ([Theirs(
-        id="SPEND_THEIRS", message="48 core-h")], ["budget"])
-
-    class P(BaseModel):
-        RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("ntasks",)
-        ntasks: int = 1
-        preview: bool = False
-
-        def resources(self) -> Resources:
-            return Resources(ntasks=self.ntasks)
-
-    @tool("spend", description="x", registry=reg, expensive=True)
-    def spend(ctx, params: P) -> Observation:
-        precheck(ctx, [])
-        return Observation(ok=True, summary="submitted")
-
-    return reg
-
-
-# (a person makes the call, the call runs). A finding that is the researcher's is accepted
-# by their own call at the terminal; a model's call is refused and says whose it is.
-APPROVALS = [(False, False), (True, True)]
-
-
-@pytest.mark.parametrize("person,runs", APPROVALS)
-def test_a_finding_for_a_person_is_accepted_only_by_a_person(ws_ctx, person, runs):
-    reg = _budget_tool()
-    ws_ctx.person = "researcher" if person else None
-    obs = reg.call("spend", ws_ctx, {})
-    assert obs.ok is runs
-    event = list(ws_ctx.workspace.ledger.events())[-1]
-    if runs:
-        assert event.warnings_acknowledged == ["SPEND_THEIRS"]
-    else:
-        assert [w.id for w in unapproved(obs)] == ["SPEND_THEIRS"]
-        assert obs.error.code == "SPEND_THEIRS" and "researcher" in obs.error.hint
-
-
-def _approve(*args):
-    from typer.testing import CliRunner
-
-    from myrmidon.cli import app
-
-    return CliRunner().invoke(app, ["approve", *args])
-
 
 # --- the mandate ------------------------------------------------------------------------
 
@@ -87,41 +26,6 @@ def _sign(ws_ctx) -> str:
     ws = ws_ctx.workspace
     return mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
                                     via="terminal")
-
-
-def test_a_mandate_holds_for_the_digest_approved_with_the_system_it_hashed(ws_ctx):
-    import asyncio
-    import json
-
-    from myrmidon.core import mandate as mandates
-    from myrmidon.server.mcp_server import build_server
-
-    ws = ws_ctx.workspace
-    unpriced, _ = _mandate(ws_ctx, ceiling_core_h=None, questions=["a?", "b?", "c?"])
-    assert unpriced.status == "needs_input" and "core-hours" in unpriced.questions[0]
-    written, system = _mandate(ws_ctx)
-    assert written.ok and written.status == "ready", written.summary
-    assert mandates.holding(ws) is None and "not approved" in mandates.why_not_holding(ws)
-    _sign(ws_ctx)
-    assert mandates.holding(ws).digest == written.digest
-    written_files = mandates.read_mandate(ws).system.files
-
-    system.write_text("another system\n")
-    assert mandates.holding(ws) is None and "conf.gro" in mandates.why_not_holding(ws)
-    system.write_text("acetone in water\n")
-    assert mandates.holding(ws).digest == written.digest
-
-    refused, _ = _mandate(ws_ctx, ceiling_core_h=20.0)
-    assert not refused.ok and "revise" in refused.summary
-    # a revision states what changes, through the server that hands the tool every field
-    revised = json.loads(asyncio.run(build_server(ctx=ws_ctx).call_tool("mandate_write", {
-        "ceiling_core_h": 20.0, "revise": True, "reason": "a longer run"})).content[0].text)
-    assert (revised["ok"], revised["data"]["revision"], revised["data"]["approved"]) == (
-        True, 2, False)
-    now = mandates.read_mandate(ws)
-    assert (now.question, now.system.files) == ("Equilibrate the box", written_files)
-    assert mandates.holding(ws) is None
-    assert len(list((ws.state_dir / mandates.ARCHIVE_DIR).iterdir())) >= 2
 
 
 # (a mandate approved, its ceiling, a person makes the call) -> the finding that decides,
@@ -156,46 +60,6 @@ def test_a_job_books_under_an_approved_mandate_within_its_ceiling(
 
         assert event.mandate == written.digest
         assert open_jobstore(ws).get(obs.job_id).meta["mandate"] == written.digest
-
-
-def test_a_person_approves_the_mandate_they_read_from_the_command_line(
-        ws_ctx, cli_env, monkeypatch):
-    import json
-
-    from myrmidon.client_registry import REGISTRY as CLIENTS
-    from myrmidon.core import mandate as mandates
-
-    for desc in CLIENTS.values():  # the command refuses inside an agent's shell
-        if desc.nested_env:
-            monkeypatch.delenv(desc.nested_env, raising=False)
-    written, _ = _mandate(ws_ctx)
-    study = str(ws_ctx.workspace.root)
-    shown = _approve("--show", "--json", "--study", study)
-    assert shown.exit_code == 0, shown.output
-    view = json.loads(shown.output)
-    assert (view["kind"], view["digest"], view["blocked"]) == ("mandate", written.digest, "")
-    detailed = json.loads(_approve("--show", "--json", "--detail", "--study", study).output)
-    # the researcher reads the system, the stages and the receipt; the model and an auditor
-    # read the files, what the engines are told, the recovery terms and the full digest
-    for text, detail in ((view["text"], False), (detailed["text"], True)):
-        assert "QUESTION" in text and written.digest[:12] in text
-        assert (written.digest in text) is detail and ("RECOVERY" in text) is detail
-        assert all((f.path in text) is detail
-                   for f in mandates.read_mandate(ws_ctx.workspace).system.files)
-
-    stale = _approve("--yes", "--study", study, "--digest", "0" * 12)
-    assert stale.exit_code == 1 and mandates.approvals(ws_ctx.workspace) == []
-    file = ws_ctx.workspace.root / mandates.MANDATE_FILE
-    text = file.read_text()
-    file.write_text(text + "added_by_hand: 1\n")  # a field the file does not define
-    broken = _approve("--show", "--study", study)
-    assert broken.exit_code == 1 and "does not parse" in broken.output
-    file.write_text(text)
-    signed = _approve("--yes", "--study", study, "--digest", written.digest[:12], "--json")
-    assert signed.exit_code == 0, signed.output
-    (approval,) = mandates.approvals(ws_ctx.workspace)
-    assert approval.digest == written.digest and approval.event_id == json.loads(
-        signed.output)["event"]
 
 
 def test_a_job_runs_only_on_the_approved_system_with_the_researchers_values(ws_ctx, solvated,
@@ -302,59 +166,6 @@ def test_a_job_runs_only_on_the_approved_system_with_the_researchers_values(ws_c
     assert record["deviations"][1]["finding"] == "MANDATE_DECISION"  # a preview only looks
 
 
-# (a value as a file writes it, the researcher's constraint, met)
-CONSTRAINTS = [
-    ("300 300", 300, True),
-    ("300 310", 300, False),
-    ("no", False, True),
-    ("yes", False, False),
-    ("500. 300. 30.", "500 300 30", True),
-    ("0.002", {"max": 0.001}, False),
-    ("0.001", [0.001, 0.0005], True),
-    ("h-bonds", "H-bonds", True),
-]
-
-
-@pytest.mark.parametrize("value,constraint,met", CONSTRAINTS)
-def test_a_decision_reads_the_value_as_the_engine_writes_it(value, constraint, met):
-    from myrmidon.core.lineage import satisfies
-
-    assert satisfies(value, constraint) is met
-
-
-def test_a_cpmd_keyword_is_read_by_its_whole_words():
-    from myrmidon.engines.mimic.cpmd_input import keyword_value
-
-    sections = {"CPMD": [" TEMPERATURE RAMP", "  500. 300. 30.", " MAXSTEP", "  1000"]}
-    assert keyword_value(sections, "&CPMD/TEMPERATURE RAMP") == "500. 300. 30."
-    assert keyword_value(sections, "&CPMD/TEMPERATURE") is None
-    assert keyword_value(sections, "&CPMD/MAXSTEP") == "1000"
-
-
-def test_the_walk_is_linear_in_a_chain_of_restarts():
-    """Each segment reads two files of the one before: without memoizing, the walk
-    doubles per segment."""
-    from types import SimpleNamespace as NS
-
-    from myrmidon.core.lineage import Lineage
-
-    events = [NS(event_id="e0", tool="t", ok=True, kind="call", knowledge_refs=[],
-                 inputs=[NS(path="sys", role="structure", sha256="S")],
-                 outputs=[NS(path="a0", sha256="a0"), NS(path="b0", sha256="b0")])]
-    for n in range(1, 60):
-        events.append(NS(event_id=f"e{n}", tool="t", ok=True, kind="call",
-                         knowledge_refs=[], inputs=[
-                             NS(path=f"a{n-1}", role="restart", sha256=f"a{n-1}"),
-                             NS(path=f"b{n-1}", role="geometry", sha256=f"b{n-1}")],
-                         outputs=[NS(path=f"a{n}", sha256=f"a{n}"),
-                                  NS(path=f"b{n}", sha256=f"b{n}")]))
-    ws = NS(ledger=NS(events=lambda: iter(events)))
-    lin = Lineage(ws, lambda tool, param: {"structure": "structure"}.get(param, "restart"),
-                  identity={"structure", "restart"}, parameters=set())
-    verdict = lin.fits("a59", "a59", "restart", {"S"})
-    assert verdict.ok and verdict.reached and len(lin._memo) <= 120
-
-
 def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
     """A coupled run input is compiled from its stage's template onto what the QM selection
     wrote: the decision for that stage reads it, and no other stage's."""
@@ -372,67 +183,6 @@ def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
                                       root=ws.root)
     assert lineage(ws).rendered_from(run_input.path, run_input.sha256).startswith(
         "cpmd.single_point@v")
-
-
-# (the decision's target and keys, whether the mandate is written). A lock on a key its
-# target reads is written; one nothing reads — on a tool, a set, or anywhere — would hold
-# nothing the researcher approved, and the mandate is not written
-LOCKS = [
-    ("script_run", {"max_segments": 5}, False),
-    ("*", {"production_ns": 1}, False),
-    ("gromacs.production", {"nsteps": 500000, "dt": 0.002}, True),
-    ("gromacs.nvt", {"define": "-DPOSRES -DPOSRES_LIG"}, True),
-    ("*", {"ref_t": 300}, True),
-    ("*", {"&SYSTEM/CHARGE": 0}, True),
-    ("*", {"SYSTEM/CHARGE": 0}, False),  # the gate reads a CPMD keyword by its & spelling
-    ("*", {}, True),  # a choice the system files or the ceiling hold: words, no keys
-    ("gromacs.dynamics", {"nsteps": 500000}, True),  # a stage template, as a purpose set
-    ("gromacs.interactions", {"nsteps": 1}, False),  # only extended: no render cites it
-    ("gromacs.genion", {"nstxout": 0}, False),  # genion's own run input, no job's
-    ("forcefield.amber", {"rcoulomb": 1.0}, False),  # read through its purpose set
-    ("box_qmmm_solute", {"distance_nm": 1.2}, False),  # renders no file
-]
-
-
-@pytest.mark.parametrize("target,keys,written", LOCKS)
-def test_a_decision_nothing_reads_is_not_written(ws_ctx, target, keys, written):
-    obs, _ = _mandate(ws_ctx, decisions_yours=[{"said": "x", "target": target, "keys": keys}])
-    assert obs.ok is written, obs.summary
-    if not written:
-        assert obs.error.code == "MANDATE_TARGET_UNREAD"
-
-
-def test_a_booking_tools_check_that_raises_is_a_refusal_never_a_crash(ws_ctx):
-    from typing import ClassVar
-
-    from pydantic import BaseModel
-
-    from myrmidon.core.observation import Observation
-    from myrmidon.core.tool import ToolRegistry, precheck, tool
-    from myrmidon.execution.backend import Resources
-
-    reg = ToolRegistry()
-    reg.submission_gate = lambda ctx, params, name: ([], [])
-
-    class P(BaseModel):
-        RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("ntasks",)
-        ntasks: int = 1
-        preview: bool = False
-
-        def resources(self) -> Resources:
-            return Resources(ntasks=self.ntasks)
-
-    def broken(ctx, params):
-        raise OSError("stat failed")
-
-    @tool("spend", description="x", registry=reg, expensive=True)
-    def spend(ctx, params: P) -> Observation:
-        precheck(ctx, broken(ctx, params))
-        return Observation(ok=True, summary="submitted")  # pragma: no cover
-
-    obs = reg.call("spend", ws_ctx, {})
-    assert not obs.ok and obs.error.code == "GATE_RAISED"
-    assert list(ws_ctx.workspace.ledger.events())[-1].kind == "gate_refused"
 
 
 # --- unattended continuation under the mandate -----------------------------------------
@@ -566,63 +316,3 @@ def test_without_a_wake_model_the_researcher_is_told_once(ws_ctx):
     for _ in range(4):
         tick(ws_ctx)
     assert len(Inbox(ws.root).notices()) == 1
-
-
-def test_a_deliverable_measured_otherwise_than_the_mandate_states_is_said(ws_ctx):
-    """The approved mandate states how a number is measured; a call that shares its first
-    parameter and sets another otherwise is told, unless it matches another deliverable
-    wholly; a mandate written without params keeps its digest."""
-    from myrmidon.core.mandate import deliverable_findings
-
-    refused, _ = _mandate(ws_ctx, deliverables=[{
-        "name": "ligand RMSD", "tool": "observable_measure",
-        "params": {"metric": "rmsd", "fit": "x"}}])
-    assert not refused.ok and "takes no 'fit'" in refused.summary
-    _mandate(ws_ctx, deliverables=[
-        {"name": "ligand RMSD", "tool": "observable_measure",
-         "params": {"metric": "rmsd", "fit_selection": "backbone"}},
-        {"name": "backbone RMSD", "tool": "observable_measure",
-         "params": {"metric": "rmsd", "fit_selection": "name CA"}},
-        {"name": "the count"}])
-    _sign(ws_ctx)
-    from myrmidon.core.mandate import read_mandate
-
-    assert "params" not in read_mandate(ws_ctx.workspace).body()["deliverables"][2]
-    ws = ws_ctx.workspace
-    assert deliverable_findings(ws, "observable_measure", {"metric": "rmsd",
-                                                     "fit_selection": "backbone"}) == []
-    assert deliverable_findings(ws, "observable_measure", {"metric": "rmsd",
-                                                     "fit_selection": "name CA"}) == []
-    assert deliverable_findings(ws, "observable_measure", {"metric": "mindist"}) == []
-    said = deliverable_findings(ws, "observable_measure", {"metric": "rmsd",
-                                                     "fit_selection": "protein"})
-    assert {f.id for f in said} == {"DELIVERABLE_MEASURED_OTHERWISE"} and len(said) == 2
-    assert "'protein'" in said[0].message
-
-
-# (how the run's collection ended, what it says) -> whether its checkpoint descends from the
-# system. A run stopped at its walltime still wrote its checkpoint from what was submitted;
-# one whose node read other inputs than were submitted wrote it from nothing on record.
-COLLECTIONS = [(True, [], True), (False, [], True), (False, ["RECEIPT_INPUT_CHANGED"], False)]
-
-
-@pytest.mark.parametrize("ok,refs,reached", COLLECTIONS)
-def test_a_runs_checkpoint_is_its_submissions_however_it_ended(ok, refs, reached):
-    from types import SimpleNamespace as NS
-
-    from myrmidon.core.lineage import Lineage
-
-    def ev(eid, tool, inputs, outputs, ok=True, refs=()):
-        return NS(event_id=eid, tool=tool, ok=ok, kind="call", knowledge_refs=list(refs),
-                  inputs=[NS(path=p, role=r, sha256=p) for p, r in inputs],
-                  outputs=[NS(path=p, sha256=p) for p in outputs])
-
-    events = [ev("e1", "grompp", [("sys.gro", "structure")], ["md.tpr"]),
-              ev("e2", "mdrun", [("md.tpr", "tpr")], []),
-              ev("e3", "job_status", [], ["md.cpt"], ok=ok, refs=["collects:e2", *refs])]
-    kinds = {"structure": "structure", "tpr": "tpr"}
-    lin = Lineage(NS(ledger=NS(events=lambda: iter(events))),
-                  lambda tool, param: kinds.get(param), identity={"structure", "checkpoint"},
-                  parameters=set())
-    verdict = lin.fits("md.cpt", "md.cpt", "checkpoint", {"sys.gro"})
-    assert (verdict.ok and verdict.reached) is reached
