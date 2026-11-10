@@ -158,7 +158,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 "own tool" if done else ""),
             failed_step=step, completed_steps=list(done), artifacts=refs(written),
             command=list(proc.args) if proc is not None else None,
-            log_tail=tail(proc.stderr + "\n" + proc.stdout, 30) if proc is not None else None,
+            # GROMACS writes its progress on stdout and its fatal error on stderr: the error last
+            log_tail=tail(proc.stdout + "\n" + proc.stderr, 30) if proc is not None else None,
             findings=[*findings, *found], **facts)
 
     # (a) the topology: pdb2gmx on the structure, the one given, or the force field's alone

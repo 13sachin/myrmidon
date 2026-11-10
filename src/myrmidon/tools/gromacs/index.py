@@ -123,7 +123,7 @@ def gmx_make_ndx(ctx: ToolContext, params: MakeNdxParams) -> Observation:
     if proc.returncode != 0 or not out.exists():
         return Observation(
             ok=False, summary=f"make_ndx failed (exit {proc.returncode})", command=command,
-            log_tail=tail(proc.stderr + "\n" + proc.stdout, 40))
+            log_tail=tail(proc.stdout + "\n" + proc.stderr, 40))  # the fatal error last
     listing = proc.stdout.split("\n> ", 1)[0]
     n_before = len(_GROUP_LINE.findall(listing))
     groups = [IndexGroup(number=i, name=name, atoms=len(members))

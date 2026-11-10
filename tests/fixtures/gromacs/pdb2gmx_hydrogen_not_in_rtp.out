@@ -1,0 +1,28 @@
+Using the Amber99sb-ildn force field in directory amber99sb-ildn.ff
+
+going to rename amber99sb-ildn.ff/aminoacids.r2b
+
+going to rename amber99sb-ildn.ff/dna.r2b
+
+going to rename amber99sb-ildn.ff/rna.r2b
+Reading ../protein.pdb...
+Read '', 304 atoms
+
+Analyzing pdb file
+Splitting chemical chains based on TER records or chain id changing.
+
+There are 1 chains and 0 blocks of water and 20 residues with 304 atoms
+
+  chain  #res #atoms
+
+  1 'A'    20    304  
+
+All occupancies are one
+
+Reading residue database... (Amber99sb-ildn)
+
+Processing chain 1 'A' (304 atoms, 20 residues)
+
+Identified residue ASN1 as a starting terminus.
+
+Identified residue SER20 as a ending terminus.

@@ -173,3 +173,17 @@ def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(building):
         "structure": "01_input/protein.pdb", "forcefield": "amber99sb-ildn", "water": "tip3p",
         "box_type": "cubic", "distance_nm": 1.0})
     assert built.system_profile["termini"] == ["A:MET1: start", "A:THR21: end"]
+
+
+def test_a_step_that_stopped_returns_the_engines_fatal_error(building, engine):
+    """pdb2gmx writes its progress on stdout and its fatal error on stderr: the tail handed
+    back ends with the error, not with the progress."""
+    stage = building.workspace.stage("input")
+    (stage / "protein.pdb").write_text("protein\n")
+    engine.answer("gromacs", "pdb2gmx", returncode=1,
+                  stdout=(GMX / "pdb2gmx_hydrogen_not_in_rtp.out").read_text(),
+                  stderr=(GMX / "pdb2gmx_hydrogen_not_in_rtp.err").read_text())
+    built = REGISTRY.call("system_build", building, {
+        "structure": "01_input/protein.pdb", "forcefield": "amber99sb-ildn", "water": "tip3p",
+        "box_type": "cubic", "distance_nm": 1.0})
+    assert (built.ok, "Atom HB3 in residue ASN 1 was not found" in built.log_tail) == (False, True)

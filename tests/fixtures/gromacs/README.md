@@ -32,3 +32,5 @@ paths are relative to the run directory.
 `grompp_pp_acetone_anion.top`: the same `grompp -pp` as `grompp_pp_acetone_equilibrated.top`, with the charge of the first atom of `../acetone/acetone.itp` lowered by 1 (the acetone anion a revision reads).
 
 `energy_spaced_term.err`, `energy_total.xvg`: `gmx_mpi_d energy -f md.edr` (GROMACS 2021.6) on the energy file of a short classical acetone run, stdin `Total Energy` (stderr; nothing selected, exit 1) and `Total-Energy` (the .xvg it wrote). Paths, user and host made neutral.
+
+`pdb2gmx_hydrogen_not_in_rtp.out`, `.err`: `gmx_mpi_d pdb2gmx -f protein.pdb -o p.gro -p p.top -i posre.itp -ff amber99sb-ildn -water tip3p` (GROMACS 2021.6, login node) on chain A of 1L2Y model 1 with its hydrogens: it stops on `HB3` of the N-terminal ASN, not in the `NASN` entry (exit 1). Paths made neutral.
