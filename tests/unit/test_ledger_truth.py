@@ -249,3 +249,69 @@ def test_every_call_records_the_params_schema_it_was_made_against(ws_ctx):
     ev = _event(ws, "file_check")
     assert ev.params_schema == params_schema_hash(REGISTRY.get("file_check").params_model)
     assert len(ev.params_schema) == 12
+
+
+# (how a structure came to be after pdb2gmx wrote the system's, how its atoms stand to that
+# one's): a chain of calls that each declare they keep their input's atoms keeps them; a
+# call that declares nothing (solvate adds water) or a file with the same atoms no call
+# vouches for establishes nothing, whatever the count; a declared mapping is a mapping to
+# translate, never the same atoms, and one whose mapping was not read is nothing
+DESCENTS = [
+    ("pdb2gmx", "same"),
+    ("editconf", "same"),
+    ("editconf twice", "same"),
+    ("solvate", "unresolved"),
+    ("same atoms by hand", "unresolved"),
+    ("mapped", "mapped"),
+    ("mapped without its mapping", "unresolved"),
+]
+
+
+@pytest.mark.parametrize("made,status", DESCENTS)
+def test_an_outputs_atoms_are_an_inputs_only_as_its_call_declared(ws_ctx, made, status):
+    from pathlib import Path
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.contracts import Contract, Produces, layout_records
+    from myrmidon.core.lineage import atom_descent
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    pdb = ws.stage("input") / "trpcage.pdb"
+    pdb.write_text((Path(__file__).parents[1] / "fixtures" / "1l2y_model1.pdb").read_text())
+    built = REGISTRY.call("gmx_pdb2gmx", ws_ctx, {
+        "structure": ws.relpath(pdb), "forcefield": "amber99sb-ildn", "water": "tip3p"})
+    origin = next(a for a in built.artifacts if a.role == "structure")
+    top = next(a for a in built.artifacts if a.role == "topology")
+    file = origin
+    if made.startswith("editconf"):
+        for n in range(2 if made == "editconf twice" else 1):
+            boxed = REGISTRY.call("gmx_editconf", ws_ctx, {
+                "structure": file.path, "box_type": "cubic", "distance_nm": 1.0 + n,
+                "output": f"boxed{n}.gro"})
+            file = boxed.artifacts[0]
+    elif made == "solvate":
+        boxed = REGISTRY.call("gmx_editconf", ws_ctx, {
+            "structure": origin.path, "box_type": "cubic", "distance_nm": 1.0})
+        solvated = REGISTRY.call("gmx_solvate", ws_ctx, {
+            "structure": boxed.artifacts[0].path, "topology": top.path})
+        file = next(a for a in solvated.artifacts if a.role == "structure")
+    elif made == "same atoms by hand":
+        copy = ws.stage("input") / "moved.gro"
+        copy.write_text(ws.resolve(origin.path).read_text().replace("Mock system", "moved"))
+        file = ArtifactRef.from_path(copy, "structure", ws.root)
+    elif made.startswith("mapped"):
+        mapping = ws.stage("input") / "map.dat"
+        mapping.write_text("1 1\n")
+        file = ArtifactRef(path="input/out.gro", role="structure", sha256="b" * 64,
+                           size_bytes=1)
+        contract = Contract(consumes={"structure": "structure", "mapping": "data"},
+                            produces=(Produces("structure",
+                                               layout_of=lambda _p: ("mapped", "mapping")),))
+        read = [origin.model_copy(update={"role": "structure"})]
+        if made == "mapped":
+            read.append(ArtifactRef.from_path(mapping, "mapping", ws.root))
+        ws.ledger.append(ProvenanceEvent(tool="t", inputs=read, outputs=[file],
+                                         layouts=layout_records(contract, ws_ctx, {}, read,
+                                                                [file])))
+    assert atom_descent(ws, file.sha256, origin.sha256).status == status

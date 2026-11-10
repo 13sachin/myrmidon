@@ -141,6 +141,13 @@ def props_of_values(kind: str, values: dict) -> Props | None:
     return {p.name: bool(p.holds(values)) for p in k.properties}
 
 
+#: how an atom-bearing output's atoms stand to the atoms of what it was made from:
+#: ``("preserves", param)`` the same atoms in the same order as the file ``param`` names;
+#: ``"new"`` atoms of its own, inheriting no ordinals; ``("mapped", param)`` each atom
+#: translated through the ordered mapping the file ``param`` names
+Layout = str | tuple[str, str]
+
+
 @dataclass(frozen=True)
 class Produces:
     """One artifact a tool writes.
@@ -148,15 +155,29 @@ class Produces:
     ``kind`` is fixed, or ``kind_of`` decides it from the parameters (a rendered input
     set's). ``when`` names a property of a consumed artifact (``"tpr.frames"``) without
     which the file is not written. ``collected`` marks an output that appears when the job
-    is collected, not in the submitting call's observation."""
+    is collected, not in the submitting call's observation. ``layout_of`` says, from the
+    parameters, how an atom-bearing output's atoms stand to its input's (:data:`Layout`);
+    None, or no declaration, establishes no correspondence at all."""
 
     kind: str | None = None
     kind_of: Callable[[Any, dict], str | None] | None = None
     when: str | None = None
     collected: bool = False
+    layout_of: Callable[[dict], Layout | None] | None = None
 
     def params_named(self) -> set[str]:
         return {self.when.split(".", 1)[0]} if self.when else set()
+
+
+def new_atoms(_params: dict) -> Layout:
+    """The layout of an output whose atoms are its own: a complete system built, a
+    structure fetched."""
+    return "new"
+
+
+def preserves(param: str) -> Callable[[dict], Layout | None]:
+    """The layout of an output whose atoms are the ones ``param``'s file holds, in order."""
+    return lambda _params: ("preserves", param)
 
 
 @dataclass(frozen=True)
@@ -246,3 +267,33 @@ def check_outputs(contract: Contract, ctx, params: dict, artifacts) -> list[str]
             missing.append(f"no {kind} recorded" + (
                 f", though {p.when.replace('.', ' has ')}" if p.when else ""))
     return missing
+
+
+def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> list[dict]:
+    """What a call that ran declares of its atom-bearing outputs' atoms, each bound to the
+    concrete files: ``{"output", "sha256", "relation"}``, and for a preserving or mapped
+    output the input it names (``"source"``/``"mapping"`` and its ``..._sha256``) as the
+    call read it. A declaration whose named input the call did not read records nothing:
+    no correspondence is established without the file it is to."""
+    read = {ref.role: ref for ref in inputs}
+    out: list[dict] = []
+    for p in contract.produces:
+        if p.layout_of is None:
+            continue
+        kind, _ = contract.yields(p, ctx, params, {})
+        layout = p.layout_of(params)
+        if kind is None or layout is None:
+            continue
+        relation, param = (layout, None) if isinstance(layout, str) else layout
+        for art in outputs:
+            if canonical(art.role) != kind:
+                continue
+            record = {"output": art.path, "sha256": art.sha256, "relation": relation}
+            if param is not None:
+                named = read.get(param)
+                if named is None:
+                    continue
+                field = "source" if relation == "preserves" else "mapping"
+                record |= {field: named.path, f"{field}_sha256": named.sha256}
+            out.append(record)
+    return out

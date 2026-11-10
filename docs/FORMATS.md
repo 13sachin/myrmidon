@@ -27,6 +27,7 @@ A study is a directory:
 | `NN_name/NN_deffnm/` | one coupled run each: `stage_run` allocates a numbered directory under its stage per submission and never reuses one, since CPMD's output names are fixed |
 | `mandate.yaml` | the study's mandate, written by `mandate_write` (below) |
 | `<file>.myrmidon.json` | beside an engine input `inputset_apply` rendered: where each of its values came from (below) |
+| `<topology>.system.json` | beside a system's topology (in `system/` for one outside the study): the system's manifest, read by its engine (below) |
 | `report.md` | the study's report, written by `study_report` from the mandate and the trace: the harness's sections, the model's prose after each, and any section of the model's own after them |
 | `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `deliverables` (name -> `{property, stage, parameters_from, measured, event, file, quantities}`), `stages` (each mandate stage's `{stage, kind, target, reached, checks, jobs, core_h_booked}`), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), `values` (every value the report states, with its event and file) and a fit's `rounds` (`[]` without one, with the fit's tables' data beside them) |
 | `journal.jsonl` | the journal (below): decisions, ruled-out causes, suspicions, intentions |
@@ -104,12 +105,35 @@ saw nothing new), which is not worth a line. A refused call is an event too.
 | `params_schema` | a short hash of the tool's parameter schema, so a reader can tell a tool that has since changed what it takes |
 | `mandate` | the digest of the approved mandate (`mandate.yaml`) a call of a tool that books resources was made under, of the mandate a `mandate_approve` event approves, and of the mandate holding when a measurement was made; empty otherwise |
 | `measured` | what a measuring call read (`observable_measure`): `deliverable` (or `""`), `stage`, `property`, `file` (what it was read from) and `quantities`, each `{name, unit, statistics}` with the statistics its extractor computed (`mean`, `sd`, `min`, `max`, `final`, or a single `value`); the report states a deliverable from it; `{}` for any other call |
+| `layouts` | how each atom-bearing output's atoms stand to an input's, as the tool declared for these parameters: `{output, sha256, relation}` with `relation` `new` (atoms of its own), `preserves` (the same atoms in order as `source`, with `source_sha256`) or `mapped` (translated through `mapping`, with `mapping_sha256`); an output no declaration covers has no recorded correspondence |
 
 An artifact is an object with fields `path` (relative to the study when it is inside it,
 else absolute), `role` (`structure`, `topology`, `mdp`, `tpr`, `trajectory`, `log`, ...),
 `sha256` and `size_bytes`.
 
 **An approval** is an event with `tool` `mandate_approve` (above, under the mandate).
+
+## A system's manifest
+
+`<topology>.system.json` is one JSON object, written whole by the engine that reads the
+system (GROMACS: from what `grompp -pp` preprocessed under the context), reused while every
+file it lists hashes the same under the same context and producer, else written again:
+
+| Field | What it holds |
+|---|---|
+| `schema_version` | 1 |
+| `producer` | `extractor` (the reader's version) and the engine's version |
+| `status` | `resolved`, or `unresolved` with `findings` saying why (the engine's own words when it stopped) |
+| `context` | `defines` and `include_paths` the engine was given; empty is a stated default |
+| `files` | every input a fact was derived from, `{role, path, sha256}`: the topology, each file it includes (inactive branches too), the structure, the index and the deposit's residue map when read; `sha256` null for one named and not found |
+| `closure_verified` | whether the files listed are the ones the engine read: only then is the manifest reused |
+| `n_atoms` | the atoms the topology lays out |
+| `templates` | molecule -> its atoms `{name, resname, resnr, charge}` in order |
+| `components` | `{id, molecule, kind, index, copies, start, atoms_per_copy, charge, residues}` in layout order; `id` is `<molecule>#<n>`, or `<molecule>#<n>-<m>` for a population of `copies` identical copies, each still `<molecule>#<k>`; ordinals are 1-based; `charge` per copy, null when unresolved; `residues` `{offset, resname, number, label}` with `label` the deposit's (`A:HIS57`) when the deposit corresponds |
+| `groups` | name -> component ids |
+| `correspondence` | `structure` and `deposit`, each `{status: verified \| unresolved \| absent, finding}` |
+| `capabilities` | `<engine>:<name>` -> `{context, status, coverage, value, finding}`: a restraint switch's `coverage` as `{molecule, atoms, parameters, components}` read from the engine's preprocessing of exactly that context |
+| `digest` | SHA-256 of the canonical payload (sorted keys, no whitespace) without `digest` itself |
 
 The ledger does not hold what a tool returned; the transcript does (`tool_result.obs`).
 

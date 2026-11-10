@@ -70,6 +70,10 @@ class ProvenanceEvent(BaseModel):
     # what a measuring call read: the quantities it states, each with its statistics and
     # unit, the file they were read from, and the deliverable or stage they are of
     measured: dict = Field(default_factory=dict)
+    # how each atom-bearing output's atoms stand to an input's, as the tool's contract
+    # declared for these parameters (core/contracts.layout_records), bound to the hashes
+    # of the files this call read and wrote
+    layouts: list[dict] = Field(default_factory=list)
 
 
 class ProvenanceLedger:

@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapter_with
@@ -56,8 +56,8 @@ class LigandParams(BaseModel):
     tags={"prep", "ligand"},
     requires={"acpype"},
     contract=Contract(consumes={"structure": "structure"},
-                      produces=(Produces("structure"), Produces("itp"), Produces("topology"),
-                                Produces("position_restraints"))),
+                      produces=(Produces("structure", layout_of=new_atoms), Produces("itp"),
+                                Produces("topology"), Produces("position_restraints"))),
 )
 def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
     engine = adapter_with("parametrize_ligand")

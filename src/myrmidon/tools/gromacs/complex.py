@@ -9,7 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.gromacs.common import read_gro_info, stage_topology
@@ -57,7 +57,8 @@ class ComplexParams(BaseModel):
                                 "ligands": COMPONENT_KINDS,
                                 "ligand_structure": "structure", "ligand_itp": "itp",
                                 "ligand_restraints": "position_restraints"},
-                      produces=(Produces("structure"), Produces("topology"))),
+                      produces=(Produces("structure", layout_of=new_atoms),
+                                Produces("topology"))),
 )
 def complex_assemble(ctx: ToolContext, params: ComplexParams) -> Observation:
     protein_gro = resolve_in_ws(ctx, params.structure)

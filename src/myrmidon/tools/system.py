@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapter_with
@@ -93,8 +93,8 @@ class BuildParams(BaseModel):
     tags={"prep"},
     contract=Contract(consumes={"structure": "structure", "topology": "topology",
                                 "ligands": COMPONENT_KINDS},
-                      produces=(Produces("structure"), Produces("topology"),
-                                Produces("index"))),
+                      produces=(Produces("structure", layout_of=new_atoms),
+                                Produces("topology"), Produces("index"))),
 )
 def system_build(ctx: ToolContext, params: BuildParams) -> Observation:
     engine = adapter_with("build_system")

@@ -27,7 +27,7 @@ from pydantic import BaseModel, ValidationError
 
 import myrmidon
 from myrmidon.core.artifacts import ArtifactRef, consumed_inputs
-from myrmidon.core.contracts import Contract, check_outputs
+from myrmidon.core.contracts import Contract, check_outputs, layout_records
 from myrmidon.core.mandate import deliverable_findings
 from myrmidon.core.mandate import holding as holding_mandate
 from myrmidon.core.observation import Observation, ToolError
@@ -431,6 +431,7 @@ class ToolRegistry:
         if obs.measured and not bound:  # a measurement is of the mandate holding when made
             held = holding_mandate(workspace)
             bound = held.digest if held is not None else ""
+        event_inputs = _merge_inputs(inputs, obs.inputs)
         event = ProvenanceEvent(
             event_id=CALL_EVENT.get() or new_event_id(),
             tool=spec.name,
@@ -438,7 +439,7 @@ class ToolRegistry:
             command=obs.command,
             engine_versions=ctx.engine_versions(),
             myrmidon_version=myrmidon.__version__,
-            inputs=_merge_inputs(inputs, obs.inputs),
+            inputs=event_inputs,
             outputs=obs.artifacts,
             warnings_acknowledged=approved,
             ok=obs.ok,
@@ -450,6 +451,8 @@ class ToolRegistry:
             params_schema=params_schema_hash(spec.params_model),
             mandate=bound,
             measured=obs.measured,
+            layouts=layout_records(spec.contract, ctx, params, event_inputs, obs.artifacts)
+            if spec.contract is not None and obs.ok else [],
         )
         obs.provenance_id = workspace.ledger.append(event)
 

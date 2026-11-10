@@ -10,7 +10,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.contracts import Contract, Produces, new_atoms, preserves
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Finding
@@ -54,7 +54,8 @@ class Pdb2gmxParams(BaseModel):
     tags={"gromacs", "prep"},
     requires={"gromacs"},
     contract=Contract(consumes={"structure": "structure"},
-                      produces=(Produces("structure"), Produces("topology"))),
+                      produces=(Produces("structure", layout_of=new_atoms),
+                                Produces("topology"))),
 )
 def gmx_pdb2gmx(ctx: ToolContext, params: Pdb2gmxParams) -> Observation:
     stage = ctx.workspace.stage("prep")
@@ -144,7 +145,7 @@ class EditconfParams(BaseModel):
     tags={"gromacs", "prep"},
     requires={"gromacs"},
     contract=Contract(consumes={"structure": "structure"},
-                      produces=(Produces("structure"),)),
+                      produces=(Produces("structure", layout_of=preserves("structure")),)),
 )
 def gmx_editconf(ctx: ToolContext, params: EditconfParams) -> Observation:
     stage = ctx.workspace.stage("prep")

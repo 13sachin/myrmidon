@@ -13,7 +13,7 @@ import httpx
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
@@ -49,7 +49,7 @@ class FetchPdbParams(BaseModel):
     description="Download an entry from RCSB PDB as mmCIF, the format every entry has, into the "
     "workspace; reports its chains, heteroatom residues, resolution and crystallisation pH.",
     tags={"knowledge", "structures"},
-    contract=Contract(produces=(Produces("structure"),)),
+    contract=Contract(produces=(Produces("structure", layout_of=new_atoms),)),
 )
 def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
     pdb_id = params.pdb_id.strip().lower()
