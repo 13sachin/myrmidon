@@ -1,0 +1,231 @@
+"""A GROMACS run written for a simulated job (execution/simulated.py): the files a run with
+the stated outcome leaves, sized from what the run input's compile stated of it, each marked
+synthetic in its sidecar. Nothing integrates: the numbers are invented, and say so.
+
+What GROMACS's readers take back from a run is this writer's whole contract:
+
+    <name>.log     collect_run, run_facts, parse_progress, parse_nsteps, walltime_diagnosis:
+                   the parameter dump (integrator, nsteps), "There are: N Atoms", the step
+                   blocks, the averages and "Finished mdrun" of a run that ended; no
+                   Performance line, so no pace is recorded from a run that took no time
+    <name>.stderr  the scheduler's TIME LIMIT line of a run stopped at its walltime
+    <name>.gro     the run input's atoms where the run left them, with velocities
+    <name>.xtc, <name>.trr   frames at the output intervals, real XDR (MDAnalysis)
+    <name>.edr     a placeholder; its sidecar holds each term's series
+                   (common.extract_energy_terms reads it)
+    <name>.cpt     a placeholder; its sidecar holds the step and the output names
+                   (run.checkpoint_output_names reads it)
+    a rerun        the -o forces trajectory over the frames given, -e and -g
+
+A failed run leaves the recorded log its outcome names, and nothing else.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+from myrmidon.engines.gromacs.run import EM_INTEGRATORS, run_input_held
+
+#: the terms a simulated energy file holds, and a value each starts from
+TERMS = {"Potential": -4200.0, "Kinetic-En.": 2400.0, "Total-Energy": -1800.0,
+         "Temperature": 300.0, "Pressure": 1.0, "Density": 997.0, "Volume": 27.0,
+         "Box-X": 3.0, "Conserved-En.": -1800.0}
+#: at most this many frames are written to a trajectory: a simulated run needs no thousands
+MAX_FRAMES = 20
+SYNTHETIC = {"synthetic": True, "written_by": "simulated run"}
+
+
+def _after(argv: list[str], flag: str, default: str | None = None) -> str | None:
+    return argv[argv.index(flag) + 1] if flag in argv else default
+
+
+def _mark(path: Path, **facts) -> None:
+    path.with_name(path.name + ".myrmidon.json").write_text(
+        json.dumps({**SYNTHETIC, **facts}, indent=1))
+
+
+def _universe(facts: dict, n_atoms: int | None):
+    """The atoms the run input was compiled from, or as many at the origin."""
+    import MDAnalysis as mda
+    import numpy as np
+
+    structure = facts.get("structure")
+    if structure and Path(structure).is_file():
+        return mda.Universe(structure)
+    u = mda.Universe.empty(n_atoms or 1, trajectory=True)
+    u.atoms.positions = np.zeros((n_atoms or 1, 3))
+    u.dimensions = [30.0, 30.0, 30.0, 90.0, 90.0, 90.0]
+    return u
+
+
+def _frame_steps(nsteps: int, every: int) -> list[int]:
+    if every <= 0:
+        return [0, nsteps] if nsteps > 0 else [0]
+    written = nsteps // every
+    stride = max(1, -(-written // (MAX_FRAMES - 1)))
+    return list(range(0, written * every + 1, every * stride))
+
+
+def _trajectory(path: Path, u, steps: list[int], dt: float) -> None:
+    """Frames at ``steps``, the atoms drifting by a thousandth of a nanometre a frame."""
+    import MDAnalysis as mda
+
+    start = u.atoms.positions.copy()
+    with mda.Writer(str(path), n_atoms=len(u.atoms)) as w:
+        for frame, step in enumerate(steps):
+            u.atoms.positions = start + [0.01 * frame, 0.0, 0.0]
+            u.trajectory.ts.time = step * dt
+            u.trajectory.ts.data["step"] = step
+            w.write(u.atoms)
+    u.atoms.positions = start
+    _mark(path, frames=len(steps))
+
+
+def _final_gro(path: Path, u, step: int) -> None:
+    """The atoms where the run left them, a hundredth of a nanometre on, with velocities."""
+    rows = []
+    for i, atom in enumerate(u.atoms):
+        x, y, z = (atom.position / 10.0) + [0.01, 0.0, 0.0]
+        rows.append(f"{atom.resid % 100000:5d}{atom.resname[:5]:<5s}{atom.name[:5]:>5s}"
+                    f"{(i + 1) % 100000:5d}{x:8.3f}{y:8.3f}{z:8.3f}"
+                    f"{0.0:8.4f}{0.0:8.4f}{0.0:8.4f}")
+    box = u.dimensions[:3] / 10.0 if u.dimensions is not None else [3.0, 3.0, 3.0]
+    path.write_text("\n".join([f"simulated run step= {step}", f"{len(rows):5d}", *rows,
+                               "   " + "   ".join(f"{b:.5f}" for b in box)]) + "\n")
+    _mark(path, step=step)
+
+
+def _energy(path: Path, span_ps: float) -> None:
+    """A placeholder energy file and, in its sidecar, every term's series over the run."""
+    rows = int(min(max(span_ps, 1.0), 1000.0)) + 1
+    times = [span_ps * k / (rows - 1) for k in range(rows)]
+    series = {term: [round(start + 0.001 * abs(start) * ((k % 7) - 3) / 3, 6)
+                     for k in range(rows)] for term, start in TERMS.items()}
+    path.write_text("synthetic energy file: its series are in its sidecar\n")
+    _mark(path, time_ps=times, terms=series)
+
+
+def _checkpoint(path: Path, step: int, deffnm: str) -> None:
+    path.write_text("synthetic checkpoint: its step and outputs are in its sidecar\n")
+    _mark(path, step=step, outputs=[f"{deffnm}.{ext}" for ext in ("log", "xtc", "edr")])
+
+
+def _log_head(integrator: str, nsteps: int, n_atoms: int | None, emtol: str = "") -> str:
+    return ("                :-) GROMACS - gmx mdrun (simulated) (-:\n\n"
+            "Input Parameters:\n"
+            f"   integrator                     = {integrator}\n"
+            f"   nsteps                         = {nsteps}\n"
+            + (f"   emtol                          = {emtol}\n" if emtol else "")
+            + (f"There are: {n_atoms} Atoms\n" if n_atoms else ""))
+
+
+def _block(step: int, time_ps: float) -> str:
+    return f"           Step           Time\n       {step:8d}  {time_ps:12.5f}\n\n"
+
+
+AVERAGES = (
+    "\t<======  ###############  ==>\n\t<====  A V E R A G E S  ====>\n"
+    "\t<==  ###############  ======>\n\n"
+    "\tStatistics over {steps} steps using {frames} frames\n\n"
+    "   Energies (kJ/mol)\n"
+    "      Potential    Kinetic En.   Total Energy    Temperature Pressure (bar)\n"
+    "   -4.20000e+03    2.40000e+03   -1.80000e+03    3.00000e+02    1.00000e+00\n\n"
+    "Finished mdrun on rank 0 (simulated)\n")
+
+
+def simulate(spec, outcome) -> int | None:
+    """The files of the GROMACS run ``spec`` launches, as ``outcome`` leaves them; its exit
+    code. None for a job that is not an mdrun."""
+    from myrmidon.execution.simulated import Failed, TimedOut
+
+    argv = [str(a) for a in spec.argv]
+    if "mdrun" not in argv:
+        return None
+    cwd = Path(spec.cwd)
+    deffnm = _after(argv, "-deffnm", "md")
+    log = cwd / f"{deffnm}.log"
+    if isinstance(outcome, Failed):
+        shutil.copy(outcome.log, log)
+        _mark(log, outcome="failed")
+        return 1
+    tpr = Path(_after(argv, "-s"))
+    facts = run_input_held(tpr) if tpr.is_file() else {}
+    nsteps = int(float(facts.get("nsteps", 5000)))
+    dt = float(facts.get("dt", 0.002))
+    n_atoms = int(facts["natoms"]) if facts.get("natoms") else None
+    integrator = facts.get("integrator", "md")
+    u = _universe(facts, n_atoms)
+    if "-rerun" in argv:
+        return _rerun(cwd, argv, u, deffnm)
+    begin = 0
+    if "-cpi" in argv:
+        held = _checkpoint_held(Path(_after(argv, "-cpi")))
+        if held is None or any(Path(n).stem != Path(deffnm).name for n in held["outputs"]):
+            (cwd / spec.stderr).write_text(
+                "Fatal error:\nSome output files listed in the checkpoint file are not "
+                "present or not named as the output files by the current program\n")
+            return 1
+        begin = int(held["step"])
+    end = nsteps if not isinstance(outcome, TimedOut) else begin + int(
+        (nsteps - begin) * outcome.fraction)
+    if integrator in EM_INTEGRATORS:
+        emtol = facts.get("emtol", "1000")
+        log.write_text(_log_head(integrator, nsteps, n_atoms, emtol) + _block(0, 0.0)
+                       + _block(end, float(end)) + f"Steepest Descents converged to Fmax < "
+                       f"{emtol} in {end + 1} steps\nPotential Energy  = -4.20000e+03\n"
+                       + AVERAGES.format(steps=end + 1, frames=2))
+        _mark(log, outcome="completed")
+        _energy(cwd / f"{deffnm}.edr", float(end))
+        _final_gro(cwd / f"{deffnm}.gro", u, end)
+        return 0
+    head = log.read_text() if begin and log.is_file() else ""
+    text = head + (f"Reading checkpoint file {_after(argv, '-cpi')}\n\n" if begin else "") \
+        + _log_head(integrator, nsteps, n_atoms) + _block(begin, begin * dt) \
+        + _block(end, end * dt)
+    if isinstance(outcome, TimedOut):
+        log.write_text(text)
+        _mark(log, outcome="timed out")
+        (cwd / spec.stderr).write_text(
+            "slurmstepd: error: *** JOB 0 ON simulated CANCELLED AT 1970-01-01T00:00:00 "
+            "DUE TO TIME LIMIT ***\n")
+        _checkpoint(cwd / f"{deffnm}.cpt", end, deffnm)
+        return 1
+    log.write_text(text + AVERAGES.format(steps=end - begin + 1, frames=2))
+    _mark(log, outcome="completed")
+    every = int(float(facts.get("nstxout-compressed", 0) or 0)) or int(
+        float(facts.get("nstxout", 0) or 0)) or max(1, nsteps // 10)
+    _trajectory(cwd / f"{deffnm}.xtc", u, _frame_steps(end, every), dt)
+    _trajectory(cwd / f"{deffnm}.trr", u, _frame_steps(
+        end, int(float(facts.get("nstxout", 0) or 0)) or every), dt)
+    _energy(cwd / f"{deffnm}.edr", end * dt)
+    _final_gro(cwd / f"{deffnm}.gro", u, end)
+    if integrator != "mimic":  # a coupled run's state is CPMD's RESTART
+        _checkpoint(cwd / f"{deffnm}.cpt", end, deffnm)
+    return 0
+
+
+def _checkpoint_held(cpt: Path) -> dict | None:
+    try:
+        held = json.loads(cpt.with_name(cpt.name + ".myrmidon.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return held if "step" in held else None
+
+
+def _rerun(cwd: Path, argv: list[str], u, deffnm: str) -> int:
+    """Forces over the frames given: one frame of forces for each frame read."""
+    import MDAnalysis as mda
+
+    frames = Path(_after(argv, "-rerun"))
+    try:
+        n = len(mda.Universe(u.filename, str(frames)).trajectory) if u.filename else 1
+    except Exception:  # noqa: BLE001 — a trajectory the reader cannot open has one frame
+        n = 1
+    _trajectory(cwd / _after(argv, "-o", f"{deffnm}.trr"), u, list(range(n)), 1.0)
+    _energy(cwd / _after(argv, "-e", f"{deffnm}.edr"), float(max(n - 1, 1)))
+    log = cwd / _after(argv, "-g", f"{deffnm}.log")
+    log.write_text(_log_head("md", 0, len(u.atoms)) + AVERAGES.format(steps=n, frames=n))
+    _mark(log, outcome="completed")
+    return 0

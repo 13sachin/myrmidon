@@ -1,0 +1,124 @@
+"""A backend that books no compute: each job's outcome is stated, and the engine that owns the
+job writes the files a run with that outcome leaves.
+
+A simulated job is seen running once, on the poll after its submission, and on the next
+poll it lands: the engine's run writer (``EngineAdapter.simulate``) writes into the job's
+directory what its collectors read, marked synthetic, and the job reports the outcome's
+state from then on. The state lives beside the job (``.<handle>.simulated.json`` in its
+directory), so a later session polls the same job as it would a scheduler's.
+
+    submit ──► recorded, nothing runs
+    poll   ──► RUNNING once ──► the outcome lands ──► COMPLETED / FAILED / TIMEOUT
+    usage  ──► 0.0 core-h: nothing was booked
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from myrmidon.core.observation import JobState
+from myrmidon.execution.backend import ChainDep, ExecutionBackend, JobSpec, JobStatus
+
+
+@dataclass(frozen=True)
+class Completed:
+    """The run went to its end."""
+
+
+@dataclass(frozen=True)
+class Failed:
+    """The run stopped on an error: ``log`` is a real engine log of such a stop, which the
+    run leaves as its own."""
+
+    log: Path
+
+
+@dataclass(frozen=True)
+class TimedOut:
+    """The scheduler stopped the run at its walltime, ``fraction`` of the way through."""
+
+    fraction: float = 0.5
+
+
+Outcome = Completed | Failed | TimedOut
+
+#: a run writer: (the job, its outcome) -> the run's exit code, or None for a job that is not
+#: its engine's
+Writer = Callable[[JobSpec, Outcome], int | None]
+
+
+def _writers() -> list[Writer]:
+    from myrmidon.engines.registry import adapters
+
+    return [a.simulate for a in adapters() if a.simulate is not None]
+
+
+class SimulatedBackend(ExecutionBackend):
+    """Jobs whose outcome ``outcomes`` states (every one completes unless told otherwise),
+    their files written by the engine that owns each."""
+
+    name = "simulated"
+    _counter = itertools.count(1)
+
+    def __init__(self, outcomes: Callable[[JobSpec], Outcome] = lambda spec: Completed(),
+                 writers: list[Writer] | None = None):
+        self.outcomes = outcomes
+        self._own_writers = writers
+
+    def _state_file(self, handle: str, spec: JobSpec) -> Path:
+        return Path(spec.cwd) / f".{handle}.simulated.json"
+
+    def _read(self, handle: str, spec: JobSpec) -> dict:
+        try:
+            return json.loads(self._state_file(handle, spec).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _write(self, handle: str, spec: JobSpec, state: dict) -> None:
+        self._state_file(handle, spec).write_text(json.dumps(state))
+
+    def submit(self, spec: JobSpec) -> str:
+        Path(spec.cwd).mkdir(parents=True, exist_ok=True)
+        handle = f"sim-{os.getpid()}-{next(self._counter)}"
+        self._write(handle, spec, {"state": JobState.QUEUED.value})
+        return handle
+
+    def submit_with_deps(self, spec: JobSpec, deps: list[ChainDep], mode: str = "ok") -> str:
+        return self.submit(spec)
+
+    def poll(self, handle: str, spec: JobSpec) -> JobStatus:
+        state = self._read(handle, spec)
+        current = JobState(state.get("state", JobState.QUEUED.value))
+        if current is JobState.QUEUED:
+            self._write(handle, spec, {"state": JobState.RUNNING.value})
+            return JobStatus(state=JobState.RUNNING)
+        if current is JobState.RUNNING:
+            outcome = self.outcomes(spec)
+            code = self._land(spec, outcome)
+            landed = (JobState.TIMEOUT if isinstance(outcome, TimedOut)
+                      else JobState.COMPLETED if code == 0 else JobState.FAILED)
+            state = {"state": landed.value, "exit_code": code}
+            self._write(handle, spec, state)
+        return JobStatus(state=JobState(state["state"]), exit_code=state.get("exit_code"),
+                         detail=state.get("detail"))
+
+    def _land(self, spec: JobSpec, outcome: Outcome) -> int:
+        for write in self._own_writers if self._own_writers is not None else _writers():
+            code = write(spec, outcome)
+            if code is not None:
+                return code
+        raise ValueError(f"no engine here simulates the job {' '.join(spec.argv[:3])}")
+
+    def cancel(self, handle: str, spec: JobSpec) -> None:
+        state = self._read(handle, spec)
+        if JobState(state.get("state", JobState.QUEUED.value)) in (JobState.QUEUED,
+                                                                    JobState.RUNNING):
+            self._write(handle, spec, {"state": JobState.CANCELLED.value})
+
+    def usage(self, handle: str, spec: JobSpec) -> float | None:
+        return 0.0

@@ -7,6 +7,7 @@ import pytest
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.gromacs.run import (
+    TPR_FIELDS,
     _write_sidecar,
     compiled_facts,
     grompp,
@@ -100,8 +101,9 @@ def test_grompp_writes_what_the_run_input_holds_beside_it(ws_ctx, engine):
                   None, None, tpr, stage)
     assert made.ok, made.summary
     held = json.loads(tpr.with_name("run.tpr.myrmidon.json").read_text())["run_input"]
-    assert {k: v for k, v in held.items() if k != "sha256"} == {
-        "integrator": "md", "dt": "0.001", "nsteps": "0", "init-step": "0", "natoms": "1528"}
+    assert ({k: held[k] for k in TPR_FIELDS}, held["structure"]) == (
+        {"integrator": "md", "dt": "0.001", "nsteps": "0", "init-step": "0", "natoms": "1528"},
+        str(ACETONE / "acetone_equilibrated.gro"))
 
 
 @pytest.fixture

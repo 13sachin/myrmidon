@@ -274,6 +274,9 @@ EM_INTEGRATORS = frozenset({"steep", "cg", "l-bfgs"})
 
 #: the fields of a run input its booking and its checks read, as ``gmx dump -s`` names them
 TPR_FIELDS = ("nsteps", "dt", "init-step", "integrator", "natoms")
+#: what else a compile states of the run it carries: how often it writes its output, which a
+#: simulated run's files follow
+OUTPUT_FIELDS = ("nstxout", "nstvout", "nstfout", "nstxout-compressed", "nstenergy")
 
 
 def _sidecar(tpr: Path) -> Path:
@@ -292,13 +295,16 @@ def _write_sidecar(tpr: Path, **fields) -> Path:
 
 
 def compiled_facts(tpr: Path, mdout: Path, structure: Path) -> dict[str, str]:
-    """The :data:`TPR_FIELDS` of a run input as its compile stated them (the mdp grompp
-    processed, the structure's atom count), with the run input's sha256 they hold for."""
+    """The :data:`TPR_FIELDS` and :data:`OUTPUT_FIELDS` of a run input as its compile stated
+    them (the mdp grompp processed, the structure's atom count) and the structure it was
+    compiled from, with the run input's sha256 they hold for."""
     from myrmidon.engines.gromacs.common import read_gro_info
     from myrmidon.engines.gromacs.mdp import canonical, parse_mdp_file
 
     params = parse_mdp_file(mdout) if mdout.is_file() else {}
-    facts = {key: params[canonical(key)] for key in TPR_FIELDS if canonical(key) in params}
+    facts = {key: params[canonical(key)] for key in (*TPR_FIELDS, *OUTPUT_FIELDS)
+             if canonical(key) in params}
+    facts["structure"] = str(structure.resolve())
     if structure.suffix == ".gro":
         facts["natoms"] = str(read_gro_info(structure)[0])
     elif structure.suffix == ".pdb":
@@ -307,15 +313,22 @@ def compiled_facts(tpr: Path, mdout: Path, structure: Path) -> dict[str, str]:
     return {"sha256": sha256_cached(tpr), **facts}
 
 
+def run_input_held(tpr: Path) -> dict[str, str]:
+    """What the run input's compile stated of it (:func:`compiled_facts`), while the file is
+    the one compiled; empty otherwise."""
+    try:
+        held = json.loads(_sidecar(tpr).read_text()).get("run_input", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return held if held.get("sha256") == sha256_cached(tpr) else {}
+
+
 def tpr_facts(ctx: ToolContext, tpr) -> dict[str, str]:
     """What the .tpr says about the run it carries: the facts its compile wrote beside it,
     while the file is the one compiled and they are all there; else read with
     ``gmx dump -s``."""
-    try:
-        held = json.loads(_sidecar(tpr).read_text()).get("run_input", {})
-    except (OSError, ValueError, AttributeError):
-        held = {}
-    if held.get("sha256") == sha256_cached(tpr) and all(k in held for k in TPR_FIELDS):
+    held = run_input_held(tpr)
+    if all(k in held for k in TPR_FIELDS):
         return {k: held[k] for k in TPR_FIELDS}
     proc = run_gmx(ctx, ["dump", "-s", str(tpr)], cwd=tpr.parent)
     return dict(_TPR_FIELD_RE.findall(proc.stdout))
@@ -383,6 +396,12 @@ _CPT_OUTPUT_RE = re.compile(r"output filename\s*=\s*(\S+)")
 def checkpoint_output_names(ctx: ToolContext, cpt) -> list[str]:
     """The output file names recorded in a checkpoint (``gmx dump -cp``) —
     what mdrun -append will compare VERBATIM against its own -deffnm expansion."""
+    try:  # a simulated run's checkpoint states its outputs in its sidecar
+        held = json.loads(cpt.with_name(cpt.name + ".myrmidon.json").read_text())
+        if held.get("synthetic"):
+            return list(held["outputs"])
+    except (OSError, ValueError):
+        pass
     proc = run_gmx(ctx, ["dump", "-cp", str(cpt)], cwd=cpt.parent)
     return _CPT_OUTPUT_RE.findall(proc.stdout)
 
@@ -558,10 +577,15 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
             args += ["-extend", str(request.extend_ps)]
         else:  # a run stopped at its walltime goes on to the end its .tpr states
             args += ["-until", str(_end_ps(ctx, tpr))]
+        held = run_input_held(tpr)
         converted = run_gmx(ctx, args, cwd=run_dir)
         if converted.returncode != 0 or not extended.exists():
             raise ValueError(f"convert-tpr failed (exit {converted.returncode}): "
                              f"{converted.stderr[-400:]}")
+        if held:  # the extension carries the run on: its length is the parent's and more
+            more = round(request.extend_ps / float(held["dt"])) if request.extend_ps else 0
+            _write_sidecar(extended, run_input={**held, "sha256": sha256_cached(extended),
+                                                "nsteps": str(int(held["nsteps"]) + more)})
         argv = [gmx_bin(ctx), "mdrun", "-s", str(extended), "-cpi", str(inputs["checkpoint"]),
                 "-deffnm", name, "-append"]
         artifacts = [ArtifactRef.from_path(extended, "tpr", root=ctx.workspace.root)]

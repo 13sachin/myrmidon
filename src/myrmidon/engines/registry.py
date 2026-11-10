@@ -237,6 +237,10 @@ class EngineAdapter:
     #: components: topology, box, solvent, ions and index, every completed step's files
     #: returned when a later one fails
     build_system: Callable[..., object] | None = None
+    #: (a job, its outcome: execution/simulated.py) -> the exit code of a run with that
+    #: outcome, its files written where the engine's collectors read them, marked
+    #: synthetic; None for a job that is not this engine's
+    simulate: Callable[..., int | None] | None = None
 
 
 @cache

@@ -14,6 +14,7 @@ from myrmidon.engines.gromacs import (
     parse,
     restraints,
     run,
+    simulated,
     system,
 )
 from myrmidon.engines.gromacs.batch import collect_minimized
@@ -58,6 +59,7 @@ def _run_log(record) -> Path | None:
 
 ADAPTER = EngineAdapter(
     name="gromacs",
+    simulate=simulated.simulate,
     file_kinds=("topology", "index", "structure"),
     system_facts=_system_facts,
     system_manifest=manifest.system_manifest,
