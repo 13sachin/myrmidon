@@ -314,4 +314,4 @@ def test_an_outputs_atoms_are_an_inputs_only_as_its_call_declared(ws_ctx, made, 
         ws.ledger.append(ProvenanceEvent(tool="t", inputs=read, outputs=[file],
                                          layouts=layout_records(contract, ws_ctx, {}, read,
                                                                 [file])))
-    assert atom_descent(ws, file.sha256, origin.sha256).status == status
+    assert atom_descent(ws, file.sha256, origin.sha256) == status

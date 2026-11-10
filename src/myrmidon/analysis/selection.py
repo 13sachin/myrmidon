@@ -73,7 +73,12 @@ def _reference(manifest: Manifest, ref: str, selections: dict[str, SelectionDefi
         return _copy_atoms(*held), [{"reference": ref, "component": ref}]
     if ref in manifest.groups:
         members = manifest.groups[ref]
-        atoms = [a for m in members for a in _reference(manifest, m, {}, ws, seen)[0]]
+        atoms: list[int] = []
+        for member in members:
+            found = _reference(manifest, member, {}, ws, seen)
+            if isinstance(found, SelectionFinding):
+                return found
+            atoms += found[0]
         return atoms, [{"reference": ref, "group": members}]
     if ref in selections:
         if ref in seen:
@@ -82,7 +87,9 @@ def _reference(manifest: Manifest, ref: str, selections: dict[str, SelectionDefi
         found = _definition(manifest, selections[ref], selections, ws, seen | {ref})
         if isinstance(found, SelectionFinding):
             return found
-        return found.atoms(), [{"reference": ref, "selection": found.derivation}]
+        return found.atoms(), [{"reference": ref, "selection": found.derivation,
+                                **({"coordinates": found.coordinates}
+                                   if found.coordinates else {})}]
     word = ref.lower()
     # a residue name names a component only when it names all of it (a ligand's, a
     # water's), never a residue inside a polymer
@@ -189,10 +196,13 @@ def _within(manifest: Manifest, atoms: list[int], spec, selections, ws,
         return SelectionFinding("SELECTION_COORDINATES", f"no coordinates at {spec.coordinates}")
     sha = sha256_file(path)
     origin = next((f.sha256 for f in manifest.files if f.role == "structure"), None)
-    if sha != origin and (ws is None or atom_descent(ws, sha, origin or "").status != "same"):
+    if sha != origin and (ws is None or atom_descent(ws, sha, origin or "") != "same"):
         return SelectionFinding("SELECTION_COORDINATES_UNRELATED", f"{spec.coordinates} is "
                                 "not the system's structure, and nothing recorded says its "
                                 "atoms are that structure's")
+    if path.suffix.lower() not in (".gro", ".pdb"):
+        return SelectionFinding("SELECTION_COORDINATES", f"{spec.coordinates}: a distance is "
+                                "measured on a structure (.gro, .pdb); extract the frame first")
     u = Universe(str(path))
     if len(u.atoms) != manifest.n_atoms:
         return SelectionFinding("SELECTION_COORDINATES", f"{spec.coordinates} holds "
@@ -250,6 +260,7 @@ def _definition(manifest: Manifest, spec: SelectionDefinition, selections, ws, s
 def _resolved(manifest: Manifest, atoms: list[int], derivation: list[dict], *,
               reference: str = "", definition: SelectionDefinition | None = None,
               coordinates: dict | None = None) -> ResolvedSelection:
+    atoms = sorted(set(atoms))  # an atom two residue specs name is one atom
     charges = [manifest.atom(a)[1].charge for a in atoms]
     charge = None if None in charges else round(sum(charges), 4) + 0.0
     return ResolvedSelection(manifest=manifest.digest, reference=reference,

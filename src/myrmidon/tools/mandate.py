@@ -374,8 +374,8 @@ def _manifest_view(ctx: ToolContext, mandate: mandates.Mandate) -> dict | None:
     it was read with; None when no engine publishes one for them."""
     from myrmidon.engines.facts import system_manifest
 
-    files = {f.kind: ctx.workspace.resolve(f.path) for f in mandate.system.files
-             if ctx.workspace.resolve(f.path).is_file()}
+    files = {f.kind: path for f in mandate.system.files
+             if (path := ctx.workspace.resolve(f.path)).is_file()}
     made = system_manifest(ctx, files)
     return made.view() if made is not None else None
 

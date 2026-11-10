@@ -669,41 +669,31 @@ def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
     return findings
 
 
-@dataclass(frozen=True)
-class AtomDescent:
-    """How one file's atoms stand to an origin's (a manifest's structure): ``same`` when a
-    chain of preserving declarations leads from its bytes to the origin's, ``mapped`` when
-    a mapping on the way must translate them, ``unresolved`` when nothing recorded
-    establishes it — however many atoms the two hold. ``chain``: the files on the way,
-    from it down."""
-
-    status: str
-    chain: tuple[str, ...] = ()
-
-
-def atom_descent(ws, sha: str, origin: str) -> AtomDescent:
-    """Whether the file whose bytes hash to ``sha`` holds the atoms of the file whose bytes
-    hash to ``origin``, by the layouts the ledger's calls recorded (core/contracts.py
-    ``layout_records``). A call's declaration is read as it was recorded then, never by
-    what its tool declares now."""
+def atom_descent(ws, sha: str, origin: str) -> str:
+    """How the atoms of the file whose bytes hash to ``sha`` stand to those of the file
+    whose bytes hash to ``origin`` (a manifest's structure), by the layouts the ledger's
+    calls recorded (core/contracts.py ``layout_records``): ``same`` through a chain of
+    preserving records, ``mapped`` when a mapping on the way must translate them,
+    ``unresolved`` when nothing recorded establishes it, however many atoms the two hold. A
+    call's declaration is read as it was recorded then, never by what its tool declares
+    now."""
     records: dict[str, list[dict]] = {}
     for ev in ws.ledger.events():
         if ev.ok:
             for rec in ev.layouts:
                 records.setdefault(rec["sha256"], []).append(rec)
 
-    def down(at: str, chain: tuple[str, ...], seen: frozenset[str]) -> AtomDescent:
+    def down(at: str, seen: frozenset[str]) -> str:
         if at == origin:
-            return AtomDescent("same", chain)
-        found = AtomDescent("unresolved", chain)
+            return "same"
+        found = "unresolved"
         for rec in records.get(at, ()):
-            step = (*chain, rec["output"])
             if rec["relation"] == "preserves" and rec["source_sha256"] not in seen:
-                below = down(rec["source_sha256"], step, seen | {at})
-                if below.status != "unresolved":
+                below = down(rec["source_sha256"], seen | {at})
+                if below != "unresolved":
                     return below
             elif rec["relation"] == "mapped":
-                found = AtomDescent("mapped", (*step, rec["mapping"]))
+                found = "mapped"
         return found
 
-    return down(sha, (), frozenset())
+    return down(sha, frozenset())

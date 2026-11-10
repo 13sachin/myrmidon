@@ -120,8 +120,10 @@ def system_parts(files: dict, data_dir: Path | None = None) -> dict[str, dict]:
 
 def manifest_location(ws, top: Path) -> Path:
     """Where a topology's manifest lives: beside it (``<topology>.system.json``) when it is
-    a file of the study, else in the study's ``system/`` under the same name, so a
-    read-only source is never written to."""
+    a file of the study, else in the study's ``system/``, named apart by its directory, so
+    a read-only source is never written to."""
+    import hashlib
+
     name = top.name + ".system.json"
     try:
         top.resolve().relative_to(Path(ws.root).resolve())
@@ -130,7 +132,8 @@ def manifest_location(ws, top: Path) -> Path:
         inside = False
     if inside and os.access(top.parent, os.W_OK):
         return top.with_name(name)
-    return Path(ws.root) / "system" / name
+    where = hashlib.sha256(str(top.parent.resolve()).encode()).hexdigest()[:8]
+    return Path(ws.root) / "system" / f"{top.stem}-{where}{top.suffix}.system.json"
 
 
 def system_manifest(ctx, files: dict, context=None):

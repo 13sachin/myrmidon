@@ -1226,11 +1226,17 @@ MANIFEST_STATES = [
     ("count mismatch", {"components": [], "finding": "GROMPP_FATAL"}),
     ("names differ", {"components": ["LIG#1", "LIG#2", "SOL#1-2"],
                       "structure": "unresolved"}),
+    # a switch the context already has on is credited with its own atoms only, and so is
+    # one scanned on top of it
+    ("context switches one on", {"components": ["LIG#1", "LIG#2", "SOL#1-2"],
+                                 "structure": "verified",
+                                 "covers": {"POSRES_LIG": [1], "POSRES_ALL": [2, 3]}}),
 ]
 
 
 @pytest.mark.parametrize("system,states", MANIFEST_STATES)
 def test_what_a_systems_manifest_states(ws_ctx, system, states):
+    from myrmidon.core.manifest import Context
     from myrmidon.engines.facts import system_manifest
     from myrmidon.engines.gromacs.run import grompp_errors
 
@@ -1242,7 +1248,14 @@ def test_what_a_systems_manifest_states(ws_ctx, system, states):
         rows = _ROWS[:-3]
     elif system == "names differ":
         rows = [(1, "LIG", "CX"), *_ROWS[1:]]
-    made = system_manifest(ws_ctx, _manifest_system(stage, rows, top))
+    context = None
+    if system == "context switches one on":
+        (stage / "posre_all.itp").write_text("[ position_restraints ]\n2 1 500 500 500\n"
+                                             "3 1 500 500 500\n")
+        top = top.replace('#include "posre_lig.itp"\n#endif\n', '#include "posre_lig.itp"\n'
+                          '#endif\n#ifdef POSRES_ALL\n#include "posre_all.itp"\n#endif\n')
+        context = Context(defines=["-DPOSRES_LIG"])
+    made = system_manifest(ws_ctx, _manifest_system(stage, rows, top), context)
     assert [c.id for c in made.components] == states["components"]
     if "finding" in states:
         assert made.status == "unresolved" and made.n_atoms == 0
@@ -1259,6 +1272,9 @@ def test_what_a_systems_manifest_states(ws_ctx, system, states):
             ("LIG", [1], states["posres"])]
         assert [made.atom(o)[0] for o in (1, 4, 7, 12)] == ["LIG#1", "LIG#2", "SOL#1",
                                                              "SOL#2"]
+    for switch, atoms in states.get("covers", {}).items():
+        assert [c.atoms for c in made.capabilities[f"gromacs:define:{switch}"].coverage] == [
+            atoms]
 
 
 SELECTION_TOP = """#include "amber99sb-ildn.ff/forcefield.itp"
@@ -1321,6 +1337,7 @@ SELECTIONS = [
     ({"of": "protein", "residues": ["A:57"], "numbering": "deposit"}, [(3, 4)], -0.05),
     ({"of": "protein", "residues": ["A:HIS57"], "numbering": "deposit"}, [(3, 4)], -0.05),
     ({"of": "protein", "residues": ["99"]}, "SELECTION_RESIDUE_ABSENT", None),
+    ({"of": "protein", "residues": ["56-57", "57"]}, [(1, 6)], -0.05),  # one atom, once
     (_near(include="residues"), [(16, 18)], 0.0),
     (_near(), [(16, 17)], -0.417),
     (_near(periodic=False), "SELECTION_EMPTY", None),

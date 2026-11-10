@@ -93,9 +93,6 @@ class Component(_Model):
         """The last atom's ordinal."""
         return self.start + self.copies * self.atoms_per_copy - 1
 
-    def copy_ids(self) -> list[str]:
-        return [f"{self.molecule}#{n}" for n in range(self.index, self.index + self.copies)]
-
     def span_of(self, n: int) -> tuple[int, int]:
         """(first, last) ordinal of copy ``n`` of the molecule, which this entry holds."""
         first = self.start + (n - self.index) * self.atoms_per_copy
@@ -172,10 +169,6 @@ class Manifest(_Model):
                 return comp, int(n)
         return None
 
-    def ids(self) -> list[str]:
-        """Every component id, in layout order."""
-        return [cid for comp in self.components for cid in comp.copy_ids()]
-
     def atom(self, ordinal: int) -> tuple[str, TemplateAtom] | None:
         """(the component id, its template atom) of one ordinal; None outside the system."""
         for comp in self.components:
@@ -183,7 +176,6 @@ class Manifest(_Model):
                 n, index = divmod(ordinal - comp.start, comp.atoms_per_copy)
                 return f"{comp.molecule}#{comp.index + n}", self.templates[comp.molecule][index]
         return None
-
 
     def view(self) -> dict:
         """What an observation shows of it: each component with its kind, atoms and charge,

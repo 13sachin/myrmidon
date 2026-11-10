@@ -14,10 +14,11 @@ and Python reads what it wrote.
                         under the context plus that switch ──► the atoms it restrains
       ──► <topology>.system.json, written whole
 
-The include walk names files; it never decides a fact. Every atom, charge and restraint is
-read from what grompp itself preprocessed, and the walk is checked against it: the
-molecules it reads under the context must be the ones grompp read, in order, or the
-closure is unverified and the manifest is never reused.
+The include walk names files; it never decides an atom fact. Every atom, charge and
+restraint is read from what grompp itself preprocessed (the force field's name and the
+coupling groups are the system facts engines/gromacs/system.py reads, as a render does),
+and the walk is checked against it: the molecules it reads under the context must be the
+ones grompp read, in order, or the closure is unverified and the manifest is never reused.
 """
 
 from __future__ import annotations
@@ -284,9 +285,15 @@ def _deposit_labels(comps: list[Component], residue_map: dict[int, str]) -> Corr
     return Correspondence(status="verified")
 
 
-def _coverage(text: str, comps: list[Component]) -> list[Coverage]:
+def _coverage(text: str, comps: list[Component], without: str = "") -> list[Coverage]:
+    """The restraints ``text`` holds that ``without`` (the same system preprocessed with
+    the switch off) does not: what that one switch adds, never what was already on."""
+    before = _restraints(without) if without else {}
     out = []
-    for mol, rows in _restraints(text).items():
+    for mol, all_rows in _restraints(text).items():
+        rows = [r for r in all_rows if r not in before.get(mol, [])]
+        if not rows:
+            continue
         params = [p for _, p in rows]
         uniform = all(p == params[0] for p in params)
         out.append(Coverage(molecule=mol, atoms=[i for i, _ in rows],
@@ -312,22 +319,23 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
     switches = list(dict.fromkeys(name for name, _ in guarded_restraints(closure.raw)))
     for i, name in enumerate(switches):
         flag = f"-D{name}"
-        if flag in context.defines:
-            caps[f"gromacs:define:{name}"] = Capability(
-                context=context, coverage=_coverage(base_text, comps))
-            continue
-        under = Context(defines=[*context.defines, flag], include_paths=context.include_paths)
-        text, stopped, _ = _preprocess(ctx, top, structure, under, scratch, f"switch{i}")
+        on = flag in context.defines
+        # the switch's own effect: the context with it on against the context with it off
+        other = Context(defines=[d for d in context.defines if d != flag] if on
+                        else [*context.defines, flag], include_paths=context.include_paths)
+        text, stopped, _ = _preprocess(ctx, top, structure, other, scratch, f"switch{i}")
+        under = context if on else other
         if text is None:
             caps[f"gromacs:define:{name}"] = Capability(context=under, status="unresolved",
                                                         finding="; ".join(stopped))
         elif (molecule_layout(text), _templates(text)) != base_layout:
             caps[f"gromacs:define:{name}"] = Capability(
                 context=under, status="unresolved",
-                finding=f"switching {flag} on changes the system's atoms or their charges")
+                finding=f"switching {flag} changes the system's atoms or their charges")
         else:
-            caps[f"gromacs:define:{name}"] = Capability(context=under,
-                                                        coverage=_coverage(text, comps))
+            with_it, without_it = (base_text, text) if on else (text, base_text)
+            caps[f"gromacs:define:{name}"] = Capability(
+                context=under, coverage=_coverage(with_it, comps, without_it))
     return caps
 
 
@@ -362,10 +370,14 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
     held = read_manifest(out) if out.is_file() else None
     if context is None:
         context = held.context if held is not None else Context()
+    # grompp runs in scratch: an include path is read as an absolute one by both walks
+    context = context.model_copy(update={"include_paths": [
+        str(Path(p).resolve()) for p in context.include_paths]})
     search = [*(Path(p) for p in context.include_paths), *([data_dir] if data_dir else [])]
     closure = Closure(top, search, context.defines)
     ndx = files.get("index")
-    extra = {"index": ndx, "residue_map": residue_map[0] if residue_map else None}
+    extra = {"index": ndx, "residue_map": residue_map[0] if residue_map else None,
+             "classification": data_dir / "residuetypes.dat" if data_dir else None}
     if structure is None or not structure.is_file():
         return Manifest(producer=_producer(ctx), status="unresolved", context=context,
                         findings=["no structure: the topology's atoms have no coordinates "
