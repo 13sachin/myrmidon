@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -291,7 +292,14 @@ def _coverage(text: str, comps: list[Component], without: str = "") -> list[Cove
     before = _restraints(without) if without else {}
     out = []
     for mol, all_rows in _restraints(text).items():
-        rows = [r for r in all_rows if r not in before.get(mol, [])]
+        # rows as a multiset: an identical row two switches each add is applied twice
+        left = Counter((i, tuple(p)) for i, p in before.get(mol, []))
+        rows = []
+        for i, p in all_rows:
+            if left[(i, tuple(p))]:
+                left[(i, tuple(p))] -= 1
+            else:
+                rows.append((i, p))
         if not rows:
             continue
         params = [p for _, p in rows]
