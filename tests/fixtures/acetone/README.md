@@ -20,3 +20,5 @@ The published tutorial inputs, hashed against the MiMiC project's own archive, a
 `tests/fixtures/mimic_tutorial/`.
 
 `acetone_alone.gro` and `acetone_alone.top`: the acetone molecule of `acetone_equilibrated.gro` alone, in a 3 nm box, and its topology without the water.
+
+`two_acetones.gro`, `two_acetones.top`, `posre_act.itp`: two copies of the acetone molecule and two waters, its first atom restrained under `POSRES_ACT`.

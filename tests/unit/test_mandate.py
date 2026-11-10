@@ -727,14 +727,14 @@ DESCENTS = [("parametrised", True), ("brought from elsewhere", False)]
 def test_a_built_system_descends_from_the_deposit_through_each_component(ws_ctx, itp,
                                                                          descends):
     from tests.conftest import NVT_STAGE, approved_study
-    from tests.unit.test_gromacs_tools import LIGAND_FIXTURES
 
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.lineage import lineage
 
     ws = ws_ctx.workspace
     deposit = ws.stage("fetch") / "3htb.pdb"
-    deposit.write_text((LIGAND_FIXTURES / "3htb_excerpt.pdb").read_text())
+    deposit.write_text((Path(__file__).parents[1] / "fixtures" / "ligand" / "3htb_excerpt.pdb")
+                       .read_text())
     sel = REGISTRY.call("structure_select", ws_ctx, {"structure": ws.relpath(deposit),
                                                      "chains": ["A"], "ligand": "JZ4"})
     par = REGISTRY.call("ligand_parametrize", ws_ctx, {

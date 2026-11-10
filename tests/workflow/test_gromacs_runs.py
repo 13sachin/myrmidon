@@ -1,4 +1,5 @@
-"""End-to-end GROMACS tool chain against the mock gmx binary."""
+"""GROMACS runs through the stage tools, on the mock engines: what a run that failed, a
+rerun over frames, and a continuation leave."""
 
 import time
 
@@ -11,13 +12,6 @@ GOOD_MDP = (
     "tcoupl = v-rescale\nref_t = 300\ntau_t = 0.1\ntc_grps = System\n"
     "coulombtype = PME\nrcoulomb = 1.0\nrvdw = 1.0\n"
 )
-# Same but no thermostat: plants exactly one advisory finding.
-NVE_MDP = (
-    "integrator = md\ndt = 0.002\nconstraints = h-bonds\nnsteps = 5000\n"
-    "coulombtype = PME\nrcoulomb = 1.0\nrvdw = 1.0\n"
-)
-
-
 def _write_pdb(ws):
     stage = ws.stage("fetch")
     pdb = stage / "input.pdb"
@@ -77,11 +71,6 @@ def test_a_failed_run_returns_its_log_for_the_reader(ws_ctx, monkeypatch, mode, 
     if words:
         assert words in results.log_tail
 
-
-GMX_FIXTURES = __import__("pathlib").Path(__file__).parents[1] / "fixtures" / "gromacs"
-
-
-LIGAND_FIXTURES = GMX_FIXTURES.parent / "ligand"
 
 FOUR_ATOMS_GRO = """\
 four atoms
@@ -198,164 +187,3 @@ def test_a_continuation_extends_the_run_input_that_wrote_the_checkpoint(ws_ctx):
     goes_on = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True})
     assert goes_on.ok, goes_on.summary
     assert steps_of(goes_on) == NVT_STAGE["steps"]
-
-
-LIG_ITP = """[ moleculetype ]
-LIG 3
-[ atoms ]
-#ifdef ALT
-1 c3 1 LIG C1 1 -0.2 12
-#else
-1 c3 1 LIG C1 1 0.1 12
-#endif
-2 c3 1 LIG C2 2 0.0 12
-3 c3 1 LIG C3 3 0.0 12
-"""
-MANIFEST_TOP = """#include "amber99sb-ildn.ff/forcefield.itp"
-#include "lig.itp"
-#ifdef POSRES_LIG
-#include "posre_lig.itp"
-#endif
-#include "amber99sb-ildn.ff/tip3p.itp"
-[ system ]
-x
-[ molecules ]
-LIG 2
-SOL 2
-"""
-_ROWS = [(1, "LIG", "C1"), (1, "LIG", "C2"), (1, "LIG", "C3"), (2, "LIG", "C1"),
-         (2, "LIG", "C2"), (2, "LIG", "C3"), (3, "SOL", "OW"), (3, "SOL", "HW1"),
-         (3, "SOL", "HW2"), (4, "SOL", "OW"), (4, "SOL", "HW1"), (4, "SOL", "HW2")]
-
-
-def _manifest_system(stage, rows=_ROWS, top=MANIFEST_TOP):
-    (stage / "lig.itp").write_text(LIG_ITP)
-    (stage / "posre_lig.itp").write_text("[ position_restraints ]\n1 1 1000 1000 1000\n")
-    (stage / "topol.top").write_text(top)
-    (stage / "conf.gro").write_text("x\n" + f"{len(rows):5d}\n" + "".join(
-        f"{r:5d}{rn:<5s}{an:>5s}{i + 1:5d}{0.1 * i:8.3f}{0.2:8.3f}{0.3:8.3f}\n"
-        for i, (r, rn, an) in enumerate(rows)) + "   2.0 2.0 2.0\n")
-    return {"topology": stage / "topol.top", "structure": stage / "conf.gro"}
-
-
-# (what changes after the manifest is written, whether it is reused): it holds while every
-# file it was read from hashes the same under the same context, inactive restraint includes
-# and the deposit's residue map among them; a corrupt one, or one of another schema, is
-# produced again, to the same digest when nothing it reads has changed
-MANIFEST_REUSE = [
-    (None, True),
-    ("included itp", False),
-    ("inactive restraint include", False),
-    ("residue map", False),
-    ("defines", False),
-    ("include path resolves another source", False),
-    ("corrupt", False),
-    ("other schema", False),
-]
-
-
-@pytest.mark.parametrize("change,reused", MANIFEST_REUSE)
-def test_a_systems_manifest_is_reused_only_while_what_it_was_read_from_holds(
-        ws_ctx, change, reused):
-    import json
-
-    from myrmidon.core.manifest import Context
-    from myrmidon.engines.facts import manifest_location, system_manifest
-    from myrmidon.engines.structure import RESIDUE_MAP_FILE
-
-    stage = ws_ctx.workspace.stage("input")
-    files = _manifest_system(stage)
-    first = system_manifest(ws_ctx, files)
-    where = manifest_location(ws_ctx.workspace, files["topology"])
-    assert where == stage / "topol.top.system.json" and where.is_file()
-    assert first.status == "resolved" and first.closure_verified
-    context = None
-    if change == "included itp":
-        (stage / "lig.itp").write_text(LIG_ITP.replace("0.0 12", "0.00 12", 1))
-    elif change == "inactive restraint include":
-        (stage / "posre_lig.itp").write_text("[ position_restraints ]\n2 1 1000 1000 1000\n")
-    elif change == "residue map":
-        (ws_ctx.workspace.root / RESIDUE_MAP_FILE).write_text(json.dumps({"1": "A:LIG1"}))
-    elif change == "defines":
-        context = Context(defines=["-DALT"])
-    elif change == "include path resolves another source":
-        other = stage / "other"
-        other.mkdir()
-        (other / "lig.itp").write_text(LIG_ITP)
-        (stage / "lig.itp").unlink()
-        context = Context(include_paths=[str(other)])
-    elif change == "corrupt":
-        where.write_text(where.read_text()[:-40])
-    elif change == "other schema":
-        where.write_text(where.read_text().replace('"schema_version": 1', '"schema_version": 0'))
-    held = where.read_bytes()
-    again = system_manifest(ws_ctx, files, context)
-    assert (where.read_bytes() == held) is reused
-    # the same inputs read the same way are the same manifest, whether reused or not
-    assert (again.digest == first.digest) is (change in (None, "corrupt", "other schema"))
-    if change == "defines":  # the supplied context and the parameters it selects
-        assert again.context.defines == ["-DALT"] and again.n_atoms == first.n_atoms
-        assert again.templates["LIG"][0].charge == -0.2
-    assert system_manifest(ws_ctx, files, context).model_dump() == again.model_dump()
-
-
-# (the system, what the manifest states): identical ligands are distinct components; a
-# restraint switch covers each copy; an include grompp cannot find and a count the
-# coordinates do not match are grompp's findings, with no ranges; atom names that differ
-# leave the structure's correspondence unresolved even though grompp ran
-MANIFEST_STATES = [
-    ("two ligands", {"components": ["LIG#1", "LIG#2", "SOL#1-2"],
-                     "posres": ["LIG#1", "LIG#2"], "structure": "verified"}),
-    ("missing include", {"components": [], "finding": "GROMPP_FATAL"}),
-    ("count mismatch", {"components": [], "finding": "GROMPP_FATAL"}),
-    ("names differ", {"components": ["LIG#1", "LIG#2", "SOL#1-2"],
-                      "structure": "unresolved"}),
-    # a switch the context already has on is credited with its own atoms only, and so is
-    # one scanned on top of it
-    ("context switches one on", {"components": ["LIG#1", "LIG#2", "SOL#1-2"],
-                                 "structure": "verified",
-                                 "covers": {"POSRES_LIG": [1], "POSRES_ALL": [2, 3]}}),
-]
-
-
-@pytest.mark.parametrize("system,states", MANIFEST_STATES)
-def test_what_a_systems_manifest_states(ws_ctx, system, states):
-    from myrmidon.core.manifest import Context
-    from myrmidon.engines.facts import system_manifest
-    from myrmidon.engines.gromacs.run import grompp_errors
-
-    stage = ws_ctx.workspace.stage("input")
-    rows, top = _ROWS, MANIFEST_TOP
-    if system == "missing include":
-        top = top.replace('"lig.itp"', '"absent.itp"')
-    elif system == "count mismatch":
-        rows = _ROWS[:-3]
-    elif system == "names differ":
-        rows = [(1, "LIG", "CX"), *_ROWS[1:]]
-    context = None
-    if system == "context switches one on":
-        (stage / "posre_all.itp").write_text("[ position_restraints ]\n2 1 500 500 500\n"
-                                             "3 1 500 500 500\n")
-        top = top.replace('#include "posre_lig.itp"\n#endif\n', '#include "posre_lig.itp"\n'
-                          '#endif\n#ifdef POSRES_ALL\n#include "posre_all.itp"\n#endif\n')
-        context = Context(defines=["-DPOSRES_LIG"])
-    made = system_manifest(ws_ctx, _manifest_system(stage, rows, top), context)
-    assert [c.id for c in made.components] == states["components"]
-    if "finding" in states:
-        assert made.status == "unresolved" and made.n_atoms == 0
-        fixture = {"missing include": "grompp_include_missing.err",
-                   "count mismatch": "grompp_coordinate_count.err"}[system]
-        assert grompp_errors((GMX_FIXTURES / fixture).read_text())[0].id == states["finding"]
-        return
-    assert made.correspondence["structure"].status == states["structure"]
-    assert (made.status == "resolved") is (states["structure"] == "verified")
-    if "posres" in states:
-        cover = made.capabilities["gromacs:define:POSRES_LIG"]
-        assert cover.context.defines == ["-DPOSRES_LIG"]
-        assert [(c.molecule, c.atoms, c.components) for c in cover.coverage] == [
-            ("LIG", [1], states["posres"])]
-        assert [made.atom(o)[0] for o in (1, 4, 7, 12)] == ["LIG#1", "LIG#2", "SOL#1",
-                                                             "SOL#2"]
-    for switch, atoms in states.get("covers", {}).items():
-        assert [c.atoms for c in made.capabilities[f"gromacs:define:{switch}"].coverage] == [
-            atoms]

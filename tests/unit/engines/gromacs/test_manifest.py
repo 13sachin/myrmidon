@@ -1,10 +1,14 @@
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from tests.conftest import planted_system
 
+from myrmidon.core.manifest import Context
 from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.manifest import _restraints, read_templates
+from myrmidon.engines.structure import RESIDUE_MAP_FILE
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
@@ -16,24 +20,133 @@ def test_the_restraints_grompp_inlined_under_posres_are_the_heavy_atoms_pdb2gmx_
     assert {i for i, _ in _restraints(text)["Protein_chain_A"]} == heavy
 
 
-def _system(ctx):
-    files = planted_system(ctx)
-    return {kind: ctx.workspace.resolve(path) for kind, path in files.items()}
-
-
-def test_a_manifest_is_reused_while_every_file_it_was_read_from_holds(ws_ctx, engine):
+@pytest.fixture
+def planted(ws_ctx, engine):
+    """Two acetones planted with their manifest beside them, and grompp answering any reading
+    of them again by refusing it."""
     ctx = replace(ws_ctx, process=engine)
-    files = _system(ctx)
-    first = system_manifest(ctx, files)
-    assert (first.status, system_manifest(ctx, files).digest, engine.calls) == (
-        "resolved", first.digest, [])
-
-
-def test_a_manifest_is_read_again_when_a_file_it_was_read_from_changes(ws_ctx, engine):
-    ctx = replace(ws_ctx, process=engine)
-    files = _system(ctx)
-    files["topology"].write_text(files["topology"].read_text().replace("0.5", "0.4", 1))
+    stage = ctx.workspace.stage("input")
+    for name in ("acetone.itp", "posre_act.itp"):
+        shutil.copy(ACETONE / name, stage / name)
+    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
+    files = planted_system(ctx, topology=(ACETONE / "two_acetones.top").read_text(),
+                           structure=(ACETONE / "two_acetones.gro").read_text())
     engine.answer("gromacs", "grompp", returncode=1,
                   stderr=(GMX / "grompp_include_missing.err").read_text())
-    again = system_manifest(ctx, files)
-    assert (again.status, len(engine.argv("gromacs", "grompp"))) == ("unresolved", 1)
+    return ctx, {kind: ctx.workspace.resolve(path) for kind, path in files.items()}
+
+
+def test_a_manifest_is_reused_while_every_file_it_was_read_from_holds(planted, engine):
+    ctx, files = planted
+    assert (system_manifest(ctx, files).status, engine.calls) == ("resolved", [])
+
+
+# (a file of the study written after the manifest, what is added to it): any file it was read
+# from, an include no context switches on and the deposit's residue map among them, and the
+# manifest itself, made unreadable
+CHANGED = [
+    ("01_input/topol.top", "; edited\n"),
+    ("01_input/acetone.itp", "; edited\n"),
+    ("01_input/posre_act.itp", "; edited\n"),
+    ("01_input/conf.gro", ""),
+    (RESIDUE_MAP_FILE, '{"1": "A:ACT1"}'),
+    ("01_input/topol.top.system.json", "}"),
+]
+
+
+@pytest.mark.parametrize("path,added", CHANGED)
+def test_a_manifest_is_read_again_once_a_file_it_was_read_from_changes(planted, engine, path,
+                                                                       added):
+    ctx, files = planted
+    changed = ctx.workspace.root / path
+    changed.write_text((changed.read_text() if changed.exists() else "") + added + "\n")
+    system_manifest(ctx, files)
+    assert len(engine.argv("gromacs", "grompp")) == 1
+
+
+@pytest.mark.parametrize("context", [Context(defines=["-DPOSRES_ACT"]),
+                                     Context(include_paths=["01_input/amber03.ff"])])
+def test_a_manifest_is_read_again_under_another_context(planted, engine, context):
+    ctx, files = planted
+    system_manifest(ctx, files, context)
+    assert len(engine.argv("gromacs", "grompp")) == 1
+
+ACETONE = Path(__file__).parents[3] / "fixtures" / "acetone"
+#: grompp -pp on two acetones and two waters, without and with -DPOSRES_ACT
+PREPROCESSED = GMX / "grompp_pp_two_acetones.top"
+RESTRAINED = GMX / "grompp_pp_two_acetones_posres.top"
+
+
+@pytest.fixture
+def two_acetones(ws_ctx, engine):
+    """Two copies of acetone and two waters in the study, its first atom restrained under
+    POSRES_ACT, with the files their topology includes."""
+    stage = ws_ctx.workspace.stage("input")
+    for name in ("acetone.itp", "posre_act.itp"):
+        shutil.copy(ACETONE / name, stage / name)
+    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
+    shutil.copy(ACETONE / "two_acetones.top", stage / "topol.top")
+    shutil.copy(ACETONE / "two_acetones.gro", stage / "conf.gro")
+    return replace(ws_ctx, process=engine), {"topology": stage / "topol.top",
+                                             "structure": stage / "conf.gro"}
+
+
+def _preprocessed(engine, first: Path, then: Path):
+    """grompp answering the system's preprocessing with ``first``, the switch's with ``then``."""
+    engine.answer("gromacs", "grompp", writes={"-pp": first})
+    engine.then("gromacs", "grompp", writes={"-pp": then})
+
+
+def test_identical_ligands_are_components_of_their_own_and_waters_one_population(
+        two_acetones, engine):
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    assert [c.id for c in system_manifest(ctx, files).components] == ["ACT#1", "ACT#2",
+                                                                      "SOL#1-2"]
+
+
+def test_each_atom_belongs_to_the_copy_that_holds_it(two_acetones, engine):
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    made = system_manifest(ctx, files)
+    assert [made.atom(o)[0] for o in (1, 11, 21, 24)] == ["ACT#1", "ACT#2", "SOL#1",
+                                                          "SOL#2"]
+
+
+def test_a_restraint_switch_covers_every_copy_of_its_molecule(two_acetones, engine):
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    cover = system_manifest(ctx, files).capabilities["gromacs:define:POSRES_ACT"]
+    assert (cover.context.defines, [(c.molecule, c.atoms, c.components) for c in cover.coverage]
+            ) == (["-DPOSRES_ACT"], [("ACT", [1], ["ACT#1", "ACT#2"])])
+
+
+def test_a_switch_the_context_has_on_is_read_against_the_context_with_it_off(
+        two_acetones, engine):
+    ctx, files = two_acetones
+    _preprocessed(engine, RESTRAINED, PREPROCESSED)
+    cover = system_manifest(ctx, files, Context(defines=["-DPOSRES_ACT"])).capabilities[
+        "gromacs:define:POSRES_ACT"]
+    assert [(c.molecule, c.atoms) for c in cover.coverage] == [("ACT", [1])]
+
+
+@pytest.mark.parametrize("stopped", ["grompp_include_missing.err",
+                                     "grompp_coordinate_count.err"])
+def test_a_system_grompp_cannot_preprocess_has_no_atoms_and_is_unresolved(
+        two_acetones, engine, stopped):
+    ctx, files = two_acetones
+    engine.answer("gromacs", "grompp", returncode=1, stderr=(GMX / stopped).read_text())
+    made = system_manifest(ctx, files)
+    assert (made.status, made.n_atoms, made.components) == ("unresolved", 0, [])
+
+
+def test_a_structure_whose_atom_names_are_not_the_topologys_is_unresolved(two_acetones,
+                                                                          engine):
+    """grompp reads it, warning; the manifest does not take it for the system's."""
+    ctx, files = two_acetones
+    gro = files["structure"]
+    gro.write_text(gro.read_text().replace("   C1    1", "   CX    1", 1))
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    made = system_manifest(ctx, files)
+    assert (made.correspondence["structure"].status, made.status) == ("unresolved",
+                                                                      "unresolved")

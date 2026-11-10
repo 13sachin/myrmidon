@@ -1319,7 +1319,7 @@ def main():
         for i, term in enumerate(terms):
             lines.append(f'@ s{i} legend "{term}"')
         # a value that means what its term says: a temperature near 300 K, a pressure near
-        # 1 bar, an energy around -4200 kJ/mol drifting 0.5/ps (pinned by test_gromacs_tools),
+        # 1 bar, an energy around -4200 kJ/mol drifting 0.5/ps (pinned by a test),
         # so a check on one term reads a value of that term.
         # The density relaxes over about 35 ps with noise, so a convergence check withholds
         # its verdict on 200 ps and passes on 400 ps — the equilibration a loop extends once.

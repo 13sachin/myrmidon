@@ -18,3 +18,4 @@ paths are relative to the run directory.
 | `build_grompp_pp.top`, `build_grompp_ions_undefined.err` | `grompp -pp` on the solvated acetone (the preprocessed topology), and on the salted one, whose brought topology includes no ions.itp: stderr, "No such moleculetype NA" |
 | `make_ndx_renamed_water.ndx`, `.out` | `make_ndx -f acetate_water.gro -o renamed.ndx`, stdin `name 1 water`, `q`: group 1 (Other) renamed to a name the Water group has (stdout) |
 | `make_ndx_renamed_solute.ndx`, `.out` | the same, stdin `name 1 Solute`, `q`: a name no other group has |
+| `grompp_pp_two_acetones.top`, `grompp_pp_two_acetones_posres.top` | `grompp -pp` (`integrator = steep`, `nsteps = 0`, `-maxwarn 99`) on `../acetone/two_acetones.gro` and `.top`, without and with `define = -DPOSRES_ACT` |

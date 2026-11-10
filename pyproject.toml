@@ -65,9 +65,9 @@ Issues = "https://github.com/13sachin/myrmidon/issues"
 packages = ["src/myrmidon"]
 
 [tool.pytest.ini_options]
-# Bare `pytest` is unit-only: tests/integration can submit real jobs, so it runs only when
-# named and only with MYRMIDON_REAL_ENGINES=1 (tests/integration/conftest.py).
-testpaths = ["tests/unit"]
+# Bare `pytest` runs the unit and workflow tests: tests/integration can submit real jobs,
+# so it runs only when named and only with MYRMIDON_REAL_ENGINES=1 (tests/integration/conftest.py).
+testpaths = ["tests/unit", "tests/workflow"]
 pythonpath = ["."]
 # test files mirror the modules they test, so two packages may each hold a test_<module>.py
 addopts = "--import-mode=importlib"

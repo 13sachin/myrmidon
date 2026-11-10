@@ -13,9 +13,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_bare_pytest_collects_only_unit_tests():
+def test_bare_pytest_never_collects_the_integration_tests():
     config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
-    assert config["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests/unit"]
+    assert config["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests/unit",
+                                                                     "tests/workflow"]
 
 
 def test_integration_tests_skip_without_explicit_authorisation():
