@@ -159,13 +159,15 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
 
 
 def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = None,
-                topology: str | None = None, *, completed: bool = True) -> Observation:
+                topology: str | None = None, *, completed: bool = True,
+                stderr: Path | None = None) -> Observation:
     """A force-matching fit that has ended, read into typed facts: snapshot counts,
     train/validation split, validation SDF/cost, optimizer status, wall time, the fitted
     charge deltas against the original .itp, and — given the topology the fit started
     from — the candidate topology with the fitted include(s) swapped in. This is what
     ``job_status`` returns for a fit's job; ``original_itp`` is inferred from the
-    topology's includes when not given."""
+    topology's includes when not given. A fit that failed returns the tail of its log and
+    of ``stderr``, where MiMiCPy says why it stopped."""
     log_path = stage_dir / "fm.log"
     if not log_path.exists():
         return Observation(
@@ -295,7 +297,7 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
         artifacts=artifacts,
         findings=warnings,
         n_unphysical_terms=len(unphysical),
-        log_tail=None if ok else tail(log_path.read_text(errors="replace"), 25),
+        log_tail=None if ok else _failure_tail(log_path, stderr),
         n_snapshots=facts.get("n_snapshots"),
         n_train=facts.get("n_train"),
         n_val=facts.get("n_val"),
@@ -377,12 +379,21 @@ def assemble_candidate(ctx: ToolContext, stage: Path, top: Path, replace: dict[s
     )
 
 
+def _failure_tail(log: Path, stderr: Path | None) -> str:
+    """The end of a failed fit's log, then of what it wrote on stderr."""
+    text = tail(log.read_text(errors="replace"), 25)
+    if stderr is not None and stderr.is_file() and stderr.stat().st_size:
+        text += f"\n--- {stderr.name} ---\n" + tail(stderr.read_text(errors="replace"), 25)
+    return text
+
+
 @collector("parameter_fit")
 def _collect_fit_job(ctx: ToolContext, record, state, exit_code) -> Observation:
     meta = record.meta
     return collect_fit(
         ctx, Path(record.spec.cwd), original_itp=meta.get("original_itp"),
         topology=meta.get("topology"), completed=state == JobState.COMPLETED,
+        stderr=Path(record.spec.cwd) / record.spec.stderr,
     )
 
 

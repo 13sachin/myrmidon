@@ -95,3 +95,10 @@ def test_a_fit_is_collected_with_its_fitted_molecule(ws_ctx, stage):
 
 def test_a_job_that_is_no_mimic_runs_is_not_this_writers(stage):
     assert simulate(JobSpec(argv=["gmx", "mdrun"], cwd=stage), Completed()) is None
+
+
+def test_a_failed_fit_leaves_its_own_words_where_the_collector_reads_them(ws_ctx, stage):
+    spec = JobSpec(argv=["mimicpy", "fm", "-dresp"], cwd=stage, stderr="fm.stderr")
+    code = simulate(spec, Failed(FIXTURES / "fm" / "fm_production_mdp.stderr"))
+    failed = _collected(ws_ctx, spec, "parameter_fit", JobState.FAILED, code)
+    assert (code, failed.ok, "is a MiMiC production mdp" in failed.log_tail) == (1, False, True)

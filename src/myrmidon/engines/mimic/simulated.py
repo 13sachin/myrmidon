@@ -19,7 +19,8 @@ What MiMiC's readers take back from a run is this writer's whole contract:
       fm.log, optimization_results.txt, validation_force_residuals.csv, and the fitted .itp
       of the molecule holding the QM atoms, named after the file it was read from
 
-A failed run leaves the recorded log its outcome names as CPMD's (or the fit's) own.
+A failed run leaves the recorded log its outcome names as its own: CPMD's log, or what the
+fit wrote on stderr beside the log it had begun.
 """
 
 from __future__ import annotations
@@ -260,8 +261,9 @@ MiMiCPy Force matching workflow completed (simulated).
 def _fit(cwd: Path, argv: list[str], spec, outcome) -> int:
     from myrmidon.execution.simulated import Failed
 
-    if isinstance(outcome, Failed):
-        shutil.copy(outcome.log, cwd / "fm.log")
+    if isinstance(outcome, Failed):  # MiMiCPy starts its log, and says on stderr why it stopped
+        (cwd / "fm.log").write_text("Running Force matching in MiMiCPy (simulated)\n")
+        shutil.copy(outcome.log, cwd / spec.stderr)
         _mark(cwd / "fm.log", outcome="failed")
         return 1
     source, molecule = _molecule(Path(argv[argv.index("-top") + 1]) if "-top" in argv else None)
