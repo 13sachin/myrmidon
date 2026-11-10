@@ -272,15 +272,13 @@ def stride_count(values: dict) -> int | None:
 def dataset_facts(ctx: ToolContext, dataset: Path) -> dict:
     """What a fit reads from its reference dataset: every frame it holds, as the ``stride`` to
     fit (mimicpy h5info); none when its frames cannot be counted."""
-    import subprocess
-
     from myrmidon.core.artifacts import sha256_file
+    from myrmidon.engines import process
     from myrmidon.engines.mimic.qm_region import mimicpy_bin
     from myrmidon.knowledge.catalog import SystemFact
 
-    proc = subprocess.run(  # noqa: S603
-        [mimicpy_bin(ctx), "h5info", "-i", str(dataset)], capture_output=True, text=True,
-        timeout=600, cwd=dataset.parent)
+    proc = process.run(ctx, "mimicpy", [mimicpy_bin(ctx), "h5info", "-i", str(dataset)],
+                       dataset.parent)
     frames = parse_h5info(proc.stdout + proc.stderr).get("frames")
     if not frames:
         return {}

@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from myrmidon.config import MyrmidonConfig
+from myrmidon.engines import process
 
 
 def _which(binary: str) -> str | None:
@@ -58,10 +58,8 @@ def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
             "myrmidon config or load the GROMACS module",
         )
     try:
-        out = subprocess.run(  # noqa: S603
-            [path, "--version"], capture_output=True, text=True, timeout=30
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        out = process.run(None, "gromacs", [path, "--version"], timeout=30)
+    except (OSError, process.TimeoutExpired) as exc:
         return EngineInfo(name="gromacs", path=path, hint=f"found but not runnable: {exc}")
     if out.returncode != 0:
         # on PATH but unable to run: typically a module-provided shared library missing
@@ -121,10 +119,8 @@ def find_chimerax(config: MyrmidonConfig) -> EngineInfo:
             "chimerax_bin in the myrmidon config",
         )
     try:
-        out = subprocess.run(  # noqa: S603
-            [path, "--version"], capture_output=True, text=True, timeout=120
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        out = process.run(None, "chimerax", [path, "--version"], timeout=120)
+    except (OSError, process.TimeoutExpired) as exc:
         return EngineInfo(name="chimerax", path=path, hint=f"found but not runnable: {exc}")
     if out.returncode != 0:
         return EngineInfo(name="chimerax", path=path,
@@ -163,10 +159,8 @@ def find_acpype(config: MyrmidonConfig) -> EngineInfo:
                           hint=f"found, but not {', '.join(lacking)}, which it runs — "
                           "install openbabel beside it")
     try:
-        out = subprocess.run(  # noqa: S603
-            [path, "-v"], capture_output=True, text=True, timeout=60
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        out = process.run(None, "acpype", [path, "-v"], timeout=60)
+    except (OSError, process.TimeoutExpired) as exc:
         return EngineInfo(name="acpype", path=path, hint=f"found but not runnable: {exc}")
     if out.returncode != 0:
         return EngineInfo(name="acpype", path=path, hint=_not_runnable_hint(config, path, out))

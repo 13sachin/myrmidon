@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 from myrmidon.core.artifacts import fresh_path
 from myrmidon.core.tool import ToolContext
+from myrmidon.engines import process
+from myrmidon.engines.process import Completed
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail  # noqa: F401  (engines import it from here)
 
@@ -26,17 +27,9 @@ def run_gmx(
     cwd: Path,
     stdin: str | None = None,
     timeout: int = 600,
-) -> subprocess.CompletedProcess:
+) -> Completed:
     """Run a quick, synchronous gmx subcommand (prep/analysis — never mdrun)."""
-    argv = [gmx_bin(ctx), *args]
-    return subprocess.run(  # noqa: S603
-        argv,
-        cwd=cwd,
-        input=stdin,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    return process.run(ctx, "gromacs", [gmx_bin(ctx), *args], cwd, stdin=stdin, timeout=timeout)
 
 
 def read_gro_info(path: Path) -> tuple[int, tuple[float, float, float] | None]:
@@ -89,7 +82,7 @@ def stage_topology(stage: Path, top: Path) -> Path:
 
 
 def extract_energy_terms(ctx: ToolContext, edr: Path, terms: list[str], stage: Path
-                         ) -> tuple[Path, subprocess.CompletedProcess]:
+                         ) -> tuple[Path, Completed]:
     """``gmx energy`` for the named terms of an energy file, into an .xvg under ``stage``
     named after the energy file and never overwritten, so a report re-reads the file the
     ledger recorded; (the .xvg, the process). The file exists only when the process
@@ -101,7 +94,7 @@ def extract_energy_terms(ctx: ToolContext, edr: Path, terms: list[str], stage: P
 
 
 def join_trajectories(ctx: ToolContext, paths: list[Path], out: Path, continuous: bool = False
-                      ) -> subprocess.CompletedProcess:
+                      ) -> Completed:
     """``gmx trjcat``: the trajectories one after another in the order given; the joined file
     exists only when the process succeeded. ``continuous``: the segments of one run, each
     re-timed to start where the one before it ended (``-settime``, ``c``), the frame they share

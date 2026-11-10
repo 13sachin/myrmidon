@@ -16,13 +16,13 @@ import json
 import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Precondition
+from myrmidon.engines import process
 from myrmidon.engines.gromacs.itp import itp_rows, parse_itp_atoms
 from myrmidon.engines.inputs import require_input, resolve_in_ws
 from myrmidon.engines.structure import parse_pdb_atoms
@@ -73,11 +73,6 @@ def nuclear_charge(path: Path) -> int | None:
     if elements is None or any(e not in ATOMIC_NUMBER for e in elements):
         return None
     return sum(ATOMIC_NUMBER[e] for e in elements)
-
-
-def run_acpype(argv: list[str], cwd: Path, env: dict, timeout: int) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True,  # noqa: S603
-                          timeout=timeout)
 
 
 def heavy_atoms(itp_text: str) -> list[int]:
@@ -201,7 +196,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
         structure = run / f"{name}_h{source.suffix.lower()}"
         argv = [obabel, str(given), "-O", str(structure)]
         argv += ["-p", f"{params.ph:g}"] if params.ph is not None else ["-h"]
-        proc = run_acpype(argv, run, env, timeout)
+        proc = process.run(ctx, "obabel", argv, run, env=env, timeout=timeout)
         if proc.returncode != 0 or not structure.is_file():
             return Observation(ok=False, molecule=name,
                                summary=f"Open Babel could not add hydrogens to "
@@ -235,7 +230,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
 
     argv = [info.path, "-i", structure.name, "-b", name, "-c", params.charge_method,
             "-a", params.atom_types, "-n", str(params.net_charge), "-o", "gmx"]
-    proc = run_acpype(argv, run, env, timeout)
+    proc = process.run(ctx, "acpype", argv, run, env=env, timeout=timeout)
     out_dir = run / f"{name}.acpype"
     itp, gro, top = (out_dir / f"{name}_GMX{ext}" for ext in (".itp", ".gro", ".top"))
     posre = out_dir / f"posre_{name}.itp"

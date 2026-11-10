@@ -82,8 +82,20 @@ target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "TID251"]
 ignore = ["SIM108"]
+
+# A quick engine call goes through one port (engines/process.py), which a test answers from
+# a recorded transcript. The batch runners are the exception: they run inside a booked job
+# and launch the engine's run itself.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"subprocess".msg = "run a quick engine call through myrmidon.engines.process"
+
+[tool.ruff.lint.per-file-ignores]
+"!src/myrmidon/engines/**" = ["TID251"]
+"src/myrmidon/engines/process.py" = ["TID251"]
+"src/myrmidon/engines/gromacs/batch.py" = ["TID251"]
+"src/myrmidon/engines/mimic/batch.py" = ["TID251"]
 
 [tool.importlinter]
 root_package = "myrmidon"

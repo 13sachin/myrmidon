@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import declare_identity
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines import process
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.qm_region import (
@@ -165,9 +165,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
         resolve_in_ws(ctx, params.template) if params.template else None,
         resolve_in_ws(ctx, params.pp_info) if params.pp_info else None, params.atomtypes_map)
     stdin = "\n".join(params.selections) + f"\n{ctx.config.mimicpy_quit_cmd}\n"
-    proc = subprocess.run(  # noqa: S603
-        argv, cwd=stage, input=stdin, capture_output=True, text=True, timeout=600
-    )
+    proc = process.run(ctx, "mimicpy", argv, stage, stdin=stdin)
     ndx, inp = stage / "index.ndx", stage / "cpmd.inp"
     refused = _refused(params, argv, proc, inp, ndx)
     if refused is not None:

@@ -5,13 +5,13 @@ dataset, as both files are hashed."""
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
+from myrmidon.engines import process
 from myrmidon.engines.gromacs.common import join_trajectories, tail
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.mimic.fm import (
@@ -28,9 +28,7 @@ _BOHR_TO_A = 0.529177210903
 
 def _run_mimicpy(ctx: ToolContext, args: list[str], cwd: Path, timeout: int = 1800):
     argv = [mimicpy_bin(ctx), *args]
-    return argv, subprocess.run(  # noqa: S603
-        argv, cwd=cwd, capture_output=True, text=True, timeout=timeout
-    )
+    return argv, process.run(ctx, "mimicpy", argv, cwd, timeout=timeout)
 
 
 def collect_dataset(ctx: ToolContext, params: DatasetRequest) -> Observation:

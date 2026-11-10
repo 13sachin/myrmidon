@@ -142,6 +142,9 @@ class ToolContext:
     # True when a model makes the calls (the MCP server, the native loop); a person's call
     # from the shell leaves it False, so a journal entry knows whose it is
     model_driven: bool = False
+    # answers a quick engine call in place of running it (engines/process.py); None runs
+    # the engine
+    process: object = None
 
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}
