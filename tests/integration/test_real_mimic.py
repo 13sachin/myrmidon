@@ -218,3 +218,5 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
     assert len([i for i in event.inputs if i.role.startswith("fmdata")]) == 3, collected.summary
     partitions = [e for e in ws.ledger.events() if e.tool == "qm_region"]
     assert len(partitions) == 1 and partitions[0].params["components"] == ["solute"]
+    # the region by its atoms' ids, which the real prepqm read in every frame's job
+    assert partitions[0].params["selections"] == ["add id >= 1 and id <= 10"]

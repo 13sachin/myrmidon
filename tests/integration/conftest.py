@@ -40,7 +40,7 @@ def approve_mandate():
     run under the gate the way a study's jobs do."""
 
     def approve(ctx, question, ceiling_core_h, stages=(), hamiltonian=None, selections=None,
-                **files):
+                deliverables=(), **files):
         from myrmidon.core import mandate as mandates
         from myrmidon.core.tool import REGISTRY
 
@@ -48,7 +48,8 @@ def approve_mandate():
         written = REGISTRY.call("mandate_write", ctx, {
             "question": question, "ceiling_core_h": ceiling_core_h, "system_files": system,
             "stages": list(stages), **({"hamiltonian": hamiltonian} if hamiltonian else {}),
-            **({"selections": selections} if selections else {})})
+            **({"selections": selections} if selections else {}),
+            **({"deliverables": list(deliverables)} if deliverables else {})})
         assert written.ok, written.summary
         ws = ctx.workspace
         held = mandates.read_mandate(ws)

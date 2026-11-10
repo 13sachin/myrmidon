@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.config import MyrmidonConfig
+from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.engines.discovery import discover
 from myrmidon.server.mcp_server import build_backend
@@ -140,7 +141,9 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
         ctx, "Minimize and run 10 ps of NVT on Trp-cage", 64.0,
         stages=[{"name": "em", "kind": "minimize", "steps": 200},
                 {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
-                 "duration_ps": 10, "sampling_ps": 1}],
+                 "duration_ps": 10, "sampling_ps": 1, "restraints": ["protein"]}],
+        deliverables=[{"name": "backbone RMSD", "property": "rmsd", "target": "protein",
+                       "atoms": "backbone", "over": "nvt", "statistics": ["mean", "max"]}],
         structure=art(ionized, "structure"), topology=art(ionized, "topology"))
 
     # --- energy minimization, then NVT from the structure it leaves ---
@@ -153,6 +156,9 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
 
     prepared = call(ctx, "stage_prepare", stage="nvt")
     assert "tpr" in prepared.files
+    # the protein's heavy atoms held, by the switch pdb2gmx wrote, as grompp read them
+    record = json.loads(ws.resolve(prepared.files["tpr"] + ".myrmidon.json").read_text())
+    assert (record["layout"], record["restraints"]) == ("verified", "exact"), record
     nvt_job = call(ctx, "stage_run", stage="nvt")
     nvt_done = wait_job(ctx, nvt_job.job_id)
     assert nvt_done.state == "COMPLETED", nvt_done.summary
@@ -180,6 +186,15 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
     )
     assert rmsd.n_frames >= 2
     assert 0 <= rmsd.final < 5.0, f"RMSD suspicious: {rmsd.final} Å over 10 ps"
+    # the deliverable as approved: the protein's pinned atoms by index on the real
+    # trajectory, its backbone held in place, so it barely moves
+    measured = call(ctx, "observable_measure", deliverable="backbone RMSD")
+    assert measured.selection.startswith("index 0:")
+    assert measured.n_frames >= 2 and 0 <= measured.largest < 1.0, measured.summary
+    pinned = read_mandate(ws).system
+    event = ws.ledger.get(measured.provenance_id)
+    assert event.measured["selections"]["protein"] == {
+        "sha256": pinned.resolved["protein"].sha256, "manifest": pinned.manifest.digest}
 
     # --- provenance: the ledger holds every engine command that ran ---
     events = list(ws.ledger.events())
