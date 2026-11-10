@@ -17,7 +17,6 @@ from myrmidon.cli._app import (
     agent_endpoint,
     app,
     config_file,
-    mock_state_dir,
 )
 from myrmidon.client_registry import REGISTRY
 
@@ -88,8 +87,8 @@ def agent_run(
                                       show_default=False),
     study: str = typer.Option("", "--study", help="study to work in (default: active)"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
-    mock: bool = typer.Option(False, "--mock", help="fake engines and a fake scheduler: "
-                              "nothing real runs"),
+    mock: bool = typer.Option(False, "--mock", help="prepare with this machine's engines and "
+                              "simulate every booked run: nothing is booked"),
 ) -> None:
     """One question, unattended (for scripts).
 
@@ -107,15 +106,11 @@ def agent_run(
 
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
-    chosen_config = config_file(config)
+    ctx = agent_context(study, config=config_file(config))
     if mock:
-        from myrmidon.engines import mock as mocks
+        from myrmidon.execution.simulated import simulated_runs
 
-        # before the context is built, so discovery finds the mock binaries
-        mocks.enter(mock_state_dir(study, chosen_config))
-    ctx = agent_context(study, config=chosen_config)
-    if mock:
-        ctx = mocks.mock_context(ctx)
+        ctx = simulated_runs(ctx)
     loop = build_loop(ctx, model, endpoint=chosen,
                       call_timeout_s=call_timeout or None, max_turns=max_turns,
                       transcript_dir=run_transcripts(ctx))

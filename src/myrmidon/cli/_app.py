@@ -83,17 +83,12 @@ def serve_context(workspace: str = "", mock: bool = False, unattended: bool = Fa
                   config: str = ""):
     """The context `serve` runs with (factored out so tests can build it)."""
 
+    from myrmidon.execution.simulated import simulated_runs
     from myrmidon.server.mcp_server import build_context
 
+    ctx = build_context(config_file(config))
     if mock:
-        from myrmidon.engines import mock as mocks
-
-        chosen = config_file(config)
-        # before the context is built, so discovery finds the mock binaries
-        mocks.enter(mock_state_dir(workspace, chosen))
-        ctx = mocks.mock_context(build_context(chosen))
-    else:
-        ctx = build_context(config_file(config))
+        ctx = simulated_runs(ctx)
     ctx.unattended = unattended
     return ctx
 
@@ -148,32 +143,17 @@ def agent_context(study: str, workspace_hint: str | None = None, config=None):
 
 
 def loop_context(study: str, config: str, mock: bool):
-    """The tool context a loop command works in: the study named, else the active one, on
-    the mock engines when asked (their scheduler state lives in the study)."""
+    """The tool context a loop command works in: the study named, else the active one, its
+    booked runs simulated when asked."""
+    from myrmidon.execution.simulated import simulated_runs
 
-    chosen = config_file(config)
+    ctx = agent_context(study, config=config_file(config))
     if mock:
-        from myrmidon.engines import mock as mocks
-
-        mocks.enter(mock_state_dir(study, chosen))
-    ctx = agent_context(study, config=chosen)
-    if mock:
-        from myrmidon.engines import mock as mocks
-
-        ctx = mocks.mock_context(ctx)
+        ctx = simulated_runs(ctx)
     if ctx.workspace is None:
         typer.echo("no study: give --study PATH, or open one (`myrmidon study open PATH`)")
         raise typer.Exit(2)
     return ctx
-
-
-def mock_state_dir(study: str, config=None):
-    """Where the mock scheduler keeps its records: the study named, else the studies root.
-    Absolute, since a mock job runs in its own stage directory, and the same rule for the
-    server, the loop commands and `run`, so a session and a tick find the same jobs."""
-    from pathlib import Path
-
-    return Path(study).resolve() if study else studies_root_path(config).resolve()
 
 
 def studies_root_path(config=None):

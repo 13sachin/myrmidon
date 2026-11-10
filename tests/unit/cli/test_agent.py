@@ -45,7 +45,7 @@ def test_a_missing_config_file_is_an_error_not_the_defaults(tmp_path):
 
 def _scripted_run(monkeypatch, tmp_path, args, *replies):
     """`myrmidon run` with a scripted model, a config file and a fresh HOME."""
-    from tests.unit.test_agent_loop import FakeMessage, scripted
+    from tests.unit.agent.test_loop import FakeMessage, scripted
 
     from myrmidon.agent import pydantic_adapter
 
@@ -73,7 +73,7 @@ def test_run_writes_its_transcript_into_the_study(monkeypatch, tmp_path):
 
 
 def test_run_exits_by_how_it_ended(monkeypatch, tmp_path):
-    from tests.unit.test_agent_loop import FakeMessage, FakeToolCall
+    from tests.unit.agent.test_loop import FakeMessage, FakeToolCall
 
     def unreachable(**kw):
         raise ConnectionError("endpoint down")
@@ -100,24 +100,21 @@ def test_the_last_transcript_event_says_how_the_run_ended(monkeypatch, tmp_path)
     assert (last["kind"], last["stop_reason"]) == ("episode_end", "MODEL_ERROR")
 
 
-def test_run_mock_puts_the_fake_engines_and_scheduler_in_front(monkeypatch, tmp_path):
+def test_run_mock_simulates_every_booked_run_on_the_engines_this_machine_has(monkeypatch,
+                                                                            tmp_path):
+    """`--mock` leaves discovery and the environment alone: preparation is real, and only
+    what a run books is simulated."""
     import os
 
     from myrmidon.core.workspace import Workspace
-    from myrmidon.engines import mock
+    from myrmidon.execution import simulated
 
-    # `--mock` changes this process's environment for good, as `serve --mock` does
-    monkeypatch.setenv("PATH", os.environ["PATH"])
-    for key in ("MOCK_SLURM_DIR", "MOCK_SLURM_CLOCK"):
-        monkeypatch.delenv(key, raising=False)
+    path = os.environ["PATH"]
     seen = []
-    real = mock.mock_context
-    monkeypatch.setattr(mock, "mock_context", lambda ctx: seen.append(real(ctx)) or seen[-1])
+    real = simulated.simulated_runs
+    monkeypatch.setattr(simulated, "simulated_runs", lambda ctx: seen.append(real(ctx)) or seen[-1])
     ws = Workspace.create(tmp_path / "studies" / "s1", "s1")
     out = _scripted_run(monkeypatch, tmp_path, ["--study", str(ws.root), "--mock"])
-    assert out.exit_code == 0, out.output
     (ctx,) = seen
-    assert "mock" in ctx.engines["gromacs"].version
-    assert ctx.workspace.root == ws.root  # the study survives the swap
-    assert os.environ["PATH"].split(os.pathsep)[0] == str(mock.BIN)
-    assert os.environ["MOCK_SLURM_DIR"] == str(ws.root / ".mock_slurm")
+    assert (out.exit_code, ctx.backend.name, ctx.workspace.root, os.environ["PATH"]) == (
+        0, "simulated", ws.root, path)

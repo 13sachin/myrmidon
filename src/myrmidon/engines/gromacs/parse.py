@@ -39,7 +39,7 @@ def parse_progress(log_path: Path) -> RunProgress | None:
     return progress
 
 
-#: what the head of an mdrun log says, finished or not (the mock's starts at the
+#: what the head of an mdrun log says, finished or not (a log cut short may start at the
 #: parameter dump)
 _LOG_MARKS = (b"GROMACS - gmx mdrun", b"Started mdrun on rank", b"Input Parameters:",
               b"Reading checkpoint file")

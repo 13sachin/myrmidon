@@ -63,6 +63,14 @@ Outcome = Completed | Failed | TimedOut
 Writer = Callable[[JobSpec, Outcome], int | None]
 
 
+def simulated_runs(ctx):
+    """``ctx`` with every booked run simulated (``--mock``): its engines as this machine
+    found them, so preparation is real, and nothing booked."""
+    from dataclasses import replace
+
+    return replace(ctx, backend=SimulatedBackend())
+
+
 def _writers() -> list[Writer]:
     from myrmidon.engines.registry import adapters
 

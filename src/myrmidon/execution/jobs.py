@@ -67,6 +67,17 @@ def existing_jobstore(workspace) -> JobStore | None:
     return JobStore(db) if db.exists() else None
 
 
+def booked_on(backend, record: JobRecord):
+    """The backend that holds ``record``'s job: the session's, or for a job simulated in
+    another session (which no scheduler holds) a simulated one, whatever this session runs
+    on."""
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    if record.backend == SimulatedBackend.name and backend.name != SimulatedBackend.name:
+        return SimulatedBackend()
+    return backend
+
+
 def refresh(ctx: ToolContext, job_id: str) -> tuple[JobRecord, JobState, int | None, bool]:
     """(record, state, exit_code, changed) after one poll; ``changed`` is True when the
     poll moved the stored state, i.e. something actually happened."""
@@ -74,7 +85,7 @@ def refresh(ctx: ToolContext, job_id: str) -> tuple[JobRecord, JobState, int | N
     record = store.get(job_id)
     if record.state.terminal:
         return record, record.state, record.exit_code, False
-    status = ctx.backend.poll(record.handle, record.spec)
+    status = booked_on(ctx.backend, record).poll(record.handle, record.spec)
     changed = status.state != record.state
     if changed:
         store.update(job_id, status.state, status.exit_code)

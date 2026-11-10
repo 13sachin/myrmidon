@@ -26,8 +26,8 @@ def serve(
         "non-zero naming the first missing engine"),
     workspace: str = typer.Option("", "--study",
                                  help="open this study before serving"),
-    mock: bool = typer.Option(False, "--mock", help="serve fake engines and a fake "
-                              "scheduler: nothing real runs, job records stay in the study"),
+    mock: bool = typer.Option(False, "--mock", help="prepare with this machine's engines and "
+                              "simulate every booked run: nothing is booked"),
     unattended: bool = typer.Option(False, "--unattended", help="no human sees the calls: "
                                     "the researcher's findings are refused"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),

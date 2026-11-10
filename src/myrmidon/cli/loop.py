@@ -133,7 +133,7 @@ def approve(
                              "client's approval dialog takes after the person said yes"),
     via: str = typer.Option("terminal", "--via", help="how the yes reached myrmidon: "
                             "terminal | hermes-plugin | pi-extension | claude-hook"),
-    mock: bool = typer.Option(False, "--mock", help="the study runs on the mock engines"),
+    mock: bool = typer.Option(False, "--mock", help="the study's booked runs are simulated"),
 ) -> None:
     """Approve this study's mandate, as the person responsible for it.
 
@@ -186,7 +186,7 @@ def tick_cmd(
                               "carry the study on under its mandate"),
     endpoint: str = typer.Option("", "--endpoint", "-e", help=ENDPOINT_HELP),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
-    mock: bool = typer.Option(False, "--mock", help="fake engines and a fake scheduler"),
+    mock: bool = typer.Option(False, "--mock", help="simulate every booked run"),
     cron_line: bool = typer.Option(False, "--cron-line", help="print a cron entry that "
                                    "ticks this study every ten minutes, and exit"),
 ) -> None:

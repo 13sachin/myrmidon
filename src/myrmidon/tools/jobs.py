@@ -14,7 +14,7 @@ from myrmidon.core.validation import Precondition
 from myrmidon.execution import receipt
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.collect import collect_job, run_progress
-from myrmidon.execution.jobs import refresh
+from myrmidon.execution.jobs import booked_on, refresh
 from myrmidon.execution.jobstore import open_jobstore
 
 
@@ -170,7 +170,7 @@ def job_cancel(ctx: ToolContext, params: JobIdParams) -> Observation:
             job_id=params.job_id,
             state=record.state.value,
         )
-    ctx.backend.cancel(record.handle, record.spec)
+    booked_on(ctx.backend, record).cancel(record.handle, record.spec)
     store.update(params.job_id, JobState.CANCELLED)
     return Observation(
         ok=True,
