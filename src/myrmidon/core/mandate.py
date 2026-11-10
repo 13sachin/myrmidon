@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -764,7 +765,7 @@ def pin_file(ws, name: str, content: bytes) -> Pin:
     if path.is_file() and sha256_cached(path) != sha:
         path = where / f"{sha[:16]}-{name}"
     if not path.is_file():
-        tmp = path.with_name(f".{path.name}.tmp")
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         tmp.write_bytes(content)
         tmp.replace(path)
     return Pin(path=ws.relpath(path), sha256=sha)
@@ -1043,7 +1044,10 @@ def selection_words(d: SelectionDefinition) -> str:
 
 def restraint_words(r: Restraint) -> str:
     """``protein (heavy atoms)``; a schema 2 word as it was written."""
-    return f"{r.target} ({r.atoms} atoms)" if r.atoms else r.target
+    if not r.atoms:
+        return r.target
+    return f"{r.target} ({r.atoms} atoms" + (
+        f", {r.k_kj_mol_nm2:g} kJ/mol/nm²)" if r.k_kj_mol_nm2 else ")")
 
 
 def deliverable_words(d: Deliverable) -> str:

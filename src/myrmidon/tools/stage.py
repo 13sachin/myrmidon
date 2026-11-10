@@ -222,10 +222,14 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                            "restraint_reference": params.restraint_reference}, later, held)
     if held and held.get("generated") and obs.ok:  # made here, from the system's topology
         root = ctx.workspace.root
-        made = [ArtifactRef.from_path(ctx.workspace.resolve(compiled_on), "topology", root=root),
-                *(ArtifactRef.from_path(p, "itp", root=root) for p in held["generated"])]
+        topology, *rows = held["generated"]
+        made = [ArtifactRef.from_path(topology, "topology", root=root),
+                *(ArtifactRef.from_path(p, "itp", root=root) for p in rows)]
         obs.artifacts += made
-        obs.inputs = [i for i in obs.inputs if i.path not in {m.path for m in made}]
+        # what the call made is its output; the topology it derived them from, its input
+        source = ArtifactRef.from_path(held["source"], "topology", root=root)
+        obs.inputs = [*(i for i in obs.inputs if i.path not in {m.path for m in made}
+                        and i.path != source.path), source]
     obs.values = values
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review
@@ -263,29 +267,29 @@ def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, s
     manifest = mandate_manifest(ctx, mandate)
     if manifest is None or manifest.status != "resolved" or not topology:
         return None, topology, None
-    own = any(canonical(k) == "define" for k in params.overrides)
+    if any(canonical(k) == "define" for k in params.overrides):
+        return {"manifest": manifest, "restrained": None}, topology, None  # the caller's own
     if not stage.restraints:
-        return {"manifest": manifest, "restrained": None if own else set()}, topology, None
+        return {"manifest": manifest, "restrained": set()}, topology, None
     plan = stage_restraints(ctx, mandate, stage.restraints, manifest)
     why = plan.message if isinstance(plan, SelectionFinding) else plan.why
     if why:
         return None, topology, _refused(f"stage {stage.name}'s restraints cannot be met: {why}",
                                         "RESTRAINT_COVERAGE", [Finding(id="RESTRAINT_COVERAGE",
                                                                        message=why)])
-    if plan.generate and not own:
+    if plan.generate:
         engine = adapter_with("write_restraints")
         search = [*(Path(p) for p in manifest.context.include_paths),
                   *([data_dir_of(ctx.engines)] if data_dir_of(ctx.engines) else [])]
-        derived, why = engine.write_restraints(resolve_in_ws(ctx, topology), search, plan,
+        written, why = engine.write_restraints(resolve_in_ws(ctx, topology), search, plan,
                                                stage_dir, stage.name)
-        if derived is None:
+        if not written:
             return None, topology, _refused(
                 f"stage {stage.name}'s restraints cannot be met: {why}", "RESTRAINT_COVERAGE",
                 [Finding(id="RESTRAINT_COVERAGE", message=why)])
-        topology = ctx.workspace.relpath(derived)
-    return {"manifest": manifest, "restrained": None if own else plan.atoms,
-            "generated": [stage_dir / f"{stage.name}_posre_{m}.itp" for m in plan.generate]
-            if plan.generate and not own else []}, topology, None
+        return {"manifest": manifest, "restrained": plan.atoms, "generated": written,
+                "source": resolve_in_ws(ctx, topology)}, ctx.workspace.relpath(written[0]), None
+    return {"manifest": manifest, "restrained": plan.atoms}, topology, None
 
 
 def _with_run_input(ctx: ToolContext, params: StagePrepareParams, stage, stage_dir: Path,

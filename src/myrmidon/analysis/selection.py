@@ -297,14 +297,15 @@ def resolve(manifest: Manifest, ref: str | SelectionDefinition,
 
 # --- atom filters, unions, charges ----------------------------------------------------------
 
+#: a protein's backbone atoms, then a nucleic acid's, by name
+BACKBONE = ("N", "CA", "C", "O", "P", "O5'", "C5'", "C3'", "O3'")
 #: the atoms a filter keeps, by atom name as the topology gives it; what MDAnalysis selects
 #: by the same words (``not name H*``, ``name N CA C O ...``), so a measurement and a
 #: restraint over one filter hold the same atoms
 FILTERS = {"heavy": "not name H*",
-           "backbone": "name N CA C O P O5' C5' C3' O3'",
+           "backbone": "name " + " ".join(BACKBONE),
            "ca": "name CA",
            "all": ""}
-_BACKBONE = {"N", "CA", "C", "O", "P", "O5'", "C5'", "C3'", "O3'"}
 
 
 def keeps(name: str, atoms: str) -> bool:
@@ -312,7 +313,7 @@ def keeps(name: str, atoms: str) -> bool:
     if atoms == "heavy":
         return not name.startswith("H")
     if atoms == "backbone":
-        return name in _BACKBONE
+        return name in BACKBONE
     if atoms == "ca":
         return name == "CA"
     return True
@@ -457,8 +458,6 @@ def stage_restraints(ctx, mandate, restraints: list, manifest: Manifest | None =
     items = [r if isinstance(r, Restraint) else Restraint.model_validate(
         r if isinstance(r, dict) else {"target": r}) for r in restraints]
     for r in items:
-        if r.atoms is None and mandate.schema_version >= 3:
-            r = r.model_copy(update={"atoms": "heavy"})
         target = mandate_selection(ctx, mandate, r.target, manifest)
         if isinstance(target, SelectionFinding):
             return target
@@ -468,6 +467,5 @@ def stage_restraints(ctx, mandate, restraints: list, manifest: Manifest | None =
             return SelectionFinding("SELECTION_EMPTY", f"{r.target} has no {r.atoms} atoms "
                                     "to restrain")
         label = f"{r.target} ({r.atoms} atoms)" if r.atoms else r.target
-        requests.append((label, asked, set(atoms)))
-    force = next((r.k_kj_mol_nm2 for r in items if r.k_kj_mol_nm2), None)
-    return engine.restraint_plan(manifest, requests, force)
+        requests.append((label, asked, set(atoms), r.k_kj_mol_nm2))
+    return engine.restraint_plan(manifest, requests)

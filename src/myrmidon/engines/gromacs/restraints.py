@@ -2,7 +2,8 @@
 
     requests (what each holds: its atoms, or for a schema 2 word its target's atoms)
       ──► the atoms each switch the manifest verified holds, over every copy it reaches
-      ──► switches wholly inside what is asked ──► switched on
+      ──► switches wholly inside what is asked, at the force constant stated for their atoms,
+          no atom by two ──► switched on
       ──► atoms asked that no switch holds
             ├─ every copy of their molecule asks the same atoms, and a force constant is
             │  stated or agreed by the system's own switches ──► generated: an include of
@@ -10,7 +11,8 @@
             └─ else ──► why: the atoms missing, and each switch that would hold atoms beside
   run input compiled with -pp ──► the preprocessed text against the manifest
       ──► molecules, atom names: the manifest's? else the selections do not hold for it
-      ──► restraint rows, every copy ──► exactly the atoms asked? else missing or extra named
+      ──► restraint rows, every copy ──► exactly the atoms asked, each once? else missing,
+          extra or doubly held atoms named
 
 Which atoms a switch holds is the manifest's (grompp's own preprocessing of that switch);
 the union of switches is trusted only once the compile that writes the run input has
@@ -20,6 +22,7 @@ preprocessed them together.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -89,47 +92,7 @@ def _labels(manifest: Manifest, atoms: set[int], at_most: int = 4) -> str:
                                          if len(words) > at_most else "")
 
 
-def restraint_plan(manifest: Manifest, requests: list[tuple[str, set[int] | None, set[int]]],
-                   force_constant: float | None = None) -> RestraintPlan:
-    """The switches that hold exactly the atoms the requests ask, each request (its label,
-    the atoms it asks or None for a schema 2 word, its target's atoms), and what is
-    generated where no switch holds them; ``why`` when nothing does exactly."""
-    switches = switch_atoms(manifest)
-    plan = RestraintPlan()
-    wanted: set[int] = set()
-    for label, asked, target in requests:
-        if asked is None:  # a schema 2 word: whatever the switches touching it hold
-            mine = [d for d, (atoms, _) in switches.items() if atoms & target]
-            if not mine:
-                plan.why = f"the topology defines no position restraints for {label}"
-                return plan
-            plan.defines += [d for d in mine if d not in plan.defines]
-            wanted |= {a for d in mine for a in switches[d][0]}
-        else:
-            wanted |= asked
-    plan.defines += [d for d, (atoms, _) in switches.items()
-                     if atoms and atoms <= wanted and d not in plan.defines]
-    plan.atoms = wanted
-    held = {a for d in plan.defines for a in switches[d][0]}
-    missing = wanted - held
-    if not missing:
-        return plan
-    beside = [f"{d} would also hold {_labels(manifest, atoms - wanted)}"
-              for d, (atoms, _) in switches.items() if atoms & missing and atoms - wanted]
-    stated = force_constant if force_constant is not None else _agreed(
-        [p for d in plan.defines for p in switches[d][1]]
-        or [p for atoms, ps in switches.values() for p in ps])
-    rows, why = _generated(manifest, missing, wanted, stated)
-    if rows is None:
-        plan.why = (f"no restraint switch holds {len(missing)} of the {len(wanted)} atoms asked "
-                    f"({_labels(manifest, missing)})" + ("; " + "; ".join(beside) if beside
-                                                         else "") + f": {why}")
-        return plan
-    plan.generate = rows
-    return plan
-
-
-def _agreed(params: list[list[str]]) -> float | None:
+def _constant(params: list[list[str]]) -> float | None:
     """The one isotropic force constant every row applies (``1 1000 1000 1000``); None when
     they differ or there are none."""
     found = {tuple(p) for p in params}
@@ -144,27 +107,93 @@ def _agreed(params: list[list[str]]) -> float | None:
     return None
 
 
-def _generated(manifest: Manifest, missing: set[int], wanted: set[int],
-               k: float | None) -> tuple[dict | None, str]:
-    """(molecule -> rows) restraining exactly ``missing`` in every copy, or why not: a
-    molecule's rows act on each of its copies alike."""
-    if k is None:
+def _disjoint(candidates: list[str], switches: dict, taken: set[int]) -> list[str]:
+    """The candidates that hold no atom another holds, the largest first: an atom two
+    switches hold gets a row from each, and their force constants add."""
+    out = []
+    for d in sorted(candidates, key=lambda d: (-len(switches[d][0]), d)):
+        if not switches[d][0] & taken:
+            out.append(d)
+            taken |= switches[d][0]
+    return out
+
+
+def restraint_plan(manifest: Manifest,
+                   requests: list[tuple[str, set[int] | None, set[int], float | None]]
+                   ) -> RestraintPlan:
+    """The switches that hold exactly the atoms the requests ask, each request (its label,
+    the atoms it asks or None for a schema 2 word, its target's atoms, the force constant it
+    states or None), no atom by two of them, and what is generated where none holds them;
+    ``why`` when nothing does exactly. A switch whose force constant is not the one stated
+    for its atoms is not taken."""
+    switches = switch_atoms(manifest)
+    plan = RestraintPlan()
+    wanted: set[int] = set()
+    taken: set[int] = set()
+    stated: dict[int, float] = {}  # atom -> the force constant stated for it
+    for label, asked, target, k in requests:
+        if asked is None:  # a schema 2 word: whatever the switches touching it hold
+            touching = [d for d, (atoms, _) in switches.items() if atoms & target]
+            if not touching:
+                plan.why = f"the topology defines no position restraints for {label}"
+                return plan
+            plan.defines += _disjoint([d for d in touching if d not in plan.defines],
+                                      switches, taken)
+            asked = {a for d in plan.defines if switches[d][0] & target
+                     for a in switches[d][0]}
+        wanted |= asked
+        for a in asked if k is not None else ():
+            if stated.setdefault(a, k) != k:
+                plan.why = (f"{_labels(manifest, {a})} is asked to be held at two force "
+                            f"constants, {stated[a]:g} and {k:g} kJ/mol/nm²")
+                return plan
+
+    def fits(d: str) -> bool:
+        atoms, params = switches[d]
+        own = _constant(params)
+        return bool(atoms) and atoms <= wanted and all(
+            stated.get(a, own) == own for a in atoms)
+
+    plan.defines += _disjoint([d for d in switches if d not in plan.defines and fits(d)],
+                              switches, taken)
+    plan.atoms = wanted
+    missing = wanted - taken
+    if not missing:
+        return plan
+    beside = [f"{d} would also hold {_labels(manifest, atoms - wanted)}"
+              for d, (atoms, _) in switches.items() if atoms & missing and atoms - wanted]
+    agreed = _constant([p for d in plan.defines for p in switches[d][1]]
+                       or [p for _, ps in switches.values() for p in ps])
+    rows, why = _generated(manifest, missing, {a: stated.get(a, agreed) for a in missing})
+    if rows is None:
+        plan.why = (f"no restraint switch holds {len(missing)} of the {len(wanted)} atoms asked "
+                    f"({_labels(manifest, missing)})" + ("; " + "; ".join(beside) if beside
+                                                         else "") + f": {why}")
+        return plan
+    plan.generate = rows
+    return plan
+
+
+def _generated(manifest: Manifest, missing: set[int], k: dict[int, float | None]
+               ) -> tuple[dict | None, str]:
+    """(molecule -> rows) restraining exactly ``missing``, each atom at its force constant,
+    in every copy; or why not: a molecule's rows act on each of its copies alike."""
+    if any(v is None for v in k.values()):
         return None, ("state the force constant of the restraints to generate "
                       "(k_kj_mol_nm2): the system's own switches agree on none")
     rows: dict[str, list[tuple[int, list[str]]]] = {}
-    fc = f"{k:g}"
     for mol in dict.fromkeys(c.molecule for c in manifest.components):
         firsts = [c.start + n * c.atoms_per_copy for c in manifest.components
                   if c.molecule == mol for n in range(c.copies)]
         size = next(c.atoms_per_copy for c in manifest.components if c.molecule == mol)
-        alike = {frozenset(i for i in range(1, size + 1) if f + i - 1 in missing)
+        alike = {frozenset((i, k[f + i - 1]) for i in range(1, size + 1) if f + i - 1 in missing)
                  for f in firsts}
         if alike == {frozenset()}:
             continue
         if len(alike) != 1:
             return None, (f"{mol}'s copies are not all asked alike, and a molecule's "
                           "restraint rows act on every copy of it")
-        rows[mol] = [(i, ["1", fc, fc, fc]) for i in sorted(next(iter(alike)))]
+        rows[mol] = [(i, ["1", *[f"{fc:g}"] * 3]) for i, fc in sorted(next(iter(alike)))]
     return rows, ""
 
 
@@ -208,18 +237,23 @@ def _molecule_files(top: Path, search: list[Path]) -> tuple[dict[str, int], list
 
 
 def write_restraints(top: Path, search: list[Path], plan: RestraintPlan, out_dir: Path,
-                     name: str) -> tuple[Path | None, str]:
-    """(a topology derived from ``top`` that includes the generated rows under
-    MYRMIDON_POSRES, beside the stage; why not). Every relative include of the derived
-    topology names its file where the original found it; the original is not touched."""
+                     name: str) -> tuple[list[Path], str]:
+    """([a topology derived from ``top`` that includes the generated rows under
+    MYRMIDON_POSRES, then each include of rows], why none), new files beside the stage,
+    never one an earlier run input read. Every relative include of the derived topology
+    names its file where the original found it; the original is not touched."""
+    from myrmidon.core.artifacts import fresh_path
+
     anchors, lines = _molecule_files(top, search)
     unplaced = [m for m in plan.generate if m not in anchors]
     if unplaced:
-        return None, (f"{', '.join(unplaced)} is defined where a generated restraint cannot "
-                      "follow it (inside an include the topology does not name directly)")
+        return [], (f"{', '.join(unplaced)} is defined where a generated restraint cannot "
+                    "follow it (inside an include the topology does not name directly)")
     inserts: dict[int, list[str]] = {}
+    written: list[Path] = []
     for mol, rows in plan.generate.items():
-        itp = out_dir / f"{name}_posre_{mol}.itp"
+        itp = fresh_path(out_dir / f"{name}_posre_{mol}.itp")
+        written.append(itp)
         itp.write_text("; position restraints generated for the stage's request\n"
                        "[ position_restraints ]\n; atom funct fcx fcy fcz\n"
                        + "".join(f"{i:6d} {' '.join(p)}\n" for i, p in rows))
@@ -235,9 +269,9 @@ def write_restraints(top: Path, search: list[Path], plan: RestraintPlan, out_dir
                 line = line.replace(inc.group(1), str(found.resolve()))
         out.append(line)
         out += inserts.get(n, [])
-    derived = out_dir / f"{name}_restrained.top"
+    derived = fresh_path(out_dir / f"{name}_restrained.top")
     derived.write_text("\n".join(out) + "\n")
-    return derived, ""
+    return [derived, *written], ""
 
 
 # --- what the compile preprocessed ------------------------------------------------------------
@@ -257,13 +291,13 @@ def preprocessed_check(text: str, manifest: Manifest, restrained: set[int] | Non
     same molecules in the same order, each with the manifest's atom names; parameters the
     same or not; and the atoms its restraint rows hold, every copy, against ``restrained``
     (None: not checked)."""
-    from myrmidon.engines.gromacs.manifest import _templates
+    from myrmidon.engines.gromacs.manifest import read_templates
 
     record: dict = {"manifest": manifest.digest}
     refused: list[str] = []
     seq = [m for m, copies, _ in molecule_layout(text) for _ in range(copies)]
     want = [c.molecule for c in manifest.components for _ in range(c.copies)]
-    templates = _templates(text)
+    templates = read_templates(text)
     names = {m: [a.name for a in t] for m, t in templates.items()}
     if seq != want or any(names.get(m) != [a.name for a in manifest.templates.get(m, [])]
                           for m in set(want)):
@@ -276,12 +310,18 @@ def preprocessed_check(text: str, manifest: Manifest, restrained: set[int] | Non
         [a.charge for a in templates[m]] == [a.charge for a in manifest.templates[m]]
         for m in set(want)) else "differ")
     rows = _held(text)
-    held = {comp.start + n * comp.atoms_per_copy + i - 1 for comp in manifest.components
-            for n in range(comp.copies) for i in rows.get(comp.molecule, [])}
+    counted = Counter(comp.start + n * comp.atoms_per_copy + i - 1
+                      for comp in manifest.components for n in range(comp.copies)
+                      for i in rows.get(comp.molecule, []))
+    held = set(counted)
+    twice = {a for a, n in counted.items() if n > 1}
     record["restrained_atoms"] = len(held)
+    if twice:  # each row is a restraint of its own: their force constants add
+        refused.append(f"the run input restrains {len(twice)} atom(s) twice: "
+                       f"{_labels(manifest, twice)}")
     if restrained is not None:
         missing, extra = restrained - held, held - restrained
-        record["restraints"] = "exact" if not (missing or extra) else "differ"
+        record["restraints"] = "exact" if not (missing or extra or twice) else "differ"
         if missing:
             refused.append(f"the run input holds {len(missing)} atom(s) asked to be restrained "
                            f"free: {_labels(manifest, missing)}")

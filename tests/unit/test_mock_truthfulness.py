@@ -306,7 +306,7 @@ def test_the_mock_grompp_preprocesses_as_gromacs_does(ws_ctx, define):
     conditional decided by the mdp's define; a missing include and a coordinate count the
     topology does not lay out stop it with the engine's own words."""
     from myrmidon.engines.gromacs.itp import molecule_layout
-    from myrmidon.engines.gromacs.manifest import _restraints, _templates
+    from myrmidon.engines.gromacs.manifest import _restraints, read_templates
     from myrmidon.engines.gromacs.run import grompp_errors
 
     real = (GMX_FIXTURES / "grompp_pp_trpcage_posres.top").read_text()
@@ -314,7 +314,7 @@ def test_the_mock_grompp_preprocesses_as_gromacs_does(ws_ctx, define):
     assert molecule_layout(real) == [("Protein_chain_A", 1, 304), ("SOL", 1876, 3),
                                      ("CL", 1, 1)]
     restrained = {i for i, _ in _restraints(real)["Protein_chain_A"]}
-    assert restrained == {i + 1 for i, a in enumerate(_templates(real)["Protein_chain_A"])
+    assert restrained == {i + 1 for i, a in enumerate(read_templates(real)["Protein_chain_A"])
                           if not a.name.startswith("H")}
 
     stage = ws_ctx.workspace.stage("prep")

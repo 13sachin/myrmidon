@@ -225,8 +225,8 @@ class EngineAdapter:
     #: (a manifest, the restraint requests (label, atoms asked or None, target's atoms), a
     #: stated force constant) -> the switches and generated rows that hold exactly them
     restraint_plan: Callable[..., object] | None = None
-    #: (topology, include search paths, the plan, the stage directory, name) -> (a topology
-    #: derived to include the plan's generated rows, why none)
+    #: (topology, include search paths, the plan, the stage directory, name) -> ([a topology
+    #: derived to include the plan's generated rows, the files of those rows], why none)
     write_restraints: Callable[..., tuple] | None = None
     #: (ctx, mandate, stage, the structure it starts from) -> what stops the stage's render
     prepare_findings: Callable[..., list] | None = None

@@ -136,7 +136,7 @@ def _defined_molecules(text: str) -> list[str]:
     return list(dict.fromkeys(mol for mol, _s, _f in itp_rows(text) if mol is not None))
 
 
-def _templates(text: str) -> dict[str, list[TemplateAtom]]:
+def read_templates(text: str) -> dict[str, list[TemplateAtom]]:
     out: dict[str, list[TemplateAtom]] = {}
     for mol, section, f in itp_rows(text):
         if section != "atoms" or mol is None or len(f) < 5:
@@ -323,7 +323,7 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
         residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
         caps["gromacs:tc-grps"] = Capability(
             context=context, value=coupling_groups(top, search, ndx, residuetypes).value)
-    base_layout = (molecule_layout(base_text), _templates(base_text))
+    base_layout = (molecule_layout(base_text), read_templates(base_text))
     switches = list(dict.fromkeys(name for name, _ in guarded_restraints(closure.raw)))
     for i, name in enumerate(switches):
         flag = f"-D{name}"
@@ -336,7 +336,7 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
         if text is None:
             caps[f"gromacs:define:{name}"] = Capability(context=under, status="unresolved",
                                                         finding="; ".join(stopped))
-        elif (molecule_layout(text), _templates(text)) != base_layout:
+        elif (molecule_layout(text), read_templates(text)) != base_layout:
             caps[f"gromacs:define:{name}"] = Capability(
                 context=under, status="unresolved",
                 finding=f"switching {flag} changes the system's atoms or their charges")
@@ -415,7 +415,7 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
     from myrmidon.engines.gromacs.system import molecule_kinds, parts_of_text
 
     residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
-    templates = _templates(text)
+    templates = read_templates(text)
     comps, n_atoms = _components(text, templates, molecule_kinds(text, residuetypes))
     atoms = _structure_atoms(structure)
     _residues(comps, templates, atoms)

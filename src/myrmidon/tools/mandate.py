@@ -459,13 +459,14 @@ def _carried(params: MandateWriteParams, held: mandates.Mandate) -> MandateWrite
 
 
 def _selections_of(subsystems: dict) -> dict[str, SelectionDefinition]:
-    """A schema 2 mandate's subsystems a revision carries that name residues, as selections
-    of the molecule or residue name they name; one named by its name alone is the
-    manifest's component or group of that name, or a finding naming the ids it has."""
+    """A schema 2 mandate's subsystems, as a revision carries them: each the selection of the
+    one molecule or residue name it names, narrowed to its residue numbers. One that names
+    several, or a chain, the manifest's resolution judges by its name: a component or group
+    of that name, else a finding naming the ids it has."""
     out = {}
     for name, sub in subsystems.items():
-        of = (sub.molecules or sub.resnames or [name])
-        if sub.resid and len(of) == 1:
+        of = sub.molecules or sub.resnames
+        if len(of) == 1 and not sub.chains and of[0] != name:
             out[name] = SelectionDefinition(of=of[0], residues=[str(r) for r in sub.resid])
     return out
 

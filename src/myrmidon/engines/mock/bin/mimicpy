@@ -179,8 +179,10 @@ def select(atoms, commands):
     """Apply prepqm's commands in order. A command it cannot apply is printed after its
     prompt and skipped, as the real prompt does (tests/fixtures/mimicpy/
     prepqm_rejected_commands.out); the atoms in the order they were added
-    (prepqm_id_selection.ndx)."""
-    chosen = {}  # the order atoms were added in, as prepqm writes them
+    (prepqm_id_selection.ndx), one added twice twice."""
+    # the atoms in the order they were added, an atom added twice twice: prepqm concatenates
+    # each selection onto the region (mimicpy/core/prepare.py), and a delete drops every copy
+    chosen = []
     for cmd in commands:
         print("> ", end="")
         verb, _, sel = cmd.partition(" ")
@@ -198,9 +200,9 @@ def select(atoms, commands):
                 print(exc)
                 continue
             if verb == "delete":
-                chosen = {i: None for i in chosen if i not in hit}
+                chosen = [i for i in chosen if i not in hit]
             else:
-                chosen.update((a[3], None) for a in atoms if a[3] in hit and a[3] not in chosen)
+                chosen += [a[3] for a in atoms if a[3] in hit]
         else:
             print(f"{verb} is an invalid command! Please try again. Type 'help' for more "
                   "information.")

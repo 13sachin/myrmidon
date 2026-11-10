@@ -69,6 +69,7 @@ def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[
         mandate_selection,
         resolve,
         same_layout,
+        union,
     )
     from myrmidon.engines.facts import system_manifest
 
@@ -84,15 +85,17 @@ def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[
     if not same_layout(manifest, here):
         return [], [f"{n}: {topology} does not lay its atoms out as the system's manifest "
                     "does" for n in names], {}
-    unresolved, spans, resolved = [], [], {}
+    unresolved, found_all, resolved = [], [], {}
     for name in names:
         found = (mandate_selection(ctx, mandate, name, manifest) if mandate is not None
                  else resolve(manifest, name, ws=ctx.workspace))
         if isinstance(found, SelectionFinding):
             unresolved.append(f"{name}: {found.message}")
             continue
-        spans += found.spans
+        found_all.append(found)
         resolved[name] = {"sha256": found.digest, "manifest": found.manifest}
+    # each atom once: prepqm takes an atom added twice into the region twice
+    spans = union(manifest, found_all, "+".join(names)).spans if found_all else []
     return engine.select_atoms(spans), unresolved, resolved
 
 

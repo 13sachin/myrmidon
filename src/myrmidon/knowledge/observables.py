@@ -102,9 +102,9 @@ def property_named(name: str) -> str:
 
 
 def kinds_of(manifest: Manifest, selection: ResolvedSelection) -> set[str]:
-    """The kinds of the components a selection's atoms belong to."""
-    kinds = {c.molecule: c.kind for c in manifest.components}
-    return {kinds[manifest.atom(a)[0].rpartition("#")[0]] for a, _ in selection.spans}
+    """The kinds of every component a selection's atoms fall in."""
+    return {c.kind for c in manifest.components for a, b in selection.spans
+            if a <= c.end and c.start <= b}
 
 
 def compile_deliverable(mandate: Mandate, deliverable: Deliverable,

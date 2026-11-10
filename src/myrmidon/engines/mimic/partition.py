@@ -65,9 +65,10 @@ def pp_table(qm: dict) -> str:
 def atom_selections(spans: list[tuple[int, int]]) -> list[str]:
     """The prepqm commands that add exactly these atoms, by their 1-based ids in MiMiCPy's
     selection grammar (mimicpy/topology/mpt.py: ``id``, ``is``, ``>=``, ``<=``, ``and``):
-    one command per span of consecutive atoms, each span once."""
+    one command per span, which the caller gives disjoint: prepqm takes an atom added twice
+    into the region twice."""
     out = []
-    for a, b in sorted(set(spans)):
+    for a, b in spans:
         out.append(f"add id is {a}" if a == b else f"add id >= {a} and id <= {b}")
     return out
 
