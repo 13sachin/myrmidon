@@ -1,0 +1,284 @@
+"""The one resolver of references to a system's atoms: every consumer that names a part of
+the system (a measurement, a QM region, a restraint) reads the same atoms through it.
+
+    reference against a manifest
+      ├─ component id (an entry, or one copy of a population) ──► its ordinals
+      ├─ group ──► the union of its members
+      ├─ selection name ──► its definition, resolved
+      ├─ unique alias (a molecule, a residue name, a kind) ──► that component
+      ├─ ambiguous alias ──► finding with the candidate ids
+      └─ absent ──► finding with the ids and groups the manifest has
+    definition
+      ──► ``of`` as above ──► residues, as the structure or the deposit numbers them
+      ──► ``within``: on one frame of a hashed coordinate file, periodic or not
+      ──► nothing left ──► finding, never an empty selection
+      ──► ResolvedSelection: ordinal spans, derivation, coordinates, charge sum
+
+A subset inherits nothing from its whole: its charge is the sum of its own atoms' topology
+charges. Nothing is guessed: what the files cannot settle is a finding.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.lineage import atom_descent
+from myrmidon.core.manifest import (
+    Component,
+    Manifest,
+    ResolvedSelection,
+    SelectionDefinition,
+)
+
+
+@dataclass
+class SelectionFinding:
+    """Why a reference resolves to no atoms: ``code``, what to say, and the ids a caller
+    could have meant."""
+
+    code: str
+    message: str
+    candidates: list[str] = field(default_factory=list)
+
+
+def _spans(atoms: list[int]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for a in sorted(set(atoms)):
+        if out and a == out[-1][1] + 1:
+            out[-1] = (out[-1][0], a)
+        else:
+            out.append((a, a))
+    return out
+
+
+def _copy_atoms(comp: Component, n: int | None = None) -> list[int]:
+    if n is None:
+        return list(range(comp.start, comp.end + 1))
+    first, last = comp.span_of(n)
+    return list(range(first, last + 1))
+
+
+def _reference(manifest: Manifest, ref: str, selections: dict[str, SelectionDefinition],
+               ws, seen: frozenset[str]
+               ) -> tuple[list[int], list[dict]] | SelectionFinding:
+    """(the atoms, how) a reference denotes, or why it denotes none."""
+    if any(c.id == ref for c in manifest.components):
+        comp = next(c for c in manifest.components if c.id == ref)
+        return _copy_atoms(comp), [{"reference": ref, "component": ref}]
+    held = manifest.component(ref)
+    if held is not None:
+        return _copy_atoms(*held), [{"reference": ref, "component": ref}]
+    if ref in manifest.groups:
+        members = manifest.groups[ref]
+        atoms = [a for m in members for a in _reference(manifest, m, {}, ws, seen)[0]]
+        return atoms, [{"reference": ref, "group": members}]
+    if ref in selections:
+        if ref in seen:
+            return SelectionFinding("SELECTION_CYCLE", f"selection {ref} is defined through "
+                                    "itself", [ref])
+        found = _definition(manifest, selections[ref], selections, ws, seen | {ref})
+        if isinstance(found, SelectionFinding):
+            return found
+        return found.atoms(), [{"reference": ref, "selection": found.derivation}]
+    word = ref.lower()
+    # a residue name names a component only when it names all of it (a ligand's, a
+    # water's), never a residue inside a polymer
+    matches = [c for c in manifest.components
+               if word in (c.molecule.lower(), c.kind.lower())
+               or {a.resname.lower() for a in manifest.templates.get(c.molecule, [])} == {word}]
+    if len(matches) == 1:
+        return _copy_atoms(matches[0]), [{"reference": ref, "alias_of": matches[0].id}]
+    if matches:
+        return SelectionFinding("SELECTION_AMBIGUOUS", f"{ref} names {len(matches)} "
+                                "components; name one, or a group", [c.id for c in matches])
+    return SelectionFinding("SELECTION_UNKNOWN", f"{ref} names no component, group or "
+                            "selection of this system",
+                            [*(c.id for c in manifest.components), *manifest.groups,
+                             *selections])
+
+
+_RANGE = re.compile(r"^(-?\d+)(?:-(-?\d+))?$")
+_LABEL = re.compile(r"^(?P<chain>[^:]+):(?P<resname>[A-Za-z][A-Za-z0-9]*?)?"
+                    r"(?P<number>-?\d+)(?P<icode>[A-Za-z]?)$")
+
+
+def _residue_rows(manifest: Manifest, atoms: set[int]):
+    """(the residue, its atoms) for every residue of a single copy whose atoms are in
+    ``atoms``; populations carry no residue numbers."""
+    for comp in manifest.components:
+        if comp.copies > 1 or not comp.residues:
+            continue
+        bounds = [r.offset for r in comp.residues] + [comp.atoms_per_copy]
+        for res, lo, hi in zip(comp.residues, bounds, bounds[1:], strict=False):
+            members = [comp.start + i for i in range(lo, hi)]
+            if atoms.intersection(members):
+                yield res, [a for a in members if a in atoms]
+
+
+def _residue_span(manifest: Manifest, atom: int) -> tuple[int, int]:
+    """[first, after last) ordinal of the residue an atom is in: a residue of a single
+    copy, or the whole copy of a population (a water, an ion)."""
+    for comp in manifest.components:
+        if not comp.start <= atom <= comp.end:
+            continue
+        copy = (atom - comp.start) // comp.atoms_per_copy
+        start = comp.start + copy * comp.atoms_per_copy
+        if comp.copies > 1 or not comp.residues:
+            return start, start + comp.atoms_per_copy
+        bounds = [r.offset for r in comp.residues] + [comp.atoms_per_copy]
+        at = atom - start
+        lo = max(b for b in bounds[:-1] if b <= at)
+        return start + lo, start + min(b for b in bounds if b > at)
+    return atom, atom + 1
+
+
+def _matches(spec: str, res, numbering: str) -> bool:
+    if numbering == "structure":
+        m = _RANGE.match(spec.strip())
+        if m is None or res.number is None:
+            return False
+        lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+        return lo <= res.number <= hi
+    want, have = _LABEL.match(spec.strip()), _LABEL.match(res.label or "")
+    if want is None or have is None:
+        return False
+    return (want["chain"] == have["chain"] and want["number"] == have["number"]
+            and want["icode"].upper() == have["icode"].upper()
+            and (not want["resname"] or want["resname"].upper() == have["resname"].upper()))
+
+
+def _residues(manifest: Manifest, atoms: list[int], specs: list[str], numbering: str
+              ) -> tuple[list[int], dict] | SelectionFinding:
+    if numbering == "deposit":
+        held = manifest.correspondence.get("deposit")
+        if held is None or held.status != "verified":
+            return SelectionFinding(
+                "SELECTION_DEPOSIT_UNRESOLVED", "the deposit's numbering does not correspond "
+                "to this system: " + (held.finding if held and held.finding else "no deposit "
+                                      "residue map was read"))
+    rows = list(_residue_rows(manifest, set(atoms)))
+    kept: list[int] = []
+    unmatched = []
+    for spec in specs:
+        hit = [members for res, members in rows if _matches(spec, res, numbering)]
+        if not hit:
+            unmatched.append(spec)
+        kept += [a for members in hit for a in members]
+    if unmatched:
+        known = [r.label if numbering == "deposit" else str(r.number) for r, _ in rows]
+        return SelectionFinding("SELECTION_RESIDUE_ABSENT", f"residue(s) {', '.join(unmatched)} "
+                                f"are not in the selection as the {numbering} numbers it",
+                                [k for k in known if k][:20])
+    return kept, {"residues": specs, "numbering": numbering}
+
+
+def _within(manifest: Manifest, atoms: list[int], spec, selections, ws,
+            seen) -> tuple[list[int], dict, dict] | SelectionFinding:
+    import numpy as np
+    from MDAnalysis import Universe
+    from MDAnalysis.lib.distances import capped_distance
+
+    ref = _reference(manifest, spec.of, selections, ws, seen)
+    if isinstance(ref, SelectionFinding):
+        return ref
+    path = Path(ws.root) / spec.coordinates if ws is not None else Path(spec.coordinates)
+    if not path.is_file():
+        return SelectionFinding("SELECTION_COORDINATES", f"no coordinates at {spec.coordinates}")
+    sha = sha256_file(path)
+    origin = next((f.sha256 for f in manifest.files if f.role == "structure"), None)
+    if sha != origin and (ws is None or atom_descent(ws, sha, origin or "").status != "same"):
+        return SelectionFinding("SELECTION_COORDINATES_UNRELATED", f"{spec.coordinates} is "
+                                "not the system's structure, and nothing recorded says its "
+                                "atoms are that structure's")
+    u = Universe(str(path))
+    if len(u.atoms) != manifest.n_atoms:
+        return SelectionFinding("SELECTION_COORDINATES", f"{spec.coordinates} holds "
+                                f"{len(u.atoms)} atoms, the system {manifest.n_atoms}")
+    frames = len(u.trajectory)
+    if spec.frame is None and frames > 1:
+        return SelectionFinding("SELECTION_COORDINATES", f"{spec.coordinates} holds {frames} "
+                                "frames: name the one the distance is measured on")
+    frame = spec.frame or 0
+    if not 0 <= frame < frames:
+        return SelectionFinding("SELECTION_COORDINATES", f"{spec.coordinates} has no frame "
+                                f"{frame}")
+    u.trajectory[frame]
+    box = u.dimensions if spec.periodic else None
+    if spec.periodic and (box is None or not np.all(box[:3] > 0)):
+        return SelectionFinding("SELECTION_COORDINATES", f"frame {frame} of "
+                                f"{spec.coordinates} has no box for periodic distances")
+    base = np.array(atoms) - 1
+    near = u.atoms.positions[np.array(ref[0]) - 1]
+    pairs = capped_distance(near, u.atoms.positions[base], max_cutoff=spec.distance_nm * 10,
+                            box=box, return_distances=False)
+    hit = sorted({int(base[j]) + 1 for _, j in pairs})
+    if spec.include == "residues" and hit:
+        inside = set(atoms)
+        hit = sorted({a for h in hit for a in range(*_residue_span(manifest, h)) if a in inside})
+    coordinates = {"path": spec.coordinates, "sha256": sha, "frame": frame}
+    return hit, {"within": spec.model_dump(mode="json")}, coordinates
+
+
+def _definition(manifest: Manifest, spec: SelectionDefinition, selections, ws, seen
+                ) -> ResolvedSelection | SelectionFinding:
+    base = _reference(manifest, spec.of, selections, ws, seen)
+    if isinstance(base, SelectionFinding):
+        return base
+    atoms, derivation = base
+    if spec.residues:
+        narrowed = _residues(manifest, atoms, spec.residues, spec.numbering)
+        if isinstance(narrowed, SelectionFinding):
+            return narrowed
+        atoms, step = narrowed
+        derivation = [*derivation, step]
+    coordinates = None
+    if spec.within is not None:
+        near = _within(manifest, atoms, spec.within, selections, ws, seen)
+        if isinstance(near, SelectionFinding):
+            return near
+        atoms, step, coordinates = near
+        derivation = [*derivation, step]
+    if not atoms:
+        return SelectionFinding("SELECTION_EMPTY", f"the selection of {spec.of} as defined "
+                                "holds no atom of this system")
+    return _resolved(manifest, atoms, derivation, definition=spec, coordinates=coordinates)
+
+
+def _resolved(manifest: Manifest, atoms: list[int], derivation: list[dict], *,
+              reference: str = "", definition: SelectionDefinition | None = None,
+              coordinates: dict | None = None) -> ResolvedSelection:
+    charges = [manifest.atom(a)[1].charge for a in atoms]
+    charge = None if None in charges else round(sum(charges), 4) + 0.0
+    return ResolvedSelection(manifest=manifest.digest, reference=reference,
+                             definition=definition, spans=_spans(atoms),
+                             derivation=derivation, coordinates=coordinates, charge=charge)
+
+
+def resolve(manifest: Manifest, ref: str | SelectionDefinition,
+            selections: dict[str, SelectionDefinition] | None = None,
+            ws=None) -> ResolvedSelection | SelectionFinding:
+    """The atoms a reference (a component or group id, a selection's name, an alias) or a
+    definition denotes in ``manifest``, or why it denotes none. ``selections`` are the
+    named definitions a reference may name; ``ws`` is the study a definition's coordinate
+    file is read from, accepted only as the system's structure or a file whose atoms the
+    ledger records as that structure's (core/lineage.atom_descent)."""
+    if manifest.status != "resolved":
+        return SelectionFinding("SELECTION_MANIFEST_UNRESOLVED", "the system's manifest is "
+                                "unresolved: " + "; ".join(manifest.findings))
+    selections = selections or {}
+    if isinstance(ref, SelectionDefinition):
+        return _definition(manifest, ref, selections, ws, frozenset())
+    named = (ref in selections and ref not in manifest.groups
+             and manifest.component(ref) is None
+             and all(c.id != ref for c in manifest.components))
+    if named:  # a named selection keeps its definition and its coordinates
+        found = _definition(manifest, selections[ref], selections, ws, frozenset({ref}))
+        return found if isinstance(found, SelectionFinding) else found.model_copy(
+            update={"reference": ref})
+    found = _reference(manifest, ref, selections, ws, frozenset())
+    if isinstance(found, SelectionFinding):
+        return found
+    return _resolved(manifest, *found, reference=ref)

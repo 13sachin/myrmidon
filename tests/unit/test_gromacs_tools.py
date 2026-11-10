@@ -1259,3 +1259,114 @@ def test_what_a_systems_manifest_states(ws_ctx, system, states):
             ("LIG", [1], states["posres"])]
         assert [made.atom(o)[0] for o in (1, 4, 7, 12)] == ["LIG#1", "LIG#2", "SOL#1",
                                                              "SOL#2"]
+
+
+SELECTION_TOP = """#include "amber99sb-ildn.ff/forcefield.itp"
+[ moleculetype ]
+Protein_chain_A 3
+[ atoms ]
+1 N 56 ALA N 1 -0.30 14
+2 C 56 ALA CA 2 0.30 12
+3 N 57 HIE N 3 -0.25 14
+4 C 57 HIE CA 4 0.20 12
+[ moleculetype ]
+Protein_chain_B 3
+[ atoms ]
+1 N 57 GLY N 1 0.0 14
+2 C 57 GLY CA 2 0.0 12
+#include "lig.itp"
+#include "amber99sb-ildn.ff/tip3p.itp"
+[ system ]
+x
+[ molecules ]
+Protein_chain_A 1
+Protein_chain_B 1
+LIG 2
+SOL 2
+"""
+#: (resnr, resname, name, x, y, z): chain A's residue 57 reaches the first ligand, the second
+#: water reaches it only across the periodic boundary of the 2 nm box
+SELECTION_ATOMS = [
+    (56, "ALA", "N", 1.2, 1.0, 1.0), (56, "ALA", "CA", 1.4, 1.0, 1.0),
+    (57, "HIE", "N", 0.8, 1.0, 1.0), (57, "HIE", "CA", 0.45, 1.0, 1.0),
+    (57, "GLY", "N", 1.0, 0.2, 1.0), (57, "GLY", "CA", 1.0, 0.4, 1.0),
+    (1, "LIG", "C1", 0.05, 1.0, 1.0), (1, "LIG", "C2", 0.15, 1.0, 1.0),
+    (1, "LIG", "C3", 0.25, 1.0, 1.0),
+    (2, "LIG", "C1", 1.0, 1.6, 1.0), (2, "LIG", "C2", 1.1, 1.6, 1.0),
+    (2, "LIG", "C3", 1.2, 1.6, 1.0),
+    (3, "SOL", "OW", 1.0, 1.0, 1.6), (3, "SOL", "HW1", 1.05, 1.0, 1.6),
+    (3, "SOL", "HW2", 0.95, 1.0, 1.6),
+    (4, "SOL", "OW", 1.95, 1.0, 1.0), (4, "SOL", "HW1", 1.90, 1.0, 1.0),
+    (4, "SOL", "HW2", 1.95, 1.3, 1.0),
+]
+
+
+def _near(**within):
+    return {"of": "solvent", "within": {"of": "LIG#1", "distance_nm": 0.3,
+                                        "coordinates": "input/conf.gro", **within}}
+
+
+# (a reference or a definition, the atoms it denotes and their charge sum, or the finding):
+# identical ligands are distinct ids and their molecule an ambiguous alias; a residue number
+# two chains share selects both, a deposit label one; a subset's charge is its own atoms'
+# (fractional, and still a selection); a distance is measured once, periodic or not, and a
+# residue is taken whole when asked
+SELECTIONS = [
+    ("LIG#2", [(10, 12)], 0.1),
+    ("ligand", [(7, 12)], 0.2),
+    ("LIG", "SELECTION_AMBIGUOUS", ["LIG#1", "LIG#2"]),
+    ("ALA", "SELECTION_UNKNOWN", None),  # a residue inside a polymer names no component
+    ("SOL#2", [(16, 18)], 0.0),
+    ({"of": "protein", "residues": ["57"]}, [(3, 6)], -0.05),
+    ({"of": "protein", "residues": ["A:57"], "numbering": "deposit"}, [(3, 4)], -0.05),
+    ({"of": "protein", "residues": ["A:HIS57"], "numbering": "deposit"}, [(3, 4)], -0.05),
+    ({"of": "protein", "residues": ["99"]}, "SELECTION_RESIDUE_ABSENT", None),
+    (_near(include="residues"), [(16, 18)], 0.0),
+    (_near(), [(16, 17)], -0.417),
+    (_near(periodic=False), "SELECTION_EMPTY", None),
+    # the same atoms in a file nothing recorded relates to the system's structure
+    (_near(coordinates="input/moved.gro"), "SELECTION_COORDINATES_UNRELATED", None),
+    ({"of": "protein", "within": {"of": "LIG#1", "distance_nm": 0.25, "periodic": False,
+                                  "coordinates": "input/conf.gro", "include": "residues"}},
+     [(3, 4)], -0.05),
+    ("pocket", [(3, 4)], -0.05),
+]
+
+
+@pytest.mark.parametrize("ref,atoms,charge", SELECTIONS)
+def test_one_reference_is_one_set_of_atoms(ws_ctx, ref, atoms, charge):
+    import json
+
+    from myrmidon.analysis.selection import SelectionFinding, resolve
+    from myrmidon.core.manifest import SelectionDefinition
+    from myrmidon.engines.facts import system_manifest
+    from myrmidon.engines.structure import RESIDUE_MAP_FILE
+
+    ws = ws_ctx.workspace
+    stage = ws.stage("input")
+    (stage / "lig.itp").write_text(LIG_ITP)
+    (stage / "topol.top").write_text(SELECTION_TOP)
+    (stage / "conf.gro").write_text("x\n" + f"{len(SELECTION_ATOMS):5d}\n" + "".join(
+        f"{r:5d}{rn:<5s}{an:>5s}{i + 1:5d}{x:8.3f}{y:8.3f}{z:8.3f}\n"
+        for i, (r, rn, an, x, y, z) in enumerate(SELECTION_ATOMS)) + "   2.0 2.0 2.0\n")
+    (ws.root / RESIDUE_MAP_FILE).write_text(json.dumps(
+        {"1": "A:ALA56", "2": "A:HIS57", "3": "B:GLY57"}))
+    manifest = system_manifest(ws_ctx, {"topology": stage / "topol.top",
+                                        "structure": stage / "conf.gro"})
+    assert manifest.correspondence["deposit"].status == "verified"
+    selections = {"pocket": SelectionDefinition(
+        of="protein", residues=["A:57"], numbering="deposit")}
+    if isinstance(ref, dict):
+        ref = SelectionDefinition.model_validate(json.loads(json.dumps(ref).replace(
+            "input/", ws.relpath(stage) + "/")))
+    (stage / "moved.gro").write_text((stage / "conf.gro").read_text().replace("x\n", "y\n", 1))
+    found = resolve(manifest, ref, selections, ws)
+    if isinstance(atoms, str):
+        assert isinstance(found, SelectionFinding) and found.code == atoms
+        assert charge is None or found.candidates == charge
+        return
+    assert (found.spans, found.charge, found.manifest) == (atoms, charge, manifest.digest)
+    if isinstance(ref, SelectionDefinition) and ref.within is not None:
+        assert found.coordinates["frame"] == 0 and len(found.coordinates["sha256"]) == 64
+    again = resolve(manifest, ref, selections, ws)
+    assert again.digest == found.digest  # one definition, one identity

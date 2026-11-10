@@ -212,6 +212,57 @@ class Manifest(_Model):
         }
 
 
+class Within(_Model):
+    """Atoms within a distance of a reference, measured once on one frame of a hashed
+    coordinate file: periodic under the frame's box (minimum image), else directly;
+    ``residues`` takes in every atom of a residue one of whose atoms qualifies."""
+
+    of: str
+    distance_nm: float = Field(gt=0)
+    coordinates: str
+    frame: int | None = None
+    periodic: bool = True
+    include: Literal["atoms", "residues"] = "atoms"
+
+
+class SelectionDefinition(_Model):
+    """A scientific subset, stated as intent: the atoms of ``of`` (a component, a group or
+    another selection), narrowed to ``residues`` as ``numbering`` numbers them (the
+    structure's numbers, ``57`` or ``50-60``; or the deposit's labels, ``A:HIS57``,
+    ``A:57``, an insertion code kept) and to those ``within`` a distance of another."""
+
+    of: str
+    residues: list[str] = Field(default_factory=list)
+    numbering: Literal["structure", "deposit"] = "structure"
+    within: Within | None = None
+
+
+class ResolvedSelection(_Model):
+    """The atoms a reference or a definition denotes in one manifest: 1-based inclusive
+    ordinal spans, how they were derived, the coordinates and frame a distance was measured
+    on, and the sum of their topology charges (None when one is unresolved). Its identity
+    is the SHA-256 of its canonical serialisation."""
+
+    manifest: str
+    reference: str = ""
+    definition: SelectionDefinition | None = None
+    spans: list[tuple[int, int]]
+    derivation: list[dict] = Field(default_factory=list)
+    coordinates: dict | None = None
+    charge: float | None = None
+
+    def atoms(self) -> list[int]:
+        return [i for a, b in self.spans for i in range(a, b + 1)]
+
+    def canonical(self) -> bytes:
+        return json.dumps(self.model_dump(mode="json"), sort_keys=True,
+                          separators=(",", ":")).encode()
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.canonical()).hexdigest()
+
+
 def write_atomically(path: Path, manifest: Manifest) -> None:
     """The manifest at ``path``, whole or not at all."""
     path.parent.mkdir(parents=True, exist_ok=True)
