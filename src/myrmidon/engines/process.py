@@ -7,8 +7,8 @@ and answers with what the engine printed and its exit status.
 
 Where the answer comes from is the context's: with ``ctx.process`` unset the engine runs as a
 subprocess; set, the call is handed to it, with the same arguments, and its answer is taken
-as the engine's. A test sets it to replay what the real engine answered when the call was
-recorded.
+as the engine's. A unit test sets it to a function that answers the call: it records what it
+was given and returns real engine output kept in tests/fixtures/.
 """
 
 from __future__ import annotations

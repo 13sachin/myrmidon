@@ -69,6 +69,8 @@ packages = ["src/myrmidon"]
 # named and only with MYRMIDON_REAL_ENGINES=1 (tests/integration/conftest.py).
 testpaths = ["tests/unit"]
 pythonpath = ["."]
+# test files mirror the modules they test, so two packages may each hold a test_<module>.py
+addopts = "--import-mode=importlib"
 markers = [
     "gromacs: requires a real GROMACS installation (auto-skipped otherwise)",
     "slurm: requires a real SLURM scheduler (auto-skipped otherwise)",
@@ -85,8 +87,8 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "UP", "B", "SIM", "TID251"]
 ignore = ["SIM108"]
 
-# A quick engine call goes through one port (engines/process.py), which a test answers from
-# a recorded transcript. The batch runners are the exception: they run inside a booked job
+# A quick engine call goes through one port (engines/process.py), which a unit test answers
+# with a function set as ctx.process. The batch runners are the exception: they run inside a booked job
 # and launch the engine's run itself.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "subprocess".msg = "run a quick engine call through myrmidon.engines.process"

@@ -9,6 +9,7 @@ from myrmidon.config import MyrmidonConfig
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines import mock
 from myrmidon.engines.discovery import discover
+from myrmidon.engines.process import Completed
 from myrmidon.execution.local import LocalBackend
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.protocols import ProtocolStore
@@ -76,6 +77,47 @@ def ctx(tmp_path, mock_engines):
     )
 
 
+class EngineStub:
+    """``ctx.process`` for a unit test: answers each quick engine call from what the test
+    told it for that engine and subcommand, and keeps every call it was given for the test
+    to assert. It holds no logic about the engine: the output it answers with is recorded
+    real output from tests/fixtures/, and a file it writes is a fixture copied to the path
+    the call names after a flag."""
+
+    def __init__(self):
+        self.answers: dict[tuple[str, str | None], tuple[Completed, dict[str, Path]]] = {}
+        self.calls: list[tuple[str, list[str], str | None]] = []
+
+    def answer(self, engine: str, subcommand: str | None = None, *, stdout: str = "",
+               stderr: str = "", returncode: int = 0, writes: dict[str, Path] | None = None):
+        """How ``engine subcommand`` answers (None: any subcommand); ``writes`` maps a flag
+        (``-o``) to the fixture copied to the path that follows it."""
+        self.answers[(engine, subcommand)] = (Completed([], returncode, stdout, stderr),
+                                              writes or {})
+
+    def __call__(self, engine, argv, cwd, stdin, env, timeout):
+        self.calls.append((engine, list(argv), stdin))
+        sub = argv[1] if len(argv) > 1 else None
+        found = self.answers.get((engine, sub)) or self.answers.get((engine, None))
+        if found is None:
+            raise AssertionError(f"the test gave no answer for {engine} {sub}")
+        done, writes = found
+        for flag, fixture in writes.items():
+            target = Path(argv[argv.index(flag) + 1])
+            shutil.copy(fixture, target if target.is_absolute() else cwd / target)
+        return Completed(list(argv), done.returncode, done.stdout, done.stderr)
+
+    def argv(self, engine: str, subcommand: str) -> list[list[str]]:
+        """The command lines the test's calls sent to ``engine subcommand``."""
+        return [a for e, a, _ in self.calls if e == engine and a[1:2] == [subcommand]]
+
+
+@pytest.fixture
+def engine():
+    """The answers a unit test's quick engine calls get (``EngineStub``)."""
+    return EngineStub()
+
+
 @pytest.fixture
 def ws_ctx(ctx):
     """ctx with an active workspace."""
@@ -89,6 +131,73 @@ def ws_ctx(ctx):
 
 
 ACETONE = Path(__file__).parent / "fixtures" / "acetone"
+
+#: a molecule of four atoms, the smallest system a tool reads: its topology, its structure,
+#: and the manifest system_manifest would read from them
+FOUR_ATOMS_TOP = """\
+[ moleculetype ]
+MOL 3
+[ atoms ]
+1 c 1 MOL C 1 0.5
+2 o 1 MOL O 1 -0.5
+3 h 1 MOL H 1 0.1
+4 n 1 MOL N 1 -0.1
+[ system ]
+four atoms
+[ molecules ]
+MOL 1
+"""
+FOUR_ATOMS_GRO = """\
+four atoms
+    4
+    1MOL      C    1   1.000   1.000   1.000
+    1MOL      O    2   1.150   1.000   1.000
+    1MOL      H    3   1.000   1.120   1.000
+    1MOL      N    4   1.000   1.000   1.090
+   5.00000   5.00000   5.00000
+"""
+
+
+def four_atoms_manifest():
+    from myrmidon.core.manifest import Component, Correspondence, Manifest, TemplateAtom
+
+    return Manifest(
+        n_atoms=4, closure_verified=True,
+        templates={"MOL": [TemplateAtom(name=n, resname="MOL", resnr=1, charge=q)
+                           for n, q in (("C", 0.5), ("O", -0.5), ("H", 0.1), ("N", -0.1))]},
+        components=[Component(id="MOL#1", molecule="MOL", kind="ligand", index=1, start=1,
+                              atoms_per_copy=4, charge=0.0)],
+        groups={"ligand": ["MOL#1"]},
+        correspondence={"structure": Correspondence(status="verified"),
+                        "deposit": Correspondence(status="absent")})
+
+
+def planted_system(ctx, manifest=None, topology: str = FOUR_ATOMS_TOP,
+                   structure: str = FOUR_ATOMS_GRO, stage: str = "input",
+                   run_input: dict[str, str] | None = None) -> dict[str, str]:
+    """A system in the study with no engine behind it: ``topology`` and ``structure`` written
+    into ``stage``, and ``manifest`` (the four atoms' by default) sealed beside the topology as
+    system_manifest writes one it read from them, so a tool reads the system without calling
+    grompp. With ``run_input`` (the fields of engines/gromacs/run.TPR_FIELDS), a run input
+    ``run.tpr`` with the sidecar its compile writes. Returns the study-relative paths by kind."""
+    from myrmidon.core.manifest import write_atomically
+    from myrmidon.engines.facts import data_dir_of, manifest_location
+    from myrmidon.engines.gromacs.manifest import stamped
+    from myrmidon.engines.gromacs.run import _write_sidecar, sha256_cached
+
+    ws = ctx.workspace
+    where = ws.stage(stage)
+    files = {"topology": where / "topol.top", "structure": where / "conf.gro"}
+    files["topology"].write_text(topology)
+    files["structure"].write_text(structure)
+    made = stamped(ctx, manifest or four_atoms_manifest(), files, data_dir_of(ctx.engines))
+    write_atomically(manifest_location(ws, files["topology"]), made)
+    if run_input is not None:
+        files["tpr"] = where / "run.tpr"
+        files["tpr"].write_bytes(b"run input")
+        _write_sidecar(files["tpr"], run_input={"sha256": sha256_cached(files["tpr"]),
+                                                **run_input})
+    return {kind: ws.relpath(path) for kind, path in files.items()}
 
 
 @pytest.fixture

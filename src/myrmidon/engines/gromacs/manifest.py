@@ -365,6 +365,35 @@ def _producer(ctx) -> dict[str, str]:
     return {"extractor": EXTRACTOR, "gromacs": getattr(gmx, "version", "unknown")}
 
 
+def _read_under(files: Mapping[str, Path], data_dir: Path | None, context: Context,
+                residue_map: tuple[Path, dict[int, str]] | None
+                ) -> tuple[Context, Closure, list[FileRead]]:
+    """(the context with its include paths absolute, the include walk under it, every file a
+    manifest of ``files`` is read from with its hash)."""
+    top, structure = files["topology"], files["structure"]
+    # grompp runs in scratch: an include path is read as an absolute one by both walks
+    context = context.model_copy(update={"include_paths": [
+        str(Path(p).resolve()) for p in context.include_paths]})
+    search = [*(Path(p) for p in context.include_paths), *([data_dir] if data_dir else [])]
+    closure = Closure(top, search, context.defines)
+    extra = {"index": files.get("index"),
+             "residue_map": residue_map[0] if residue_map else None,
+             "classification": data_dir / "residuetypes.dat" if data_dir else None}
+    return context, closure, _files(top, closure, structure, extra)
+
+
+def stamped(ctx, made: Manifest, files: Mapping[str, Path], data_dir: Path | None,
+            context: Context | None = None,
+            residue_map: tuple[Path, dict[int, str]] | None = None) -> Manifest:
+    """``made``, sealed with what :func:`system_manifest` holds a manifest of ``files`` to
+    before it reuses one: the producer, the context, and every file read with its hash."""
+    context, closure, expected = _read_under(files, data_dir, context or Context(),
+                                             residue_map)
+    return made.model_copy(update={"producer": _producer(ctx), "context": context,
+                                   "files": expected,
+                                   "closure_verified": closure.verifiable}).sealed()
+
+
 def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
                     context: Context | None, out: Path,
                     residue_map: tuple[Path, dict[int, str]] | None = None) -> Manifest | None:
@@ -378,19 +407,14 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
     held = read_manifest(out) if out.is_file() else None
     if context is None:
         context = held.context if held is not None else Context()
-    # grompp runs in scratch: an include path is read as an absolute one by both walks
-    context = context.model_copy(update={"include_paths": [
-        str(Path(p).resolve()) for p in context.include_paths]})
-    search = [*(Path(p) for p in context.include_paths), *([data_dir] if data_dir else [])]
-    closure = Closure(top, search, context.defines)
-    ndx = files.get("index")
-    extra = {"index": ndx, "residue_map": residue_map[0] if residue_map else None,
-             "classification": data_dir / "residuetypes.dat" if data_dir else None}
     if structure is None or not structure.is_file():
+        context = context.model_copy(update={"include_paths": [
+            str(Path(p).resolve()) for p in context.include_paths]})
         return Manifest(producer=_producer(ctx), status="unresolved", context=context,
                         findings=["no structure: the topology's atoms have no coordinates "
                                   "to be checked against"]).sealed()
-    expected = _files(top, closure, structure, extra)
+    context, closure, expected = _read_under(files, data_dir, context, residue_map)
+    ndx = files.get("index")
     if (held is not None and held.closure_verified and held.context == context
             and held.producer == _producer(ctx) and held.files == expected):
         return held
