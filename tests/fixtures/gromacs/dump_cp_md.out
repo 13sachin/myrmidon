@@ -37,8 +37,6 @@ box (3x3):
    box[    2]={ 0.00000e+00,  0.00000e+00,  2.50363e+00}
 thermostat-integral (1):
    thermostat-integral[0]= 2.13122e+02
-   v[4582]= 5.02654e-01
-   v[4583]=-2.75007e+00
 energy_n (1):
    energy_n[0]=38
 energy_sum_sim (38):
