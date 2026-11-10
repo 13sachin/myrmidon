@@ -160,7 +160,7 @@ def test_compute_budget_gate(ws_ctx):
     assert [w.id for w in unapproved(refused)] == ["MANDATE_ABSENT"]
     assert "0.5 core-h" in unapproved(refused)[0].message
 
-    from tests.unit.test_approvals import _mandate, _sign
+    from tests.workflow.test_approvals import _mandate, _sign
 
     _mandate(ws_ctx)
     _sign(ws_ctx)
