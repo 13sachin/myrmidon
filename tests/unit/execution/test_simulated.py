@@ -103,3 +103,13 @@ def test_a_chained_job_starts_only_after_its_dependency_completed(tmp_path):
 def test_a_chained_job_after_a_failure_runs_only_when_its_chain_allows(tmp_path, outcome, mode,
                                                                        ends):
     assert _chained(tmp_path, outcome, mode)[-1] is ends
+
+
+def test_a_chained_job_whose_dependency_nothing_holds_is_cancelled(tmp_path):
+    from myrmidon.execution.backend import ChainDep
+
+    backend = SimulatedBackend(writers=[_wrote])
+    spec = _job(tmp_path)
+    handle = backend.submit_with_deps(spec, [ChainDep(handle="gone",
+                                                      exit_sentinel=tmp_path / ".gone.json")])
+    assert backend.poll(handle, spec).state is JobState.CANCELLED

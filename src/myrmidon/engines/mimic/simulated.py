@@ -235,7 +235,7 @@ def _scan(cwd: Path, spec, outcome) -> int:
         _coupled(work, work / RUN_INPUT, JobSpec(
             argv=spec.argv, cwd=work, stdout=spec.stdout, stderr=spec.stderr,
             coupled=spec.coupled), outcome)
-        frames.append({"index": by_point.get(point, point), "prepared": True})
+        frames.append({"index": by_point.get(point), "prepared": True})
     (cwd / PREPARED_FILENAME).write_text(json.dumps({"frames": frames}, indent=1) + "\n")
     _mark(cwd / PREPARED_FILENAME)
     return 0 if frames else 1

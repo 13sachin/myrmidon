@@ -126,7 +126,11 @@ class SimulatedBackend(ExecutionBackend):
         start."""
         ended = []
         for path in state.get("after", []):
-            before = json.loads(Path(path).read_text())
+            try:
+                before = json.loads(Path(path).read_text())
+            except (OSError, ValueError):  # a dependency nothing holds never completes
+                ended.append(JobState.UNKNOWN)
+                continue
             held = JobSpec.model_validate(before["spec"])
             landed = self.poll(Path(path).name.split(".")[1], held).state
             if not landed.terminal:

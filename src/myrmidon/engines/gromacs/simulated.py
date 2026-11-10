@@ -36,6 +36,8 @@ TERMS = {"Potential": -4200.0, "Kinetic-En.": 2400.0, "Total-Energy": -1800.0,
          "Box-X": 3.0, "Conserved-En.": -1800.0}
 #: at most this many frames are written to a trajectory: a simulated run needs no thousands
 MAX_FRAMES = 20
+
+
 def _after(argv: list[str], flag: str, default: str | None = None) -> str | None:
     return argv[argv.index(flag) + 1] if flag in argv else default
 
