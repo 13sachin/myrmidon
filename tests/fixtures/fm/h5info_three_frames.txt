@@ -1,0 +1,36 @@
+netCDF4 is not available. Writing AMBER ncdf files will be slow.
+
+ 	                ***** MiMiCPy *****                  
+
+ 	                Running version 0.3.0
+	For more information type mimicpy [subcommand] --help 
+
+=====> Running h5info <=====
+
+
+**Reading HDF5 file**  |Done
+
+HDF5 File Information:
+File: /run/merged.h5
+Size: 0.13 MB
+Configurations: 3
+
+Configuration Details:
+  config_0: 494 atoms (10 QM, 484 MM)
+  config_1: 505 atoms (10 QM, 495 MM)
+  config_2: 506 atoms (10 QM, 496 MM)
+
+Dataset Structure:
+  Atom data fields:
+    - id: int32
+    - region: int32
+    - coordinate: ('<f8', (3,))
+    - electric_potential: float64
+    - electric_field: ('<f8', (3,))
+    - hirshfeld_charge: float64
+    - force: ('<f8', (3,))
+
+Compression: gzip
+
+=====> Done <=====
+

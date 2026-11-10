@@ -44,3 +44,11 @@ PLACED = [
 @pytest.mark.parametrize("top,atoms,where", PLACED)
 def test_atoms_are_placed_in_the_molecule_and_copy_that_holds_them(top, atoms, where):
     assert molecule_of(molecule_layout(top), atoms) == where
+
+
+def test_an_itps_charges_are_read_by_atom_name():
+    from myrmidon.engines.gromacs.itp import atom_charges
+
+    text = ("[ moleculetype ]\nACT 3\n[ atoms ]\n; nr type resnr res atom cgnr charge mass\n"
+            " 1 c 1 ACT C1 1 0.81020 12.0\n 2 o 1 ACT O1 2 -0.58640 16.0\n[ bonds ]\n 1 2 1\n")
+    assert atom_charges(text) == [("C1", 0.8102), ("O1", -0.5864)]

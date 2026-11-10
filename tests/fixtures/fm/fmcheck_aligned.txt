@@ -1,0 +1,108 @@
+
+ 	                ***** MiMiCPy *****                  
+
+ 	                Running version 0.3.0
+	For more information type mimicpy [subcommand] --help 
+
+=====> Running fmcheck <=====
+
+
+----- trr/h5 compatibility report -----
+  trr frames        : 3
+  h5 configs        : 3
+  requested frames  : 3
+  status            : ok
+  aligned (index)   : 3
+  remapped (coord)  : 0 (offset +0..+0)
+  dropped (no twin) : 0
+  matched total     : 3
+---------------------------------------
+
+trr and h5 are already index-aligned; no rewrite needed.
+
+=====> Done <=====
+
+
+netCDF4 is not available. Writing AMBER ncdf files will be slow.
+
+Some atom types had no atom number information.
+They were guessed as follows:
+
++---------------------+
+| Atom Type | Element |
++---------------------+
+|     c     |    C    |
++---------------------+
+|     c3    |    C    |
++---------------------+
+|     o     |    O    |
++---------------------+
+|     hc    |    H    |
++---------------------+
+|   OW_spc  |    O    |
++---------------------+
+|   HW_spc  |    H    |
++---------------------+
+Successfully loaded topology from /run
+Reading selections from /run
+Added atoms to QM region using selection: resname is ACT
+Extracted QM interactions: 9 bonds, 15 angles, 13 dihedrals
+solvent: 0 of 10 QM atoms (resnames SOL,WAT,HOH,TIP3,TIP3P,TP3,H2O; molecules tip3p,spc,spce,spc/e,SOL,water,tip4p)
+attribute types has been guessed successfully.
+attribute masses has been guessed successfully.
+[frame-consistency] trr=3 frames, h5=3 configs, requested=3 (tol=0.01 Bohr)
+[frame-consistency] PASS: all 3 frames are index-aligned (max QM RMSD 4.07e-06 Bohr).
+
+ 	                ***** MiMiCPy *****                  
+
+ 	                Running version 0.3.0
+	For more information type mimicpy [subcommand] --help 
+
+=====> Running fmcheck <=====
+
+
+----- trr/h5 compatibility report -----
+  trr frames        : 3
+  h5 configs        : 3
+  requested frames  : 3
+  status            : ok
+  aligned (index)   : 3
+  remapped (coord)  : 0 (offset +0..+0)
+  dropped (no twin) : 0
+  matched total     : 3
+---------------------------------------
+
+trr and h5 are already index-aligned; no rewrite needed.
+
+=====> Done <=====
+
+
+netCDF4 is not available. Writing AMBER ncdf files will be slow.
+
+Some atom types had no atom number information.
+They were guessed as follows:
+
++---------------------+
+| Atom Type | Element |
++---------------------+
+|     c     |    C    |
++---------------------+
+|     c3    |    C    |
++---------------------+
+|     o     |    O    |
++---------------------+
+|     hc    |    H    |
++---------------------+
+|   OW_spc  |    O    |
++---------------------+
+|   HW_spc  |    H    |
++---------------------+
+Successfully loaded topology from /run
+Reading selections from /run
+Added atoms to QM region using selection: resname is ACT
+Extracted QM interactions: 9 bonds, 15 angles, 13 dihedrals
+solvent: 0 of 10 QM atoms (resnames SOL,WAT,HOH,TIP3,TIP3P,TP3,H2O; molecules tip3p,spc,spce,spc/e,SOL,water,tip4p)
+attribute types has been guessed successfully.
+attribute masses has been guessed successfully.
+[frame-consistency] trr=3 frames, h5=3 configs, requested=3 (tol=0.01 Bohr)
+[frame-consistency] PASS: all 3 frames are index-aligned (max QM RMSD 4.07e-06 Bohr).

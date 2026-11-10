@@ -258,7 +258,7 @@ def test_the_mock_fit_chain_counts_and_refits_what_it_is_given(tmp_path):
     molecule that holds the QM atoms whole, its total charge kept."""
     import sys
 
-    from tests.unit.test_fm import _acetone_case
+    from tests.unit.tools.test_measure import _acetone_case
 
     from myrmidon.engines.gromacs.itp import parse_itp_atoms
 

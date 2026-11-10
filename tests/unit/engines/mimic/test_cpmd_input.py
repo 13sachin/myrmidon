@@ -124,3 +124,38 @@ def test_a_stage_input_is_its_method_on_the_system_made_once(stage):
     made = set_spin(apply_method(parse_cpmd((STAGES / "system_from_prepqm.inp").read_text()),
                                  parse_cpmd((STAGES / f"{stage}_method.inp").read_text())), 0, 1)
     assert _lines(render_cpmd(made)) == _lines((STAGES / f"{stage}_run_real.inp").read_text())
+
+
+CPMD_FM_BASE = """\
+&MIMIC
+PATHS
+    1
+/tmp/original
+BOX
+ 30 30 30
+OVERLAPS
+    1
+    2 5 1 1
+&END
+&CPMD
+MIMIC
+MOLECULAR DYNAMICS BO
+&END
+&SYSTEM
+CUTOFF
+ 70.
+&END
+&ATOMS
+*C_MT_BLYP KLEINMAN-BYLANDER
+ LMAX=P
+ 1
+ 1.0 1.0 1.0
+&END
+"""
+
+
+def test_a_coupled_input_is_pointed_at_its_run_directory():
+    from myrmidon.engines.mimic.cpmd_input import set_paths
+
+    moved = render_cpmd(set_paths(parse_cpmd(CPMD_FM_BASE), "/scratch/window1"))
+    assert ("/scratch/window1" in moved, "/tmp/original" in moved) == (True, False)

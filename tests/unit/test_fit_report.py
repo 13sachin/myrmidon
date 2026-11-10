@@ -103,7 +103,7 @@ def test_a_fit_studys_report_states_its_rounds_stages_and_deliverables(ws_ctx, p
     import json
 
     from tests.conftest import REGION, coupled_study
-    from tests.unit.test_fm import _dataset_files
+    from tests.workflow.test_fit import _dataset_files
 
     coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION},
                            {"name": "rerun", "kind": "single_point", "regime": "mm",
