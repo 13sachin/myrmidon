@@ -88,33 +88,15 @@ def extract_energy_terms(ctx: ToolContext, edr: Path, terms: list[str], stage: P
     ledger recorded; (the .xvg, the process). The file exists only when the process
     succeeded."""
     xvg = fresh_path(stage / f"{edr.stem}_energy.xvg")
-    simulated = _simulated_series(edr, terms)
+    from myrmidon.engines.gromacs.simulated import energy_series
+
+    simulated = energy_series(edr, terms)
     if simulated is not None:  # a simulated run's: its series are in its sidecar
         xvg.write_text(simulated)
         return xvg, Completed(["energy", "-f", str(edr)], 0, "", "")
     proc = run_gmx(ctx, ["energy", "-f", str(edr), "-o", str(xvg)], cwd=stage,
                    stdin="\n".join(terms) + "\n\n")
     return xvg, proc
-
-
-def _simulated_series(edr: Path, terms: list[str]) -> str | None:
-    """The terms asked of a simulated run's energy file, as gmx energy writes them; None for
-    an energy file a run wrote (engines/gromacs/simulated.py)."""
-    import json
-
-    try:
-        held = json.loads(edr.with_name(edr.name + ".myrmidon.json").read_text())
-    except (OSError, ValueError):
-        return None
-    if not held.get("synthetic"):
-        return None
-    by_lower = {t.lower(): t for t in held["terms"]}
-    asked = [by_lower[t.lower()] for t in terms if t.lower() in by_lower]
-    lines = ['@    title "GROMACS Energies"',
-             *(f'@ s{i} legend "{t}"' for i, t in enumerate(asked))]
-    lines += [f"{t:12.4f}  " + "  ".join(f"{held['terms'][a][k]:14.4f}" for a in asked)
-              for k, t in enumerate(held["time_ps"])]
-    return "\n".join(lines) + "\n"
 
 
 def join_trajectories(ctx: ToolContext, paths: list[Path], out: Path, continuous: bool = False

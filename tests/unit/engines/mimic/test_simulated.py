@@ -102,3 +102,22 @@ def test_a_failed_fit_leaves_its_own_words_where_the_collector_reads_them(ws_ctx
     code = simulate(spec, Failed(FIXTURES / "fm" / "fm_production_mdp.stderr"))
     failed = _collected(ws_ctx, spec, "parameter_fit", JobState.FAILED, code)
     assert (code, failed.ok, "is a MiMiC production mdp" in failed.log_tail) == (1, False, True)
+
+
+def test_each_scan_point_runs_its_mm_half_on_the_scans_structure(stage):
+    """The job's prelude names the structure each frame is cut from: the point's MM
+    trajectory holds its atoms."""
+    import json
+
+    import MDAnalysis as mda
+
+    acetone = FIXTURES / "acetone" / "acetone_equilibrated.gro"
+    params = stage / "frames_params.json"
+    params.write_text(json.dumps({"frames": [4], "structure": str(acetone)}))
+    spec = _coupled(stage)
+    spec.points, spec.prelude = ["f00004"], ["python", "-m", "batch", str(params)]
+    spec.coupled[0].argv = ["gmx", "mdrun", "-s", "frame.tpr", "-deffnm", "run"]
+    simulate(spec, Completed())
+    trr = mda.coordinates.TRR.TRRReader(str(stage / "f00004" / "run.trr"))
+    prepared = json.loads((stage / "prepared.json").read_text())["frames"]
+    assert (trr.n_atoms, prepared) == (1528, [{"index": 4, "prepared": True}])

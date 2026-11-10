@@ -27,6 +27,8 @@ import shutil
 from pathlib import Path
 
 from myrmidon.engines.gromacs.run import EM_INTEGRATORS, run_input_held
+from myrmidon.engines.synthetic import mark as _mark
+from myrmidon.engines.synthetic import written
 
 #: the terms a simulated energy file holds, and a value each starts from
 TERMS = {"Potential": -4200.0, "Kinetic-En.": 2400.0, "Total-Energy": -1800.0,
@@ -34,16 +36,8 @@ TERMS = {"Potential": -4200.0, "Kinetic-En.": 2400.0, "Total-Energy": -1800.0,
          "Box-X": 3.0, "Conserved-En.": -1800.0}
 #: at most this many frames are written to a trajectory: a simulated run needs no thousands
 MAX_FRAMES = 20
-SYNTHETIC = {"synthetic": True, "written_by": "simulated run"}
-
-
 def _after(argv: list[str], flag: str, default: str | None = None) -> str | None:
     return argv[argv.index(flag) + 1] if flag in argv else default
-
-
-def _mark(path: Path, **facts) -> None:
-    path.with_name(path.name + ".myrmidon.json").write_text(
-        json.dumps({**SYNTHETIC, **facts}, indent=1))
 
 
 def _universe(facts: dict, n_atoms: int | None):
@@ -137,6 +131,11 @@ AVERAGES = (
     "Finished mdrun on rank 0 (simulated)\n")
 
 
+#: what the scheduler writes of a job it stops at its walltime
+TIME_LIMIT = ("slurmstepd: error: *** JOB 0 ON simulated CANCELLED AT 1970-01-01T00:00:00 DUE "
+              "TO TIME LIMIT ***\n")
+
+
 def simulate(spec, outcome) -> int | None:
     """The files of the GROMACS run ``spec`` launches, as ``outcome`` leaves them; its exit
     code. None for a job that is not an mdrun."""
@@ -154,7 +153,7 @@ def simulate(spec, outcome) -> int | None:
         shutil.copy(outcome.log, log)
         _mark(log, outcome="failed")
         return 1
-    tpr = Path(_after(argv, "-s"))
+    tpr = cwd / _after(argv, "-s")  # a path the job names relative to where it runs
     facts = run_input_held(tpr) if tpr.is_file() else {}
     nsteps = int(float(facts.get("nsteps", 5000)))
     dt = float(facts.get("dt", 0.002))
@@ -165,7 +164,7 @@ def simulate(spec, outcome) -> int | None:
         return _rerun(cwd, argv, u, deffnm)
     begin = 0
     if "-cpi" in argv:
-        held = _checkpoint_held(Path(_after(argv, "-cpi")))
+        held = _checkpoint_held(cwd / _after(argv, "-cpi"))
         if held is None or any(Path(n).stem != Path(deffnm).name for n in held["outputs"]):
             (cwd / spec.stderr).write_text(
                 "Fatal error:\nSome output files listed in the checkpoint file are not "
@@ -176,9 +175,15 @@ def simulate(spec, outcome) -> int | None:
         (nsteps - begin) * outcome.fraction)
     if integrator in EM_INTEGRATORS:
         emtol = facts.get("emtol", "1000")
-        log.write_text(_log_head(integrator, nsteps, n_atoms, emtol) + _block(0, 0.0)
-                       + _block(end, float(end)) + f"Steepest Descents converged to Fmax < "
-                       f"{emtol} in {end + 1} steps\nPotential Energy  = -4.20000e+03\n"
+        head = _log_head(integrator, nsteps, n_atoms, emtol) + _block(0, 0.0) \
+            + _block(end, float(end))
+        if isinstance(outcome, TimedOut):  # stopped before it converged
+            log.write_text(head)
+            _mark(log, outcome="timed out")
+            (cwd / spec.stderr).write_text(TIME_LIMIT)
+            return 1
+        log.write_text(head + f"Steepest Descents converged to Fmax < {emtol} in {end + 1} "
+                       "steps\nPotential Energy  = -4.20000e+03\n"
                        + AVERAGES.format(steps=end + 1, frames=2))
         _mark(log, outcome="completed")
         _energy(cwd / f"{deffnm}.edr", float(end))
@@ -191,9 +196,7 @@ def simulate(spec, outcome) -> int | None:
     if isinstance(outcome, TimedOut):
         log.write_text(text)
         _mark(log, outcome="timed out")
-        (cwd / spec.stderr).write_text(
-            "slurmstepd: error: *** JOB 0 ON simulated CANCELLED AT 1970-01-01T00:00:00 "
-            "DUE TO TIME LIMIT ***\n")
+        (cwd / spec.stderr).write_text(TIME_LIMIT)
         _checkpoint(cwd / f"{deffnm}.cpt", end, deffnm)
         return 1
     log.write_text(text + AVERAGES.format(steps=end - begin + 1, frames=2))
@@ -244,18 +247,30 @@ def _minimised(cwd: Path, params: Path, outcome) -> int:
 
 
 def _checkpoint_held(cpt: Path) -> dict | None:
-    try:
-        held = json.loads(cpt.with_name(cpt.name + ".myrmidon.json").read_text())
-    except (OSError, ValueError):
+    held = written(cpt)
+    return held if held is not None and "step" in held else None
+
+
+def energy_series(edr: Path, terms: list[str]) -> str | None:
+    """The terms asked of a simulated run's energy file, as gmx energy writes them in its
+    .xvg; None for an energy file a run wrote."""
+    held = written(edr)
+    if held is None:
         return None
-    return held if "step" in held else None
+    by_lower = {t.lower(): t for t in held["terms"]}
+    asked = [by_lower[t.lower()] for t in terms if t.lower() in by_lower]
+    lines = ['@    title "GROMACS Energies"',
+             *(f'@ s{i} legend "{t}"' for i, t in enumerate(asked))]
+    lines += [f"{t:12.4f}  " + "  ".join(f"{held['terms'][a][k]:14.4f}" for a in asked)
+              for k, t in enumerate(held["time_ps"])]
+    return "\n".join(lines) + "\n"
 
 
 def _rerun(cwd: Path, argv: list[str], u, deffnm: str) -> int:
     """Forces over the frames given: one frame of forces for each frame read."""
     import MDAnalysis as mda
 
-    frames = Path(_after(argv, "-rerun"))
+    frames = cwd / _after(argv, "-rerun")
     try:
         n = len(mda.Universe(u.filename, str(frames)).trajectory) if u.filename else 1
     except Exception:  # noqa: BLE001 — a trajectory the reader cannot open has one frame

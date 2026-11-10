@@ -30,21 +30,19 @@ import re
 import shutil
 from pathlib import Path
 
-SYNTHETIC = {"synthetic": True, "written_by": "simulated run"}
-
-
-def _mark(path: Path, **facts) -> None:
-    path.with_name(path.name + ".myrmidon.json").write_text(
-        json.dumps({**SYNTHETIC, **facts}, indent=1))
+from myrmidon.engines.synthetic import SYNTHETIC
+from myrmidon.engines.synthetic import mark as _mark
 
 
 def simulate(spec, outcome) -> int | None:
     """The files of the MiMiC job ``spec`` launches, as ``outcome`` leaves them; its exit
     code. None for a job that is not a coupled run, a scan or a fit."""
     argv = [str(a) for a in spec.argv]
+    if not argv:
+        return None
     if "mimicpy" in Path(argv[0]).name and "fm" in argv[1:2]:
         return _fit(Path(spec.cwd), argv, spec, outcome)
-    if not argv or "cpmd" not in Path(argv[0]).name:
+    if "cpmd" not in Path(argv[0]).name:
         return None
     cwd = Path(spec.cwd)
     if spec.points:
@@ -220,23 +218,41 @@ def _references(path: Path, steps: int = 2) -> None:
 
 
 def _scan(cwd: Path, spec, outcome) -> int:
-    """Each point prepared and run as a coupled single point."""
-    from myrmidon.engines.mimic.batch import PREPARED_FILENAME
+    """Each point prepared and run as a coupled single point: its input, and its MM half's run
+    input on the scan's structure (what the job's prelude makes of each frame)."""
+    from myrmidon.engines.mimic.batch import PREPARED_FILENAME, RUN_INPUT, RUN_TPR, point_name
     from myrmidon.execution.backend import JobSpec
 
+    params = json.loads(Path(spec.prelude[-1]).read_text()) if spec.prelude else {}
+    by_point = {point_name(f): f for f in params.get("frames", [])}
     frames = []
     for point in spec.points:
         work = cwd / point
         work.mkdir(parents=True, exist_ok=True)
-        text = "&CPMD\nMIMIC\nFORCE_MATCHING\nMAXSTEP\n 1\n&END\n"
-        (work / "frame.inp").write_text(text)
-        _coupled(work, work / "frame.inp", JobSpec(
+        (work / RUN_INPUT).write_text("&CPMD\nMIMIC\nFORCE_MATCHING\nMAXSTEP\n 1\n&END\n")
+        if params.get("structure"):
+            _run_input_on(work / RUN_TPR, Path(params["structure"]))
+        _coupled(work, work / RUN_INPUT, JobSpec(
             argv=spec.argv, cwd=work, stdout=spec.stdout, stderr=spec.stderr,
             coupled=spec.coupled), outcome)
-        frames.append({"index": int(point.lstrip("f")), "prepared": True})
+        frames.append({"index": by_point.get(point, point), "prepared": True})
     (cwd / PREPARED_FILENAME).write_text(json.dumps({"frames": frames}, indent=1) + "\n")
     _mark(cwd / PREPARED_FILENAME)
     return 0 if frames else 1
+
+
+def _run_input_on(tpr: Path, structure: Path) -> None:
+    """A run input standing for one compiled on ``structure``, its facts beside it as a
+    compile writes them, so the MM half's files hold the system's atoms."""
+    import MDAnalysis as mda
+
+    from myrmidon.engines.gromacs.run import sha256_cached, write_sidecar
+
+    tpr.write_text("simulated run input\n")
+    write_sidecar(tpr, **SYNTHETIC, run_input={
+        "sha256": sha256_cached(tpr), "nsteps": "0", "dt": "0.001", "init-step": "0",
+        "integrator": "md", "natoms": str(len(mda.Universe(str(structure)).atoms)),
+        "structure": str(structure)})
 
 
 #: what the fit leaves beside its fitted molecule

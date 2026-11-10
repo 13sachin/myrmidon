@@ -8,7 +8,7 @@ import pytest
 from myrmidon.core.observation import JobState
 from myrmidon.engines.gromacs.collect import collect_run
 from myrmidon.engines.gromacs.parse import run_facts
-from myrmidon.engines.gromacs.run import _write_sidecar, sha256_cached
+from myrmidon.engines.gromacs.run import sha256_cached, write_sidecar
 from myrmidon.engines.gromacs.simulated import simulate
 from myrmidon.execution.backend import JobSpec
 from myrmidon.execution.jobstore import JobRecord
@@ -22,7 +22,7 @@ def _run_input(stage: Path, integrator="md", nsteps=5000) -> Path:
     """A run input and what its compile stated: acetone in water, 10 ps."""
     tpr = stage / "nvt.tpr"
     tpr.write_bytes(b"run input")
-    _write_sidecar(tpr, run_input={
+    write_sidecar(tpr, run_input={
         "sha256": sha256_cached(tpr), "nsteps": str(nsteps), "dt": "0.002", "init-step": "0",
         "integrator": integrator, "natoms": "1528", "structure": str(ACETONE),
         "nstxout-compressed": "500", "nstenergy": "500"})
@@ -89,7 +89,7 @@ def test_a_run_stopped_at_its_walltime_is_told_how_to_go_on(ws_ctx, stage):
 
 
 def test_a_failed_run_leaves_the_engines_own_log(ws_ctx, stage):
-    crashed = FIXTURES / "gromacs" / "mdrun_em_completed.log"
+    crashed = FIXTURES / "gromacs" / "mdrun_settle_crash.log"
     code = simulate(_job(stage), Failed(crashed))
     failed = _collected(ws_ctx, _job(stage), JobState.FAILED, code)
     assert (code, failed.ok, failed.log_tail.strip().splitlines()[-1]) == (
@@ -112,3 +112,17 @@ def test_a_minimisation_leaves_its_structure_and_a_converged_log(ws_ctx):
 
 def test_a_job_that_is_no_mdrun_is_not_this_writers(stage):
     assert simulate(JobSpec(argv=["cpmd.x", "run.inp"], cwd=stage), Completed()) is None
+
+
+def test_a_run_input_named_relative_to_where_the_job_runs_is_read(stage):
+    simulate(JobSpec(argv=["gmx", "mdrun", "-s", "nvt.tpr", "-deffnm", "nvt"], cwd=stage),
+             Completed())
+    assert run_facts((stage / "nvt.log").read_text()).get("atoms") == 1528
+
+
+def test_a_minimisation_stopped_at_its_walltime_is_not_converged(ws_ctx):
+    stage = ws_ctx.workspace.stage("em")
+    _run_input(stage, integrator="steep", nsteps=500)
+    code = simulate(_job(stage), TimedOut(0.5))
+    assert (code, run_facts((stage / "nvt.log").read_text()).get("minimisation_converged")) \
+        == (1, None)

@@ -346,7 +346,7 @@ def planted_system(ctx, manifest=None, topology: str = FOUR_ATOMS_TOP,
     from myrmidon.core.manifest import write_atomically
     from myrmidon.engines.facts import data_dir_of, manifest_location
     from myrmidon.engines.gromacs.manifest import stamped
-    from myrmidon.engines.gromacs.run import _write_sidecar, sha256_cached
+    from myrmidon.engines.gromacs.run import sha256_cached, write_sidecar
 
     ws = ctx.workspace
     where = ws.stage(stage)
@@ -358,7 +358,7 @@ def planted_system(ctx, manifest=None, topology: str = FOUR_ATOMS_TOP,
     if run_input is not None:
         files["tpr"] = where / "run.tpr"
         files["tpr"].write_bytes(b"run input")
-        _write_sidecar(files["tpr"], run_input={"sha256": sha256_cached(files["tpr"]),
+        write_sidecar(files["tpr"], run_input={"sha256": sha256_cached(files["tpr"]),
                                                 **run_input})
     return {kind: ws.relpath(path) for kind, path in files.items()}
 

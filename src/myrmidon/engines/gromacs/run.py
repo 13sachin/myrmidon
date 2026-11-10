@@ -184,7 +184,7 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
                             message=first[0].message if first
                             else f"grompp exited {proc.returncode}", hint=hint),
         )
-    _write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, structure, mdp))
+    write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, structure, mdp))
     return Observation(
         ok=True,
         summary=f"Run input written: {ctx.workspace.relpath(tpr)}"
@@ -247,7 +247,7 @@ def _held_to_manifest(ctx: ToolContext, out: Observation, tpr: Path, pp: Path,
                                          system.get("restrained"))
     record = {"written_by": "stage_prepare", "preprocessed": ctx.workspace.relpath(pp),
               **record}
-    sidecar = _write_sidecar(tpr, **record)
+    sidecar = write_sidecar(tpr, **record)
     out.artifacts.append(ArtifactRef.from_path(sidecar, "provenance", root=ctx.workspace.root))
     if refused:
         code = "RUN_INPUT_LAYOUT" if record["layout"] != "verified" else "RESTRAINT_COVERAGE"
@@ -283,7 +283,7 @@ def _sidecar(tpr: Path) -> Path:
     return tpr.with_name(tpr.name + ".myrmidon.json")
 
 
-def _write_sidecar(tpr: Path, **fields) -> Path:
+def write_sidecar(tpr: Path, **fields) -> Path:
     """``fields`` written into the run input's sidecar, beside what it already holds."""
     sidecar = _sidecar(tpr)
     try:
@@ -399,12 +399,11 @@ _CPT_OUTPUT_RE = re.compile(r"output filename\s*=\s*(\S+)")
 def checkpoint_output_names(ctx: ToolContext, cpt) -> list[str]:
     """The output file names recorded in a checkpoint (``gmx dump -cp``) —
     what mdrun -append will compare VERBATIM against its own -deffnm expansion."""
-    try:  # a simulated run's checkpoint states its outputs in its sidecar
-        held = json.loads(cpt.with_name(cpt.name + ".myrmidon.json").read_text())
-        if held.get("synthetic"):
-            return list(held["outputs"])
-    except (OSError, ValueError):
-        pass
+    from myrmidon.engines.synthetic import written
+
+    held = written(cpt)  # a simulated run's checkpoint states its outputs beside it
+    if held is not None:
+        return list(held["outputs"])
     proc = run_gmx(ctx, ["dump", "-cp", str(cpt)], cwd=cpt.parent)
     return _CPT_OUTPUT_RE.findall(proc.stdout)
 
@@ -588,7 +587,7 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         if "nsteps" in held and "dt" in held:  # the extension carries the run on: its
             # length is the parent's and more
             more = round(request.extend_ps / float(held["dt"])) if request.extend_ps else 0
-            _write_sidecar(extended, run_input={**held, "sha256": sha256_cached(extended),
+            write_sidecar(extended, run_input={**held, "sha256": sha256_cached(extended),
                                                 "nsteps": str(int(held["nsteps"]) + more)})
         argv = [gmx_bin(ctx), "mdrun", "-s", str(extended), "-cpi", str(inputs["checkpoint"]),
                 "-deffnm", name, "-append"]

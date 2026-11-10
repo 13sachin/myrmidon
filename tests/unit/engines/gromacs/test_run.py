@@ -8,12 +8,12 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.gromacs.run import (
     TPR_FIELDS,
-    _write_sidecar,
     compiled_facts,
     grompp,
     grompp_errors,
     grompp_warnings,
     tpr_facts,
+    write_sidecar,
 )
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
@@ -72,7 +72,7 @@ def _compiled(tmp_path: Path) -> Path:
     tpr.write_bytes(b"compiled")
     mdout = tmp_path / "mdout.mdp"
     mdout.write_text("integrator = md\nnsteps = 500\ndt = 0.002\ninit-step = 0\n")
-    _write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, ACETONE / "acetone_equilibrated.gro"))
+    write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, ACETONE / "acetone_equilibrated.gro"))
     return tpr
 
 
