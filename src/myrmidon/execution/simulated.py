@@ -104,18 +104,52 @@ class SimulatedBackend(ExecutionBackend):
     def submit(self, spec: JobSpec) -> str:
         Path(spec.cwd).mkdir(parents=True, exist_ok=True)
         handle = f"sim-{os.getpid()}-{next(self._counter)}"
-        self._write(handle, spec, {"state": JobState.QUEUED.value})
+        self._write(handle, spec, {"state": JobState.QUEUED.value,
+                                   "spec": spec.model_dump(mode="json")})
         return handle
 
+    def dep_for(self, spec: JobSpec, handle: str) -> ChainDep:
+        return ChainDep(handle=handle, exit_sentinel=self._state_file(handle, spec))
+
     def submit_with_deps(self, spec: JobSpec, deps: list[ChainDep], mode: str = "ok") -> str:
-        return self.submit(spec)
+        """Queued until each of ``deps`` has landed, as a scheduler holds it; with ``ok``,
+        cancelled when one of them did not complete."""
+        handle = self.submit(spec)
+        state = self._read(handle, spec)
+        state.update(after=[str(d.exit_sentinel) for d in deps], mode=mode)
+        self._write(handle, spec, state)
+        return handle
+
+    def _waiting(self, state: dict) -> JobState | None:
+        """QUEUED while a job this one waits on has not landed (each moved on as a scheduler
+        would), CANCELLED when an ``ok`` dependency did not complete, None when it may
+        start."""
+        ended = []
+        for path in state.get("after", []):
+            before = json.loads(Path(path).read_text())
+            held = JobSpec.model_validate(before["spec"])
+            landed = self.poll(Path(path).name.split(".")[1], held).state
+            if not landed.terminal:
+                return JobState.QUEUED
+            ended.append(landed)
+        if state.get("mode", "ok") == "ok" and any(s is not JobState.COMPLETED for s in ended):
+            return JobState.CANCELLED
+        return None
 
     def poll(self, handle: str, spec: JobSpec) -> JobStatus:
         state = self._read(handle, spec)
-        current = JobState(state.get("state", JobState.QUEUED.value))
-        if current is JobState.QUEUED:  # it starts: the node hashes what it reads
+        if not state:  # a job this backend never booked: no scheduler here holds it
+            return JobStatus(state=JobState.UNKNOWN, detail="no simulated job by this handle")
+        current = JobState(state["state"])
+        if current is JobState.QUEUED:
+            held = self._waiting(state)
+            if held is not None:
+                if held is JobState.CANCELLED:
+                    self._write(handle, spec, {**state, "state": held.value})
+                return JobStatus(state=held)
+            # it starts: the node hashes what it reads
             receipt.started(spec.receipt, spec.receipt_inputs, Path(spec.cwd), _now())
-            self._write(handle, spec, {"state": JobState.RUNNING.value})
+            self._write(handle, spec, {**state, "state": JobState.RUNNING.value})
             return JobStatus(state=JobState.RUNNING)
         if current is JobState.RUNNING:
             outcome = self.outcomes(spec)
@@ -123,7 +157,7 @@ class SimulatedBackend(ExecutionBackend):
             receipt.finished(spec.receipt, spec.receipt_inputs, handle, _now(), code)
             landed = (JobState.TIMEOUT if isinstance(outcome, TimedOut)
                       else JobState.COMPLETED if code == 0 else JobState.FAILED)
-            state = {"state": landed.value, "exit_code": code}
+            state = {**state, "state": landed.value, "exit_code": code}
             self._write(handle, spec, state)
         return JobStatus(state=JobState(state["state"]), exit_code=state.get("exit_code"),
                          detail=state.get("detail"))
@@ -137,9 +171,8 @@ class SimulatedBackend(ExecutionBackend):
 
     def cancel(self, handle: str, spec: JobSpec) -> None:
         state = self._read(handle, spec)
-        if JobState(state.get("state", JobState.QUEUED.value)) in (JobState.QUEUED,
-                                                                    JobState.RUNNING):
-            self._write(handle, spec, {"state": JobState.CANCELLED.value})
+        if state and JobState(state["state"]) in (JobState.QUEUED, JobState.RUNNING):
+            self._write(handle, spec, {**state, "state": JobState.CANCELLED.value})
 
     def usage(self, handle: str, spec: JobSpec) -> float | None:
         return 0.0

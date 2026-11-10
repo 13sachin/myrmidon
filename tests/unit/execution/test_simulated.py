@@ -66,3 +66,40 @@ def test_a_job_no_engine_here_writes_is_said_when_it_lands(tmp_path):
     backend.poll(handle, spec)
     with pytest.raises(ValueError):
         backend.poll(handle, spec)
+
+
+def test_a_job_this_backend_never_booked_is_left_alone(tmp_path):
+    """A scheduler's job met by a session that simulates: unknown here, and nothing is
+    written beside it."""
+    spec = _job(tmp_path)
+    backend = SimulatedBackend(writers=[_wrote])
+    states = _states(backend, "4242", spec)
+    backend.cancel("4242", spec)
+    assert (states, list(tmp_path.iterdir())) == ([JobState.UNKNOWN] * 3, [])
+
+
+def _chained(tmp_path, first_outcome, mode="ok"):
+    """A job, and one submitted to start after it; the second polled until it settles."""
+    first_dir, then_dir = tmp_path / "first", tmp_path / "then"
+    first, then = JobSpec(argv=["engine"], cwd=first_dir), JobSpec(argv=["engine"], cwd=then_dir)
+    backend = SimulatedBackend(lambda spec: first_outcome if spec.cwd == first_dir
+                               else Completed(), writers=[_wrote])
+    handle = backend.submit(first)
+    after = backend.submit_with_deps(then, [backend.dep_for(first, handle)], mode=mode)
+    return _states(backend, after, then, 4)
+
+
+def test_a_chained_job_starts_only_after_its_dependency_completed(tmp_path):
+    """The second's polls move the first on, as a scheduler runs it: queued while the first
+    runs, started once it has landed."""
+    assert _chained(tmp_path, Completed()) == [
+        JobState.QUEUED, JobState.RUNNING, JobState.COMPLETED, JobState.COMPLETED]
+
+
+# (how the dependency ended, what the chain asks of it, how the chained job ends)
+@pytest.mark.parametrize("outcome,mode,ends", [
+    (Failed(Path("run.log")), "ok", JobState.CANCELLED),
+    (Failed(Path("run.log")), "any", JobState.COMPLETED)])
+def test_a_chained_job_after_a_failure_runs_only_when_its_chain_allows(tmp_path, outcome, mode,
+                                                                       ends):
+    assert _chained(tmp_path, outcome, mode)[-1] is ends
