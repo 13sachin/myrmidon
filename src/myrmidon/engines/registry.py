@@ -222,8 +222,8 @@ class EngineAdapter:
     #: (ws, stages, decisions, the stage selected for) -> what the latest partition left open
     #: of the region's chemistry, as questions for the researcher
     region_questions: Callable[..., list] | None = None
-    #: (a manifest, the restraint requests (label, atoms asked or None, target's atoms), a
-    #: stated force constant) -> the switches and generated rows that hold exactly them
+    #: (a manifest, the restraint requests: (label, atoms asked or None, target's atoms, the
+    #: force constant stated or None)) -> the switches and generated rows that hold exactly them
     restraint_plan: Callable[..., object] | None = None
     #: (topology, include search paths, the plan, the stage directory, name) -> ([a topology
     #: derived to include the plan's generated rows, the files of those rows], why none)
