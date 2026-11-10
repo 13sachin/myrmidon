@@ -487,7 +487,11 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         res.engine_defaults = f"{catalog.engine}-{catalog.version}"
     except Exception:  # noqa: BLE001
         catalog = None
-    restrained = restraint_key(view.get("restraints") or [], mandate.schema_version)
+    # a target a lock names alone is the stage's own restraint of it, as the lock holds it
+    named = mandate.method.stage(view.get("name"))
+    own = {r.target: r for r in (named.restraints if named is not None else [])}
+    restrained = restraint_key([own.get(r, r) if isinstance(r, str) else r
+                                for r in view.get("restraints") or []], mandate.schema_version)
     name = view.get("name", "*")
 
     def place(key: str, value: Any, origin: str) -> None:

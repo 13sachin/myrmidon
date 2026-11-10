@@ -151,7 +151,8 @@ def test_a_stage_compiles_from_the_mandate_and_is_held_to_its_locks(
 # (what the stage restrains, the define its file holds, how many atoms its run input
 # restrains, whether rows were generated for it). The switches the manifest verified hold
 # exactly what is asked; atoms none holds get rows of their own, in a topology derived beside
-# the stage; the compile's own preprocessing is held to the request, atom by atom.
+# the stage; the compile's own preprocessing is held to the request, atom by atom, and a lock
+# naming the targets alone holds the stage's restraints as it states them.
 RESTRAINED = [
     (["protein", "ligand"], "-DPOSRES -DPOSRES_LIG", 4, False),
     ([{"target": "ligand", "atoms": "all"}], "-DPOSRES_LIG", 2, False),
@@ -165,7 +166,9 @@ RESTRAINED = [
 def test_a_stage_holds_exactly_the_atoms_its_restraints_ask(ws_ctx, complex_system,
                                                             restraints, define, held, generated):
     stages = [STAGES[0], {**STAGES[1], "restraints": restraints}]
-    _approved(ws_ctx, complex_system, stages=stages, decisions_yours=[])
+    targets = [r if isinstance(r, str) else r["target"] for r in restraints]
+    _approved(ws_ctx, complex_system, stages=stages, decisions_yours=[
+        {"said": "held as asked", "locks": {"nvt.restraints": targets}}])
     prepared, tpr = _run_input(ws_ctx, complex_system, {"stage": "nvt"}, "nvt")
     assert prepared.values["mdp"]["define"] == define
     record = json.loads(ws_ctx.workspace.resolve(tpr + ".myrmidon.json").read_text())
