@@ -1,0 +1,5 @@
+; position restraints for NA of Acetate anion in TIP3P water with one Na+ counter-ion
+
+[ position_restraints ]
+;  i funct       fcx        fcy        fcz
+  68    1       1000       1000       1000

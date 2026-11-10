@@ -84,6 +84,18 @@ class MakeNdxParams(BaseModel):
         return commands
 
 
+def _listed_groups(ctx: ToolContext, source: list[str], stage: Path, name: str
+                   ) -> list[tuple[str, list[int]]]:
+    """The groups GROMACS offers for ``source`` (``-f`` and, given, ``-n``), with their
+    atoms: the index make_ndx writes when told nothing but q; none when it writes none."""
+    probe = stage / f".{name}.groups.ndx"
+    probe.unlink(missing_ok=True)
+    listed = run_gmx(ctx, ["make_ndx", *source, "-o", str(probe)], cwd=stage, stdin="q\n")
+    groups = ndx_groups(probe.read_text()) if listed.returncode == 0 and probe.exists() else []
+    probe.unlink(missing_ok=True)
+    return groups
+
+
 @tool(
     "gmx_make_ndx",
     description="Build an index (.ndx) of atom groups with gmx make_ndx, for tc-grps, "
@@ -98,17 +110,14 @@ class MakeNdxParams(BaseModel):
 def gmx_make_ndx(ctx: ToolContext, params: MakeNdxParams) -> Observation:
     stage = ctx.workspace.stage(params.stage)
     out = stage_output(stage, params.output)
-    args = ["make_ndx", "-f", str(resolve_in_ws(ctx, params.structure)), "-o", str(out)]
+    source = ["-f", str(resolve_in_ws(ctx, params.structure))]
     if params.index:
-        args += ["-n", str(resolve_in_ws(ctx, params.index))]
+        source += ["-n", str(resolve_in_ws(ctx, params.index))]
+    args = ["make_ndx", *source, "-o", str(out)]
     commands, resolved = params.commands, []
     if any('"' in c for c in commands):  # the groups a quoted name could mean, as listed
-        probe = stage / f".{out.name}.groups.ndx"
-        probe.unlink(missing_ok=True)
-        listed = run_gmx(ctx, [*args[:4], str(probe), *args[5:]], cwd=stage, stdin="q\n")
-        if listed.returncode == 0 and probe.exists():
-            commands, resolved = resolve_repeated_names(commands, ndx_groups(probe.read_text()))
-        probe.unlink(missing_ok=True)
+        commands, resolved = resolve_repeated_names(
+            commands, _listed_groups(ctx, source, stage, out.name))
     proc = run_gmx(ctx, args, cwd=stage, stdin="\n".join([*commands, "q"]) + "\n")
     command = list(proc.args)
     if proc.returncode != 0 or not out.exists():
@@ -213,11 +222,16 @@ def gmx_genrestr(ctx: ToolContext, params: GenrestrParams) -> Observation:
     stage = ctx.workspace.stage(params.stage)
     out = stage_output(stage, params.output)
     fc = [f"{v:g}" for v in params.force_constants]
-    args = ["genrestr", "-f", str(resolve_in_ws(ctx, params.structure)), "-o", str(out),
-            "-fc", *fc]
+    source = ["-f", str(resolve_in_ws(ctx, params.structure))]
     if params.index:
-        args += ["-n", str(resolve_in_ws(ctx, params.index))]
-    proc = run_gmx(ctx, args, cwd=stage, stdin=params.group + "\n")
+        source += ["-n", str(resolve_in_ws(ctx, params.index))]
+    group, resolved = params.group, []
+    if not group.strip().isdigit():  # a name GROMACS lists twice for one set of atoms
+        (quoted,), resolved = resolve_repeated_names(
+            [f'"{group}"'], _listed_groups(ctx, source, stage, out.name))
+        group = quoted if resolved else group
+    args = ["genrestr", *source[:2], "-o", str(out), "-fc", *fc, *source[2:]]
+    proc = run_gmx(ctx, args, cwd=stage, stdin=group + "\n")
     command = list(proc.args)
     if proc.returncode != 0 or not out.exists():
         text = proc.stdout + "\n" + proc.stderr
@@ -273,7 +287,7 @@ def gmx_genrestr(ctx: ToolContext, params: GenrestrParams) -> Observation:
             molecule=name,
             **base,
         )
-    warnings = []
+    warnings = [Finding(id="NDX_NAME_RESOLVED", message="; ".join(resolved))] if resolved else []
     if where is None:
         warnings.append(Finding(
             id="GENRESTR_LAYOUT_UNKNOWN",

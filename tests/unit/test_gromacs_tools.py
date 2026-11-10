@@ -131,65 +131,6 @@ def test_a_restrained_run_input_holds_atoms_at_its_structure(ws_ctx, monkeypatch
 GMX_FIXTURES = __import__("pathlib").Path(__file__).parents[1] / "fixtures" / "gromacs"
 
 
-def _moltype(name, n):
-    rows = "".join(f"{i} X 1 {name} A{i} {i} 0.0 1.0\n" for i in range(1, n + 1))
-    return f"[ moleculetype ]\n{name} 3\n[ atoms ]\n{rows}\n"
-
-
-#: the trimmed systems' topologies: a protein first, and an anion first with its ion last
-TOPOLOGIES = {
-    "trpcage_water.gro": _moltype("Protein_chain_A", 304) + _moltype("SOL", 3)
-    + "[ system ]\nx\n[ molecules ]\nProtein_chain_A 1\nSOL 10\n",
-    "acetate_water.gro": _moltype("OAC", 7) + _moltype("SOL", 3) + _moltype("NA", 1)
-    + "[ system ]\nx\n[ molecules ]\nOAC 1\nSOL 20\nNA 1\n",
-    "unreadable": '#include "elsewhere.itp"\n' + _moltype("SOL", 3)
-    + "[ system ]\nx\n[ molecules ]\nProtein_chain_A 1\nSOL 10\n",
-    "water_unreadable": _moltype("Protein_chain_A", 304) + '#include "elsewhere.itp"\n'
-    + "[ system ]\nx\n[ molecules ]\nProtein_chain_A 1\nSOL 10\n",
-}
-
-# (structure, topology, group, the finding it is refused or warned on, the moleculetype
-# reported). Restraints are numbered within their molecule: from 1 only for the first one.
-GENRESTR = [
-    ("trpcage_water.gro", "trpcage_water.gro", "Protein", None, "Protein_chain_A"),
-    ("trpcage_water.gro", "trpcage_water.gro", "C-alpha", None, "Protein_chain_A"),
-    ("acetate_water.gro", "acetate_water.gro", "OAC", None, "OAC"),
-    ("acetate_water.gro", "acetate_water.gro", "NA", "GENRESTR_NOT_MOLECULE_NUMBERING", "NA"),
-    ("acetate_water.gro", "acetate_water.gro", "non-Water", "GENRESTR_SPANS_MOLECULES", None),
-    ("trpcage_water.gro", "trpcage_water.gro", "SOL", "GENRESTR_SPANS_MOLECULES", None),
-    ("trpcage_water.gro", "unreadable", "SOL", "GENRESTR_LAYOUT_UNKNOWN", None),
-    ("trpcage_water.gro", "water_unreadable", "Protein", None, "Protein_chain_A"),
-]
-
-
-@pytest.mark.parametrize(("structure", "topology", "group", "finding", "molecule"), GENRESTR)
-def test_restraints_are_numbered_from_their_molecule(
-        ws_ctx, structure, topology, group, finding, molecule):
-    ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    (stage / "conf.gro").write_text((GMX_FIXTURES / structure).read_text())
-    (stage / "topol.top").write_text(TOPOLOGIES[topology])
-    obs = REGISTRY.call("gmx_genrestr", ws_ctx, {
-        "structure": ws.relpath(stage / "conf.gro"), "topology": ws.relpath(stage / "topol.top"),
-        "group": group, "force_constants": [1000, 1000, 1000]})
-    found = {w.id for w in obs.findings}
-    assert (finding in found) if finding else not found, obs.summary
-    assert obs.ok is (finding in (None, "GENRESTR_LAYOUT_UNKNOWN"))
-    assert obs.molecule == molecule
-
-
-def test_a_group_genrestr_does_not_have_comes_back_with_the_ones_it_has(ws_ctx):
-    ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    (stage / "conf.gro").write_text((GMX_FIXTURES / "acetate_water.gro").read_text())
-    (stage / "topol.top").write_text(TOPOLOGIES["acetate_water.gro"])
-    obs = REGISTRY.call("gmx_genrestr", ws_ctx, {
-        "structure": ws.relpath(stage / "conf.gro"), "topology": ws.relpath(stage / "topol.top"),
-        "group": "LIG", "force_constants": [1000, 1000, 1000]})
-    assert not obs.ok
-    assert "OAC" in {g.name for g in obs.available_groups}
-
-
 LIGAND_FIXTURES = GMX_FIXTURES.parent / "ligand"
 
 # (selection parameters, the finding it is refused on, fields of the selection). A

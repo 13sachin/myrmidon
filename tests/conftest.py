@@ -91,7 +91,8 @@ class EngineStub:
     def answer(self, engine: str, subcommand: str | None = None, *, stdout: str = "",
                stderr: str = "", returncode: int = 0, writes: dict[str, Path] | None = None):
         """How ``engine subcommand`` answers (None: any subcommand); ``writes`` maps a flag
-        (``-o``) to the fixture copied to the path that follows it."""
+        (``-o``) to the fixture copied to the path that follows it, or a path relative to the
+        call's directory (``JZ4.acpype/JZ4_GMX.itp``) to the fixture copied there."""
         self.answers[(engine, subcommand)] = (Completed([], returncode, stdout, stderr),
                                               writes or {})
 
@@ -102,9 +103,11 @@ class EngineStub:
         if found is None:
             raise AssertionError(f"the test gave no answer for {engine} {sub}")
         done, writes = found
-        for flag, fixture in writes.items():
-            target = Path(argv[argv.index(flag) + 1])
-            shutil.copy(fixture, target if target.is_absolute() else cwd / target)
+        for where, fixture in writes.items():
+            target = Path(argv[argv.index(where) + 1] if where.startswith("-") else where)
+            target = target if target.is_absolute() else cwd / target
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(fixture, target)
         return Completed(list(argv), done.returncode, done.stdout, done.stderr)
 
     def argv(self, engine: str, subcommand: str) -> list[list[str]]:

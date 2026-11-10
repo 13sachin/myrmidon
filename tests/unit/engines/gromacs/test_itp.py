@@ -1,6 +1,8 @@
 from pathlib import Path
 
-from myrmidon.engines.gromacs.itp import molecule_layout
+import pytest
+
+from myrmidon.engines.gromacs.itp import molecule_layout, molecule_of
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
@@ -8,3 +10,37 @@ GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 def test_a_preprocessed_topology_lays_out_each_molecule_with_its_count_and_atoms():
     text = (GMX / "grompp_pp_trpcage_posres.top").read_text()
     assert molecule_layout(text) == [("Protein_chain_A", 1, 304), ("SOL", 1876, 3), ("CL", 1, 1)]
+
+
+def _moltype(name, n):
+    rows = "".join(f"{i} X 1 {name} A{i} {i} 0.0 1.0\n" for i in range(1, n + 1))
+    return f"[ moleculetype ]\n{name} 3\n[ atoms ]\n{rows}\n"
+
+
+#: a protein of 304 atoms and ten waters; an anion first, water, and its ion last
+PROTEIN = (_moltype("Protein_chain_A", 304) + _moltype("SOL", 3)
+           + "[ system ]\nx\n[ molecules ]\nProtein_chain_A 1\nSOL 10\n")
+ANION = (_moltype("OAC", 7) + _moltype("SOL", 3) + _moltype("NA", 1)
+         + "[ system ]\nx\n[ molecules ]\nOAC 1\nSOL 20\nNA 1\n")
+
+# (a topology, atoms numbered over the whole structure, where they sit): one copy of one
+# molecule and its first atom; "spans" across molecules or copies; None when a molecule before
+# them has no definition read
+PLACED = [
+    (PROTEIN, list(range(1, 305)), ("Protein_chain_A", 1)),
+    (PROTEIN, [2, 30, 300], ("Protein_chain_A", 1)),
+    (ANION, list(range(1, 8)), ("OAC", 1)),
+    (ANION, [68], ("NA", 68)),
+    (ANION, [*range(1, 8), 68], "spans"),
+    (PROTEIN, list(range(305, 335)), "spans"),
+    ('#include "elsewhere.itp"\n' + _moltype("SOL", 3)
+     + "[ system ]\nx\n[ molecules ]\nProtein_chain_A 1\nSOL 10\n", list(range(305, 335)), None),
+    (_moltype("Protein_chain_A", 304) + '#include "elsewhere.itp"\n'
+     + "[ system ]\nx\n[ molecules ]\nProtein_chain_A 1\nSOL 10\n", list(range(1, 305)),
+     ("Protein_chain_A", 1)),
+]
+
+
+@pytest.mark.parametrize("top,atoms,where", PLACED)
+def test_atoms_are_placed_in_the_molecule_and_copy_that_holds_them(top, atoms, where):
+    assert molecule_of(molecule_layout(top), atoms) == where
