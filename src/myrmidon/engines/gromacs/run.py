@@ -582,7 +582,8 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         if converted.returncode != 0 or not extended.exists():
             raise ValueError(f"convert-tpr failed (exit {converted.returncode}): "
                              f"{converted.stderr[-400:]}")
-        if held:  # the extension carries the run on: its length is the parent's and more
+        if "nsteps" in held and "dt" in held:  # the extension carries the run on: its
+            # length is the parent's and more
             more = round(request.extend_ps / float(held["dt"])) if request.extend_ps else 0
             _write_sidecar(extended, run_input={**held, "sha256": sha256_cached(extended),
                                                 "nsteps": str(int(held["nsteps"]) + more)})
