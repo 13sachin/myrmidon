@@ -6,11 +6,16 @@ proposes on their behalf, the deliverables, the cost and its ceiling, and what t
 do without them. The researcher reads it rendered as sentences (:func:`render`) and approves
 it once; the submission gate reads the same file afterwards.
 
-Its digest covers the file without the digest and the current contents of every file in
-``system.files``: an edited mandate, or a replaced system file, is a different mandate, and
-an approval given for the old digest does not hold for it. An approval is a ledger event
-(``mandate_approve``) recorded by the researcher's own act — `myrmidon approve`, a client's
-dialog, Hermes's `/approve` — never by a tool the model is handed.
+Its digest covers the file without the digest, the current contents of every file in
+``system.files`` and of every file it pins (``system.manifest``, the resolved selections in
+``system.resolved``): an edited mandate, a replaced system file or a pinned file whose bytes
+changed is a different mandate, and an approval given for the old digest does not hold for
+it. A schema 3 mandate names the system's parts by the ids its manifest gives them
+(components, groups) and by the selections it defines; a schema 1 or 2 file states its
+``subsystems`` in the topology's vocabulary and keeps the digest it was approved with. An
+approval is a ledger event (``mandate_approve``) recorded by the researcher's own act —
+`myrmidon approve`, a client's dialog, Hermes's `/approve` — never by a tool the model is
+handed.
 
 Nothing here knows an engine: a file's kind is the contracts' (core/contracts.py), and a
 decision's keys are spelled as the target that reads them spells them.
@@ -25,9 +30,18 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, WithJsonSchema, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+    model_validator,
+)
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.validation import Finding
 
@@ -38,6 +52,10 @@ MANDATE_ROLE = "mandate"
 #: where every revision written is kept, by revision and digest
 ARCHIVE_DIR = "mandates"
 MAX_QUESTIONS = 3
+#: the schema a mandate is written in: its parts named by the system's manifest
+SCHEMA = 3
+#: where a mandate's pinned manifest and resolved selections are kept, never overwritten
+PINNED_DIR = "system"
 
 
 def _as_list(value: Any) -> Any:
@@ -106,9 +124,9 @@ SubsystemKind = Literal["protein", "ligand", "nucleic", "membrane", "cofactor", 
 
 
 class Subsystem(_Strict):
-    """A named physical part of the system, in the topology's and the structure's own
-    vocabulary. ``kind`` is chemical only: which part is treated quantum mechanically is a
-    role a stage gives it (``qm_region``)."""
+    """A named physical part of the system as a schema 1 or 2 file states it, in the
+    topology's and the structure's own vocabulary; read as a selection of the system's
+    manifest (analysis/selection.py). ``kind`` is chemical only."""
 
     kind: SubsystemKind
     molecules: Words = Field(default_factory=list)  # moleculetype names
@@ -154,11 +172,34 @@ class Hamiltonian(_Strict):
         return data
 
 
+class Pin(_Strict):
+    """A file the mandate binds by its contents: its path in the study and the SHA-256 of
+    its bytes; a manifest's also by its payload digest (core/manifest.py)."""
+
+    path: str
+    sha256: str
+    digest: str = ""
+    #: what a selection's file holds, as the researcher reads it beside its name
+    atoms: int | None = None
+    charge: float | None = None
+
+
 class System(_Strict):
     description: str = ""
     files: list[SystemFile] = Field(default_factory=list)
+    #: a schema 1 or 2 file's parts; a schema 3 mandate names the manifest's
     subsystems: dict[str, Subsystem] = Field(default_factory=dict)
     hamiltonian: Hamiltonian = Field(default_factory=Hamiltonian)
+    #: the manifest every reference is resolved against, as approved
+    manifest: Pin | None = None
+    #: scientific subsets, as intent: name -> definition over components, groups, selections
+    selections: dict[str, SelectionDefinition] = Field(default_factory=dict)
+    #: every reference the mandate makes -> the file of the atoms it resolved to
+    resolved: dict[str, Pin] = Field(default_factory=dict)
+
+    def pins(self) -> list[Pin]:
+        """Every file the mandate binds by its contents besides its system files."""
+        return [*([self.manifest] if self.manifest else []), *self.resolved.values()]
 
 
 StageKind = Literal["minimize", "dynamics", "single_point", "parameter_fit"]
@@ -167,11 +208,13 @@ Ensemble = Literal["NVE", "NVT", "NPT"]
 
 
 class QMRegion(_Strict):
-    """The subsystems a stage treats quantum mechanically, with the region's chemistry."""
+    """The atoms a stage treats quantum mechanically — components, groups or selections
+    (a schema 2 file's ``subsystems``) — with the region's chemistry."""
 
-    subsystems: Words = Field(min_length=1)
-    #: unset, the sum of its whole subsystems' topology charges, which mandate_write proposes
-    #: with the topology as its source; a sum that is no integer is the researcher's to state
+    components: Words = Field(min_length=1, validation_alias=AliasChoices("components",
+                                                                          "subsystems"))
+    #: unset, the sum of its atoms' topology charges, which mandate_write proposes with the
+    #: topology as its source; a sum that is no integer is the researcher's to state
     charge: int | None = None
     #: unset, what the region's electrons decide, as the QM selection read them
     multiplicity: int | None = Field(default=None, ge=1)
@@ -201,6 +244,47 @@ class Converge(_Strict):
     reference: Any = None
 
 
+RestraintAtoms = Literal["all", "heavy", "backbone"]
+#: the atoms a restraint named by its target alone holds, as a schema 3 mandate writes it
+DEFAULT_RESTRAINED = "heavy"
+
+
+class Restraint(_Strict):
+    """Atoms held in place at their reference positions: those of ``target`` (a component,
+    a group or a selection) the atom filter keeps. ``atoms`` unset is a schema 2 file's
+    word: whatever the topology's restraint switches hold of the target."""
+
+    target: str
+    atoms: RestraintAtoms | None = None
+    #: the force constant of restraints generated where the system's switches hold none;
+    #: unset, the one the system's own switches agree on
+    k_kj_mol_nm2: float | None = Field(default=None, gt=0)
+
+
+def restraint_key(restraints: list, schema: int = SCHEMA) -> str:
+    """One stage's restraints as one key, whatever their order or spelling: what the
+    system's facts are read for (``ligand:heavy + protein:heavy``)."""
+    items = [r if isinstance(r, Restraint) else Restraint.model_validate(
+        r if isinstance(r, dict) else {"target": r}) for r in restraints]
+    return " + ".join(sorted(
+        f"{r.target}:{r.atoms or (DEFAULT_RESTRAINED if schema >= 3 else '')}"
+        + (f":{r.k_kj_mol_nm2:g}" if r.k_kj_mol_nm2 else "") for r in items))
+
+
+def _as_restraints(value: Any) -> Any:
+    """Restraints as a model may write them: targets as words, or ``{target, atoms}``."""
+    return [{"target": item} if isinstance(item, str) else item for item in _as_list(value)]
+
+
+Restraints = Annotated[list[Restraint], BeforeValidator(_as_restraints), WithJsonSchema(
+    {"anyOf": [{"type": "array", "items": {"anyOf": [
+        {"type": "string"},
+        {"type": "object", "properties": {"target": {"type": "string"}, "atoms": {
+            "enum": ["all", "heavy", "backbone"]}, "k_kj_mol_nm2": {"type": "number"}},
+         "required": ["target"]}]}},
+        {"type": "string"}, {"type": "null"}]})]
+
+
 class Stage(_Strict):
     """One physical transition of the system, in physical terms only; what an engine reads
     for it is compiled from these and the system (knowledge/stage.py)."""
@@ -216,7 +300,7 @@ class Stage(_Strict):
     pressure_bar: float | None = None
     duration_ps: float | None = Field(default=None, gt=0)
     steps: int | None = Field(default=None, ge=0)
-    restraints: Words = Field(default_factory=list)  # subsystems held in place
+    restraints: Restraints = Field(default_factory=list)  # what is held in place
     sampling_ps: float | None = Field(default=None, gt=0)
     qm_region: QMRegion | None = None
     scan: Scan | None = None
@@ -411,7 +495,7 @@ class Recovery(_Strict):
 class Mandate(_Strict):
     model_config = ConfigDict(populate_by_name=True)
 
-    schema_version: int = Field(default=2, alias="schema")
+    schema_version: int = Field(default=SCHEMA, alias="schema")
     question: str
     system: System = Field(default_factory=System)
     method: Method = Field(default_factory=Method)
@@ -425,6 +509,16 @@ class Mandate(_Strict):
     #: why this revision was written, when it revises an earlier one
     reason: str = ""
     digest: str = ""
+
+    @model_validator(mode="after")
+    def _restrained_atoms(self) -> Mandate:
+        """A schema 3 restraint named by its target alone holds its heavy atoms, written out;
+        a schema 2 file's word keeps what its topology's switches held."""
+        if self.schema_version >= 3:
+            for stage in self.method.stages:
+                stage.restraints = [r if r.atoms else r.model_copy(
+                    update={"atoms": DEFAULT_RESTRAINED}) for r in stage.restraints]
+        return self
 
     @model_validator(mode="after")
     def _parameter_sets(self) -> Mandate:
@@ -448,7 +542,17 @@ class Mandate(_Strict):
         field leaves unset is left out, so the file says only what was stated, and a
         mandate written before a field existed holds the digest it was approved with."""
         body = self.model_dump(mode="json", by_alias=True, exclude={"digest"})
-        if self.schema_version >= 2:
+        if self.schema_version >= 3:
+            return _pruned(body)
+        for key in ("manifest", "selections", "resolved"):
+            body["system"].pop(key, None)
+        if self.schema_version == 2:
+            # hashed as it was written: restraints as words, a region's subsystems
+            for stage in body["method"]["stages"]:
+                stage["restraints"] = [r["target"] for r in stage["restraints"]]
+                if stage.get("qm_region"):
+                    region = stage["qm_region"]
+                    stage["qm_region"] = {"subsystems": region.pop("components"), **region}
             return _pruned(body)
         # a schema 1 file is hashed as it was written then: every field, none of the later
         for f in body["system"]["files"]:
@@ -522,13 +626,25 @@ def holds(value, constraint) -> bool:
         return isinstance(value, dict) and all(holds(value.get(k), c)
                                                for k, c in constraint.items())
     if isinstance(value, list):
-        return isinstance(constraint, list) and sorted(map(str, value)) == sorted(
-            map(str, constraint))
+        return isinstance(constraint, list) and sorted(map(_item, value)) == sorted(
+            _item(c, value) for c in constraint)
     if isinstance(constraint, list):
         return any(holds(value, c) for c in constraint)
     if isinstance(value, int | float) and isinstance(constraint, int | float):
         return abs(value - constraint) <= 1e-9 * max(1.0, abs(constraint))
     return value == constraint
+
+
+def _item(item, among: list | None = None) -> str:
+    """A list item as a lock compares it: a restraint by its target, and by its atoms when
+    the lock states them (``[protein]`` holds a stage restraining protein's heavy atoms)."""
+    if isinstance(item, dict) and "target" in item:
+        return json.dumps({k: v for k, v in item.items() if v is not None}, sort_keys=True)
+    if among is not None and any(isinstance(v, dict) and "target" in v for v in among):
+        found = next((v for v in among if isinstance(v, dict) and v.get("target") == item),
+                     None)
+        return _item(found) if found is not None else str(item)
+    return str(item)
 
 
 def locks_on(mandate: Mandate, stage: str | None) -> list[tuple[str, Any, str]]:
@@ -602,11 +718,72 @@ def file_hash(ws, path: str) -> str | None:
 
 def compute_digest(ws, mandate: Mandate) -> str:
     """sha256 over the file without its digest and the current contents of every system
-    file, by their own hashes, in the order the file lists them."""
+    file and every pinned file, by their own hashes, in the order the file lists them."""
     h = hashlib.sha256(json.dumps(mandate.body(), sort_keys=True).encode())
     for f in mandate.system.files:
         h.update(f"\n{f.path}\0{file_hash(ws, f.path) or 'missing'}".encode())
+    for pin in mandate.system.pins():
+        h.update(f"\n{pin.path}\0{file_hash(ws, pin.path) or 'missing'}".encode())
     return h.hexdigest()
+
+
+def pinned_changes(ws, mandate: Mandate) -> list[str]:
+    """Each pinned file whose bytes are not the ones the mandate binds, or that is gone."""
+    return [pin.path for pin in mandate.system.pins() if file_hash(ws, pin.path) != pin.sha256]
+
+
+def pinned_manifest(ws, mandate: Mandate) -> Manifest | None:
+    """The manifest the mandate pins, read only when its bytes and its payload are the
+    ones pinned; None otherwise, or when it pins none."""
+    pin = mandate.system.manifest
+    if pin is None or file_hash(ws, pin.path) != pin.sha256:
+        return None
+    found = read_manifest(_file(ws, pin.path))
+    return found if found is not None and found.digest == pin.digest else None
+
+
+def pinned_selection(ws, mandate: Mandate, reference: str) -> ResolvedSelection | None:
+    """The atoms a reference the mandate makes resolved to, read only when the file's
+    bytes are the ones pinned; None otherwise, or when it pins none for it."""
+    pin = mandate.system.resolved.get(reference)
+    if pin is None or file_hash(ws, pin.path) != pin.sha256:
+        return None
+    try:
+        return ResolvedSelection.model_validate_json(_file(ws, pin.path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def pin_file(ws, name: str, content: bytes) -> Pin:
+    """``content`` kept under the study's ``system/`` as ``name``, written once: a file
+    there of the same name is never overwritten, and one whose bytes differ is kept apart."""
+    sha = hashlib.sha256(content).hexdigest()
+    where = ws.root / PINNED_DIR
+    where.mkdir(exist_ok=True)
+    path = where / name
+    if path.is_file() and sha256_cached(path) != sha:
+        path = where / f"{sha[:16]}-{name}"
+    if not path.is_file():
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.write_bytes(content)
+        tmp.replace(path)
+    return Pin(path=ws.relpath(path), sha256=sha)
+
+
+def pin_manifest(ws, manifest: Manifest) -> Pin:
+    """The manifest, kept as ``system/<digest>.system.json`` and pinned by both its bytes
+    and its payload digest."""
+    pin = pin_file(ws, f"{manifest.digest}.system.json",
+                   manifest.model_dump_json(indent=1).encode())
+    return pin.model_copy(update={"digest": manifest.digest})
+
+
+def pin_selection(ws, selection: ResolvedSelection) -> Pin:
+    """A resolved selection, kept as ``system/<sha256>.selection.json``, its identity the
+    SHA-256 of its canonical bytes."""
+    pin = pin_file(ws, f"{selection.digest}.selection.json", selection.canonical())
+    return pin.model_copy(update={"atoms": len(selection.atoms()),
+                                  "charge": selection.charge})
 
 
 def read_mandate(ws) -> Mandate | None:
@@ -689,6 +866,10 @@ def why_not_holding(ws) -> str:
     if changed:
         return (f"the system file(s) {', '.join(changed)} changed since the mandate was "
                 f"written: write it again over the system as it is ({rewrite})")
+    moved = pinned_changes(ws, mandate)
+    if moved:
+        return (f"the pinned file(s) {', '.join(moved)} are gone or changed since the mandate "
+                f"was written: write it again ({rewrite})")
     if compute_digest(ws, mandate) != mandate.digest:
         return f"{MANDATE_FILE} was edited by hand: write it with {rewrite}"
     if mandate.digest not in approved_digests(ws):
@@ -705,6 +886,11 @@ def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: st
     for f in mandate.system.files:
         path = _file(ws, f.path)
         inputs.append(ArtifactRef(path=f.path, role=f.kind, sha256=f.sha256,
+                                  size_bytes=path.stat().st_size if path.is_file() else 0))
+    for pin in mandate.system.pins():
+        path = _file(ws, pin.path)
+        inputs.append(ArtifactRef(path=pin.path, role="manifest" if pin.digest else "selection",
+                                  sha256=pin.sha256,
                                   size_bytes=path.stat().st_size if path.is_file() else 0))
     event = ProvenanceEvent(
         tool=APPROVE_EVENT,
@@ -825,11 +1011,11 @@ def stage_words(stage: Stage) -> str:
         bits.append(f"{stage.steps} steps")
     if stage.sampling_ps is not None:
         bits.append(f"a frame every {stage.sampling_ps:g} ps")
-    bits.append("restrained: " + ", ".join(stage.restraints) if stage.restraints
-                else "unrestrained")
+    bits.append("restrained: " + ", ".join(restraint_words(r) for r in stage.restraints)
+                if stage.restraints else "unrestrained")
     if stage.qm_region is not None:
         q = stage.qm_region
-        bits.append(f"QM: {', '.join(q.subsystems)}, charge {q.charge}"
+        bits.append(f"QM: {', '.join(q.components)}, charge {q.charge}"
                     + (f", multiplicity {q.multiplicity}" if q.multiplicity is not None else "")
                     + (f", padding {q.padding_nm:g} nm" if q.padding_nm is not None else ""))
     if stage.scan is not None:
@@ -839,6 +1025,25 @@ def stage_words(stage: Stage) -> str:
         bits.append(f"converged on {stage.converge.observable} to "
                     f"{stage.converge.tolerance:g}")
     return ", ".join(bits)
+
+
+def selection_words(d: SelectionDefinition) -> str:
+    """``residues 50-60 of protein, within 0.5 nm of ligand``."""
+    bits = [(f"residues {', '.join(d.residues)}"
+             + (" (deposit numbering)" if d.numbering == "deposit" else "") + " of "
+             if d.residues else "") + d.of]
+    if d.within is not None:
+        w = d.within
+        bits.append(f"{'residues' if w.include == 'residues' else 'atoms'} within "
+                    f"{w.distance_nm:g} nm of {w.of} on {w.coordinates}"
+                    + (f" frame {w.frame}" if w.frame is not None else "")
+                    + ("" if w.periodic else ", not periodic"))
+    return ", ".join(bits)
+
+
+def restraint_words(r: Restraint) -> str:
+    """``protein (heavy atoms)``; a schema 2 word as it was written."""
+    return f"{r.target} ({r.atoms} atoms)" if r.atoms else r.target
 
 
 def deliverable_words(d: Deliverable) -> str:
@@ -882,6 +1087,13 @@ def render(mandate: Mandate, spent_core_h: float = 0.0,
     for name, sub in mandate.system.subsystems.items():
         lines.append(f"{pad}{name}: {sub.kind}, " + (", ".join(sub.names()) or "unnamed")
                      + (f", charge {sub.charge:g}" if sub.charge is not None else ""))
+    for name, pin in mandate.system.resolved.items():
+        defined = mandate.system.selections.get(name)
+        lines.append(f"{pad}{name}: {pin.atoms} atoms"
+                     + (f", charge {pin.charge:g}" if pin.charge is not None else "")
+                     + (f" ({selection_words(defined)})" if defined else ""))
+    if detail and mandate.system.manifest:
+        lines.append(f"{pad}manifest: {mandate.system.manifest.path}")
     ham = mandate.system.hamiltonian
     if ham.mm or ham.qm or ham.coupling:
         lines.append(pad + "energy: " + "; ".join(x for x in (

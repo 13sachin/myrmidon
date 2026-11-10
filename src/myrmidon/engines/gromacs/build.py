@@ -354,7 +354,6 @@ def build_system(ctx: ToolContext, p) -> Observation:
         structure=ws.relpath(final_gro), topology=ws.relpath(final_top),
         index=ws.relpath(ndx), completed_steps=done, n_atoms=n_atoms,
         net_charge=net,
-        subsystems=system.subsystems_of(final_top, list(search), residuetypes),
         manifest=manifest.view() if manifest is not None else None,
         system_profile=profile.model_dump(exclude_defaults=True),
         **{**facts, "box_nm": box})

@@ -3,9 +3,10 @@
 the atoms of the -coords file, and writes index.ndx and a MiMiC-style cpmd.inp holding
 exactly the selected atoms. MOCK_MIMICPY_FAIL=1 exits 1.
 
-Selections: ``add SEL``, ``delete SEL`` and ``clear``, where SEL is ``FIELD is VALUE``
-clauses (FIELD: resname, resid, name, id) joined by ``and`` / ``or`` (``and`` binds
-tighter). Anything else is refused, loudly: a mock that answered a fixed selection
+Selections: ``add SEL``, ``delete SEL`` and ``clear``, where SEL is ``FIELD OP VALUE``
+clauses (FIELD: resname, resid, name, id; OP: is, not, >, >=, <, <=) joined by ``and`` /
+``or`` (``and`` binds tighter) and grouped by parentheses, read word by word as
+mimicpy/topology/mpt.py reads them. Anything else is refused, loudly: a mock that answered a fixed selection
 whatever was asked would tell a model something false about every system but one.
 
 &SYSTEM CHARGE is what real prepqm writes (mimicpy/core/prepare.py): the selected atoms'
@@ -124,23 +125,54 @@ def pp_channels(path):
     return {cols[0]: cols[4] for cols in rows if len(cols) >= 5}
 
 
+_OPS = {"is": "==", "not": "!=", ">": ">", ">=": ">=", "<": "<", "<=": "<="}
+
+
+def _expression(sel):
+    """The selection as one Python expression over an atom's fields, word by word, with
+    MiMiCPy's messages for what it cannot read (mimicpy/topology/mpt.py)."""
+    words = sel.replace("(", " ( ").replace(")", " ) ").split()
+    out, position, depth = [], 0, 0
+    for w in words:
+        if position == 0:
+            if w in FIELDS:
+                out.append(f"(v[{w!r}]")
+            elif w == "(":
+                out.append("(")
+                position, depth = -1, depth + 1
+            else:
+                raise SelectionError(f"'{w}' is not a valid selection keyword")
+        elif position == 1:
+            if w not in _OPS:
+                raise SelectionError(f"'{w}' is not a valid logical operator")
+            out.append(_OPS[w])
+        elif position == 2:
+            out.append(f"{w})" if w.isnumeric() else f"{w!r})")
+        elif position == 3:
+            if w in ("and", "or"):
+                out.append(f" {w} ")
+                position = -1
+            elif w == ")":
+                out.append(")")
+                position, depth = 2, depth - 1
+            else:
+                raise SelectionError(f"'{w}' is not a valid boolean operator")
+        position += 1
+    if depth > 0:
+        raise SelectionError("Closing bracket is missing in selection")
+    if depth < 0:
+        raise SelectionError("Open bracket is missing in selection")
+    return "".join(out)
+
+
 def matches(atom, sel):
-    """Evaluate ``a is x and b is y or c is z`` on one atom, with MiMiCPy's messages for
-    what it cannot read (mimicpy/topology/mpt.py)."""
-    for alternative in sel.split(" or "):
-        ok = True
-        for clause in alternative.split(" and "):
-            words = clause.split()
-            if not words or words[0] not in FIELDS:
-                raise SelectionError(f"'{words[0] if words else ''}' is not a valid "
-                                     "selection keyword")
-            if len(words) != 3 or words[1] != "is":
-                raise SelectionError(f"'{words[-1]}' is not a valid logical operator")
-            value = atom[FIELDS[words[0]]]
-            ok = ok and str(value) == words[2]
-        if ok:
-            return True
-    return False
+    """Whether one atom is in the selection."""
+    expression = _expression(sel)
+    values = {field: atom[at] for field, at in FIELDS.items()}
+    try:
+        return bool(eval(expression, {}, {"v": values}))  # noqa: S307 — built above, word by word
+    except TypeError as exc:  # a number compared with a name, as numpy refuses it
+        raise SelectionError(str(exc)) from exc
 
 
 def select(atoms, commands):

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.manifest import SelectionDefinition
 from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import REGISTRY, ToolContext, books, tool
 from myrmidon.core.validation import Finding
@@ -39,13 +40,14 @@ class MandateWriteParams(BaseModel):
                                     "words: molecules, force field, solvent, box, size")
     system_files: list[SystemFileIn] = Field(default_factory=list, description="the files "
                                              "that are the system, built in this session")
-    subsystems: dict[str, mandates.Subsystem] = Field(
-        default_factory=dict, description="the system's named parts, as the topology names "
-        "them: name -> {kind: protein|ligand|nucleic|membrane|cofactor|solvent|ions, "
-        "molecules: [moleculetype names], resnames, chains, resid, charge}; resid and chains "
-        "only to pick part of a molecule, as the built structure numbers it, never the "
-        "deposit. Left out, they are read from the topology. A stage's restraints and "
-        "qm_region and a deliverable's target name them")
+    selections: dict[str, SelectionDefinition] = Field(
+        default_factory=dict, description="named parts of the system the manifest has no id "
+        "for: name -> {of: <component, group or selection>, residues: [\"57\", \"50-60\"] "
+        "(numbering: structure) or [\"A:HIS57\"] (numbering: deposit), within: {of, "
+        "distance_nm, coordinates: <a structure file>, frame, periodic, include: "
+        "atoms|residues}}. Stages and deliverables name these, or the manifest's "
+        "component and group ids (protein, ligand, Protein_chain_A#1, ...), which "
+        "system_build and this tool's manifest show")
     hamiltonian: mandates.Hamiltonian | None = Field(
         default=None, description="how the energy is computed: mm (a method id; read from "
         "the topology's force field when omitted), qm {method, cutoff_ry}, coupling "
@@ -57,7 +59,9 @@ class MandateWriteParams(BaseModel):
         "order: {name, kind: minimize|dynamics|single_point|parameter_fit, regime: "
         "mm|qmmm|qm, starts_from: <stage it continues, default the one before>, ensemble: "
         "NVE|NVT|NPT, temperature_k, pressure_bar, duration_ps or "
-        "steps, restraints: [subsystems held], sampling_ps, qm_region {subsystems, charge, "
+        "steps, restraints: [what is held: a component, group or selection, or {target, "
+        "atoms: all|heavy|backbone, k_kj_mol_nm2}; heavy atoms unless stated], sampling_ps, "
+        "qm_region {components: [components, groups or selections], charge, "
         "multiplicity, padding_nm}, scan {parameter, values}, converge, fit_mode: "
         "both|charges|bonded (what a parameter_fit moves), parameters_from: <an earlier "
         "parameter_fit stage, or a system topology's path: the parameter set it runs on, "
@@ -78,8 +82,9 @@ class MandateWriteParams(BaseModel):
         default_factory=list, description="what the report will contain, in physical "
         "terms: {name, property: rmsd|rmsf|radius_of_gyration|min_distance|contacts|"
         "pair_distance|thermodynamics|energy_drift|dipole|step_timing|qm_forces|force_rmse|"
-        "boundary_bonds, target: <subsystem>, reference: <subsystem> for a relation, atoms: "
-        "heavy|backbone|ca|all (on every side alike), align_to: {subsystem, atoms}, "
+        "boundary_bonds, target: <component, group or selection>, reference: <another> for a "
+        "relation, atoms: heavy|backbone|ca|all (on every side alike), align_to: "
+        "{subsystem: <component, group or selection>, atoms}, "
         "reference_frame: stage_start|minimised|<path>, over: <stage>, statistics: "
         "[mean, max, min, sd, final]}. The harness compiles the call that measures it")
     ceiling_core_h: float | None = Field(default=None, description="the most the researcher "
@@ -96,7 +101,7 @@ class MandateWriteParams(BaseModel):
     revise: bool = Field(default=False, description="replace an approved mandate with a new "
                          "revision, which the researcher approves again; every field the "
                          "call leaves out but questions and reason is the revised mandate's "
-                         "(new system files: the subsystems and Hamiltonian are read again)")
+                         "(new system files: the manifest and Hamiltonian are read again)")
     reason: str = Field(default="", description="why the approved mandate is revised")
 
 
@@ -248,52 +253,47 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
 
     if not mandate.method.stages and not mandate.deliverables:
         return MandateCompiled()
+    from myrmidon.analysis.selection import mandate_manifest, mandate_selection
+
     ws = ctx.workspace
     facts = mandate_facts(ctx, mandate) if facts is None else facts
     ff = facts.get("forcefield")
     structure = next((f for f in mandate.system.files if f.kind == "structure"), None)
+    manifest = mandate_manifest(ctx, mandate)
+    named = {n for d in mandate.deliverables
+             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n}
+    sides = {n: mandate_selection(ctx, mandate, n, manifest) for n in named}
     return compile_mandate(
         mandate, templates=TemplateStore.default(),
         methods=methods_for(mandate, MethodStore.default(), ff.value if ff else None),
         facts=facts, atoms=atom_count(ws.resolve(structure.path)) if structure else None,
         paces=[*study_paces(ws), *read_paces(ctx.config.studies_root)],
-        compute=ctx.config.compute, invariants=_protocol_invariants(ctx, mandate))
+        compute=ctx.config.compute, invariants=_protocol_invariants(ctx, mandate),
+        sides=sides, manifest=manifest)
 
 
-def _region_charges(mandate: mandates.Mandate, parts: dict[str, dict]) -> list[str]:
-    """Each coupled stage's QM region charge the stage leaves unstated, as the sum of its
-    subsystems' topology charges (a subsystem's own, else that of the parts of the topology
-    it names by molecule type or residue), proposed with the topology as its source; the
-    questions for a region whose sum is unknown or no integer (a region that cuts a
-    molecule's charge distribution)."""
-    subs = mandate.system.subsystems
-    topology = next((f.path for f in mandate.system.files if f.kind == "topology"), "")
+def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
+    """Each coupled stage's QM region charge the stage leaves unstated, as the sum of the
+    topology charges of the atoms its components resolved to (each atom once), proposed with
+    the manifest as its source; the questions for a region whose sum is unknown or no integer
+    (a region that cuts a molecule's charge distribution)."""
+    from myrmidon.analysis.selection import mandate_manifest, mandate_selection, union
+    from myrmidon.core.manifest import ResolvedSelection
 
-    def one(sub) -> float | None:
-        """The subsystem's charge in the topology as it is now, else the one it states; a
-        subsystem of some copies of its residues, the one it states alone."""
-        laid = [p for p in parts.values()
-                if set(p.get("molecules") or ()) & set(sub.molecules)
-                or set(p.get("resnames") or ()) & set(sub.resnames)]
-        if sub.resid or sub.chains:
-            return sub.charge  # some copies of its residues: the topology's sum is not theirs
-        if laid and all(p.get("charge") is not None for p in laid):
-            return sum(p["charge"] for p in laid)
-        return sub.charge
+    manifest = mandate_manifest(ctx, mandate)
+    source = mandate.system.manifest.path if mandate.system.manifest else next(
+        (f.path for f in mandate.system.files if f.kind == "topology"), "")
 
     def charge(names: list[str]) -> float | None:
-        """The charge of the subsystems a region names, each once: a subsystem by its name, or
-        every subsystem of that kind, as the region's selection resolves the names."""
-        found = {name: ([(name, subs[name])] if name in subs else
-                        [(k, s) for k, s in subs.items() if s.kind == name]) for name in names}
-        if not all(found.values()):
-            return None  # a name no subsystem answers to: the question is asked
-        matched = {key: sub for pairs in found.values() for key, sub in pairs}
-        charges = [one(sub) for sub in matched.values()]
-        return sum(charges) if charges and None not in charges else None
+        if manifest is None:
+            return None
+        found = [mandate_selection(ctx, mandate, n, manifest) for n in names]
+        if not all(isinstance(f, ResolvedSelection) for f in found):
+            return None  # a name that resolves to no atoms: the question is asked
+        return union(manifest, found, "+".join(names)).charge
 
     # a charge this derivation proposed and the researcher has not confirmed is derived again,
-    # from the topology as it is now: a revision keeps no charge an older topology gave
+    # from the system as it is now: a revision keeps no charge an older topology gave
     proposed = {path: value for p in mandate.decisions.proposed for path, value in p.locks.items()
                 if path.endswith(".qm_region.charge")}
     asked = []
@@ -314,17 +314,17 @@ def _region_charges(mandate: mandates.Mandate, parts: dict[str, dict]) -> list[s
             region.charge = locked  # the researcher's
         if region.charge is not None:
             continue
-        total = charge(list(region.subsystems))
+        total = charge(list(region.components))
         if total is None or abs(total - round(total)) > 1e-3:
-            asked.append(f"What is stage {stage.name}'s QM region charge? (its subsystems' "
+            asked.append(f"What is stage {stage.name}'s QM region charge? (its atoms' "
                          "topology charges " + ("sum to no integer" if total is not None
                                                 else "are not all read") + ")")
             continue
         region.charge = round(total)
         mandate.decisions.proposed.append(mandates.Proposal(
             what=f"stage {stage.name}'s QM region carries charge {region.charge}, the sum of "
-            f"the topology charges of {', '.join(region.subsystems)}",
-            locks={f"{stage.name}.qm_region.charge": region.charge}, source=topology))
+            f"the topology charges of {', '.join(region.components)}",
+            locks={f"{stage.name}.qm_region.charge": region.charge}, source=source))
     return asked
 
 
@@ -359,42 +359,48 @@ def _from_protocol(ctx: ToolContext, params: MandateWriteParams) -> MandateWrite
     return params.model_copy(update=update)
 
 
-def _topology_parts(ctx: ToolContext, mandate: mandates.Mandate) -> dict[str, dict]:
-    """The system's parts as its topology lays them out (engines/facts.system_parts)."""
-    from myrmidon.engines.facts import data_dir_of, system_parts
-
-    files = {f.kind: ctx.workspace.resolve(f.path) for f in mandate.system.files
-             if ctx.workspace.resolve(f.path).is_file()}
-    return system_parts(files, data_dir_of(ctx.engines))
-
-
-def _manifest_view(ctx: ToolContext, mandate: mandates.Mandate) -> dict | None:
-    """The manifest of the mandate's system files (engines/facts.system_manifest), as an
-    observation shows it: its components, groups and restraint coverage, under the context
-    it was read with; None when no engine publishes one for them."""
+def _bind(ctx: ToolContext, mandate: mandates.Mandate) -> tuple[list[str], dict | None]:
+    """(what keeps a reference from binding, the manifest as an observation shows it): the
+    manifest of the mandate's system files, published by the engine that reads them and kept
+    under the study's ``system/``, and every reference the mandate makes — a stage's
+    restraints and QM region, a deliverable's sides, a named selection — resolved against it
+    (analysis/selection.py) and kept beside it, each file pinned by its SHA-256."""
+    from myrmidon.analysis.selection import SelectionFinding, references, resolve
     from myrmidon.engines.facts import system_manifest
 
-    files = {f.kind: path for f in mandate.system.files
-             if (path := ctx.workspace.resolve(f.path)).is_file()}
+    ws = ctx.workspace
+    files = {}
+    for f in mandate.system.files:
+        path = ws.resolve(f.path)
+        if path.is_file():
+            files.setdefault(f.kind, path)
     made = system_manifest(ctx, files)
-    return made.view() if made is not None else None
+    refs = references(mandate)
+    mandate.system.manifest, mandate.system.resolved = None, {}
+    if made is None:
+        return ([f"{', '.join(refs)}: no engine here publishes a manifest of the system's "
+                 "files to resolve them against"] if refs else []), None
+    mandate.system.manifest = mandates.pin_manifest(ws, made)
+    problems = []
+    for ref in refs:
+        found = resolve(made, ref, mandate.system.selections, ws)
+        if isinstance(found, SelectionFinding):
+            problems.append(f"{ref} resolves to no atoms of the system: {found.message}"
+                            + (f" (it has: {', '.join(found.candidates[:12])})"
+                               if found.candidates else ""))
+            continue
+        mandate.system.resolved[ref] = mandates.pin_selection(ws, found)
+    return problems, made.view()
 
 
-def _read_system(ctx: ToolContext, mandate: mandates.Mandate, params: MandateWriteParams,
-                 facts: dict, parts: dict[str, dict]) -> str:
+def _read_system(mandate: mandates.Mandate, facts: dict) -> str:
     """What the mandate leaves unstated of the system, read from its files into it: the
-    subsystems from the topology, the force field's method from the topology's include.
-    Returns the sentence that asks the model to confirm them; "" when nothing was read."""
+    force field's method from the topology's include. Returns the sentence that asks the
+    model to confirm it; "" when nothing was read."""
     from myrmidon.knowledge.stage import MethodStore, methods_for
 
     said = []
     system = mandate.system
-    if not params.subsystems and parts:
-        system.subsystems = {k: mandates.Subsystem.model_validate(v)
-                             for k, v in parts.items()}
-        said.append("subsystems " + ", ".join(
-            f"{k} ({v.kind}: {', '.join(v.names())})"
-            for k, v in system.subsystems.items()))
     ff = facts.get("forcefield")
     found = methods_for(mandate, MethodStore.default(), ff.value if ff else None)
     if "mm" in found.specs and system.hamiltonian.mm != found.specs["mm"].id:
@@ -406,93 +412,14 @@ def _read_system(ctx: ToolContext, mandate: mandates.Mandate, params: MandateWri
             "as they are.") if said else ""
 
 
-# the kinds a deposit numbers apart from its chains, and a build renumbers but never renames
-NUMBERED_APART = {"ligand", "cofactor", "ions"}
-
-
-def _subsystem_reading(ctx: ToolContext, mandate: mandates.Mandate, parts: dict[str, dict]
-                       ) -> tuple[list[str], list[str]]:
-    """(what keeps a deliverable from being measured, what the model should know): each
-    subsystem's selection read on the system's own structure. A ligand's, cofactor's or ion's
-    residue numbers that select nothing where its names (on its chains) select one residue
-    are that residue's in another numbering (a deposit's, carried into a built structure):
-    they are dropped, and said. A polymer's are not, since a build renames its residues. One
-    a deliverable measures that still selects no atom cannot be measured; residue numbers or
-    chains that select fewer atoms than the subsystem's names do are said — a pocket means
-    to, a range written as two numbers does not. A chain the file does not carry is dropped
-    and the rest judged; a molecule type, which only the run's .tpr carries, is left to the
-    measurement."""
-    from difflib import get_close_matches
-
-    from myrmidon.analysis.trajectory import selected_atoms
-    from myrmidon.knowledge.observables import subsystem_selection
-
-    subs = mandate.system.subsystems
-    measured = {name for d in mandate.deliverables
-                for name in (d.target, d.reference, d.align_to.subsystem if d.align_to else "")
-                if name}
-    # the subsystems something reads: a deliverable's sides, a stage's restraints or QM region
-    read = measured | {name for s in mandate.method.stages
-                       for name in (*s.restraints,
-                                    *(s.qm_region.subsystems if s.qm_region else ()))}
-    problems: list[str] = []
-    notes: list[str] = []
-    # a molecule type the topology does not lay out is named nowhere a stage reads it
-    laid_out = sorted({m for part in parts.values() for m in part["molecules"]})
-    for name, sub in subs.items():
-        unknown = [m for m in sub.molecules if laid_out and m not in laid_out]
-        if unknown:
-            near = sorted({n for m in unknown for n in get_close_matches(m, laid_out, n=1)})
-            said = (f"subsystem {name} names the molecule type(s) {', '.join(unknown)}, which "
-                    f"the topology's [ molecules ] does not list (it lists "
-                    f"{', '.join(laid_out)}" + (f"; nearest: {', '.join(near)}" if near else "")
-                    + ")")
-            (problems if name in read else notes).append(said)
-    structure = next((f for f in mandate.system.files if f.kind == "structure"), None)
-    if structure is None or not subs:
-        return problems, notes
-    # each subsystem as stated, without its chains (which a structure file may not carry,
-    # while the run's .tpr does), without its numbers, and by its names alone
-    drops = ({}, {"chains": []}, {"resid": []}, {"resid": [], "chains": []})
-    rows = [(name, [subsystem_selection(sub.model_copy(update=drop), mandate)
-                    for drop in drops]) for name, sub in subs.items()]
-    counts = selected_atoms(ctx.workspace.resolve(structure.path),
-                            [s for _, sels in rows for s in sels])
-    if not counts:
-        return problems, notes
-    for i, (name, (full, unchained, unnumbered, named)) in enumerate(rows):
-        c_full, c_unchained, c_unnumbered, c_named = counts[4 * i:4 * i + 4]
-        # judged as far as the file can: a chain it does not carry is left to the .tpr
-        (sel, c), (bare, c_bare) = ((full, c_full), (unnumbered, c_unnumbered)) \
-            if c_full is not None else ((unchained, c_unchained), (named, c_named))
-        if (c and c[0] == 0 and subs[name].resid and subs[name].kind in NUMBERED_APART
-                and c_bare and c_bare[1] == 1):
-            notes.append(f"subsystem {name}: residue {subs[name].resid} selects nothing in "
-                         f"{structure.path}, where {bare!r} is one residue; that residue "
-                         "is read as the one meant, by its name")
-            subs[name] = subs[name].model_copy(update={"resid": []})
-            sel, c = bare, c_bare
-        n, n_named = c and c[0], c_named and c_named[0]
-        if n == 0 and name in measured:
-            problems.append(f"subsystem {name} ({sel!r}) selects no atom of "
-                            f"{structure.path}, so a deliverable on it measures nothing: "
-                            "state it as the built structure numbers and names it")
-        elif n is not None and n_named is not None and n != n_named:
-            notes.append(f"subsystem {name}: {sel!r} selects {n} of the {n_named} atoms "
-                         f"{named!r} selects in {structure.path}, which numbers residues as "
-                         "the system was built; a range is written \"first-last\"")
-    return problems, notes
-
-
 def _unbound(said: list[str]) -> Observation:
     """The refusal of a mandate whose parts do not hold together: each reason a finding."""
     return Observation(
         ok=False, summary="the mandate does not hold together as written: " + " ".join(said),
         findings=[Finding(id="MANDATE_STAGE", message=m) for m in said],
         error=ToolError(code="MANDATE_STAGE", message=said[0],
-                        hint="make the stages, the subsystems and the locks agree, or build "
-                        "what the system lacks (a restrained subsystem's position "
-                        "restraints) before writing the mandate"))
+                        hint="make the stages, the references and the locks agree: name "
+                        "the components, groups or selections the manifest shows"))
 
 
 def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Observation:
@@ -520,8 +447,8 @@ def _carried(params: MandateWriteParams, held: mandates.Mandate) -> MandateWrite
     held_fields = {
         "question": held.question, "system_description": s.description,
         "system_files": [SystemFileIn(path=f.path, kind=f.kind) for f in s.files],
-        **({} if "system_files" in stated else {"subsystems": s.subsystems,
-                                                 "hamiltonian": s.hamiltonian}),
+        "selections": {**_selections_of(s.subsystems), **s.selections},
+        **({} if "system_files" in stated else {"hamiltonian": s.hamiltonian}),
         "protocol": held.method.protocol, "stages": held.method.stages,
         "decisions_yours": held.decisions.yours, "decisions_proposed": held.decisions.proposed,
         "deliverables": held.deliverables, "ceiling_core_h": held.cost.ceiling_core_h or None,
@@ -531,10 +458,23 @@ def _carried(params: MandateWriteParams, held: mandates.Mandate) -> MandateWrite
     return params.model_copy(update={k: v for k, v in held_fields.items() if k not in stated})
 
 
+def _selections_of(subsystems: dict) -> dict[str, SelectionDefinition]:
+    """A schema 2 mandate's subsystems a revision carries that name residues, as selections
+    of the molecule or residue name they name; one named by its name alone is the
+    manifest's component or group of that name, or a finding naming the ids it has."""
+    out = {}
+    for name, sub in subsystems.items():
+        of = (sub.molecules or sub.resnames or [name])
+        if sub.resid and len(of) == 1:
+            out[name] = SelectionDefinition(of=of[0], residues=[str(r) for r in sub.resid])
+    return out
+
+
 #: what a lock may name that no stage holds, and what holds it instead
 HELD_ELSEWHERE = {"ceiling_core_h": "ceiling_core_h, which the researcher approves,",
                   "cost": "ceiling_core_h, which the researcher approves,",
-                  "subsystems": "the system's subsystems", "system": "the system",
+                  "subsystems": "the system's manifest", "selections": "the system's "
+                  "selections", "system": "the system",
                   "hamiltonian": "the system's Hamiltonian",
                   "deliverables": "the deliverables"}
 
@@ -586,7 +526,7 @@ def _built(params: MandateWriteParams, files: list, questions: list[str],
         # each file by its path in the study, which a later file of the same name elsewhere
         # cannot take over
         system=mandates.System(description=params.system_description, files=files,
-                               subsystems=params.subsystems,
+                               selections=params.selections,
             hamiltonian=params.hamiltonian or mandates.Hamiltonian()),
         method=mandates.Method(protocol=params.protocol, stages=params.stages),
         decisions=mandates.Decisions(yours=params.decisions_yours,
@@ -608,9 +548,9 @@ def _built(params: MandateWriteParams, files: list, questions: list[str],
 @tool(
     "mandate_write",
     description="Write the mandate for the researcher to approve: question, system and "
-                "subsystems, stages in physical terms, their decisions with the stage fields "
-                "they lock, deliverables, their ceiling. Compiles and prices each stage. "
-                "Returns `ready` with a digest, or `needs_input` with their questions.",
+                "its named selections, stages in physical terms, their decisions with the "
+                "stage fields they lock, deliverables, their ceiling. Compiles and prices "
+                "each stage. Returns `ready` with a digest, or `needs_input` with their questions.",
     tags={"mandate"},
 )
 def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
@@ -701,16 +641,17 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         return _unbound(said)
     from myrmidon.execution.gate import mandate_facts
 
+    unresolved, manifest_view = _bind(ctx, mandate)
+    if unresolved:  # every stage and measurement reads these atoms: nothing binds without them
+        return _unbound([*mandates.lock_findings(mandate), *unresolved])
     facts = mandate_facts(ctx, mandate)
-    parts = _topology_parts(ctx, mandate)
-    read = _read_system(ctx, mandate, params, facts, parts)
-    unmeasured, subsystem_notes = _subsystem_reading(ctx, mandate, parts)
-    asked = _region_charges(mandate, parts)
+    read = _read_system(mandate, facts)
+    asked = _region_charges(ctx, mandate)
     if asked:
         mandate.questions = [*mandate.questions, *asked][:mandates.MAX_QUESTIONS]
         mandate.status = "needs_input"
     dropped = _held_elsewhere_dropped(mandate)
-    unbound = [*mandates.lock_findings(mandate), *unmeasured]
+    unbound = mandates.lock_findings(mandate)
     if not unbound:
         dropped += _unread_dropped(mandate)
     comp = compiled(ctx, mandate, facts)
@@ -734,13 +675,12 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
                    + ": " + APPROVAL_FORMS + ".")
     if read:
         summary += " " + read
-    if comp.notes or subsystem_notes:
-        summary += " Note: " + " ".join([*comp.notes, *subsystem_notes])
+    if comp.notes:
+        summary += " Note: " + " ".join(comp.notes)
     obs = _observe(ctx, mandate, summary)
-    obs.findings = [*(Finding(id="MANDATE_NOTE", message=m) for m in comp.notes),
-                    *(Finding(id="MANDATE_SUBSYSTEM_NOTE", message=m) for m in subsystem_notes)]
+    obs.findings = [Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
     obs.facts = [read] if read else []  # what was read from the system, to confirm
-    obs.manifest = _manifest_view(ctx, mandate)
+    obs.manifest = manifest_view
     # the model wrote it; the researcher reads it rendered, and the approval's receipt, the
     # digest, is theirs: it stays on the record, not in what the model is shown to say
     obs.quiet = {"text", "digest"}

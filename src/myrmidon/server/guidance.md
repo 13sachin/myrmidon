@@ -17,16 +17,16 @@
    a line what both found — a finished study it reports is not by itself the one to carry
    on. Build the system in the session, tool by tool, reading each result; nothing there
    books a job. Then `mandate_write` states the question; the files that are the system
-   (what a topology includes joins them) and its subsystems, which the harness reads from
-   the topology when you leave them out — confirm or correct them; the method's stages in
-   physical terms (`kind`, `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps` or
-   `steps`, the subsystems held by `restraints`, a `qm_region` for QM/MM); the
+   (what a topology includes joins them), whose manifest names every component and group
+   by id — a part it has no id for is a named selection (`selections`); the method's stages
+   in physical terms (`kind`, `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps` or
+   `steps`, what `restraints` hold, a `qm_region` of `components` for QM/MM); the
    researcher's decisions in their words (`decisions_yours`), each locking the stage
    fields its words fix (`locks`: `production.duration_ps`, `nvt.restraints`,
    `*.temperature_k`); what you propose with its source (`decisions_proposed`) — propose
    what a source supports, ask only what none does or what reads two ways; the
-   deliverables as observables of subsystems (`property`, `target`, `reference`, `atoms`,
-   `align_to`, `over` a stage, `statistics`); and their ceiling. The harness compiles each
+   deliverables as observables of components, groups or selections (`property`, `target`,
+   `reference`, `atoms`, `align_to`, `over` a stage, `statistics`); and their ceiling. The harness compiles each
    stage into its engine's keys and each deliverable into its measurement, prices the
    stages, and returns `needs_input` with questions to ask, or `ready`. The
    approval is the researcher's, in one of three forms: `/approve` in Hermes, the dialog

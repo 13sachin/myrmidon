@@ -93,13 +93,13 @@ def _prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -
 def _partition(ctx: ToolContext, mandate, stage, structure: str | None,
                topology: str | None) -> Observation | None:
     """The stage's QM region partitioned by the harness from what the stage states (its
-    subsystems; the padding and pseudopotentials its engine resolves from the stage and its QM
+    components; the padding and pseudopotentials its engine resolves from the stage and its QM
     method), as a ``qm_region`` call of its own in the ledger: on the first coupled stage of a
     topology, and again on a fresh coupled start from other coordinates, another topology or
     another padding than the stage states. None when the stage reads a partition already: the
     researcher's own selection (``qm_region`` called with selections of their own, or a
     selection file the mandate holds), the restart of the coupled stage it continues, which
-    holds both halves, or one made from the same subsystems on this structure and topology at
+    holds both halves, or one made from the same components on this structure and topology at
     the padding the stage states, if it states one."""
     region = stage.qm_region
     engine = adapter_with("partition_qm")
@@ -119,12 +119,13 @@ def _partition(ctx: ToolContext, mandate, stage, structure: str | None,
         return None
     padding, table = (engine.region_settings(mandate, stage) if engine.region_settings
                       else (region.padding_nm, ""))
-    wanted = region_selections(ctx, topology, list(region.subsystems))[0]
+    wanted = region_selections(ctx, topology, structure, list(region.components))[0]
     latest = next((ev for ev in reversed(made) if ev.params.get("stage") == stage.name),
                   made[-1] if made else None)
     if latest is not None:
         given = latest.params.get("selections")
-        if given != region_selections(ctx, topology, latest.params.get("subsystems") or [])[0]:
+        if given != region_selections(ctx, topology, structure,
+                                      latest.params.get("components") or [])[0]:
             return None  # commands of the researcher's own: read as they are
         read = {i.role: i for i in latest.inputs}
         stated = region.padding_nm
@@ -134,7 +135,7 @@ def _partition(ctx: ToolContext, mandate, stage, structure: str | None,
                 and read.get("topology") and read["topology"].sha256
                 == sha256_file(ws.resolve(topology))):
             return None
-    call = {"topology": topology, "coords": structure, "subsystems": list(region.subsystems),
+    call = {"topology": topology, "coords": structure, "components": list(region.components),
             "stage": stage.name, **({"padding_nm": padding} if padding else {})}
     if table:
         path = fresh_path(ws.stage(stage.name) / "pp_info.dat")
@@ -213,9 +214,18 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         return _refused(f"{broken[0].id}: {broken[0].message} ({broken[0].detail})",
                         broken[0].id, [Precondition(id=r.id, message=f"{r.message} ({r.detail})")
                                        for r in broken], files=prepared)
+    held, compiled_on, refusal = _held_system(ctx, mandate, stage, params, stage_dir, topology)
+    if refusal is not None:
+        return refusal
     obs = _with_run_input(ctx, params, stage, stage_dir, templates, prepared, findings,
-                          {"structure": structure, "topology": topology, "index": index,
-                           "restraint_reference": params.restraint_reference}, later)
+                          {"structure": structure, "topology": compiled_on, "index": index,
+                           "restraint_reference": params.restraint_reference}, later, held)
+    if held and held.get("generated") and obs.ok:  # made here, from the system's topology
+        root = ctx.workspace.root
+        made = [ArtifactRef.from_path(ctx.workspace.resolve(compiled_on), "topology", root=root),
+                *(ArtifactRef.from_path(p, "itp", root=root) for p in held["generated"])]
+        obs.artifacts += made
+        obs.inputs = [i for i in obs.inputs if i.path not in {m.path for m in made}]
     obs.values = values
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review
@@ -239,9 +249,49 @@ def _protocol_rules(ctx: ToolContext, mandate, stage, values: dict[str, dict]) -
     return protocol.check_invariants(known)
 
 
+def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, stage_dir: Path,
+                 topology: str | None) -> tuple[dict | None, str | None, Observation | None]:
+    """(what the stage's run input is held to — the system's manifest, and the atoms its
+    restraints hold, None when a define of the caller's own replaces them —, the topology it
+    is compiled from, why the stage cannot be): the switches the manifest verified for its
+    restraints, and where none holds an atom asked, a topology derived beside the stage that
+    includes rows generated for it."""
+    from myrmidon.analysis.selection import SelectionFinding, mandate_manifest, stage_restraints
+    from myrmidon.engines.facts import data_dir_of
+    from myrmidon.knowledge.catalog import canonical
+
+    manifest = mandate_manifest(ctx, mandate)
+    if manifest is None or manifest.status != "resolved" or not topology:
+        return None, topology, None
+    own = any(canonical(k) == "define" for k in params.overrides)
+    if not stage.restraints:
+        return {"manifest": manifest, "restrained": None if own else set()}, topology, None
+    plan = stage_restraints(ctx, mandate, stage.restraints, manifest)
+    why = plan.message if isinstance(plan, SelectionFinding) else plan.why
+    if why:
+        return None, topology, _refused(f"stage {stage.name}'s restraints cannot be met: {why}",
+                                        "RESTRAINT_COVERAGE", [Finding(id="RESTRAINT_COVERAGE",
+                                                                       message=why)])
+    if plan.generate and not own:
+        engine = adapter_with("write_restraints")
+        search = [*(Path(p) for p in manifest.context.include_paths),
+                  *([data_dir_of(ctx.engines)] if data_dir_of(ctx.engines) else [])]
+        derived, why = engine.write_restraints(resolve_in_ws(ctx, topology), search, plan,
+                                               stage_dir, stage.name)
+        if derived is None:
+            return None, topology, _refused(
+                f"stage {stage.name}'s restraints cannot be met: {why}", "RESTRAINT_COVERAGE",
+                [Finding(id="RESTRAINT_COVERAGE", message=why)])
+        topology = ctx.workspace.relpath(derived)
+    return {"manifest": manifest, "restrained": None if own else plan.atoms,
+            "generated": [stage_dir / f"{stage.name}_posre_{m}.itp" for m in plan.generate]
+            if plan.generate and not own else []}, topology, None
+
+
 def _with_run_input(ctx: ToolContext, params: StagePrepareParams, stage, stage_dir: Path,
                     templates: list, prepared: dict[str, str], findings: list,
-                    system: dict[str, str | None], later: str) -> Observation:
+                    system: dict[str, str | None], later: str,
+                    held: dict | None = None) -> Observation:
     """The stage's rendered files, with the run input the engine compiles from them when it
     has one and what it needs is there: what the compile read is this call's input."""
     root = ctx.workspace.root
@@ -255,7 +305,8 @@ def _with_run_input(ctx: ToolContext, params: StagePrepareParams, stage, stage_d
         kind = RENDERED_FILES[template.renders][0]
         files = {k: resolve_in_ws(ctx, v) for k, v in system.items() if v}
         compiled = engine.compile_run_input(ctx, ctx.workspace.resolve(prepared[kind]), files,
-                                            stage_dir, stage.name, params.max_warn)
+                                            stage_dir, stage.name, params.max_warn,
+                                            system=held)
         if compiled is None:
             findings.append(_later(stage.name, later or "the stage's structure or topology is "
                                    "not among the system's files"))

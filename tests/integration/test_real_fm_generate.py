@@ -95,7 +95,7 @@ def test_generate_reference_pair(ctx, approve_mandate):
         topology=rel("acetone_equilibrated.top"), coords=rel("acetone_equilibrated.gro"),
         selections=["add resname is ACT"], pp_info=rel("pp_info.dat"), padding_nm=0.4,
     )
-    region = {"subsystems": ["solute"], "charge": sel.declared_charge}
+    region = {"components": ["solute"], "charge": sel.declared_charge}
     # a frame each step, so each reference record pairs with a GROMACS frame
     approve_mandate(
         ctx, "Generate a force-matching reference pair, and fit it", 320.0,
@@ -105,8 +105,7 @@ def test_generate_reference_pair(ctx, approve_mandate):
                 {"name": "fit", "kind": "parameter_fit", "qm_region": region}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
                      "coupling": {"scheme": "mimic"}},
-        subsystems={"solute": {"kind": "ligand", "resnames": ["ACT"]},
-                    "solvent": {"kind": "solvent", "molecules": ["SOL"]}},
+        selections={"solute": {"of": "ligand"}},
         structure=rel("acetone_equilibrated.gro"), topology=rel("acetone_equilibrated.top"))
     prepared = call(ctx, "stage_prepare", stage="reference", overrides={
         "&CPMD/FORCE_MATCHING": 1, "nstfout": 1})

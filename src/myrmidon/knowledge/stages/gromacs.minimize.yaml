@@ -28,7 +28,7 @@ parameters:
   define:
     from_system: restraint_defines
     for: restraints
-    rationale: the position restraints of the subsystems the stage holds
+    rationale: the position restraints that hold exactly the atoms the stage restrains
 sources:
 - kind: engine_manual
   text: GROMACS reference manual, energy minimisation (steepest descent, emtol, emstep).

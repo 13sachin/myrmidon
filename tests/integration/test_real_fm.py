@@ -97,8 +97,8 @@ def test_force_matching_on_reference_dataset(ctx, approve_mandate):
     approve_mandate(
         ctx, "Fit force-field parameters to the reference dataset", 256.0,
         stages=[{"name": "fit", "kind": "parameter_fit",
-                 "qm_region": {"subsystems": ["solute"], "charge": 0}}],
-        subsystems={"solute": {"kind": "ligand", "resnames": ["ACT"]}},
+                 "qm_region": {"components": ["solute"], "charge": 0}}],
+        selections={"solute": {"of": "ligand"}},
         structure=rel("acetone.gro"), topology=rel("acetone.top"), index=rel("index.ndx"),
         qm_selection=rel("sele.dat"))
     prepared = call(ctx, "stage_prepare", stage="fit")

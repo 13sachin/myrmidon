@@ -439,6 +439,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     """(template, None, resolution, findings) for a mandate stage: the template of the
     engine the output's suffix names, compiled over the mandate and the system's facts."""
     from myrmidon.core.mandate import read_mandate
+    from myrmidon.execution.gate import manifest_facts
     from myrmidon.knowledge.stage import (
         MethodStore,
         TemplateStore,
@@ -480,6 +481,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     facts = read_facts(ctx, system("topology", params.topology), system("index", params.index),
                        params.structure)
     facts |= _starting_facts(ctx, mandate, stage, template)
+    facts |= manifest_facts(ctx, mandate)
     ff = facts.get("forcefield")
     methods = methods_for(mandate, MethodStore.default(), ff.value if ff else None)
     if methods.missing:

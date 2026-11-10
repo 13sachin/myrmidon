@@ -62,28 +62,14 @@ def pp_table(qm: dict) -> str:
                    for el, channel in lmax.items())
 
 
-def subsystem_selections(parts: dict, names: list[str]) -> tuple[list[str], list[str]]:
-    """(the selection commands that add each named subsystem's residues, why each name that
-    does not resolve does not): a name is a part's own, or the kind of every part of that
-    kind (``ligand``). A part named by its residue numbers or chains is some copies of its
-    residues, which their names alone would overshoot; one with no residue names has none to
-    select by. Each part is the mandate's subsystem or the topology's proposal, as a dict."""
-    commands: list[str] = []
-    unresolved: list[str] = []
-    for name in names:
-        matched = [parts[name]] if name in parts else [
-            p for p in parts.values() if p.get("kind") == name]
-        resnames = [r for p in matched for r in p.get("resnames") or []]
-        if not matched:
-            unresolved.append(f"{name}: no part of the system")
-        elif any(p.get("resid") or p.get("chains") for p in matched):
-            unresolved.append(f"{name}: named by residue number or chain, which its residue "
-                              "names alone would overshoot")
-        elif not resnames:
-            unresolved.append(f"{name}: names no residue")
-        else:
-            commands += [f"add resname is {r}" for r in dict.fromkeys(resnames)]
-    return commands, unresolved
+def atom_selections(spans: list[tuple[int, int]]) -> list[str]:
+    """The prepqm commands that add exactly these atoms, by their 1-based ids in MiMiCPy's
+    selection grammar (mimicpy/topology/mpt.py: ``id``, ``is``, ``>=``, ``<=``, ``and``):
+    one command per span of consecutive atoms, each span once."""
+    out = []
+    for a, b in sorted(set(spans)):
+        out.append(f"add id is {a}" if a == b else f"add id >= {a} and id <= {b}")
+    return out
 
 
 def open_chemistry(ws, stages: list, decisions: list, selected_for: str | None = None
@@ -199,7 +185,11 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
         sections, None if rounded_from is not None else declared_charge,
         params.selections, guessed)
     sidecar = inp.with_name(inp.name + ".myrmidon.json")
-    sidecar.write_text(json.dumps({"written_by": PARTITION_TOOL, **chemistry}, indent=1))
+    # what the components named resolved to, apart from the commands the call added itself
+    named = {"components": list(params.components),
+             "resolved": getattr(params, "_resolved", {})} if params.components else {}
+    sidecar.write_text(json.dumps({"written_by": PARTITION_TOOL, **chemistry, **named},
+                                  indent=1))
     artifacts = [ArtifactRef.from_path(inp, "cpmd_input", root=root),
                  ArtifactRef.from_path(ndx, "index", root=root),
                  ArtifactRef.from_path(selection, "qm_selection", root=root),

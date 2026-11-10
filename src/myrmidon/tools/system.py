@@ -89,7 +89,7 @@ class BuildParams(BaseModel):
     "system_build",
     description="Build a simulation system in one call: topology (pdb2gmx, or the one given), "
                 "components placed, box, water, ions, index. Returns the final files, net charge "
-                "and subsystems; on a failure, every completed step's files and the failing log.",
+                "and manifest; on a failure, every completed step's files and the failing log.",
     tags={"prep"},
     contract=Contract(consumes={"structure": "structure", "topology": "topology",
                                 "ligands": COMPONENT_KINDS},

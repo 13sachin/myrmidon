@@ -16,7 +16,7 @@ parameters:
   define:
     from_system: restraint_defines
     for: restraints
-    rationale: the position restraints of the subsystems the stage holds, and only those
+    rationale: the position restraints that hold exactly the atoms the stage restrains
   refcoord-scaling:
     by_stage: barostat
     map: {NPT_restrained: com}

@@ -130,14 +130,17 @@ def posres_defines(mdp: Path) -> list[str]:
 
 def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: Path | None,
            reference: Path | None, tpr: Path, cwd: Path, max_warn: int = 0, *,
-           mdp_name: str = "", structure_name: str = "") -> Observation:
+           mdp_name: str = "", structure_name: str = "",
+           preprocessed: Path | None = None) -> Observation:
     """grompp as one call: the run input it wrote and its own notes as findings, or why it
-    stopped. Restraints the mdp switches on hold atoms where the run starts unless told
-    otherwise."""
+    stopped; with ``preprocessed``, the topology as it read it written there too.
+    Restraints the mdp switches on hold atoms where the run starts unless told otherwise."""
     from myrmidon.engines.gromacs.common import tail
 
     args = ["grompp", "-f", str(mdp), "-c", str(structure), "-p", str(topology),
             "-o", str(tpr), "-po", str(cwd / "mdout.mdp"), "-maxwarn", str(max_warn)]
+    if preprocessed is not None:
+        args += ["-pp", str(preprocessed)]
     if index is not None:
         args += ["-n", str(index)]
     notes: list[Finding] = []
@@ -188,10 +191,14 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
 
 
 def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path], stage_dir: Path,
-                            name: str, max_warn: int = 0) -> Observation | None:
+                            name: str, max_warn: int = 0, system: dict | None = None
+                            ) -> Observation | None:
     """A stage's .tpr, one per stage since the output stride is the stage's own. The engine's
     checks of the mdp judge it first, and a blocking one refuses as grompp's own error does.
-    None while the stage's structure or topology is not yet there."""
+    With ``system`` (its ``manifest``, and the atoms the stage's restraints hold, or None
+    when not checked), the topology grompp preprocessed is held to the manifest atom by atom
+    and to those restraints, and what it is to them is written beside the run input. None
+    while the stage's structure or topology is not yet there."""
     from myrmidon.engines.gromacs.mdp import parse_mdp_file, validate_mdp
     from myrmidon.knowledge.catalog import for_engine
 
@@ -214,10 +221,42 @@ def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path],
             error=ToolError(code=stopping[0].id, message=stopping[0].message,
                             hint=stopping[0].suggestion or ""))
     # a job queued on the last one reads that one: a compile never overwrites a run input
+    tpr = fresh_path(stage_dir / f"{name}.tpr")
+    pp = tpr.with_suffix(".pp.top") if system is not None else None
     out = grompp(ctx, mdp, structure, topology, files.get("index"),
-                 files.get("restraint_reference"), fresh_path(stage_dir / f"{name}.tpr"),
-                 stage_dir, max_warn)
+                 files.get("restraint_reference"), tpr, stage_dir, max_warn, preprocessed=pp)
     out.findings = [*found, *out.findings]
+    if out.ok and system is not None:
+        return _held_to_manifest(ctx, out, tpr, pp, system)
+    return out
+
+
+def _held_to_manifest(ctx: ToolContext, out: Observation, tpr: Path, pp: Path,
+                      system: dict) -> Observation:
+    """The compiled run input as its preprocessed topology stands to the system's manifest,
+    written beside it (``<tpr>.myrmidon.json``); refused when its atoms are not the
+    manifest's or its restraints hold other atoms than the stage asks."""
+    import json
+
+    from myrmidon.engines.gromacs.restraints import preprocessed_check
+
+    record, refused = preprocessed_check(pp.read_text(errors="replace"), system["manifest"],
+                                         system.get("restrained"))
+    record = {"written_by": "stage_prepare", "preprocessed": ctx.workspace.relpath(pp),
+              **record}
+    sidecar = tpr.with_name(tpr.name + ".myrmidon.json")
+    sidecar.write_text(json.dumps(record, indent=1))
+    out.artifacts.append(ArtifactRef.from_path(sidecar, "provenance", root=ctx.workspace.root))
+    if refused:
+        code = "RUN_INPUT_LAYOUT" if record["layout"] != "verified" else "RESTRAINT_COVERAGE"
+        out.ok = False
+        out.summary = f"{tpr.name} is not the stage asked: " + "; ".join(refused)
+        out.error = ToolError(code=code, message=refused[0], hint=(
+            "the stage's restraints are met by the switches the manifest verified, or by rows "
+            "generated for them: prepare the stage again without a define of your own"
+            if code == "RESTRAINT_COVERAGE" else "compile it on the system's own topology, "
+            "or one that lays its atoms out the same"))
+        out.findings.append(Finding(id=code, message="; ".join(refused)))
     return out
 
 

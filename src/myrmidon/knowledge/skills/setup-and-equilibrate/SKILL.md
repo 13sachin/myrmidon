@@ -35,7 +35,8 @@ words fix:
 
 - the length of a stage, in the language of time (`production.duration_ps`);
 - the temperature and pressure (`*.temperature_k`, `npt.pressure_bar`);
-- what is held during equilibration, by subsystem (`nvt.restraints`, `npt.restraints`);
+- what is held during equilibration, by component or group and its atoms (`nvt.restraints`,
+  `npt.restraints`; heavy atoms unless they say all or backbone);
 - the force field and the water model when no topology answers them, a box the question
   states, salt beyond neutrality, and the ceiling — words with no lock: the system files,
   the ceiling and the approval hold them;
@@ -71,7 +72,9 @@ A system is built in a few calls, each taking the files the one before returned:
   `restraints`), the force field, the water model, the box type and clearance, salt beyond
   neutrality. It runs pdb2gmx, places the components, boxes, solvates, neutralises and
   writes the index, and returns the system's structure, topology and index, the net charge,
-  the subsystems and what pdb2gmx decided by itself (tautomers, disulfides, termini).
+  its manifest (each component's id, kind, atoms and charge, the groups, the restraint
+  coverage its topology gives) and what pdb2gmx decided by itself (tautomers, disulfides,
+  termini).
 
 By system class:
 
@@ -93,8 +96,9 @@ tools are also the way to a step the build does not take (a group of your own:
 
 Read the findings each build call returns before the next one. `protocol_lookup` names a
 published sequence whose stages are a starting point. Then `mandate_write`: the system files
-with their kinds (structure, topology, index); the subsystems — left out, they are read from
-the topology for you to confirm; the stages in physical terms, in order (a minimisation, the
+with their kinds (structure, topology, index); any part of the system its manifest has no id
+for, as a named selection (`selections`: residues of a component, atoms within a distance of
+another); the stages in physical terms, in order (a minimisation, the
 restrained equilibration, the production, each with its ensemble, temperature, pressure,
 length and restraints); the decisions with their locks; the deliverables as observables
 (`rmsd` of the ligand superposed on the protein backbone, `min_distance` from the ligand to

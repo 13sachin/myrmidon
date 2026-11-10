@@ -293,3 +293,181 @@ def resolve(manifest: Manifest, ref: str | SelectionDefinition,
     if isinstance(found, SelectionFinding):
         return found
     return _resolved(manifest, *found, reference=ref)
+
+
+# --- atom filters, unions, charges ----------------------------------------------------------
+
+#: the atoms a filter keeps, by atom name as the topology gives it; what MDAnalysis selects
+#: by the same words (``not name H*``, ``name N CA C O ...``), so a measurement and a
+#: restraint over one filter hold the same atoms
+FILTERS = {"heavy": "not name H*",
+           "backbone": "name N CA C O P O5' C5' C3' O3'",
+           "ca": "name CA",
+           "all": ""}
+_BACKBONE = {"N", "CA", "C", "O", "P", "O5'", "C5'", "C3'", "O3'"}
+
+
+def keeps(name: str, atoms: str) -> bool:
+    """Whether an atom of this name passes the filter ``atoms``."""
+    if atoms == "heavy":
+        return not name.startswith("H")
+    if atoms == "backbone":
+        return name in _BACKBONE
+    if atoms == "ca":
+        return name == "CA"
+    return True
+
+
+def filtered(manifest: Manifest, atoms: list[int], how: str | None) -> list[int]:
+    """The atoms the filter ``how`` keeps; all of them when it is None or ``all``."""
+    if not how or how == "all":
+        return list(atoms)
+    return [a for a in atoms if keeps(manifest.atom(a)[1].name, how)]
+
+
+def union(manifest: Manifest, selections: list[ResolvedSelection], reference: str
+          ) -> ResolvedSelection:
+    """Several resolved selections as one: each atom once, its charge their atoms' sum."""
+    atoms = sorted({a for s in selections for a in s.atoms()})
+    return _resolved(manifest, atoms, [{"union": [s.reference for s in selections]}],
+                     reference=reference)
+
+
+def same_layout(a: Manifest, b: Manifest) -> bool:
+    """Whether two manifests lay out the same molecules in the same order, each atom with
+    the same name: an ordinal of one is the same atom of the other."""
+    def seq(m: Manifest):
+        return [c.molecule for c in m.components for _ in range(c.copies)]
+    return seq(a) == seq(b) and all(
+        [t.name for t in a.templates.get(mol, [])] == [t.name for t in b.templates.get(mol, [])]
+        for mol in set(seq(a)))
+
+
+def index_selection(spans: list[tuple[int, int]], atoms: str | None = None) -> str:
+    """MDAnalysis's selection of 1-based inclusive spans, 0-based: ``index a-1:b-1``, held
+    to an atom filter."""
+    base = " or ".join(f"index {a - 1}" if a == b else f"index {a - 1}:{b - 1}"
+                       for a, b in spans)
+    word = FILTERS.get(atoms or "all", "")
+    if not word:
+        return base
+    return f"({base}) and {word}" if len(spans) > 1 else f"{base} and {word}"
+
+
+# --- what a mandate names --------------------------------------------------------------------
+
+
+def legacy(manifest: Manifest, name: str, sub, ws=None) -> ResolvedSelection | SelectionFinding:
+    """A schema 1 or 2 subsystem read as a selection of the manifest: its name when the
+    manifest has a component or group of that name, else its molecule types, else its
+    residue names, narrowed to its residue numbers as the structure numbers them. A chain,
+    which the manifest does not carry, is a finding."""
+    if sub.chains:
+        return SelectionFinding("SELECTION_LEGACY_CHAIN", f"subsystem {name} is named by "
+                                f"chain ({', '.join(sub.chains)}), which the system's manifest "
+                                "does not carry: name its component")
+    named = [n for n in ([name] if (name in manifest.groups or manifest.component(name)
+                                    or any(c.id == name for c in manifest.components))
+                         else sub.molecules or sub.resnames)]
+    if not named:
+        return SelectionFinding("SELECTION_UNKNOWN", f"subsystem {name} names no molecule or "
+                                "residue", [c.id for c in manifest.components])
+    found = [resolve(manifest, n, ws=ws) for n in named]
+    missed = [f for f in found if isinstance(f, SelectionFinding)]
+    if missed:
+        return missed[0]
+    whole = union(manifest, found, name) if len(found) > 1 else found[0]
+    if not sub.resid:
+        return whole.model_copy(update={"reference": name})
+    narrowed = _residues(manifest, whole.atoms(), [str(r) for r in sub.resid], "structure")
+    if isinstance(narrowed, SelectionFinding):
+        return narrowed
+    atoms, step = narrowed
+    return _resolved(manifest, atoms, [*whole.derivation, step], reference=name)
+
+
+def references(mandate) -> list[str]:
+    """Every reference to atoms a mandate makes, once, in order: its stages' restraint
+    targets and QM components, its deliverables' sides, and its named selections."""
+    out = [r.target for s in mandate.method.stages for r in s.restraints]
+    out += [c for s in mandate.method.stages if s.qm_region for c in s.qm_region.components]
+    out += [n for d in mandate.deliverables
+            for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n]
+    out += list(mandate.system.selections)
+    return list(dict.fromkeys(out))
+
+
+def mandate_manifest(ctx, mandate) -> Manifest | None:
+    """The manifest a mandate's references are read against: the one it pins, verified
+    against its pin; for a mandate that pins none, the one its system files publish now."""
+    from myrmidon.core.mandate import pinned_manifest
+    from myrmidon.engines.facts import system_manifest
+
+    if mandate.system.manifest is not None:
+        return pinned_manifest(ctx.workspace, mandate)
+    files = {}
+    for f in mandate.system.files:
+        path = ctx.workspace.resolve(f.path)
+        if path.is_file():
+            files.setdefault(f.kind, path)
+    return system_manifest(ctx, files)
+
+
+def mandate_selection(ctx, mandate, reference: str, manifest: Manifest | None = None
+                      ) -> ResolvedSelection | SelectionFinding:
+    """The atoms a reference the mandate makes denotes: the selection it pins, verified
+    against its pin; for a schema 1 or 2 mandate, its subsystem read through the manifest
+    its system files publish now. Never re-evaluated from a definition once pinned."""
+    from myrmidon.core.mandate import pinned_selection
+
+    ws = ctx.workspace
+    if mandate.system.resolved or mandate.system.manifest is not None:
+        found = pinned_selection(ws, mandate, reference)
+        if found is not None:
+            return found
+        pin = mandate.system.resolved.get(reference)
+        return SelectionFinding(
+            "SELECTION_NOT_PINNED", f"{reference}: " + (
+                f"its pinned file {pin.path} is gone or changed" if pin is not None
+                else "the mandate pins no atoms for it"), list(mandate.system.resolved))
+    manifest = manifest or mandate_manifest(ctx, mandate)
+    if manifest is None:
+        return SelectionFinding("SELECTION_NO_MANIFEST", "no engine here publishes a "
+                                "manifest of the system's files to read it against")
+    sub = mandate.system.subsystems.get(reference)
+    if sub is not None:
+        return legacy(manifest, reference, sub, ws)
+    return resolve(manifest, reference, mandate.system.selections, ws)
+
+
+def stage_restraints(ctx, mandate, restraints: list, manifest: Manifest | None = None):
+    """What a stage's restraints come to on the system, as the engine that publishes its
+    manifest meets them (``EngineAdapter.restraint_plan``): the atoms each asks — its
+    target's, held to its atom filter — and the switches, or generated rows, that hold
+    exactly those; or the finding that keeps them from being read."""
+    from myrmidon.core.mandate import Restraint
+    from myrmidon.engines.registry import adapter_with
+
+    manifest = manifest or mandate_manifest(ctx, mandate)
+    engine = adapter_with("restraint_plan")
+    if manifest is None or engine is None:
+        return SelectionFinding("SELECTION_NO_MANIFEST", "no engine here publishes a manifest "
+                                "of the system's files to read the restraints against")
+    requests = []
+    items = [r if isinstance(r, Restraint) else Restraint.model_validate(
+        r if isinstance(r, dict) else {"target": r}) for r in restraints]
+    for r in items:
+        if r.atoms is None and mandate.schema_version >= 3:
+            r = r.model_copy(update={"atoms": "heavy"})
+        target = mandate_selection(ctx, mandate, r.target, manifest)
+        if isinstance(target, SelectionFinding):
+            return target
+        atoms = target.atoms()
+        asked = None if r.atoms is None else set(filtered(manifest, atoms, r.atoms))
+        if asked is not None and not asked:
+            return SelectionFinding("SELECTION_EMPTY", f"{r.target} has no {r.atoms} atoms "
+                                    "to restrain")
+        label = f"{r.target} ({r.atoms} atoms)" if r.atoms else r.target
+        requests.append((label, asked, set(atoms)))
+    force = next((r.k_kj_mol_nm2 for r in items if r.k_kj_mol_nm2), None)
+    return engine.restraint_plan(manifest, requests, force)

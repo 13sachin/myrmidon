@@ -35,7 +35,15 @@ from typing import Any, Literal, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from myrmidon.core.mandate import Mandate, Ramp, Stage, field_value, lock_path, locks_on
+from myrmidon.core.mandate import (
+    Mandate,
+    Ramp,
+    Stage,
+    field_value,
+    lock_path,
+    locks_on,
+    restraint_key,
+)
 from myrmidon.knowledge.catalog import SystemFact, canonical, load
 from myrmidon.knowledge.inputsets import (
     Invariant,
@@ -74,6 +82,8 @@ FROM_RUN = ("temperature_ramp", "ramp_start_k")
 #: the fact a render passes when the stage it starts from ran and left no state to restart
 #: from (a classical stage before a coupled one)
 FRESH_START = "fresh_start"
+#: the kinds of the system's components, as its manifest describes them
+COMPONENT_KINDS = "component_kinds"
 
 
 class Form(BaseModel):
@@ -388,7 +398,9 @@ def derived(stage: dict, mandate: Mandate, step_ps: float | None,
     out["barostat"] = ("none" if stage.get("ensemble") != "NPT"
                        else "NPT_restrained" if stage.get("restraints")
                        else "NPT_free" if continues else "NPT_from_rest")
-    membrane = any(s.kind == "membrane" for s in mandate.system.subsystems.values())
+    kinds = (facts[COMPONENT_KINDS].value.split() if facts and COMPONENT_KINDS in facts
+             else [s.kind for s in mandate.system.subsystems.values()])
+    membrane = "membrane" in kinds
     out["geometry"] = "membrane" if membrane else "bulk"
     out["pressure_axes"] = 2 if membrane else 1  # in the plane, along the normal
     region = stage.get("qm_region") or {}
@@ -475,8 +487,7 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         res.engine_defaults = f"{catalog.engine}-{catalog.version}"
     except Exception:  # noqa: BLE001
         catalog = None
-    restrained = {name: mandate.system.subsystems.get(name)
-                  for name in view.get("restraints") or []}
+    restrained = restraint_key(view.get("restraints") or [], mandate.schema_version)
     name = view.get("name", "*")
 
     def place(key: str, value: Any, origin: str) -> None:
@@ -514,8 +525,7 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
             fact = facts.get(key)
             why = f"read from the system by {form.from_system}: pass its files"
             if form.for_ == "restraints" and restrained and fact is None:
-                why = (f"no topology among the system files to read the restraints of "
-                       f"{', '.join(restrained)} from")
+                why = f"no topology among the system files to read the restraints {restrained} from"
                 stated = True
             elif fact is not None and form.for_ == "restraints":
                 value, why = _restraints_of(fact, restrained)
@@ -559,21 +569,14 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
     return res
 
 
-def _restraints_of(fact: SystemFact, restrained: dict) -> tuple[str | None, str]:
-    """The restraint switches of the restrained subsystems only, or why there are none."""
-    if not restrained:
+def _restraints_of(fact: SystemFact, key: str) -> tuple[str | None, str]:
+    """The switches that hold exactly what a stage's restraints ask, as the system's facts
+    were read for them, or why nothing does."""
+    if not key:
         return "", ""
-    tokens: list[str] = []
-    for name, sub in restrained.items():
-        if sub is None:
-            return None, (f"the stage restrains {name!r}, which system.subsystems does not "
-                          "define")
-        parts = [fact.parts[n] for n in sub.names() if n in fact.parts]
-        if not parts:
-            return None, (f"the topology defines no position restraints for {name} "
-                          f"({', '.join(sub.names()) or 'no molecules named'})")
-        tokens += [t for p in parts for t in p.split() if t not in tokens]
-    return " ".join(tokens), ""
+    if key in fact.parts:
+        return fact.parts[key], ""
+    return None, fact.unmet.get(key) or f"the restraints {key} were not read from the system"
 
 
 # --- what a lock binds ------------------------------------------------------------------
@@ -629,7 +632,7 @@ def _options(stage: dict, field: str, constraint) -> tuple[str, list[dict]]:
 
 
 def _alternatives(form: Form, option: dict, value, mandate: Mandate,
-                  step_ps: float | None) -> list:
+                  step_ps: float | None, facts: dict[str, SystemFact] | None = None) -> list:
     """The values a file may hold for a key of this option: a word the template chooses
     among for a physical state (a barostat for NPT, whichever the restraints call for) is
     any of the words for that state; a number repeated per group is that number."""
@@ -641,7 +644,8 @@ def _alternatives(form: Form, option: dict, value, mandate: Mandate,
         return list(dict.fromkeys(form.map[s] for s in states if s in form.map)) or [value]
     words = []
     for restraints in ([], ["any"]):
-        quantities = derived({**option, "restraints": restraints}, mandate, step_ps)
+        kinds = {k: v for k, v in (facts or {}).items() if k == COMPONENT_KINDS}
+        quantities = derived({**option, "restraints": restraints}, mandate, step_ps, kinds)
         word = form.map.get(str(_stage_value(option, quantities, form.by_stage)))
         if word is not None and word not in words:
             words.append(word)
@@ -725,7 +729,8 @@ def expected_keys(mandate: Mandate, stage_name: str | None, engine: str, *,
                             unresolved.append(f"{key} for \"{said}\": {res.missing[key]}")
                     elif key in res.values:
                         per_key.setdefault(key, (form, []))[1].extend(
-                            _alternatives(form, option, res.values[key], mandate, step))
+                            _alternatives(form, option, res.values[key], mandate, step,
+                                          facts))
                     elif form.from_method:
                         unresolved.append(f"{key} for \"{said}\": no method here states "
                                           f"{form.from_method}")
@@ -983,12 +988,14 @@ STARTING_STATE = frozenset({"continuation", "gen-vel"})
 
 def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Methods,
                     facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
-                    compute, invariants: list = ()) -> MandateCompiled:
+                    compute, invariants: list = (), sides: dict | None = None,
+                    manifest=None) -> MandateCompiled:
     """Every stage compiled by each template that tells an engine it: the keys its
     physical terms set, what only a render supplies, what the stage as stated cannot be
     told at all; and its price on this machine. ``invariants`` relate values of its stages
     (``$<stage>.<key>``, a protocol's): one its compiled values break is a problem, one on a
-    value only a render supplies is checked then."""
+    value only a render supplies is checked then. A deliverable's sides are the atoms each
+    reference resolved to (``sides``) in ``manifest``."""
     from myrmidon.core.invariants import evaluate_invariants
 
     out = MandateCompiled(notes=list(methods.missing),
@@ -1038,7 +1045,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             out.problems.append(f"deliverable {d.name} is measured over {d.over!r}, no stage "
                                 f"of the method ({', '.join(sorted(stages))})")
         if d.property:
-            measured = compile_deliverable(mandate, d)
+            measured = compile_deliverable(mandate, d, sides, manifest)
             out.problems += measured.problems
             out.notes += measured.notes
             out.measured[d.name] = measured.line()

@@ -151,7 +151,7 @@ def test_a_stage_writes_the_charge_and_the_spin_cpmd_will_accept(ws_ctx, charge,
 
     coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 50, "qm_region": {
-                                "subsystems": ["solute"], "charge": charge,
+                                "components": ["solute"], "charge": charge,
                                 "multiplicity": multiplicity}}],
                   decisions_yours=[{"said": "the researcher's", "locks": locks}] if locks
                   else [])
@@ -260,6 +260,8 @@ SELECTIONS = [
     (["add foo is 3", "add resname is ACT"], "QM_SELECTION_REJECTED"),
     (["add within 0.3 of resname ACT"], "QM_SELECTION_REJECTED"),  # the mock lacks `within`
     (["add resname is LIG"], "QM_SELECTION_REJECTED"),  # nothing matched, nothing written
+    (["add id => 3"], "QM_SELECTION_REJECTED"),  # no such comparison
+    (["add (id >= 1 and id <= 10"], "QM_SELECTION_REJECTED"),  # a bracket left open
 ]
 
 
@@ -271,10 +273,15 @@ def test_a_selection_prepqm_would_skip_is_not_a_qm_region(ws_ctx, selections, fi
 
 
 # (selection, the charge prepqm writes, the MM charge sum it says it rounded): a whole
-# neutral solute sums to an integer; with one atom deleted it does not
+# neutral solute sums to an integer, however its atoms are named; with one atom deleted it
+# does not
 CHARGE_ROUNDING = [
     (["add resname is ACT"], 0, None),
     (["add resname is ACT", "delete name is O1"], 1, 0.5864),
+    # by its atoms' ids, as a region named by its components is selected
+    (["add id >= 1 and id <= 10"], 0, None),
+    (["add id >= 1 and id <= 3", "add id is 4", "add (id > 4 and id < 11)", "delete id is 4"],
+     1, 0.5864),
 ]
 
 
@@ -352,7 +359,7 @@ def test_a_qm_charge_and_multiplicity_are_derived_or_left_open(ws_ctx, selection
         return
     coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 5, "qm_region": {
-                                "subsystems": ["solute"], "charge": declared,
+                                "components": ["solute"], "charge": declared,
                                 "multiplicity": stated}}])
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "run"})
     assert prepared.ok and noticed in {f.id for f in prepared.findings}, prepared.summary
@@ -599,10 +606,10 @@ def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
     gro = "01_input/acetone_equilibrated.gro"
     assert not REGISTRY.call("qm_region", ws_ctx, {
         "topology": "01_input/acetone_equilibrated.top", "coords": gro, "padding_nm": 0.4,
-        "subsystems": ["cofactor"]}).ok  # no part of this system
-    one = _select_on(ws_ctx, gro, stage="one", selections=[], subsystems=["ligand"])
+        "components": ["cofactor"]}).ok  # no part of this system
+    one = _select_on(ws_ctx, gro, stage="one", selections=[], components=["ligand"])
     assert [e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region"][-1].params[
-        "selections"] == ["add resname is ACT"]  # the topology's ligand, as commands
+        "selections"] == ["add id >= 1 and id <= 10"]  # the manifest's ligand, by its atoms
     two = _select_on(ws_ctx, gro, stage="two",
                      selections=["add resname is ACT", "add resid is 2"])
     picks = {name: {a.role: a.path for a in obs.artifacts}
@@ -897,19 +904,17 @@ def _study_before_selecting(ws_ctx, stages, **extra):
     return {"question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
             "system_files": [{"path": "01_input/acetone_equilibrated.gro", "kind": "structure"},
                              {"path": "01_input/acetone_equilibrated.top", "kind": "topology"}],
-            "subsystems": {"solute": {"kind": "ligand", "resnames": ["ACT"]},
-                           "solvent": {"kind": "solvent", "molecules": ["SOL"]}},
-            "stages": stages, **extra}, mandates
+            "selections": {"solute": {"of": "ligand"}}, "stages": stages, **extra}, mandates
 
 
 def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
-    """No selection before the mandate: the region's unstated charge is its subsystems'
-    topology charge, proposed with that source, never a silent default; preparing the first
-    coupled stage partitions the region from its subsystems, as a qm_region call of its own,
-    and a stage restarting it reads that partition."""
+    """No selection before the mandate: the region's unstated charge is its atoms' topology
+    charge, proposed with that source, never a silent default; preparing the first coupled
+    stage partitions the region from its components, as a qm_region call of its own, and a
+    stage restarting it reads that partition."""
     call, mandates = _study_before_selecting(ws_ctx, [
-        _qmmm("first", qm_region={"subsystems": ["solute"]}),
-        _qmmm("second", qm_region={"subsystems": ["ligand"]})])  # by its kind
+        _qmmm("first", qm_region={"components": ["solute"]}),
+        _qmmm("second", qm_region={"components": ["ligand"]})])  # the manifest's group
     written = REGISTRY.call("mandate_write", ws_ctx, call)
     assert written.ok and written.status == "ready", written.summary
     held = mandates.read_mandate(ws_ctx.workspace)
@@ -924,7 +929,7 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
             assert (prepared.partition["qm_atoms"], prepared.partition["declared_charge"]) \
                 == (10, 0)
     partitions = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region"]
-    assert [p.params["selections"] for p in partitions] == [["add resname is ACT"]]
+    assert [p.params["selections"] for p in partitions] == [["add id >= 1 and id <= 10"]]
 
 
 # (the stage's stated multiplicity, what preparing it says)

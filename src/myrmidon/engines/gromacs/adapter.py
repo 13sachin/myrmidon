@@ -5,7 +5,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from myrmidon.engines.gromacs import build, layout, ligand, manifest, mdp, parse, run, system
+from myrmidon.engines.gromacs import (
+    build,
+    layout,
+    ligand,
+    manifest,
+    mdp,
+    parse,
+    restraints,
+    run,
+    system,
+)
 from myrmidon.engines.gromacs.batch import collect_minimized
 from myrmidon.engines.gromacs.collect import collect_run, diagnose_log
 from myrmidon.engines.gromacs.collect import run_progress as mdrun_progress
@@ -26,14 +36,6 @@ def _system_facts(files: Mapping[str, Path], data_dir: Path | None,
                   rules: set[str] | None) -> dict:
     return system.system_facts(files.get("topology"), files.get("index"), files.get("structure"),
                                data_dir, rules)
-
-
-def _system_parts(files: Mapping[str, Path], data_dir: Path | None) -> dict:
-    top = files.get("topology")
-    if top is None:
-        return {}
-    residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
-    return system.subsystems_of(top, [data_dir] if data_dir is not None else [], residuetypes)
 
 
 def _input_findings(ctx, _named: str, path: Path, _tpr: str | None) -> InputCheck | None:
@@ -58,8 +60,9 @@ ADAPTER = EngineAdapter(
     name="gromacs",
     file_kinds=("topology", "index", "structure"),
     system_facts=_system_facts,
-    system_parts=_system_parts,
     system_manifest=manifest.system_manifest,
+    restraint_plan=restraints.restraint_plan,
+    write_restraints=restraints.write_restraints,
     renders=("mdp",),
     render=lambda values, origin, header: mdp.render_mdp(values, origin, header),
     reads_key=lambda key: not key.startswith("&"),

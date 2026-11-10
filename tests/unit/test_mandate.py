@@ -25,6 +25,7 @@ Protein_chain_A  3
 #ifdef POSRES
 [ position_restraints ]
 1  1  1000  1000  1000
+2  1  1000  1000  1000
 #endif
 
 [ moleculetype ]
@@ -35,6 +36,7 @@ JZ4  3
 #ifdef POSRES_LIG
 [ position_restraints ]
 1  1  1000  1000  1000
+2  1  1000  1000  1000
 #endif
 
 [ system ]
@@ -45,8 +47,6 @@ Protein_chain_A  1
 JZ4              1
 """
 
-SUBSYSTEMS = {"protein": {"kind": "protein", "molecules": ["Protein_chain_A"]},
-              "ligand": {"kind": "ligand", "molecules": ["JZ4"], "charge": 0}}
 STAGES = [
     {"name": "em", "kind": "minimize"},
     {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
@@ -88,7 +88,7 @@ def _write(ws_ctx, system, **params):
             "ceiling_core_h": 500.0,
             "system_files": [{"path": system["structure"], "kind": "structure"},
                              {"path": system["topology"], "kind": "topology"}],
-            "subsystems": SUBSYSTEMS, "stages": STAGES, "decisions_yours": LOCKS, **params}
+            "stages": STAGES, "decisions_yours": LOCKS, **params}
     return REGISTRY.call("mandate_write", ws_ctx, call)
 
 
@@ -148,22 +148,50 @@ def test_a_stage_compiles_from_the_mandate_and_is_held_to_its_locks(
     assert [w.id for w in blocking(obs)] == (["MANDATE_DECISION"] if refused else []), obs.summary
 
 
+# (what the stage restrains, the define its file holds, how many atoms its run input
+# restrains, whether rows were generated for it). The switches the manifest verified hold
+# exactly what is asked; atoms none holds get rows of their own, in a topology derived beside
+# the stage; the compile's own preprocessing is held to the request, atom by atom.
+RESTRAINED = [
+    (["protein", "ligand"], "-DPOSRES -DPOSRES_LIG", 4, False),
+    ([{"target": "ligand", "atoms": "all"}], "-DPOSRES_LIG", 2, False),
+    ([{"target": "protein", "atoms": "backbone"}], "-DMYRMIDON_POSRES", 1, True),
+    ([{"target": "protein", "atoms": "backbone", "k_kj_mol_nm2": 400}, "ligand"],
+     "-DPOSRES_LIG -DMYRMIDON_POSRES", 3, True),
+]
+
+
+@pytest.mark.parametrize("restraints,define,held,generated", RESTRAINED)
+def test_a_stage_holds_exactly_the_atoms_its_restraints_ask(ws_ctx, complex_system,
+                                                            restraints, define, held, generated):
+    stages = [STAGES[0], {**STAGES[1], "restraints": restraints}]
+    _approved(ws_ctx, complex_system, stages=stages, decisions_yours=[])
+    prepared, tpr = _run_input(ws_ctx, complex_system, {"stage": "nvt"}, "nvt")
+    assert prepared.values["mdp"]["define"] == define
+    record = json.loads(ws_ctx.workspace.resolve(tpr + ".myrmidon.json").read_text())
+    assert (record["layout"], record["restraints"], record["restrained_atoms"]) == (
+        "verified", "exact", held)
+    made = {a.role for a in prepared.artifacts}  # a derived topology, made from the system's
+    assert ({"topology", "itp"} <= made) is generated
+    preview = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
+    assert [w.id for w in blocking(preview)] == [], preview.summary
+
+
 QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                               "coupling": {"scheme": "mimic"}},
               "stages": [{"name": "hot", "kind": "dynamics", "regime": "qmmm",
                           "ensemble": "NVT", "temperature_k": 300, "steps": 100,
-                          "qm_region": {"subsystems": ["ligand"], "charge": 0,
+                          "qm_region": {"components": ["ligand"], "charge": 0,
                                         "padding_nm": 0.4}}]}
 
 # (what the call adds to an honest mandate, the code it is refused with, and how many of
-# its checks say why — one unless stated). A mandate whose stages, subsystems and locks do
+# its checks say why — one unless stated). A mandate whose stages, references and locks do
 # not bind together is never put to the researcher; nor is a compiled engine file, which
 # is the harness's, never the model's.
 UNWRITTEN = [
     ({"stages": [{**STAGES[0], "compiled": {"nsteps": 100}}, *STAGES[1:]]}, "INVALID_PARAMS"),
-    ({"subsystems": {**SUBSYSTEMS, "water": {"kind": "solvent", "molecules": ["SOL"]}},
-      "stages": [*STAGES[:3], {**STAGES[3], "restraints": ["water"]}]},
-     "MANDATE_STAGE", 2),  # SOL has no restraints, nor a moleculetype of its own here
+    ({"stages": [*STAGES[:3], {**STAGES[3], "restraints": ["water"]}]},
+     "MANDATE_STAGE"),  # no water in this system
     ({"decisions_yours": [{"said": "half a nanosecond",
                            "locks": {"production.duration_ps": 500}}]}, "MANDATE_STAGE"),
     ({"decisions_yours": [{"said": "x", "locks": {"heat.duration_ps": 500}}]}, "MANDATE_STAGE"),
@@ -175,17 +203,18 @@ UNWRITTEN = [
     # a lock that contradicts its stage is refused, whether or not anything compiled reads it
     ({"decisions_yours": [{"said": "the em as dynamics", "locks": {"em.kind": "dynamics"}}]},
      "MANDATE_STAGE", 2),  # it disagrees with the stage, and binds nothing compiled
-    # numbers that select none of the residues a subsystem's names select name none to measure
-    ({"subsystems": {**SUBSYSTEMS, "site": {"kind": "protein", "resnames": ["ALA", "JZ4"],
-                                            "resid": ["500-510"]}},
+    # residues the selection's component does not have, by either numbering, select nothing
+    ({"selections": {"site": {"of": "protein", "residues": ["500-510"]}},
       "deliverables": [{"name": "RMSD", "property": "rmsd", "target": "site",
                         "over": "production"}]},
      "MANDATE_STAGE"),
-    ({"subsystems": {**SUBSYSTEMS, "protein": {"kind": "protein", "molecules": ["Protein"]}},
-      "stages": [{**s, "restraints": []} for s in STAGES], "decisions_yours": [],
-      "deliverables": [{"name": "RMSD", "property": "rmsd", "target": "protein",
+    ({"selections": {"site": {"of": "protein", "residues": ["A:ALA167"],
+                              "numbering": "deposit"}}}, "MANDATE_STAGE"),
+    ({"stages": [{**s, "restraints": []} for s in STAGES], "decisions_yours": [],
+      "deliverables": [{"name": "RMSD", "property": "rmsd", "target": "Protein_chain_B#1",
                         "over": "production"}]},
      "MANDATE_STAGE"),
+
     ({"deliverables": [{"name": "pocket RMSD", "property": "rmsd", "target": "pocket",
                         "over": "production"}]}, "MANDATE_STAGE"),
     ({"deliverables": [{"name": "RMSD", "property": "rmsd", "target": "ligand",
@@ -205,11 +234,10 @@ UNWRITTEN = [
                       "coupling": {"scheme": "mimic"}},
       "stages": [{"name": "hot", "kind": "dynamics", "regime": "qmmm", "ensemble": "NPT",
                   "temperature_k": 300, "pressure_bar": 1, "steps": 100,
-                  "qm_region": {"subsystems": ["ligand"], "charge": 0}}],
+                  "qm_region": {"components": ["ligand"], "charge": 0}}],
       "decisions_yours": []}, "MANDATE_STAGE"),
-    # a residue range is two numbers in a pair, never a word
-    ({"subsystems": {**SUBSYSTEMS, "protein": {**SUBSYSTEMS["protein"], "resid": [[1, "x"]]}}},
-     "INVALID_PARAMS"),
+    # residues are words, a number or a range
+    ({"selections": {"site": {"of": "protein", "residues": [[1, "x"]]}}}, "INVALID_PARAMS"),
 ]
 
 
@@ -223,6 +251,47 @@ def test_a_mandate_that_cannot_bind_is_not_written(ws_ctx, complex_system, chang
     assert [f.id for f in obs.findings] == ([code] * said if code != "INVALID_PARAMS"
                                             else []), obs.summary
     assert mandates.read_mandate(ws_ctx.workspace) is None
+
+
+# (what happens after the mandate is written, whether its approval holds, the pinned file
+# it names as changed). The approval binds the manifest and the atoms each reference resolved
+# to by their bytes, kept apart under system/; the discovery cache beside the topology is not
+# what it binds, and producing it again from the same files is the same manifest.
+PINNED = [
+    ("cache rewritten", True, None),
+    ("cache regenerated", True, None),
+    ("manifest edited", False, "manifest"),
+    ("selection edited", False, "ligand"),
+    ("selection deleted", False, "ligand"),
+]
+
+
+@pytest.mark.parametrize("change,holds,moved", PINNED)
+def test_an_approval_binds_the_atoms_its_references_resolved_to(ws_ctx, complex_system,
+                                                                 change, holds, moved):
+    from myrmidon.analysis.selection import SelectionFinding, mandate_selection
+    from myrmidon.core import mandate as mandates
+
+    ws = ws_ctx.workspace
+    first = _write(ws_ctx, complex_system)
+    cache = ws.resolve(complex_system["topology"] + ".system.json")
+    if change == "cache regenerated":
+        cache.unlink()
+        assert _write(ws_ctx, complex_system).digest == first.digest
+    mandates.record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
+    held = read_mandate(ws).system
+    pinned = held.manifest.path if moved == "manifest" else (
+        held.resolved[moved].path if moved else None)
+    if change == "cache rewritten":
+        cache.write_text("{}")
+    elif change == "selection deleted":
+        ws.resolve(pinned).unlink()
+    elif pinned:
+        ws.resolve(pinned).write_text(ws.resolve(pinned).read_text() + " ")
+    assert (mandates.holding(ws) is not None) is holds
+    assert mandates.pinned_changes(ws, read_mandate(ws)) == ([pinned] if pinned else [])
+    found = mandate_selection(ws_ctx, read_mandate(ws), "ligand")
+    assert isinstance(found, SelectionFinding) is (moved == "ligand")
 
 
 def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
@@ -290,17 +359,17 @@ def _compiler(mandate, stage, engine, **facts):
 
 
 QMMM = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
-                        "coupling": {"scheme": "mimic"}},
-        "subsystems": {"solute": {"kind": "ligand", "resnames": ["ACT"]}}}
+                        "coupling": {"scheme": "mimic"}}}
 
 
 def _qmmm_stage(**over):
     return {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
             "temperature_k": 300, "steps": 1000,
-            "qm_region": {"subsystems": ["solute"], "charge": 0}, **over}
+            "qm_region": {"components": ["solute"], "charge": 0}, **over}
 
 
-# (the system, the stage, its locks, the engine, what it compiles to, what a file must hold
+# (the system — its components' kinds as its manifest reads them —, the stage, its locks,
+# the engine, what it compiles to, what a file must hold
 # there, a value a file may hold, a value it may not). A lock binds the keys whose value
 # follows the locked field — a length binds the step too —, on a CPMD line its first number
 # only, the thermostat's frequency after it the template's.
@@ -311,13 +380,11 @@ COMPILES = [
     (QMMM, _qmmm_stage(), {"prod.temperature_k": {"min": 290, "max": 310}}, "cpmd",
      {"&CPMD/NOSE IONS": "300 4000", "&CPMD/MAXSTEP": 1000},
      ("&CPMD/NOSE IONS", {"min": [290, None], "max": [310, None]}), "300 2500", "320 4000"),
-    ({**QMMM, "subsystems": {"solute": {"kind": "ligand", "resnames": ["ACT"]}}},
-     _qmmm_stage(qm_region={"subsystems": ["solute"], "charge": 0, "multiplicity": 2}),
+    (QMMM, _qmmm_stage(qm_region={"components": ["solute"], "charge": 0, "multiplicity": 2}),
      {"prod.qm_region": {"multiplicity": 2}}, "cpmd",
      {"&CPMD/LSD": True, "&SYSTEM/MULTIPLICITY": 2},
      ("&SYSTEM/MULTIPLICITY", 2), "2", "1"),
-    ({"hamiltonian": {"mm": "charmm36"},
-      "subsystems": {"bilayer": {"kind": "membrane", "resnames": ["POPC"]}}},
+    ({"hamiltonian": {"mm": "charmm36"}, "kinds": "membrane solvent"},
      {**STAGES[3], "name": "production"}, {"production.pressure_bar": 1}, "gromacs",
      {"pcoupltype": "semiisotropic", "ref-p": "1 1", "compressibility": "4.5e-05 4.5e-05",
       "rcoulomb": 1.2, "vdw-modifier": "force-switch"}, ("ref-p", 1), "1 1", "1 2"),
@@ -331,9 +398,11 @@ def test_a_stage_compiles_and_its_locks_bind_what_follows_them(
     from myrmidon.core.mandate import Mandate
 
     mandate = Mandate.model_validate({
-        "question": "q", "system": system, "method": {"stages": [stage]},
+        "question": "q", "system": {k: v for k, v in system.items() if k != "kinds"},
+        "method": {"stages": [stage]},
         "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
-    values, expected = _compiler(mandate, stage["name"], engine)
+    kinds = {"component_kinds": system["kinds"]} if "kinds" in system else {}
+    values, expected = _compiler(mandate, stage["name"], engine, **kinds)
     for key, value in compiles.items():
         assert values[key] == value, values
     key, constraint = expects
@@ -344,7 +413,7 @@ def test_a_stage_compiles_and_its_locks_bind_what_follows_them(
 # (an every-stage lock, the key a file of no named stage is held on, (what it must hold,
 # whose words, whether leaving it unset breaks it), a value that meets it, one that breaks
 # it): a range binds every group's number and a file need not thermostat; a restraint list
-# binds the switch that holds those subsystems, an empty one no switch at all
+# binds the switch that holds exactly those atoms, an empty one no switch at all
 ANYWHERE = [
     ({"*.temperature_k": {"min": 290, "max": 310}}, "ref-t",
      ({"min": 290, "max": 310}, "theirs", False), "300 300", "320"),
@@ -362,12 +431,12 @@ def test_a_run_of_no_named_stage_is_held_to_every_stages_locks_as_stated(
     from myrmidon.knowledge.stage import MethodStore, TemplateStore, expected_keys, methods_for
 
     mandate = Mandate.model_validate({
-        "question": "q", "system": {"subsystems": SUBSYSTEMS, "hamiltonian": {"mm": "amber"}},
+        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
         "method": {"stages": STAGES},
         "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
-    facts = {"define": SystemFact(key="define", value="-DPOSRES -DPOSRES_LIG",
-                                  rule="restraint_defines",
-                                  parts={"Protein_chain_A": "-DPOSRES", "JZ4": "-DPOSRES_LIG"})}
+    facts = {"define": SystemFact(key="define", value="", rule="restraint_coverage",
+                                  parts={"protein:heavy": "-DPOSRES",
+                                         "ligand:heavy + protein:heavy": "-DPOSRES -DPOSRES_LIG"})}
     expected, unresolved = expected_keys(
         mandate, None, "gromacs", templates=TemplateStore.builtin(),
         methods=methods_for(mandate, MethodStore.builtin()), facts=facts)
@@ -399,21 +468,41 @@ DELIVERABLES = [
 ]
 
 
-TWO_CHAINS = {"receptor": {"kind": "protein", "molecules": ["Protein_chain_A"]},
-              "peptide": {"kind": "protein", "molecules": ["Protein_chain_B"],
-                          "chains": ["B"]},
-              "ligand": {"kind": "ligand", "resnames": ["JZ4"]}}
+def _two_chains():
+    """A manifest of two protein chains and a ligand, and the atoms each side names."""
+    from myrmidon.analysis.selection import resolve
+    from myrmidon.core.manifest import Component, Manifest, TemplateAtom
 
+    def atoms(resname, *names):
+        return [TemplateAtom(name=n, resname=resname, resnr=1, charge=0.0) for n in names]
+
+    templates = {"Protein_chain_A": atoms("ALA", "N", "CA", "C", "H"),
+                 "Protein_chain_B": atoms("GLY", "N", "CA", "C", "O"),
+                 "JZ4": atoms("JZ4", "C1", "C2", "H1")}
+    comps = [Component(id=f"{m}#1", molecule=m, kind=k, index=1, start=start,
+                       atoms_per_copy=len(templates[m]))
+             for m, k, start in (("Protein_chain_A", "protein", 1),
+                                 ("Protein_chain_B", "protein", 5), ("JZ4", "ligand", 9))]
+    manifest = Manifest(n_atoms=11, templates=templates, components=comps).sealed()
+    sides = {"receptor": resolve(manifest, "Protein_chain_A#1"),
+             "peptide": resolve(manifest, "Protein_chain_B#1"),
+             "ligand": resolve(manifest, "JZ4"), "pocket": resolve(manifest, "pocket")}
+    return manifest, sides
+
+
+BACKBONE = "name N CA C O P O5' C5' C3' O3'"
 # (the deliverable, a parameter it compiles to — or None, a problem keeps it from being
-# measured as stated). Two proteins are told apart by their molecule types, a superposed
-# ligand by its heavy atoms on the receptor's backbone from the stage's first frame; a
-# filter a subsystem has no atoms for, and a measurement the harness cannot make, are said.
+# measured as stated). Each side is the atoms its reference resolved to, by their ordinals
+# 0-based, held to one atom filter; a superposed ligand by its heavy atoms on the receptor's
+# backbone from the stage's first frame; a filter a side has no atoms for, a reference that
+# resolved to none, and a measurement the harness cannot make, are said.
 OBSERVABLES = [
     ({"property": "min_distance", "target": "peptide", "reference": "receptor"},
-     ("selection2", "moltype Protein_chain_A and not name H*")),
+     ("selection2", "index 0:3 and not name H*")),
     ({"property": "rmsd", "target": "peptide", "atoms": "backbone"},
-     ("selection", "moltype Protein_chain_B and chainID B and backbone")),
+     ("selection", f"index 4:7 and {BACKBONE}")),
     ({"property": "rmsd", "target": "ligand", "atoms": "backbone"}, None),
+    ({"property": "rmsd", "target": "pocket"}, None),
     ({"property": "rmsd", "target": "ligand", "reference_frame": "minimised"},
      None),
     ({"property": "pair_distance", "target": "ligand"}, None),
@@ -421,14 +510,14 @@ OBSERVABLES = [
                                                 "Potential"])),
     ({"property": "rmsd", "target": "ligand", "atoms": "heavy",
       "align_to": {"subsystem": "receptor", "atoms": "backbone"}},
-     ("fit_selection", "moltype Protein_chain_A and backbone")),
+     ("fit_selection", f"index 0:3 and {BACKBONE}")),
     # superposed on itself, a ligand's RMSD is its change of shape: measured, and noted
     ({"property": "rmsd", "target": "ligand", "atoms": "heavy",
       "align_to": {"subsystem": "ligand", "atoms": "heavy"}},
-     ("fit_selection", "resname JZ4 and not name H*")),
+     ("fit_selection", "index 8:10 and not name H*")),
     ({"property": "rmsd", "target": "ligand", "atoms": "heavy"}, ("reference_frame", 0)),
     ({"property": "min_distance", "target": "ligand", "reference": "receptor",
-      "atoms": "heavy"}, ("selection", "resname JZ4 and not name H*")),
+      "atoms": "heavy"}, ("selection", "index 8:10 and not name H*")),
 ]
 
 
@@ -438,9 +527,9 @@ def test_a_deliverable_compiles_to_its_measurement_or_says_why_it_cannot(deliver
     from myrmidon.core.mandate import Deliverable, Mandate
     from myrmidon.knowledge.observables import compile_deliverable
 
-    mandate = Mandate.model_validate({"question": "q",
-                                      "system": {"subsystems": TWO_CHAINS}})
-    out = compile_deliverable(mandate, Deliverable(name="d", **deliverable))
+    manifest, sides = _two_chains()
+    out = compile_deliverable(Mandate(question="q"), Deliverable(name="d", **deliverable),
+                              sides, manifest)
     if compiles is None:
         assert len(out.problems) == 1, out.problems
     else:
@@ -482,7 +571,7 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
         "deliverable": DELIVERABLES[1]["name"], "structure": complex_system["structure"],
         "selection": "all"})
     assert obs.ok, obs.summary
-    assert obs.selection == "resname JZ4 and not name H*"  # the mandate's, not the call's
+    assert obs.selection == "index 2:3 and not name H*"  # the mandate's, not the call's
     assert "DELIVERABLE_MEASURED_AS_APPROVED" in {f.id for f in obs.findings}
     event = ws.ledger.get(obs.provenance_id)
     [quantity] = event.measured["quantities"]  # the ledger keeps what was read
@@ -491,8 +580,12 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
     assert event.mandate == read_mandate(ws).digest
     assert any(i.path == xtc for i in event.inputs)
     # the ledger records what was measured, not what the call left unset
-    assert event.params["selection"] == "resname JZ4 and not name H*"
+    assert event.params["selection"] == "index 2:3 and not name H*"
     assert event.params["trajectory"] == xtc
+    # each side by the atoms the mandate pinned for it, in the manifest it pins
+    held = read_mandate(ws).system
+    assert event.measured["selections"]["ligand"] == {
+        "sha256": held.resolved["ligand"].sha256, "manifest": held.manifest.digest}
 
     # bytes changed since the run wrote them are not that run's
     (ws.root / xtc).write_bytes((ws.root / xtc).read_bytes() + b"\0")
@@ -505,6 +598,10 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
                 if v.step == f"deliverable:{DELIVERABLES[1]['name']}"}
     assert set(measured) == {"mean", "min"} and np.isclose(measured["min"].value, 4.0, atol=1e-3)
     assert measured["min"].event == obs.provenance_id
+    stated = json.loads((ws.root / "report.json").read_text())["deliverables"][
+        DELIVERABLES[1]["name"]]
+    assert (stated["of"]["protein"], stated["manifest"]) == (
+        held.resolved["protein"].sha256, held.manifest.digest)
 
 
 # (the stage run, the paces this machine measured, the ranks the call books, the walltime
@@ -663,20 +760,13 @@ def test_a_built_system_descends_from_the_deposit_through_each_component(ws_ctx,
         assert preview.ok, preview.summary
 
 
-# (what the call writes, what the written mandate holds): priced on this machine; the
-# subsystems and the force field's method read from the topology when left unstated; a
-# Hamiltonian in one word, a residue range however spelled, a ligand numbered as the
-# deposit numbers it (the one residue its name selects, said), a lock of nothing on a list
+# (what the call writes, what the written mandate holds): priced on this machine; every
+# reference pinned and the force field's method read from the topology when left unstated;
+# a Hamiltonian in one word, a residue range however spelled, a lock of nothing on a list
 # field, a property by its tool's name — each read as meant
-def _protein_selection(m):
-    from myrmidon.knowledge.observables import subsystem_selection
-
-    return subsystem_selection(m.system.subsystems["protein"], m)
-
-
 #: a coupled stage with no length nothing can price
 QM_STAGE = {"name": "qmmm", "kind": "minimize", "regime": "qmmm",
-            "qm_region": {"subsystems": ["ligand"], "charge": 0}}
+            "qm_region": {"components": ["ligand"], "charge": 0}}
 
 WRITTEN = [
     ({}, lambda m, o: m.cost.estimate_core_h > 0 and not o.findings),
@@ -689,7 +779,7 @@ WRITTEN = [
           ({}, {"ceiling_core_h": 500}, {}),
           ({}, {"em.kind": "minimize"}, {}),
           (QMMM_WRITE, {"hot.qm_region.padding_nm": 0.4}, {}),
-          (QMMM_WRITE, {"*.qm_region": {"subsystems": ["ligand"], "charge": 0}},
+          (QMMM_WRITE, {"*.qm_region": {"components": ["ligand"], "charge": 0}},
            {"*.qm_region": {"charge": 0}}))),
     # a topology a stage runs on, by the path its system file is held at
     ({"stages": [*STAGES[:3], {**STAGES[3], "parameters_from": "01_input/./topol.top"}]},
@@ -697,33 +787,20 @@ WRITTEN = [
     # the estimate names what it leaves out
     ({"stages": [*STAGES, QM_STAGE]},
      lambda m, o: m.cost.unpriced == ["qmmm"] and m.cost.estimate_core_h > 0),
-    ({"subsystems": {}}, lambda m, o: o.facts and (
-        m.system.subsystems["ligand"].resnames, m.system.subsystems["protein"].molecules,
-        m.system.hamiltonian.mm) == (["JZ4"], ["Protein_chain_A"], "amber")),
+    # every reference pinned, the atoms it holds beside it; the force field read
+    ({}, lambda m, o: o.facts and m.system.manifest.digest == o.manifest["digest"] and (
+        {k: p.atoms for k, p in m.system.resolved.items()}, m.system.hamiltonian.mm,
+        [r.atoms for r in m.method.stages[1].restraints]) == (
+            {"protein": 2, "ligand": 2}, "amber", ["heavy", "heavy"])),
     # the system's manifest beside it: its components, and what each restraint switch holds
     ({}, lambda m, o: (
         [c["id"] for c in o.manifest["components"]], o.manifest["groups"]["ligand"],
         o.manifest["coverage"]["gromacs:define:POSRES_LIG"]["atoms"],
         o.manifest["correspondence"]["structure"]) == (
-            ["Protein_chain_A#1", "JZ4#1"], ["JZ4#1"], {"JZ4": 1}, "verified")),
-    *(({"subsystems": {**SUBSYSTEMS, "protein": {**SUBSYSTEMS["protein"], "resid": given}}},
-       lambda m, o, selects=selects: _protein_selection(m) == selects)
-      for given, selects in ((["1-163"], "protein and resid 1:163"),
-                             ([[1, 163]], "protein and resid 1:163"),
-                             ("1-163", "protein and resid 1:163"),
-                             ([1, 163], "protein and resid 1 163"))),
-    *(({"subsystems": {**SUBSYSTEMS, "ligand": {**SUBSYSTEMS["ligand"], "resid": [167],
-                                                **chains}}, **measured},
-       lambda m, o: m.system.subsystems["ligand"].resid == []
-       and [f.id for f in o.findings] == ["MANDATE_SUBSYSTEM_NOTE"])
-      for chains in ({}, {"chains": ["A"]})
-      for measured in ({}, {"deliverables": [{"name": "RMSD", "property": "rmsd",
-                                              "target": "ligand", "over": "production"}]})),
-    # a polymer's residue keeps its number: a build renames residues, so the name is no proof
-    ({"subsystems": {**SUBSYSTEMS, "site": {"kind": "protein", "resnames": ["ALA"],
-                                            "resid": [5]}}},
-     lambda m, o: m.system.subsystems["site"].resid == [5]
-     and [f.id for f in o.findings] == ["MANDATE_SUBSYSTEM_NOTE"]),
+            ["Protein_chain_A#1", "JZ4#1"], ["JZ4#1"], {"JZ4": 2}, "verified")),
+    # a selection's residues however spelled: a number, a range, as the structure numbers
+    *(({"selections": {"site": {"of": "protein", "residues": given}}},
+       lambda m, o: m.system.resolved["site"].atoms == 2) for given in (["1"], ["1-163"])),
     *(({"hamiltonian": given}, lambda m, o: m.system.hamiltonian.mm == "amber")
       for given in ("mm", " MM ", "amber", {"mm": "amber"}, {"mm": "amber99sb-ildn"})),
     ({"decisions_yours": [*LOCKS, {"said": "unrestrained production",
@@ -1083,7 +1160,7 @@ def test_a_coupled_stage_writes_both_engines_at_one_stride(ws_ctx):
         _qmmm_stage(name="cool", kind="minimize", ensemble=None),
         _qmmm_stage(name="stated", sampling_ps=0.0483776865),
         {"name": "single", "kind": "single_point", "regime": "qmmm",
-         "qm_region": {"subsystems": ["solute"], "charge": 0}},
+         "qm_region": {"components": ["solute"], "charge": 0}},
         _qmmm_stage()]}})
     methods = methods_for(mandate, MethodStore.builtin())
     wanted = {"cool": 10, "stated": 200, "single": 1, "prod": 100}
@@ -1187,7 +1264,7 @@ def test_a_selection_that_leaves_the_spin_open_asks_the_researcher(ws_ctx):
     call = {"question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
             "system_files": [{"path": gro, "kind": "structure"},
                              {"path": top, "kind": "topology"}],
-            "subsystems": {"solute": {"kind": "ligand", "resnames": ["ACT"]}}}
+            "selections": {"solute": {"of": "ligand"}}}
     def stages(region):
         return [{"name": "run", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
                  "steps": 5, "qm_region": region}]

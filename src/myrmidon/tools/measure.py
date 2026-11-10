@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pydantic import Field, PrivateAttr
 
+from myrmidon.analysis.selection import mandate_manifest, mandate_selection
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
 from myrmidon.core.lineage import latest_dataset, lineage, stage_run, stage_segments
@@ -69,6 +70,8 @@ class MeasureParams(TrajParams):
     _statistics: list = PrivateAttr(default_factory=list)
     _read: list = PrivateAttr(default_factory=list)
     _refusal: str = PrivateAttr(default="")
+    #: each side's reference -> the SHA-256 of the atoms it resolved to, and their manifest
+    _selections: dict = PrivateAttr(default_factory=dict)
 
     def sized(self, ctx: ToolContext) -> MeasureParams:
         """The call as what it measures is measured, so the ledger records that: the property
@@ -120,7 +123,11 @@ def _from_deliverable(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         names = ", ".join(d.name for d in mandate.deliverables) if mandate else ""
         return _refused(params, f"the mandate names no deliverable {params.deliverable!r}"
                         + (f"; it names: {names}" if names else ""))
-    compiled = compile_deliverable(mandate, found)
+    manifest = mandate_manifest(ctx, mandate)
+    named = [n for n in (found.target, found.reference,
+                         found.align_to.subsystem if found.align_to else "") if n]
+    sides = {n: mandate_selection(ctx, mandate, n, manifest) for n in named}
+    compiled = compile_deliverable(mandate, found, sides, manifest)
     if compiled.problems:
         return _refused(params, "; ".join(compiled.problems))
     if not found.property:
@@ -135,7 +142,40 @@ def _from_deliverable(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     out = _on_run(ctx, out, compiled.extractor, found.over, found.name)
     out._said = [*said, *out._said]
     out._statistics = list(found.statistics)
+    out._selections = {n: {"sha256": s.digest, "manifest": s.manifest}
+                       for n, s in sides.items()}
+    if out._selections and not out._refusal:
+        held = _held_to(ctx, out.structure, manifest)
+        if held:
+            return _refused(out, f"{found.name}: {held}")
     return out
+
+
+def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> str:
+    """Why the atoms of a run input are not the manifest's a deliverable's sides resolved
+    in; "" when the record its compile wrote beside it says they are, or none was written
+    and the counts agree."""
+    import json
+
+    if not run_input or manifest is None:
+        return ""
+    path = ctx.workspace.resolve(run_input)
+    record = path.with_name(path.name + ".myrmidon.json")
+    try:
+        held = json.loads(record.read_text())
+    except (OSError, ValueError):
+        held = None
+    if held is not None and "layout" in held:
+        if held.get("layout") != "verified" or held.get("manifest") != manifest.digest:
+            return (f"{run_input} was not compiled on the system the mandate's selections "
+                    "were resolved in: its atoms are not known to be theirs")
+        return ""
+    from myrmidon.engines.structure import atom_count
+
+    n = atom_count(path)
+    if n is not None and n != manifest.n_atoms:
+        return f"{run_input} holds {n} atoms, the system {manifest.n_atoms}"
+    return ""
 
 
 def _on_run(ctx: ToolContext, params: MeasureParams, extractor: str, over: str, what: str
@@ -369,7 +409,8 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
             (a.path for a in obs.artifacts), "")
         obs.measured = {"deliverable": params.deliverable or "", "stage": over,
                         "property": params.property, "file": read or "",
-                        "quantities": quantities}
+                        "quantities": quantities,
+                        **({"selections": params._selections} if params._selections else {})}
     if params.deliverable:
         obs.deliverable = params.deliverable
         if quantities:

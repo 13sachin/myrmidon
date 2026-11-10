@@ -98,7 +98,42 @@ def mandate_facts(ctx: ToolContext, mandate: mandates.Mandate) -> dict:
         path = ctx.workspace.resolve(f.path)
         if path.is_file():
             files.setdefault(f.kind, path)
-    return system_facts(files, data_dir_of(ctx.engines))
+    facts = system_facts(files, data_dir_of(ctx.engines))
+    facts.update(manifest_facts(ctx, mandate))
+    return facts
+
+
+def manifest_facts(ctx: ToolContext, mandate: mandates.Mandate) -> dict:
+    """What the system's manifest says a stage's render reads: the kinds of its
+    components, and for each stage's restraints the switches that hold exactly the atoms
+    they ask (or the rows generated for them), else why nothing does."""
+    from myrmidon.analysis.selection import SelectionFinding, mandate_manifest, stage_restraints
+    from myrmidon.knowledge.catalog import SystemFact
+    from myrmidon.knowledge.stage import COMPONENT_KINDS
+
+    manifest = mandate_manifest(ctx, mandate)
+    if manifest is None or manifest.status != "resolved":
+        return {}
+    pinned = mandate.system.manifest.path if mandate.system.manifest else ""
+    facts = {COMPONENT_KINDS: SystemFact(
+        key=COMPONENT_KINDS, value=" ".join(sorted({c.kind for c in manifest.components})),
+        rule="manifest", read=[pinned] if pinned else [], sha256=manifest.digest)}
+    parts, unmet = {}, {}
+    for stage in mandate.method.stages:
+        if not stage.restraints:
+            continue
+        key = mandates.restraint_key(stage.restraints, mandate.schema_version)
+        plan = stage_restraints(ctx, mandate, stage.restraints, manifest)
+        if isinstance(plan, SelectionFinding):
+            unmet[key] = plan.message
+        elif plan.why:
+            unmet[key] = plan.why
+        else:
+            parts[key] = plan.define
+    facts["define"] = SystemFact(key="define", value="", rule="restraint_coverage",
+                                 read=[pinned] if pinned else [], sha256=manifest.digest,
+                                 parts=parts, unmet=unmet)
+    return facts
 
 
 def _within(ws, held: mandates.Mandate, est: float, findings: list[Finding]):

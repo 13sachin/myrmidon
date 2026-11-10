@@ -106,14 +106,13 @@ def test_acetone_qmmm_chain(ctx, approve_mandate):
     approve_mandate(
         ctx, "Run 20 coupled QM/MM steps of acetone in water", 128.0,
         stages=[{"name": "cool", "kind": "minimize", "regime": "qmmm", "steps": MAXSTEPS,
-                 "temperature_k": 300, "qm_region": {"subsystems": ["solute"], "charge": 0}},
+                 "temperature_k": 300, "qm_region": {"components": ["solute"], "charge": 0}},
                 {"name": "hot", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
                  "temperature_k": 300, "steps": 5000, "starts_from": "cool",
-                 "qm_region": {"subsystems": ["solute"], "charge": 0}}],
+                 "qm_region": {"components": ["solute"], "charge": 0}}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
                      "coupling": {"scheme": "mimic"}},
-        subsystems={"solute": {"kind": "ligand", "resnames": ["ACT"]},
-                    "solvent": {"kind": "solvent", "molecules": ["SOL"]}},
+        selections={"solute": {"of": "ligand"}},
         structure=rel("acetone_equilibrated.gro"), topology=rel("acetone_equilibrated.top"))
 
     # --- one call: the complete run input and its compiled MM half, through grompp ---
@@ -181,7 +180,7 @@ def _stopped_and_continued(ctx):
 def test_acetone_reference_over_frames(ctx, approve_mandate):
     """Reference forces over a classical run's frames, with no QM region selected by hand:
     the mandate's charge is the topology's, stage_prepare partitions the region from the
-    stage's subsystems, the first frame runs as a probe and the rest as one job, each frame
+    stage's components, the first frame runs as a probe and the rest as one job, each frame
     partitioned by prepqm inside it, and the dataset is collected from every frame."""
     call(ctx, "study_create", name="acetone-reference", description="real MiMiC scan")
     ws = ctx.workspace
@@ -198,11 +197,10 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
                  "steps": 200, "sampling_ps": 0.05},
                 {"name": "reference", "kind": "single_point", "regime": "qmmm",
                  "starts_from": "md", "scan": {"parameter": "frames", "values": [0, 1, 2]},
-                 "qm_region": {"subsystems": ["solute"]}}],
+                 "qm_region": {"components": ["solute"]}}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
                      "coupling": {"scheme": "mimic"}},
-        subsystems={"solute": {"kind": "ligand", "resnames": ["ACT"]},
-                    "solvent": {"kind": "solvent", "molecules": ["SOL"]}},
+        selections={"solute": {"of": "ligand"}},
         structure=rel("acetone_equilibrated.gro"), topology=rel("acetone_equilibrated.top"))
     assert held.method.stage("reference").qm_region.charge == 0  # read from the topology
 
@@ -219,4 +217,4 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
     event = [e for e in ws.ledger.events() if e.tool == "dataset_collect"][-1]
     assert len([i for i in event.inputs if i.role.startswith("fmdata")]) == 3, collected.summary
     partitions = [e for e in ws.ledger.events() if e.tool == "qm_region"]
-    assert len(partitions) == 1 and partitions[0].params["subsystems"] == ["solute"]
+    assert len(partitions) == 1 and partitions[0].params["components"] == ["solute"]

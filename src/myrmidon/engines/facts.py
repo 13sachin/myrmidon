@@ -108,16 +108,6 @@ def system_facts(files: dict, data_dir: Path | None = None,
     return facts
 
 
-def system_parts(files: dict, data_dir: Path | None = None) -> dict[str, dict]:
-    """The system's parts (subsystems) as its files lay them out; none without a file that
-    does."""
-    parts: dict[str, dict] = {}
-    for engine in adapters_reading(files):
-        if engine.system_parts is not None:
-            parts.update(engine.system_parts(files, data_dir))
-    return parts
-
-
 def manifest_location(ws, top: Path) -> Path:
     """Where a topology's manifest lives: beside it (``<topology>.system.json``) when it is
     a file of the study, else in the study's ``system/``, named apart by its directory, so

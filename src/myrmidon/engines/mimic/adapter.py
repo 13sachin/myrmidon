@@ -105,7 +105,7 @@ ADAPTER = EngineAdapter(
     run_reads=("cpmd_input", "tpr", "restart", "geometry", "structure", "mdp", "trajectory",
                "topology", "qm_selection"),
     partition_qm=partition.partition_qm,
-    select_subsystems=partition.subsystem_selections,
+    select_atoms=partition.atom_selections,
     region_settings=partition.region_settings,
     scan_frames=batch.scan_frames,
     region_questions=partition.open_chemistry,

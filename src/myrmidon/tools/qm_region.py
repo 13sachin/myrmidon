@@ -9,7 +9,6 @@ from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.engines.facts import data_dir_of, system_parts
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_with
 
@@ -21,9 +20,10 @@ class QMRegionParams(BaseModel):
         "MiMiCPy selection commands, in order: 'add SEL', 'add-bound SEL' (boundary atoms, given "
         "pp_info's boundary pseudopotential), 'delete SEL', 'clear'. SEL is 'KEYWORD is VALUE' "
         "(resname, resid, name, id, ...) joined by 'and'/'or': 'add resid is 42 and name is OG'"))
-    subsystems: list[str] = Field(default_factory=list, description=(
-        "whole subsystems taken in before the selections, by the mandate's name or by kind "
-        "('ligand'): each adds its residues"))
+    components: list[str] = Field(default_factory=list, description=(
+        "components, groups or selections taken in before the selections, as the mandate "
+        "or the system's manifest names them ('ligand', 'JZ4#1', a selection): each adds "
+        "exactly its atoms"))
     padding_nm: float = Field(gt=0, description=(
         "vacuum between the QM atoms and the QM cell wall, per side (nm); prepqm's default of 0 "
         "crashes CPMD; 0.3-0.5 nm is typical for an isolated-molecule Poisson solver"))
@@ -35,42 +35,65 @@ class QMRegionParams(BaseModel):
         "atom type -> element, for a type guessed_elements shows misread — prepqm -nsa"))
     qm_group: str = Field(default="QMatoms", description="index group name for the QM atoms")
     stage: str = Field(default="qmmm", description="the coupled runs' stage (its &MIMIC PATHS)")
-    _unresolved: list[str] = PrivateAttr(default_factory=list)  # names no part resolves
+    _unresolved: list[str] = PrivateAttr(default_factory=list)  # names no atoms resolve to
+    #: name -> the selection file's SHA-256 and the manifest it was resolved in
+    _resolved: dict = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
     def _names_atoms(self) -> QMRegionParams:
-        if not (self.selections or self.subsystems):
-            raise ValueError("name the region's atoms: selections, subsystems or both")
+        if not (self.selections or self.components):
+            raise ValueError("name the region's atoms: selections, components or both")
         return self
 
     def sized(self, ctx: ToolContext) -> QMRegionParams:
-        """Each subsystem as the commands it comes to, so the ledger records what made it."""
-        if not self.subsystems:
+        """Each component as the commands its atoms come to, so the ledger records what
+        made it."""
+        if not self.components:
             return self
-        commands, unresolved = region_selections(ctx, self.topology, self.subsystems)
+        commands, unresolved, resolved = region_selections(ctx, self.topology, self.coords,
+                                                           self.components)
         out = self.model_copy(update={"selections": [*commands, *self.selections]})
-        out._unresolved = unresolved
+        out._unresolved, out._resolved = unresolved, resolved
         return out
 
 
-def region_selections(ctx: ToolContext, topology: str, names: list[str]
-                      ) -> tuple[list[str], list[str]]:
-    """(the selection commands the named subsystems come to, why a name does not resolve):
-    the mandate's parts, else the topology's, a part named by molecule type taking the
-    residue names the topology gives that type."""
-    engine = adapter_with("select_subsystems")
+def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[str]
+                      ) -> tuple[list[str], list[str], dict]:
+    """(the selection commands the named atoms come to, why a name does not resolve, what
+    each name resolved to): the atoms the mandate pinned for each name, else the ones the
+    manifest of these files resolves it to, held to these files' own layout and taken in by
+    their ordinals, in the partitioning engine's words."""
+    from myrmidon.analysis.selection import (
+        SelectionFinding,
+        mandate_manifest,
+        mandate_selection,
+        resolve,
+        same_layout,
+    )
+    from myrmidon.engines.facts import system_manifest
+
+    engine = adapter_with("select_atoms")
     if engine is None:
-        return [], [f"{n}: no engine here selects a QM region" for n in names]
-    laid_out = system_parts({"topology": resolve_in_ws(ctx, topology)}, data_dir_of(ctx.engines))
+        return [], [f"{n}: no engine here selects a QM region" for n in names], {}
+    files = {"topology": resolve_in_ws(ctx, topology), "structure": resolve_in_ws(ctx, coords)}
+    here = system_manifest(ctx, files)
     mandate = read_mandate(ctx.workspace)
-    parts = ({k: p.model_dump() for k, p in mandate.system.subsystems.items()}
-             if mandate is not None else laid_out)
-    for part in parts.values():
-        if not part.get("resnames") and part.get("molecules"):
-            part["resnames"] = [r for p in laid_out.values()
-                                if set(p.get("molecules") or ()) & set(part["molecules"])
-                                for r in p.get("resnames") or ()]
-    return engine.select_subsystems(parts, names)
+    manifest = mandate_manifest(ctx, mandate) if mandate is not None else here
+    if manifest is None or here is None:
+        return [], [f"{n}: no manifest of these files to resolve it in" for n in names], {}
+    if not same_layout(manifest, here):
+        return [], [f"{n}: {topology} does not lay its atoms out as the system's manifest "
+                    "does" for n in names], {}
+    unresolved, spans, resolved = [], [], {}
+    for name in names:
+        found = (mandate_selection(ctx, mandate, name, manifest) if mandate is not None
+                 else resolve(manifest, name, ws=ctx.workspace))
+        if isinstance(found, SelectionFinding):
+            unresolved.append(f"{name}: {found.message}")
+            continue
+        spans += found.spans
+        resolved[name] = {"sha256": found.digest, "manifest": found.manifest}
+    return engine.select_atoms(spans), unresolved, resolved
 
 
 @tool(

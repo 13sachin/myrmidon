@@ -27,9 +27,12 @@ A study is a directory:
 | `NN_name/NN_deffnm/` | one coupled run each: `stage_run` allocates a numbered directory under its stage per submission and never reuses one, since CPMD's output names are fixed |
 | `mandate.yaml` | the study's mandate, written by `mandate_write` (below) |
 | `<file>.myrmidon.json` | beside an engine input `inputset_apply` rendered: where each of its values came from (below) |
-| `<topology>.system.json` | beside a system's topology (in `system/` for one outside the study): the system's manifest, read by its engine (below) |
+| `<topology>.system.json` | beside a system's topology (in `system/` for one outside the study): the system's manifest, read by its engine (below); a discovery cache, produced again whenever its inputs change |
+| `system/<digest>.system.json` | a manifest a mandate pins, kept by its payload digest and never overwritten (below) |
+| `system/<sha256>.selection.json` | the atoms a reference of a mandate resolved to, kept by the SHA-256 of its bytes and never overwritten (below) |
+| `<run input>.myrmidon.json` | beside a stage's compiled run input: how the topology the engine preprocessed for it stands to the system's manifest (below) |
 | `report.md` | the study's report, written by `study_report` from the mandate and the trace: the harness's sections, the model's prose after each, and any section of the model's own after them |
-| `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `deliverables` (name -> `{property, stage, parameters_from, measured, event, file, quantities}`), `stages` (each mandate stage's `{stage, kind, target, reached, checks, jobs, core_h_booked}`), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), `values` (every value the report states, with its event and file) and a fit's `rounds` (`[]` without one, with the fit's tables' data beside them) |
+| `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `deliverables` (name -> `{property, stage, parameters_from, measured, event, file, quantities}`, and for one measured on atoms `of` — each side's reference -> the SHA-256 of its selection file — and the `manifest` digest they were resolved in), `stages` (each mandate stage's `{stage, kind, target, reached, checks, jobs, core_h_booked}`), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), `values` (every value the report states, with its event and file) and a fit's `rounds` (`[]` without one, with the fit's tables' data beside them) |
 | `journal.jsonl` | the journal (below): decisions, ruled-out causes, suspicions, intentions |
 | `inbox.jsonl` | parked questions and notices, and the answers to them (below) |
 | `NN_name/.receipt-*/` | a job's node receipt (below) |
@@ -44,17 +47,26 @@ The manifest is one JSON object. Fields: `format`, `name`, `description`, `creat
 ## Mandate: `mandate.yaml`
 
 Written by `mandate_write` only (`file_write` refuses it); its fields are `core/mandate.py`'s
-`Mandate`, in a research proposal's order: `schema` (2; a v1 mandate loads and migrates its
-stage strings, decisions and deliverables), `question` (verbatim), `system` (`description`,
+`Mandate`, in a research proposal's order: `schema` (3; a v2 file keeps its `subsystems` and
+its restraints and QM regions as words, a v1 file its stage strings, decisions and
+deliverables, each hashed as written), `question` (verbatim), `system` (`description`,
 `files`: each `path`, `kind` — an artifact kind of the contracts, with a topology's local
-`#include` `.itp` files added automatically — and `sha256` when written; `subsystems`: name
-→ `kind`, `molecules`, `resnames`, `chains`, `resid`, `charge`, read from the topology when
-omitted; `hamiltonian`: `mm` method id read from the topology's force field, plus optional
-`qm` and `coupling`), `method` (`protocol` as `<id>@v<N>`, `stages`: each a `StageSpec` with
+`#include` `.itp` files added automatically — and `sha256` when written; `hamiltonian`: `mm`
+method id read from the topology's force field, plus optional `qm` and `coupling`;
+`selections`: name → a definition, `{of, residues, numbering, within}` — `of` a component,
+group or selection; `residues` as the `structure` numbers them (`57`, `50-60`) or as the
+`deposit` labels them (`A:HIS57`); `within` `{of, distance_nm, coordinates, frame, periodic,
+include: atoms | residues}`, measured once on that file; `manifest`: the pinned manifest,
+`{path, sha256, digest}`; `resolved`: every reference the mandate makes — each stage's
+restraint targets and QM components, each deliverable's sides, each named selection — →
+`{path, sha256, atoms, charge}`, the selection file it resolved to; a v2 file's `subsystems`:
+name → `kind`, `molecules`, `resnames`, `chains`, `resid`, `charge`), `method` (`protocol` as `<id>@v<N>`, `stages`: each a `StageSpec` with
 `name`, `kind` — `minimize`, `dynamics`, `single_point`, `parameter_fit` — `regime`,
 `starts_from` (the stage whose collected run it continues: by default the one before it, an
-earlier one when stages branch, itself to extend a finished run), `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps`, `steps`, `restraints`,
-`sampling_ps`, and optional `qm_region`, `scan`, `converge`, `fit_mode` (what a
+earlier one when stages branch, itself to extend a finished run), `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps`, `steps`, `restraints` (each
+`{target, atoms: all | heavy | backbone, k_kj_mol_nm2}`, a target written alone holding its
+heavy atoms), `sampling_ps`, and optional `qm_region` (`components`, `charge`,
+`multiplicity`, `padding_nm`), `scan`, `converge`, `fit_mode` (what a
 `parameter_fit` moves: `both`, `charges` or `bonded`) and `parameters_from` (the parameter set
 the stage runs on: an earlier `parameter_fit` stage, whose collected run's candidate topology it
 is, or the path of a system file of kind `topology`; unset, the system's), compiled on the fly by
@@ -70,11 +82,13 @@ three, while `needs_input`), `revision`, `reason` (why a revision was written) a
 `digest`.
 
 The digest is the sha256 of the file's other fields (as sorted JSON) followed by each system
-file's path and current sha256, in the order listed: a mandate edited, or a system file
-replaced, has another digest. An approval is a ledger event with `tool` `mandate_approve`,
+file's path and current sha256, then each pinned file's (the manifest, then the resolved
+selections), in the order listed: a mandate edited, a system file replaced, or a pinned file
+whose bytes changed or that is gone, has another digest. An approval is a ledger event with `tool` `mandate_approve`,
 written by the researcher's act (`myrmidon approve`, a client's dialog, Hermes's `/approve`),
 with `params` `digest`, `approver`, `via`, `origin`, `revision` and `ceiling_core_h`, the
-mandate file and the system files as `inputs`, and `mandate` set to the digest. A mandate
+mandate file, the system files and the pinned files as `inputs`, and `mandate` set to the
+digest. A mandate
 holds while its digest, computed now, is one an approval names. Every revision written is
 kept as `.myrmidon/mandates/r<revision>-<first 12 digest characters>.yaml`.
 
@@ -134,6 +148,33 @@ file it lists hashes the same under the same context and producer, else written 
 | `correspondence` | `structure` and `deposit`, each `{status: verified \| unresolved \| absent, finding}` |
 | `capabilities` | `<engine>:<name>` -> `{context, status, coverage, value, finding}`: a restraint switch's `coverage` as `{molecule, atoms, parameters, components}` read from the engine's preprocessing of exactly that context |
 | `digest` | SHA-256 of the canonical payload (sorted keys, no whitespace) without `digest` itself |
+
+A manifest a mandate pins is copied to `system/<digest>.system.json`; each reference it
+resolves is kept as `system/<sha256>.selection.json`, one JSON object with sorted keys and no
+whitespace, whose SHA-256 is its identity:
+
+| Field | What it holds |
+|---|---|
+| `manifest` | the digest of the manifest it was resolved in |
+| `reference` | the name it was resolved for; empty for a definition alone |
+| `definition` | the selection's definition, when it is one |
+| `spans` | its atoms as 1-based inclusive ordinal spans `[first, last]` |
+| `derivation` | how: the component, group, alias, residues or distance each step took |
+| `coordinates` | for a distance, `{path, sha256, frame}` of the file it was measured on |
+| `charge` | the sum of its atoms' topology charges; null when one is unresolved |
+
+A consumer reads these, never the definition again: a measurement selects the spans in
+MDAnalysis's 0-based `index`, a QM partition adds them by prepqm's 1-based `id`, a stage's
+restraints hold exactly them under the atom filter.
+
+Beside a stage's compiled run input, `<run input>.myrmidon.json` says how the topology the
+engine preprocessed for it (`<run input stem>.pp.top`) stands to the manifest: `manifest`
+(its digest), `layout` (`verified` when the molecules and atom names are the manifest's,
+ordinal by ordinal, else `differs`), `parameters` (`same` or `differ`: a fitted topology's
+charges), `restrained_atoms`, `restraints` (`exact` or `differ` against what the stage's
+restraints ask; absent when a define of the caller's own replaced them), `preprocessed` and
+`written_by`. A run input whose layout differs, or whose restraints hold other atoms than
+asked, is refused.
 
 The ledger does not hold what a tool returned; the transcript does (`tool_result.obs`).
 

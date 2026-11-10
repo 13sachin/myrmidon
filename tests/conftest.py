@@ -205,7 +205,7 @@ def prepare_and_run(ctx, stage, prepare=None, **run):
 
 
 #: a coupled stage's region, on the solute of ``coupled_study``
-REGION = {"subsystems": ["solute"], "charge": 0}
+REGION = {"components": ["solute"], "charge": 0}
 #: what a coupled study is computed with
 QM_HAMILTONIAN = {"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
                   "coupling": {"scheme": "mimic"}}
@@ -237,8 +237,7 @@ def coupled_study(ws_ctx, stages, project: Path | None = None, **extra):
     written = _registry().call("mandate_write", ws_ctx, {
         "question": "Run acetone in water under QM/MM", "ceiling_core_h": 5000.0,
         "system_files": [{"path": gro, "kind": "structure"}, {"path": top, "kind": "topology"}],
-        "subsystems": {"solute": {"kind": "ligand", "resnames": ["ACT"]},
-                       "solvent": {"kind": "solvent", "molecules": ["SOL"]}},
+        "selections": {"solute": {"of": "ligand"}},
         "hamiltonian": QM_HAMILTONIAN, "stages": stages, **extra})
     assert written.ok and written.status == "ready", written.summary
     held = mandates.read_mandate(ws)

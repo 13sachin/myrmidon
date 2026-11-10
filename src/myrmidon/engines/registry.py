@@ -132,8 +132,6 @@ class EngineAdapter:
     file_kinds: tuple[str, ...] = ()
     #: (files by kind, the engine's data directory, the rules to keep) -> facts by engine key
     system_facts: Callable[[Mapping[str, Path], Path | None, set[str] | None], dict] | None = None
-    #: (files by kind, the engine's data directory) -> the system's parts by name
-    system_parts: Callable[[Mapping[str, Path], Path | None], dict] | None = None
     #: (ctx, files by kind, the engine's data directory, the interpretation context or None
     #: to adopt the recorded one, where the manifest lives, (the deposit's residue map, its
     #: labels) or None) -> the system's manifest (core/manifest.py), reused while it holds
@@ -212,9 +210,9 @@ class EngineAdapter:
     #: (ctx, the partition call's parameters) -> the system split into its QM region and the
     #: rest, with what the selection leaves of the region's chemistry
     partition_qm: Callable[..., object] | None = None
-    #: (the system's parts by name, as dicts; the names asked) -> (the selection commands that
-    #: take them into a QM region, the names none resolves)
-    select_subsystems: Callable[..., tuple] | None = None
+    #: (1-based inclusive spans of atom ordinals) -> the selection commands that take exactly
+    #: those atoms into a QM region
+    select_atoms: Callable[..., list] | None = None
     #: (ctx, stage, frames asked) -> the frames a run of a scan stage computes; None for a
     #: stage that is no scan
     scan_frames: Callable[..., list | None] | None = None
@@ -224,6 +222,12 @@ class EngineAdapter:
     #: (ws, stages, decisions, the stage selected for) -> what the latest partition left open
     #: of the region's chemistry, as questions for the researcher
     region_questions: Callable[..., list] | None = None
+    #: (a manifest, the restraint requests (label, atoms asked or None, target's atoms), a
+    #: stated force constant) -> the switches and generated rows that hold exactly them
+    restraint_plan: Callable[..., object] | None = None
+    #: (topology, include search paths, the plan, the stage directory, name) -> (a topology
+    #: derived to include the plan's generated rows, why none)
+    write_restraints: Callable[..., tuple] | None = None
     #: (ctx, mandate, stage, the structure it starts from) -> what stops the stage's render
     prepare_findings: Callable[..., list] | None = None
     #: (ctx, ligand_parametrize's parameters) -> a small molecule as this engine reads it: its

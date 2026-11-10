@@ -29,7 +29,7 @@ preflight (`qmmm-preflight`); displaced geometries are `snapshot_select`.
 Into `decisions_yours`, quoted: how many frames, as a count or a stride; the QM selection;
 the QM method when they name one; what happens to a frame that fails; the ceiling. Into
 `decisions_proposed`, with the source: the QM total charge `mandate_write` read from the
-topology (an integer sum of the subsystems' charges), and the multiplicity the partition's
+topology (an integer sum of the QM atoms' topology charges), and the multiplicity the partition's
 electrons decide (`derived_multiplicity`).
 Yours, recorded: frames spread over the trajectory, the stage prepared once, the first frame
 as the probe, the rest's resources from what the probe measured.
@@ -38,7 +38,7 @@ as the probe, the rest's resources from what the probe measured.
 
 1. `mandate_write` with `protocol=fm_reference_singlepoint` names the system (structure,
    topology) and the trajectory the frames are in; the reference stage's `scan` holds the
-   frame indices the researcher chose, its `qm_region` the subsystems that are quantum (the
+   frame indices the researcher chose, its `qm_region` the components that are quantum (the
    charge is read from the topology and proposed, unless stated); the decisions; the ceiling.
    It prices the stage over every frame from the coupled steps measured here. The approval is
    the researcher's: `/approve` in Hermes, the dialog in Pi, or `myrmidon approve` at a

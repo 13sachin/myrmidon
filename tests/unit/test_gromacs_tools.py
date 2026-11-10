@@ -569,7 +569,7 @@ def test_a_system_is_built_in_one_call_and_a_failed_step_leaves_the_ones_before(
         assert len(groups["Water_and_ions"]) + len(groups["Solute"]) == obs.n_atoms
     else:
         assert "Water_and_ions" not in groups and "SOL" not in top
-    assert ("JZ4" in obs.subsystems.get("ligand", {}).get("molecules", [])) is (
+    assert ("JZ4#1" in manifest["groups"].get("ligand", [])) is (
         system in ("complex", "small molecule", "holo"))
     if system == "two chains":
         assert obs.n_ions_negative == 2
@@ -1347,6 +1347,14 @@ SELECTIONS = [
                                   "coordinates": "input/conf.gro", "include": "residues"}},
      [(3, 4)], -0.05),
     ("pocket", [(3, 4)], -0.05),
+    # a schema 2 subsystem: by its name when the manifest has it, else its molecules, then
+    # its residue numbers; a chain, which the manifest does not carry, is a finding
+    (("ligand", {"kind": "ligand", "resnames": ["LIG"]}), [(7, 12)], 0.2),
+    (("receptor", {"kind": "protein", "molecules": ["Protein_chain_A"]}), [(1, 4)], -0.05),
+    (("site", {"kind": "protein", "molecules": ["Protein_chain_A"], "resid": [57]}),
+     [(3, 4)], -0.05),
+    (("peptide", {"kind": "protein", "molecules": ["Protein_chain_B"], "chains": ["B"]}),
+     "SELECTION_LEGACY_CHAIN", None),
 ]
 
 
@@ -1377,7 +1385,13 @@ def test_one_reference_is_one_set_of_atoms(ws_ctx, ref, atoms, charge):
         ref = SelectionDefinition.model_validate(json.loads(json.dumps(ref).replace(
             "input/", ws.relpath(stage) + "/")))
     (stage / "moved.gro").write_text((stage / "conf.gro").read_text().replace("x\n", "y\n", 1))
-    found = resolve(manifest, ref, selections, ws)
+    if isinstance(ref, tuple):  # as a schema 2 mandate states it
+        from myrmidon.analysis.selection import legacy
+        from myrmidon.core.mandate import Subsystem
+
+        ref = (ref[0], Subsystem.model_validate(ref[1]))
+    found = (legacy(manifest, *ref, ws) if isinstance(ref, tuple)
+             else resolve(manifest, ref, selections, ws))
     if isinstance(atoms, str):
         assert isinstance(found, SelectionFinding) and found.code == atoms
         assert charge is None or found.candidates == charge
@@ -1385,5 +1399,78 @@ def test_one_reference_is_one_set_of_atoms(ws_ctx, ref, atoms, charge):
     assert (found.spans, found.charge, found.manifest) == (atoms, charge, manifest.digest)
     if isinstance(ref, SelectionDefinition) and ref.within is not None:
         assert found.coordinates["frame"] == 0 and len(found.coordinates["sha256"]) == 64
-    again = resolve(manifest, ref, selections, ws)
+    again = legacy(manifest, *ref, ws) if isinstance(ref, tuple) else resolve(
+        manifest, ref, selections, ws)
     assert again.digest == found.digest  # one definition, one identity
+    # every consumer reads those atoms: a measurement by MDAnalysis's 0-based index, a QM
+    # region by prepqm's 1-based id, each span once
+    import MDAnalysis as mda
+
+    from myrmidon.analysis.selection import index_selection
+    from myrmidon.engines.mimic.partition import atom_selections
+
+    u = mda.Universe(str(stage / "conf.gro"))
+    assert [int(i) + 1 for i in u.select_atoms(index_selection(found.spans)).indices] \
+        == found.atoms()
+    ids = {int(w) for cmd in atom_selections(found.spans) for w in cmd.split() if w.isdigit()}
+    assert ids == {a for span in found.spans for a in span}
+
+
+def _restrained_manifest():
+    """A protein of four atoms (one a hydrogen) and two copies of a ligand of three, with
+    the switches a topology gives them: the protein's heavy atoms, the ligand's in every
+    copy, and one shared macro holding an atom of each at another force constant."""
+    from myrmidon.core.manifest import Capability, Component, Coverage, Manifest, TemplateAtom
+
+    def atoms(resname, *names):
+        return [TemplateAtom(name=n, resname=resname, resnr=1, charge=0.0) for n in names]
+
+    def switch(*coverage):
+        return Capability(context={"defines": []}, coverage=[
+            Coverage(molecule=m, atoms=a, parameters=[["1", k, k, k]], components=c)
+            for m, a, k, c in coverage])
+
+    protein, lig = ["Protein_chain_A#1"], ["LIG#1", "LIG#2"]
+    return Manifest(
+        n_atoms=10, templates={"Protein_chain_A": atoms("ALA", "N", "CA", "C", "H"),
+                               "LIG": atoms("LIG", "C1", "C2", "H1")},
+        components=[Component(id="Protein_chain_A#1", molecule="Protein_chain_A",
+                              kind="protein", index=1, start=1, atoms_per_copy=4),
+                    *(Component(id=f"LIG#{n}", molecule="LIG", kind="ligand", index=n,
+                                start=5 + 3 * (n - 1), atoms_per_copy=3) for n in (1, 2))],
+        capabilities={
+            "gromacs:define:POSRES": switch(("Protein_chain_A", [1, 2, 3], "1000", protein)),
+            "gromacs:define:POSRES_LIG": switch(("LIG", [1, 2], "1000", lig)),
+            "gromacs:define:POSRES_PAIR": switch(("Protein_chain_A", [1], "500", protein),
+                                                 ("LIG", [1], "500", lig))}).sealed()
+
+
+# (the atoms each request asks — None for a schema 2 word — and its target's, a stated force
+# constant, the switches turned on, the atoms rows are generated for by molecule, whether it
+# cannot be met). Switches are taken only when wholly inside what is asked; what none holds
+# is generated where every copy asks it alike at a force constant stated or agreed, else said.
+RESTRAINT_PLANS = [
+    ([({1, 2, 3}, {1, 2, 3, 4})], None, ["POSRES"], {}, False),
+    ([({1, 2, 3, 4}, {1, 2, 3, 4})], None, ["POSRES"], {"Protein_chain_A": [4]}, False),
+    ([({5, 6, 8, 9}, set(range(5, 11)))], None, ["POSRES_LIG"], {}, False),
+    ([({5, 6}, {5, 6, 7})], None, [], {}, True),  # one copy: rows act on both
+    ([({1}, {1, 2, 3, 4})], None, [], {}, True),  # the shared macro holds a ligand atom too
+    ([({1}, {1, 2, 3, 4})], 300.0, [], {"Protein_chain_A": [1]}, False),
+    ([(None, {1, 2, 3, 4})], None, ["POSRES", "POSRES_PAIR"], {}, False),
+    ([({1, 2, 3}, {1, 2, 3, 4}), ({1, 5}, {1, 5})], None,
+     ["POSRES", "POSRES_PAIR"], {}, True),  # the macro's other copy is not asked
+    ([({1, 2, 3}, {1, 2, 3, 4}), ({1, 5, 8}, {1, 5, 8})], None,
+     ["POSRES", "POSRES_PAIR"], {}, False),
+]
+
+
+@pytest.mark.parametrize("requests,force,defines,generated,refused", RESTRAINT_PLANS)
+def test_restraints_are_met_exactly_or_refused(requests, force, defines, generated, refused):
+    from myrmidon.engines.gromacs.restraints import restraint_plan
+
+    plan = restraint_plan(_restrained_manifest(),
+                          [(f"r{i}", asked, target) for i, (asked, target) in enumerate(requests)],
+                          force)
+    assert (sorted(plan.defines) if not refused else [], {
+        m: [i for i, _ in rows] for m, rows in plan.generate.items()}, bool(plan.why)) == (
+        defines if not refused else [], generated, refused), plan.why

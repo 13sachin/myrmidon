@@ -7,10 +7,11 @@ terms. :func:`compile_deliverable` turns it into the measuring tool and the para
 define the number: the selections, the superposition, the reference frame. The atom filter
 applies to every side alike, so two sides never differ in whether they count hydrogens.
 
-The selection language is MDAnalysis's (the language ``observable_measure`` reads); a subsystem
-is selected by what the mandate names it with: ``protein`` and ``nucleic`` by kind, any
-other by its residue names, else by its molecule types (a ligand's molecule is named after
-its residue). The table of properties is the one place a new observable is added.
+Each side names a component, a group or a selection of the system's manifest; the atoms it
+resolved to when the mandate was written (analysis/selection.py) are selected by their
+ordinals, in MDAnalysis's 0-based ``index`` (the language ``observable_measure`` reads), and
+held to the atom filter the restraints use too. The table of properties is the one place a
+new observable is added.
 """
 
 from __future__ import annotations
@@ -19,9 +20,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.mandate import Deliverable, Mandate, Subsystem
+from myrmidon.analysis.selection import SelectionFinding, index_selection
+from myrmidon.core.mandate import Deliverable, Mandate
+from myrmidon.core.manifest import Manifest, ResolvedSelection
 
-#: what a selection by backbone or by alpha carbon means for a subsystem of each kind
+#: the kinds of component a selection by backbone or by alpha carbon has atoms in
 POLYMERS = {"protein", "nucleic"}
 
 #: the one tool every property is measured with
@@ -62,8 +65,6 @@ LOG_QUANTITIES = {
 #: what an energy property reads of a classical run's energy file
 ENERGY_TERMS = {"thermodynamics": ["Temperature", "Pressure", "Density", "Potential"],
                 "energy_drift": ["Conserved-En."]}
-#: the atom filter, the same on every side
-ATOMS = {"heavy": "not name H*", "backbone": "backbone", "ca": "name CA", "all": ""}
 
 
 class CompiledDeliverable(BaseModel):
@@ -83,35 +84,6 @@ class CompiledDeliverable(BaseModel):
             f"; reports {', '.join(self.statistics)}" if self.statistics else "")
 
 
-def subsystem_selection(sub: Subsystem, mandate: Mandate | None = None) -> str:
-    """The atoms of a subsystem, as MDAnalysis selects them: a protein or nucleic acid by
-    its keyword when it is the system's only one, else by its molecule types (read from
-    the run's .tpr); any other by its residue names, else its molecule types."""
-    alone = mandate is None or sum(s.kind == sub.kind for s in
-                                   mandate.system.subsystems.values()) == 1
-    if sub.kind in POLYMERS and not sub.resnames:
-        base = sub.kind if alone or not sub.molecules else "moltype " + " ".join(sub.molecules)
-    else:
-        names = sub.resnames or sub.molecules
-        base = "resname " + " ".join(names) if names else ""
-    parts = [base] if base else []
-    if sub.chains:
-        parts.append("chainID " + " ".join(sub.chains))
-    if sub.resid:
-        # a range is written "first-last"; MDAnalysis spells it first:last
-        parts.append("resid " + " ".join(str(r).replace("-", ":", 1) if isinstance(r, str)
-                                          else str(r) for r in sub.resid))
-    return " and ".join(parts)
-
-
-def _filtered(selection: str, atoms: str, kind: str) -> str:
-    """``selection`` held to an atom filter; a nucleic acid's backbone is its own."""
-    word = ATOMS[atoms]
-    if atoms == "backbone" and kind == "nucleic":
-        word = "nucleicbackbone"
-    return f"{selection} and {word}" if word and selection else selection
-
-
 def measured_property(params: dict) -> str:
     """The property a measuring call is of, by what it names: its property, a metric, or the
     file only one extractor reads."""
@@ -129,9 +101,18 @@ def property_named(name: str) -> str:
     return next((p for p, (_, metric, _, _) in PROPERTIES.items() if metric == name), name)
 
 
-def compile_deliverable(mandate: Mandate, deliverable: Deliverable) -> CompiledDeliverable:
-    """The extractor and the parameters that measure a deliverable as the mandate states it;
-    ``problems`` says what keeps it from being measured so."""
+def kinds_of(manifest: Manifest, selection: ResolvedSelection) -> set[str]:
+    """The kinds of the components a selection's atoms belong to."""
+    kinds = {c.molecule: c.kind for c in manifest.components}
+    return {kinds[manifest.atom(a)[0].rpartition("#")[0]] for a, _ in selection.spans}
+
+
+def compile_deliverable(mandate: Mandate, deliverable: Deliverable,
+                        sides: dict[str, ResolvedSelection | SelectionFinding] | None = None,
+                        manifest: Manifest | None = None) -> CompiledDeliverable:
+    """The extractor and the parameters that measure a deliverable as the mandate states it,
+    each side the atoms its reference resolved to (``sides``) in ``manifest``; ``problems``
+    says what keeps it from being measured so."""
     d = deliverable
     out = CompiledDeliverable(name=d.name, tool=d.tool, params=dict(d.params), over=d.over,
                               statistics=list(d.statistics))
@@ -141,28 +122,26 @@ def compile_deliverable(mandate: Mandate, deliverable: Deliverable) -> CompiledD
         out.problems.append(f"{d.name}: no property {d.property!r}; known: "
                             + ", ".join(PROPERTIES))
         return out
+    resolved = sides or {}
     extractor, metric, sides, superposes = PROPERTIES[d.property]
     stage = mandate.method.stage(d.over)
     if stage is not None and stage.regime != "mm" and d.property in COUPLED:
         extractor = COUPLED[d.property]
     out.tool, out.extractor = MEASURE_TOOL, extractor
-    subs = mandate.system.subsystems
 
-    def side(name: str, role: str, atoms: str) -> tuple[str, str] | None:
-        sub = subs.get(name)
-        if sub is None:
-            out.problems.append(f"{d.name}: its {role} {name!r} is no subsystem of the "
-                                f"system ({', '.join(subs) or 'none named'})")
+    def side(name: str, role: str, atoms: str) -> tuple[str, set[str]] | None:
+        found = resolved.get(name)
+        if not isinstance(found, ResolvedSelection):
+            out.problems.append(f"{d.name}: its {role} {name!r} " + (
+                found.message if isinstance(found, SelectionFinding)
+                else "is resolved to no atoms of the system"))
             return None
-        selection = subsystem_selection(sub, mandate)
-        if not selection:
-            out.problems.append(f"{d.name}: subsystem {name} names no residues or molecules")
+        kinds = kinds_of(manifest, found) if manifest is not None else set()
+        if atoms in ("backbone", "ca") and manifest is not None and not kinds & POLYMERS:
+            out.problems.append(f"{d.name}: {name} is no protein or nucleic acid, which has "
+                                f"no {atoms} atoms; take its heavy atoms or all of them")
             return None
-        if atoms in ("backbone", "ca") and sub.kind not in POLYMERS:
-            out.problems.append(f"{d.name}: {name} is a {sub.kind}, which has no {atoms} "
-                                "atoms; take its heavy atoms or all of them")
-            return None
-        return _filtered(selection, atoms, sub.kind), sub.kind
+        return index_selection(found.spans, atoms), kinds
 
     if extractor == "trajectory":
         out.params = {"property": d.property, "metric": metric}
@@ -188,7 +167,7 @@ def compile_deliverable(mandate: Mandate, deliverable: Deliverable) -> CompiledD
             if d.align_to is not None and (
                     fit := side(d.align_to.subsystem, "superposition", d.align_to.atoms)):
                 out.params["fit_selection"] = fit[0]
-                if d.align_to.subsystem == d.target and fit[1] not in POLYMERS:
+                if d.align_to.subsystem == d.target and not fit[1] & POLYMERS:
                     out.notes.append(
                         f"{d.name}: superposed on {d.target} itself, the {d.property} "
                         f"measures the change of {d.target}'s shape, not where it sits; its "

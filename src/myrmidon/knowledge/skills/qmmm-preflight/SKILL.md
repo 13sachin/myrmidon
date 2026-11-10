@@ -30,8 +30,10 @@ not among your tools, `tool_lookup` names the engine it needs: say so and stop.
 
 Into `decisions_yours`, quoted:
 
-- which atoms are quantum: the stage's `qm_region.subsystems`, or for a region they cannot
-  express, `qm_region`'s `selections`, naming this system's own residues and atoms;
+- which atoms are quantum: the stage's `qm_region.components` — the manifest's component
+  and group ids, or a selection the mandate defines (`selections`: residues of a component,
+  atoms within a distance of another) — or for a region they cannot express, `qm_region`'s
+  own `selections`, naming this system's own residues and atoms;
 - whether a selection that cuts a covalent bond is acceptable, and its boundary treatment
   (`add-bound` marks a boundary atom; the harness places no link atom);
 - the QM method when the question names one, and the ceiling.
@@ -49,18 +51,18 @@ The preflight runs in the session and spends nothing:
 1. `mandate_write` names the structure and topology as the system; the Hamiltonian
    (`hamiltonian.qm` with the method and any cutoff to converge, `hamiltonian.coupling`); the
    coupled stages in physical terms, each with `regime: qmmm`, its `starts_from` when it
-   branches, and its `qm_region`: the subsystems that are quantum, the multiplicity when the
+   branches, and its `qm_region`: the components that are quantum, the multiplicity when the
    researcher states one, `padding_nm` when not the method's; a cutoff scan as a stage with a
    `scan`; the decisions, locking the lengths the researcher stated; the deliverables; the
-   ceiling. A charge left unstated is the subsystems' topology charge, proposed with that
-   source. It compiles and prices each stage, a first coupled stage from the machine's
+   ceiling. A charge left unstated is the sum of those atoms' topology charges, proposed
+   with the manifest as its source. It compiles and prices each stage, a first coupled stage from the machine's
    reference step.
-2. `stage_prepare` with `stage=<the first coupled stage>` partitions the region from those
-   subsystems (prepqm, the method's pseudopotentials) and compiles the complete run input and
+2. `stage_prepare` with `stage=<the first coupled stage>` partitions the region from the
+   atoms those components resolved to (prepqm by atom id, the method's pseudopotentials) and compiles the complete run input and
    its MM half. Review its `partition`: `qm_atoms` (count against what the researcher
    described), `declared_charge`, `derived_multiplicity`, `electrons`, `guessed_elements`,
    `min_vacuum_bohr` and `qm_cell_bohr`; read its findings and `file_read` the input in full.
-   A region the subsystems cannot express (`add-bound`, a cut through a residue) is
+   A region the components and selections cannot express (`add-bound`, a cut through a residue) is
    `qm_region` with the researcher's `selections` first; `stage_prepare` then reads that.
    The approval is the researcher's: `/approve` in Hermes, the dialog in Pi, or
    `myrmidon approve` at a terminal.

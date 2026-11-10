@@ -88,13 +88,13 @@ FACTS = {f.key: f for f in (
 )}
 #: the tutorial's parts: acetone is the ligand the QM region holds, in water
 SUBSYSTEMS = {"ligand": {"kind": "ligand", "molecules": ["ACT"]},
-              "solvent": {"kind": "solvent", "molecules": ["SOL"]}}
+              "solvent": {"kind": "solvent", "molecules": ["SOL"]}}  # as a schema 2 file
 
 
 def protocol_mandate(protocol: str) -> Mandate:
     """A mandate whose stages and Hamiltonian are the protocol's, on the tutorial system."""
     shipped = ProtocolStore.builtin().get(protocol)
-    return Mandate.model_validate({"question": protocol, "system": {
+    return Mandate.model_validate({"schema": 2, "question": protocol, "system": {
         "subsystems": SUBSYSTEMS,
         "hamiltonian": {"mm": "amber",
                         **shipped.hamiltonian.model_dump(exclude_none=True, exclude={"mm"})}},
@@ -288,7 +288,6 @@ def _qm_study(ws_ctx, protocol: str, stages: list[dict] | None = None) -> dict:
     written = REGISTRY.call("mandate_write", ws_ctx, {
         "question": protocol, "protocol": protocol, "ceiling_core_h": 500.0,
         "system_files": [{"path": p, "kind": k} for k, p in files.items()],
-        "subsystems": SUBSYSTEMS,
         "hamiltonian": mandate.system.hamiltonian.model_dump(exclude_none=True),
         "stages": stages or [s.model_dump(mode="json", exclude_none=True)
                              for s in mandate.method.stages]})

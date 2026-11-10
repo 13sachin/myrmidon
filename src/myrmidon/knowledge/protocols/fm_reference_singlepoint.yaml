@@ -19,7 +19,7 @@ stages:
   kind: single_point
   regime: qmmm
   qm_region:
-    subsystems:
+    components:
     - ligand
     multiplicity: 1
   scan:
