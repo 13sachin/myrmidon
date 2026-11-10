@@ -1,11 +1,12 @@
 """A backend that books no compute: each job's outcome is stated, and the engine that owns the
 job writes the files a run with that outcome leaves.
 
-A simulated job is seen running once, on the poll after its submission, and on the next
-poll it lands: the engine's run writer (``EngineAdapter.simulate``) writes into the job's
-directory what its collectors read, marked synthetic, and the job reports the outcome's
-state from then on. The state lives beside the job (``.<handle>.simulated.json`` in its
-directory), so a later session polls the same job as it would a scheduler's.
+A simulated job is seen running once, on the poll after its submission: it starts, and the
+node receipt hashes its inputs as a job script's first line does. On the next poll it lands:
+the engine's run writer (``EngineAdapter.simulate``) writes into the job's directory what its
+collectors read, marked synthetic, the receipt records how it ended, and the job reports the
+outcome's state from then on. The state lives beside the job (``.<handle>.simulated.json`` in
+its directory), so a later session polls the same job as it would a scheduler's.
 
     submit ──► recorded, nothing runs
     poll   ──► RUNNING once ──► the outcome lands ──► COMPLETED / FAILED / TIMEOUT
@@ -22,7 +23,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from myrmidon.core.observation import JobState
+from myrmidon.execution import receipt
 from myrmidon.execution.backend import ChainDep, ExecutionBackend, JobSpec, JobStatus
+
+
+def _now() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass(frozen=True)
@@ -97,12 +105,14 @@ class SimulatedBackend(ExecutionBackend):
     def poll(self, handle: str, spec: JobSpec) -> JobStatus:
         state = self._read(handle, spec)
         current = JobState(state.get("state", JobState.QUEUED.value))
-        if current is JobState.QUEUED:
+        if current is JobState.QUEUED:  # it starts: the node hashes what it reads
+            receipt.started(spec.receipt, spec.receipt_inputs, Path(spec.cwd), _now())
             self._write(handle, spec, {"state": JobState.RUNNING.value})
             return JobStatus(state=JobState.RUNNING)
         if current is JobState.RUNNING:
             outcome = self.outcomes(spec)
             code = self._land(spec, outcome)
+            receipt.finished(spec.receipt, spec.receipt_inputs, handle, _now(), code)
             landed = (JobState.TIMEOUT if isinstance(outcome, TimedOut)
                       else JobState.COMPLETED if code == 0 else JobState.FAILED)
             state = {"state": landed.value, "exit_code": code}

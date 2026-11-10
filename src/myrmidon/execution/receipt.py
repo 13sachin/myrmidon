@@ -36,6 +36,31 @@ def wrap(receipt: str | None, inputs: list[str], job: str) -> tuple[str, str]:
     return before, after
 
 
+def started(receipt: str | None, inputs: list[str], cwd: Path, when: str) -> None:
+    """What the job script's first line writes, written in process for a job that runs
+    nowhere (a simulated one): each input that exists, hashed as ``sha256sum`` lists it."""
+    if not receipt or not inputs:
+        return
+    from myrmidon.core.artifacts import sha256_file
+
+    where = Path(receipt)
+    where.mkdir(parents=True, exist_ok=True)
+    rows = [f"{sha256_file(cwd / p)}  {p}" for p in inputs if (cwd / p).is_file()]
+    (where / BEFORE).write_text("".join(row + "\n" for row in rows))
+    (where / ".started").write_text(when)
+
+
+def finished(receipt: str | None, inputs: list[str], job: str, when: str,
+             exit_code: int) -> None:
+    """What the job script's last line writes, written in process: the execution record."""
+    if not receipt or not inputs:
+        return
+    where = Path(receipt)
+    began = (where / ".started").read_text() if (where / ".started").is_file() else when
+    (where / EXECUTION).write_text(json.dumps({"job": job, "started": began, "finished": when,
+                                               "exit_code": exit_code}) + "\n")
+
+
 def read_hashes(path: Path) -> dict[str, str]:
     """path -> sha256 from a ``sha256sum`` listing; empty when there is none."""
     try:
