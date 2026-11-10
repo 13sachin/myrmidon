@@ -55,8 +55,6 @@ CPMD_GATES = [
 ]
 
 
-
-
 @pytest.mark.parametrize("text,check,finding,group", CPMD_GATES)
 def test_a_cpmd_input_cpmd_would_reject_is_said_before_it_runs(ws_ctx, monkeypatch, text,
                                                               check, finding, group):

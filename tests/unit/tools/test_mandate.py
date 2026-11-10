@@ -452,3 +452,69 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
                         "ensemble": "NVE", "steps": 5, "qm_region": region}]}).status
 
     assert (written(REGION), written({**REGION, "multiplicity": 1})) == ("needs_input", "ready")
+
+
+def _qmmm(name, **over):
+    from tests.conftest import REGION
+
+    return {"name": name, "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+            "qm_region": REGION, **over}
+
+
+#: the recorded prepqm answer (tests/fixtures/mimicpy/) for each selection a test makes
+RECORDED = {("add resname is ACT",): "act", ("add-bound resname is ACT",): "act_bound",
+            ("add resname is ACT", "add resid is 2"): "act_and_water",
+            ("add id >= 1 and id <= 10",): "ids"}
+
+
+def _select_on(ctx, coords, selection="add resname is ACT", **over):
+    from tests.conftest import prepqm_answers
+
+    selections = over.get("selections") or [selection]
+    prepqm_answers(ctx.process, RECORDED.get(tuple(selections), "ids"))
+    selected = REGISTRY.call("qm_region", ctx, {
+        "topology": "01_input/acetone_equilibrated.top", "coords": coords,
+        "selections": [selection], "padding_nm": 0.4, **over})
+    assert selected.ok, selected.summary
+    return selected
+
+
+def _study_before_selecting(ws_ctx, stages, **extra):
+    """Acetone in water under an approved mandate that was written before any selection."""
+    import shutil
+
+    from tests.conftest import ACETONE, GROMACS_FIXTURES, QM_HAMILTONIAN, compiles
+
+    from myrmidon.core import mandate as mandates
+
+    ws = ws_ctx.workspace
+    stage = ws.stage("input")
+    for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
+        (stage / name).write_text((ACETONE / name).read_text())
+    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    return {"question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
+            "system_files": [{"path": "01_input/acetone_equilibrated.gro", "kind": "structure"},
+                             {"path": "01_input/acetone_equilibrated.top", "kind": "topology"}],
+            "selections": {"solute": {"of": "ligand"}}, "stages": stages, **extra}, mandates
+
+
+def test_a_lock_on_the_spin_does_not_settle_an_open_charge(ws_ctx):
+    import json
+
+    from tests.conftest import REGION
+
+    call, _ = _study_before_selecting(ws_ctx, [_qmmm("first", qm_region={
+        **REGION, "multiplicity": 1})])
+    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
+                          "add-bound resname is ACT")
+    side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
+                                         if a.role == "provenance"))
+    side.write_text(json.dumps({**json.loads(side.read_text()), "charge": None}))
+    spin = {"said": "a singlet", "locks": {"first.qm_region.multiplicity": 1}}
+    asked = REGISTRY.call("mandate_write", ws_ctx, {**call, "decisions_yours": [spin]})
+    assert asked.status != "ready"
+    charge = {"said": "neutral", "locks": {"first.qm_region.charge": 0}}
+    settled = REGISTRY.call("mandate_write", ws_ctx, {**call, "decisions_yours": [charge]})
+    assert settled.status == "ready", settled.summary
+

@@ -1,7 +1,6 @@
 """session_summary / `myrmidon summary`: the harness made visible."""
 
 
-
 from tests.conftest import script_writer
 
 from myrmidon.core.tool import REGISTRY

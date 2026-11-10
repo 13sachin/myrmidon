@@ -4,7 +4,7 @@ script's run answered as the script would, its job simulated."""
 from pathlib import Path
 
 import pytest
-from tests.conftest import SCRIPT_ERROR, script_writer
+from tests.conftest import SCRIPT_ERROR, script_writer, sign, structure_mandate
 from tests.unit.findings_catalog import blocking, unapproved
 
 from myrmidon.core.tool import REGISTRY
@@ -149,10 +149,9 @@ def test_compute_budget_gate(ws_ctx):
     assert [w.id for w in unapproved(refused)] == ["MANDATE_ABSENT"]
     assert "0.5 core-h" in unapproved(refused)[0].message
 
-    from tests.workflow.test_approvals import _mandate, _sign
 
-    _mandate(ws_ctx)
-    _sign(ws_ctx)
+    structure_mandate(ws_ctx)
+    sign(ws_ctx)
     ok = REGISTRY.call("script_run", ws_ctx, {**glue, "wait_seconds": 20})
     assert ok.ok, ok.summary
     assert ws.ledger.get(ok.provenance_id).mandate
@@ -219,7 +218,6 @@ def test_unchanged_polls_are_not_ledger_events(ws_ctx):
     assert during - before <= 1  # only the QUEUED→RUNNING transition, not every poll
 
 
-
 def _waiting_on_another(ws_ctx, rewrites: bool):
     """A job reading 01_scripts/data.txt submitted to run after another, which has run to its
     end and, when ``rewrites``, wrote that file as its declared output: (the study, the job).
@@ -271,3 +269,57 @@ def test_a_jobs_execution_record_says_it_started_and_how_it_ended(ws_ctx):
     _, job = _waiting_on_another(ws_ctx, rewrites=False)
     done = REGISTRY.call("job_status", ws_ctx, {"job_id": job, "wait_seconds": 30})
     assert (done.execution["exit_code"], bool(done.execution["started"])) == (0, True)
+
+
+
+
+
+
+def _script_call(ws_ctx, person: bool):
+    """A script job submitted, by the researcher's own call or unattended."""
+    ws = ws_ctx.workspace
+    (ws.root / "analysis").mkdir()
+    (ws.root / "analysis" / "ok.py").write_text("open('ok.txt', 'w').write('1')\n")
+    ws_ctx.person = "researcher" if person else None
+    return REGISTRY.call("script_run", ws_ctx, {"script": "analysis/ok.py", "kind": "glue",
+                                                "outputs": ["ok.txt"], "walltime_min": 30})
+
+
+def _deciding(ws_ctx, obs) -> set[str]:
+    """What the gate said of a call, and what a person's call accepted."""
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    return {w.id for w in [*obs.findings, *unapproved(obs)]} | set(event.warnings_acknowledged)
+
+
+# (a person makes the call) -> whether the job is submitted. Outside an approved mandate only
+# a person's own call books.
+@pytest.mark.parametrize("person,submitted", [(False, False), (True, True)])
+def test_outside_an_approved_mandate_only_a_persons_call_books(ws_ctx, person, submitted):
+    structure_mandate(ws_ctx, ceiling_core_h=10.0)
+    obs = _script_call(ws_ctx, person)
+    assert (obs.ok, "MANDATE_ABSENT" in _deciding(ws_ctx, obs)) == (submitted, True)
+
+
+# (the mandate's ceiling) -> the finding that decides, whether the job is submitted. Under an
+# approved mandate a job fits what the ceiling has left or waits on the researcher.
+@pytest.mark.parametrize("ceiling,finding,submitted", [(10.0, "MANDATE_WITHIN", True),
+                                                       (0.3, "MANDATE_CEILING", False)])
+def test_a_job_books_under_an_approved_mandate_within_its_ceiling(ws_ctx, ceiling, finding,
+                                                                  submitted):
+    structure_mandate(ws_ctx, ceiling_core_h=ceiling)
+    sign(ws_ctx)
+    obs = _script_call(ws_ctx, person=False)
+    assert (obs.ok, finding in _deciding(ws_ctx, obs)) == (submitted, True)
+
+
+def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx):
+    from myrmidon.execution.jobs import open_jobstore
+
+    written, _ = structure_mandate(ws_ctx, ceiling_core_h=10.0)
+    sign(ws_ctx)
+    obs = _script_call(ws_ctx, person=False)
+    ws = ws_ctx.workspace
+    assert (ws.ledger.get(obs.provenance_id).mandate,
+            open_jobstore(ws).get(obs.job_id).meta["mandate"]) == (written.digest,
+                                                                   written.digest)
+

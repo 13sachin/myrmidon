@@ -121,10 +121,6 @@ def test_a_completed_run_is_judged_by_its_facts_and_cpmds_error_file(
     assert (obs.log_tail is None) is ok
 
 
-
-
-
-
 def test_a_running_bomd_log_reads_its_energies_and_timings():
     facts = parse_cpmd_output((CPMD / "acetone_bomd_running.out").read_text())
     # values hand-checked against the real CPMD 4.3 log

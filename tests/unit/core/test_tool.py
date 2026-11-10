@@ -290,7 +290,6 @@ def test_unexpected_exception_returns_structured_failure(ctx):
     assert "dependency blew up" in obs.log_tail  # the traceback, for diagnosis
 
 
-
 def test_a_findings_kind_is_its_class_and_survives_a_record():
     """`severity` is not a field one can pass (a block cannot be built as information by
     mistake), and a finding read back from JSON keeps the kind it was written as."""

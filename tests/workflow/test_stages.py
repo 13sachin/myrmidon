@@ -2,9 +2,7 @@
 submission to what the researcher locked, and measured over the stage a deliverable names."""
 
 import json
-from pathlib import Path
 
-import numpy as np
 import pytest
 from tests.conftest import (
     COMPLEX_LOCKS,
@@ -16,7 +14,6 @@ from tests.conftest import (
     coupled_study,
     planted_complex,
 )
-from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
@@ -41,29 +38,6 @@ def _prepared(ws_ctx, stage, system):
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, **system})
     assert prepared.ok, prepared.summary
     return prepared
-
-
-def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
-        ws_ctx, complex_system):
-    from myrmidon.core.mandate import deliverable_findings
-
-    ws = ws_ctx.workspace
-    _approved(ws_ctx, complex_system, deliverables=[
-        {"name": "potential energy", "tool": "observable_measure", "over": "production",
-         "params": {"terms": ["Potential"]}}])
-    _prepared(ws_ctx, "em", complex_system)
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "em"})
-    assert job.ok, job.summary
-    done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
-    assert done.ok, done.summary
-    edr = next(a.path for a in done.artifacts if a.path.endswith(".edr"))
-
-    said = deliverable_findings(ws, "observable_measure", {"edr": edr, "terms": ["Potential"]})
-    assert [f.id for f in said] == ["DELIVERABLE_STAGE_MISMATCH"]
-    report = REGISTRY.call("study_report", ws_ctx, {})
-    # every locked stage that never ran is said; one nothing locks (em) is not
-    assert {v.step for v in report.values if v.label == "never ran"} == {
-        "stage:nvt", "stage:npt", "stage:production"}
 
 
 DELIVERABLES = [
@@ -127,39 +101,6 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
         DELIVERABLES[1]["name"]]
     assert (stated["of"]["protein"], stated["manifest"]) == (
         held.resolved["protein"].sha256, held.manifest.digest)
-
-
-def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
-    """A coupled stage continues a run's restart, unless the run it starts from left none."""
-    from myrmidon.core.lineage import stage_run as collected
-    from myrmidon.engines.mimic.cpmd_input import keyword_value, parse_cpmd
-
-    coupled_study(ws_ctx, [
-        {"name": "em", "kind": "minimize", "steps": 100},
-        {"name": "first", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
-         "steps": 10, "qm_region": REGION}])
-    restart = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
-    ws = ws_ctx.workspace
-    assert collected(ws, "em") is None
-    before = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
-    assert before.ok, before.summary
-    sections = parse_cpmd(ws.resolve(before.files["cpmd_input"]).read_text())
-    assert keyword_value(sections, restart) == "True"  # what the run before leaves is not known
-    em = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "em"})
-    assert em.ok, em.summary
-    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "em", "walltime_min": 5})
-    assert run.ok, run.summary
-    assert REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id,
-                                                "wait_seconds": 15}).ok
-    left = next(a.path for a in collected(ws, "em")[0] if a.role == "structure")
-    selected = REGISTRY.call("qm_region", ws_ctx, {
-        "topology": "01_input/acetone_equilibrated.top", "coords": left,
-        "selections": ["add resname is ACT"], "padding_nm": 0.4})
-    assert selected.ok, selected.summary
-    after = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
-    assert after.ok, after.summary
-    sections = parse_cpmd(ws.resolve(after.files["cpmd_input"]).read_text())
-    assert keyword_value(sections, restart) is None
 
 
 def _run_stage(ws_ctx, name, **call):
@@ -290,60 +231,5 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
                  for stage in ("md", "hot")}
     assert diagnosed["md"].finished_normally is True, diagnosed["md"].summary
     assert diagnosed["hot"].finished_normally is True, diagnosed["hot"].summary
-
-
-def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx):
-    """The frame nearest a target in the settled part, written as GEOMETRY for CPMD and .gro for
-    GROMACS from a step both stored, and the run's own numbering of it respected."""
-    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
-
-    from myrmidon.core.lineage import stage_run as collected_run
-    from myrmidon.engines.mimic.trajectory import frame_rows, trajectory_steps
-
-    cpmd = Path(__file__).parents[1] / "fixtures" / "cpmd"
-    coupled_study(ws_ctx, [{"name": "hot", "kind": "dynamics", "regime": "qmmm",
-                             "ensemble": "NVE", "steps": 20, "qm_region": REGION}])
-    ws = ws_ctx.workspace
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "hot"}).ok
-    assert _run_stage(ws_ctx, "hot")[1].ok
-    wrote = collected_run(ws, "hot")[0]
-    roles = {a.role: ws.resolve(a.path) for a in wrote}
-    roles["trajectory"] = next(ws.resolve(a.path) for a in wrote if a.path.endswith(".trr"))
-    roles["qm_trajectory"].write_text((cpmd / "acetone_coupled.TRAJECTORY_4atoms").read_text())
-    roles["energies"].write_text((cpmd / "acetone_coupled.ENERGIES").read_text())
-    positions = np.arange(12.0).reshape(4, 3)
-    with TRRFile(str(roles["trajectory"]), "w") as fh:
-        for step in (0, 10):
-            fh.write(positions + step, positions, positions, np.eye(3) * 3.0, step, 0.01 * step,
-                     0.0, 4)
-    atoms = "".join(f"    1ACT     C{i}{i:5d}   0.100   0.100   0.100\n" for i in range(1, 5))
-    gro = ws.stage("input") / "four.gro"
-    gro.write_text(f"four atoms\n    4\n{atoms}   3.00000   3.00000   3.00000\n")
-    assert trajectory_steps(roles["qm_trajectory"]) == [1, 11]
-    # steps 1 and 11 are at 0.111 and a higher temperature in the fixture: nearest 0 is step 1
-    obs = REGISTRY.call("snapshot_select", ws_ctx, {
-        "stage": "hot", "structure": ws.relpath(gro), "target_temperature_k": 0.0})
-    assert obs.ok, obs.summary
-    (frame,) = obs.frames
-    assert frame["step"] == 1
-    written = [[float(v) for v in line.split()]
-               for line in ws.resolve(frame["geometry"]).read_text().splitlines()]
-    rows = frame_rows(roles["qm_trajectory"], 1)
-    assert np.allclose(written, rows, atol=1e-11) and len(written) == 4
-    # the .gro is the GROMACS half's frame of that step: its coordinates, in Å from nm
-    lines = ws.resolve(frame["structure"]).read_text().splitlines()
-    assert float(lines[2][20:28]) == pytest.approx(positions[0, 0], abs=1e-3)
-    assert {"geometry", "structure", "snapshot"} <= {a.role for a in obs.artifacts}
-    # a stride the two do not share leaves nothing to cut
-    with TRRFile(str(roles["trajectory"]), "w") as fh:
-        fh.write(positions, positions, positions, np.eye(3) * 3.0, 7, 0.07, 0.0, 4)
-    apart = REGISTRY.call("snapshot_select", ws_ctx, {
-        "stage": "hot", "structure": ws.relpath(gro), "target_temperature_k": 0.0})
-    assert not apart.ok
-    # a stage with no RESTART line would never read it; and what is cut from a structure outside
-    # the system descends from nothing the mandate approved
-    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "hot", "snapshot": frame["geometry"],
-                                              "preview": True})
-    assert {f.id for f in blocking(run)} >= {"STAGE_SNAPSHOT_UNREAD", "MANDATE_SYSTEM"}, run.summary
 
 

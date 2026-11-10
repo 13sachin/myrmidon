@@ -46,7 +46,6 @@ CHARGE
 """
 
 
-
 @pytest.mark.parametrize("section,keyword,value", [("SYSTEM", "CHARGE", "0"),
                                                    ("MIMIC", "PATHS", "1"),
                                                    ("CPMD", "MAXSTEP", None)])
@@ -89,7 +88,6 @@ CHARGE
  26.32 27.53 25.79
 &END
 """
-
 
 
 def test_a_relative_qm_cell_is_read_against_its_first_edge():

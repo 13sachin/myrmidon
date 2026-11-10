@@ -535,3 +535,24 @@ def wait_for(ctx, job_id, seconds=15):
             return done
         time.sleep(0.1)
     raise AssertionError(f"{job_id} never finished")
+
+
+def structure_mandate(ws_ctx, **params):
+    """A mandate over one system file, written through the tool."""
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "conf.gro").write_text("acetone in water\n")
+    call = {"question": "Equilibrate the box", "ceiling_core_h": 10.0,
+            "system_files": [{"path": f"{stage.name}/conf.gro", "kind": "structure"}],
+            **params}
+    return _registry().call("mandate_write", ws_ctx, call), stage / "conf.gro"
+
+
+
+def sign(ws_ctx) -> str:
+    """The researcher's yes to the mandate on disk, as `myrmidon approve` records it."""
+    from myrmidon.core import mandate as mandates
+
+    ws = ws_ctx.workspace
+    return mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
+                                    via="terminal")
+

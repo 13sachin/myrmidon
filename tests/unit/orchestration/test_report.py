@@ -8,6 +8,19 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.conftest import (
+    COMPLEX_LOCKS,
+    COMPLEX_STAGES,
+    GROMACS_FIXTURES,
+    NVT_STAGE,
+    REGION,
+    approved_study,
+    compiles,
+    coupled_study,
+    planted_complex,
+    prepare_and_run,
+    wait_for,
+)
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY
@@ -184,3 +197,159 @@ def test_a_deliverable_is_reported_as_its_measurement_read_it(extractor, prop, s
     assert {(v.quantity, v.label, v.unit, v.event) for v in values if v.quantity == name} == {
         (name, k, unit, event.event_id) for k in statistics}
     assert record["it"]["event"] == event.event_id and not record["never"]["measured"]
+
+
+FM = Path(__file__).parents[2] / "fixtures" / "fm"
+
+
+def _dataset_files(ws, stage="prep"):
+    s = ws.stage(stage)
+    for name in ("ref.h5", "traj.trr", "topol.top", "conf.gro", "sele.dat", "index.ndx"):
+        (s / name).write_text(f"planted {name}\n")
+    return {k: ws.relpath(s / v) for k, v in {
+        "fmdata": "ref.h5", "trajectory": "traj.trr", "topology": "topol.top",
+        "coords": "conf.gro", "selection": "sele.dat", "index": "index.ndx"}.items()}
+
+
+def _collected(ws_ctx):
+    engine = ws_ctx.process
+    engine.answer("mimicpy", "h5info", stdout=(FM / "h5info_three_frames.txt").read_text())
+    engine.answer("mimicpy", "fmcheck", stdout=(FM / "fmcheck_aligned.txt").read_text())
+    files = _dataset_files(ws_ctx.workspace)
+    collected = REGISTRY.call("dataset_collect", ws_ctx, {
+        "fmdata": files["fmdata"], "trajectory": files["trajectory"],
+        "topology": files["topology"], "coords": files["coords"],
+        "selection": files["selection"]})
+    assert collected.ok, collected.summary
+
+
+def _fit_reported(ws_ctx, prop, over):
+    """A fit study with one deliverable, its fit run and its report written; the rerun on the
+    fitted parameters prepared and never run."""
+    coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION},
+                           {"name": "rerun", "kind": "single_point", "regime": "mm",
+                            "parameters_from": "fit"}],
+                  deliverables=[{"name": "it", "property": prop, "over": over}])
+    _collected(ws_ctx)
+    coords = _dataset_files(ws_ctx.workspace)["coords"]
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "rerun", "structure": coords}).ok
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit",
+                                                   "overrides": {"stride": "[0,3,1]"}}).ok
+    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "fit", "cores": 2,
+                                              "fit_mode": "charges"})
+    assert wait_for(ws_ctx, job.job_id).ok
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    return json.loads((ws_ctx.workspace.root / "report.json").read_text())
+
+
+# a fit study's deliverables, one row per property kind it states: (property, the stage it is
+# measured over, the parameter set that stage runs on, whether it can be measured here: the
+# rerun never runs, the QM region is held)
+FIT_DELIVERABLES = [("force_rmse", "rerun", "fit", False), ("qm_forces", "rerun", "fit", False),
+                    ("boundary_bonds", "fit", "", True)]
+
+
+@pytest.mark.parametrize("prop,over,parameters,measurable", FIT_DELIVERABLES)
+def test_a_fit_studys_report_states_its_rounds_stages_and_deliverables(
+        ws_ctx, prop, over, parameters, measurable):
+    """Whatever its property, a deliverable is stated beside the fit's rounds and the stages,
+    unmeasured until something measures it."""
+    record = _fit_reported(ws_ctx, prop, over)
+    it = record["deliverables"]["it"]
+    assert ([r["stage"] for r in record["rounds"]],
+            {row["stage"]: row["reached"] != "not run" for row in record["stages"]},
+            it["property"], it["parameters_from"], it["measured"]) == (
+        ["fit"], {"rerun": False, "fit": True}, prop, parameters, False)
+
+
+@pytest.mark.parametrize("prop,over,parameters,measurable", FIT_DELIVERABLES)
+def test_a_deliverable_is_reported_measured_once_it_can_be(ws_ctx, prop, over, parameters,
+                                                          measurable):
+    _fit_reported(ws_ctx, prop, over)
+    measure = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "it"})
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
+    assert (measure.ok, it["measured"]) == (measurable, measurable)
+
+
+def test_a_measured_deliverable_is_reported_from_its_event(ws_ctx):
+    _fit_reported(ws_ctx, "boundary_bonds", "fit")
+    measure = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "it"})
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
+    assert (it["event"], bool(it["quantities"])) == (measure.provenance_id, True)
+
+
+@pytest.fixture
+def system(ws_ctx):
+    """The protein and ligand in the study under an approved mandate of one NVT stage;
+    grompp answering each compile with the -pp it wrote for a stage that restrains nothing."""
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
+    return files
+
+
+@pytest.fixture
+def ran_once(ws_ctx, system):
+    _, first = prepare_and_run(ws_ctx, "nvt", {"structure": system["structure"]})
+    assert wait_for(ws_ctx, first.job_id).ok
+    return system
+
+
+def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, ran_once):
+    """Nothing ran: the study's record, the stage read from its run, and the run's
+    collection on the ledger each say so."""
+    import json
+
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
+    collected = [e for e in ws_ctx.workspace.ledger.events()
+                 if e.tool == "job_status" and e.kind == "call"]
+    assert (record["synthetic"], [row["synthetic"] for row in record["stages"]],
+            [e.synthetic for e in collected]) == (True, [True], [True])
+
+
+@pytest.fixture
+def complex_system(ws_ctx):
+    """The protein and ligand in the study; grompp answering each compile with the -pp it
+    wrote for a stage that turns no restraint on."""
+    system = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    return system
+
+
+def _approved(ws_ctx, system, **extra):
+    return approved_study(ws_ctx, system["structure"], system["topology"], COMPLEX_STAGES,
+                          decisions_yours=COMPLEX_LOCKS, **extra)
+
+
+def _prepared(ws_ctx, stage, system):
+    """The stage prepared on the system as planted, whatever stage it starts from."""
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, **system})
+    assert prepared.ok, prepared.summary
+    return prepared
+
+
+def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
+        ws_ctx, complex_system):
+    from myrmidon.core.mandate import deliverable_findings
+
+    ws = ws_ctx.workspace
+    _approved(ws_ctx, complex_system, deliverables=[
+        {"name": "potential energy", "tool": "observable_measure", "over": "production",
+         "params": {"terms": ["Potential"]}}])
+    _prepared(ws_ctx, "em", complex_system)
+    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "em"})
+    assert job.ok, job.summary
+    done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
+    assert done.ok, done.summary
+    edr = next(a.path for a in done.artifacts if a.path.endswith(".edr"))
+
+    said = deliverable_findings(ws, "observable_measure", {"edr": edr, "terms": ["Potential"]})
+    assert [f.id for f in said] == ["DELIVERABLE_STAGE_MISMATCH"]
+    report = REGISTRY.call("study_report", ws_ctx, {})
+    # every locked stage that never ran is said; one nothing locks (em) is not
+    assert {v.step for v in report.values if v.label == "never ran"} == {
+        "stage:nvt", "stage:npt", "stage:production"}
+

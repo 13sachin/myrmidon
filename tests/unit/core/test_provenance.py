@@ -266,5 +266,3 @@ def test_every_call_records_the_params_schema_it_was_made_against(ws_ctx):
     assert len(ev.params_schema) == 12
 
 
-
-

@@ -91,7 +91,6 @@ def _events(episode):
     ).events()
 
 
-
 class _Status(Exception):
     def __init__(self, status_code):
         super().__init__(f"HTTP {status_code}")

@@ -1,7 +1,6 @@
 """A fit and its comparison arms through the stage tools, on a coupled study whose runs are
 simulated and whose dataset is answered as a real one was (tests/fixtures/fm/README.md)."""
 
-import json
 from pathlib import Path
 
 import pytest
@@ -20,7 +19,6 @@ def _dataset_files(ws, stage="prep"):
     return {k: ws.relpath(s / v) for k, v in {
         "fmdata": "ref.h5", "trajectory": "traj.trr", "topology": "topol.top",
         "coords": "conf.gro", "selection": "sele.dat", "index": "index.ndx"}.items()}
-
 
 
 @pytest.fixture
@@ -42,19 +40,6 @@ def _collected(ws_ctx):
         "topology": files["topology"], "coords": files["coords"],
         "selection": files["selection"]})
     assert collected.ok, collected.summary
-
-
-def test_a_fit_stage_renders_the_fits_input_and_its_classical_reruns(fit_ready):
-    prepared = REGISTRY.call("stage_prepare", fit_ready, {"stage": "fit",
-                                                          "overrides": {"stride": "[0,3,1]"}})
-    assert set(prepared.files) == {"fm_input", "mdp"}
-
-
-def test_a_stride_past_the_dataset_refuses_before_it_books(fit_ready):
-    REGISTRY.call("stage_prepare", fit_ready, {"stage": "fit",
-                                               "overrides": {"stride": "[0,50,1]"}})
-    refused = REGISTRY.call("stage_run", fit_ready, {"stage": "fit"})
-    assert refused.error.code == "FM_STRIDE_BEYOND_DATASET"
 
 
 def test_a_fit_that_fails_is_reported_from_its_own_words(fit_ready):
@@ -139,25 +124,6 @@ def test_a_fit_and_its_arms_run_on_the_parameter_sets_the_mandate_names(ws_ctx, 
         assert {i.path for i in submitted.inputs if i.role == "inputs.topology"} == {runs_on}
 
 
-def _fit_reported(ws_ctx, prop, over):
-    """A fit study with one deliverable, its fit run and its report written; the rerun on the
-    fitted parameters prepared and never run."""
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION},
-                           {"name": "rerun", "kind": "single_point", "regime": "mm",
-                            "parameters_from": "fit"}],
-                  deliverables=[{"name": "it", "property": prop, "over": over}])
-    _collected(ws_ctx)
-    coords = _dataset_files(ws_ctx.workspace)["coords"]
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "rerun", "structure": coords}).ok
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit",
-                                                   "overrides": {"stride": "[0,3,1]"}}).ok
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "fit", "cores": 2,
-                                              "fit_mode": "charges"})
-    assert wait_for(ws_ctx, job.job_id).ok
-    assert REGISTRY.call("study_report", ws_ctx, {}).ok
-    return json.loads((ws_ctx.workspace.root / "report.json").read_text())
-
-
 # a fit study's deliverables, one row per property kind it states: (property, the stage it is
 # measured over, the parameter set that stage runs on, whether it can be measured here: the
 # rerun never runs, the QM region is held)
@@ -165,32 +131,3 @@ FIT_DELIVERABLES = [("force_rmse", "rerun", "fit", False), ("qm_forces", "rerun"
                     ("boundary_bonds", "fit", "", True)]
 
 
-@pytest.mark.parametrize("prop,over,parameters,measurable", FIT_DELIVERABLES)
-def test_a_fit_studys_report_states_its_rounds_stages_and_deliverables(
-        ws_ctx, prop, over, parameters, measurable):
-    """Whatever its property, a deliverable is stated beside the fit's rounds and the stages,
-    unmeasured until something measures it."""
-    record = _fit_reported(ws_ctx, prop, over)
-    it = record["deliverables"]["it"]
-    assert ([r["stage"] for r in record["rounds"]],
-            {row["stage"]: row["reached"] != "not run" for row in record["stages"]},
-            it["property"], it["parameters_from"], it["measured"]) == (
-        ["fit"], {"rerun": False, "fit": True}, prop, parameters, False)
-
-
-@pytest.mark.parametrize("prop,over,parameters,measurable", FIT_DELIVERABLES)
-def test_a_deliverable_is_reported_measured_once_it_can_be(ws_ctx, prop, over, parameters,
-                                                          measurable):
-    _fit_reported(ws_ctx, prop, over)
-    measure = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "it"})
-    assert REGISTRY.call("study_report", ws_ctx, {}).ok
-    it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
-    assert (measure.ok, it["measured"]) == (measurable, measurable)
-
-
-def test_a_measured_deliverable_is_reported_from_its_event(ws_ctx):
-    _fit_reported(ws_ctx, "boundary_bonds", "fit")
-    measure = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "it"})
-    assert REGISTRY.call("study_report", ws_ctx, {}).ok
-    it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
-    assert (it["event"], bool(it["quantities"])) == (measure.provenance_id, True)

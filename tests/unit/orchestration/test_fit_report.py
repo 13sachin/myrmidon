@@ -75,8 +75,3 @@ def test_charge_and_bonded_diff():
     assert b["n_at_floor"] == 1 and b["changed_by_section"] == {"bonds": 1, "dihedrals": 1}
 
 
-
-
-
-
-
