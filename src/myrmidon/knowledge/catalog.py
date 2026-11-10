@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from myrmidon.core.validation import Check, Finding
 from myrmidon.knowledge.sources import Source
+from myrmidon.text import YAML_LOADER
 
 CATALOG_DIR = Path(__file__).parent / "catalog"
 
@@ -46,7 +47,9 @@ class Catalog(BaseModel):
     #: and how a QM step's cost scales: constants of the engine, not of a machine
     decomposition: dict[str, Any] = Field(default_factory=dict)
     keys: dict[str, EngineKey]
-    _sections: dict[str, list[EngineKey]] | None = PrivateAttr(default=None)
+    #: section -> (key, the words of one of its spellings), built on the first lookup
+    _sections: dict[str, list[tuple[EngineKey, frozenset[str]]]] | None = PrivateAttr(
+        default=None)
 
     def get(self, key: str) -> EngineKey | None:
         return self.keys.get(canonical(key) if self.engine == "gromacs" else key.upper())
@@ -61,12 +64,11 @@ class Catalog(BaseModel):
         if self._sections is None:
             self._sections = {}
             for key in self.keys.values():
-                self._sections.setdefault(key.section, []).append(key)
-        for key in self._sections.get(section.upper().lstrip("&"), ()):
-            for spelling in (key.name, *key.aliases):
-                need = set(spelling.split())
-                if need <= words and len(need) > size:
-                    best, size = key, len(need)
+                spellings = self._sections.setdefault(key.section, [])
+                spellings += [(key, frozenset(s.split())) for s in (key.name, *key.aliases)]
+        for key, need in self._sections.get(section.upper().lstrip("&"), ()):
+            if len(need) > size and need <= words:
+                best, size = key, len(need)
         return best
 
 
@@ -159,7 +161,7 @@ def nearest_version(engine: Engine, version: str | None) -> str:
 def load(engine: Engine, version: str | None = None) -> Catalog:
     """The catalog nearest `version`."""
     chosen = nearest_version(engine, version)
-    data = yaml.safe_load((CATALOG_DIR / f"{engine}-{chosen}.yaml").read_text())
+    data = yaml.load((CATALOG_DIR / f"{engine}-{chosen}.yaml").read_text(), Loader=YAML_LOADER)
     return Catalog.model_validate(data)
 
 

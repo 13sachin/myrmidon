@@ -276,11 +276,11 @@ def flattened(template: Template, store: TemplateStore) -> tuple[dict[str, Form]
 def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
                   any_ensemble: bool = False) -> list[Template]:
     """The templates that tell an engine this kind of stage in this regime and ensemble."""
-    return [t for t in store.all()
-            if stage.get("kind") in t.kinds and stage.get("regime", "mm") in t.regimes
-            and (any_ensemble or not t.ensembles or stage.get("ensemble") is None
-                 or stage.get("ensemble") in t.ensembles)
-            and (engine is None or t.engine == engine)]
+    return store.matching(
+        lambda t: stage.get("kind") in t.kinds and stage.get("regime", "mm") in t.regimes
+        and (any_ensemble or not t.ensembles or stage.get("ensemble") is None
+             or stage.get("ensemble") in t.ensembles)
+        and (engine is None or t.engine == engine))
 
 
 class Methods(BaseModel):

@@ -10,32 +10,32 @@ which fields a search weighs, so a subclass states those and nothing else.
 
 from __future__ import annotations
 
-import copy
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar, Generic, Literal, TypeVar
 
 import yaml
 from pydantic import BaseModel
 
+from myrmidon.text import YAML_LOADER
+
 Scope = Literal["engine", "site", "project"]
 
 T = TypeVar("T", bound=BaseModel)
 
 
-#: path -> (mtime_ns, size, parsed YAML). A lookup reads every layer, and a file check
-#: looks up its input set once per key: without the cache one `file_check` re-parses the
-#: whole store hundreds of times and takes seconds. An edited file is read again.
-_PARSED: dict[Path, tuple[int, int, object]] = {}
+#: (model, path, layer) -> (mtime_ns, size, the validated item). A study reads the store
+#: hundreds of times per tool call; validating every file on each read dominates the call.
+#: The caller gets a copy, so an item it changes never reaches the next caller.
+_ITEMS: dict[tuple[type, Path, str], tuple[int, int, BaseModel]] = {}
 
-
-def _parsed(path: Path):
-    st = path.stat()
-    hit = _PARSED.get(path)
-    if hit is None or hit[:2] != (st.st_mtime_ns, st.st_size):
-        hit = (st.st_mtime_ns, st.st_size, yaml.safe_load(path.read_text()))
-        _PARSED[path] = hit
-    return copy.deepcopy(hit[2])
+#: the package this module ships in. The pack it holds does not change under a running
+#: process, so each of its directories is listed and read once; a site or project layer is
+#: checked for edits on every read.
+PACKAGE = Path(__file__).resolve().parents[1]
+#: (model, directory, layer) -> the items of a directory inside :data:`PACKAGE`
+_SHIPPED: dict[tuple[type, Path, str], list] = {}
 
 
 class LayeredStore(Generic[T]):
@@ -88,12 +88,25 @@ class LayeredStore(Generic[T]):
         return out
 
     def _read(self, directory: Path, layer: Scope) -> list[T]:
+        key = (self.model, directory, layer)
+        if key in _SHIPPED:
+            return _SHIPPED[key]
         if not directory.is_dir():
             return []
-        found = []
-        for path in sorted(directory.glob("*.yaml")):
+        items = [self._item(path, layer) for path in sorted(directory.glob("*.yaml"))]
+        if directory.resolve().is_relative_to(PACKAGE):
+            _SHIPPED[key] = items
+        return items
+
+    def _item(self, path: Path, layer: Scope) -> T:
+        """The validated item a file holds, shared with every other reader: a public method
+        hands out a copy of it, never the item itself."""
+        st = path.stat()
+        key = (self.model, path, layer)
+        hit = _ITEMS.get(key)
+        if hit is None or hit[:2] != (st.st_mtime_ns, st.st_size):
             try:
-                item = self.model.model_validate(_parsed(path))
+                item = self.model.model_validate(yaml.load(path.read_text(), Loader=YAML_LOADER))
             except Exception as exc:  # a broken file must name itself, not vanish
                 raise ValueError(f"{path}: {exc}") from exc
             item.layer = layer
@@ -101,35 +114,42 @@ class LayeredStore(Generic[T]):
                 item.sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
             if "scope" not in item.model_fields_set:
                 item.scope = layer
-            found.append(item)
-        return found
+            hit = (st.st_mtime_ns, st.st_size, item)
+            _ITEMS[key] = hit
+        return hit[2]
 
-    def all(self) -> list[T]:
-        """Every item from every layer; later layers override earlier ones by id."""
+    def _merged(self) -> list[T]:
         merged: dict[str, T] = {}
         for layer, directory in self.layers:
             for item in self._read(directory, layer):
                 merged[item.id] = item
         return list(merged.values())
 
+    def all(self) -> list[T]:
+        """Every item from every layer; later layers override earlier ones by id."""
+        return self.matching(lambda item: True)
+
+    def matching(self, keep: Callable[[T], bool]) -> list[T]:
+        """:meth:`all` reduced to the items ``keep`` accepts."""
+        return [item.model_copy(deep=True) for item in self._merged() if keep(item)]
+
     def by_layer(self) -> dict[str, int]:
         counts: dict[str, int] = {}
-        for item in self.all():
+        for item in self._merged():
             key = item.layer or "project"
             counts[key] = counts.get(key, 0) + 1
         return counts
 
     def get(self, item_id: str) -> T:
         clean = item_id.removeprefix(f"{self.kind}:").partition("@")[0]
-        items = self.all()
-        for item in items:
-            if item.id == clean:
-                return item
+        items = self._merged()
+        found = next((item for item in items if item.id == clean), None)
         # an id it was published under before: a study that cited it still resolves, and
         # its version check says whether the values are the ones it was written against
-        for item in items:
-            if clean in getattr(item, "aliases", ()):
-                return item
+        found = found or next((item for item in items if clean in getattr(item, "aliases", ())),
+                              None)
+        if found is not None:
+            return found.model_copy(deep=True)
         raise KeyError(f"no {self.kind} {item_id!r}")
 
     def get_versioned(self, ref: str) -> tuple[T, str | None]:
@@ -149,11 +169,11 @@ class LayeredStore(Generic[T]):
     def search(self, query: str) -> list[T]:
         terms = {t for t in query.lower().split() if len(t) > 2}
         scored = []
-        for item in self.all():
+        for item in self._merged():
             primary, prose = self.primary_text(item).lower(), self.prose_text(item).lower()
             score = (sum(2 for t in terms if t in primary)
                      + sum(1 for t in terms if t in prose))
             if score or (self.empty_query_lists_all and not terms):
                 scored.append((score, item))
         scored.sort(key=lambda pair: -pair[0])
-        return [item for _, item in scored]
+        return [item.model_copy(deep=True) for _, item in scored]

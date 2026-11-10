@@ -45,6 +45,7 @@ from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.validation import Finding
+from myrmidon.text import YAML_LOADER
 
 MANDATE_FILE = "mandate.yaml"
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
@@ -795,7 +796,7 @@ def read_mandate(ws) -> Mandate | None:
     if not path.is_file():
         return None
     try:
-        return Mandate.model_validate(yaml.safe_load(path.read_text()) or {})
+        return Mandate.model_validate(yaml.load(path.read_text(), Loader=YAML_LOADER) or {})
     except (OSError, ValueError, yaml.YAMLError):
         return None
 
