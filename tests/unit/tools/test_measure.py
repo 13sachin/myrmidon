@@ -188,3 +188,17 @@ def test_a_call_naming_its_target_and_a_selection_is_refused(ws_ctx, complex_sys
         "topology": complex_system["topology"], "structure": complex_system["structure"],
         "trajectory": complex_system["structure"]})
     assert obs.ok is False
+
+
+def test_an_ad_hoc_target_the_mandate_does_not_name_is_read_in_its_manifest(
+        ws_ctx, complex_system):
+    approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
+                   COMPLEX_STAGES[-1:], deliverables=[
+                       {"name": "fold", "property": "rmsd", "target": "protein",
+                        "over": "production"}])
+    sized = _ad_hoc(ws_ctx, complex_system, target="ligand")
+    assert sized.selection == "index 2:3 and not name H*"
+
+
+def test_a_calls_metric_never_overrides_the_property_it_measures(ws_ctx, complex_system):
+    assert _ad_hoc(ws_ctx, complex_system, metric="rg").metric == "rmsd"

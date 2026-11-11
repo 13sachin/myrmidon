@@ -4,7 +4,12 @@ from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage
 from myrmidon.core.manifest import Component, Manifest, TemplateAtom
 from myrmidon.core.observable import Observable, StateRef
-from myrmidon.observables.resolve import resolve, resolve_deliverable, state_file
+from myrmidon.observables.resolve import (
+    resolve,
+    resolve_deliverable,
+    side_names,
+    state_file,
+)
 
 
 def _atoms(resname, *names):
@@ -69,6 +74,7 @@ UNMEASURABLE = [
     {"property": "rmsd", "target": "pocket"},
     {"property": "rmsd", "target": "ligand", "reference_frame": "minimised"},
     {"property": "pair_distance", "target": "ligand"},
+    {"property": "min_distance", "target": "ligand"},
 ]
 
 
@@ -155,3 +161,13 @@ def test_a_structure_is_a_state_only_with_the_manifests_atoms_in_order(ws_ctx, n
     path, _ = state_file(StateRef(kind="structure", path="reference.gro"), ws_ctx.workspace,
                          MANIFEST)
     assert bool(path) is taken
+
+
+def test_an_ad_hoc_relation_takes_the_calls_own_second_selection():
+    observable = Observable(property="min_distance", target="ligand")
+    assert resolve(observable, None, MANIFEST, SIDES).problems == []
+
+
+def test_only_the_subsystems_a_property_takes_are_resolved():
+    observable = Observable(property="radius_of_gyration", target="ligand", reference="nowhere")
+    assert side_names(observable) == ["ligand"]

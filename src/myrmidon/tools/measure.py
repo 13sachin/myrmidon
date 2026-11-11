@@ -157,10 +157,16 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
                 for key, value in resolved.params.items()
                 if key in params.model_fields_set and getattr(params, key) != value]
         out = params.model_copy(update=resolved.params)
+        said += [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
+                         message=f"{field} {getattr(params, field)!r} set aside: {found.name} "
+                         "is measured on the subsystems the mandate states")
+                 for field in _STATED_TWICE if getattr(params, field)]
     else:
         said = []
+        # what is measured is the property's own; the call's choices stand where it made them
         out = params.model_copy(update={k: v for k, v in resolved.params.items()
-                                        if k not in params.model_fields_set})
+                                        if k in ("property", "metric")
+                                        or k not in params.model_fields_set})
     said += [Finding(id="OBSERVABLE_NOTE", message=m) for m in resolved.notes]
     if observable.over:
         out = _on_run(ctx, out, resolved.reads, observable.over, what)
@@ -215,15 +221,15 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> str:
     return ""
 
 
-def _on_run(ctx: ToolContext, params: MeasureParams, extractor: str, over: str, what: str
+def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what: str
             ) -> MeasureParams:
-    """The call with what its extractor reads of the stage's latest collected run: the
+    """The call with what its property reads of the stage's latest collected run: the
     trajectory and the .tpr it ran on, its energy file, its QM log, its forces. A trajectory it
     names stands, said when no run of that stage wrote it."""
-    if extractor == "region" or not over:
+    if reads == "region" or not over:
         return params
     run = stage_run(ctx.workspace, over)
-    if extractor == "trajectory" and params.trajectory:
+    if reads == "trajectory" and params.trajectory:
         given = ArtifactRef.from_path(resolve_in_ws(ctx, params.trajectory), "trajectory",
                                       root=ctx.workspace.root)
         stages = lineage(ctx.workspace).stages_behind(given.sha256)
@@ -249,12 +255,12 @@ def _on_run(ctx: ToolContext, params: MeasureParams, extractor: str, over: str, 
     update: dict = {}
     read: list[ArtifactRef] = []
     said: list[Finding] = []
-    if extractor == "run_log" and len(segments) > 1:
+    if reads == "run_log" and len(segments) > 1:
         said.append(Finding(id="DELIVERABLE_LAST_SEGMENT", message=(
             f"{what} is read from the log of the last of stage {over}'s {len(segments)} "
             "segments; each segment wrote a log of its own: run_diagnose stage="
             f"{over} states the steps over all of them")))
-    if extractor == "trajectory" and len(
+    if reads == "trajectory" and len(
             {segment_trajectory(written) for _, written, _ in segments} - {None}) > 1:
         joined = REGISTRY.call("trajectory_join", ctx, {"stage": over})
         if not joined.ok:
@@ -279,7 +285,7 @@ def _on_run(ctx: ToolContext, params: MeasureParams, extractor: str, over: str, 
         read.append(now)
         return True
 
-    if extractor == "trajectory":
+    if reads == "trajectory":
         if not take("trajectory", "trajectory"):
             return _refused(params, f"the run of stage {over} wrote no trajectory, or it changed "
                             "since: measure the run that wrote it, or run the stage again")
@@ -297,14 +303,14 @@ def _on_run(ctx: ToolContext, params: MeasureParams, extractor: str, over: str, 
                         f"{started}, the structure stage {over} was prepared on"
                         + (f", written with the run input's bonds as {bonded}" if bonded
                            else ": no bonds, so no molecule is made whole across the box"))))
-    elif extractor == "energy":
+    elif reads == "energy":
         if not take("energy", "edr"):
             return _refused(params, f"the run of stage {over} wrote no energy file")
-    elif extractor == "run_log":
+    elif reads == "run_log":
         if not take("qm_log", "log_file"):
             return _refused(params, f"{params.property} is what a QM log states, and the run of "
                             f"stage {over} wrote none")
-    elif extractor == "forces":
+    elif reads == "forces":
         if not take("trajectory", "forces"):
             return _refused(params, f"the run of stage {over} wrote no forces to compare")
         mandate = read_mandate(ctx.workspace)
@@ -425,23 +431,23 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
                            "stage or files it is measured over; properties: "
                            + ", ".join(OBSERVABLES))
     over = params._over or params.stage
-    extractor = params._reads or reads_of(params.property)
-    if extractor == "trajectory" and not (params.structure and params.trajectory):
+    reads = params._reads or reads_of(params.property)
+    if reads == "trajectory" and not (params.structure and params.trajectory):
         return Observation(ok=False, summary="name the deliverable, or the structure and the "
                            "trajectory, or the stage whose run wrote them")
-    if extractor == "energy" and not params.edr:
+    if reads == "energy" and not params.edr:
         return Observation(ok=False, summary="name the energy file, or the stage whose run "
                            "wrote it")
-    if extractor == "series" and not params.data:
+    if reads == "series" and not params.data:
         return Observation(ok=False, summary="name the series file settling is read from")
-    obs = _EXTRACTORS[extractor](ctx, params)
+    obs = _EXTRACTORS[reads](ctx, params)
     obs.findings = [*params._said, *obs.findings]
     obs.inputs = [*params._read, *obs.inputs]
     if not obs.ok:
         return obs
-    quantities = _asked(_quantities(extractor, params, obs), params._statistics)
+    quantities = _asked(_quantities(reads, params, obs), params._statistics)
     if quantities:
-        read = params.log_file if extractor == "run_log" else next(
+        read = params.log_file if reads == "run_log" else next(
             (a.path for a in obs.artifacts), "")
         obs.measured = {"deliverable": params.deliverable or "", "stage": over,
                         "property": params.property, "file": read or "",
@@ -462,7 +468,7 @@ def quantity_words(quantities: list[dict]) -> str:
         + (f" {q['unit']}" if q["unit"] else "") for q in quantities)
 
 
-def _quantities(extractor: str, params: MeasureParams, obs: Observation) -> list[dict]:
+def _quantities(reads: str, params: MeasureParams, obs: Observation) -> list[dict]:
     """What a measurement of each kind states, as quantities each with its unit and the
     statistics its extractor computed: a series' mean, sd, min, max and final; an energy
     term's mean, sd and drift; what a run's log states of the property; a single number as
@@ -474,7 +480,7 @@ def _quantities(extractor: str, params: MeasureParams, obs: Observation) -> list
     def plain(item) -> dict:
         return item.model_dump() if hasattr(item, "model_dump") else dict(item)
 
-    if extractor == "trajectory":
+    if reads == "trajectory":
         if obs.pairs:
             return [*(x for label, st in obs.pairs.items()
                       for x in quantity(label, obs.unit, mean=st.get("mean"), sd=st.get("std"))),
@@ -484,14 +490,14 @@ def _quantities(extractor: str, params: MeasureParams, obs: Observation) -> list
             return quantity("contacting residues", "", value=len(obs.contacts))
         return quantity(obs.metric, obs.unit, mean=obs.mean, sd=obs.sd, min=obs.minimum,
                         max=obs.largest, final=obs.final)
-    if extractor == "energy":
+    if reads == "energy":
         out: list[dict] = []
         for name, st in (obs.terms or {}).items():
             st = plain(st)
             out += quantity(name, st["unit"], mean=st["mean"], sd=st["std"])
             out += quantity(f"{name} drift", f"{st['unit']}/ns", value=st.get("drift_per_ns"))
         return out
-    if extractor == "series":
+    if reads == "series":
         out = []
         for st in map(plain, obs.series or []):
             unit = st.get("unit") or ""
@@ -500,13 +506,13 @@ def _quantities(extractor: str, params: MeasureParams, obs: Observation) -> list
             out += quantity(f"{st['name']}, settled drift", f"{unit}/ns" if unit else "/ns",
                             value=st.get("drift_per_ns"))
         return out
-    if extractor == "run_log" and params.property in LOG_QUANTITIES:
+    if reads == "run_log" and params.property in LOG_QUANTITIES:
         name, unit, fields = LOG_QUANTITIES[params.property]
         return quantity(name, unit, **{k: getattr(obs, f) for k, f in fields.items()})
-    if extractor == "forces":
+    if reads == "forces":
         return [*quantity("force RMSE", obs.units, value=obs.rmse),
                 *quantity("reference force RMS", obs.units, value=obs.ref_rms)]
-    if extractor == "region":
+    if reads == "region":
         return quantity("boundary selections", "", value=obs.boundary_selections)
     return []
 

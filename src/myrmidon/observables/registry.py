@@ -24,11 +24,6 @@ class ObservableDef(BaseModel):
     extractor: str
 
     @property
-    def sides(self) -> int:
-        """How many subsystems it relates: 0 for a property of the run as a whole."""
-        return ("target" in self.takes) + ("reference" in self.takes)
-
-    @property
     def superposes(self) -> bool:
         return "align_to" in self.takes
 

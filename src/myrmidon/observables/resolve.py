@@ -67,19 +67,28 @@ class Resolved(BaseModel):
 
 
 def side_names(observable: Observable) -> list[str]:
-    """The subsystems an Observable names: its target, its reference, what it superposes on."""
+    """The subsystems an Observable names that its property takes: its target, its
+    reference, what it superposes on."""
     o = observable
-    return [n for n in (o.target, o.reference, o.align_to.subsystem if o.align_to else "") if n]
+    found = OBSERVABLES.get(o.property)
+    takes = found.takes if found is not None else frozenset()
+    named = (("target", o.target), ("reference", o.reference),
+             ("align_to", o.align_to.subsystem if o.align_to else ""))
+    return list(dict.fromkeys(n for field, n in named if n and field in takes))
 
 
 def sides_of(ctx: ToolContext, mandate: Mandate | None, manifest: Manifest | None,
              observable: Observable) -> Sides:
     """The atoms each subsystem an Observable names resolved to: the selection the mandate
-    pins for it, else what the manifest resolves it to."""
+    pins for it, else what the manifest resolves it to, with the selections the mandate
+    defines."""
     out: Sides = {}
     for name in side_names(observable):
-        if mandate is not None:
+        if mandate is not None and (name in mandate.system.resolved or manifest is None):
             out[name] = mandate_selection(ctx, mandate, name, manifest)
+        elif mandate is not None:
+            out[name] = resolve_reference(manifest, name, mandate.system.selections,
+                                          ctx.workspace)
         elif manifest is None:
             out[name] = SelectionFinding("SELECTION_NO_MANIFEST", "no manifest of the system "
                                          "to read it against: name the topology and structure")
@@ -143,12 +152,9 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
     if "target" in found.takes and o.target and (
             target := side(o.target, "target", atoms)):
         out.params["selection"] = target[0]
-    if "reference" in found.takes:
-        if o.reference and (ref := side(o.reference, "reference", atoms)):
-            out.params["selection2"] = ref[0]
-        elif o.target and not o.reference:
-            out.problems.append(f"{label}: {o.property} relates the target to a reference "
-                                "subsystem")
+    if "reference" in found.takes and o.reference and (
+            ref := side(o.reference, "reference", atoms)):
+        out.params["selection2"] = ref[0]
     if not found.superposes:
         return out
     if o.align_to is not None and (
@@ -222,4 +228,7 @@ def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides
                             "deliverable cannot: measure it with its pairs")
     elif not d.target:
         out.problems.append(f"{d.name}: {d.property} is measured on a target subsystem")
+    elif "reference" in found.takes and not d.reference:
+        out.problems.append(f"{d.name}: {d.property} relates the target to a reference "
+                            "subsystem")
     return out
