@@ -1,0 +1,142 @@
+"""What is measured, in physical terms, and a measurement of it as evidence.
+
+An :class:`Observable` is the scientific question a number answers: a property of a target
+subsystem, against a reference subsystem for a relation between two, its atoms filtered
+alike on every side, superposed on ``align_to`` from a reference state, summarised over the
+run of stage ``over``. A deliverable is a named, approved Observable; an ad-hoc measurement
+is an unnamed one. A :class:`StateRef` is one configuration of the system a superposition
+starts from. A :class:`Measurement` is an Observable measured: its quantities, the atoms
+each side resolved to and the files it read. Two measurements compare when their
+Observables' digests match.
+
+Types only: what resolves an Observable to atoms and files is observables/resolve.py.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from myrmidon.core.artifacts import ArtifactRef
+
+if TYPE_CHECKING:
+    from myrmidon.core.mandate import Mandate
+
+AtomFilter = Literal["heavy", "backbone", "ca", "all"]
+Statistic = Literal["mean", "max", "min", "sd", "final"]
+
+#: how a mandate spells the end of the latest minimisation before the measured stage
+MINIMISED = ("minimised", "minimized")
+#: the spelling of the measured stage's own first frame
+STAGE_START = "stage_start"
+#: a stage's name as the mandate allows it; anything else is read as a path
+_STAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Align(_Strict):
+    """The atoms every frame is superposed on before a fluctuation is measured."""
+
+    subsystem: str
+    atoms: AtomFilter = "backbone"
+
+
+class StateRef(_Strict):
+    """One configuration of the system: the first frame of a stage's run (``stage_start``),
+    the structure a collected stage ended in (``stage_end``), or a structure file with the
+    manifest's atom layout (``structure``)."""
+
+    kind: Literal["stage_start", "stage_end", "structure"]
+    stage: str = ""
+    path: str = ""
+
+    @classmethod
+    def parse(cls, text: str | None, mandate: Mandate | None, over: str) -> StateRef:
+        """The state a mandate's ``reference_frame`` names for a measurement over stage
+        ``over``: unset or ``stage_start`` is that stage's first frame; a stage's name is
+        where that stage ended; ``minimised`` is where the latest minimisation before
+        ``over`` ended; anything else is a structure file. ValueError when the stage is
+        unknown, comes after ``over``, or no minimisation precedes it."""
+        said = (text or STAGE_START).strip()
+        if said == STAGE_START:
+            return cls(kind="stage_start", stage=over)
+        if not _STAGE_NAME.match(said):
+            return cls(kind="structure", path=said)
+        stages = list(mandate.method.stages) if mandate is not None else []
+        names = [s.name for s in stages]
+        until = names.index(over) + 1 if over in names else len(names)
+        if said.lower() in MINIMISED:
+            if mandate is None:
+                raise ValueError(f"{said!r} names the latest minimisation, and no mandate "
+                                 "states the stages")
+            found = [s.name for s in stages[:until] if s.kind == "minimize"]
+            if not found:
+                raise ValueError(f"{said!r} names the latest minimisation before {over}, and "
+                                 "the mandate has none")
+            return cls(kind="stage_end", stage=found[-1])
+        if mandate is not None:
+            if said not in names:
+                raise ValueError(f"{said!r} is no stage of the mandate; stages: "
+                                 + ", ".join(names))
+            if names.index(said) >= until:
+                raise ValueError(f"stage {said} comes after {over}, so where it ends is no "
+                                 f"state of {over}'s run to measure from")
+        return cls(kind="stage_end", stage=said)
+
+    def words(self) -> str:
+        """The state as the researcher reads it."""
+        if self.kind == "stage_start":
+            return "the stage's first frame"
+        if self.kind == "stage_end":
+            return f"the end of {self.stage}"
+        return self.path
+
+
+class Observable(_Strict):
+    """What is measured, in physical terms."""
+
+    property: str
+    target: str = ""
+    reference: str = ""  # second subsystem, for a relation between two
+    atoms: AtomFilter | None = None  # heavy, unless stated
+    align_to: Align | None = None
+    reference_state: StateRef | None = None
+    over: str = ""  # the stage whose run is measured
+    statistics: list[Statistic] = Field(default_factory=list)
+
+    def digest(self) -> str:
+        """The SHA-256 of the Observable's fields: equal for two measurements of one
+        question."""
+        body = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(body.encode()).hexdigest()
+
+
+class Quantity(_Strict):
+    """One number a measurement states, with its unit, its statistics and the series file
+    they summarise."""
+
+    name: str
+    unit: str = ""
+    statistics: dict[str, float | int] = Field(default_factory=dict)
+    series: str = ""
+
+
+class Measurement(_Strict):
+    """A measured Observable, as evidence."""
+
+    observable: Observable
+    observable_digest: str
+    result_type: Literal["measurement"] = "measurement"
+    quantities: list[Quantity] = Field(default_factory=list)
+    #: side -> the SHA-256 of the atoms it resolved to
+    selections: dict[str, str] = Field(default_factory=dict)
+    #: the trajectory, the run input, the reference structure
+    inputs: list[ArtifactRef] = Field(default_factory=list)
+    frames: int | None = None

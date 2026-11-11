@@ -43,6 +43,7 @@ from pydantic import (
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
+from myrmidon.core.observable import Align, AtomFilter, Observable, StateRef, Statistic
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.validation import Finding
 from myrmidon.text import YAML_LOADER
@@ -440,17 +441,6 @@ class Decisions(_Strict):
     proposed: list[Proposal] = Field(default_factory=list)
 
 
-AtomFilter = Literal["heavy", "backbone", "ca", "all"]
-Statistic = Literal["mean", "max", "min", "sd", "final"]
-
-
-class Align(_Strict):
-    """The atoms every frame is superposed on before a fluctuation is measured."""
-
-    subsystem: str
-    atoms: AtomFilter = "backbone"
-
-
 class Deliverable(_Strict):
     """A number the report will contain: in physical terms, an observable (``property``)
     of a ``target`` subsystem — against a ``reference`` subsystem for a relation between
@@ -469,6 +459,15 @@ class Deliverable(_Strict):
     statistics: list[Statistic] = Field(default_factory=list)
     tool: str = ""
     params: dict[str, Any] = Field(default_factory=dict)
+
+    def observable(self, mandate: Mandate | None = None) -> Observable:
+        """The Observable the deliverable names, its reference state read against
+        ``mandate``'s stages (StateRef.parse); ValueError when that state is none of them."""
+        return Observable(
+            property=self.property, target=self.target, reference=self.reference,
+            atoms=self.atoms, align_to=self.align_to, over=self.over,
+            statistics=list(self.statistics),
+            reference_state=StateRef.parse(self.reference_frame, mandate, self.over))
 
 
 class Cost(_Strict):

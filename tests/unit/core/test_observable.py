@@ -1,0 +1,60 @@
+"""A reference state is read from a mandate's words once, against the mandate's stages."""
+
+import pytest
+
+from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage
+from myrmidon.core.observable import Observable, StateRef
+
+
+def _md(name: str) -> Stage:
+    return Stage(name=name, kind="dynamics", ensemble="NVE", duration_ps=10)
+
+
+@pytest.fixture
+def mandate() -> Mandate:
+    return Mandate(question="q", method=Method(stages=[
+        Stage(name="em", kind="minimize"), _md("nvt"), _md("production"), _md("cool")]))
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (None, StateRef(kind="stage_start", stage="production")),
+    ("stage_start", StateRef(kind="stage_start", stage="production")),
+    ("nvt", StateRef(kind="stage_end", stage="nvt")),
+    ("production", StateRef(kind="stage_end", stage="production")),
+    ("minimised", StateRef(kind="stage_end", stage="em")),
+    ("minimized", StateRef(kind="stage_end", stage="em")),
+    ("inputs/crystal.pdb", StateRef(kind="structure", path="inputs/crystal.pdb")),
+    ("crystal.gro", StateRef(kind="structure", path="crystal.gro")),
+])
+def test_a_reference_frame_parses_to_the_state_it_names(mandate, text, expected):
+    assert StateRef.parse(text, mandate, "production") == expected
+
+
+@pytest.mark.parametrize("text", ["heating", "cool"])
+def test_a_reference_frame_naming_no_earlier_stage_is_refused(mandate, text):
+    with pytest.raises(ValueError):
+        StateRef.parse(text, mandate, "production")
+
+
+def test_minimised_is_refused_when_no_minimisation_precedes_the_stage():
+    dynamics = Mandate(question="q", method=Method(stages=[_md("md")]))
+    with pytest.raises(ValueError):
+        StateRef.parse("minimised", dynamics, "md")
+
+
+def test_a_deliverables_observable_carries_its_parsed_reference_state(mandate):
+    d = Deliverable(name="lig", property="rmsd", target="ligand", over="production",
+                    reference_frame="minimised", statistics=["mean"])
+    assert d.observable(mandate) == Observable(
+        property="rmsd", target="ligand", over="production", statistics=["mean"],
+        reference_state=StateRef(kind="stage_end", stage="em"))
+
+
+def test_two_observables_of_one_question_share_a_digest():
+    assert Observable(property="rmsd", target="ligand").digest() == Observable(
+        property="rmsd", target="ligand").digest()
+
+
+def test_observables_of_two_questions_differ_in_digest():
+    assert Observable(property="rmsd", target="ligand").digest() != Observable(
+        property="rmsf", target="ligand").digest()
