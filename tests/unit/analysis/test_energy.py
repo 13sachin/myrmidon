@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.tools.analysis.energy import energy_statistics
+from myrmidon.analysis.energy import energy_statistics
 
-GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
+GMX = Path(__file__).parents[2] / "fixtures" / "gromacs"
 
 
 @pytest.fixture

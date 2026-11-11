@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from myrmidon.analysis.metrics import TrajParams, measure_trajectory
 from myrmidon.core.tool import REGISTRY
-from myrmidon.tools.analysis.trajectory import TrajParams, measure_trajectory
 
-FIXTURES = Path(__file__).parents[3] / "fixtures"
+FIXTURES = Path(__file__).parents[2] / "fixtures"
 
 
 @pytest.fixture

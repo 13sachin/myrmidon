@@ -6,6 +6,9 @@ from __future__ import annotations
 
 from pydantic import Field, PrivateAttr
 
+from myrmidon.analysis.convergence import series_settling
+from myrmidon.analysis.energy import energy_statistics
+from myrmidon.analysis.metrics import TrajParams, measure_trajectory
 from myrmidon.analysis.selection import mandate_manifest
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
@@ -24,9 +27,6 @@ from myrmidon.observables.registry import (
     reads_of,
 )
 from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
-from myrmidon.tools.analysis.convergence import series_settling
-from myrmidon.tools.analysis.energy import energy_statistics
-from myrmidon.tools.analysis.trajectory import TrajParams, measure_trajectory
 from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
 from myrmidon.tools.inputsets import system_file
 from myrmidon.tools.join import segment_trajectory
