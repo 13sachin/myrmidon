@@ -131,6 +131,19 @@ def test_rigid_body_motion_is_not_internal_motion(rigid, metric, extra, axis, n_
         assert set(z.files) == {axis, metric} and len(z[metric]) == n_points
 
 
+def test_an_rmsd_from_an_external_reference_measures_its_displacement(rigid):
+    """The reference holds the rigid body with its N half an ångström along z: superposed on
+    C, O and H, every frame's N lies that far from it."""
+    shifted = RIGID_GRO.replace("1.000   1.000   1.090", "1.000   1.000   1.140")
+    (rigid.workspace.stage("input") / "shifted.gro").write_text(shifted)
+    obs = measure_trajectory(rigid, TrajParams(
+        structure="01_input/rigid.gro", trajectory="01_input/rigid.trr", metric="rmsd",
+        selection="name N", fit_selection="name C O H",
+        reference_structure="01_input/shifted.gro"))
+    assert (obs.minimum, obs.largest) == (pytest.approx(0.5, abs=1e-3),
+                                          pytest.approx(0.5, abs=1e-3))
+
+
 def _periodic(ws_ctx, structure: str, unwrap: bool):
     """The radius of gyration of two atoms 2 Å apart, one of them pushed across the box in
     the second frame, measured on ``structure``."""

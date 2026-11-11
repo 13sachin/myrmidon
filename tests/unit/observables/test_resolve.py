@@ -3,8 +3,8 @@ import pytest
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage
 from myrmidon.core.manifest import Component, Manifest, TemplateAtom
-from myrmidon.core.observable import Observable
-from myrmidon.observables.resolve import resolve, resolve_deliverable
+from myrmidon.core.observable import Observable, StateRef
+from myrmidon.observables.resolve import resolve, resolve_deliverable, state_file
 
 
 def _atoms(resname, *names):
@@ -62,8 +62,8 @@ def test_a_deliverable_compiles_to_the_measurement_of_the_atoms_it_names(deliver
     assert (out.problems, out.params[key]) == ([], value)
 
 
-# a filter a side has no atoms for, a reference that resolved to none, a frame the harness
-# does not keep, and a measurement it cannot make are each said
+# a filter a side has no atoms for, a reference that resolved to none, a minimisation the
+# mandate has none of, and a measurement it cannot make are each said
 UNMEASURABLE = [
     {"property": "rmsd", "target": "ligand", "atoms": "backbone"},
     {"property": "rmsd", "target": "pocket"},
@@ -119,3 +119,39 @@ def test_a_coupled_stages_thermodynamics_are_read_from_its_log(region, reads):
     mandate = Mandate(question="q", method=Method(stages=[stage]))
     observable = Observable(property="thermodynamics", over="md")
     assert resolve(observable, mandate, None, {}).reads == reads
+
+
+def _stages() -> Mandate:
+    md = Stage(name="production", kind="dynamics", ensemble="NVE", duration_ps=1)
+    return Mandate(question="q", method=Method(stages=[Stage(name="em", kind="minimize"), md]))
+
+
+@pytest.mark.parametrize("reference_frame", ["minimised", "em", "inputs/crystal.gro"])
+def test_a_mandate_states_a_reference_state_before_any_stage_has_run(reference_frame):
+    d = Deliverable(name="d", property="rmsd", target="ligand", over="production",
+                    reference_frame=reference_frame)
+    assert resolve_deliverable(_stages(), d, SIDES, MANIFEST).problems == []
+
+
+def _gro(names: list[str]) -> str:
+    rows = [f"{1:5d}{'X':<5s}{n:>5s}{i + 1:5d}{0.0:8.3f}{0.0:8.3f}{0.0:8.3f}"
+            for i, n in enumerate(names)]
+    return "\n".join(["reference", f"{len(rows):5d}", *rows, "   3.0 3.0 3.0"]) + "\n"
+
+
+#: the manifest's atom names, ordinal by ordinal
+NAMES = ["N", "CA", "C", "H", "N", "CA", "C", "O", "C1", "C2", "H1"]
+
+
+def test_a_stage_that_has_not_run_is_no_state_to_measure_from(ws_ctx):
+    path, _ = state_file(StateRef(kind="stage_end", stage="em"), ws_ctx.workspace, MANIFEST)
+    assert path == ""
+
+
+@pytest.mark.parametrize("names,taken", [(NAMES, True), (NAMES[:-1], False),
+                                         (NAMES[1:] + NAMES[:1], False)])
+def test_a_structure_is_a_state_only_with_the_manifests_atoms_in_order(ws_ctx, names, taken):
+    (ws_ctx.workspace.root / "reference.gro").write_text(_gro(names))
+    path, _ = state_file(StateRef(kind="structure", path="reference.gro"), ws_ctx.workspace,
+                         MANIFEST)
+    assert bool(path) is taken

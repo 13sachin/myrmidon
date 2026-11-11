@@ -19,6 +19,7 @@ from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import REGISTRY, ToolContext, books, tool
 from myrmidon.core.validation import Finding
 from myrmidon.execution.jobs import booked_under_mandates
+from myrmidon.observables.registry import OBSERVABLES, property_named
 
 #: what the turn does after a ready mandate, in every client
 APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the estimated "
@@ -80,13 +81,12 @@ class MandateWriteParams(BaseModel):
         "source")
     deliverables: list[mandates.Deliverable] = Field(
         default_factory=list, description="what the report will contain, in physical "
-        "terms: {name, property: rmsd|rmsf|radius_of_gyration|min_distance|contacts|"
-        "pair_distance|thermodynamics|energy_drift|dipole|step_timing|qm_forces|force_rmse|"
-        "boundary_bonds, target: <component, group or selection>, reference: <another> for a "
-        "relation, atoms: heavy|backbone|ca|all (on every side alike), align_to: "
-        "{subsystem: <component, group or selection>, atoms}, "
-        "reference_frame: stage_start|minimised|<path>, over: <stage>, statistics: "
-        "[mean, max, min, sd, final]}. The harness compiles the call that measures it")
+        "terms: {name, property: " + "|".join(OBSERVABLES) + ", target: <component, group "
+        "or selection>, reference: <another> for a relation, atoms: heavy|backbone|ca|all (on "
+        "every side alike), align_to: {subsystem: <component, group or selection>, atoms}, "
+        "reference_frame: stage_start|<an earlier stage, where it ended>|minimised|<structure "
+        "file>, over: <stage>, statistics: [mean, max, min, sd, final]}. The harness compiles "
+        "the call that measures it")
     ceiling_core_h: float | None = Field(default=None, description="the most the researcher "
                                          "lets the study book: theirs to state")
     reruns: int = Field(default=1, ge=0, description="identical reruns of a failed job the "
@@ -555,8 +555,6 @@ def _built(params: MandateWriteParams, files: list, questions: list[str],
     tags={"mandate"},
 )
 def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
-    from myrmidon.observables.registry import property_named
-
     ws = ctx.workspace
     existing = mandates.read_mandate(ws)
     named_protocol = "protocol" in params.model_fields_set

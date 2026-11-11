@@ -344,6 +344,26 @@ def same_layout(a: Manifest, b: Manifest) -> bool:
         for mol in set(seq(a)))
 
 
+def structure_layout(path: Path, manifest: Manifest) -> str:
+    """Why a structure file's atoms are not the manifest's, ordinal by ordinal: another count,
+    or the first atom whose name differs; "" when an ordinal of one is the same atom of the
+    other."""
+    import MDAnalysis as mda
+
+    try:
+        names = [str(n) for n in mda.Universe(str(path)).atoms.names]
+    except Exception as exc:  # noqa: BLE001 — any reader failure is a file it cannot take
+        return f"its atoms cannot be read ({type(exc).__name__}: {exc})"
+    if len(names) != manifest.n_atoms:
+        return f"it holds {len(names)} atoms, the system {manifest.n_atoms}"
+    for ordinal, name in enumerate(names, start=1):
+        held = manifest.atom(ordinal)
+        if held is not None and held[1].name != name:
+            return (f"its atom {ordinal} is {name}, the system's is {held[1].name} of "
+                    f"{held[0]}")
+    return ""
+
+
 def index_selection(spans: list[tuple[int, int]], atoms: str | None = None) -> str:
     """MDAnalysis's selection of 1-based inclusive spans, 0-based: ``index a-1:b-1``, held
     to an atom filter."""

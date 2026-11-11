@@ -56,6 +56,9 @@ class TrajParams(BaseModel):
         "this superposition")
     reference_frame: int = Field(
         default=0, ge=0, description="rmsd/rmsf: the frame the others are superposed to")
+    reference_structure: str | None = Field(
+        default=None, description="rmsd/rmsf: a structure file of the same atoms the frames "
+        "are superposed to and measured from, instead of a frame of the trajectory")
     unwrap: bool = Field(
         default=False, description="make molecules whole across periodic boundaries before "
         "the metric (needs bonds: a .tpr or a .pdb with CONECT records; refused otherwise). "
@@ -235,16 +238,27 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> Observation:
             transformations.append(f"centred on {fit_selection!r}, the measured molecules "
                                    "wrapped around it whole")
     if fit is not None:
-        ref = mda.Universe(str(structure), str(trajectory))
+        held = resolve_in_ws(ctx, params.reference_structure) \
+            if params.reference_structure else trajectory
+        try:
+            ref = mda.Universe(str(structure), str(held))
+        except Exception as exc:  # noqa: BLE001 — any reader failure is a file it cannot take
+            return refuse(f"{params.reference_structure} cannot be read as {len(u.atoms)} "
+                          f"atoms of {params.structure}: {exc}")
         ref_fit = ref.select_atoms(fit_selection)
-        if unwrap:
+        if unwrap and ref.dimensions is not None:
             ref_whole = _molecules(ref, ref.atoms[groups.indices])
             ref.trajectory.add_transformations(
                 trans.unwrap(ref_whole), trans.center_in_box(ref_fit),
                 trans.wrap(ref_whole, compound="fragments"))
-        ref.trajectory[params.reference_frame]
+        if params.reference_structure:
+            ref.trajectory[0]
+            reference = params.reference_structure
+        else:
+            ref.trajectory[params.reference_frame]
+            reference = (f"frame {params.reference_frame} "
+                         f"(t = {times[params.reference_frame]:g} ps)")
         workflow.append(trans.fit_rot_trans(fit, ref_fit))
-        reference = f"frame {params.reference_frame} (t = {times[params.reference_frame]:g} ps)"
         transformations.append(f"superposition: translation and rotation fitted on "
                                f"{fit_selection!r} to {reference}")
     if workflow:

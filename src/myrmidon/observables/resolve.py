@@ -24,11 +24,14 @@ from myrmidon.analysis.selection import (
     SelectionFinding,
     index_selection,
     mandate_selection,
+    structure_layout,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.lineage import stage_run
 from myrmidon.core.mandate import Deliverable, Mandate
 from myrmidon.core.manifest import Manifest, ResolvedSelection
-from myrmidon.core.observable import Observable
+from myrmidon.core.observable import Observable, StateRef
 from myrmidon.observables.registry import ENERGY_TERMS, OBSERVABLES, reads_of
 
 if TYPE_CHECKING:
@@ -92,10 +95,13 @@ def kinds_of(manifest: Manifest, selection: ResolvedSelection) -> set[str]:
 
 
 def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest | None,
-            sides: Sides, name: str = "") -> Resolved:
+            sides: Sides, name: str = "", ws=None) -> Resolved:
     """The extractor and the parameters that measure ``observable`` over the run of its
     stage, each side the atoms it resolved to (``sides``) in ``manifest``. Only what the
-    Observable states is set: a side it leaves unnamed is the call's own selection."""
+    Observable states is set: a side it leaves unnamed is the call's own selection. With the
+    study's workspace ``ws`` it is measured now, and a reference state becomes the file it
+    names (:func:`state_file`); without, the state is only read, as a mandate states it
+    before any stage has run."""
     o = observable
     label = name or o.property
     out = Resolved(name=name, tool=MEASURE_TOOL, over=o.over, statistics=list(o.statistics))
@@ -160,14 +166,42 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
         return out
     if state.kind == "stage_start":
         out.params["reference_frame"] = 0
-    else:
-        out.problems.append(f"{label}: measured from {state.words()}; the harness measures a "
-                            "superposition from the stage's first frame")
+    elif ws is not None:  # measured now: the state is a file
+        path, why = state_file(state, ws, manifest)
+        if path:
+            out.params["reference_structure"] = path
+        else:
+            out.problems.append(f"{label}: {why}")
     return out
 
 
+def state_file(state: StateRef, ws, manifest: Manifest | None) -> tuple[str, str]:
+    """(the structure file a reference state other than a stage's first frame is, why there
+    is none): the structure the latest collected run of a stage left, unchanged since; or a
+    structure file whose atoms are the manifest's, ordinal by ordinal."""
+    if state.kind == "stage_end":
+        run = stage_run(ws, state.stage)
+        art = next((a for a in (run[0] if run else []) if a.role == "structure"), None)
+        if art is None:
+            return "", (f"measured from {state.words()}, and no run of {state.stage} that "
+                        "left a structure has been collected: run it, or measure from "
+                        "another state")
+        if ArtifactRef.from_path(ws.root / art.path, "structure",
+                                 root=ws.root).sha256 != art.sha256:
+            return "", f"{art.path}, where {state.stage} ended, changed since its run wrote it"
+        return art.path, ""
+    path = ws.resolve(state.path)
+    if not path.is_file():
+        return "", f"no structure file {state.path} to measure from"
+    differs = structure_layout(path, manifest) if manifest is not None else ""
+    if differs:
+        return "", (f"{state.path} is not the system's atoms in the manifest's order "
+                    f"({differs}), so no frame can be superposed on it atom by atom")
+    return state.path, ""
+
+
 def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides,
-                        manifest: Manifest | None = None) -> Resolved:
+                        manifest: Manifest | None = None, ws=None) -> Resolved:
     """The measuring call of a deliverable as the mandate states it: its Observable
     resolved, held to naming every subsystem its property relates."""
     d = deliverable
@@ -179,7 +213,7 @@ def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides
     except ValueError as exc:
         return Resolved(name=d.name, tool=MEASURE_TOOL, over=d.over,
                         statistics=list(d.statistics), problems=[f"{d.name}: {exc}"])
-    out = resolve(observable, mandate, manifest, sides, name=d.name)
+    out = resolve(observable, mandate, manifest, sides, name=d.name, ws=ws)
     found = OBSERVABLES.get(d.property)
     if found is None or found.reads != "trajectory":
         return out

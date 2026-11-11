@@ -31,9 +31,10 @@ from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
 from myrmidon.tools.inputsets import system_file
 from myrmidon.tools.join import segment_trajectory
 
-#: an Observable's field -> the call's own selection it would contradict
-_STATED_TWICE = {"target": "selection", "reference_subsystem": "selection2",
-                 "align_to": "fit_selection", "reference_state": "reference_frame"}
+#: an Observable's field -> the call's own parameters it would contradict
+_STATED_TWICE = {"target": ("selection",), "reference_subsystem": ("selection2",),
+                 "align_to": ("fit_selection",),
+                 "reference_state": ("reference_frame", "reference_structure")}
 
 
 class MeasureParams(TrajParams):
@@ -126,8 +127,8 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         except ValueError as exc:
             return _refused(params, f"{found.name}: {exc}")
     else:
-        twice = [f"{field} and {own}" for field, own in _STATED_TWICE.items()
-                 if getattr(params, field) and own in params.model_fields_set]
+        twice = [f"{field} and {own}" for field, owns in _STATED_TWICE.items()
+                 for own in owns if getattr(params, field) and own in params.model_fields_set]
         if twice:
             return _refused(params, "name the atoms once: " + "; ".join(twice))
         try:
@@ -139,10 +140,13 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
             property=params.property, target=params.target,
             reference=params.reference_subsystem, atoms=params.atoms,
             align_to=params.align_to, reference_state=state, over=params.stage)
-    manifest = _manifest(ctx, mandate, params) if side_names(observable) else None
+    stated = side_names(observable) or (observable.reference_state is not None
+                                        and observable.reference_state.kind == "structure")
+    manifest = _manifest(ctx, mandate, params) if stated else None
     sides = sides_of(ctx, mandate, manifest, observable)
-    resolved = (resolve_deliverable(mandate, found, sides, manifest) if params.deliverable
-                else resolve(observable, mandate, manifest, sides))
+    ws = ctx.workspace
+    resolved = (resolve_deliverable(mandate, found, sides, manifest, ws=ws) if params.deliverable
+                else resolve(observable, mandate, manifest, sides, ws=ws))
     if resolved.problems:
         return _refused(params, "; ".join(resolved.problems))
     what = params.deliverable or params.property
@@ -407,6 +411,7 @@ _EXTRACTORS = {
     "the ledger with the file read: the report states them.",
     tags={"analysis"},
     contract=Contract(consumes={"structure": ("structure", "tpr"), "trajectory": "trajectory",
+                                "reference_structure": "structure",
                                 "reference": "trajectory", "edr": "energy",
                                 "data": ("data", "energy"), "topology": "topology",
                                 "forces": "trajectory", "fmdata": "reference_dataset",
