@@ -1,0 +1,191 @@
+"""An Observable resolved to the measuring call that defines its number.
+
+An Observable says what is measured in physical terms — the ligand's RMSD after the protein
+backbone is superposed, the minimum distance between the ligand and the protein, heavy atoms
+only, over the production stage. :func:`resolve` turns it into the extractor and the
+parameters that define the number: the selections, the superposition, the reference frame.
+A deliverable the researcher approved and an ad-hoc measurement both resolve here, so the
+two are measured alike by construction. The atom filter applies to every side alike, so two
+sides never differ in whether they count hydrogens.
+
+Each side names a component, a group or a selection of the system's manifest; the atoms it
+resolved to (analysis/selection.py) are selected by their ordinals, in MDAnalysis's 0-based
+``index`` (the language ``observable_measure`` reads), and held to the atom filter the
+restraints use too.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, Field
+
+from myrmidon.analysis.selection import (
+    SelectionFinding,
+    index_selection,
+    mandate_selection,
+)
+from myrmidon.analysis.selection import resolve as resolve_reference
+from myrmidon.core.mandate import Deliverable, Mandate
+from myrmidon.core.manifest import Manifest, ResolvedSelection
+from myrmidon.core.observable import Observable
+from myrmidon.observables.registry import ENERGY_TERMS, OBSERVABLES, reads_of
+
+if TYPE_CHECKING:
+    from myrmidon.core.tool import ToolContext
+
+#: the kinds of component a selection by backbone or by alpha carbon has atoms in
+POLYMERS = {"protein", "nucleic"}
+#: the one tool every property is measured with
+MEASURE_TOOL = "observable_measure"
+
+Sides = dict[str, ResolvedSelection | SelectionFinding]
+
+
+class Resolved(BaseModel):
+    """The measuring call an Observable resolves to: the tool, what of the run it reads, the
+    parameters that define the number; ``problems`` says what keeps it from being measured
+    so, ``notes`` what is measurable but worth a second look."""
+
+    name: str = ""
+    tool: str
+    reads: str = ""
+    params: dict[str, Any] = Field(default_factory=dict)
+    over: str = ""
+    statistics: list[str] = Field(default_factory=list)
+    problems: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+    def line(self) -> str:
+        """The measurement as the researcher reads it beside the deliverable."""
+        said = ", ".join(f"{k} {v!r}" for k, v in self.params.items())
+        return f"{self.tool}: {said}" + (
+            f"; reports {', '.join(self.statistics)}" if self.statistics else "")
+
+
+def side_names(observable: Observable) -> list[str]:
+    """The subsystems an Observable names: its target, its reference, what it superposes on."""
+    o = observable
+    return [n for n in (o.target, o.reference, o.align_to.subsystem if o.align_to else "") if n]
+
+
+def sides_of(ctx: ToolContext, mandate: Mandate | None, manifest: Manifest | None,
+             observable: Observable) -> Sides:
+    """The atoms each subsystem an Observable names resolved to: the selection the mandate
+    pins for it, else what the manifest resolves it to."""
+    out: Sides = {}
+    for name in side_names(observable):
+        if mandate is not None:
+            out[name] = mandate_selection(ctx, mandate, name, manifest)
+        elif manifest is None:
+            out[name] = SelectionFinding("SELECTION_NO_MANIFEST", "no manifest of the system "
+                                         "to read it against: name the topology and structure")
+        else:
+            out[name] = resolve_reference(manifest, name, ws=ctx.workspace)
+    return out
+
+
+def kinds_of(manifest: Manifest, selection: ResolvedSelection) -> set[str]:
+    """The kinds of every component a selection's atoms fall in."""
+    return {c.kind for c in manifest.components for a, b in selection.spans
+            if a <= c.end and c.start <= b}
+
+
+def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest | None,
+            sides: Sides, name: str = "") -> Resolved:
+    """The extractor and the parameters that measure ``observable`` over the run of its
+    stage, each side the atoms it resolved to (``sides``) in ``manifest``. Only what the
+    Observable states is set: a side it leaves unnamed is the call's own selection."""
+    o = observable
+    label = name or o.property
+    out = Resolved(name=name, tool=MEASURE_TOOL, over=o.over, statistics=list(o.statistics))
+    found = OBSERVABLES.get(o.property)
+    if found is None:
+        out.problems.append(f"{label}: no property {o.property!r}; known: "
+                            + ", ".join(OBSERVABLES))
+        return out
+    stage = mandate.method.stage(o.over) if mandate is not None else None
+    out.reads = reads_of(o.property, stage.regime if stage is not None else "mm")
+    state = o.reference_state
+    stated = {"target": o.target, "reference": o.reference, "align_to": o.align_to,
+              "reference_state": state if state is not None and state.kind != "stage_start"
+              else None}
+    out.notes += [f"{label}: {o.property} takes no {field}; measured without it"
+                  for field, value in stated.items() if value and field not in found.takes]
+
+    def side(ref: str, role: str, atoms: str) -> tuple[str, set[str]] | None:
+        held = sides.get(ref)
+        if not isinstance(held, ResolvedSelection):
+            out.problems.append(f"{label}: its {role} {ref!r} " + (
+                held.message if isinstance(held, SelectionFinding)
+                else "is resolved to no atoms of the system"))
+            return None
+        kinds = kinds_of(manifest, held) if manifest is not None else set()
+        if atoms in ("backbone", "ca") and manifest is not None and not kinds & POLYMERS:
+            out.problems.append(f"{label}: {ref} is no protein or nucleic acid, which has "
+                                f"no {atoms} atoms; take its heavy atoms or all of them")
+            return None
+        return index_selection(held.spans, atoms), kinds
+
+    out.params = {"property": o.property}
+    if out.reads == "energy" and o.property in ENERGY_TERMS:
+        out.params["terms"] = ENERGY_TERMS[o.property]
+    if out.reads != "trajectory":
+        return out  # of the stage's run as a whole
+    out.params["metric"] = found.extractor
+    atoms = o.atoms or "heavy"
+    if "target" in found.takes and o.target and (
+            target := side(o.target, "target", atoms)):
+        out.params["selection"] = target[0]
+    if "reference" in found.takes:
+        if o.reference and (ref := side(o.reference, "reference", atoms)):
+            out.params["selection2"] = ref[0]
+        elif o.target and not o.reference:
+            out.problems.append(f"{label}: {o.property} relates the target to a reference "
+                                "subsystem")
+    if not found.superposes:
+        return out
+    if o.align_to is not None and (
+            fit := side(o.align_to.subsystem, "superposition", o.align_to.atoms)):
+        out.params["fit_selection"] = fit[0]
+        if o.align_to.subsystem == o.target and not fit[1] & POLYMERS:
+            out.notes.append(
+                f"{label}: superposed on {o.target} itself, the {o.property} measures the "
+                f"change of {o.target}'s shape, not where it sits; its pose in a binding site "
+                "is measured after superposing the macromolecule (align_to a protein or "
+                "nucleic subsystem)")
+    if o.target:  # a ligand is measured against the pocket it sits in, not a periodic image
+        out.params["unwrap"] = True
+    if state is None:
+        return out
+    if state.kind == "stage_start":
+        out.params["reference_frame"] = 0
+    else:
+        out.problems.append(f"{label}: measured from {state.words()}; the harness measures a "
+                            "superposition from the stage's first frame")
+    return out
+
+
+def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides,
+                        manifest: Manifest | None = None) -> Resolved:
+    """The measuring call of a deliverable as the mandate states it: its Observable
+    resolved, held to naming every subsystem its property relates."""
+    d = deliverable
+    if not d.property:  # a deliverable stated as a tool's own call
+        return Resolved(name=d.name, tool=d.tool, params=dict(d.params), over=d.over,
+                        statistics=list(d.statistics))
+    try:
+        observable = d.observable(mandate)
+    except ValueError as exc:
+        return Resolved(name=d.name, tool=MEASURE_TOOL, over=d.over,
+                        statistics=list(d.statistics), problems=[f"{d.name}: {exc}"])
+    out = resolve(observable, mandate, manifest, sides, name=d.name)
+    found = OBSERVABLES.get(d.property)
+    if found is None or found.reads != "trajectory":
+        return out
+    if "target" not in found.takes:
+        out.problems.append(f"{d.name}: a {d.property} names its atom pairs, which a "
+                            "deliverable cannot: measure it with its pairs")
+    elif not d.target:
+        out.problems.append(f"{d.name}: {d.property} is measured on a target subsystem")
+    return out

@@ -555,7 +555,7 @@ def _built(params: MandateWriteParams, files: list, questions: list[str],
     tags={"mandate"},
 )
 def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
-    from myrmidon.knowledge.observables import property_named
+    from myrmidon.observables.registry import property_named
 
     ws = ctx.workspace
     existing = mandates.read_mandate(ws)

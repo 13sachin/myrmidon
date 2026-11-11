@@ -112,7 +112,7 @@ layers = [
     "myrmidon.__main__ : myrmidon.cli : myrmidon.cli_call : myrmidon.server : myrmidon.agent : myrmidon.bootstrap : myrmidon.endpoints",
     "myrmidon.tools",
     "myrmidon.orchestration",
-    "myrmidon.engines : myrmidon.analysis : myrmidon.knowledge : myrmidon.execution : myrmidon.scripts : myrmidon.viz",
+    "myrmidon.engines : myrmidon.analysis : myrmidon.knowledge : myrmidon.observables : myrmidon.execution : myrmidon.scripts : myrmidon.viz",
     "myrmidon.core",
     "myrmidon.config : myrmidon.errors : myrmidon.text : myrmidon.client_registry : myrmidon.client_entries",
 ]

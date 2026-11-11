@@ -1,9 +1,10 @@
 import pytest
 
-from myrmidon.analysis.selection import resolve
-from myrmidon.core.mandate import Deliverable, Mandate
+from myrmidon.analysis.selection import resolve as resolve_reference
+from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage
 from myrmidon.core.manifest import Component, Manifest, TemplateAtom
-from myrmidon.knowledge.observables import compile_deliverable, property_named
+from myrmidon.core.observable import Observable
+from myrmidon.observables.resolve import resolve, resolve_deliverable
 
 
 def _atoms(resname, *names):
@@ -20,14 +21,15 @@ MANIFEST = Manifest(n_atoms=11, templates=TEMPLATES, components=[
     for m, k, start in (("Protein_chain_A", "protein", 1), ("Protein_chain_B", "protein", 5),
                         ("JZ4", "ligand", 9))]).sealed()
 #: the atoms each side of a deliverable names; ``pocket`` resolved to none
-SIDES = {"receptor": resolve(MANIFEST, "Protein_chain_A#1"),
-         "peptide": resolve(MANIFEST, "Protein_chain_B#1"),
-         "ligand": resolve(MANIFEST, "JZ4"), "pocket": resolve(MANIFEST, "pocket")}
+SIDES = {"receptor": resolve_reference(MANIFEST, "Protein_chain_A#1"),
+         "peptide": resolve_reference(MANIFEST, "Protein_chain_B#1"),
+         "ligand": resolve_reference(MANIFEST, "JZ4"),
+         "pocket": resolve_reference(MANIFEST, "pocket")}
 BACKBONE = "name N CA C O P O5' C5' C3' O3'"
 
 
 def _compiled(deliverable):
-    return compile_deliverable(Mandate(question="q"), Deliverable(name="d", **deliverable),
+    return resolve_deliverable(Mandate(question="q"), Deliverable(name="d", **deliverable),
                                SIDES, MANIFEST)
 
 
@@ -82,9 +84,38 @@ def test_a_ligand_superposed_on_itself_is_measured_as_its_change_of_shape(align_
     assert bool(out.notes) is noted
 
 
-# (a property's name, the property it means): itself, or the one its extractor calls so
-@pytest.mark.parametrize("name,meant", [("min_distance", "min_distance"),
-                                        ("mindist", "min_distance"), ("rmsd", "rmsd"),
-                                        ("unknown", "unknown")])
-def test_a_property_named_by_its_extractors_word_is_the_one_meant(name, meant):
-    assert property_named(name) == meant
+def test_an_ad_hoc_observable_resolves_to_the_selection_its_deliverable_does():
+    deliverable = {"property": "rmsd", "target": "peptide", "atoms": "backbone"}
+    ad_hoc = resolve(Observable(**deliverable), None, MANIFEST, SIDES)
+    assert ad_hoc.params["selection"] == _compiled(deliverable).params["selection"]
+
+
+def test_an_ad_hoc_observable_with_no_subsystem_leaves_the_selection_to_the_call():
+    assert "selection" not in resolve(Observable(property="rmsd"), None, MANIFEST, {}).params
+
+
+@pytest.mark.parametrize("observable", [
+    {"property": "thermodynamics", "target": "ligand"},
+    {"property": "radius_of_gyration", "target": "ligand", "reference": "receptor"},
+    {"property": "min_distance", "target": "ligand", "reference": "receptor",
+     "align_to": {"subsystem": "receptor"}},
+])
+def test_a_field_an_observables_property_does_not_take_is_set_aside_with_a_note(observable):
+    out = resolve(Observable(**observable), None, MANIFEST, SIDES)
+    assert (out.problems, len(out.notes)) == ([], 1)
+
+
+def test_an_ad_hoc_superposition_resolves_without_a_target():
+    observable = Observable(property="rmsd", align_to={"subsystem": "receptor"})
+    out = resolve(observable, None, MANIFEST, SIDES)
+    assert out.params["fit_selection"] == f"index 0:3 and {BACKBONE}"
+
+
+@pytest.mark.parametrize("region,reads", [(None, "energy"),
+                                          ({"components": ["ligand"]}, "run_log")])
+def test_a_coupled_stages_thermodynamics_are_read_from_its_log(region, reads):
+    stage = Stage(name="md", kind="dynamics", regime="qmmm" if region else "mm",
+                  qm_region=region, ensemble="NVE", duration_ps=1)
+    mandate = Mandate(question="q", method=Method(stages=[stage]))
+    observable = Observable(property="thermodynamics", over="md")
+    assert resolve(observable, mandate, None, {}).reads == reads

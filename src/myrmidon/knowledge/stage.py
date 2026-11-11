@@ -56,8 +56,8 @@ from myrmidon.knowledge.inputsets import (
     owner_of,
 )
 from myrmidon.knowledge.layered import LayeredStore, Scope
-from myrmidon.knowledge.observables import compile_deliverable
 from myrmidon.knowledge.sources import Source
+from myrmidon.observables.resolve import resolve_deliverable
 
 #: a picosecond in each time unit a method states its step in
 PS_PER = {"ps": 1.0, "fs": 1e-3, "au": 2.418884326585747e-5}
@@ -1049,7 +1049,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             out.problems.append(f"deliverable {d.name} is measured over {d.over!r}, no stage "
                                 f"of the method ({', '.join(sorted(stages))})")
         if d.property:
-            measured = compile_deliverable(mandate, d, sides, manifest)
+            measured = resolve_deliverable(mandate, d, sides or {}, manifest)
             out.problems += measured.problems
             out.notes += measured.notes
             out.measured[d.name] = measured.line()

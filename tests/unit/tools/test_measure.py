@@ -3,8 +3,18 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from tests.conftest import (
+    COMPLEX_STAGES,
+    GROMACS_FIXTURES,
+    approved_study,
+    compiles,
+    planted_complex,
+)
 
+from myrmidon.analysis.selection import index_selection
+from myrmidon.core.mandate import pinned_selection
 from myrmidon.core.tool import REGISTRY
+from myrmidon.tools.measure import MeasureParams
 
 GMX = Path(__file__).parents[2] / "fixtures" / "gromacs"
 
@@ -141,3 +151,40 @@ def test_a_topologys_forces_are_compared_with_the_reference_per_atom_type(ws_ctx
     rows = (ws_ctx.workspace.root / roles["force_residuals"]).read_text().splitlines()
     assert rows[0].startswith("frame_index,gmx_id,name,type,resname")
     assert len(rows) == 1 + 3 * n_qm
+
+
+@pytest.fixture
+def complex_system(ws_ctx):
+    system = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    return system
+
+
+def _ad_hoc(ctx, system, **observable):
+    return MeasureParams(property="rmsd", structure=system["structure"],
+                         trajectory=system["structure"], **observable).sized(ctx)
+
+
+def test_an_ad_hoc_target_is_the_atoms_the_mandate_pins_for_it(ws_ctx, complex_system):
+    held = approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
+                          COMPLEX_STAGES, deliverables=[
+                              {"name": "fold", "property": "rmsd", "target": "protein",
+                               "atoms": "backbone", "over": "production"}])
+    pinned = pinned_selection(ws_ctx.workspace, held, "protein")
+    sized = _ad_hoc(ws_ctx, complex_system, target="protein", atoms="backbone")
+    assert sized.selection == index_selection(pinned.spans, "backbone")
+
+
+def test_with_no_mandate_a_target_is_read_in_the_manifest_of_the_files_named(
+        ws_ctx, complex_system):
+    sized = _ad_hoc(ws_ctx, complex_system, target="ligand",
+                    topology=complex_system["topology"])
+    assert sized.selection == "index 2:3 and not name H*"
+
+
+def test_a_call_naming_its_target_and_a_selection_is_refused(ws_ctx, complex_system):
+    obs = REGISTRY.call("observable_measure", ws_ctx, {
+        "property": "rmsd", "target": "ligand", "selection": "all",
+        "topology": complex_system["topology"], "structure": complex_system["structure"],
+        "trajectory": complex_system["structure"]})
+    assert obs.ok is False

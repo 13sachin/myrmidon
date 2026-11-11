@@ -1,29 +1,29 @@
-"""Every observable through one verb: a deliverable as the mandate states it, or a stage's
-property, dispatched by the property's row in knowledge/observables.py to the extractor that
-measures it and resolved to the files that stage's run wrote."""
+"""Every observable through one verb: a deliverable as the mandate states it, or an
+Observable the call states (a property, its subsystems, the stage), resolved by the one
+resolver (observables/resolve.py) and measured on the files that stage's run wrote."""
 
 from __future__ import annotations
 
 from pydantic import Field, PrivateAttr
 
-from myrmidon.analysis.selection import mandate_manifest, mandate_selection
+from myrmidon.analysis.selection import mandate_manifest
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
 from myrmidon.core.lineage import latest_dataset, lineage, stage_run, stage_segments
 from myrmidon.core.mandate import read_mandate
+from myrmidon.core.observable import Align, AtomFilter, Observable, StateRef
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import REGISTRY, ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_with, fit_adapter
-from myrmidon.knowledge.observables import (
-    COUPLED,
-    ENERGY_TERMS,
+from myrmidon.observables.registry import (
     LOG_QUANTITIES,
-    PROPERTIES,
-    compile_deliverable,
+    OBSERVABLES,
     measured_property,
+    reads_of,
 )
+from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.tools.analysis.convergence import series_settling
 from myrmidon.tools.analysis.energy import energy_statistics
 from myrmidon.tools.analysis.trajectory import TrajParams, measure_trajectory
@@ -31,14 +31,29 @@ from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
 from myrmidon.tools.inputsets import system_file
 from myrmidon.tools.join import segment_trajectory
 
+#: an Observable's field -> the call's own selection it would contradict
+_STATED_TWICE = {"target": "selection", "reference_subsystem": "selection2",
+                 "align_to": "fit_selection", "reference_state": "reference_frame"}
+
 
 class MeasureParams(TrajParams):
     stage: str = Field(default="", description="the stage whose run is measured (with property); "
                        "a deliverable's is its own")
-    property: str = Field(default="", description="what to measure: rmsd, rmsf, "
-                          "radius_of_gyration, min_distance, contacts, pair_distance, rdf, "
-                          "thermodynamics, energy_drift, energy_terms, settling, dipole, "
-                          "step_timing, qm_forces, force_rmse, boundary_bonds")
+    property: str = Field(default="", description="what to measure: " + ", ".join(OBSERVABLES))
+    target: str = Field(default="", description="the subsystem measured: a component, group or "
+                        "selection of the system's manifest, resolved as a deliverable's is; "
+                        "instead of `selection`")
+    reference_subsystem: str = Field(default="", description="the second subsystem of a "
+                                     "relation between two (min_distance, contacts, rdf); "
+                                     "instead of `selection2`")
+    atoms: AtomFilter | None = Field(default=None, description="the atoms of every subsystem "
+                                     "measured: heavy (default), backbone, ca, all")
+    align_to: Align | None = Field(default=None, description="rmsd, rmsf: the subsystem and "
+                                   "atoms every frame is superposed on; instead of "
+                                   "`fit_selection`")
+    reference_state: str = Field(default="", description="rmsd, rmsf: the state superposed "
+                                 "to: stage_start, a stage's name, minimised, or a structure "
+                                 "file; instead of `reference_frame`")
     edr: str | None = Field(default=None, description="energy_terms: an energy file (.edr)")
     terms: list[str] = Field(default_factory=list, description="energy_terms: terms as GROMACS "
                              "labels them: 'Potential', 'Total-Energy' (not 'Total Energy')")
@@ -70,29 +85,20 @@ class MeasureParams(TrajParams):
     _statistics: list = PrivateAttr(default_factory=list)
     _read: list = PrivateAttr(default_factory=list)
     _refusal: str = PrivateAttr(default="")
+    #: what of the run the property is measured from, and the stage measured
+    _reads: str = PrivateAttr(default="")
+    _over: str = PrivateAttr(default="")
     #: each side's reference -> the SHA-256 of the atoms it resolved to, and their manifest
     _selections: dict = PrivateAttr(default_factory=dict)
 
     def sized(self, ctx: ToolContext) -> MeasureParams:
         """The call as what it measures is measured, so the ledger records that: the property
-        it means, and for a deliverable or a stage the files that stage's run wrote."""
-        named = measured_property(self.model_dump())
-        update = {"property": named}
-        if named in PROPERTIES and PROPERTIES[named][0] == "trajectory":
-            update["metric"] = PROPERTIES[named][1]
-        out = self.model_copy(update=update)
-        if self.deliverable:
-            return _from_deliverable(ctx, out)
-        return _from_stage(ctx, out) if self.stage else out
-
-
-def _extractor(mandate, stage: str, name: str) -> str:
-    """Which extractor measures a property of a stage: a coupled stage's thermodynamics and
-    drift are what its QM log states."""
-    found = mandate.method.stage(stage) if mandate is not None else None
-    if found is not None and found.regime != "mm" and name in COUPLED:
-        return COUPLED[name]
-    return PROPERTIES[name][0]
+        it means, the atoms its subsystems resolved to, and for a stage the files that
+        stage's run wrote."""
+        out = self.model_copy(update={"property": measured_property(self.model_dump())})
+        if out.deliverable or out.property in OBSERVABLES:
+            return _resolved(ctx, out)
+        return out
 
 
 def _refused(params: MeasureParams, why: str) -> MeasureParams:
@@ -101,54 +107,81 @@ def _refused(params: MeasureParams, why: str) -> MeasureParams:
     return out
 
 
-def _from_stage(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
-    """The call over a stage's latest collected run."""
-    if params.property not in PROPERTIES:
-        return _refused(params, f"no property {params.property!r}; known: "
-                        + ", ".join(PROPERTIES))
+def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
+    """The call as its Observable resolves: a deliverable's as the mandate states it, with
+    what the call set aside; the call's own otherwise, each field it states where it left
+    the parameter unset. On what the stage's latest collected run wrote, when it names one."""
     mandate = read_mandate(ctx.workspace)
-    name = params.property
-    update = {"terms": ENERGY_TERMS[name]} if name in ENERGY_TERMS and not params.terms else {}
-    out = params.model_copy(update=update)
-    return _on_run(ctx, out, _extractor(mandate, params.stage, name), params.stage, params.stage)
-
-
-def _from_deliverable(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
-    """The call as the mandate measures the deliverable: its compiled parameters, on what its
-    stage's latest collected run wrote, with what it set aside; or why it cannot be."""
-    mandate = read_mandate(ctx.workspace)
-    found = next((d for d in (mandate.deliverables if mandate else [])
-                  if d.name == params.deliverable), None)
-    if found is None:
-        names = ", ".join(d.name for d in mandate.deliverables) if mandate else ""
-        return _refused(params, f"the mandate names no deliverable {params.deliverable!r}"
-                        + (f"; it names: {names}" if names else ""))
-    manifest = mandate_manifest(ctx, mandate)
-    named = [n for n in (found.target, found.reference,
-                         found.align_to.subsystem if found.align_to else "") if n]
-    sides = {n: mandate_selection(ctx, mandate, n, manifest) for n in named}
-    compiled = compile_deliverable(mandate, found, sides, manifest)
-    if compiled.problems:
-        return _refused(params, "; ".join(compiled.problems))
-    if not found.property:
-        return _refused(params, f"{found.name} is stated as a call of its own: make it")
-    said = [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
-                    message=f"{key} {getattr(params, key)!r} set aside: {found.name} is "
-                    f"measured with {key} {value!r}, as the mandate states")
-            for key, value in compiled.params.items()
-            if key in params.model_fields_set and getattr(params, key) != value]
-    said += [Finding(id="DELIVERABLE_NOTE", message=m) for m in compiled.notes]
-    out = params.model_copy(update=compiled.params)
-    out = _on_run(ctx, out, compiled.extractor, found.over, found.name)
+    if params.deliverable:
+        found = next((d for d in (mandate.deliverables if mandate else [])
+                      if d.name == params.deliverable), None)
+        if found is None:
+            names = ", ".join(d.name for d in mandate.deliverables) if mandate else ""
+            return _refused(params, f"the mandate names no deliverable {params.deliverable!r}"
+                            + (f"; it names: {names}" if names else ""))
+        if not found.property:
+            return _refused(params, f"{found.name} is stated as a call of its own: make it")
+        try:
+            observable = found.observable(mandate)
+        except ValueError as exc:
+            return _refused(params, f"{found.name}: {exc}")
+    else:
+        twice = [f"{field} and {own}" for field, own in _STATED_TWICE.items()
+                 if getattr(params, field) and own in params.model_fields_set]
+        if twice:
+            return _refused(params, "name the atoms once: " + "; ".join(twice))
+        try:
+            state = (StateRef.parse(params.reference_state, mandate, params.stage)
+                     if params.reference_state else None)
+        except ValueError as exc:
+            return _refused(params, str(exc))
+        observable = Observable(
+            property=params.property, target=params.target,
+            reference=params.reference_subsystem, atoms=params.atoms,
+            align_to=params.align_to, reference_state=state, over=params.stage)
+    manifest = _manifest(ctx, mandate, params) if side_names(observable) else None
+    sides = sides_of(ctx, mandate, manifest, observable)
+    resolved = (resolve_deliverable(mandate, found, sides, manifest) if params.deliverable
+                else resolve(observable, mandate, manifest, sides))
+    if resolved.problems:
+        return _refused(params, "; ".join(resolved.problems))
+    what = params.deliverable or params.property
+    if params.deliverable:
+        said = [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
+                        message=f"{key} {getattr(params, key)!r} set aside: {found.name} is "
+                        f"measured with {key} {value!r}, as the mandate states")
+                for key, value in resolved.params.items()
+                if key in params.model_fields_set and getattr(params, key) != value]
+        out = params.model_copy(update=resolved.params)
+    else:
+        said = []
+        out = params.model_copy(update={k: v for k, v in resolved.params.items()
+                                        if k not in params.model_fields_set})
+    said += [Finding(id="OBSERVABLE_NOTE", message=m) for m in resolved.notes]
+    if observable.over:
+        out = _on_run(ctx, out, resolved.reads, observable.over, what)
     out._said = [*said, *out._said]
-    out._statistics = list(found.statistics)
+    out._statistics = list(resolved.statistics)
+    out._reads, out._over = resolved.reads, observable.over
     out._selections = {n: {"sha256": s.digest, "manifest": s.manifest}
                        for n, s in sides.items()}
     if out._selections and not out._refusal:
         held = _held_to(ctx, out.structure, manifest)
         if held:
-            return _refused(out, f"{found.name}: {held}")
+            return _refused(out, f"{what}: {held}")
     return out
+
+
+def _manifest(ctx: ToolContext, mandate, params: MeasureParams):
+    """The manifest an Observable's subsystems are read in: the mandate's; with no mandate,
+    the one the system files the call names publish."""
+    from myrmidon.engines.facts import system_manifest
+
+    if mandate is not None:
+        return mandate_manifest(ctx, mandate)
+    files = {kind: resolve_in_ws(ctx, path) for kind, path in
+             (("topology", params.topology), ("structure", params.structure)) if path}
+    return system_manifest(ctx, files)
 
 
 def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> str:
@@ -359,7 +392,7 @@ def _measure_region(ctx: ToolContext, params: MeasureParams) -> Observation:
 _EXTRACTORS = {
     "trajectory": measure_trajectory,
     "energy": lambda ctx, p: energy_statistics(ctx, p.edr, p.terms),
-    "settling": series_settling,
+    "series": series_settling,
     "run_log": _measure_log,
     "forces": _measure_forces,
     "region": _measure_region,
@@ -369,9 +402,9 @@ _EXTRACTORS = {
 @tool(
     "observable_measure",
     description="Measure any observable: deliverable=<name> as the mandate states it, or "
-    "stage=<name> property=<name> on that stage's latest run, or a property over files you name. "
-    "Harness-computed statistics, kept on the ledger with the file they were read from: the "
-    "report states them.",
+    "stage=<name> property=<name> on that stage's latest run, its subsystems named as a "
+    "deliverable's (target, ...), or over files you name. Harness-computed statistics, kept on "
+    "the ledger with the file read: the report states them.",
     tags={"analysis"},
     contract=Contract(consumes={"structure": ("structure", "tpr"), "trajectory": "trajectory",
                                 "reference": "trajectory", "edr": "energy",
@@ -382,21 +415,19 @@ _EXTRACTORS = {
 def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
     if params._refusal:
         return Observation(ok=False, summary=params._refusal)
-    if params.property not in PROPERTIES:
+    if params.property not in OBSERVABLES:
         return Observation(ok=False, summary="name the deliverable, or the property and the "
                            "stage or files it is measured over; properties: "
-                           + ", ".join(PROPERTIES))
-    mandate = read_mandate(ctx.workspace)
-    over = params.stage or next((d.over for d in (mandate.deliverables if mandate else [])
-                                 if d.name == params.deliverable), "")
-    extractor = _extractor(mandate, over, params.property)
+                           + ", ".join(OBSERVABLES))
+    over = params._over or params.stage
+    extractor = params._reads or reads_of(params.property)
     if extractor == "trajectory" and not (params.structure and params.trajectory):
         return Observation(ok=False, summary="name the deliverable, or the structure and the "
                            "trajectory, or the stage whose run wrote them")
     if extractor == "energy" and not params.edr:
         return Observation(ok=False, summary="name the energy file, or the stage whose run "
                            "wrote it")
-    if extractor == "settling" and not params.data:
+    if extractor == "series" and not params.data:
         return Observation(ok=False, summary="name the series file settling is read from")
     obs = _EXTRACTORS[extractor](ctx, params)
     obs.findings = [*params._said, *obs.findings]
@@ -455,7 +486,7 @@ def _quantities(extractor: str, params: MeasureParams, obs: Observation) -> list
             out += quantity(name, st["unit"], mean=st["mean"], sd=st["std"])
             out += quantity(f"{name} drift", f"{st['unit']}/ns", value=st.get("drift_per_ns"))
         return out
-    if extractor == "settling":
+    if extractor == "series":
         out = []
         for st in map(plain, obs.series or []):
             unit = st.get("unit") or ""

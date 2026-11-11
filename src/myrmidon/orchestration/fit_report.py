@@ -12,7 +12,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.registry import FitReaders, fit_adapter
-from myrmidon.knowledge.observables import measured_property
+from myrmidon.observables.registry import measured_property
 from myrmidon.orchestration.summary import summarize
 
 
