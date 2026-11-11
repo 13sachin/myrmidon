@@ -15,7 +15,8 @@ What GROMACS's readers take back from a run is this writer's whole contract:
                    (common.extract_energy_terms reads it)
     <name>.cpt     a placeholder; its sidecar holds the step and the output names
                    (run.checkpoint_output_names reads it)
-    a rerun        the -o forces trajectory over the frames given, -e and -g
+    a rerun        the -o forces trajectory over the frames given, a force array (zeros) on
+                   every frame (fm.force_comparison reads it), -e and -g
 
 A failed run leaves the recorded log its outcome names, and nothing else.
 """
@@ -64,19 +65,26 @@ def _frame_steps(nsteps: int, every: int) -> list[int]:
     return list(range(0, written * every + 1, every * stride))
 
 
-def _trajectory(path: Path, u, steps: list[int], dt: float) -> None:
-    """Frames at ``steps``, the atoms drifting by a thousandth of a nanometre a frame."""
+def _trajectory(path: Path, u, steps: list[int], dt: float, forces: bool = False) -> None:
+    """Frames at ``steps``, the atoms drifting by a thousandth of a nanometre a frame; with
+    ``forces``, every frame carries a force array of zeros (a .trr only)."""
     import MDAnalysis as mda
+    import numpy as np
 
     start = u.atoms.positions.copy()
+    ts = u.trajectory.ts
+    if forces:
+        ts.has_forces = True
     with mda.Writer(str(path), n_atoms=len(u.atoms)) as w:
         for frame, step in enumerate(steps):
             u.atoms.positions = start + [0.01 * frame, 0.0, 0.0]
-            u.trajectory.ts.time = step * dt
-            u.trajectory.ts.data["step"] = step
+            if forces:
+                ts.forces = np.zeros((len(u.atoms), 3))
+            ts.time = step * dt
+            ts.data["step"] = step
             w.write(u.atoms)
     u.atoms.positions = start
-    _mark(path, frames=len(steps))
+    _mark(path, frames=len(steps), **({"forces": "zeros"} if forces else {}))
 
 
 def _final_gro(path: Path, u, step: int) -> None:
@@ -277,7 +285,7 @@ def _rerun(cwd: Path, argv: list[str], u, deffnm: str) -> int:
         n = len(mda.Universe(u.filename, str(frames)).trajectory) if u.filename else 1
     except Exception:  # noqa: BLE001 — a trajectory the reader cannot open has one frame
         n = 1
-    _trajectory(cwd / _after(argv, "-o", f"{deffnm}.trr"), u, list(range(n)), 1.0)
+    _trajectory(cwd / _after(argv, "-o", f"{deffnm}.trr"), u, list(range(n)), 1.0, forces=True)
     _energy(cwd / _after(argv, "-e", f"{deffnm}.edr"), float(max(n - 1, 1)))
     log = cwd / _after(argv, "-g", f"{deffnm}.log")
     log.write_text(_log_head("md", 0, len(u.atoms)) + AVERAGES.format(steps=n, frames=n))

@@ -126,3 +126,13 @@ def test_a_minimisation_stopped_at_its_walltime_is_not_converged(ws_ctx):
     code = simulate(_job(stage), TimedOut(0.5))
     assert (code, run_facts((stage / "nvt.log").read_text()).get("minimisation_converged")) \
         == (1, None)
+
+
+def test_a_rerun_trajectory_carries_forces_on_every_frame(stage):
+    mda = pytest.importorskip("MDAnalysis")
+    simulate(_job(stage), Completed())
+    simulate(JobSpec(argv=["gmx", "mdrun", "-s", "nvt.tpr", "-rerun", "nvt.xtc",
+                           "-o", "rerun.trr", "-e", "rerun.edr", "-g", "rerun.log"],
+                     cwd=stage), Completed())
+    u = mda.Universe(str(ACETONE), str(stage / "rerun.trr"))
+    assert [ts.has_forces for ts in u.trajectory] == [True] * 11
