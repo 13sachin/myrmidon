@@ -1,13 +1,14 @@
 import pytest
 
 from myrmidon.analysis.selection import resolve as resolve_reference
-from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage
-from myrmidon.core.manifest import Component, Manifest, TemplateAtom
+from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage, Subsystem, System
+from myrmidon.core.manifest import Component, Manifest, ResolvedSelection, TemplateAtom
 from myrmidon.core.observable import Observable, StateRef
 from myrmidon.observables.resolve import (
     resolve,
     resolve_deliverable,
     side_names,
+    sides_of,
     state_file,
 )
 
@@ -171,3 +172,10 @@ def test_an_ad_hoc_relation_takes_the_calls_own_second_selection():
 def test_only_the_subsystems_a_property_takes_are_resolved():
     observable = Observable(property="radius_of_gyration", target="ligand", reference="nowhere")
     assert side_names(observable) == ["ligand"]
+
+
+def test_an_older_mandates_subsystem_is_read_through_the_manifest(ws_ctx):
+    older = Mandate(question="q", system=System(subsystems={
+        "lig": Subsystem(kind="ligand", resnames=["JZ4"])}))
+    sides = sides_of(ws_ctx, older, MANIFEST, Observable(property="rmsd", target="lig"))
+    assert isinstance(sides["lig"], ResolvedSelection)

@@ -79,12 +79,15 @@ def side_names(observable: Observable) -> list[str]:
 
 def sides_of(ctx: ToolContext, mandate: Mandate | None, manifest: Manifest | None,
              observable: Observable) -> Sides:
-    """The atoms each subsystem an Observable names resolved to: the selection the mandate
-    pins for it, else what the manifest resolves it to, with the selections the mandate
-    defines."""
+    """The atoms each subsystem an Observable names resolved to: what the mandate states of
+    it (the selection it pins, or an older file's subsystem); a name a pinning mandate does
+    not pin, what its manifest resolves it to, with the selections the mandate defines."""
     out: Sides = {}
     for name in side_names(observable):
-        if mandate is not None and (name in mandate.system.resolved or manifest is None):
+        pins = mandate is not None and bool(mandate.system.resolved
+                                             or mandate.system.manifest is not None)
+        if mandate is not None and (not pins or name in mandate.system.resolved
+                                    or manifest is None):
             out[name] = mandate_selection(ctx, mandate, name, manifest)
         elif mandate is not None:
             out[name] = resolve_reference(manifest, name, mandate.system.selections,
@@ -192,18 +195,20 @@ def state_file(state: StateRef, ws, manifest: Manifest | None) -> tuple[str, str
             return "", (f"measured from {state.words()}, and no run of {state.stage} that "
                         "left a structure has been collected: run it, or measure from "
                         "another state")
-        if ArtifactRef.from_path(ws.root / art.path, "structure",
-                                 root=ws.root).sha256 != art.sha256:
-            return "", f"{art.path}, where {state.stage} ended, changed since its run wrote it"
-        return art.path, ""
-    path = ws.resolve(state.path)
-    if not path.is_file():
-        return "", f"no structure file {state.path} to measure from"
+        if not (ws.root / art.path).is_file() or ArtifactRef.from_path(
+                ws.root / art.path, "structure", root=ws.root).sha256 != art.sha256:
+            return "", (f"{art.path}, where {state.stage} ended, is gone or changed since "
+                        "its run wrote it")
+        rel, path = art.path, ws.root / art.path
+    else:
+        rel, path = state.path, ws.resolve(state.path)
+        if not path.is_file():
+            return "", f"no structure file {state.path} to measure from"
     differs = structure_layout(path, manifest) if manifest is not None else ""
     if differs:
-        return "", (f"{state.path} is not the system's atoms in the manifest's order "
+        return "", (f"{rel} is not the system's atoms in the manifest's order "
                     f"({differs}), so no frame can be superposed on it atom by atom")
-    return state.path, ""
+    return rel, ""
 
 
 def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides,

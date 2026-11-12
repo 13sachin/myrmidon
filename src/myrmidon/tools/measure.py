@@ -35,6 +35,8 @@ from myrmidon.tools.join import segment_trajectory
 _STATED_TWICE = {"target": ("selection",), "reference_subsystem": ("selection2",),
                  "align_to": ("fit_selection",),
                  "reference_state": ("reference_frame", "reference_structure")}
+#: what a deliverable's Observable alone decides of the call
+_GOVERNED = tuple(own for owns in _STATED_TWICE.values() for own in owns)
 
 
 class MeasureParams(TrajParams):
@@ -96,7 +98,8 @@ class MeasureParams(TrajParams):
         """The call as what it measures is measured, so the ledger records that: the property
         it means, the atoms its subsystems resolved to, and for a stage the files that
         stage's run wrote."""
-        out = self.model_copy(update={"property": measured_property(self.model_dump())})
+        named = measured_property(self.model_dump())
+        out = self.model_copy(update={"property": named}) if named != self.property else self
         if out.deliverable or out.property in OBSERVABLES:
             return _resolved(ctx, out)
         return out
@@ -151,12 +154,15 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         return _refused(params, "; ".join(resolved.problems))
     what = params.deliverable or params.property
     if params.deliverable:
+        # the atoms and the reference are the approved Observable's alone
+        approved = {**{k: MeasureParams.model_fields[k].default for k in _GOVERNED},
+                    **resolved.params}
         said = [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
                         message=f"{key} {getattr(params, key)!r} set aside: {found.name} is "
                         f"measured with {key} {value!r}, as the mandate states")
-                for key, value in resolved.params.items()
+                for key, value in approved.items()
                 if key in params.model_fields_set and getattr(params, key) != value]
-        out = params.model_copy(update=resolved.params)
+        out = params.model_copy(update=approved)
         said += [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
                          message=f"{field} {getattr(params, field)!r} set aside: {found.name} "
                          "is measured on the subsystems the mandate states")

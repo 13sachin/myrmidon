@@ -454,7 +454,8 @@ class Deliverable(_Strict):
     reference: str = ""
     atoms: AtomFilter | None = None  # heavy, unless stated
     align_to: Align | None = None
-    reference_frame: str | None = None  # stage_start, unless stated; "minimised"; a path
+    #: stage_start, unless stated; an earlier stage (where it ended); "minimised"; a path
+    reference_frame: str | None = None
     over: str = ""
     statistics: list[Statistic] = Field(default_factory=list)
     tool: str = ""

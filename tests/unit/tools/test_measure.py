@@ -202,3 +202,13 @@ def test_an_ad_hoc_target_the_mandate_does_not_name_is_read_in_its_manifest(
 
 def test_a_calls_metric_never_overrides_the_property_it_measures(ws_ctx, complex_system):
     assert _ad_hoc(ws_ctx, complex_system, metric="rg").metric == "rmsd"
+
+
+def test_a_deliverable_is_measured_from_its_approved_reference_alone(ws_ctx, complex_system):
+    approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
+                   COMPLEX_STAGES[-1:], deliverables=[
+                       {"name": "fold", "property": "rmsd", "target": "protein",
+                        "over": "production"}])
+    sized = MeasureParams(deliverable="fold",
+                          reference_structure=complex_system["structure"]).sized(ws_ctx)
+    assert sized.reference_structure is None
