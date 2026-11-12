@@ -34,10 +34,5 @@ def test_a_model_is_shown_a_results_fields_under_data(field, value):
 
 
 def test_what_the_ledger_keeps_of_a_measurement_is_its_view_of_the_result():
-    obs = Observation(ok=True, summary="measured", result=MEASUREMENT)
-    assert (obs.measured["property"], obs.measured["stage"], obs.measured["frames"]) == (
-        "rmsd", "production", 101)
-
-
-def test_an_observation_with_no_result_measured_nothing():
-    assert Observation(ok=True, summary="looked").measured == {}
+    kept = MEASUREMENT.measured()
+    assert (kept["property"], kept["stage"], kept["frames"]) == ("rmsd", "production", 101)

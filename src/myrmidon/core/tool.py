@@ -431,7 +431,9 @@ class ToolRegistry:
         if not obs.record and obs.ok:
             return  # e.g. an unchanged job poll: nothing happened worth a ledger line
         bound = CALL_MANDATE.get()
-        if obs.measured and not bound:  # a measurement is of the mandate holding when made
+        # what a measuring call read, as its typed result states it for the event
+        measured = obs.result.measured() if obs.result is not None else {}
+        if measured and not bound:  # a measurement is of the mandate holding when made
             held = holding_mandate(workspace)
             bound = held.digest if held is not None else ""
         event_inputs = _merge_inputs(inputs, obs.inputs)
@@ -453,7 +455,7 @@ class ToolRegistry:
             knowledge_refs=knowledge_refs(obs),
             params_schema=params_schema_hash(spec.params_model),
             mandate=bound,
-            measured=obs.measured,
+            measured=measured,
             result=obs.result,
             layouts=layout_records(spec.contract, ctx, params, event_inputs, obs.artifacts)
             if spec.contract is not None and obs.ok else [],

@@ -109,11 +109,6 @@ class Observation(BaseModel):
     def _typed(cls, value):
         return read_result(value)
 
-    @property
-    def measured(self) -> dict:
-        """What a measuring call read, as its ledger event keeps it (core/provenance.py)."""
-        return self.result.measured() if self.result is not None else {}
-
     @field_validator("findings", mode="before")
     @classmethod
     def _kinds(cls, value):
