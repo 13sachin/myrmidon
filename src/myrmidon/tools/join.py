@@ -13,12 +13,6 @@ from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
 
 
-def segment_trajectory(outputs) -> str | None:
-    """The trajectory a segment wrote that a measurement reads: its compressed one first."""
-    found = [a.path for a in outputs if a.role == "trajectory"]
-    return next((p for p in found if p.endswith(".xtc")), found[0] if found else None)
-
-
 class TrajectoryJoinParams(BaseModel):
     stage: str = Field(description="the stage whose latest run is joined, every segment of it "
                        "from its fresh start through each continuation")

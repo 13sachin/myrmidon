@@ -11,9 +11,9 @@ from pydantic import BaseModel, Field
 from myrmidon.analysis.trajectory import displaced_structures, picked_frames
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract
-from myrmidon.core.lineage import stage_run
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapters
 from myrmidon.tools.inputsets import system_file
@@ -57,14 +57,16 @@ class SnapshotSelectParams(BaseModel):
         mandate = read_mandate(ctx.workspace)
         update: dict = {"structure": self.structure or (
             system_file(ctx, mandate, "structure") if mandate is not None else None)}
-        run = stage_run(ctx.workspace, self.stage) if self.stage and not self.trajectory else None
-        for artifact in run[0] if run else []:
-            if artifact.role in ("qm_trajectory", "energies"):
-                update[artifact.role] = artifact.path
-        if run:
-            trajectories = [a.path for a in run[0] if a.role == "trajectory"]
-            update["trajectory"] = next((p for p in trajectories if p.endswith(".trr")),
-                                        trajectories[0] if trajectories else None)
+        try:
+            run = (StageRun.of(ctx.workspace, self.stage)
+                   if self.stage and not self.trajectory else None)
+        except StageRunError:
+            run = None
+        if run is not None:  # the frames a rerun re-evaluates are the full-precision ones
+            held = {role: run.file(role) for role in ("qm_trajectory", "energies")}
+            update |= {role: a.path for role, a in held.items() if a is not None}
+            frames = run.file("forces")
+            update["trajectory"] = frames.path if frames is not None else None
         return self.model_copy(update=update)
 
 

@@ -537,16 +537,19 @@ def system_file(ctx: ToolContext, mandate, kind: str, stage: str | None = None) 
 def _starting_facts(ctx: ToolContext, mandate, stage, template) -> dict:
     """What a render reads from the run its stage starts from: that its run left no state to
     restart from, and what the engine takes from the file that run's stage collected."""
-    from myrmidon.core.lineage import stage_run
+    from myrmidon.core.stage_run import StageRun, StageRunError
     from myrmidon.engines.registry import adapter
     from myrmidon.knowledge.catalog import SystemFact
     from myrmidon.knowledge.stage import FRESH_START
 
     begins = mandate.method.starts_from(stage)
-    run = stage_run(ctx.workspace, begins.name) if begins is not None else None
+    try:
+        run = StageRun.of(ctx.workspace, begins.name) if begins is not None else None
+    except StageRunError:
+        run = None
     facts: dict = {}
     own_first = run is None and begins is not None and begins.name == stage.name
-    if own_first or (run is not None and not any(a.role == "restart" for a in run[0])):
+    if own_first or (run is not None and run.file("restart") is None):
         facts[FRESH_START] = SystemFact(key=FRESH_START, value="yes", rule="starting_run")
     engine = adapter(template.engine)
     if engine.input_facts is not None:
@@ -564,9 +567,8 @@ def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, methods,
     what was read, what to say): the final ionic temperature the engine log of that stage's
     latest collected run states, read only when the log is the one collected. The stage as
     it is, with why, while that stage has not run."""
-    from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import stage_run
     from myrmidon.core.mandate import Ramp
+    from myrmidon.core.stage_run import StageRun, StageRunError
     from myrmidon.engines.facts import run_facts
     from myrmidon.knowledge.stage import ramp_started
 
@@ -577,19 +579,20 @@ def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, methods,
     step = methods.step_ps(stage.regime)
     if ramp.start_k is not None:
         return ramp_started(stage, ramp.start_k, step, hold_au), None, ""
-    run = stage_run(ctx.workspace, begins) if begins else None
-    log = next((a for a in (run[0] if run else []) if a.role == "qm_log"), None)
+    try:
+        run = StageRun.of(ctx.workspace, begins) if begins else None
+    except StageRunError:
+        run = None
     if run is None:
         return stage, None, (f"stage {stage.name} ramps from where {begins} ended, "
                              f"and no run of {begins} has been collected: run and "
                              f"collect it first, or state the ramp's start_k")
-    if log is None:
-        return stage, None, (f"{begins}'s collected run wrote no log to read "
-                             "its final ionic temperature from: state the ramp's start_k")
+    try:
+        log = run.artifact("qm_log")
+    except StageRunError as exc:
+        return stage, None, (f"{exc}: the final ionic temperature the ramp starts from is "
+                             "not read; state the ramp's start_k")
     path = ctx.workspace.root / log.path
-    if not path.is_file() or sha256_file(path) != log.sha256:
-        return stage, None, (f"{log.path} is not the log {begins}'s collected run "
-                             "wrote: the ramp's start is not read from it")
     start = run_facts(path.read_text(errors="replace")).get("final_temperature_k")
     if start is None:
         return stage, None, f"{log.path} states no final ionic temperature to ramp from"

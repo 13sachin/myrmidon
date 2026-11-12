@@ -7,16 +7,18 @@ from __future__ import annotations
 from pydantic import Field, PrivateAttr
 
 from myrmidon.analysis.convergence import series_settling
-from myrmidon.analysis.energy import energy_statistics
+from myrmidon.analysis.energy import energy_statistics, series_statistics
 from myrmidon.analysis.metrics import TrajParams, measure_trajectory
+from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import mandate_manifest
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
-from myrmidon.core.lineage import latest_dataset, lineage, stage_run, stage_segments
+from myrmidon.core.lineage import latest_dataset, lineage
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observable import Align, AtomFilter, Observable, StateRef
 from myrmidon.core.observation import Observation
-from myrmidon.core.tool import REGISTRY, ToolContext, tool
+from myrmidon.core.stage_run import StageRun, StageRunError
+from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import ObservableReader, adapter_with, fit_adapter
@@ -24,7 +26,6 @@ from myrmidon.observables.registry import OBSERVABLES, measured_property, reads_
 from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
 from myrmidon.tools.inputsets import system_file
-from myrmidon.tools.join import segment_trajectory
 
 #: an Observable's field -> the call's own parameters it would contradict
 _STATED_TWICE = {"target": ("selection",), "reference_subsystem": ("selection2",),
@@ -82,6 +83,11 @@ class MeasureParams(TrajParams):
     _said: list = PrivateAttr(default_factory=list)
     _statistics: list = PrivateAttr(default_factory=list)
     _read: list = PrivateAttr(default_factory=list)
+    #: what the call joined of a stage's segments to read it: the file it wrote, how its
+    #: event names the segments, and an energy file's terms joined as one series
+    _wrote: list = PrivateAttr(default_factory=list)
+    _refs: list = PrivateAttr(default_factory=list)
+    _series: str = PrivateAttr(default="")
     _refusal: str = PrivateAttr(default="")
     #: what of the run the property is measured from, and the stage measured
     _reads: str = PrivateAttr(default="")
@@ -226,12 +232,11 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> str:
 
 def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what: str
             ) -> MeasureParams:
-    """The call with what its property reads of the stage's latest collected run: the
-    trajectory and the .tpr it ran on, its energy file, its QM log, its forces. A trajectory it
-    names stands, said when no run of that stage wrote it."""
+    """The call with what its property reads of the stage's latest collected run, over every
+    segment of it: the trajectory and the .tpr it ran on, its energy file, its QM log, its
+    forces. A trajectory it names stands, said when no run of that stage wrote it."""
     if reads == "region" or not over:
         return params
-    run = stage_run(ctx.workspace, over)
     if reads == "trajectory" and params.trajectory:
         given = ArtifactRef.from_path(resolve_in_ws(ctx, params.trajectory), "trajectory",
                                       root=ctx.workspace.root)
@@ -245,54 +250,33 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
             "by " + (f"the run of stage {', '.join(sorted(stages))}" if stages
                      else "no run of a stage the mandate names"))]
         return out
-    if run is None:
-        return _refused(params, f"{what} is measured over stage {over}, and no run of it has "
-                        f"been collected: stage_prepare stage={over}, stage_run it, collect it")
-    outputs, inputs, runs = run
-    segments = stage_segments(ctx.workspace, over)
-    if segments:  # the run measured is the last segment of the chain it is joined over
-        _, outputs, inputs = segments[-1]
-    roles = {}
-    for a in outputs:
-        roles.setdefault(a.role, []).append(a)
+    try:
+        run = StageRun.of(ctx.workspace, over)
+    except StageRunError as exc:
+        return _refused(params, f"{what} is measured over stage {over}: {exc}")
     update: dict = {}
-    read: list[ArtifactRef] = []
+    out = params.model_copy()
     said: list[Finding] = []
-    if reads == "run_log" and len(segments) > 1:
-        said.append(Finding(id="DELIVERABLE_LAST_SEGMENT", message=(
-            f"{what} is read from the log of the last of stage {over}'s {len(segments)} "
-            "segments; each segment wrote a log of its own: run_diagnose stage="
-            f"{over} states the steps over all of them")))
-    if reads == "trajectory" and len(
-            {segment_trajectory(written) for _, written, _ in segments} - {None}) > 1:
-        joined = REGISTRY.call("trajectory_join", ctx, {"stage": over})
-        if not joined.ok:
-            return _refused(params, f"{what} is measured over stage {over}'s "
-                            f"{len(segments)} segments, and they could not be joined: "
-                            + joined.summary)
-        roles["trajectory"] = [a for a in joined.artifacts if a.role == "trajectory"]
-        said.append(Finding(id="DELIVERABLE_OVER_SEGMENTS", message=f"{what} is measured over "
-                            f"stage {over}'s {len(segments)} segments, joined in "
-                            f"{joined.trajectory}"))
 
-    def take(role: str, field: str) -> bool:
-        found = roles.get(role)
-        if not found:
-            return False
-        path = segment_trajectory(found) if role == "trajectory" else None
-        art = next((a for a in found if a.path == path), found[0])
-        now = ArtifactRef.from_path(ctx.workspace.root / art.path, role, root=ctx.workspace.root)
-        if now.sha256 != art.sha256:
-            return False
-        update[field] = art.path
-        read.append(now)
-        return True
+    def over_segments(role: str, terms: tuple[str, ...] = ()):
+        """The run's file of ``role`` over every segment, its segments' files read into the
+        call's record; the refusal set when there is none."""
+        found = joined(ctx, run, role, terms)
+        if found.error:
+            out._refusal = f"{what} is measured over stage {over}: {found.error}"
+            return found
+        out._read = [*out._read, *found.parts]
+        if found.joined:
+            said.append(Finding(id="DELIVERABLE_OVER_SEGMENTS", message=f"{what} is measured "
+                                f"over stage {over}'s {len(found.parts)} segments, joined in "
+                                f"{found.path}"))
+            if found.fresh:
+                out._wrote, out._refs = [found.artifact], found.refs
+        return found
 
     if reads == "trajectory":
-        if not take("trajectory", "trajectory"):
-            return _refused(params, f"the run of stage {over} wrote no trajectory, or it changed "
-                            "since: measure the run that wrote it, or run the stage again")
-        tpr = next((a for a in inputs if a.role.split(".")[-1] == "tpr"), None)
+        update["trajectory"] = over_segments("trajectory").path
+        tpr = run.file("run_input")
         if tpr is not None and not params.structure:
             update["structure"] = tpr.path
             if not _reads_as_topology(ctx.workspace.resolve(tpr.path)):
@@ -307,32 +291,38 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
                         + (f", written with the run input's bonds as {bonded}" if bonded
                            else ": no bonds, so no molecule is made whole across the box"))))
     elif reads == "energy":
-        if not take("energy", "edr"):
-            return _refused(params, f"the run of stage {over} wrote no energy file")
+        energy = over_segments("energy", tuple(params.terms))
+        if energy.joined:  # several segments' terms as one series, the file the call states
+            out._series, out._wrote = energy.path, []
+        else:
+            update["edr"] = energy.path
     elif reads == "run_log":
-        if not take("qm_log", "log_file"):
-            return _refused(params, f"{params.property} is what a QM log states, and the run of "
-                            f"stage {over} wrote none")
+        update["log_file"] = over_segments("qm_log").path
     elif reads == "forces":
-        if not take("trajectory", "forces"):
-            return _refused(params, f"the run of stage {over} wrote no forces to compare")
+        try:
+            forces = run.artifact("forces")
+        except StageRunError as exc:
+            return _refused(params, f"{what} is measured over stage {over}: {exc}")
+        out._read = [forces]
         mandate = read_mandate(ctx.workspace)
-        ran_on = next((a.path for a in inputs if a.role.split(".")[-1] == "topology"), None)
-        update["topology"] = (params.topology or ran_on
+        ran_on = run.file("topology")
+        update["forces"] = forces.path
+        update["topology"] = (params.topology or (ran_on.path if ran_on else None)
                               or system_file(ctx, mandate, "topology", over))
         update["structure"] = params.structure or system_file(ctx, mandate, "structure", over)
         update["fmdata"] = params.fmdata or latest_dataset(ctx.workspace)
         update["qm_selection"] = (params.qm_selection
                                   or system_file(ctx, mandate, "qm_selection", over))
-    out = params.model_copy(update=update)
-    out._read = read
-    if runs > 1:
+    if out._refusal:
+        return out
+    held = out.model_copy(update=update)
+    if run.runs > 1:
         said.append(Finding(
             id="DELIVERABLE_LATEST_RUN",
-            message=f"stage {over} has {runs} collected runs; {what} is measured on the latest. "
-            "Measure another by naming its files"))
-    out._said = said
-    return out
+            message=f"stage {over} has {run.runs} collected runs; {what} is measured on the "
+            "latest. Measure another by naming its files"))
+    held._said = said
+    return held
 
 
 def _reads_as_topology(path) -> bool:
@@ -404,7 +394,8 @@ def _measure_region(ctx: ToolContext, params: MeasureParams) -> Observation:
 
 _EXTRACTORS = {
     "trajectory": measure_trajectory,
-    "energy": lambda ctx, p: energy_statistics(ctx, p.edr, p.terms),
+    "energy": lambda ctx, p: (series_statistics(ctx, ctx.workspace.resolve(p._series), p.terms)
+                              if p._series else energy_statistics(ctx, p.edr, p.terms)),
     "series": series_settling,
     "run_log": _measure_log,
     "forces": _measure_forces,
@@ -438,7 +429,7 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
     if reads == "trajectory" and not (params.structure and params.trajectory):
         return Observation(ok=False, summary="name the deliverable, or the structure and the "
                            "trajectory, or the stage whose run wrote them")
-    if reads == "energy" and not params.edr:
+    if reads == "energy" and not (params.edr or params._series):
         return Observation(ok=False, summary="name the energy file, or the stage whose run "
                            "wrote it")
     if reads == "series" and not params.data:
@@ -446,6 +437,8 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
     obs = _EXTRACTORS[reads](ctx, params)
     obs.findings = [*params._said, *obs.findings]
     obs.inputs = [*params._read, *obs.inputs]
+    obs.artifacts = [*obs.artifacts, *params._wrote]
+    obs.refs = [*obs.refs, *params._refs]
     if not obs.ok:
         return obs
     quantities = _asked(_quantities(reads, params, obs), params._statistics)

@@ -176,10 +176,13 @@ def test_a_deliverable_is_reported_as_its_measurement_read_it(extractor, prop, s
     from myrmidon.core.mandate import Mandate
     from myrmidon.core.observation import Observation
     from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.engines.registry import observable_reader
     from myrmidon.orchestration.report import deliverable_rows
     from myrmidon.tools.measure import MeasureParams, _asked, _quantities
 
-    quantities = _asked(_quantities(extractor, MeasureParams(property=prop),
+    params = MeasureParams(property=prop)
+    params._reader = observable_reader(prop, None, extractor)
+    quantities = _asked(_quantities(extractor, params,
                                     Observation(ok=True, summary="", **stated)), asked)
     name, unit, statistics = expected
     assert (quantities[0]["name"], quantities[0]["unit"]) == (name, unit)

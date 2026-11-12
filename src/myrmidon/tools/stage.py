@@ -10,10 +10,10 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.contracts import Contract, includes_of
-from myrmidon.core.lineage import stage_files, stage_left, stage_parameters
-from myrmidon.core.lineage import stage_run as collected_run
+from myrmidon.core.lineage import stage_files, stage_parameters
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, ToolError
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import resolve_in_ws
@@ -77,10 +77,12 @@ def _starting_structure(ctx: ToolContext, mandate, stage) -> tuple[str | None, s
         begins = mandate.method.starts_from(begins)
     if begins is None:
         return system_file(ctx, mandate, "structure"), ""
-    run = collected_run(ctx.workspace, begins.name)
-    left = next((a.path for a in (run[0] if run else []) if a.role == "structure"), None)
-    return left, "" if left else (f"{begins.name}'s run has not been collected, and this stage "
-                                  "starts from the structure it leaves")
+    try:
+        left = StageRun.of(ctx.workspace, begins.name).file("structure")
+    except StageRunError:
+        left = None
+    return (left.path, "") if left else (None, f"{begins.name}'s run has not been collected, "
+                                         "and this stage starts from the structure it leaves")
 
 
 def _prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -> list[Finding]:
@@ -403,8 +405,7 @@ class StageRunParams(BaseModel):
         # has, its run is a first run
         continuing = self.continue_run or (
             begins is not None and begins.name == stage.name
-            and any(a.role in ("checkpoint", "restart")
-                    for a in stage_left(ctx.workspace, stage.name)))
+            and _left_a_restart(ctx, stage.name))
         inputs = {**stage_files(ctx.workspace, stage.name), **self.inputs}
         inputs |= {**engine.stage_inputs(ctx, mandate, stage, inputs, continuing), **self.inputs}
         snapshot = self.snapshot or self.inputs.get("geometry")
@@ -437,6 +438,15 @@ class StageRunParams(BaseModel):
             "layout": {"ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
                        "partner_ntasks": found.partner_ntasks, "why": found.why,
                        "walltime_why": why}})
+
+
+def _left_a_restart(ctx: ToolContext, stage: str) -> bool:
+    """Whether the latest run of ``stage``, however it ended, left a state to go on from."""
+    try:
+        left = StageRun.left(ctx.workspace, stage)
+    except StageRunError:
+        return False
+    return any(left.file(role) is not None for role in ("checkpoint", "restart"))
 
 
 def _engine_of(stage):

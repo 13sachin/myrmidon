@@ -136,15 +136,15 @@ def test_a_coupled_stage_continues_from_its_restart(ws_ctx):
 
 
 def _measured_over_both_segments(ctx, stage):
-    """A continued stage is measured over every segment: the join is a call of its own, each
-    segment's trajectory its input, and what it wrote is the stage's."""
-    from myrmidon.core.lineage import lineage, stage_segments
+    """A continued stage is measured over every segment: the measuring call joins them, each
+    segment's trajectory its input, and what it joined is the stage's."""
+    from myrmidon.core.lineage import lineage
+    from myrmidon.core.stage_run import StageRun
     from myrmidon.engines.mimic.diagnostics import cpmd_facts
-    from myrmidon.tools.join import segment_trajectory
 
-    segments = [segment_trajectory(written) for _, written, _ in stage_segments(
-        ctx.workspace, stage)]
-    assert len(set(segments)) == 2
+    run = StageRun.of(ctx.workspace, stage)
+    segments = [a.path for a in run.files("trajectory")]
+    assert len(segments) == 2
     # trjcat answering with a trajectory of the system (the first segment's frames), and
     # trjconv as it answers for a run input it cannot read, which a simulated one is
     ctx.process.answer("gromacs", "trjcat", writes={"-o": ctx.workspace.resolve(segments[0])})
@@ -155,18 +155,39 @@ def _measured_over_both_segments(ctx, stage):
     assert measured.ok, measured.summary
     # a run input the reader cannot take is measured on the structure the stage was prepared on
     assert "DELIVERABLE_STRUCTURE_FOR_TPR" in {f.id for f in measured.findings}
-    join = [e for e in ctx.workspace.ledger.events() if e.tool == "trajectory_join"][-1]
-    assert [i.path for i in join.inputs] == segments
-    joined = join.outputs[0]
     measure = [e for e in ctx.workspace.ledger.events() if e.tool == "observable_measure"][-1]
-    assert joined.sha256 in {i.sha256 for i in measure.inputs}
+    assert set(segments) <= {i.path for i in measure.inputs}
+    joined = next(o for o in measure.outputs if o.role == "trajectory")
     assert lineage(ctx.workspace).stages_behind(joined.sha256) == {stage}
-    logs = [next(a.path for a in written if a.role == "qm_log")
-            for _, written, _ in stage_segments(ctx.workspace, stage)]
+    logs = [a.path for a in run.files("log")]
     diagnosed = REGISTRY.call("run_diagnose", ctx, {"stage": stage})
     assert (diagnosed.segments, diagnosed.stage_md_steps) == (2, sum(
         cpmd_facts(ctx.workspace.resolve(log).read_text())["md_steps_completed"]
         for log in logs))
+
+
+def test_a_stage_stopped_at_its_walltime_and_continued_is_measured_over_both_segments(ws_ctx):
+    """The temperature a coupled stage ran at is what both segments' logs state, joined: the
+    measuring call's inputs name each."""
+    from tests.conftest import coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.execution.simulated import Completed, TimedOut
+
+    coupled_study(ws_ctx, [_qmmm("a", steps=100)])
+    ws_ctx.backend.outcomes = lambda spec: TimedOut(0.5)
+    _, stopped = prepare_and_run(ws_ctx, "a")
+    wait_for(ws_ctx, stopped.job_id)
+    ws_ctx.backend.outcomes = lambda spec: Completed()
+    goes_on = REGISTRY.call("stage_run", ws_ctx, {"stage": "a", "continue_run": True})
+    assert goes_on.ok, goes_on.summary
+    assert wait_for(ws_ctx, goes_on.job_id).ok
+    logs = [a.path for a in StageRun.of(ws_ctx.workspace, "a").files("log")]
+    measured = REGISTRY.call("observable_measure", ws_ctx, {"stage": "a",
+                                                            "property": "thermodynamics"})
+    assert measured.ok, measured.summary
+    event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "observable_measure"][-1]
+    assert (len(logs), set(logs) <= {i.path for i in event.inputs}) == (2, True)
 
 
 def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):

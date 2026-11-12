@@ -27,11 +27,10 @@ from myrmidon.analysis.selection import (
     structure_layout,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
-from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.lineage import stage_run
 from myrmidon.core.mandate import Deliverable, Mandate
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.observable import Observable, StateRef
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.registry import ObservableReader, observable_reader
 from myrmidon.observables.registry import OBSERVABLES, reads_of
 
@@ -205,16 +204,11 @@ def state_file(state: StateRef, ws: Workspace, manifest: Manifest | None) -> tup
     is none): the structure the latest collected run of a stage left, unchanged since; or a
     structure file whose atoms are the manifest's, ordinal by ordinal."""
     if state.kind == "stage_end":
-        run = stage_run(ws, state.stage)
-        art = next((a for a in (run[0] if run else []) if a.role == "structure"), None)
-        if art is None:
-            return "", (f"measured from {state.words()}, and no run of {state.stage} that "
-                        "left a structure has been collected: run it, or measure from "
+        try:
+            art = StageRun.of(ws, state.stage).artifact("structure")
+        except StageRunError as exc:
+            return "", (f"measured from {state.words()}: {exc}; run it, or measure from "
                         "another state")
-        if not (ws.root / art.path).is_file() or ArtifactRef.from_path(
-                ws.root / art.path, "structure", root=ws.root).sha256 != art.sha256:
-            return "", (f"{art.path}, where {state.stage} ended, is gone or changed since "
-                        "its run wrote it")
         rel, path = art.path, ws.root / art.path
     else:
         rel, path = state.path, ws.resolve(state.path)

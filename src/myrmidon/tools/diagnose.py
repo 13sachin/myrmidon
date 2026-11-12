@@ -7,15 +7,12 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from myrmidon.core.contracts import Contract
-from myrmidon.core.lineage import stage_left, stage_segments
 from myrmidon.core.observation import Observation
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import FileReader, ToolContext, tool
 from myrmidon.engines.facts import is_run_log
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_of_file, adapters
-
-#: what an engine calls the account it writes, in the order a run's are read
-_LOG_ROLES = ("qm_log", "fm_log", "log")
 
 
 class RunDiagnoseParams(BaseModel):
@@ -29,10 +26,12 @@ def _located(ctx: ToolContext, params: RunDiagnoseParams) -> tuple[Path | None, 
     """(the log to read, how it was found); (None, why) when there is none."""
     if params.log:
         return resolve_in_ws(ctx, params.log), ""
-    left = {a.role: a.path for a in stage_left(ctx.workspace, params.stage)}
-    for role in _LOG_ROLES:
-        if role in left:
-            return ctx.workspace.resolve(left[role]), ""
+    try:  # the latest run's, however it ended
+        log = StageRun.left(ctx.workspace, params.stage).file("log")
+    except StageRunError:
+        log = None
+    if log is not None:
+        return ctx.workspace.resolve(log.path), ""
     where = ctx.workspace.stage(params.stage or "qmmm")
     logs = sorted((p for p in where.rglob("*") if p.suffix in (".out", ".log")
                    and (is_run_log(p) or any(p.name in a.log_names for a in adapters()))),
@@ -79,12 +78,10 @@ def _over_segments(ctx: ToolContext, stage: str, obs: Observation) -> None:
     the logs each wrote in a directory of its own (a log a continuation appends to holds all
     of them already). A segment stopped after its last restart point is counted for every step
     it ran, which the next one runs again."""
-    logs: dict[str, None] = {}
-    for _, written, _ in stage_segments(ctx.workspace, stage):
-        found = {a.role: a.path for a in written}
-        log = next((found[r] for r in _LOG_ROLES if r in found), None)
-        if log:
-            logs[log] = None
+    try:
+        logs = [a.path for a in StageRun.of(ctx.workspace, stage).files("log")]
+    except StageRunError:
+        return
     if len(logs) < 2:
         return
     steps = 0

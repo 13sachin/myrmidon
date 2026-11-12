@@ -94,6 +94,13 @@ def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str]) -> Obs
             findings=advisory,
             available_terms=menu,
         )
+    return series_statistics(ctx, xvg, wanted, command)
+
+
+def series_statistics(ctx: ToolContext, xvg, wanted: list[str], command: list[str] | None = None
+                      ) -> Observation:
+    """The statistics of each term an energy series file holds; ``wanted`` names the terms
+    of a file that states no legend."""
     data, legends = parse_xvg(xvg.read_text())
     if data.size == 0 or data.shape[1] < 2:
         return Observation(
