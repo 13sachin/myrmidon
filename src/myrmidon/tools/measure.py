@@ -309,9 +309,10 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
         else:
             update["edr"] = energy.path
     elif reads == "run_log":
-        if out._reader is None or out._reader.over_segments:
+        if out._reader is not None and out._reader.over_segments:
             update["log_file"] = over_segments("qm_log").path
-        else:  # what one log states and several joined do not: the last segment's
+        else:  # what one log states and several joined do not: the last segment's, as is
+            # every fact of a log no reader names a quantity of
             try:
                 log = run.artifact("qm_log")
             except StageRunError as exc:

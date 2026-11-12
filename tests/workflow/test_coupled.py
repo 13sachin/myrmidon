@@ -166,9 +166,8 @@ def _measured_over_both_segments(ctx, stage):
         for log in logs))
 
 
-def test_a_stage_stopped_at_its_walltime_and_continued_is_measured_over_both_segments(ws_ctx):
-    """The temperature a coupled stage ran at is what both segments' logs state, joined: the
-    measuring call's inputs name each."""
+def _stopped_and_continued(ws_ctx) -> list[str]:
+    """A coupled stage stopped at its walltime and continued to its end: each segment's log."""
     from tests.conftest import coupled_study, prepare_and_run, wait_for
 
     from myrmidon.core.stage_run import StageRun
@@ -183,11 +182,30 @@ def test_a_stage_stopped_at_its_walltime_and_continued_is_measured_over_both_seg
     assert goes_on.ok, goes_on.summary
     assert wait_for(ws_ctx, goes_on.job_id).ok
     logs = [a.path for a in StageRun.of(ws_ctx.workspace, "a").files("log")]
-    measured = REGISTRY.call("observable_measure", ws_ctx, {"stage": "a",
-                                                            "property": "thermodynamics"})
-    assert measured.ok, measured.summary
-    event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "observable_measure"][-1]
-    assert set(logs) <= {i.path for i in event.inputs}
+    assert len(logs) == 2
+    return logs
+
+
+def _measured(ws_ctx, name):
+    """(the observation of the stage's property measured, the inputs its event records)."""
+    obs = REGISTRY.call("observable_measure", ws_ctx, {"stage": "a", "property": name})
+    assert obs.ok, obs.summary
+    return obs, {i.path for i in ws_ctx.workspace.ledger.get(obs.provenance_id).inputs}
+
+
+def test_a_stage_stopped_at_its_walltime_and_continued_is_measured_over_both_segments(ws_ctx):
+    """The temperature a coupled stage ran at is what both segments' logs state, joined: the
+    measuring call's inputs name each."""
+    logs = _stopped_and_continued(ws_ctx)
+    assert set(logs) <= _measured(ws_ctx, "thermodynamics")[1]
+
+
+def test_a_continued_stages_drift_is_read_from_its_last_segments_log_and_said_so(ws_ctx):
+    """Each segment's log counts its steps afresh, so a slope over them joined is no drift."""
+    logs = _stopped_and_continued(ws_ctx)
+    obs, read = _measured(ws_ctx, "energy_drift")
+    assert ("DELIVERABLE_LAST_SEGMENT" in {f.id for f in obs.findings},
+            logs[-1] in read, logs[0] in read) == (True, True, False)
 
 
 def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):

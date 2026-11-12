@@ -407,8 +407,8 @@ def key_outputs(events, staged) -> dict[str, dict[str, str]]:
 
 
 def measured_of(ev) -> dict:
-    """What a measuring event states: its typed measurement's view, or, for an event written
-    before results were typed, the view it recorded."""
+    """What a measuring event states: its typed measurement's view, or the view the event
+    records where it carries no typed result."""
     return ev.result.measured() if ev.result is not None else ev.measured
 
 

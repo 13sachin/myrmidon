@@ -57,7 +57,7 @@ class Segment:
         holds none. A role :data:`ROLES` does not name is the ledger's own."""
         where, recorded, suffix = ROLES.get(role, ("outputs", (role,), ""))
         held = self.outputs if where == "outputs" else self.inputs
-        for name in recorded:  # a submission's input sits under its parameter: files.tpr
+        for name in recorded:  # a submission's input sits under its parameter: <param>.<kind>
             found = [a for a in held if a.role.split(".")[-1] == name]
             if found:
                 return next((a for a in found if suffix and a.path.endswith(suffix)), found[0])

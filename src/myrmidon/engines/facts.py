@@ -99,8 +99,8 @@ class LogStatement(Extracted):
 def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None
                   ) -> LogStatement:
     """What the log of a run states of the property ``name``: the quantity ``reader`` names
-    from the facts its engine reads, held to the run being one its engine calls clean. With
-    no reader, the facts the engine reads from any log of its own."""
+    from the facts its engine reads, and those facts alone, held to the run being one its
+    engine calls clean. With no reader, the facts the engine reads from any log of its own."""
     engine = adapter_of_file(log) if log.is_file() else None
     rel = ctx.workspace.relpath(log)
     if engine is None or engine.diagnose is None:
@@ -113,14 +113,20 @@ def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None
         facts = reader.facts(log)
     else:
         facts = engine.run_facts(log.read_text(errors="replace")) if engine.run_facts else {}
-    out.facts = {k: v for k, v in facts.items() if v is not None}
     if reader is None or not reader.fields:
+        out.facts = {k: v for k, v in facts.items() if v is not None}
         return out
+    # the facts the property is read from alone: the log may be several segments' joined,
+    # of which its other facts (steps, time) state one segment's
+    out.facts = {key: facts[key] for key in reader.fields.values()
+                 if facts.get(key) is not None}
     out.quantities = Quantity.of(reader.quantity, reader.unit,
                                  **{stat: facts.get(key) for stat, key in reader.fields.items()})
     if out.ok and not out.quantities:
         out.ok = False
         out.summary = f"{name} is not in what this run's log states: {out.summary}"
+    elif out.ok:
+        out.summary = "; ".join(q.words() for q in out.quantities)
     return out
 
 
