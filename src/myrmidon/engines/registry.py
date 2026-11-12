@@ -167,6 +167,8 @@ class EngineAdapter:
     input_facts: Callable[..., dict] | None = None
     #: the fixed names its logs go by: a run that died before its banner says so nowhere else
     log_names: tuple[str, ...] = ()
+    #: the files its log's reader takes from beside the log, by name
+    log_companions: tuple[str, ...] = ()
     #: a log's text -> whether this engine wrote it
     is_log_text: Callable[[str], bool] | None = None
     #: a file -> whether it is this engine's log, read from its head

@@ -537,6 +537,34 @@ def wait_for(ctx, job_id, seconds=15):
     raise AssertionError(f"{job_id} never finished")
 
 
+def planted_segments(ctx, stage: str, segments: list[dict[str, tuple[str, str]]],
+                     params: list[dict] | None = None) -> list[str]:
+    """A run of ``stage`` on the ledger as its segments' submissions and collections: each
+    segment a map of role -> (the file it wrote, in the study; its text), the first started
+    afresh and each later one a continuation with ``params`` of its own. The submissions'
+    events, oldest first."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ctx.workspace
+    submitted = []
+    for n, written in enumerate(segments):
+        outputs = []
+        for role, (rel, text) in written.items():
+            path = ws.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            outputs.append(ArtifactRef.from_path(path, role, root=ws.root))
+        own = {"stage": stage, **({"continue_run": True} if n else {}),
+               **((params or [{}] * len(segments))[n])}
+        submission = ws.ledger.append(ProvenanceEvent(
+            tool="stage_run", params=own, knowledge_refs=[f"stage:{stage}"]))
+        ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=outputs,
+                                         knowledge_refs=[f"collects:{submission}"]))
+        submitted.append(submission)
+    return submitted
+
+
 def structure_mandate(ws_ctx, **params):
     """A mandate over one system file, written through the tool."""
     stage = ws_ctx.workspace.stage("input")

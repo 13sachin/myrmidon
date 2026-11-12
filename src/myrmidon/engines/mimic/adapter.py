@@ -110,6 +110,7 @@ ADAPTER = EngineAdapter(
     render=lambda values, _origin, header: cpmd_input.render_cpmd_from_values(values, header),
     stage_text=_stage_text,
     log_names=("cpmd.out",),
+    log_companions=("DIPOLE",),
     reads_key=lambda key: key.startswith("&"),
     is_log_text=diagnostics.is_cpmd_text,
     is_log=diagnostics.is_cpmd_output,

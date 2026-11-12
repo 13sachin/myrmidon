@@ -1,0 +1,106 @@
+import json
+
+import numpy as np
+import pytest
+from tests.conftest import planted_segments
+
+from myrmidon.analysis.energy import parse_xvg
+from myrmidon.analysis.segments import joined, merged_series
+from myrmidon.core.stage_run import StageRun
+
+
+def _run(ctx, segments, stage="md"):
+    planted_segments(ctx, stage, segments)
+    return StageRun.of(ctx.workspace, stage)
+
+
+def _trajectories(count):
+    return [{"trajectory": (f"md/{n}/md.xtc", f"frames {n}")} for n in range(count)]
+
+
+def test_two_segments_that_overlap_in_time_keep_the_later_ones_rows():
+    first = np.array([[0.0, 1.0], [1.0, 1.0], [2.0, 1.0]])
+    later = np.array([[1.0, 2.0], [2.0, 2.0], [3.0, 2.0]])
+    assert merged_series([first, later]).tolist() == [[0.0, 1.0], [1.0, 2.0], [2.0, 2.0],
+                                                      [3.0, 2.0]]
+
+
+def test_a_run_of_one_segment_is_its_own_file_unjoined(ws_ctx):
+    found = joined(ws_ctx, _run(ws_ctx, _trajectories(1)), "trajectory")
+    assert (found.joined, found.path) == (False, "md/0/md.xtc")
+
+
+@pytest.fixture
+def three_joined(ws_ctx, engine):
+    run = _run(ws_ctx, _trajectories(3))
+    engine.answer("gromacs", "trjcat", writes={"-o": "every frame"})
+    return joined(ws_ctx, run, "trajectory")
+
+
+def test_a_run_of_three_segments_is_joined_into_one_trajectory(ws_ctx, three_joined):
+    assert (three_joined.joined, (ws_ctx.workspace.root / three_joined.path).read_text()) == (
+        True, "every frame")
+
+
+def test_the_engine_joins_the_segments_in_the_order_they_ran(ws_ctx, engine, three_joined):
+    argv = engine.argv("gromacs", "trjcat")[0]
+    given = argv[argv.index("-f") + 1:argv.index("-settime")]
+    assert given == [str(ws_ctx.workspace.root / f"md/{n}/md.xtc") for n in range(3)]
+
+
+def test_a_join_names_the_segments_files_it_came_from(three_joined):
+    assert [a.path for a in three_joined.parts] == [f"md/{n}/md.xtc" for n in range(3)]
+
+
+def test_a_segment_changed_since_its_run_is_not_joined(ws_ctx):
+    run = _run(ws_ctx, _trajectories(2))
+    (ws_ctx.workspace.root / "md/0/md.xtc").write_text("other frames")
+    assert joined(ws_ctx, run, "trajectory").error
+
+
+def _energy(ctx, rel, times, value, text="energy file"):
+    """A simulated run's energy file: its series stand in its sidecar."""
+    from myrmidon.engines.synthetic import SYNTHETIC
+
+    path = ctx.workspace.root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_name(path.name + ".myrmidon.json").write_text(json.dumps(
+        {**SYNTHETIC, "time_ps": times, "terms": {"Temperature": [value] * len(times)}}))
+    return {"energy": (rel, text)}
+
+
+# (where the second segment's energy file stands): the file the first appended to, or a file
+# of the same bytes under another name
+@pytest.mark.parametrize("second", ["md/md.edr", "md/1/md.edr"])
+def test_an_energy_file_two_segments_share_is_read_once(ws_ctx, second):
+    segments = [_energy(ws_ctx, rel, [0.0, 1.0], 300.0) for rel in ("md/md.edr", second)]
+    found = joined(ws_ctx, _run(ws_ctx, segments), "energy", ("Temperature",))
+    assert found.joined is False
+
+
+def test_two_segments_energy_files_are_joined_as_one_series(ws_ctx):
+    run = _run(ws_ctx, [_energy(ws_ctx, "md/0/md.edr", [0.0, 1.0, 2.0], 300.0, "first"),
+                        _energy(ws_ctx, "md/1/md.edr", [1.0, 2.0, 3.0], 310.0, "second")])
+    found = joined(ws_ctx, run, "energy", ("Temperature",))
+    data, legends = parse_xvg((ws_ctx.workspace.root / found.path).read_text())
+    assert (legends, data.tolist()) == (["Temperature"], [[0.0, 300.0], [1.0, 310.0],
+                                                           [2.0, 310.0], [3.0, 310.0]])
+
+
+@pytest.fixture
+def two_logs(ws_ctx):
+    """A coupled run's two segments: each its QM log and the dipole file beside it."""
+    for n in range(2):
+        where = ws_ctx.workspace.root / f"md/{n}"
+        where.mkdir(parents=True)
+        (where / "DIPOLE").write_text(f"dipole rows {n}\n")
+    run = _run(ws_ctx, [{"qm_log": (f"md/{n}/cpmd.out", f"log {n}\n")} for n in range(2)])
+    return ws_ctx.workspace.root / joined(ws_ctx, run, "log").path
+
+
+def test_two_segments_logs_are_joined_one_after_the_other(two_logs):
+    assert two_logs.read_text() == "log 0\nlog 1\n"
+
+
+def test_the_files_an_engine_reads_beside_its_log_are_joined_beside_it(two_logs):
+    assert (two_logs.parent / "DIPOLE").read_text() == "dipole rows 0\ndipole rows 1\n"
