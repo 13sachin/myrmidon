@@ -55,6 +55,11 @@ def test_two_observables_of_one_question_share_a_digest():
         property="rmsd", target="ligand").digest()
 
 
+def test_one_question_measured_over_two_stages_shares_a_digest():
+    assert Observable(property="rmsd", target="ligand", over="nvt").digest() == Observable(
+        property="rmsd", target="ligand", over="production").digest()
+
+
 def test_observables_of_two_questions_differ_in_digest():
     assert Observable(property="rmsd", target="ligand").digest() != Observable(
         property="rmsf", target="ligand").digest()

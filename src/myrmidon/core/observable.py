@@ -114,16 +114,12 @@ class Observable(_Strict):
     statistics: list[Statistic] = Field(default_factory=list)
 
     def digest(self) -> str:
-        """The SHA-256 of the Observable's fields: equal for two measurements of one
-        question."""
-        body = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        """The SHA-256 of what is measured, whatever stage it is measured over: equal for
+        two measurements of one question, which a comparison sets side by side, the stage
+        being what the comparison varies."""
+        body = json.dumps(self.model_dump(mode="json", exclude={"over"}), sort_keys=True,
+                          separators=(",", ":"))
         return hashlib.sha256(body.encode()).hexdigest()
-
-    def question(self) -> str:
-        """The digest of what is measured, whatever stage it is measured over: what two
-        measurements a comparison sets side by side must share, the stage being what the
-        comparison varies."""
-        return self.model_copy(update={"over": ""}).digest()
 
     def words(self) -> str:
         """The definition as a line, each field it states."""
@@ -228,9 +224,10 @@ class Measurement(Result):
 
 
 def incomparable(first: Measurement, second: Measurement) -> str:
-    """Why two measurements are not set side by side: they measure different Observables,
-    each definition shown. "" when they are of one question, whatever stage each is over."""
-    if first.observable.question() == second.observable.question():
+    """Why two measurements are not set side by side: the digests of their Observables
+    differ, each definition shown. "" when they are of one question, whatever stage each
+    is over."""
+    if first.observable_digest == second.observable_digest:
         return ""
     return (f"not compared, the two measure different things: {first.observable.words()}; "
             f"and {second.observable.words()}")
