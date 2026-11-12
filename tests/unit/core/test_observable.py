@@ -60,6 +60,28 @@ def test_one_question_measured_over_two_stages_shares_a_digest():
         property="rmsd", target="ligand", over="production").digest()
 
 
+def test_each_stages_own_first_frame_is_one_reference_state_in_a_digest():
+    first, second = (Observable(property="rmsd", target="ligand", over=stage,
+                                reference_state=StateRef(kind="stage_start", stage=stage))
+                     for stage in ("nvt", "production"))
+    assert first.digest() == second.digest()
+
+
+def test_the_ends_of_two_stages_are_two_reference_states_in_a_digest():
+    first, second = (Observable(property="rmsd", target="ligand", over="production",
+                                reference_state=StateRef(kind="stage_end", stage=stage))
+                     for stage in ("em", "nvt"))
+    assert first.digest() != second.digest()
+
+
+def test_a_measurement_recorded_with_another_digest_of_one_definition_compares():
+    from myrmidon.core.observable import Measurement, incomparable
+
+    observable = Observable(property="force_rmse", over="a")
+    recorded = Measurement(observable=observable, observable_digest="recorded otherwise")
+    assert incomparable(recorded, Measurement.of(observable)) == ""
+
+
 def test_observables_of_two_questions_differ_in_digest():
     assert Observable(property="rmsd", target="ligand").digest() != Observable(
         property="rmsf", target="ligand").digest()

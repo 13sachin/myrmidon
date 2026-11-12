@@ -116,9 +116,12 @@ class Observable(_Strict):
     def digest(self) -> str:
         """The SHA-256 of what is measured, whatever stage it is measured over: equal for
         two measurements of one question, which a comparison sets side by side, the stage
-        being what the comparison varies."""
-        body = json.dumps(self.model_dump(mode="json", exclude={"over"}), sort_keys=True,
-                          separators=(",", ":"))
+        being what the comparison varies. A reference state that is the measured stage's
+        own first frame is that, whichever stage it is."""
+        stated = self.model_dump(mode="json", exclude={"over"})
+        if self.reference_state is not None and self.reference_state.kind == "stage_start":
+            stated["reference_state"] = {"kind": "stage_start"}
+        body = json.dumps(stated, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(body.encode()).hexdigest()
 
     def words(self) -> str:
@@ -226,8 +229,9 @@ class Measurement(Result):
 def incomparable(first: Measurement, second: Measurement) -> str:
     """Why two measurements are not set side by side: the digests of their Observables
     differ, each definition shown. "" when they are of one question, whatever stage each
-    is over."""
-    if first.observable_digest == second.observable_digest:
+    is over. The digest is taken of each Observable as it stands, so a measurement recorded
+    with another digest of the same definition compares."""
+    if first.observable.digest() == second.observable.digest():
         return ""
     return (f"not compared, the two measure different things: {first.observable.words()}; "
             f"and {second.observable.words()}")
