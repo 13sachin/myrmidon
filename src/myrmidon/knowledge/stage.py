@@ -515,11 +515,10 @@ def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int
         return otherwise
     stage_templates = [t for t in templates_for(view, templates) if not t.auxiliary]
     stride = max(1, round(steps / int(count[0])))
-    multiple = math.lcm(*(t.sampling_multiple for t in stage_templates
-                          if t.sampling_multiple)) if any(
-        t.sampling_multiple for t in stage_templates) else 0
-    if multiple and stride > multiple:
-        stride = int(stride / multiple + 0.5) * multiple
+    multiple = math.lcm(*(t.sampling_multiple or 1 for t in stage_templates))
+    if stride > multiple:  # the nearer multiple, one dividing the steps first, the finer on a tie
+        below, above = stride // multiple * multiple, -(-stride // multiple) * multiple
+        stride = min((below, above), key=lambda m: (steps % m != 0, abs(m - stride)))
     own = [otherwise[0]] if otherwise else [
         int(f.default) for t in stage_templates for f in flattened(t, templates)[0].values()
         if f.from_stage == "sampling_steps" and f.default is not None]
@@ -643,7 +642,7 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
     _per_coupling_group(res)
     stride = next((k for k, f in params.items()
                    if f.from_stage == "sampling_steps" and k in res.values), None)
-    if stride is not None and quantities["steps"] and step:
+    if stride is not None and quantities["steps"] and step and view.get("kind") == "dynamics":
         every = _numbers(res.values[stride])
         res.frames = Frames.over(quantities["steps"] * step, every[0] * step if every else None)
         res.sampling = res.origin[stride]
@@ -1115,7 +1114,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     # the stage before it leaves, which its render reads
     later_facts = {k: v for k, v in facts.items() if k not in STARTING_STATE}
     compiled_values: dict[str, dict] = {}
-    frames: dict[str, Compiled] = {}  # stage -> the compile that states its frames
+    framed: dict[str, Compiled] = {}  # stage -> the compile that states its frames
     writes: dict[str, set[str] | None] = {}  # stage -> what its runs write; None: unknown
     for at, stage in enumerate(mandate.method.stages):
         view = stage.model_dump(mode="json")
@@ -1137,7 +1136,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             res = compile_stage(mandate, stage, template, templates=templates,
                                 methods=methods, facts=facts if at == 0 else later_facts)
             if res.frames is not None and not template.auxiliary:
-                frames.setdefault(stage.name, res)
+                framed.setdefault(stage.name, res)
             compiled_values.setdefault(stage.name, {}).update(res.values)
             forms, _ = flattened(template, templates)
             out.problems += [f"stage {stage.name}: {why}" for why in res.unbuildable.values()]
@@ -1177,8 +1176,8 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                 out.problems.append(f"deliverable {d.name}: {d.property} is read from the "
                                     f"run's {measured.reads}, and a {kind} stage ({d.over}) "
                                     f"writes none: measure it over a stage that does")
-            elif d.over in frames:
-                at = frames[d.over]
+            elif d.over in framed:
+                at = framed[d.over]
                 out.sampled[d.name] = Sampled(
                     reads=measured.reads, frames=at.frames, origin=at.sampling,
                     terms=list(measured.reader.terms) if measured.reader else [])

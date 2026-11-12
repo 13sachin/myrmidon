@@ -335,9 +335,11 @@ def test_a_coupled_run_is_booked_in_the_schedulers_steps():
     assert booked_minutes(booked) == 195
 
 
-#: coupled stages that state no sampling, or their own, and one whose frames a deliverable reads
+#: coupled stages that state no sampling, or their own; a deliverable reads the frames of the
+#: one measured, of the minimisation and of the single point
 STRIDED = Mandate.model_validate({"question": "q", "system": QMMM, "deliverables": [
-    {"name": "pose", "property": "rmsd", "target": "solute", "over": "measured"}],
+    {"name": name, "property": "rmsd", "target": "solute", "over": name}
+    for name in ("measured", "cool", "single")],
                                   "method": {"stages": [
     _qmmm_stage(name="cool", kind="minimize", ensemble=None),
     _qmmm_stage(name="stated", sampling_ps=0.0483776865),
@@ -460,14 +462,15 @@ def _measured_over(duration_ps: float) -> Mandate:
 
 
 # (the stage's length in ps, the steps between its frames): a hundredth of its 2 fs steps,
-# a whole multiple of 100 above 100 steps, never fewer frames than the template's 5000
-@pytest.mark.parametrize("duration_ps,stride", [(10, 50), (30, 200), (50, 300), (1000, 5000),
-                                                (2000, 5000)])
+# above 100 steps the nearer whole multiple of 100, one dividing the steps first, the finer
+# on a tie, never fewer frames than the template's 5000
+@pytest.mark.parametrize("duration_ps,stride", [(10, 50), (30, 100), (50, 200), (70, 300),
+                                                (1000, 5000), (2000, 5000)])
 def test_a_default_interval_divides_the_stage_and_never_thins_it(duration_ps, stride):
     assert _compiled(_measured_over(duration_ps), "md", {}).values["nstxout-compressed"] == stride
 
 
-def test_a_default_interval_above_the_templates_multiple_is_one_grompp_keeps():
+def test_grompp_moves_an_interval_off_the_templates_multiple_to_the_next_one_up():
     multiple = TemplateStore.builtin().get("gromacs.dynamics").sampling_multiple
     said = (FIXTURES / "gromacs" / "grompp_nstenergy_150.err").read_text()
     kept = int(re.search(r"changing nstenergy to (\d+)", said).group(1))
@@ -482,3 +485,13 @@ def test_a_coupled_stages_unstated_interval_is_the_methods_default(stage, origin
     res = compile_stage(STRIDED, stage, gromacs, templates=TemplateStore.builtin(),
                         methods=methods_for(STRIDED, MethodStore.builtin()))
     assert res.origin["nstxout"].partition(":")[0] == origin
+
+
+# a minimisation's frames are its optimiser's steps, a single point's its given frames: no
+# time between them to state
+@pytest.mark.parametrize("stage", ["cool", "single"])
+def test_a_coupled_stage_that_is_no_dynamics_states_no_frames_over_time(stage):
+    view = STRIDED.method.stage(stage).model_dump(mode="json")
+    (gromacs,) = templates_for(view, TemplateStore.builtin(), "gromacs")
+    assert compile_stage(STRIDED, stage, gromacs, templates=TemplateStore.builtin(),
+                         methods=methods_for(STRIDED, MethodStore.builtin())).frames is None

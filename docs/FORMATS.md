@@ -65,8 +65,10 @@ name → `kind`, `molecules`, `resnames`, `chains`, `resid`, `charge`), `method`
 `starts_from` (the stage whose collected run it continues: by default the one before it, an
 earlier one when stages branch, itself to extend a finished run), `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps`, `steps`, `restraints` (each
 `{target, atoms: all | heavy | backbone, k_kj_mol_nm2}`, a target written alone holding its
-heavy atoms), `sampling_ps` (unset on a stage whose trajectory or energy file a deliverable
-reads, the method's `default_frames_per_deliverable_stage` intervals over its length), and
+heavy atoms), `sampling_ps` (unset on a dynamics stage whose trajectory or energy file a
+deliverable reads, its length in the method's `default_frames_per_deliverable_stage` intervals,
+a whole multiple of what its engine holds an interval to, never coarser than the stage's own
+default), and
 optional `qm_region` (`components`, `charge`,
 `multiplicity`, `padding_nm`), `scan`, `converge`, `fit_mode` (what a
 `parameter_fit` moves: `both`, `charges` or `bonded`) and `parameters_from` (the parameter set
