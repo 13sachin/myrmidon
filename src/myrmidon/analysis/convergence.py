@@ -245,6 +245,7 @@ def series_settling(ctx: ToolContext, params) -> Settling:
         series=out,
         quantities=quantities,
         series_file=ctx.workspace.relpath(table),
+        frames=out[0].n_points,
         artifacts=[ArtifactRef.from_path(table, "data", root=ctx.workspace.root), *extracted],
         notes=warnings,
         available_series=list(columns),

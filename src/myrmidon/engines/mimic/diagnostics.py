@@ -13,6 +13,7 @@ RUN_FACTS = {
     "ion_temperature_control": ("ionic temperature control", ""),
     "md_steps_completed": ("MD steps completed", ""),
     "md_time_ps": ("simulated time", "ps"),
+    "temperature_steps": ("steps the ionic temperature is stated at", ""),
     "final_temperature_k": ("final ionic temperature", "K"),
     "tail_mean_temperature_k": ("mean ionic temperature over the last 10 % of steps", "K"),
     "mean_temperature_k": ("mean ionic temperature", "K"),
@@ -353,6 +354,7 @@ def cpmd_facts(text: str) -> dict:
             facts[key] = parsed[key]
     if series:
         temps = [step["temp_k"] for step in series]
+        facts["temperature_steps"] = len(temps)
         facts["final_temperature_k"] = temps[-1]
         tail = temps[-max(1, -(-len(temps) // 10)):]  # the last 10 %, at least one step
         facts["tail_mean_temperature_k"] = sum(tail) / len(tail)

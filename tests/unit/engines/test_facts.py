@@ -45,3 +45,18 @@ def test_a_logs_statement_of_a_property_is_the_quantity_its_reader_names(ws_ctx)
                            ADAPTER.observable_reader("thermodynamics")).quantities[0]
     assert (stated.name, stated.unit, set(stated.statistics)) == (
         "ionic temperature", "K", {"mean", "sd", "final"})
+
+
+def test_a_logs_statement_counts_the_steps_it_is_over(ws_ctx):
+    import shutil
+    from pathlib import Path
+
+    from myrmidon.engines.facts import log_statement
+    from myrmidon.engines.mimic.adapter import ADAPTER
+    from myrmidon.engines.mimic.diagnostics import parse_cpmd_series
+
+    log = ws_ctx.workspace.stage("run") / "cpmd.out"
+    shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
+    found = log_statement(ws_ctx, log, "thermodynamics",
+                          ADAPTER.observable_reader("thermodynamics"))
+    assert found.frames == len(parse_cpmd_series(log.read_text()))

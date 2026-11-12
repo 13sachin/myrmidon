@@ -120,6 +120,8 @@ class ObservableReader:
     unit: str = ""
     fields: Mapping[str, str] = field(default_factory=dict)
     facts: Callable[[Path], dict] | None = None
+    #: the fact that states how many steps of the log the statistics are over
+    count: str = ""
     #: whether the logs of a run's segments, one after another, state it as one log does: a
     #: slope over a step count each segment starts afresh does not
     over_segments: bool = True

@@ -120,6 +120,8 @@ def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None
     # of which its other facts (steps, time) state one segment's
     out.facts = {key: facts[key] for key in reader.fields.values()
                  if facts.get(key) is not None}
+    counted = facts.get(reader.count) if reader.count else None
+    out.frames = int(counted) if counted is not None else None
     out.quantities = Quantity.of(reader.quantity, reader.unit,
                                  **{stat: facts.get(key) for stat, key in reader.fields.items()})
     if out.ok and not out.quantities:

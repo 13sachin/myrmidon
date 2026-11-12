@@ -102,15 +102,17 @@ def _dipole_facts(log: Path) -> dict:
 OBSERVABLE_READERS = {
     "dipole": ObservableReader(
         reads="run_log", quantity="QM dipole magnitude", unit="D", facts=_dipole_facts,
+        count="dipole_steps",
         fields={"mean": "dipole_debye_mean", "sd": "dipole_debye_sd",
                 "final": "dipole_debye_last"}),
     "thermodynamics": ObservableReader(
         reads="run_log", quantity="ionic temperature", unit="K", facts=_log_facts,
+        count="temperature_steps",
         fields={"mean": "mean_temperature_k", "sd": "sd_temperature_k",
                 "final": "final_temperature_k"}),
     "energy_drift": ObservableReader(
         reads="run_log", quantity="conserved-energy drift", unit="Ha/ps", facts=_log_facts,
-        over_segments=False,
+        over_segments=False, count="temperature_steps",
         fields={"value": "eclassic_drift_ha_per_ps"}),
 }
 
