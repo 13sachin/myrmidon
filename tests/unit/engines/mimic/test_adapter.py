@@ -25,3 +25,10 @@ def test_a_mean_a_log_reader_names_is_a_fact_the_log_is_read_into(name):
 
 def test_a_property_no_log_states_has_no_reader():
     assert ADAPTER.observable_reader("rmsd") is None
+
+
+# (a property, whether segments' logs one after another state it as one log does)
+@pytest.mark.parametrize("name,joined", [("thermodynamics", True), ("dipole", True),
+                                         ("energy_drift", False)])
+def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
+    assert ADAPTER.observable_reader(name).over_segments is joined

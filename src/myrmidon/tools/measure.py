@@ -96,9 +96,8 @@ class MeasureParams(TrajParams):
     _wrote: list = PrivateAttr(default_factory=list)
     _refs: list = PrivateAttr(default_factory=list)
     _series: str = PrivateAttr(default="")
-    #: the Observable the call resolved to, and the frames the mandate states its stage holds
+    #: the Observable the call resolved to
     _observable: Observable | None = PrivateAttr(default=None)
-    _frames: int | None = PrivateAttr(default=None)
     _refusal: str = PrivateAttr(default="")
     #: what of the run the property is measured from, and the stage measured
     _reads: str = PrivateAttr(default="")
@@ -189,6 +188,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
                                         or k not in params.model_fields_set})
     said += [Finding(id="OBSERVABLE_NOTE", message=m) for m in resolved.notes]
     if observable.over:
+        out._reader = resolved.reader
         out = _on_run(ctx, out, resolved.reads, observable.over, what)
     out._said = [*said, *out._said]
     out._statistics = list(resolved.statistics)
@@ -309,7 +309,19 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
         else:
             update["edr"] = energy.path
     elif reads == "run_log":
-        update["log_file"] = over_segments("qm_log").path
+        if out._reader is None or out._reader.over_segments:
+            update["log_file"] = over_segments("qm_log").path
+        else:  # what one log states and several joined do not: the last segment's
+            try:
+                log = run.artifact("qm_log")
+            except StageRunError as exc:
+                return _refused(params, f"{what} is measured over stage {over}: {exc}")
+            update["log_file"], out._read = log.path, [log]
+            if len(run.files("qm_log")) > 1:
+                said.append(Finding(id="DELIVERABLE_LAST_SEGMENT", message=(
+                    f"{what} is read from the log of the last of stage {over}'s "
+                    f"{len(run.files('qm_log'))} segments: each segment's log counts its "
+                    "steps afresh, so it is not stated over them joined")))
     elif reads == "forces":
         try:
             forces = run.artifact("forces")
@@ -328,7 +340,6 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
     if out._refusal:
         return out
     held = out.model_copy(update=update)
-    held._frames = run.frames.count if run.frames is not None else None
     if run.runs > 1:
         said.append(Finding(
             id="DELIVERABLE_LATEST_RUN",
@@ -449,10 +460,10 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
         return obs
     observable = params._observable or Observable(property=params.property, over=params.stage)
     quantities = _asked(found.quantities, params._statistics)
-    frames = found.frames if found.frames is not None else params._frames
     obs.result = Measurement.of(
         observable, deliverable=params.deliverable or "", quantities=quantities,
-        file=found.series_file, inputs=list(params._read), frames=frames, data=found.data(),
+        file=found.series_file, inputs=list(params._read), frames=found.frames,
+        data=found.data(),
         selections={name: s["sha256"] for name, s in params._selections.items()},
         manifest=next((s["manifest"] for s in params._selections.values()), ""))
     if params.deliverable and quantities:

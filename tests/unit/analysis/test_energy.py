@@ -55,3 +55,8 @@ def test_a_term_is_stated_as_its_mean_and_its_drift(ws_ctx, engine, edr):
     stated = energy_statistics(ws_ctx, edr, ["Potential"]).quantities
     assert [(q.name, q.unit, set(q.statistics)) for q in stated] == [
         ("Potential", "kJ/mol", {"mean", "sd"}), ("Potential drift", "kJ/mol/ns", {"value"})]
+
+
+def test_a_terms_statistics_are_over_the_rows_the_file_holds(ws_ctx, engine, edr):
+    engine.answer("gromacs", "energy", writes={"-o": GMX / "energy_potential.xvg"})
+    assert energy_statistics(ws_ctx, edr, ["Potential"]).frames == 1002

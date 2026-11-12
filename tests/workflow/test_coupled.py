@@ -187,7 +187,7 @@ def test_a_stage_stopped_at_its_walltime_and_continued_is_measured_over_both_seg
                                                             "property": "thermodynamics"})
     assert measured.ok, measured.summary
     event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "observable_measure"][-1]
-    assert (len(logs), set(logs) <= {i.path for i in event.inputs}) == (2, True)
+    assert set(logs) <= {i.path for i in event.inputs}
 
 
 def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):

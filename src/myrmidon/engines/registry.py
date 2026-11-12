@@ -15,6 +15,19 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
+from myrmidon.core.stage_run import declare_role
+
+# the roles of a run every tool asks for, by how the engines' collectors record them: the
+# compressed trajectory to measure on, the one that carries forces, a coupled run's main
+# program's log before its partner's, the run input and topology it was submitted on
+declare_role("trajectory", "outputs", ("trajectory",), ".xtc")
+declare_role("forces", "outputs", ("trajectory",), ".trr")
+declare_role("energy", "outputs", ("energy",))
+declare_role("log", "outputs", ("qm_log", "fm_log", "log"))
+declare_role("structure", "outputs", ("structure",))
+declare_role("run_input", "inputs", ("tpr",))
+declare_role("topology", "inputs", ("topology",))
+
 #: an engine -> the module holding its ``ADAPTER``; a coupled run's main program comes before
 #: its partner, so the run's account is read from the main program's log
 _ADAPTERS = {
@@ -107,6 +120,9 @@ class ObservableReader:
     unit: str = ""
     fields: Mapping[str, str] = field(default_factory=dict)
     facts: Callable[[Path], dict] | None = None
+    #: whether the logs of a run's segments, one after another, state it as one log does: a
+    #: slope over a step count each segment starts afresh does not
+    over_segments: bool = True
 
 
 @dataclass

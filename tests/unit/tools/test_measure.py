@@ -14,6 +14,7 @@ from tests.conftest import (
 from myrmidon.analysis.selection import index_selection
 from myrmidon.core.mandate import pinned_selection
 from myrmidon.core.tool import REGISTRY
+from myrmidon.observables.registry import OBSERVABLES
 from myrmidon.tools.measure import MeasureParams
 
 GMX = Path(__file__).parents[2] / "fixtures" / "gromacs"
@@ -245,8 +246,7 @@ def _measured_by_stub(name):
         property=name, structure="s", trajectory="t", edr="e", data="d", log_file="l"))
 
 
-@pytest.mark.parametrize("name", list(__import__("myrmidon.observables.registry", fromlist=[
-    "OBSERVABLES"]).OBSERVABLES))
+@pytest.mark.parametrize("name", list(OBSERVABLES))
 def test_a_measuring_observation_states_no_undeclared_field(every_extractor_stubbed, name):
     assert _measured_by_stub(name).model_extra == {}
 
@@ -263,5 +263,7 @@ def test_the_boundary_selections_of_the_latest_qm_region_are_counted(ws_ctx):
 
     ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="qm_region", params={
         "selections": ["add resname is LIG", "add-bound resid is 5 and name is CA"]}))
-    obs = REGISTRY.call("observable_measure", ws_ctx, {"property": "boundary_bonds"})
-    assert obs.result.quantities[0].statistics == {"value": 1}
+    from myrmidon.tools.measure import _measure_region
+
+    found = _measure_region(ws_ctx, MeasureParams(property="boundary_bonds"))
+    assert found.quantities[0].statistics == {"value": 1}

@@ -138,6 +138,7 @@ def series_statistics(ctx: ToolContext, xvg, wanted: list[str], command: list[st
         command=command,
         artifacts=[ArtifactRef.from_path(xvg, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(xvg),
+        frames=int(len(time_ps)),
         quantities=quantities,
         terms=terms,
         time_span_ps=span,

@@ -4,8 +4,8 @@ A stage runs as one segment, or as several when a run stopped at its walltime is
 or a finished one is extended. A :class:`StageRun` is the latest collected run of a stage as
 the ledger holds it: its segments in order, each with what it was submitted on and what it
 wrote, and the file of a role (:data:`ROLES`) that run left, held to the bytes the ledger
-recorded. It holds facts and writes nothing; one file for a role over every segment is
-analysis/segments.py's.
+recorded. Which files a role names is the engines' to declare. It holds facts and writes
+nothing; one file for a role over every segment is analysis/segments.py's.
 """
 
 from __future__ import annotations
@@ -17,19 +17,18 @@ from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.lineage import stage_left, stage_run, stage_segments
 from myrmidon.core.mandate import read_mandate
 
-#: what an engine calls the account its run writes, in the order a run's are read
-LOG_ROLES = ("qm_log", "fm_log", "log")
 #: a role of a run -> (where it stands: what the run wrote or what it was submitted on, the
-#: roles the ledger records it under, the suffix preferred among several)
-ROLES: dict[str, tuple[str, tuple[str, ...], str]] = {
-    "trajectory": ("outputs", ("trajectory",), ".xtc"),
-    "forces": ("outputs", ("trajectory",), ".trr"),
-    "energy": ("outputs", ("energy",), ""),
-    "log": ("outputs", LOG_ROLES, ""),
-    "structure": ("outputs", ("structure",), ""),
-    "run_input": ("inputs", ("tpr",), ""),
-    "topology": ("inputs", ("topology",), ""),
-}
+#: roles the ledger records it under in the order they are read, the suffix preferred among
+#: several); the engines declare them (:func:`declare_role`), and a role none declares is
+#: the ledger's own
+ROLES: dict[str, tuple[str, tuple[str, ...], str]] = {}
+
+
+def declare_role(role: str, where: str, recorded: tuple[str, ...], prefer: str = "") -> None:
+    """Say which files of a run are its ``role``: among what it wrote (``outputs``) or was
+    submitted on (``inputs``), under the ledger roles ``recorded``, the one ending in
+    ``prefer`` first."""
+    ROLES[role] = (where, recorded, prefer)
 
 
 class StageRunError(ValueError):

@@ -110,6 +110,7 @@ OBSERVABLE_READERS = {
                 "final": "final_temperature_k"}),
     "energy_drift": ObservableReader(
         reads="run_log", quantity="conserved-energy drift", unit="Ha/ps", facts=_log_facts,
+        over_segments=False,
         fields={"value": "eclassic_drift_ha_per_ps"}),
 }
 

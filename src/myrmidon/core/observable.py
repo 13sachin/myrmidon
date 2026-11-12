@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -155,15 +155,13 @@ class Extracted(_Strict):
     artifacts: list[ArtifactRef] = Field(default_factory=list)
     command: list[str] | None = None
     log_tail: str | None = None
-    #: how many frames of a trajectory the quantities are over, where it read one
+    #: how many frames of a trajectory, or rows of a series, the quantities are over
     frames: int | None = None
-    #: the fields of its own a model is not shown: kept for the record alone
-    HIDDEN: ClassVar[frozenset[str]] = frozenset()
 
     def data(self) -> dict:
         """The fields the metric declares of its own that state something, as a model reads
         them beside the quantities."""
-        own = set(type(self).model_fields) - set(Extracted.model_fields) - self.HIDDEN
+        own = set(type(self).model_fields) - set(Extracted.model_fields)
         dump = self.model_dump(mode="json", include=own, exclude_none=True)
         return {k: v for k, v in dump.items() if v not in ([], {}, "")}
 

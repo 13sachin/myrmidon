@@ -406,13 +406,19 @@ def key_outputs(events, staged) -> dict[str, dict[str, str]]:
     return out
 
 
+def measured_of(ev) -> dict:
+    """What a measuring event states: its typed measurement's view, or, for an event written
+    before results were typed, the view it recorded."""
+    return ev.result.measured() if ev.result is not None else ev.measured
+
+
 def deliverable_measurement(d, events, digests, since):
     """The latest ledger event that measured deliverable ``d`` under an approved revision of
     the mandate, as it states it; for a deliverable stated as a call of its own, the latest
     successful call of its tool since the first approval. None when nothing measured it."""
     found = [ev for ev in events if ev.ok and ev.kind == "call"
              and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs
-             and (ev.measured.get("deliverable") == d.name and ev.mandate in digests
+             and (measured_of(ev).get("deliverable") == d.name and ev.mandate in digests
                   if d.property else ev.tool == d.tool
                   and since is not None and ev.timestamp >= since)]
     return found[-1] if found else None
@@ -430,16 +436,17 @@ def deliverable_record(d, ev, parameters_from: str = "") -> dict:
     that stage runs on, what measured it — the quantities, the digest of the Observable they
     are of and the frames they are over — and the atoms each side named resolved to: the
     selection file's SHA-256 under ``of``, the manifest they were resolved in."""
-    selections = ev.measured.get("selections", {}) if ev is not None else {}
+    stated = measured_of(ev) if ev is not None else {}
+    selections = stated.get("selections", {})
     return {"property": d.property, "stage": d.over, "parameters_from": parameters_from,
             "measured": ev is not None,
             "synthetic": ev is not None and ev.synthetic,
             "event": ev.event_id if ev is not None else "",
-            "file": ev.measured.get("file", "") if ev is not None else "",
-            "quantities": ev.measured.get("quantities", []) if ev is not None else [],
+            "file": stated.get("file", "") if ev is not None else "",
+            "quantities": stated.get("quantities", []) if ev is not None else [],
             # the definition measured and the frames it is over, where the event states them
-            **({k: ev.measured[k] for k in ("observable_digest", "frames")
-                if k in ev.measured} if ev is not None else {}),
+            **({k: stated[k] for k in ("observable_digest", "frames")
+                if k in stated} if ev is not None else {}),
             **({"of": {name: s["sha256"] for name, s in selections.items()},
                 "manifest": next(iter(selections.values()))["manifest"]} if selections else {})}
 
@@ -460,7 +467,8 @@ def deliverable_rows(mandate, events, digests, since) -> tuple[list[str], list, 
         source = parameter_source(mandate, d)
         record[d.name] = deliverable_record(d, ev, source)
         over = (d.over or "—") + (f", parameters from {source}" if source else "")
-        quantities = ev.measured.get("quantities", []) if ev is not None else []
+        stated = measured_of(ev) if ev is not None else {}
+        quantities = stated.get("quantities", [])
         if ev is None or not quantities:
             lines.append(f"| {d.name} | {over} | "
                          f"{'NOT measured' if ev is None else 'made by its own call'} | |")
@@ -471,7 +479,7 @@ def deliverable_rows(mandate, events, digests, since) -> tuple[list[str], list, 
             lines.append(f"| {name} | {over} | {said} | {q['unit']} |")
             values += [ReportValue(step=f"deliverable:{d.name}", label=k, value=v,
                                    unit=q["unit"], quantity=q["name"], event=ev.event_id,
-                                   file=ev.measured.get("file", ""))
+                                   file=stated.get("file", ""))
                        for k, v in q["statistics"].items()]
     return lines, values, record
 

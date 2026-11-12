@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from tests.conftest import planted_segments
 
+import myrmidon.engines.registry  # noqa: F401 — the engines declare a run's roles
 from myrmidon.core.stage_run import Frames, Segment, StageRun, StageRunError
 
 
