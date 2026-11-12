@@ -58,3 +58,20 @@ def test_two_observables_of_one_question_share_a_digest():
 def test_observables_of_two_questions_differ_in_digest():
     assert Observable(property="rmsd", target="ligand").digest() != Observable(
         property="rmsf", target="ligand").digest()
+
+
+# (the second measurement's Observable, whether it compares with a force error over stage a):
+# one question over another stage compares; another property or other atoms does not
+COMPARED = [
+    ({"property": "force_rmse", "over": "b"}, True),
+    ({"property": "rmsd", "over": "a"}, False),
+    ({"property": "force_rmse", "over": "a", "target": "ligand"}, False),
+]
+
+
+@pytest.mark.parametrize("other,compares", COMPARED)
+def test_two_measurements_compare_when_they_are_of_one_question(other, compares):
+    from myrmidon.core.observable import Measurement, incomparable
+
+    first = Measurement.of(Observable(property="force_rmse", over="a"))
+    assert (incomparable(first, Measurement.of(Observable(**other))) == "") is compares

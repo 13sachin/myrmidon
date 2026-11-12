@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.observable import Measurement, incomparable
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.registry import FitReaders, fit_adapter
@@ -392,6 +393,7 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
     import numpy as np
 
     forces: dict[str, dict] = {}
+    measured: dict[str, Measurement] = {}
     for ev in events:
         if (measured_property(ev.params) not in ("force_rmse", "qm_forces")
                 or ev.kind != "call" or not ev.ok):
@@ -401,9 +403,21 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
         if path is None:
             continue
         data = json.loads(path.read_text())
-        forces[data.get("label") or ev.params.get("topology", "")] = {
-            **data, "topology": ev.params.get("topology"), "event": ev.event_id,
-            "file": a.path}
+        label = data.get("label") or ev.params.get("topology", "")
+        forces[label] = {**data, "topology": ev.params.get("topology"), "event": ev.event_id,
+                         "file": a.path}
+        measured.pop(label, None)
+        if isinstance(ev.result, Measurement):
+            measured[label] = ev.result
+    # one table holds measurements of one question: a topology measured as another
+    # Observable than the first is named with both definitions, and left out of it
+    refused = []
+    first = next(iter(measured.values()), None)
+    for label, measurement in measured.items():
+        why = incomparable(first, measurement)
+        if why:
+            refused.append({"topology": label, "event": forces.pop(label)["event"],
+                            "why": why})
     geometry = []
     for ev in events:
         if (ev.kind != "call" or not ev.ok or measured_property(ev.params) != "pair_distance"
@@ -430,7 +444,8 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
          "frames": _scan_of(ev.params.get("stage"), mandate), "event": ev.event_id}
         for ev in events if ev.kind == "call" and ev.ok and ev.tool == "stage_run"
         and _scan_of(ev.params.get("stage"), mandate)]
-    return {"forces": forces, "geometry": geometry, "minimisations": minimisations}
+    return {"forces": forces, "geometry": geometry, "minimisations": minimisations,
+            "not_compared": refused}
 
 
 def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
@@ -681,6 +696,7 @@ def render_fit_report(data: dict, max_rows: int = 40) -> str:
             table = _readers().force_type_table(fr)
             if table:
                 L += ["", "per atom type:", "", "```", table, "```"]
+            L += ["", *(f"{r['topology']}: {r['why']}" for r in cmp.get("not_compared") or [])]
             for n, b in fr.items():
                 if b.get("outliers"):
                     L += ["", f"{n} outliers (RMSE above 3× the median atom's):", ""]

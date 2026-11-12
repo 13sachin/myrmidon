@@ -75,3 +75,46 @@ def test_charge_and_bonded_diff():
     assert b["n_at_floor"] == 1 and b["changed_by_section"] == {"bonds": 1, "dihedrals": 1}
 
 
+
+
+def _force_events(ws_ctx, observables):
+    """A force comparison measured for each (label, Observable), each its data file."""
+    import json
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.observable import Measurement
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    events = []
+    for label, observable in observables:
+        path = ws.stage("analysis") / f"{label}_force_compare.json"
+        path.write_text(json.dumps({"label": label, "rmse": 0.01, "ref_rms": 0.05}))
+        events.append(ProvenanceEvent(
+            tool="observable_measure", params={"property": "force_rmse", "topology": label},
+            outputs=[ArtifactRef.from_path(path, "data", root=ws.root)],
+            result=Measurement.of(observable)))
+    return events
+
+
+def test_topologies_measured_as_one_observable_are_compared(ws_ctx):
+    from myrmidon.core.observable import Observable
+    from myrmidon.orchestration.fit_report import _comparison_block
+
+    events = _force_events(ws_ctx, [
+        ("stock", Observable(property="force_rmse", over="rerun_stock")),
+        ("fitted", Observable(property="force_rmse", over="rerun_fitted"))])
+    block = _comparison_block(ws_ctx.workspace.root, events)
+    assert (set(block["forces"]), block["not_compared"]) == ({"stock", "fitted"}, [])
+
+
+def test_a_topology_measured_as_another_observable_is_left_out_and_named(ws_ctx):
+    from myrmidon.core.observable import Observable
+    from myrmidon.orchestration.fit_report import _comparison_block
+
+    events = _force_events(ws_ctx, [
+        ("stock", Observable(property="force_rmse", over="rerun_stock")),
+        ("fitted", Observable(property="force_rmse", over="rerun_fitted", target="ligand"))])
+    block = _comparison_block(ws_ctx.workspace.root, events)
+    assert (set(block["forces"]), [r["topology"] for r in block["not_compared"]]) == (
+        {"stock"}, ["fitted"])

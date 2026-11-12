@@ -119,6 +119,17 @@ class Observable(_Strict):
         body = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(body.encode()).hexdigest()
 
+    def question(self) -> str:
+        """The digest of what is measured, whatever stage it is measured over: what two
+        measurements a comparison sets side by side must share, the stage being what the
+        comparison varies."""
+        return self.model_copy(update={"over": ""}).digest()
+
+    def words(self) -> str:
+        """The definition as a line, each field it states."""
+        stated = self.model_dump(mode="json", exclude_defaults=True)
+        return ", ".join(f"{k} {v!r}" for k, v in stated.items())
+
 
 class Quantity(_Strict):
     """One number a measurement states, with its unit, its statistics and the series file
@@ -214,3 +225,12 @@ class Measurement(Result):
                 "observable_digest": self.observable_digest,
                 **({"deliverable": self.deliverable} if self.deliverable else {}),
                 **({"frames": self.frames} if self.frames is not None else {})}
+
+
+def incomparable(first: Measurement, second: Measurement) -> str:
+    """Why two measurements are not set side by side: they measure different Observables,
+    each definition shown. "" when they are of one question, whatever stage each is over."""
+    if first.observable.question() == second.observable.question():
+        return ""
+    return (f"not compared, the two measure different things: {first.observable.words()}; "
+            f"and {second.observable.words()}")

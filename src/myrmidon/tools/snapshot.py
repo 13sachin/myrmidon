@@ -84,7 +84,7 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
     if params.targets_a:
         if not (params.coords and params.pair):
             return Observation(ok=False, summary="displacing needs coords, a pair and targets_a")
-        return displaced_structures(ctx, params)
+        return _observed(displaced_structures(ctx, params))
     if params.stage and not params.trajectory:
         return Observation(ok=False, summary=f"no collected run of stage {params.stage} wrote a "
                            "trajectory: run and collect it first")
@@ -100,10 +100,16 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
         return Observation(ok=False, summary="a target temperature picks from a coupled run's "
                            "own temperatures, and this run wrote none")
     else:
-        obs = picked_frames(ctx, params)
+        obs = _observed(picked_frames(ctx, params))
     if obs.ok:  # the record a report reads of what was picked
         record = ctx.workspace.stage(params.output_stage) / "snapshots.json"
         record.write_text(json.dumps(obs.frames, indent=1) + "\n")
         obs.artifacts = [*obs.artifacts, ArtifactRef.from_path(record, "snapshot",
                                                                root=ctx.workspace.root)]
     return obs
+
+
+def _observed(found) -> Observation:
+    """What a pick or a displacement found, as the tool's observation."""
+    return Observation(ok=found.ok, summary=found.summary, artifacts=found.artifacts,
+                       **found.stated())
