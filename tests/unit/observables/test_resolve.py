@@ -139,7 +139,7 @@ def test_a_property_the_engine_running_the_stage_states_none_of_is_unmeasurable(
                   ensemble="NVE", duration_ps=1)
     mandate = Mandate(question="q", method=Method(stages=[stage]))
     out = resolve(Observable(property=prop, over="md"), mandate, None, {})
-    assert bool(out.problems) == refused
+    assert len(out.problems) == int(refused)
 
 
 def _stages() -> Mandate:

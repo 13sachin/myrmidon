@@ -24,9 +24,10 @@ parameters:
       same steps and a snapshot can be cut from both at once
   default_frames_per_deliverable_stage:
     value: 100
-    rationale: a stage a trajectory or energy deliverable is measured over and that states no
-      sampling_ps is divided into this many intervals, a frame written at the start and at the
-      end of each; enough frames that a mean and a spread come from the run, not its two ends
+    rationale: a dynamics stage a trajectory or energy deliverable is measured over and that
+      states no sampling_ps is divided into this many intervals, a frame written at the start
+      and at the end of each, unless it writes more frames without the deliverable; enough
+      frames that a mean and a spread come from the run, not its two ends
 sources:
 - kind: doi
   text: Olsen et al., J. Chem. Theory Comput. 15, 3810 (2019) — MiMiC, the multiscale coupling

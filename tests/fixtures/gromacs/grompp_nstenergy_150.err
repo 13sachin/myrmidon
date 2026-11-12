@@ -1,0 +1,6 @@
+WARNING 1 [file m150.mdp]:
+  nstenergy should be a multiple of nstcalcenergy, changing nstenergy to 200
+
+Fatal error:
+Too many warnings (1).
+If you are sure all warnings are harmless, use the -maxwarn option.

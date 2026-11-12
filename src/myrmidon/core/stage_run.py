@@ -15,7 +15,6 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.lineage import stage_left, stage_run, stage_segments
-from myrmidon.core.mandate import read_mandate
 
 #: a role of a run -> (where it stands: what the run wrote or what it was submitted on, the
 #: roles the ledger records it under in the order they are read, the suffix preferred among
@@ -81,9 +80,6 @@ class StageRun:
     segments: tuple[Segment, ...]
     #: how many collected runs of the stage there are, a continued one counted once
     runs: int = 1
-    #: the length and the sampling interval the mandate states of the stage, where it does
-    length_ps: float | None = None
-    sampling_ps: float | None = None
 
     @classmethod
     def of(cls, ws, stage: str) -> StageRun:
@@ -110,11 +106,7 @@ class StageRun:
 
     @classmethod
     def _stated(cls, ws, stage: str, segments: tuple[Segment, ...], runs: int) -> StageRun:
-        mandate = read_mandate(ws)
-        stated = mandate.method.stage(stage) if mandate is not None else None
-        return cls(stage=stage, root=Path(ws.root), segments=segments, runs=runs,
-                   length_ps=stated.duration_ps if stated is not None else None,
-                   sampling_ps=stated.sampling_ps if stated is not None else None)
+        return cls(stage=stage, root=Path(ws.root), segments=segments, runs=runs)
 
     def file(self, role: str) -> ArtifactRef | None:
         """The file of ``role`` the run's last segment holds, as recorded; None for none."""
@@ -146,13 +138,3 @@ class StageRun:
         if found is None:
             raise StageRunError(f"the run of stage {self.stage} left no {role}")
         return self.verified(found)
-
-    @property
-    def frames(self) -> Frames | None:
-        """The frames the run holds where the mandate states the stage's length and its
-        sampling interval: one at the start and one each interval, over the length and
-        every extension a segment was submitted with. None where either is unstated."""
-        if not self.length_ps:
-            return None
-        return Frames.over(self.length_ps + sum(float(s.params.get("extend_ps") or 0)
-                                                for s in self.segments), self.sampling_ps)

@@ -9,6 +9,9 @@ title: The GROMACS half of a MiMiC QM/MM stage
 applicability: The MM side of any coupled stage; CPMD integrates and thermostats the whole
   system, GROMACS supplies the MM forces.
 writes: [trajectory, energy]
+# nstenergy above nstcalcenergy (100) must be a multiple of it, or grompp warns and changes it
+# (the mdp options, nstenergy; tests/fixtures/gromacs/grompp_nstenergy_150.err)
+sampling_multiple: 100
 parameters:
   integrator: {value: mimic, source: 0}
   nsteps:

@@ -170,6 +170,9 @@ class Template(BaseModel):
     #: what a run of the stage writes of what a measurement reads (its trajectory, its energy
     #: file); unstated, what it writes is not known here and nothing is refused for it
     writes: list[Literal["trajectory", "energy"]] | None = None
+    #: the steps a stage's interval between frames, where a default sets it above them, is
+    #: a whole multiple of, so the engine keeps the interval as compiled
+    sampling_multiple: int | None = Field(default=None, gt=0)
     parameters: dict[str, Form] = Field(default_factory=dict)
     sources: list[Source] = Field(min_length=1)
     pitfalls: list[str] = Field(default_factory=list)  # finding ids that bite this
@@ -490,23 +493,39 @@ def measured_reads(mandate: Mandate, stage_name: str | None) -> set[str]:
             if d.over == stage.name and d.property in OBSERVABLES}
 
 
-def default_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int | None
-                     ) -> tuple[int, str] | None:
-    """(the steps between two frames, its origin) of a stage that states no sampling_ps and
-    whose trajectory or energy file a deliverable reads: its length divided into the
-    method's :data:`DEFAULT_FRAMES` intervals, a whole number of steps and at least one;
-    None for any other stage, or where no method states the count."""
-    if view.get("sampling_ps") or not steps \
-            or not measured_reads(mandate, view.get("name")) & set(SAMPLED):
-        return None
-    regime = view.get("regime", "mm")
-    for role in ("mm",) if regime == "mm" else ("coupling", "mm"):
-        found = methods.values.get(role, {}).get(DEFAULT_FRAMES)
-        if found is not None:
-            count, source = found
-            return (max(1, round(steps / int(count))),
-                    f"default:{source.removeprefix('method:')}.{DEFAULT_FRAMES}")
-    return None
+def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int | None,
+                      templates: TemplateStore) -> tuple[int, str] | None:
+    """(the steps between two frames, its origin) of a stage that states no sampling_ps,
+    where a default other than its templates' own sets them: a coupled stage's, the
+    coupling method's by kind; a dynamics stage whose trajectory or energy file a
+    deliverable reads, its length divided into the method's :data:`DEFAULT_FRAMES`
+    intervals, a whole number of steps, at least one, and a multiple of what its templates
+    hold an interval above it to — unless the stage's default without the deliverable
+    writes as many frames or more. None where the templates' own defaults hold."""
+    regime, kind = view.get("regime", "mm"), str(view.get("kind"))
+    by_kind = methods.values.get("coupling", {}).get("default_sampling_steps")
+    otherwise = None if regime == "mm" or by_kind is None or by_kind[0].get(kind) is None \
+        else (by_kind[0][kind], f"default:{by_kind[1].removeprefix('method:')}"
+              ".default_sampling_steps")
+    if kind != "dynamics" or not steps:
+        return otherwise
+    count = next((found for role in (("mm",) if regime == "mm" else ("coupling", "mm"))
+                  if (found := methods.values.get(role, {}).get(DEFAULT_FRAMES))), None)
+    if count is None or not measured_reads(mandate, view.get("name")) & set(SAMPLED):
+        return otherwise
+    stage_templates = [t for t in templates_for(view, templates) if not t.auxiliary]
+    stride = max(1, round(steps / int(count[0])))
+    multiple = math.lcm(*(t.sampling_multiple for t in stage_templates
+                          if t.sampling_multiple)) if any(
+        t.sampling_multiple for t in stage_templates) else 0
+    if multiple and stride > multiple:
+        stride = int(stride / multiple + 0.5) * multiple
+    own = [otherwise[0]] if otherwise else [
+        int(f.default) for t in stage_templates for f in flattened(t, templates)[0].values()
+        if f.from_stage == "sampling_steps" and f.default is not None]
+    if own and min(own) <= stride:  # the deliverable never thins what the stage writes
+        return otherwise
+    return stride, f"default:{count[1].removeprefix('method:')}.{DEFAULT_FRAMES}"
 
 
 def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Template, *,
@@ -527,14 +546,9 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
     step = methods.step_ps(view.get("regime", "mm"))
     quantities = derived(view, mandate, step, facts)
     origin_of: dict[str, str] = {}
-    if quantities["sampling_steps"] is None and (
-            by_default := default_sampling(mandate, view, methods, quantities["steps"])):
+    if quantities["sampling_steps"] is None and (by_default := unstated_sampling(
+            mandate, view, methods, quantities["steps"], templates)):
         quantities["sampling_steps"], origin_of["sampling_steps"] = by_default
-    if quantities["sampling_steps"] is None and view.get("regime", "mm") != "mm":
-        # a coupled stage's stride, the method's by kind
-        by_kind = methods.values.get("coupling", {}).get("default_sampling_steps")
-        if by_kind is not None:
-            quantities["sampling_steps"] = by_kind[0].get(str(view.get("kind")))
     res = Compiled(inputset=template.id, version=template.version, renders=template.renders,
                    method=", ".join(m.ref for m in methods.specs.values()) or None,
                    sources=sources)
@@ -1115,7 +1129,9 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                 lines.append("no engine template tells this stage: its own tool runs it")
             continue
         runs = [t for t in found if not t.auxiliary]
-        writes[stage.name] = (None if not runs or any(t.writes is None for t in runs)
+        # a scan runs as a batch its engine assembles, which writes what the batch does
+        writes[stage.name] = (None if not runs or stage.scan is not None
+                              or any(t.writes is None for t in runs)
                               else {w for t in runs for w in t.writes})
         for template in found:
             res = compile_stage(mandate, stage, template, templates=templates,

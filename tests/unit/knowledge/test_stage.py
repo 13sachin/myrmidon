@@ -1,3 +1,4 @@
+import re
 import shutil
 from pathlib import Path
 
@@ -369,10 +370,14 @@ def test_both_engines_write_a_coupled_stage_at_one_stride(stage, stride):
 
 
 #: 10 ps stages: one a trajectory deliverable reads, one an energy deliverable reads, one
-#: stating its sampling, one no deliverable reads, one only a log deliverable reads
+#: stating its sampling, one no deliverable reads, one only a log deliverable reads; a
+#: minimisation, and one of several frames
 MEASURED = Mandate.model_validate({
     "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-    "method": {"stages": [{"name": "em", "kind": "minimize"}, *(
+    "method": {"stages": [
+        {"name": "em", "kind": "minimize"},
+        {"name": "emf", "kind": "minimize", "scan": {"parameter": "frames", "values": [0, 5]}},
+        *(
         {"name": name, "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
          "duration_ps": 10, **({"sampling_ps": 2} if name == "stated" else {})}
         for name in ("nvt", "energy", "stated", "unread", "logged"))]},
@@ -420,14 +425,16 @@ def test_a_deliverable_is_approved_with_the_frames_its_stage_writes_for_it(name,
 
 
 # (the property, the stage it is measured over, whether the stage cannot yield it): a
-# minimisation writes energies and no trajectory
+# minimisation writes energies and no trajectory; one of several frames writes what its
+# batch does
 @pytest.mark.parametrize("prop,over,refused", [
-    ("rmsd", "em", True), ("rmsd", "nvt", False), ("thermodynamics", "em", False)])
+    ("rmsd", "em", True), ("rmsd", "nvt", False), ("thermodynamics", "em", False),
+    ("rmsd", "emf", False)])
 def test_a_deliverable_its_stage_writes_nothing_for_is_refused_before_approval(prop, over,
                                                                               refused):
     mandate = Mandate.model_validate({**MEASURED.model_dump(), "deliverables": [
         {"name": "d", "property": prop, "target": "protein", "over": over}]})
-    assert bool(_mandate_compiled(mandate).problems) == refused
+    assert len(_mandate_compiled(mandate).problems) == int(refused)
 
 
 # (what the stage writes, how the approval line states it)
@@ -441,3 +448,37 @@ def test_a_deliverable_its_stage_writes_nothing_for_is_refused_before_approval(p
 def test_what_a_stage_writes_for_a_deliverable_reads_as_its_frames_and_their_spacing(sampled,
                                                                                     words):
     assert sampled.words() == words
+
+
+def _measured_over(duration_ps: float) -> Mandate:
+    return Mandate.model_validate({
+        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
+        "method": {"stages": [{"name": "md", "kind": "dynamics", "ensemble": "NVT",
+                               "temperature_k": 300, "duration_ps": duration_ps}]},
+        "deliverables": [{"name": "pose", "property": "rmsd", "target": "protein",
+                          "over": "md"}]})
+
+
+# (the stage's length in ps, the steps between its frames): a hundredth of its 2 fs steps,
+# a whole multiple of 100 above 100 steps, never fewer frames than the template's 5000
+@pytest.mark.parametrize("duration_ps,stride", [(10, 50), (30, 200), (50, 300), (1000, 5000),
+                                                (2000, 5000)])
+def test_a_default_interval_divides_the_stage_and_never_thins_it(duration_ps, stride):
+    assert _compiled(_measured_over(duration_ps), "md", {}).values["nstxout-compressed"] == stride
+
+
+def test_a_default_interval_above_the_templates_multiple_is_one_grompp_keeps():
+    multiple = TemplateStore.builtin().get("gromacs.dynamics").sampling_multiple
+    said = (FIXTURES / "gromacs" / "grompp_nstenergy_150.err").read_text()
+    kept = int(re.search(r"changing nstenergy to (\d+)", said).group(1))
+    assert kept == -(-150 // multiple) * multiple  # grompp takes the next multiple up
+
+
+# (the coupled stage, where its interval came from): the method's by kind, or its own
+@pytest.mark.parametrize("stage,origin", [("prod", "default"), ("stated", "stage")])
+def test_a_coupled_stages_unstated_interval_is_the_methods_default(stage, origin):
+    view = STRIDED.method.stage(stage).model_dump(mode="json")
+    (gromacs,) = templates_for(view, TemplateStore.builtin(), "gromacs")
+    res = compile_stage(STRIDED, stage, gromacs, templates=TemplateStore.builtin(),
+                        methods=methods_for(STRIDED, MethodStore.builtin()))
+    assert res.origin["nstxout"].partition(":")[0] == origin

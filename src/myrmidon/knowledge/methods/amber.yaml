@@ -26,9 +26,10 @@ parameters:
     source: 3
   default_frames_per_deliverable_stage:
     value: 100
-    rationale: a stage a trajectory or energy deliverable is measured over and that states no
-      sampling_ps is divided into this many intervals, a frame written at the start and at the
-      end of each; enough frames that a mean and a spread come from the run, not its two ends
+    rationale: a dynamics stage a trajectory or energy deliverable is measured over and that
+      states no sampling_ps is divided into this many intervals, a frame written at the start
+      and at the end of each, unless it writes more frames without the deliverable; enough
+      frames that a mean and a spread come from the run, not its two ends
 sources:
 - kind: doi
   text: Lindorff-Larsen et al., Proteins 78, 1950 (2010) — amber99sb-ildn, parameterised with
