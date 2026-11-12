@@ -90,7 +90,8 @@ def plan_show(
         typer.echo(mandates.render(mandate,
                                    booked_under_mandates(ws, mandates.approved_digests(ws)),
                                    comp.lines, comp.priced, comp.measured, detail=detail,
-                                   core_h={n: p.core_h for n, p in comp.prices.items()}))
+                                   core_h={n: p.core_h for n, p in comp.prices.items()},
+                                   sampled=comp.sampled_words()))
     typer.echo("")
     typer.echo("TRACE")
     for line in trace_lines(ws.ledger.events()) or ["(nothing has run)"]:

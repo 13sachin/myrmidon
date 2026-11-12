@@ -8,6 +8,7 @@ ensembles: [NVE, NVT]
 title: The GROMACS half of a MiMiC QM/MM stage
 applicability: The MM side of any coupled stage; CPMD integrates and thermostats the whole
   system, GROMACS supplies the MM forces.
+writes: [trajectory, energy]
 parameters:
   integrator: {value: mimic, source: 0}
   nsteps:

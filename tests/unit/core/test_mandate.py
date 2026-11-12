@@ -1,6 +1,13 @@
 import pytest
 
-from myrmidon.core.mandate import Decision, Hamiltonian, Mandate, Subsystem
+from myrmidon.core.mandate import (
+    Decision,
+    Deliverable,
+    Hamiltonian,
+    Mandate,
+    Subsystem,
+    deliverable_words,
+)
 from myrmidon.core.manifest import SelectionDefinition
 
 #: a mandate of schema 1, as the harness wrote it
@@ -60,3 +67,14 @@ LOCKS = [({"production.restraints": None}, {"production.restraints": []}),
 @pytest.mark.parametrize("given,read", LOCKS)
 def test_a_lock_of_nothing_on_a_list_field_is_the_empty_list(given, read):
     assert Decision.model_validate({"said": "x", "locks": given}).locks == read
+
+
+# (the statistics it reports, what its stage writes for it, how its line ends)
+@pytest.mark.parametrize("statistics,sampled,ends", [
+    (["mean"], "6 trajectory frames, one every 2 ps",
+     "over md: mean; 6 trajectory frames, one every 2 ps"),
+    ([], "6 trajectory frames, one every 2 ps", "over md: 6 trajectory frames, one every 2 ps"),
+    (["mean"], "", "over md: mean")])
+def test_a_deliverables_line_states_what_its_stage_writes_for_it(statistics, sampled, ends):
+    d = Deliverable(name="d", property="rmsd", target="ligand", over="md", statistics=statistics)
+    assert deliverable_words(d, sampled).endswith(ends)

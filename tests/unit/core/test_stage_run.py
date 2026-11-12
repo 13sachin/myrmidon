@@ -85,6 +85,17 @@ def test_a_segments_file_of_a_role_is_the_one_that_role_reads(role, path):
     assert Segment("s", WROTE, READ).file(role).path == path
 
 
+# (a run's length in ps, the interval between two frames, the frames it writes): one at the
+# start and one each whole interval
+OVER = [(10.0, 0.1, Frames(101, 0.1)), (10.0, 3.0, Frames(4, 3.0)), (10.0, 10.0, Frames(2, 10.0)),
+        (None, 2.0, None), (10.0, None, None)]
+
+
+@pytest.mark.parametrize("length,spacing,frames", OVER)
+def test_a_run_writes_a_frame_at_its_start_and_one_each_whole_interval(length, spacing, frames):
+    assert Frames.over(length, spacing) == frames
+
+
 # (the stage's length in ps, its sampling interval, each segment's extension, the frames)
 FRAMES = [
     (10.0, 2.0, [None], Frames(6, 2.0)),

@@ -42,6 +42,14 @@ class Frames:
     count: int
     spacing_ps: float
 
+    @classmethod
+    def over(cls, length_ps: float | None, spacing_ps: float | None) -> Frames | None:
+        """The frames a run of ``length_ps`` writes at one every ``spacing_ps``: one at the
+        start and one each whole interval. None where either is unknown."""
+        if not length_ps or not spacing_ps:
+            return None
+        return cls(count=int(length_ps / spacing_ps + 1e-9) + 1, spacing_ps=spacing_ps)
+
 
 @dataclass(frozen=True)
 class Segment:
@@ -144,9 +152,7 @@ class StageRun:
         """The frames the run holds where the mandate states the stage's length and its
         sampling interval: one at the start and one each interval, over the length and
         every extension a segment was submitted with. None where either is unstated."""
-        if not self.length_ps or not self.sampling_ps:
+        if not self.length_ps:
             return None
-        length = self.length_ps + sum(float(s.params.get("extend_ps") or 0)
-                                      for s in self.segments)
-        return Frames(count=int(length / self.sampling_ps + 1e-9) + 1,
-                      spacing_ps=self.sampling_ps)
+        return Frames.over(self.length_ps + sum(float(s.params.get("extend_ps") or 0)
+                                                for s in self.segments), self.sampling_ps)

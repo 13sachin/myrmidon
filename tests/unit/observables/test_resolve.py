@@ -128,6 +128,20 @@ def test_a_stages_property_is_read_as_the_engine_that_runs_it_states_it(regime, 
     assert resolve(observable, mandate, None, {}).reads == reads
 
 
+# (the property, the regime of the stage it is measured over, whether the engine running it
+# states none): a classical run states no QM dipole
+@pytest.mark.parametrize("prop,regime,region,refused", [
+    ("dipole", "mm", None, True), ("dipole", "qmmm", {"components": ["ligand"]}, False),
+    ("thermodynamics", "mm", None, False)])
+def test_a_property_the_engine_running_the_stage_states_none_of_is_unmeasurable(
+        prop, regime, region, refused):
+    stage = Stage(name="md", kind="dynamics", regime=regime, qm_region=region,
+                  ensemble="NVE", duration_ps=1)
+    mandate = Mandate(question="q", method=Method(stages=[stage]))
+    out = resolve(Observable(property=prop, over="md"), mandate, None, {})
+    assert bool(out.problems) == refused
+
+
 def _stages() -> Mandate:
     md = Stage(name="production", kind="dynamics", ensemble="NVE", duration_ps=1)
     return Mandate(question="q", method=Method(stages=[Stage(name="em", kind="minimize"), md]))

@@ -44,6 +44,7 @@ from myrmidon.core.mandate import (
     locks_on,
     restraint_key,
 )
+from myrmidon.core.stage_run import Frames
 from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import SystemFact, canonical, load
 from myrmidon.knowledge.inputsets import (
@@ -58,7 +59,8 @@ from myrmidon.knowledge.inputsets import (
 )
 from myrmidon.knowledge.layered import LayeredStore, Scope
 from myrmidon.knowledge.sources import Source
-from myrmidon.observables.resolve import resolve_deliverable
+from myrmidon.observables.registry import OBSERVABLES
+from myrmidon.observables.resolve import reads_over, resolve_deliverable
 
 #: a picosecond in each time unit a method states its step in
 PS_PER = {"ps": 1.0, "fs": 1e-3, "au": 2.418884326585747e-5}
@@ -85,6 +87,12 @@ FROM_RUN = ("temperature_ramp", "ramp_start_k")
 FRESH_START = "fresh_start"
 #: the kinds of the system's components, as its manifest describes them
 COMPONENT_KINDS = "component_kinds"
+#: what of a run its sampling interval sets how much of: a frame of its trajectory and of its
+#: energy file each interval
+SAMPLED = ("trajectory", "energy")
+#: the method value a stage measured by a deliverable divides its length into, as intervals
+#: between frames, when it states no sampling_ps
+DEFAULT_FRAMES = "default_frames_per_deliverable_stage"
 
 
 class Form(BaseModel):
@@ -159,6 +167,9 @@ class Template(BaseModel):
     auxiliary: bool = False
     #: the stage fields the engine's command line reads, beside the file it renders
     command_follows: list[str] = Field(default_factory=list)
+    #: what a run of the stage writes of what a measurement reads (its trajectory, its energy
+    #: file); unstated, what it writes is not known here and nothing is refused for it
+    writes: list[Literal["trajectory", "energy"]] | None = None
     parameters: dict[str, Form] = Field(default_factory=dict)
     sources: list[Source] = Field(min_length=1)
     pitfalls: list[str] = Field(default_factory=list)  # finding ids that bite this
@@ -461,9 +472,41 @@ def _applies(form: Form, quantities: dict) -> bool:
 class Compiled(Resolution):
     """A stage's resolution, and the keys no render can supply because the stage, as
     stated, cannot be told to this engine (a subsystem without restraints, an ensemble the
-    engine has no word for); each is also in ``missing``."""
+    engine has no word for); each is also in ``missing``. ``frames`` is what a run of the
+    stage writes at the interval its keys set, ``sampling`` where that interval came from."""
 
     unbuildable: dict[str, str] = Field(default_factory=dict)
+    frames: Frames | None = Field(default=None, exclude=True)
+    sampling: str = Field(default="", exclude=True)
+
+
+def measured_reads(mandate: Mandate, stage_name: str | None) -> set[str]:
+    """What of a run of the stage the deliverables measured over it read: its trajectory,
+    its energy file, its log."""
+    stage = mandate.method.stage(stage_name) if stage_name else None
+    if stage is None:
+        return set()
+    return {reads_over(d.property, stage) for d in mandate.deliverables
+            if d.over == stage.name and d.property in OBSERVABLES}
+
+
+def default_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int | None
+                     ) -> tuple[int, str] | None:
+    """(the steps between two frames, its origin) of a stage that states no sampling_ps and
+    whose trajectory or energy file a deliverable reads: its length divided into the
+    method's :data:`DEFAULT_FRAMES` intervals, a whole number of steps and at least one;
+    None for any other stage, or where no method states the count."""
+    if view.get("sampling_ps") or not steps \
+            or not measured_reads(mandate, view.get("name")) & set(SAMPLED):
+        return None
+    regime = view.get("regime", "mm")
+    for role in ("mm",) if regime == "mm" else ("coupling", "mm"):
+        found = methods.values.get(role, {}).get(DEFAULT_FRAMES)
+        if found is not None:
+            count, source = found
+            return (max(1, round(steps / int(count))),
+                    f"default:{source.removeprefix('method:')}.{DEFAULT_FRAMES}")
+    return None
 
 
 def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Template, *,
@@ -481,7 +524,12 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
     view = stage.model_dump(mode="json") if isinstance(stage, Stage) else dict(stage)
     params, sources = flattened(template, templates)
     facts = facts or {}
-    quantities = derived(view, mandate, methods.step_ps(view.get("regime", "mm")), facts)
+    step = methods.step_ps(view.get("regime", "mm"))
+    quantities = derived(view, mandate, step, facts)
+    origin_of: dict[str, str] = {}
+    if quantities["sampling_steps"] is None and (
+            by_default := default_sampling(mandate, view, methods, quantities["steps"])):
+        quantities["sampling_steps"], origin_of["sampling_steps"] = by_default
     if quantities["sampling_steps"] is None and view.get("regime", "mm") != "mm":
         # a coupled stage's stride, the method's by kind
         by_kind = methods.values.get("coupling", {}).get("default_sampling_steps")
@@ -516,7 +564,8 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
             value, origin = form.value, f"template:{template.ref}"
         elif form.from_stage:
             value = _stage_value(view, quantities, form.from_stage)
-            origin, why = f"stage:{name}.{form.from_stage}", f"the stage's {form.from_stage}"
+            origin = origin_of.get(form.from_stage) or f"stage:{name}.{form.from_stage}"
+            why = f"the stage's {form.from_stage}"
         elif form.by_stage:
             have = _stage_value(view, quantities, form.by_stage)
             value = form.map.get(str(have))
@@ -578,6 +627,12 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         res.missing.pop(key, None)
         place(key, value, "user")
     _per_coupling_group(res)
+    stride = next((k for k, f in params.items()
+                   if f.from_stage == "sampling_steps" and k in res.values), None)
+    if stride is not None and quantities["steps"] and step:
+        every = _numbers(res.values[stride])
+        res.frames = Frames.over(quantities["steps"] * step, every[0] * step if every else None)
+        res.sampling = res.origin[stride]
     return res
 
 
@@ -981,6 +1036,30 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
 # --- the mandate as a whole -------------------------------------------------------------
 
 
+class Sampled(BaseModel):
+    """What a stage writes for a deliverable: the frames of the file it reads (its
+    trajectory, its energy file), an energy file's terms, and where the interval between two
+    frames came from (``stage:``, ``default:``, ``template:``, ``user``)."""
+
+    reads: str
+    frames: Frames
+    terms: list[str] = Field(default_factory=list)
+    origin: str = ""
+
+    @property
+    def by_default(self) -> bool:
+        return self.origin.startswith(("default:", "template:"))
+
+    def words(self) -> str:
+        """As the researcher approves it: ``101 trajectory frames, one every 0.1 ps``."""
+        of = f" of {', '.join(self.terms)}" if self.terms else ""
+        whose = "a default" if self.origin.startswith("default:") \
+            else "the engine template's default"
+        return (f"{self.frames.count} {self.reads} frames{of}, one every "
+                f"{self.frames.spacing_ps:g} ps"
+                + (f" ({whose}: the stage states no sampling_ps)" if self.by_default else ""))
+
+
 class MandateCompiled(BaseModel):
     """The mandate's stages as the engines are told them, and priced."""
 
@@ -991,7 +1070,12 @@ class MandateCompiled(BaseModel):
     prices: dict[str, Price] = Field(default_factory=dict)  # stage -> its price
     unpriced: list[str] = Field(default_factory=list)
     measured: dict[str, str] = Field(default_factory=dict)  # deliverable -> its call
+    sampled: dict[str, Sampled] = Field(default_factory=dict)  # deliverable -> its frames
     estimate_core_h: float = 0.0
+
+    def sampled_words(self) -> dict[str, str]:
+        """Each deliverable's frames as the approval line states them."""
+        return {name: s.words() for name, s in self.sampled.items()}
 
 
 #: the facts a structure gives about how a run starting from it starts
@@ -1017,6 +1101,8 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     # the stage before it leaves, which its render reads
     later_facts = {k: v for k, v in facts.items() if k not in STARTING_STATE}
     compiled_values: dict[str, dict] = {}
+    frames: dict[str, Compiled] = {}  # stage -> the compile that states its frames
+    writes: dict[str, set[str] | None] = {}  # stage -> what its runs write; None: unknown
     for at, stage in enumerate(mandate.method.stages):
         view = stage.model_dump(mode="json")
         lines = out.lines.setdefault(stage.name, [])
@@ -1028,9 +1114,14 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             else:
                 lines.append("no engine template tells this stage: its own tool runs it")
             continue
+        runs = [t for t in found if not t.auxiliary]
+        writes[stage.name] = (None if not runs or any(t.writes is None for t in runs)
+                              else {w for t in runs for w in t.writes})
         for template in found:
             res = compile_stage(mandate, stage, template, templates=templates,
                                 methods=methods, facts=facts if at == 0 else later_facts)
+            if res.frames is not None and not template.auxiliary:
+                frames.setdefault(stage.name, res)
             compiled_values.setdefault(stage.name, {}).update(res.values)
             forms, _ = flattened(template, templates)
             out.problems += [f"stage {stage.name}: {why}" for why in res.unbuildable.values()]
@@ -1063,6 +1154,18 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             out.problems += measured.problems
             out.notes += measured.notes
             out.measured[d.name] = measured.line()
+            if measured.reads not in SAMPLED or measured.problems:
+                continue
+            if (wrote := writes.get(d.over)) is not None and measured.reads not in wrote:
+                kind = mandate.method.stage(d.over).kind
+                out.problems.append(f"deliverable {d.name}: {d.property} is read from the "
+                                    f"run's {measured.reads}, and a {kind} stage ({d.over}) "
+                                    f"writes none: measure it over a stage that does")
+            elif d.over in frames:
+                at = frames[d.over]
+                out.sampled[d.name] = Sampled(
+                    reads=measured.reads, frames=at.frames, origin=at.sampling,
+                    terms=list(measured.reader.terms) if measured.reader else [])
     out.problems = list(dict.fromkeys(out.problems))
     out.estimate_core_h = round(out.estimate_core_h, 3)
     return out

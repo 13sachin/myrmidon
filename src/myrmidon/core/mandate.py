@@ -1051,9 +1051,10 @@ def restraint_words(r: Restraint) -> str:
         f", {r.k_kj_mol_nm2:g} kJ/mol/nm²)" if r.k_kj_mol_nm2 else ")")
 
 
-def deliverable_words(d: Deliverable) -> str:
+def deliverable_words(d: Deliverable, sampled: str = "") -> str:
     """A deliverable in physical words: ``rmsd of ligand (heavy atoms), superposed on
-    protein (backbone) from the stage's first frame, over production: mean, max``."""
+    protein (backbone) from the stage's first frame, over production: mean, max``, and
+    what its stage writes for it (``sampled``: ``101 trajectory frames, one every 2 ps``)."""
     if not d.target:  # a property of the run as a whole
         bits = [d.property]
     else:
@@ -1066,22 +1067,25 @@ def deliverable_words(d: Deliverable) -> str:
     if d.align_to is not None or start != "stage_start":
         bits.append("from " + ("the stage's first frame" if start == "stage_start"
                                else start))
+    said = "; ".join(x for x in (", ".join(d.statistics), sampled) if x)
     return ", ".join(bits) + (f", over {d.over}" if d.over else "") + (
-        f": {', '.join(d.statistics)}" if d.statistics else "")
+        f": {said}" if said else "")
 
 
 def render(mandate: Mandate, spent_core_h: float = 0.0,
            compiled: dict[str, list[str]] | None = None,
            priced: dict[str, str] | None = None,
            measured: dict[str, str] | None = None, detail: bool = False,
-           core_h: dict[str, float | None] | None = None) -> str:
+           core_h: dict[str, float | None] | None = None,
+           sampled: dict[str, str] | None = None) -> str:
     """The mandate as the researcher reads it: the question, the system, the stages in
     physical words with their prices (``core_h``), the decisions in the researcher's words, the
-    deliverables, the cost against the ceiling, and the revision and short digest the
-    approval binds to. ``detail`` adds what the model and an auditor read: the system's
-    files, what the engines are told per stage (``compiled``), each stage's price basis
-    (``priced``), the locks each decision sets, the call that measures each deliverable
-    (``measured``), the recovery terms and the full digest, as the caller compiled them."""
+    deliverables with what their stages write for them (``sampled``), the cost against the
+    ceiling, and the revision and short digest the approval binds to. ``detail`` adds what
+    the model and an auditor read: the system's files, what the engines are told per stage
+    (``compiled``), each stage's price basis (``priced``), the locks each decision sets, the
+    call that measures each deliverable (``measured``), the recovery terms and the full
+    digest, as the caller compiled them."""
     pad = " " * 14
     priced = priced or {}
     lines = [f"QUESTION      {mandate.question}", ""]
@@ -1139,7 +1143,8 @@ def render(mandate: Mandate, spent_core_h: float = 0.0,
     lines.append("DELIVERABLES  " + ("" if mandate.deliverables else "(none named)"))
     for d in mandate.deliverables:
         if d.property:
-            lines.append(f"{pad}{d.name}: {deliverable_words(d)}")
+            lines.append(f"{pad}{d.name}: "
+                         + deliverable_words(d, (sampled or {}).get(d.name, "")))
         else:
             how = ", ".join(x for x in (f"by {d.tool}" if d.tool and detail else "",
                                         f"over {d.over}" if d.over else "") if x)
@@ -1176,7 +1181,8 @@ def view(ws, mandate: Mandate | None, spent_core_h: float = 0.0,
          compiled: dict[str, list[str]] | None = None,
          priced: dict[str, str] | None = None,
          measured: dict[str, str] | None = None, detail: bool = False,
-         core_h: dict[str, float | None] | None = None) -> dict:
+         core_h: dict[str, float | None] | None = None,
+         sampled: dict[str, str] | None = None) -> dict:
     """What an approval surface shows and checks: the rendering (the researcher's, or with
     ``detail`` the model's and an auditor's), the numbers, the digest, and what keeps it
     from being approved now ("" when nothing does)."""
@@ -1194,7 +1200,7 @@ def view(ws, mandate: Mandate | None, spent_core_h: float = 0.0,
         "study": str(ws.root),
         "question": mandate.question,
         "text": render(mandate, spent_core_h, compiled, priced, measured, detail=detail,
-                       core_h=core_h),
+                       core_h=core_h, sampled=sampled),
         "digest": mandate.digest,
         "revision": mandate.revision,
         "status": mandate.status,

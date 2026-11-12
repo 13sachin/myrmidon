@@ -188,14 +188,12 @@ def test_every_shape_of_stage_runs_through_one_tool(ws_ctx):
 
 def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx):
     """A property of a classical stage and of a coupled one is one call, named by deliverable:
-    which extractor reads what is the harness's, and a property a stage's run cannot state is
-    said, never routed elsewhere."""
+    which extractor reads what is the harness's."""
     from myrmidon.core import mandate as mandates
 
     deliverable = [
         {"name": "T md", "property": "thermodynamics", "over": "md"},
         {"name": "drift md", "property": "energy_drift", "over": "md"},
-        {"name": "dipole md", "property": "dipole", "over": "md"},
         {"name": "T hot", "property": "thermodynamics", "over": "hot"},
         {"name": "drift hot", "property": "energy_drift", "over": "hot"},
         {"name": "dipole prod", "property": "dipole", "over": "prod"},
@@ -207,7 +205,7 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
          "qm_region": REGION},
         {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT", "steps": 10,
          "temperature_k": 300, "qm_region": REGION}], deliverables=deliverable)
-    assert [d.tool for d in mandates.read_mandate(ws_ctx.workspace).deliverables] == [""] * 6
+    assert [d.tool for d in mandates.read_mandate(ws_ctx.workspace).deliverables] == [""] * 5
     assert held.deliverables
     # nothing has run: measured as approved or not at all
     early = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "T md"})
@@ -218,12 +216,11 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
         assert _run_stage(ws_ctx, stage)[1].ok
     measured = {d["name"]: REGISTRY.call("observable_measure", ws_ctx, {"deliverable": d["name"]})
                 for d in deliverable}
-    # a classical run writes no QM log: its dipole is refused for what it is
-    assert {name for name, obs in measured.items() if not obs.ok} == {"dipole md"}, {
+    assert all(obs.ok for obs in measured.values()), {
         name: obs.summary[:150] for name, obs in measured.items() if not obs.ok}
     events = [e for e in ws_ctx.workspace.ledger.events()
               if e.tool == "observable_measure" and e.ok]
-    assert {e.params["deliverable"] for e in events} == set(measured) - {"dipole md"}
+    assert {e.params["deliverable"] for e in events} == set(measured)
     assert all(e.params["property"] for e in events)
     # a stage and a property, without a mandate's deliverable
     by_stage = REGISTRY.call("observable_measure", ws_ctx, {"stage": "prod", "property": "dipole"})

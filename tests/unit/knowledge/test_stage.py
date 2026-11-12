@@ -6,6 +6,8 @@ import pytest
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
 from myrmidon.core.mandate import Mandate, Ramp, Stage
+from myrmidon.core.manifest import ResolvedSelection
+from myrmidon.core.stage_run import Frames
 from myrmidon.engines.facts import system_facts
 from myrmidon.engines.mimic.diagnostics import seconds_per_step
 from myrmidon.knowledge.catalog import SystemFact
@@ -13,8 +15,10 @@ from myrmidon.knowledge.stage import (
     PS_PER,
     MethodStore,
     Pace,
+    Sampled,
     TemplateStore,
     booked_minutes,
+    compile_mandate,
     compile_stage,
     expected_keys,
     methods_for,
@@ -330,13 +334,15 @@ def test_a_coupled_run_is_booked_in_the_schedulers_steps():
     assert booked_minutes(booked) == 195
 
 
-#: coupled stages that state no sampling, or their own
-STRIDED = Mandate.model_validate({"question": "q", "system": QMMM, "method": {"stages": [
+#: coupled stages that state no sampling, or their own, and one whose frames a deliverable reads
+STRIDED = Mandate.model_validate({"question": "q", "system": QMMM, "deliverables": [
+    {"name": "pose", "property": "rmsd", "target": "solute", "over": "measured"}],
+                                  "method": {"stages": [
     _qmmm_stage(name="cool", kind="minimize", ensemble=None),
     _qmmm_stage(name="stated", sampling_ps=0.0483776865),
     {"name": "single", "kind": "single_point", "regime": "qmmm",
      "qm_region": {"components": ["solute"], "charge": 0}},
-    _qmmm_stage()]}})
+    _qmmm_stage(), _qmmm_stage(name="measured")]}})
 
 
 def _by_engine(stage: str) -> dict[str, dict]:
@@ -352,10 +358,86 @@ def test_a_coupled_stage_is_told_to_its_two_engines_and_no_rerun(stage):
     assert sorted(_by_engine(stage)) == ["cpmd", "gromacs"]
 
 
-# (the stage, its stride): its kind's from the method, else its own
+# (the stage, its stride): its kind's from the method, its own, or its 1000 steps divided
+# into the method's default count of frames where a deliverable reads them
 @pytest.mark.parametrize("stage,stride", [("cool", 10), ("stated", 200), ("single", 1),
-                                          ("prod", 100)])
+                                          ("prod", 100), ("measured", 10)])
 def test_both_engines_write_a_coupled_stage_at_one_stride(stage, stride):
     cpmd, gromacs = _by_engine(stage)["cpmd"], _by_engine(stage)["gromacs"]
     assert (cpmd.get("&CPMD/FORCE_MATCHING", cpmd.get("&CPMD/TRAJECTORY SAMPLE")),
             gromacs["nstxout"], gromacs["nstenergy"]) == (stride, stride, stride)
+
+
+#: 10 ps stages: one a trajectory deliverable reads, one an energy deliverable reads, one
+#: stating its sampling, one no deliverable reads, one only a log deliverable reads
+MEASURED = Mandate.model_validate({
+    "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
+    "method": {"stages": [{"name": "em", "kind": "minimize"}, *(
+        {"name": name, "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+         "duration_ps": 10, **({"sampling_ps": 2} if name == "stated" else {})}
+        for name in ("nvt", "energy", "stated", "unread", "logged"))]},
+    "deliverables": [
+        {"name": "pose", "property": "rmsd", "target": "protein", "over": "nvt"},
+        {"name": "temperature", "property": "thermodynamics", "over": "energy"},
+        {"name": "held", "property": "rmsd", "target": "protein", "over": "stated"},
+        {"name": "pace", "property": "step_timing", "over": "logged"}]})
+
+
+# (the stage, the steps between its frames, where that interval came from)
+@pytest.mark.parametrize("stage,stride,origin", [
+    ("nvt", 50, "default"), ("energy", 50, "default"), ("stated", 1000, "stage"),
+    ("unread", 5000, "template"), ("logged", 5000, "template")])
+def test_a_stage_whose_frames_a_deliverable_reads_is_sampled_by_default_unless_stated(
+        stage, stride, origin):
+    res = _compiled(MEASURED, stage, {})
+    assert (res.values["nstxout-compressed"],
+            res.origin["nstxout-compressed"].partition(":")[0]) == (stride, origin)
+
+
+@pytest.mark.parametrize("stage,frames", [("nvt", Frames(101, 0.1)), ("stated", Frames(6, 2.0)),
+                                          ("unread", Frames(2, 10.0))])
+def test_a_stages_compile_states_the_frames_its_run_writes(stage, frames):
+    assert _compiled(MEASURED, stage, {}).frames == frames
+
+
+def _mandate_compiled(mandate):
+    return compile_mandate(
+        mandate, templates=TemplateStore.builtin(),
+        methods=methods_for(mandate, MethodStore.builtin(), "amber03"), facts={}, atoms=None,
+        paces=[], compute=ComputeDefaults(),
+        sides={"protein": ResolvedSelection(manifest="m", spans=[(1, 10)])})
+
+
+# (the deliverable, what its stage writes for it): the frames of the file it reads, and
+# whether the stage's sampling is a default
+@pytest.mark.parametrize("name,reads,frames,by_default", [
+    ("pose", "trajectory", Frames(101, 0.1), True), ("held", "trajectory", Frames(6, 2.0), False),
+    ("temperature", "energy", Frames(101, 0.1), True)])
+def test_a_deliverable_is_approved_with_the_frames_its_stage_writes_for_it(name, reads, frames,
+                                                                           by_default):
+    sampled = _mandate_compiled(MEASURED).sampled[name]
+    assert (sampled.reads, sampled.frames, sampled.by_default) == (reads, frames, by_default)
+
+
+# (the property, the stage it is measured over, whether the stage cannot yield it): a
+# minimisation writes energies and no trajectory
+@pytest.mark.parametrize("prop,over,refused", [
+    ("rmsd", "em", True), ("rmsd", "nvt", False), ("thermodynamics", "em", False)])
+def test_a_deliverable_its_stage_writes_nothing_for_is_refused_before_approval(prop, over,
+                                                                              refused):
+    mandate = Mandate.model_validate({**MEASURED.model_dump(), "deliverables": [
+        {"name": "d", "property": prop, "target": "protein", "over": over}]})
+    assert bool(_mandate_compiled(mandate).problems) == refused
+
+
+# (what the stage writes, how the approval line states it)
+@pytest.mark.parametrize("sampled,words", [
+    (Sampled(reads="trajectory", frames=Frames(6, 2.0), origin="stage:md.sampling_steps"),
+     "6 trajectory frames, one every 2 ps"),
+    (Sampled(reads="energy", frames=Frames(101, 0.1), terms=["Temperature"],
+             origin="default:amber@v1.default_frames_per_deliverable_stage"),
+     "101 energy frames of Temperature, one every 0.1 ps (a default: the stage states no "
+     "sampling_ps)")])
+def test_what_a_stage_writes_for_a_deliverable_reads_as_its_frames_and_their_spacing(sampled,
+                                                                                    words):
+    assert sampled.words() == words

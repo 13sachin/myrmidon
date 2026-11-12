@@ -126,8 +126,13 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
         out.problems.append(f"{label}: no property {o.property!r}; known: "
                             + ", ".join(OBSERVABLES))
         return out
-    out.reader = reader_of(o.property, mandate.method.stage(o.over) if mandate else None)
+    stage = mandate.method.stage(o.over) if mandate else None
+    out.reader = reader_of(o.property, stage)
     out.reads = out.reader.reads if out.reader is not None else reads_of(o.property)
+    if silent := silent_engine(o.property, stage):
+        out.problems.append(f"{label}: {silent} runs {stage.name} and states no {o.property} "
+                            "of its runs; measure it over a stage an engine that does runs")
+        return out
     state = o.reference_state
     stated = {"target": o.target, "reference": o.reference, "align_to": o.align_to,
               "reference_state": state if state is not None and state.kind != "stage_start"
@@ -197,6 +202,24 @@ def reader_of(name: str, stage) -> ObservableReader | None:
         return observable_reader(name, None, reads_of(name))
     engine = running_adapter(stage)
     return observable_reader(name, engine, "") if engine is not None else None
+
+
+def silent_engine(name: str, stage) -> str:
+    """The engine that runs ``stage`` where it states nothing of the property ``name``, a
+    property only an engine states of its own runs; "" where it does, or no engine does."""
+    from myrmidon.knowledge.stage import running_adapter
+
+    if stage is None or observable_reader(name, None, reads_of(name)) is None:
+        return ""
+    engine = running_adapter(stage)
+    return engine.name if engine is not None and reader_of(name, stage) is None else ""
+
+
+def reads_over(name: str, stage) -> str:
+    """What of a run of ``stage`` states the property ``name``: what the engine that runs it
+    reads it from, else what the registry says."""
+    reader = reader_of(name, stage)
+    return reader.reads if reader is not None else reads_of(name)
 
 
 def state_file(state: StateRef, ws: Workspace, manifest: Manifest | None) -> tuple[str, str]:

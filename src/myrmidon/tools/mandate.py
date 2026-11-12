@@ -61,7 +61,8 @@ class MandateWriteParams(BaseModel):
         "mm|qmmm|qm, starts_from: <stage it continues, default the one before>, ensemble: "
         "NVE|NVT|NPT, temperature_k, pressure_bar, duration_ps or "
         "steps, restraints: [what is held: a component, group or selection, or {target, "
-        "atoms: all|heavy|backbone, k_kj_mol_nm2}; heavy atoms unless stated], sampling_ps, "
+        "atoms: all|heavy|backbone, k_kj_mol_nm2}; heavy atoms unless stated], sampling_ps "
+        "(unset on a stage a deliverable reads frames of: a default the approval shows), "
         "qm_region {components: [components, groups or selections], charge, "
         "multiplicity, padding_nm}, scan {parameter, values}, converge, fit_mode: "
         "both|charges|bonded (what a parameter_fit moves), parameters_from: <an earlier "
@@ -436,7 +437,8 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Obser
         approved=held is not None and held.digest == mandate.digest,
         why_not=mandates.why_not_holding(ws),
         text=mandates.render(mandate, spent, compiled=comp.lines, priced=comp.priced,
-                             measured=comp.measured, detail=True))
+                             measured=comp.measured, detail=True,
+                             sampled=comp.sampled_words()))
 
 
 def _carried(params: MandateWriteParams, held: mandates.Mandate) -> MandateWriteParams:
