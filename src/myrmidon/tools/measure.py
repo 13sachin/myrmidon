@@ -166,7 +166,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         said += [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
                          message=f"{field} {getattr(params, field)!r} set aside: {found.name} "
                          "is measured on the subsystems the mandate states")
-                 for field in _STATED_TWICE if getattr(params, field)]
+                 for field in (*_STATED_TWICE, "atoms") if getattr(params, field)]
     else:
         said = []
         # what is measured is the property's own; the call's choices stand where it made them

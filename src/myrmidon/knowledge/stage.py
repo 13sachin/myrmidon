@@ -993,13 +993,14 @@ STARTING_STATE = frozenset({"continuation", "gen-vel"})
 def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Methods,
                     facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
                     compute, invariants: list = (), sides: dict | None = None,
-                    manifest=None) -> MandateCompiled:
+                    manifest=None, ws=None) -> MandateCompiled:
     """Every stage compiled by each template that tells an engine it: the keys its
     physical terms set, what only a render supplies, what the stage as stated cannot be
     told at all; and its price on this machine. ``invariants`` relate values of its stages
     (``$<stage>.<key>``, a protocol's): one its compiled values break is a problem, one on a
     value only a render supplies is checked then. A deliverable's sides are the atoms each
-    reference resolved to (``sides``) in ``manifest``."""
+    reference resolved to (``sides``) in ``manifest``; a structure it is measured from is
+    held to that manifest in the study ``ws``."""
     from myrmidon.core.invariants import evaluate_invariants
 
     out = MandateCompiled(notes=list(methods.missing),
@@ -1049,7 +1050,8 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             out.problems.append(f"deliverable {d.name} is measured over {d.over!r}, no stage "
                                 f"of the method ({', '.join(sorted(stages))})")
         if d.property:
-            measured = resolve_deliverable(mandate, d, sides or {}, manifest)
+            measured = resolve_deliverable(mandate, d, sides or {}, manifest, ws=ws,
+                                           ran=False)
             out.problems += measured.problems
             out.notes += measured.notes
             out.measured[d.name] = measured.line()

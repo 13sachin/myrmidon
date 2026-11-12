@@ -269,7 +269,7 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
         facts=facts, atoms=atom_count(ws.resolve(structure.path)) if structure else None,
         paces=[*study_paces(ws), *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute, invariants=_protocol_invariants(ctx, mandate),
-        sides=sides, manifest=manifest)
+        sides=sides, manifest=manifest, ws=ws)
 
 
 def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:

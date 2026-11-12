@@ -118,11 +118,11 @@ def test_an_ad_hoc_superposition_resolves_without_a_target():
     assert out.params["fit_selection"] == f"index 0:3 and {BACKBONE}"
 
 
-@pytest.mark.parametrize("region,reads", [(None, "energy"),
-                                          ({"components": ["ligand"]}, "run_log")])
-def test_a_coupled_stages_thermodynamics_are_read_from_its_log(region, reads):
-    stage = Stage(name="md", kind="dynamics", regime="qmmm" if region else "mm",
-                  qm_region=region, ensemble="NVE", duration_ps=1)
+@pytest.mark.parametrize("regime,region,reads", [
+    ("mm", None, "energy"), ("qmmm", {"components": ["ligand"]}, "run_log")])
+def test_a_coupled_stages_thermodynamics_are_read_from_its_log(regime, region, reads):
+    stage = Stage(name="md", kind="dynamics", regime=regime, qm_region=region,
+                  ensemble="NVE", duration_ps=1)
     mandate = Mandate(question="q", method=Method(stages=[stage]))
     observable = Observable(property="thermodynamics", over="md")
     assert resolve(observable, mandate, None, {}).reads == reads
@@ -179,3 +179,19 @@ def test_an_older_mandates_subsystem_is_read_through_the_manifest(ws_ctx):
         "lig": Subsystem(kind="ligand", resnames=["JZ4"])}))
     sides = sides_of(ws_ctx, older, MANIFEST, Observable(property="rmsd", target="lig"))
     assert isinstance(sides["lig"], ResolvedSelection)
+
+
+@pytest.mark.parametrize("reference_frame", ["missing.gro", "0"])
+def test_a_structure_to_measure_from_is_held_to_the_study_as_the_mandate_is_written(
+        ws_ctx, reference_frame):
+    d = Deliverable(name="d", property="rmsd", target="ligand", over="production",
+                    reference_frame=reference_frame)
+    out = resolve_deliverable(_stages(), d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
+    assert len(out.problems) == 1
+
+
+def test_a_stages_end_is_read_not_sought_as_the_mandate_is_written(ws_ctx):
+    d = Deliverable(name="d", property="rmsd", target="ligand", over="production",
+                    reference_frame="minimised")
+    out = resolve_deliverable(_stages(), d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
+    assert out.problems == []
