@@ -67,8 +67,8 @@ earlier one when stages branch, itself to extend a finished run), `ensemble`, `t
 `{target, atoms: all | heavy | backbone, k_kj_mol_nm2}`, a target written alone holding its
 heavy atoms), `sampling_ps` (unset on a dynamics stage whose trajectory or energy file a
 deliverable reads, its length in the method's `default_frames_per_deliverable_stage` intervals,
-in whole steps, above the multiple its engine holds a longer interval to a multiple of it, never
-coarser than the stage's own default), and
+in whole steps; an interval longer than the multiple its engine needs is a whole multiple of it;
+never coarser than the stage's own default), and
 optional `qm_region` (`components`, `charge`,
 `multiplicity`, `padding_nm`), `scan`, `converge`, `fit_mode` (what a
 `parameter_fit` moves: `both`, `charges` or `bonded`) and `parameters_from` (the parameter set

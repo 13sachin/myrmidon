@@ -463,13 +463,10 @@ def test_a_deliverable_never_thins_what_a_stage_writes_by_its_templates_default(
             res.origin["nstxout-compressed"].partition(":")[0]) == (5000, "template")
 
 
-# (a run's length in ps, the interval between two frames, the frames it writes): one at the
-# start and one each whole interval
-@pytest.mark.parametrize("length,spacing,frames", [
-    (10.0, 0.1, Frames(101, 0.1)), (10.0, 3.0, Frames(4, 3.0)), (10.0, 10.0, Frames(2, 10.0)),
-    (None, 2.0, None), (10.0, None, None)])
-def test_a_run_writes_a_frame_at_its_start_and_one_each_whole_interval(length, spacing, frames):
-    assert Frames.over(length, spacing) == frames
+def test_the_templates_interval_multiple_is_the_energy_interval_grompp_computes_at():
+    said = (FIXTURES / "gromacs" / "grompp_nstenergy_37.err").read_text()
+    computed = int(re.search(r"Setting nstcalcenergy \((\d+)\)", said).group(1))
+    assert TemplateStore.builtin().get("gromacs.dynamics").sampling_multiple == computed
 
 
 def test_grompp_moves_an_interval_off_the_templates_multiple_to_the_next_one_up():

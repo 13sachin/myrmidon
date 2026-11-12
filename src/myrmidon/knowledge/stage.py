@@ -508,7 +508,8 @@ def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int
         return otherwise
     count = next((found for role in (("mm",) if regime == "mm" else ("coupling", "mm"))
                   if (found := methods.values.get(role, {}).get(DEFAULT_FRAMES))), None)
-    if count is None or not measured_reads(mandate, view.get("name")) & set(SAMPLED):
+    if count is None or int(count[0]) <= 0 \
+            or not measured_reads(mandate, view.get("name")) & set(SAMPLED):
         return otherwise
     stage_templates = [t for t in templates_for(view, templates) if not t.auxiliary]
     multiple = math.lcm(*(next((x.sampling_multiple for x in extends_chain(t, templates)
@@ -643,7 +644,9 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
                    if f.from_stage == "sampling_steps" and k in res.values), None)
     if stride is not None and quantities["steps"] and step and view.get("kind") == "dynamics":
         every = _numbers(res.values[stride])
-        res.frames = Frames.over(quantities["steps"] * step, every[0] * step if every else None)
+        if every and int(every[0]) > 0:
+            res.frames = Frames(count=quantities["steps"] // int(every[0]) + 1,
+                                spacing_ps=int(every[0]) * step)
         res.sampling = res.origin[stride]
     return res
 
@@ -1050,18 +1053,11 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
 
 @dataclass(frozen=True)
 class Frames:
-    """How many frames a run writes, and the time between two of them."""
+    """How many frames a run writes, and the time between two of them: one at the start and
+    one each whole interval."""
 
     count: int
     spacing_ps: float
-
-    @classmethod
-    def over(cls, length_ps: float | None, spacing_ps: float | None) -> Frames | None:
-        """The frames a run of ``length_ps`` writes at one every ``spacing_ps``: one at the
-        start and one each whole interval. None where either is unknown."""
-        if not length_ps or not spacing_ps:
-            return None
-        return cls(count=int(length_ps / spacing_ps + 1e-9) + 1, spacing_ps=spacing_ps)
 
 
 class Sampled(BaseModel):

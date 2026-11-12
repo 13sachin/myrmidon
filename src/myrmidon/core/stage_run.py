@@ -10,7 +10,7 @@ nothing; one file for a role over every segment is analysis/segments.py's.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
@@ -41,7 +41,6 @@ class Segment:
     submission: str  # the event of the call that submitted it; "" where none names the stage
     outputs: tuple = ()
     inputs: tuple = ()
-    params: dict = field(default_factory=dict)
 
     def file(self, role: str) -> ArtifactRef | None:
         """The file of ``role`` this segment holds, as the ledger recorded it; None when it
@@ -73,10 +72,10 @@ class StageRun:
             raise StageRunError(f"no run of stage {stage} has been collected: stage_prepare "
                                 f"stage={stage}, stage_run it, collect it")
         outputs, inputs, runs = run
-        segments = tuple(Segment(sub.event_id, tuple(written), tuple(read), dict(sub.params))
+        segments = tuple(Segment(sub.event_id, tuple(written), tuple(read))
                          for sub, written, read in stage_segments(ws, stage))
-        return cls._stated(ws, stage, segments or (Segment("", tuple(outputs), tuple(inputs)),),
-                           runs)
+        return cls(stage=stage, root=Path(ws.root), runs=runs,
+                   segments=segments or (Segment("", tuple(outputs), tuple(inputs)),))
 
     @classmethod
     def left(cls, ws, stage: str) -> StageRun:
@@ -86,11 +85,7 @@ class StageRun:
         left = stage_left(ws, stage)
         if not left:
             raise StageRunError(f"no run of stage {stage} has been collected")
-        return cls._stated(ws, stage, (Segment("", tuple(left)),), 1)
-
-    @classmethod
-    def _stated(cls, ws, stage: str, segments: tuple[Segment, ...], runs: int) -> StageRun:
-        return cls(stage=stage, root=Path(ws.root), segments=segments, runs=runs)
+        return cls(stage=stage, root=Path(ws.root), segments=(Segment("", tuple(left)),))
 
     def file(self, role: str) -> ArtifactRef | None:
         """The file of ``role`` the run's last segment holds, as recorded; None for none."""
