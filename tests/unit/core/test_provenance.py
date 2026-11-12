@@ -266,3 +266,16 @@ def test_every_call_records_the_params_schema_it_was_made_against(ws_ctx):
     assert len(ev.params_schema) == 12
 
 
+
+
+def test_a_measurement_is_read_back_from_the_ledger_as_it_was_written(ws_ctx):
+    from myrmidon.core.observable import Measurement, Observable, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    measurement = Measurement.of(
+        Observable(property="rmsd", target="ligand", over="production"), deliverable="pose",
+        quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})], frames=101)
+    ledger = ws_ctx.workspace.ledger
+    written = ledger.append(ProvenanceEvent(tool="observable_measure", result=measurement,
+                                            measured=measurement.measured()))
+    assert ledger.get(written).result == measurement

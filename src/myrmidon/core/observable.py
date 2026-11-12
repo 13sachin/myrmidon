@@ -17,11 +17,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.observation import Result
+from myrmidon.core.validation import Finding
 
 if TYPE_CHECKING:
     from myrmidon.core.mandate import Mandate
@@ -127,16 +129,90 @@ class Quantity(_Strict):
     statistics: dict[str, float | int] = Field(default_factory=dict)
     series: str = ""
 
+    @classmethod
+    def of(cls, name: str, unit: str | None = "", **statistics) -> list[Quantity]:
+        """The quantity with the statistics that have a value; none when no statistic has."""
+        stated = {k: v for k, v in statistics.items() if v is not None}
+        return [cls(name=name, unit=unit or "", statistics=stated)] if stated else []
 
-class Measurement(_Strict):
+    def words(self) -> str:
+        """The quantity as a line: its statistics and its unit."""
+        said = ", ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}"
+                         for k, v in self.statistics.items())
+        return f"{self.name} {said}" + (f" {self.unit}" if self.unit else "")
+
+
+class Extracted(_Strict):
+    """What an extractor read of a run: the quantities it states, the file they summarise,
+    and what it noticed. A metric's own fields are declared on its subclass; ``ok`` False
+    with ``summary`` the reason when nothing could be read."""
+
+    ok: bool = True
+    summary: str = ""
+    quantities: list[Quantity] = Field(default_factory=list)
+    series_file: str = ""
+    notes: list[Finding] = Field(default_factory=list)
+    artifacts: list[ArtifactRef] = Field(default_factory=list)
+    command: list[str] | None = None
+    log_tail: str | None = None
+    #: how many frames of a trajectory the quantities are over, where it read one
+    frames: int | None = None
+    #: the fields of its own a model is not shown: kept for the record alone
+    HIDDEN: ClassVar[frozenset[str]] = frozenset()
+
+    def data(self) -> dict:
+        """The fields the metric declares of its own that state something, as a model reads
+        them beside the quantities."""
+        own = set(type(self).model_fields) - set(Extracted.model_fields) - self.HIDDEN
+        dump = self.model_dump(mode="json", include=own, exclude_none=True)
+        return {k: v for k, v in dump.items() if v not in ([], {}, "")}
+
+
+class Measurement(Result):
     """A measured Observable, as evidence."""
 
+    model_config = ConfigDict(extra="forbid")
+
+    result_type: Literal["measurement"] = "measurement"
     observable: Observable
     observable_digest: str
-    result_type: Literal["measurement"] = "measurement"
+    #: the deliverable it measures, where the mandate names one
+    deliverable: str = ""
     quantities: list[Quantity] = Field(default_factory=list)
-    #: side -> the SHA-256 of the atoms it resolved to
+    #: the file the quantities summarise
+    file: str = ""
+    #: side -> the SHA-256 of the atoms it resolved to, and the manifest they were resolved in
     selections: dict[str, str] = Field(default_factory=dict)
+    manifest: str = ""
     #: the trajectory, the run input, the reference structure
     inputs: list[ArtifactRef] = Field(default_factory=list)
     frames: int | None = None
+    #: what its extractor states beside the quantities
+    data: dict[str, Any] = Field(default_factory=dict)
+
+    @classmethod
+    def of(cls, observable: Observable, **stated) -> Measurement:
+        return cls(observable=observable, observable_digest=observable.digest(), **stated)
+
+    def measured(self) -> dict:
+        """What the ledger event of the measuring call keeps: the deliverable or stage and
+        property measured, the file read, each quantity, the atoms each side resolved to."""
+        return {"deliverable": self.deliverable, "stage": self.observable.over,
+                "property": self.observable.property, "file": self.file,
+                "quantities": [q.model_dump(mode="json", exclude={"series"})
+                               for q in self.quantities],
+                "observable_digest": self.observable_digest,
+                **({"frames": self.frames} if self.frames is not None else {}),
+                **({"selections": {name: {"sha256": sha, "manifest": self.manifest}
+                                   for name, sha in self.selections.items()}}
+                   if self.selections else {})}
+
+    def shown(self) -> dict:
+        """The numbers as a model reads them: what the extractor states, the quantities,
+        and what identifies the measurement."""
+        return {**self.data,
+                "quantities": [q.model_dump(mode="json", exclude={"series"})
+                               for q in self.quantities],
+                "observable_digest": self.observable_digest,
+                **({"deliverable": self.deliverable} if self.deliverable else {}),
+                **({"frames": self.frames} if self.frames is not None else {})}

@@ -1,6 +1,6 @@
 """Trajectory metrics via MDAnalysis (optional dependency, imported lazily).
 
-Full series are saved as .npz artifacts; the observation carries the summary
+Full series are saved as .npz artifacts; the result carries the summary
 statistics the harness computed from them, and the choices that define the metric: what
 the frames were superposed on and to, how periodic boundaries were treated, which frames
 were analysed. A fluctuation is internal only after the rigid-body motion is removed, so
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.analysis.trajectory import has_bonds
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import Observation
+from myrmidon.core.observable import Extracted, Quantity
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
@@ -25,6 +25,48 @@ from myrmidon.engines.inputs import resolve_in_ws
 #: what each metric is a function of
 _AXIS = {"rmsd": "time_ps", "rmsf": "atom_index", "rg": "time_ps", "rdf": "r_angstrom",
          "mindist": "time_ps", "pair_distance": "time_ps", "contacts": "resid"}
+
+
+class TrajectoryMetric(Extracted):
+    """A metric of a trajectory: its statistics over the frames analysed, and the choices
+    that define it."""
+
+    metric: str = ""
+    unit: str | None = None
+    axis: str = ""
+    mean: float | None = None
+    sd: float | None = None
+    minimum: float | None = None
+    min_time_ps: float | None = None
+    final: float | None = None
+    largest: float | None = None
+    max_time_ps: float | None = None
+    n_points: int | None = None
+    n_frames: int | None = None
+    time_window_ps: list[float] = Field(default_factory=list)
+    selection: str | None = None
+    selection2: str | None = None
+    fit_selection: str | None = None
+    reference: str | None = None
+    transformations: list[str] = Field(default_factory=list)
+    #: how many hydrogens each side of a pair holds, and how many its residues carry
+    selection_hydrogens: list[int] = Field(default_factory=list)
+    residue_hydrogens: list[int] = Field(default_factory=list)
+
+
+class Contacts(TrajectoryMetric):
+    """The residues of one selection in contact with another, each with the fraction of
+    frames it is and its closest approach."""
+
+    contacts: list[dict] = Field(default_factory=list)
+
+
+class PairDistances(TrajectoryMetric):
+    """Named atom pairs' distances: each pair's statistics, against a reference ensemble's
+    where one was given."""
+
+    pairs: dict[str, dict[str, float]] = Field(default_factory=dict)
+    mae: float | None = None
 
 
 class TrajParams(BaseModel):
@@ -106,7 +148,7 @@ def _selection_error(selection: str, exc: Exception) -> str:
     return f"invalid MDAnalysis selection {selection!r}: {exc}{hint}"
 
 
-def measure_trajectory(ctx: ToolContext, params) -> Observation:
+def measure_trajectory(ctx: ToolContext, params) -> TrajectoryMetric:
     """A trajectory metric, the series saved and its statistics computed by the harness. A
     run input the reader cannot take as a topology (one newer than it knows) is measured with
     its atoms and bonds as its engine writes them from the trajectory's first frame."""
@@ -120,12 +162,12 @@ def measure_trajectory(ctx: ToolContext, params) -> Observation:
                              ctx.workspace.stage("analysis"))
         if bonded is not None:
             written = ctx.workspace.relpath(bonded)
-            obs = _analyze(ctx, params.model_copy(update={"structure": written}))
-            obs.findings = [Finding(
+            found = _analyze(ctx, params.model_copy(update={"structure": written}))
+            found.notes = [Finding(
                 id="TRAJECTORY_STRUCTURE_WRITTEN",
                 message=f"{params.structure} cannot be read as a topology here: measured with "
-                f"its atoms and bonds as its engine writes them, {written}"), *obs.findings]
-            return obs
+                f"its atoms and bonds as its engine writes them, {written}"), *found.notes]
+            return found
     return _analyze(ctx, params)
 
 
@@ -142,11 +184,11 @@ def _with_bonds(ctx: ToolContext, run_input, trajectory, stage):
                                    fresh_path(stage / f"{run_input.stem}_bonded.pdb"))
 
 
-def _analyze(ctx: ToolContext, params: TrajParams) -> Observation:
+def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
     try:
         import MDAnalysis as mda
     except ImportError:
-        return Observation(
+        return TrajectoryMetric(
             ok=False,
             summary="MDAnalysis is not installed — install myrmidon[analysis]",
             metric=params.metric,
@@ -159,9 +201,9 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> Observation:
     u = mda.Universe(str(structure), str(trajectory))
     metric = params.metric
 
-    def refuse(why: str) -> Observation:
-        return Observation(ok=False, summary=why, metric=metric,
-                                     axis=_AXIS[metric], selection=params.selection)
+    def refuse(why: str) -> TrajectoryMetric:
+        return TrajectoryMetric(ok=False, summary=why, metric=metric, axis=_AXIS[metric],
+                                selection=params.selection)
 
     if metric in ("rdf", "mindist", "contacts") and not params.selection2:
         return refuse(f"{metric} needs selection2")
@@ -265,11 +307,9 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> Observation:
         u.trajectory.add_transformations(*workflow)
 
     if metric == "contacts":
-        obs = _contacts(ctx, params, u, atoms, g2, times, start, stop, stage, trajectory,
-                        transformations)
-        for key, value in facts.items():
-            setattr(obs, key, value)
-        return obs
+        found = _contacts(ctx, params, u, atoms, g2, times, start, stop, stage, trajectory,
+                          transformations)
+        return found.model_copy(update=facts)
 
     x: np.ndarray
     y: np.ndarray
@@ -344,8 +384,10 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> Observation:
         stats = f"peak {max_val:.3f} at r = {float(x[int(np.argmax(y))]):.2f} Å"
     elif axis == "time_ps":
         stats += f", final {float(y[-1]):.3f}"
-    return Observation(
-        ok=True,
+    series = float(np.mean(y)) if axis != "r_angstrom" else None
+    spread = float(np.std(y, ddof=1)) if axis != "r_angstrom" and len(y) > 1 else None
+    final = float(y[-1]) if axis == "time_ps" else None
+    return TrajectoryMetric(
         summary=f"{metric} of {params.selection!r}"
         + (f" with {params.selection2!r}" if g2 is not None else "")
         + (f", fitted on {fit_selection!r}" if metric in ("rmsd", "rmsf") else "")
@@ -353,14 +395,19 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> Observation:
         f"{window[0]:g}–{window[1]:g} ps): {stats} {unit}"
         + ("; " + "; ".join(transformations) if transformations else "; no preprocessing"),
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(out),
+        frames=n_frames,
+        quantities=Quantity.of(metric, unit, mean=series, sd=spread,
+                               min=min_val if axis != "r_angstrom" else None, max=max_val,
+                               final=final),
         metric=metric,
         unit=unit,
         axis=axis,
-        mean=float(np.mean(y)) if axis != "r_angstrom" else None,
-        sd=float(np.std(y, ddof=1)) if axis != "r_angstrom" and len(y) > 1 else None,
+        mean=series,
+        sd=spread,
         minimum=min_val if axis != "r_angstrom" else None,
         min_time_ps=min_t,
-        final=float(y[-1]) if axis == "time_ps" else None,
+        final=final,
         largest=max_val,
         max_time_ps=max_t,
         n_points=int(len(y)),
@@ -377,7 +424,7 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> Observation:
 
 def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndarray,
               start: int, stop: int, stage, trajectory, transformations: list[str]
-              ) -> Observation:
+              ) -> Contacts:
     """Per-residue contact fraction between `atoms` and `g2` within `cutoff_angstrom`."""
     from MDAnalysis.lib import distances as libdist
 
@@ -435,12 +482,14 @@ def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndar
         f"{r['deposited']} (resid {r['resid']}: {r['contact_fraction']*100:.0f}%)"
         for r in rows[:8]
     ) or "none"
-    return Observation(
-        ok=True,
+    return Contacts(
         summary=f"contacts of {params.selection!r} with {params.selection2!r} within "
         f"{params.cutoff_angstrom:g} Å over {n_frames} frames ({window[0]:g}–{window[1]:g} ps): "
         f"{len(rows)} contacting residue(s) — {top_str}",
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(out),
+        frames=n_frames,
+        quantities=Quantity.of("contacting residues", "", value=len(rows)),
         metric="contacts",
         unit="fraction",
         axis="resid",
@@ -468,15 +517,14 @@ def _pair_series(u, pairs: dict[str, tuple[int, int]], start: int = 0, stop: int
 
 
 def _pair_distance(ctx: ToolContext, params: TrajParams, u, structure, trajectory
-                   ) -> Observation:
+                   ) -> PairDistances:
     """Named atom pairs per frame, and against a reference ensemble when one is given."""
     import MDAnalysis as mda
 
     from myrmidon.core.artifacts import fresh_path
 
-    def refuse(why: str) -> Observation:
-        return Observation(ok=False, summary=why, metric="pair_distance",
-                                     axis="time_ps")
+    def refuse(why: str) -> PairDistances:
+        return PairDistances(ok=False, summary=why, metric="pair_distance", axis="time_ps")
 
     if not params.pairs:
         return refuse("pair_distance needs pairs: label -> (atom, atom)")
@@ -515,12 +563,16 @@ def _pair_distance(ctx: ToolContext, params: TrajParams, u, structure, trajector
         f"{label} {s['mean']:.3f} ± {s['std']:.3f}"
         + (f" (reference {s['reference_mean']:.3f}, {s['difference']:+.3f})"
            if "difference" in s else "") for label, s in stats.items())
-    return Observation(
-        ok=True,
+    return PairDistances(
         summary=f"pair_distance over {len(t)} frames ({t[0]:g}–{t[-1]:g} ps), Å: {listed}"
         + (f"; mean absolute difference from the reference {mae:.3f} Å" if mae is not None
            else ""),
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(out), frames=len(t),
+        quantities=[*(q for label, st in stats.items()
+                      for q in Quantity.of(label, "Å", mean=st["mean"], sd=st["std"])),
+                    *Quantity.of("mean absolute difference from the reference", "Å",
+                                 value=mae)],
         metric="pair_distance", unit="Å", axis="time_ps", n_frames=len(t),
         n_points=len(t), time_window_ps=[float(t[0]), float(t[-1])],
         transformations=["minimum image: pair distances under the frame's periodic box"],

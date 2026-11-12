@@ -7,7 +7,16 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from myrmidon.engines.registry import adapter_of_log, adapters, adapters_reading
+from pydantic import Field
+
+from myrmidon.core.observable import Extracted, Quantity
+from myrmidon.engines.registry import (
+    ObservableReader,
+    adapter_of_file,
+    adapter_of_log,
+    adapters,
+    adapters_reading,
+)
 
 
 def data_dir_of(engines) -> Path | None:
@@ -79,6 +88,40 @@ def dipole_values(log: Path) -> tuple[list[tuple[str, object, str]], Path | None
     facts = dipole_facts(log.read_text(errors="replace"), dipole.read_text(errors="replace"))
     return [(label, facts[key], unit) for key, (label, unit) in DIPOLE_FACTS.items()
             if key in facts], dipole
+
+
+class LogStatement(Extracted):
+    """What a run's log states, as the engine that wrote it reads it."""
+
+    facts: dict = Field(default_factory=dict)
+
+
+def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None
+                  ) -> LogStatement:
+    """What the log of a run states of the property ``name``: the quantity ``reader`` names
+    from the facts its engine reads, held to the run being one its engine calls clean. With
+    no reader, the facts the engine reads from any log of its own."""
+    engine = adapter_of_file(log) if log.is_file() else None
+    rel = ctx.workspace.relpath(log)
+    if engine is None or engine.diagnose is None:
+        return LogStatement(ok=False, summary=f"{rel} is no log an engine here wrote: nothing "
+                            "could be read from it")
+    diagnosed = engine.diagnose(ctx, log)
+    out = LogStatement(ok=diagnosed.ok, summary=diagnosed.summary, notes=diagnosed.findings,
+                       log_tail=diagnosed.log_tail, series_file=rel)
+    if reader is not None and reader.facts is not None:
+        facts = reader.facts(log)
+    else:
+        facts = engine.run_facts(log.read_text(errors="replace")) if engine.run_facts else {}
+    out.facts = {k: v for k, v in facts.items() if v is not None}
+    if reader is None or not reader.fields:
+        return out
+    out.quantities = Quantity.of(reader.quantity, reader.unit,
+                                 **{stat: facts.get(key) for stat, key in reader.fields.items()})
+    if out.ok and not out.quantities:
+        out.ok = False
+        out.summary = f"{name} is not in what this run's log states: {out.summary}"
+    return out
 
 
 def engine_log(rec) -> Path:

@@ -101,11 +101,12 @@ class ObservableReader:
     reads: str
     #: an energy file's terms, as the engine labels them
     terms: tuple[str, ...] = ()
-    #: what a log states of it: the quantity as a report names it, its unit, and each
-    #: statistic's fact among those the engine reads from its log (``run_facts``)
+    #: what a log states of it: the quantity as a report names it, its unit, each
+    #: statistic's fact, and (the log) -> the facts the engine reads it from
     quantity: str = ""
     unit: str = ""
     fields: Mapping[str, str] = field(default_factory=dict)
+    facts: Callable[[Path], dict] | None = None
 
 
 @dataclass

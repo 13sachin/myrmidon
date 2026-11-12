@@ -15,16 +15,24 @@ from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
 from myrmidon.core.lineage import latest_dataset, lineage
 from myrmidon.core.mandate import read_mandate
-from myrmidon.core.observable import Align, AtomFilter, Observable, StateRef
+from myrmidon.core.observable import (
+    Align,
+    AtomFilter,
+    Extracted,
+    Measurement,
+    Observable,
+    Quantity,
+    StateRef,
+)
 from myrmidon.core.observation import Observation
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
+from myrmidon.engines.facts import log_statement
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import ObservableReader, adapter_with, fit_adapter
 from myrmidon.observables.registry import OBSERVABLES, measured_property, reads_of
 from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
-from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
 from myrmidon.tools.inputsets import system_file
 
 #: an Observable's field -> the call's own parameters it would contradict
@@ -88,6 +96,9 @@ class MeasureParams(TrajParams):
     _wrote: list = PrivateAttr(default_factory=list)
     _refs: list = PrivateAttr(default_factory=list)
     _series: str = PrivateAttr(default="")
+    #: the Observable the call resolved to, and the frames the mandate states its stage holds
+    _observable: Observable | None = PrivateAttr(default=None)
+    _frames: int | None = PrivateAttr(default=None)
     _refusal: str = PrivateAttr(default="")
     #: what of the run the property is measured from, and the stage measured
     _reads: str = PrivateAttr(default="")
@@ -182,6 +193,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     out._said = [*said, *out._said]
     out._statistics = list(resolved.statistics)
     out._reads, out._over, out._reader = resolved.reads, observable.over, resolved.reader
+    out._observable = observable.model_copy(update={"statistics": list(resolved.statistics)})
     out._selections = {n: {"sha256": s.digest, "manifest": s.manifest}
                        for n, s in sides.items()}
     if out._selections and not out._refusal:
@@ -316,6 +328,7 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
     if out._refusal:
         return out
     held = out.model_copy(update=update)
+    held._frames = run.frames.count if run.frames is not None else None
     if run.runs > 1:
         said.append(Finding(
             id="DELIVERABLE_LATEST_RUN",
@@ -357,39 +370,29 @@ def _prepared_on(ctx: ToolContext, stage: str) -> str | None:
     return None
 
 
-def _measure_forces(ctx: ToolContext, params: MeasureParams) -> Observation:
+def _measure_forces(ctx: ToolContext, params: MeasureParams) -> Extracted:
     missing = [k for k in ("topology", "structure", "forces", "fmdata", "qm_selection")
                if not getattr(params, k)]
     if missing:
-        return Observation(ok=False, summary=f"a force comparison needs {', '.join(missing)}: "
-                           "name them, or the stage whose rerun wrote the forces")
+        return Extracted(ok=False, summary=f"a force comparison needs {', '.join(missing)}: "
+                         "name them, or the stage whose rerun wrote the forces")
     return fit_adapter().force_comparison(
         ctx, resolve_in_ws(ctx, params.topology), resolve_in_ws(ctx, params.structure),
         resolve_in_ws(ctx, params.forces), resolve_in_ws(ctx, params.fmdata),
         resolve_in_ws(ctx, params.qm_selection), list(params.frames), params.label)
 
 
-def _measure_log(ctx: ToolContext, params: MeasureParams) -> Observation:
-    obs = run_diagnose(ctx, RunDiagnoseParams(log=params.log_file or "", stage=params.stage))
-    fields = params._reader.fields if params._reader is not None else {}
-    if fields and obs.ok and all(getattr(obs, f) is None for f in fields.values()):
-        obs.ok = False
-        obs.summary = (f"{params.property} is not in what this run's log states: "
-                       + obs.summary)
-    return obs
-
-
-def _measure_region(ctx: ToolContext, params: MeasureParams) -> Observation:
+def _measure_region(ctx: ToolContext, params: MeasureParams) -> Extracted:
     """How many boundary selections the latest QM selection made: what the region cuts."""
     found = [ev for ev in ctx.workspace.ledger.events() if ev.tool == "qm_region" and ev.ok
              and ev.kind == "call"]
     if not found:
-        return Observation(ok=False, summary="no QM region has been selected in this study")
+        return Extracted(ok=False, summary="no QM region has been selected in this study")
     bound = [c for c in found[-1].params.get("selections", [])
              if c.strip().lower().startswith("add-bound")]
-    return Observation(ok=True, summary=f"{len(bound)} boundary selection(s): "
-                       + ("; ".join(bound) or "the region cuts no bond"),
-                       boundary_selections=len(bound))
+    return Extracted(summary=f"{len(bound)} boundary selection(s): "
+                     + ("; ".join(bound) or "the region cuts no bond"),
+                     quantities=Quantity.of("boundary selections", "", value=len(bound)))
 
 
 _EXTRACTORS = {
@@ -397,9 +400,18 @@ _EXTRACTORS = {
     "energy": lambda ctx, p: (series_statistics(ctx, ctx.workspace.resolve(p._series), p.terms)
                               if p._series else energy_statistics(ctx, p.edr, p.terms)),
     "series": series_settling,
-    "run_log": _measure_log,
+    "run_log": lambda ctx, p: log_statement(ctx, resolve_in_ws(ctx, p.log_file), p.property,
+                                            p._reader),
     "forces": _measure_forces,
     "region": _measure_region,
+}
+#: what a property read from each part of a run needs named, where no stage names it
+_NEEDS = {
+    "trajectory": (("structure", "trajectory"), "name the deliverable, or the structure and "
+                   "the trajectory, or the stage whose run wrote them"),
+    "energy": (("edr",), "name the energy file, or the stage whose run wrote it"),
+    "series": (("data",), "name the series file settling is read from"),
+    "run_log": (("log_file",), "name the run's log, or the stage whose run wrote it"),
 }
 
 
@@ -424,100 +436,35 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
         return Observation(ok=False, summary="name the deliverable, or the property and the "
                            "stage or files it is measured over; properties: "
                            + ", ".join(OBSERVABLES))
-    over = params._over or params.stage
     reads = params._reads or reads_of(params.property)
-    if reads == "trajectory" and not (params.structure and params.trajectory):
-        return Observation(ok=False, summary="name the deliverable, or the structure and the "
-                           "trajectory, or the stage whose run wrote them")
-    if reads == "energy" and not (params.edr or params._series):
-        return Observation(ok=False, summary="name the energy file, or the stage whose run "
-                           "wrote it")
-    if reads == "series" and not params.data:
-        return Observation(ok=False, summary="name the series file settling is read from")
-    obs = _EXTRACTORS[reads](ctx, params)
-    obs.findings = [*params._said, *obs.findings]
-    obs.inputs = [*params._read, *obs.inputs]
-    obs.artifacts = [*obs.artifacts, *params._wrote]
-    obs.refs = [*obs.refs, *params._refs]
-    if not obs.ok:
+    needed, why = _NEEDS.get(reads, ((), ""))
+    if not (all(getattr(params, k) for k in needed) or (reads == "energy" and params._series)):
+        return Observation(ok=False, summary=why)
+    found = _EXTRACTORS[reads](ctx, params)
+    obs = Observation(ok=found.ok, summary=found.summary, command=found.command,
+                      log_tail=found.log_tail, findings=[*params._said, *found.notes],
+                      inputs=list(params._read), artifacts=[*found.artifacts, *params._wrote],
+                      refs=list(params._refs))
+    if not found.ok:
         return obs
-    quantities = _asked(_quantities(reads, params, obs), params._statistics)
-    if quantities:
-        read = params.log_file if reads == "run_log" else next(
-            (a.path for a in obs.artifacts), "")
-        obs.measured = {"deliverable": params.deliverable or "", "stage": over,
-                        "property": params.property, "file": read or "",
-                        "quantities": quantities,
-                        **({"selections": params._selections} if params._selections else {})}
-    if params.deliverable:
-        obs.deliverable = params.deliverable
-        if quantities:
-            obs.summary = f"{params.deliverable}: {quantity_words(quantities)}. " + obs.summary
+    observable = params._observable or Observable(property=params.property, over=params.stage)
+    quantities = _asked(found.quantities, params._statistics)
+    frames = found.frames if found.frames is not None else params._frames
+    obs.result = Measurement.of(
+        observable, deliverable=params.deliverable or "", quantities=quantities,
+        file=found.series_file, inputs=list(params._read), frames=frames, data=found.data(),
+        selections={name: s["sha256"] for name, s in params._selections.items()},
+        manifest=next((s["manifest"] for s in params._selections.values()), ""))
+    if params.deliverable and quantities:
+        obs.summary = (f"{params.deliverable}: " + "; ".join(q.words() for q in quantities)
+                       + ". " + obs.summary)
     return obs
 
 
-def quantity_words(quantities: list[dict]) -> str:
-    """What a measurement states, as a line: each quantity's statistics and unit."""
-    return "; ".join(
-        f"{q['name']} " + ", ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}"
-                                    for k, v in q["statistics"].items())
-        + (f" {q['unit']}" if q["unit"] else "") for q in quantities)
-
-
-def _quantities(reads: str, params: MeasureParams, obs: Observation) -> list[dict]:
-    """What a measurement of each kind states, as quantities each with its unit and the
-    statistics its extractor computed: a series' mean, sd, min, max and final; an energy
-    term's mean, sd and drift; what a run's log states of the property; a single number as
-    its value."""
-    def quantity(name: str, unit: str | None, **stats) -> list[dict]:
-        stats = {k: v for k, v in stats.items() if v is not None}
-        return [{"name": name, "unit": unit or "", "statistics": stats}] if stats else []
-
-    def plain(item) -> dict:
-        return item.model_dump() if hasattr(item, "model_dump") else dict(item)
-
-    if reads == "trajectory":
-        if obs.pairs:
-            return [*(x for label, st in obs.pairs.items()
-                      for x in quantity(label, obs.unit, mean=st.get("mean"), sd=st.get("std"))),
-                    *quantity("mean absolute difference from the reference", obs.unit,
-                              value=obs.mae)]
-        if obs.contacts is not None:
-            return quantity("contacting residues", "", value=len(obs.contacts))
-        return quantity(obs.metric, obs.unit, mean=obs.mean, sd=obs.sd, min=obs.minimum,
-                        max=obs.largest, final=obs.final)
-    if reads == "energy":
-        out: list[dict] = []
-        for name, st in (obs.terms or {}).items():
-            st = plain(st)
-            out += quantity(name, st["unit"], mean=st["mean"], sd=st["std"])
-            out += quantity(f"{name} drift", f"{st['unit']}/ns", value=st.get("drift_per_ns"))
-        return out
-    if reads == "series":
-        out = []
-        for st in map(plain, obs.series or []):
-            unit = st.get("unit") or ""
-            out += quantity(f"{st['name']}, settled part", unit, mean=st["mean"],
-                            standard_error=st["standard_error"])
-            out += quantity(f"{st['name']}, settled drift", f"{unit}/ns" if unit else "/ns",
-                            value=st.get("drift_per_ns"))
-        return out
-    if reads == "run_log" and params._reader is not None:
-        log = params._reader
-        return quantity(log.quantity, log.unit,
-                        **{k: getattr(obs, f) for k, f in log.fields.items()})
-    if reads == "forces":
-        return [*quantity("force RMSE", obs.units, value=obs.rmse),
-                *quantity("reference force RMS", obs.units, value=obs.ref_rms)]
-    if reads == "region":
-        return quantity("boundary selections", "", value=obs.boundary_selections)
-    return []
-
-
-def _asked(quantities: list[dict], wanted: list[str]) -> list[dict]:
+def _asked(quantities: list[Quantity], wanted: list[str]) -> list[Quantity]:
     """The statistics a deliverable asks for, of each quantity that states any of them;
     every quantity whole when none does, or when it asks for none."""
-    held = [{**q, "statistics": {k: v for k, v in q["statistics"].items() if k in wanted}}
-            for q in quantities]
-    held = [q for q in held if q["statistics"]]
+    held = [q.model_copy(update={"statistics": {k: v for k, v in q.statistics.items()
+                                                if k in wanted}}) for q in quantities]
+    held = [q for q in held if q.statistics]
     return held if wanted and held else quantities

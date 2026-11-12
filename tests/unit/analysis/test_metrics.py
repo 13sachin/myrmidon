@@ -34,7 +34,7 @@ def _measured(ctx):
 def test_a_run_input_the_reader_cannot_take_is_measured_with_the_bonds_its_engine_writes(
         unreadable_run_input):
     obs = _measured(unreadable_run_input)
-    assert (obs.ok, "TRAJECTORY_STRUCTURE_WRITTEN" in {f.id for f in obs.findings}) == (
+    assert (obs.ok, "TRAJECTORY_STRUCTURE_WRITTEN" in {f.id for f in obs.notes}) == (
         True, True)
 
 
@@ -115,9 +115,9 @@ RIGID = [
 @pytest.mark.parametrize("metric,extra,axis,n_points,n_frames,has_final", RIGID)
 def test_rigid_body_motion_is_not_internal_motion(rigid, metric, extra, axis, n_points,
                                                   n_frames, has_final):
-    obs = REGISTRY.call("observable_measure", rigid, {
+    obs = measure_trajectory(rigid, TrajParams(**{
         "structure": "01_input/rigid.gro", "trajectory": "01_input/rigid.trr",
-        "metric": metric, "selection": "all", **extra})
+        "metric": metric, "selection": "all", **extra}))
     assert obs.ok, obs.summary
     assert obs.largest < 1e-3, f"{metric} sees motion in a rigid body: {obs.largest} Å"
     assert (obs.axis, obs.n_points, obs.n_frames) == (axis, n_points, n_frames)
@@ -129,6 +129,15 @@ def test_rigid_body_motion_is_not_internal_motion(rigid, metric, extra, axis, n_
         assert obs.time_window_ps == [5.0, 9.0]
     with np.load(rigid.workspace.root / obs.artifacts[0].path) as z:
         assert set(z.files) == {axis, metric} and len(z[metric]) == n_points
+
+
+def test_a_series_is_stated_as_one_quantity_with_its_statistics(rigid):
+    found = measure_trajectory(rigid, TrajParams(
+        structure="01_input/rigid.gro", trajectory="01_input/rigid.trr", metric="rmsd",
+        selection="all"))
+    stated = found.quantities[0]
+    assert (stated.name, stated.unit, set(stated.statistics), found.frames) == (
+        "rmsd", "Å", {"mean", "sd", "min", "max", "final"}, 10)
 
 
 def test_an_rmsd_from_an_external_reference_measures_its_displacement(rigid):
@@ -153,9 +162,9 @@ def _periodic(ws_ctx, structure: str, unwrap: bool):
     whole = np.array([[1.0, 1.0, 1.0], [3.0, 1.0, 1.0]])
     split = np.array([[1.0, 1.0, 1.0], [-17.0, 1.0, 1.0]])
     _write_frames(stage / "pair.trr", stage / "pair.pdb", [whole, split])
-    return REGISTRY.call("observable_measure", ws_ctx, {
+    return measure_trajectory(ws_ctx, TrajParams(**{
         "structure": f"01_input/{structure}", "trajectory": "01_input/pair.trr",
-        "metric": "rg", "selection": "all", "unwrap": unwrap})
+        "metric": "rg", "selection": "all", "unwrap": unwrap}))
 
 
 # (unwrap, the mean radius of gyration): whole molecules only when asked; otherwise measured
@@ -194,7 +203,7 @@ def test_named_pairs_are_measured_under_the_box_and_against_a_reference(
     if reference is not None:
         _write_frames(stage / "ref.trr", stage / "pair.pdb", reference)
         params["reference"] = "01_input/ref.trr"
-    obs = REGISTRY.call("observable_measure", ws_ctx, params)
+    obs = measure_trajectory(ws_ctx, TrajParams(**params))
     assert obs.ok, obs.summary
     assert obs.pairs["C1-C2"]["mean"] == pytest.approx(mean, abs=1e-4)
     assert obs.pairs["C1-C2"].get("reference_mean") == (
@@ -228,19 +237,19 @@ def test_mindist_reports_minimum_and_contacts_maps_deposited_residues(ws_ctx):
     f2 = np.array([[1.0, 1.0, 1.0], [2.8, 1.0, 1.0]])  # 1.8 A
     _write_frames(stage / "pair.trr", stage / "pair.pdb", [f1, f2])
 
-    md = REGISTRY.call("observable_measure", ws_ctx, {
+    md = measure_trajectory(ws_ctx, TrajParams(**{
         "structure": "01_input/pair.pdb", "trajectory": "01_input/pair.trr",
-        "metric": "mindist", "selection": "name C1", "selection2": "name C2"})
+        "metric": "mindist", "selection": "name C1", "selection2": "name C2"}))
     assert md.ok, md.summary
     assert md.minimum == pytest.approx(1.8, abs=1e-3)
     assert md.min_time_ps == 1.0
     assert md.largest == pytest.approx(2.5, abs=1e-3)
     assert "min 1.800" in md.summary
 
-    ct = REGISTRY.call("observable_measure", ws_ctx, {
+    ct = measure_trajectory(ws_ctx, TrajParams(**{
         "structure": "01_input/pair.pdb", "trajectory": "01_input/pair.trr",
         "metric": "contacts", "selection": "name C1", "selection2": "name C2",
-        "cutoff_angstrom": 3.0})
+        "cutoff_angstrom": 3.0}))
     assert ct.ok, ct.summary
     assert len(ct.contacts) == 1
     assert ct.contacts[0]["resid"] == 1
@@ -254,9 +263,9 @@ def test_an_invalid_selection_is_refused_with_the_mdanalysis_spelling(ws_ctx):
     (stage / "pair.pdb").write_text(PAIR_PDB)
     f1 = np.array([[1.0, 1.0, 1.0], [3.5, 1.0, 1.0]])
     _write_frames(stage / "pair.trr", stage / "pair.pdb", [f1])
-    refused = REGISTRY.call("observable_measure", ws_ctx, {
+    refused = measure_trajectory(ws_ctx, TrajParams(**{
         "structure": "01_input/pair.pdb", "trajectory": "01_input/pair.trr",
-        "metric": "rmsd", "selection": "resname JZ4 and heavy"})
+        "metric": "rmsd", "selection": "resname JZ4 and heavy"}))
     assert not refused.ok and "not name H*" in refused.summary
 
 
@@ -285,9 +294,9 @@ def test_a_distance_states_the_hydrogens_each_selection_holds(ws_ctx, first, sec
     (stage / "trio.pdb").write_text(TRIO_PDB)
     frame = mda.Universe(str(stage / "trio.pdb")).atoms.positions.copy()
     _write_frames(stage / "trio.trr", stage / "trio.pdb", [frame, frame])
-    obs = REGISTRY.call("observable_measure", ws_ctx, {
+    obs = measure_trajectory(ws_ctx, TrajParams(**{
         "structure": "01_input/trio.pdb", "trajectory": "01_input/trio.trr",
-        "metric": "mindist", "selection": first, "selection2": second})
+        "metric": "mindist", "selection": first, "selection2": second}))
     assert obs.ok, obs.summary
     assert repr(second) in obs.summary  # both selections are named
     held, carried = obs.selection_hydrogens, obs.residue_hydrogens
@@ -315,10 +324,10 @@ def test_an_rmsd_fitted_on_part_of_a_molecule_unwraps_the_molecule(ws_ctx):
     (stage / "chain.pdb").write_text(CHAIN_PDB)
     frame = mda.Universe(str(stage / "chain.pdb")).atoms.positions.copy()
     _write_frames(stage / "chain.trr", stage / "chain.pdb", [frame, frame + 0.5])
-    obs = REGISTRY.call("observable_measure", ws_ctx, {
+    obs = measure_trajectory(ws_ctx, TrajParams(**{
         "structure": "01_input/chain.pdb", "trajectory": "01_input/chain.trr",
         "metric": "rmsd", "selection": "name C4", "fit_selection": "name C1 C3",
-        "unwrap": True})
+        "unwrap": True}))
     assert obs.ok, obs.summary
     assert obs.largest == pytest.approx(0.0, abs=1e-3)  # a rigid shift fits away
 
@@ -347,9 +356,9 @@ def test_a_ligand_rmsd_fitted_on_its_pocket_survives_the_box_edge(ws_ctx):
     (stage / "pocket.pdb").write_text(POCKET_PDB)
     p0 = mda.Universe(str(stage / "pocket.pdb")).atoms.positions.copy()
     _write_frames(stage / "pocket.trr", stage / "pocket.pdb", [p0, (p0 + [7.5, 0, 0]) % 10.0])
-    obs = REGISTRY.call("observable_measure", ws_ctx, {
+    obs = measure_trajectory(ws_ctx, TrajParams(**{
         "structure": "01_input/pocket.pdb", "trajectory": "01_input/pocket.trr",
         "metric": "rmsd", "selection": "resname LIG", "fit_selection": "name C1 C3",
-        "unwrap": True})
+        "unwrap": True}))
     assert obs.ok, obs.summary
     assert obs.largest == pytest.approx(0.0, abs=1e-2)

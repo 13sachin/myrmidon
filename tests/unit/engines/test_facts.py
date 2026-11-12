@@ -30,3 +30,18 @@ def test_a_qm_regions_atoms_are_a_fact_of_its_input(files):
 def test_the_facts_asked_by_rule_are_those_alone(files):
     assert set(system_facts({"cpmd_input": files["cpmd_input"]}, rules={"qm_size"})) == {
         "qm_atoms", "cell_bohr", "cutoff_ry"}
+
+
+def test_a_logs_statement_of_a_property_is_the_quantity_its_reader_names(ws_ctx):
+    import shutil
+    from pathlib import Path
+
+    from myrmidon.engines.facts import log_statement
+    from myrmidon.engines.mimic.adapter import ADAPTER
+
+    log = ws_ctx.workspace.stage("run") / "cpmd.out"
+    shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
+    stated = log_statement(ws_ctx, log, "thermodynamics",
+                           ADAPTER.observable_reader("thermodynamics")).quantities[0]
+    assert (stated.name, stated.unit, set(stated.statistics)) == (
+        "ionic temperature", "K", {"mean", "sd", "final"})

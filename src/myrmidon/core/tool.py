@@ -454,6 +454,7 @@ class ToolRegistry:
             params_schema=params_schema_hash(spec.params_model),
             mandate=bound,
             measured=obs.measured,
+            result=obs.result,
             layouts=layout_records(spec.contract, ctx, params, event_inputs, obs.artifacts)
             if spec.contract is not None and obs.ok else [],
             synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),

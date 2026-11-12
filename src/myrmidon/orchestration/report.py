@@ -427,7 +427,8 @@ def parameter_source(mandate, d) -> str:
 
 def deliverable_record(d, ev, parameters_from: str = "") -> dict:
     """A deliverable as report.json states it: its property, its stage and the parameter set
-    that stage runs on, what measured it, and the atoms each side named resolved to — the
+    that stage runs on, what measured it — the quantities, the digest of the Observable they
+    are of and the frames they are over — and the atoms each side named resolved to: the
     selection file's SHA-256 under ``of``, the manifest they were resolved in."""
     selections = ev.measured.get("selections", {}) if ev is not None else {}
     return {"property": d.property, "stage": d.over, "parameters_from": parameters_from,
@@ -436,6 +437,9 @@ def deliverable_record(d, ev, parameters_from: str = "") -> dict:
             "event": ev.event_id if ev is not None else "",
             "file": ev.measured.get("file", "") if ev is not None else "",
             "quantities": ev.measured.get("quantities", []) if ev is not None else [],
+            # the definition measured and the frames it is over, where the event states them
+            **({k: ev.measured[k] for k in ("observable_digest", "frames")
+                if k in ev.measured} if ev is not None else {}),
             **({"of": {name: s["sha256"] for name, s in selections.items()},
                 "manifest": next(iter(selections.values()))["manifest"]} if selections else {})}
 

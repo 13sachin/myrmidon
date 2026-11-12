@@ -70,7 +70,8 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
         "deliverable": DELIVERABLES[1]["name"], "structure": complex_system["structure"],
         "selection": "all"})
     assert obs.ok, obs.summary
-    assert obs.selection == "index 2:3 and not name H*"  # the mandate's, not the call's
+    # the mandate's selection, not the call's
+    assert obs.result.data["selection"] == "index 2:3 and not name H*"
     assert "DELIVERABLE_MEASURED_AS_APPROVED" in {f.id for f in obs.findings}
     event = ws.ledger.get(obs.provenance_id)
     [quantity] = event.measured["quantities"]  # the ledger keeps what was read

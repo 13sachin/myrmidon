@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import Observation
+from myrmidon.core.observable import Extracted, Quantity
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
@@ -151,13 +151,20 @@ def read_series(path) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     return data[:, 0], {name: data[:, i] for i, name in enumerate(names, start=1)}
 
 
+class Settling(Extracted):
+    """Whether each series of a file has settled, and the series the file holds."""
+
+    series: list[SeriesConvergence] = Field(default_factory=list)
+    available_series: list[str] = Field(default_factory=list)
+
+
 def verdict_line(s: SeriesConvergence) -> str:
     drift = "unmeasured" if s.drift_per_ns is None else f"{s.drift_per_ns:.3g}/ns"
     return (f"{s.name}: settled from {s.equilibrated_from_ps:g} ps, {s.mean:.4g} ± "
             f"{s.standard_error:.2g}, drift {drift}")
 
 
-def series_settling(ctx: ToolContext, params) -> Observation:
+def series_settling(ctx: ToolContext, params) -> Settling:
     """Whether a time series has settled: where its equilibrated part begins, that part's mean
     with a correlation-corrected error, its drift, its halves' difference (Chodera 2016)."""
     from myrmidon.core.artifacts import ArtifactRef, fresh_path
@@ -167,8 +174,8 @@ def series_settling(ctx: ToolContext, params) -> Observation:
     extracted: list[ArtifactRef] = []
     if path.suffix == ".edr":
         if not params.series:
-            return Observation(ok=False, summary=f"{params.data} is an energy file: "
-                                          "name the terms to read in `series`")
+            return Settling(ok=False, summary=f"{params.data} is an energy file: "
+                            "name the terms to read in `series`")
         path, failure = _series_from_energy(ctx, path, params.series, stage)
         if failure is not None:
             return failure
@@ -176,12 +183,12 @@ def series_settling(ctx: ToolContext, params) -> Observation:
     try:
         t_ps, columns = read_series(path)
     except (OSError, ValueError) as exc:
-        return Observation(ok=False, summary=f"no time series read: {exc}")
+        return Settling(ok=False, summary=f"no time series read: {exc}")
     unknown = [s for s in params.series if s not in columns]
     if unknown:
-        return Observation(
-            ok=False, summary=f"{unknown} not in {params.data}",
-            available_series=list(columns))
+        return Settling(
+            ok=False, summary=f"{unknown} not in {params.data}, which holds: "
+            + ", ".join(columns), available_series=list(columns))
     names = params.series or list(columns)
 
     def unit_of(name: str) -> str:
@@ -195,8 +202,8 @@ def series_settling(ctx: ToolContext, params) -> Observation:
                     params.max_halves_sigma, params.min_settled_fraction)
            for name in names if len(columns[name]) >= 4]
     if not out:
-        return Observation(ok=False, summary="fewer than four points in each series",
-                                      available_series=list(columns))
+        return Settling(ok=False, summary="fewer than four points in each series",
+                        available_series=list(columns))
     warnings = []
     for s in out:
         if s.discarded_fraction > 1.0 - params.min_settled_fraction:
@@ -223,21 +230,29 @@ def series_settling(ctx: ToolContext, params) -> Observation:
 
     table = fresh_path(stage / f"{Path(str(path)).stem}_convergence.json")
     table.write_text(json.dumps([s.model_dump(mode="json") for s in out], indent=1))
-    return Observation(
-        ok=True,
+    quantities = []
+    for s in out:
+        unit = s.unit or ""
+        quantities += Quantity.of(f"{s.name}, settled part", unit, mean=s.mean,
+                                  standard_error=s.standard_error)
+        quantities += Quantity.of(f"{s.name}, settled drift", f"{unit}/ns" if unit else "/ns",
+                                  value=s.drift_per_ns)
+    return Settling(
         summary="; ".join(verdict_line(s) for s in out)
         + (f"; criterion {'met' if all(verdict) else 'not met'}" if verdict
            else f"; {withheld}" if asked and withheld
            else "; no criterion given, so no verdict"),
         series=out,
+        quantities=quantities,
+        series_file=ctx.workspace.relpath(table),
         artifacts=[ArtifactRef.from_path(table, "data", root=ctx.workspace.root), *extracted],
-        findings=warnings,
+        notes=warnings,
         available_series=list(columns),
     )
 
 
 def _series_from_energy(ctx: ToolContext, edr: Path, terms: list[str], stage: Path
-                        ) -> tuple[Path, Observation | None]:
+                        ) -> tuple[Path, Settling | None]:
     """The named terms of an energy file as an .xvg beside the analysis, through the
     engine; (the file, None), or (the energy file, the failure)."""
     from myrmidon.analysis.energy import energy_menu
@@ -246,10 +261,10 @@ def _series_from_energy(ctx: ToolContext, edr: Path, terms: list[str], stage: Pa
 
     xvg, proc = adapter_with("energy_series").energy_series(ctx, edr, terms, stage)
     if proc.returncode != 0 or not xvg.exists():
-        return edr, Observation(
+        menu = energy_menu(proc.stderr + "\n" + proc.stdout)
+        return edr, Settling(
             ok=False,
             summary=f"gmx energy failed (exit {proc.returncode}) reading {terms} from "
-            f"{edr.name}; available_series lists this file's terms",
-            command=list(proc.args), log_tail=tail(proc.stderr),
-            available_series=energy_menu(proc.stderr + "\n" + proc.stdout))
+            f"{edr.name}, which offers: " + ", ".join(menu),
+            command=list(proc.args), log_tail=tail(proc.stderr), available_series=menu)
     return xvg, None

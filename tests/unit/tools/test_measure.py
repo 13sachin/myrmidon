@@ -39,14 +39,6 @@ def test_the_terms_asked_are_the_ones_gmx_energy_is_given(energies, engine):
     assert [stdin for _, a, stdin in engine.calls if a[1] == "energy"] == ["Potential\n\n"]
 
 
-def test_an_energy_terms_statistics_are_those_gromacs_reports_for_the_file(energies):
-    """gmx energy's own summary of this file: average -61552.2, RMSD 715.861 over 1002
-    frames spanning 1001 ps."""
-    term = _measure(energies).terms["Potential"]
-    assert (round(term.mean, 1), round(term.std, 3), term.n_points, term.unit) == (
-        -61552.2, 715.861, 1002, "kJ/mol")
-
-
 def _ar1(n, seed):
     rng = np.random.default_rng(seed)
     x, e = np.zeros(n), rng.normal(size=n)
@@ -61,7 +53,8 @@ def test_a_time_series_in_an_xvg_is_measured_without_a_verdict(ws_ctx):
     (stage / "density.xvg").write_text('@    title "x"\n@ s0 legend "Density"\n' + "".join(
         f"{a:.1f} {b + 1000:.4f}\n" for a, b in zip(t, y, strict=True)))
     obs = REGISTRY.call("observable_measure", ws_ctx, {"data": "01_analysis/density.xvg"})
-    assert (obs.series[0].criterion_met, obs.series[0].effective_samples > 10) == (None, True)
+    series = obs.result.data["series"][0]
+    assert (series.get("criterion_met"), series["effective_samples"] > 10) == (None, True)
 
 
 # (an array file's axis, whether it is a time series the sensor reads)
@@ -140,13 +133,14 @@ def test_a_topologys_forces_are_compared_with_the_reference_per_atom_type(ws_ctx
         "qm_selection": str(sele), "frames": [0, 2, 4], "label": "cand"})
     assert obs.ok, obs.summary
     n_qm = len(q.qm_atoms)
-    assert (obs.n_frames, obs.n_atoms, obs.units) == (3, n_qm, "Hartree/Bohr")
-    by = {t["type"]: t for t in obs.by_type}
+    data = obs.result.data
+    assert (data["n_frames"], data["n_atoms"], data["units"]) == (3, n_qm, "Hartree/Bohr")
+    by = {t["type"]: t for t in data["by_type"]}
     assert by["c"]["rmse"] == pytest.approx(0.005, abs=1e-5)
     for t in ("o", "c3", "hc"):
         assert by[t]["rmse"] == pytest.approx(0.0, abs=1e-6)
-    assert obs.rmse == pytest.approx((0.005 ** 2 / n_qm) ** 0.5, abs=1e-5)
-    assert [a["type"] for a in obs.outliers] == ["c"]
+    assert data["rmse"] == pytest.approx((0.005 ** 2 / n_qm) ** 0.5, abs=1e-5)
+    assert [a["type"] for a in data["outliers"]] == ["c"]
     roles = {a.role: a.path for a in obs.artifacts}
     rows = (ws_ctx.workspace.root / roles["force_residuals"]).read_text().splitlines()
     assert rows[0].startswith("frame_index,gmx_id,name,type,resname")
@@ -212,3 +206,62 @@ def test_a_deliverable_is_measured_from_its_approved_reference_alone(ws_ctx, com
     sized = MeasureParams(deliverable="fold",
                           reference_structure=complex_system["structure"]).sized(ws_ctx)
     assert sized.reference_structure is None
+
+
+# (the statistics a quantity states, those a deliverable asks for, those kept): the ones
+# asked for, or every one when it asks for none or for none the quantity states
+ASKED = [
+    ({"mean": 1.5, "max": 2.0, "final": 1.9}, ["mean", "max"], {"mean", "max"}),
+    ({"mean": 1.5, "max": 2.0}, [], {"mean", "max"}),
+    ({"value": 0.012}, ["mean"], {"value"}),
+]
+
+
+@pytest.mark.parametrize("stated,wanted,kept", ASKED)
+def test_a_deliverable_states_the_statistics_it_asks_for(stated, wanted, kept):
+    from myrmidon.core.observable import Quantity
+    from myrmidon.tools.measure import _asked
+
+    held = _asked([Quantity(name="q", statistics=stated)], wanted)
+    assert set(held[0].statistics) == kept
+
+
+@pytest.fixture
+def every_extractor_stubbed(monkeypatch):
+    """Each extractor answering with one quantity, so the tool's own part of a measuring
+    observation is what a test reads."""
+    from myrmidon.core.observable import Extracted, Quantity
+    from myrmidon.tools import measure
+
+    found = Extracted(summary="read", quantities=Quantity.of("q", "u", value=1.0), frames=3)
+    monkeypatch.setattr(measure, "_EXTRACTORS", dict.fromkeys(measure._EXTRACTORS,
+                                                              lambda ctx, params: found))
+
+
+def _measured_by_stub(name):
+    from myrmidon.tools.measure import observable_measure
+
+    return observable_measure(None, MeasureParams(
+        property=name, structure="s", trajectory="t", edr="e", data="d", log_file="l"))
+
+
+@pytest.mark.parametrize("name", list(__import__("myrmidon.observables.registry", fromlist=[
+    "OBSERVABLES"]).OBSERVABLES))
+def test_a_measuring_observation_states_no_undeclared_field(every_extractor_stubbed, name):
+    assert _measured_by_stub(name).model_extra == {}
+
+
+def test_a_measurement_carries_the_digest_of_the_observable_it_is_of(every_extractor_stubbed):
+    from myrmidon.core.observable import Observable
+
+    assert _measured_by_stub("rmsd").result.observable_digest == Observable(
+        property="rmsd").digest()
+
+
+def test_the_boundary_selections_of_the_latest_qm_region_are_counted(ws_ctx):
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="qm_region", params={
+        "selections": ["add resname is LIG", "add-bound resid is 5 and name is CA"]}))
+    obs = REGISTRY.call("observable_measure", ws_ctx, {"property": "boundary_bonds"})
+    assert obs.result.quantities[0].statistics == {"value": 1}

@@ -886,7 +886,8 @@ def test_minimised_frames_are_measured_against_the_reference(ws_ctx, frames):
     geometry = REGISTRY.call("observable_measure", ws_ctx, {
         "structure": frames["structure"], "trajectory": minimised, "metric": "pair_distance",
         "pairs": {"CA-CB": [1, 2]}, "reference": "01_input/ref.trr"})
-    assert (geometry.ok, geometry.n_frames, geometry.mae is not None) == (True, 3, True)
+    data = geometry.result.data
+    assert (geometry.ok, data["n_frames"], data["mae"] is not None) == (True, 3, True)
 
 
 def test_frames_re_evaluated_leave_their_forces_energies_and_log(ws_ctx, frames):

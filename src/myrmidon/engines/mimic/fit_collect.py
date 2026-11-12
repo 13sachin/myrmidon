@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.observable import Extracted, Quantity
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
@@ -402,8 +403,26 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     return collect_fit(ctx, path.parent)
 
 
+class ForceComparison(Extracted):
+    """One topology's forces against the QM/MM reference on the QM atoms, in atomic units:
+    over all of them, per atom type, and the atoms furthest off."""
+
+    topology: str = ""
+    label: str = ""
+    units: str = ""
+    n_frames: int | None = None
+    n_atoms: int | None = None
+    n_samples: int | None = None
+    rmse: float | None = None
+    ref_rms: float | None = None
+    rel_rmse: float | None = None
+    median_atom_rmse: float | None = None
+    by_type: dict | list | None = None
+    outliers: list | None = None
+
+
 def force_comparison(ctx: ToolContext, top: Path, structure: Path, forces: Path, dataset: Path,
-                     selection: Path, frames: list[int], label: str = "") -> Observation:
+                     selection: Path, frames: list[int], label: str = "") -> ForceComparison:
     """How far one topology's forces, from a classical rerun of reference frames, are from the
     QM/MM reference on the QM atoms: per atom type and per atom, in atomic units, for any
     topology, stock or fitted, so a comparison of candidates is the same call on each."""
@@ -428,7 +447,8 @@ def force_comparison(ctx: ToolContext, top: Path, structure: Path, forces: Path,
     try:
         header, rows = force_residual_rows(forces, structure, fmdata, qm_region, frames)
     except ValueError as exc:
-        return Observation(ok=False, summary=f"{label}: {exc}", topology=str(top), label=label)
+        return ForceComparison(ok=False, summary=f"{label}: {exc}", topology=str(top),
+                               label=label)
     stage = ctx.workspace.stage("analysis")
     csv_path = fresh_path(stage / f"force_residuals_{label}.csv")
     csv_path.write_text(header + "\n" + "\n".join(rows) + "\n")
@@ -438,8 +458,7 @@ def force_comparison(ctx: ToolContext, top: Path, structure: Path, forces: Path,
     summary_path.write_text(json.dumps({"label": label, "frames": frames, **parsed},
                                        indent=1) + "\n")
     root = ctx.workspace.root
-    return Observation(
-        ok=True,
+    return ForceComparison(
         summary=f"{label}: force RMSE {parsed['rmse']:.4f} {FORCE_UNITS} on {parsed['n_atoms']} "
         f"QM atoms over {parsed['n_frames']} frames"
         + (f" ({parsed['rel_rmse']:.1%} of the reference RMS {parsed['ref_rms']:.4f})"
@@ -447,6 +466,10 @@ def force_comparison(ctx: ToolContext, top: Path, structure: Path, forces: Path,
         + f"; {len(parsed['outliers'])} outlier atom(s)",
         artifacts=[ArtifactRef.from_path(summary_path, "data", root=root),
                    ArtifactRef.from_path(csv_path, "force_residuals", root=root)],
+        series_file=ctx.workspace.relpath(summary_path), frames=parsed.get("n_frames"),
+        quantities=[*Quantity.of("force RMSE", FORCE_UNITS, value=parsed.get("rmse")),
+                    *Quantity.of("reference force RMS", FORCE_UNITS,
+                                 value=parsed.get("ref_rms"))],
         topology=ctx.workspace.relpath(top), label=label, units=FORCE_UNITS,
         **{k: parsed.get(k) for k in ("n_frames", "n_atoms", "n_samples", "rmse", "ref_rms",
                                       "rel_rmse", "median_atom_rmse", "by_type", "outliers")},

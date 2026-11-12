@@ -15,9 +15,11 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
+from myrmidon.core.observation import Result, read_result
 
 LEDGER_FILENAME = "myrmidon.ledger.jsonl"
 
@@ -70,6 +72,9 @@ class ProvenanceEvent(BaseModel):
     # what a measuring call read: the quantities it states, each with its statistics and
     # unit, the file they were read from, and the deliverable or stage they are of
     measured: dict = Field(default_factory=dict)
+    # what the call found, as the typed result its observation carried; read back as that
+    # type by the name it states
+    result: SerializeAsAny[Result] | None = None
     # how each atom-bearing output's atoms stand to an input's, as the tool's contract
     # declared for these parameters (core/contracts.layout_records), bound to the hashes
     # of the files this call read and wrote
@@ -77,6 +82,11 @@ class ProvenanceEvent(BaseModel):
     # the call read or wrote a file a simulated run wrote, or one made from such a file: its
     # numbers are invented, whatever it computed from them
     synthetic: bool = False
+
+    @field_validator("result", mode="before")
+    @classmethod
+    def _typed(cls, value):
+        return read_result(value)
 
 
 #: the last ledger's synthetic outputs, by its path, size and modification time

@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 
 import numpy as np
+from pydantic import Field
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import EnergyTermStats, Observation
+from myrmidon.core.observable import Extracted, Quantity
+from myrmidon.core.observation import EnergyTermStats
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
@@ -20,6 +22,15 @@ UNIT_BY_TERM = {
     "density": "kg/m^3",
     "volume": "nm^3",
 }
+
+
+class EnergyTerms(Extracted):
+    """Named terms of an energy file over a run: each term's statistics, and the terms the
+    file offers when the ones asked for are not among them."""
+
+    terms: dict[str, EnergyTermStats] = Field(default_factory=dict)
+    time_span_ps: float | None = None
+    available_terms: list[str] = Field(default_factory=list)
 
 
 def parse_xvg(text: str) -> tuple[np.ndarray, list[str]]:
@@ -67,7 +78,7 @@ def energy_menu(text: str) -> list[str]:
     return labels
 
 
-def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str]) -> Observation:
+def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str]) -> EnergyTerms:
     """Named energy terms of a run's energy file, with their statistics."""
     stage = ctx.workspace.stage("analysis")
     edr = resolve_in_ws(ctx, edr_path)
@@ -82,30 +93,30 @@ def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str]) -> Obs
                 message=f"none of {wanted} is a label in this .edr. GROMACS matches its "
                 "own spellings (hyphens and dots), not spaced names: 'Total Energy' "
                 "selects nothing, 'Total-Energy' does.",
-                suggestion="retry with labels from available_terms",
+                suggestion="retry with the labels this file offers",
             ))
-        return Observation(
+        return EnergyTerms(
             ok=False,
             summary=f"gmx energy failed (exit {proc.returncode}) — "
-            + ("the requested terms are not labels in this .edr; available_terms lists them"
-               if advisory else "check that the requested terms exist in this .edr"),
+            + ("the requested terms are not labels in this .edr, which offers: "
+               + ", ".join(menu) if advisory
+               else "check that the requested terms exist in this .edr"),
             command=command,
             log_tail=tail(proc.stderr),
-            findings=advisory,
+            notes=advisory,
             available_terms=menu,
         )
     return series_statistics(ctx, xvg, wanted, command)
 
 
 def series_statistics(ctx: ToolContext, xvg, wanted: list[str], command: list[str] | None = None
-                      ) -> Observation:
+                      ) -> EnergyTerms:
     """The statistics of each term an energy series file holds; ``wanted`` names the terms
     of a file that states no legend."""
     data, legends = parse_xvg(xvg.read_text())
     if data.size == 0 or data.shape[1] < 2:
-        return Observation(
-            ok=False, summary="no data rows parsed from energy.xvg", command=command
-        )
+        return EnergyTerms(ok=False, summary="no data rows parsed from energy.xvg",
+                           command=command)
     time_ps = data[:, 0]
     terms: dict[str, EnergyTermStats] = {}
     names = legends or wanted
@@ -118,11 +129,16 @@ def series_statistics(ctx: ToolContext, xvg, wanted: list[str], command: list[st
     parts = [
         f"{name}: {st.mean:.2f} ± {st.std:.2f} {st.unit}" for name, st in terms.items()
     ]
-    return Observation(
-        ok=True,
+    quantities = [q for name, st in terms.items()
+                  for q in (*Quantity.of(name, st.unit, mean=st.mean, sd=st.std),
+                            *Quantity.of(f"{name} drift", f"{st.unit}/ns",
+                                         value=st.drift_per_ns))]
+    return EnergyTerms(
         summary=f"Energy terms over {span:.1f} ps — " + "; ".join(parts),
         command=command,
         artifacts=[ArtifactRef.from_path(xvg, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(xvg),
+        quantities=quantities,
         terms=terms,
         time_span_ps=span,
     )

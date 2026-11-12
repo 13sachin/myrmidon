@@ -1,0 +1,43 @@
+import pytest
+
+from myrmidon.core.observable import Measurement, Observable, Quantity
+from myrmidon.core.observation import Observation, model_view, read_result
+
+MEASUREMENT = Measurement.of(
+    Observable(property="rmsd", target="ligand", over="production"),
+    quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})],
+    frames=101, data={"unit": "Å"})
+
+
+def test_a_result_is_read_back_as_the_type_its_name_states():
+    assert read_result(MEASUREMENT.model_dump(mode="json")) == MEASUREMENT
+
+
+def test_a_result_of_an_unknown_type_is_refused_on_read():
+    with pytest.raises(ValueError):
+        read_result({"result_type": "nothing known", "quantities": []})
+
+
+def test_an_observation_read_from_a_record_holds_its_typed_result():
+    dumped = Observation(ok=True, summary="measured", result=MEASUREMENT).model_dump(mode="json")
+    assert Observation.model_validate(dumped).result == MEASUREMENT
+
+
+# (a field of what the model is shown under data, its value): the extractor's own, the
+# quantities, and what identifies the measurement
+@pytest.mark.parametrize("field,value", [
+    ("unit", "Å"), ("frames", 101), ("observable_digest", MEASUREMENT.observable_digest),
+    ("quantities", [{"name": "rmsd", "unit": "Å", "statistics": {"mean": 1.5}}])])
+def test_a_model_is_shown_a_results_fields_under_data(field, value):
+    shown = model_view(Observation(ok=True, summary="measured", result=MEASUREMENT))
+    assert shown["data"][field] == value
+
+
+def test_what_the_ledger_keeps_of_a_measurement_is_its_view_of_the_result():
+    obs = Observation(ok=True, summary="measured", result=MEASUREMENT)
+    assert (obs.measured["property"], obs.measured["stage"], obs.measured["frames"]) == (
+        "rmsd", "production", 101)
+
+
+def test_an_observation_with_no_result_measured_nothing():
+    assert Observation(ok=True, summary="looked").measured == {}

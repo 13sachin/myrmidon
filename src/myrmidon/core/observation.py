@@ -1,10 +1,10 @@
 """The observation: the feedback contract between harness and model.
 
 Every tool returns one Observation — never raw stdout. Beside the fields every result has,
-a tool states its own data as keyword fields (``Observation(ok=True, summary=..., n_atoms=
-33497)``); the model is shown them under ``data``. Values in it are computed by harness code
-parsing engine output files; the model composes interpretation around them but is never
-their source.
+a tool states its own data as a typed :class:`Result` in ``result``, or as keyword fields
+(``Observation(ok=True, summary=..., n_atoms=33497)``); the model is shown either under
+``data``. Values in it are computed by harness code parsing engine output files; the model
+composes interpretation around them but is never their source.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.validation import Finding
@@ -27,8 +27,47 @@ class ToolError(BaseModel):
     hint: str = ""
 
 
+#: a result type's name -> its class, so a result read back from a record is the typed
+#: object it was written from
+RESULT_TYPES: dict[str, type[Result]] = {}
+
+
+class Result(BaseModel):
+    """What a tool's call found, as a declared type: a subclass states ``result_type`` as a
+    name of its own and its fields, and is read back from a record by that name."""
+
+    result_type: str
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs) -> None:
+        name = cls.model_fields["result_type"].default
+        if isinstance(name, str) and name:
+            RESULT_TYPES[name] = cls
+
+    def measured(self) -> dict:
+        """What a ledger event's ``measured`` keeps of this result; empty for a result that
+        measures nothing."""
+        return {}
+
+    def shown(self) -> dict:
+        """The result as a model reads it, under an observation's ``data``."""
+        return self.model_dump(mode="json", exclude={"result_type"}, exclude_none=True)
+
+
+def read_result(value):
+    """A result as its record states it, typed by the name it carries; ValueError for a name
+    no result type states."""
+    if value is None or isinstance(value, Result):
+        return value
+    name = value.get("result_type") if isinstance(value, dict) else None
+    if name not in RESULT_TYPES:
+        raise ValueError(f"no result type {name!r}; known: {', '.join(sorted(RESULT_TYPES))}")
+    return RESULT_TYPES[name].model_validate(value)
+
+
 class Observation(BaseModel):
-    # a tool's own data rides as extra fields; one it did not state reads as None
+    # a tool's own data rides in ``result``, or as extra fields; an extra field it did not
+    # state reads as None
     model_config = ConfigDict(extra="allow")
 
     ok: bool
@@ -40,8 +79,8 @@ class Observation(BaseModel):
     # values the harness derived from the system's files instead of asking for them
     facts: list[str] = Field(default_factory=list)
     artifacts: list[ArtifactRef] = Field(default_factory=list)  # produced (outputs)
-    # what a measuring call read, as its ledger event keeps it (core/provenance.py)
-    measured: dict = Field(default_factory=dict)
+    # what the call found, as a declared type
+    result: SerializeAsAny[Result] | None = None
     inputs: list[ArtifactRef] = Field(default_factory=list)  # consumed, hashed
     provenance_id: str | None = None
     command: list[str] | None = None  # exact argv when a binary ran
@@ -64,6 +103,16 @@ class Observation(BaseModel):
     # Harness-only: data fields the model is not shown — kept for the code and the record,
     # and on disk beside the file the call wrote (a sidecar, the report)
     quiet: set[str] = Field(default_factory=set, exclude=True)
+
+    @field_validator("result", mode="before")
+    @classmethod
+    def _typed(cls, value):
+        return read_result(value)
+
+    @property
+    def measured(self) -> dict:
+        """What a measuring call read, as its ledger event keeps it (core/provenance.py)."""
+        return self.result.measured() if self.result is not None else {}
 
     @field_validator("findings", mode="before")
     @classmethod
@@ -128,12 +177,16 @@ def _strip_empty(value: Any) -> Any:
 
 def model_view(obs: Observation) -> dict:
     """What a model is shown of an observation: the fields every result has, the tool's own
-    under ``data``, without the empty lists and maps a result carries by default. Presence
+    under ``data`` (its typed result as that result shows itself), without the empty lists
+    and maps a result carries by default. Presence
     still means something — an empty list a tool sets on purpose is indistinguishable from
     the default, and was never information. The transcript keeps the full dump."""
     dump = obs.model_dump(mode="json", exclude_none=True)
+    dump.pop("result", None)
     data = {k: dump.pop(k) for k in list(dump) if k not in type(obs).model_fields
             and k not in obs.quiet}
+    if obs.result is not None:
+        data |= obs.result.shown()
     for k in obs.quiet:
         dump.pop(k, None)
     if data:

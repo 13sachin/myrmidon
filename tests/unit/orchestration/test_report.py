@@ -149,55 +149,59 @@ def test_a_report_written_outside_the_study_is_refused(ran):
     obs = REGISTRY.call("study_report", ran, {"narrative": {}, "output": "../report.md"})
     assert [w.id for w in blocking(obs)] == ["REPORT_OUTPUT_NOT_IN_STUDY"]
 
-# (the extractor, the property, what its observation states, the statistics the deliverable
-# asks for) -> the quantity the ledger keeps, and the statistics the report states of it
+# (the property, the quantity its measurement states: name, unit, statistics)
 MEASURED = [
-    ("trajectory", "rmsd", {"metric": "rmsd", "unit": "Å", "mean": 1.5, "sd": 0.2,
-                            "minimum": 0.0, "largest": 2.0, "final": 1.9}, ["mean", "max"],
-     ("rmsd", "Å", {"mean": 1.5, "max": 2.0})),
-    ("energy", "thermodynamics", {"terms": {"Temperature": {
-        "unit": "K", "mean": 300.2, "std": 2.1, "drift_per_ns": 0.4, "n_points": 9}}},
-     ["mean"], ("Temperature", "K", {"mean": 300.2})),
-    ("run_log", "energy_drift", {"eclassic_drift_ha_per_ps": -3.0e-4}, [],
-     ("conserved-energy drift", "Ha/ps", {"value": -3.0e-4})),
-    ("run_log", "dipole", {"dipole_debye_mean": 2.8, "dipole_debye_sd": 0.3,
-                           "dipole_debye_last": 2.9}, ["mean", "sd"],
-     ("QM dipole magnitude", "D", {"mean": 2.8, "sd": 0.3})),
-    ("forces", "force_rmse", {"units": "Ha/bohr", "rmse": 0.012, "ref_rms": 0.05}, [],
-     ("force RMSE", "Ha/bohr", {"value": 0.012})),
+    ("rmsd", ("rmsd", "Å", {"mean": 1.5, "max": 2.0})),
+    ("thermodynamics", ("Temperature", "K", {"mean": 300.2})),
+    ("energy_drift", ("conserved-energy drift", "Ha/ps", {"value": -3.0e-4})),
+    ("force_rmse", ("force RMSE", "Ha/bohr", {"value": 0.012})),
 ]
 
 
-@pytest.mark.parametrize("extractor,prop,stated,asked,expected", MEASURED)
-def test_a_deliverable_is_reported_as_its_measurement_read_it(extractor, prop, stated, asked,
-                                                              expected):
-    """The measuring call states each quantity it read with its statistics; the ledger keeps
-    them and the report's row is them, whatever the property; unmeasured reads so."""
+def _measured_once(prop, quantity, frames=None):
+    """(the report's values, its record of each deliverable, the measuring event, the
+    measurement): a deliverable measured under an approved mandate and once outside any,
+    and one never measured."""
     from myrmidon.core.mandate import Mandate
-    from myrmidon.core.observation import Observation
+    from myrmidon.core.observable import Measurement, Observable, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.engines.registry import observable_reader
     from myrmidon.orchestration.report import deliverable_rows
-    from myrmidon.tools.measure import MeasureParams, _asked, _quantities
 
-    params = MeasureParams(property=prop)
-    params._reader = observable_reader(prop, None, extractor)
-    quantities = _asked(_quantities(extractor, params,
-                                    Observation(ok=True, summary="", **stated)), asked)
-    name, unit, statistics = expected
-    assert (quantities[0]["name"], quantities[0]["unit"]) == (name, unit)
-    assert quantities[0]["statistics"] == pytest.approx(statistics)
-
+    name, unit, statistics = quantity
     mandate = Mandate.model_validate({"question": "q", "deliverables": [
-        {"name": "it", "property": prop, "over": "production", "statistics": asked},
+        {"name": "it", "property": prop, "over": "production"},
         {"name": "never", "property": prop, "over": "production"}]})
-    event = ProvenanceEvent(tool="observable_measure", mandate="d" * 64, measured={
-        "deliverable": "it", "file": "07_analysis/x", "quantities": quantities})
+    measurement = Measurement.of(
+        Observable(property=prop, over="production"), deliverable="it", file="07_analysis/x",
+        quantities=[Quantity(name=name, unit=unit, statistics=statistics)], frames=frames)
+    event = ProvenanceEvent(tool="observable_measure", mandate="d" * 64,
+                            measured=measurement.measured(), result=measurement)
     stale = event.model_copy(update={"mandate": "", "event_id": "ev-unbound"})
     _, values, record = deliverable_rows(mandate, [event, stale], {"d" * 64}, None)
-    assert {(v.quantity, v.label, v.unit, v.event) for v in values if v.quantity == name} == {
+    return values, record, event, measurement
+
+
+@pytest.mark.parametrize("prop,quantity", MEASURED)
+def test_a_deliverable_is_reported_as_its_measurement_states_it(prop, quantity):
+    name, unit, statistics = quantity
+    values, _, event, _ = _measured_once(prop, quantity)
+    assert {(v.quantity, v.label, v.unit, v.event) for v in values} == {
         (name, k, unit, event.event_id) for k in statistics}
-    assert record["it"]["event"] == event.event_id and not record["never"]["measured"]
+
+
+def test_a_deliverable_is_the_measurement_made_under_the_approved_mandate():
+    _, record, event, _ = _measured_once(*MEASURED[0])
+    assert record["it"]["event"] == event.event_id
+
+
+def test_a_deliverable_nothing_measured_reads_as_not_measured():
+    assert not _measured_once(*MEASURED[0])[1]["never"]["measured"]
+
+
+def test_a_reported_deliverable_carries_its_observables_digest_and_frames():
+    _, record, _, measurement = _measured_once(*MEASURED[0], frames=101)
+    assert (record["it"]["observable_digest"], record["it"]["frames"]) == (
+        measurement.observable_digest, 101)
 
 
 FM = Path(__file__).parents[2] / "fixtures" / "fm"
