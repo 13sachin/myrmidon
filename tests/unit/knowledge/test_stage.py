@@ -8,12 +8,12 @@ from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
 from myrmidon.core.mandate import Mandate, Ramp, Stage
 from myrmidon.core.manifest import ResolvedSelection
-from myrmidon.core.stage_run import Frames
 from myrmidon.engines.facts import system_facts
 from myrmidon.engines.mimic.diagnostics import seconds_per_step
 from myrmidon.knowledge.catalog import SystemFact
 from myrmidon.knowledge.stage import (
     PS_PER,
+    Frames,
     MethodStore,
     Pace,
     Sampled,
@@ -372,13 +372,11 @@ def test_both_engines_write_a_coupled_stage_at_one_stride(stage, stride):
 
 
 #: 10 ps stages: one a trajectory deliverable reads, one an energy deliverable reads, one
-#: stating its sampling, one no deliverable reads, one only a log deliverable reads; a
-#: minimisation, and one of several frames
+#: stating its sampling, one no deliverable reads, one only a log deliverable reads
 MEASURED = Mandate.model_validate({
     "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
     "method": {"stages": [
         {"name": "em", "kind": "minimize"},
-        {"name": "emf", "kind": "minimize", "scan": {"parameter": "frames", "values": [0, 5]}},
         *(
         {"name": name, "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
          "duration_ps": 10, **({"sampling_ps": 2} if name == "stated" else {})}
@@ -426,19 +424,6 @@ def test_a_deliverable_is_approved_with_the_frames_its_stage_writes_for_it(name,
     assert (sampled.reads, sampled.frames, sampled.by_default) == (reads, frames, by_default)
 
 
-# (the property, the stage it is measured over, whether the stage cannot yield it): a
-# minimisation writes energies and no trajectory; one of several frames writes what its
-# batch does
-@pytest.mark.parametrize("prop,over,refused", [
-    ("rmsd", "em", True), ("rmsd", "nvt", False), ("thermodynamics", "em", False),
-    ("rmsd", "emf", False)])
-def test_a_deliverable_its_stage_writes_nothing_for_is_refused_before_approval(prop, over,
-                                                                              refused):
-    mandate = Mandate.model_validate({**MEASURED.model_dump(), "deliverables": [
-        {"name": "d", "property": prop, "target": "protein", "over": over}]})
-    assert len(_mandate_compiled(mandate).problems) == int(refused)
-
-
 # (what the stage writes, how the approval line states it)
 @pytest.mark.parametrize("sampled,words", [
     (Sampled(reads="trajectory", frames=Frames(6, 2.0), origin="stage:md.sampling_steps"),
@@ -462,12 +447,29 @@ def _measured_over(duration_ps: float) -> Mandate:
 
 
 # (the stage's length in ps, the steps between its frames): a hundredth of its 2 fs steps,
-# above 100 steps the nearer whole multiple of 100, one dividing the steps first, the finer
-# on a tie, never fewer frames than the template's 5000
-@pytest.mark.parametrize("duration_ps,stride", [(10, 50), (30, 100), (50, 200), (70, 300),
-                                                (1000, 5000), (2000, 5000)])
-def test_a_default_interval_divides_the_stage_and_never_thins_it(duration_ps, stride):
+# the nearer whole step (above 100 steps, multiple of 100), one dividing the steps first, the
+# finer on a tie
+@pytest.mark.parametrize("duration_ps,stride", [(10, 50), (5.1, 25), (30, 100), (50, 200),
+                                                (70, 300)])
+def test_a_default_interval_is_a_hundredth_of_the_stage_in_steps_its_engine_keeps(duration_ps,
+                                                                                  stride):
     assert _compiled(_measured_over(duration_ps), "md", {}).values["nstxout-compressed"] == stride
+
+
+@pytest.mark.parametrize("duration_ps", [1000, 2000])
+def test_a_deliverable_never_thins_what_a_stage_writes_by_its_templates_default(duration_ps):
+    res = _compiled(_measured_over(duration_ps), "md", {})
+    assert (res.values["nstxout-compressed"],
+            res.origin["nstxout-compressed"].partition(":")[0]) == (5000, "template")
+
+
+# (a run's length in ps, the interval between two frames, the frames it writes): one at the
+# start and one each whole interval
+@pytest.mark.parametrize("length,spacing,frames", [
+    (10.0, 0.1, Frames(101, 0.1)), (10.0, 3.0, Frames(4, 3.0)), (10.0, 10.0, Frames(2, 10.0)),
+    (None, 2.0, None), (10.0, None, None)])
+def test_a_run_writes_a_frame_at_its_start_and_one_each_whole_interval(length, spacing, frames):
+    assert Frames.over(length, spacing) == frames
 
 
 def test_grompp_moves_an_interval_off_the_templates_multiple_to_the_next_one_up():

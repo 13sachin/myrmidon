@@ -8,7 +8,6 @@ title: Classical energies and forces on given frames (mdrun -rerun)
 applicability: Recomputing energies and forces of a trajectory's frames under a topology —
   a force-matched one against the stock one, say — without moving an atom.
 pricing: {walltime_min: 5}
-writes: [trajectory, energy]
 parameters:
   integrator: {value: md, source: 0}
   nsteps: {value: 0, source: 0}

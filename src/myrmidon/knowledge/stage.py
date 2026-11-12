@@ -30,6 +30,7 @@ engine's own reader (engines/) and passed in.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal, get_origin
 
@@ -44,7 +45,6 @@ from myrmidon.core.mandate import (
     locks_on,
     restraint_key,
 )
-from myrmidon.core.stage_run import Frames
 from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import SystemFact, canonical, load
 from myrmidon.knowledge.inputsets import (
@@ -167,9 +167,6 @@ class Template(BaseModel):
     auxiliary: bool = False
     #: the stage fields the engine's command line reads, beside the file it renders
     command_follows: list[str] = Field(default_factory=list)
-    #: what a run of the stage writes of what a measurement reads (its trajectory, its energy
-    #: file); unstated, what it writes is not known here and nothing is refused for it
-    writes: list[Literal["trajectory", "energy"]] | None = None
     #: the steps a stage's interval between frames, where a default sets it above them, is
     #: a whole multiple of, so the engine keeps the interval as compiled
     sampling_multiple: int | None = Field(default=None, gt=0)
@@ -499,9 +496,9 @@ def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int
     where a default other than its templates' own sets them: a coupled stage's, the
     coupling method's by kind; a dynamics stage whose trajectory or energy file a
     deliverable reads, its length divided into the method's :data:`DEFAULT_FRAMES`
-    intervals, a whole number of steps, at least one, and a multiple of what its templates
-    hold an interval above it to — unless the stage's default without the deliverable
-    writes as many frames or more. None where the templates' own defaults hold."""
+    intervals, in whole steps, above the multiple its templates (or those they extend) hold
+    a longer interval to in whole multiples of it — unless the stage's default without the
+    deliverable writes as many frames or more. None where the templates' own defaults hold."""
     regime, kind = view.get("regime", "mm"), str(view.get("kind"))
     by_kind = methods.values.get("coupling", {}).get("default_sampling_steps")
     otherwise = None if regime == "mm" or by_kind is None or by_kind[0].get(kind) is None \
@@ -514,11 +511,13 @@ def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int
     if count is None or not measured_reads(mandate, view.get("name")) & set(SAMPLED):
         return otherwise
     stage_templates = [t for t in templates_for(view, templates) if not t.auxiliary]
-    stride = max(1, round(steps / int(count[0])))
-    multiple = math.lcm(*(t.sampling_multiple or 1 for t in stage_templates))
-    if stride > multiple:  # the nearer multiple, one dividing the steps first, the finer on a tie
-        below, above = stride // multiple * multiple, -(-stride // multiple) * multiple
-        stride = min((below, above), key=lambda m: (steps % m != 0, abs(m - stride)))
+    multiple = math.lcm(*(next((x.sampling_multiple for x in extends_chain(t, templates)
+                                if x.sampling_multiple), 1) for t in stage_templates))
+    exact = steps / int(count[0])
+    unit = multiple if exact > multiple else 1
+    # the nearer whole number of units, one dividing the steps first, the finer on a tie
+    stride = min({max(unit, math.floor(exact / unit) * unit), math.ceil(exact / unit) * unit},
+                 key=lambda m: (steps % m != 0, abs(m - exact), m))
     own = [otherwise[0]] if otherwise else [
         int(f.default) for t in stage_templates for f in flattened(t, templates)[0].values()
         if f.from_stage == "sampling_steps" and f.default is not None]
@@ -1049,6 +1048,22 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
 # --- the mandate as a whole -------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Frames:
+    """How many frames a run writes, and the time between two of them."""
+
+    count: int
+    spacing_ps: float
+
+    @classmethod
+    def over(cls, length_ps: float | None, spacing_ps: float | None) -> Frames | None:
+        """The frames a run of ``length_ps`` writes at one every ``spacing_ps``: one at the
+        start and one each whole interval. None where either is unknown."""
+        if not length_ps or not spacing_ps:
+            return None
+        return cls(count=int(length_ps / spacing_ps + 1e-9) + 1, spacing_ps=spacing_ps)
+
+
 class Sampled(BaseModel):
     """What a stage writes for a deliverable: the frames of the file it reads (its
     trajectory, its energy file), an energy file's terms, and where the interval between two
@@ -1115,7 +1130,6 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     later_facts = {k: v for k, v in facts.items() if k not in STARTING_STATE}
     compiled_values: dict[str, dict] = {}
     framed: dict[str, Compiled] = {}  # stage -> the compile that states its frames
-    writes: dict[str, set[str] | None] = {}  # stage -> what its runs write; None: unknown
     for at, stage in enumerate(mandate.method.stages):
         view = stage.model_dump(mode="json")
         lines = out.lines.setdefault(stage.name, [])
@@ -1127,11 +1141,6 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             else:
                 lines.append("no engine template tells this stage: its own tool runs it")
             continue
-        runs = [t for t in found if not t.auxiliary]
-        # a scan runs as a batch its engine assembles, which writes what the batch does
-        writes[stage.name] = (None if not runs or stage.scan is not None
-                              or any(t.writes is None for t in runs)
-                              else {w for t in runs for w in t.writes})
         for template in found:
             res = compile_stage(mandate, stage, template, templates=templates,
                                 methods=methods, facts=facts if at == 0 else later_facts)
@@ -1169,14 +1178,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
             out.problems += measured.problems
             out.notes += measured.notes
             out.measured[d.name] = measured.line()
-            if measured.reads not in SAMPLED or measured.problems:
-                continue
-            if (wrote := writes.get(d.over)) is not None and measured.reads not in wrote:
-                kind = mandate.method.stage(d.over).kind
-                out.problems.append(f"deliverable {d.name}: {d.property} is read from the "
-                                    f"run's {measured.reads}, and a {kind} stage ({d.over}) "
-                                    f"writes none: measure it over a stage that does")
-            elif d.over in framed:
+            if measured.reads in SAMPLED and not measured.problems and d.over in framed:
                 at = framed[d.over]
                 out.sampled[d.name] = Sampled(
                     reads=measured.reads, frames=at.frames, origin=at.sampling,

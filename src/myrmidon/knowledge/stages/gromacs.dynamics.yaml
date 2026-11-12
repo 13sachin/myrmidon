@@ -9,7 +9,6 @@ applicability: Any classical dynamics stage — restrained NVT or NPT equilibrat
   production — its length, temperature, pressure and restraints from the stage, its
   interactions from the force field's method, its groups and starting state from the system.
 pricing: {throughput: ns_per_day}
-writes: [trajectory, energy]
 # nstenergy above nstcalcenergy (100) must be a multiple of it, or grompp warns and changes it
 # (the mdp options, nstenergy; tests/fixtures/gromacs/grompp_nstenergy_150.err)
 sampling_multiple: 100

@@ -7,7 +7,6 @@ regimes: [mm]
 title: Steepest-descent energy minimisation
 applicability: Relaxing the close contacts of a built system before dynamics, or a single frame.
 pricing: {walltime_min: 5}
-writes: [energy]
 parameters:
   integrator:
     value: steep

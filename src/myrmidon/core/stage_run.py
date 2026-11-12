@@ -35,22 +35,6 @@ class StageRunError(ValueError):
 
 
 @dataclass(frozen=True)
-class Frames:
-    """How many frames a run holds, and the time between two of them."""
-
-    count: int
-    spacing_ps: float
-
-    @classmethod
-    def over(cls, length_ps: float | None, spacing_ps: float | None) -> Frames | None:
-        """The frames a run of ``length_ps`` writes at one every ``spacing_ps``: one at the
-        start and one each whole interval. None where either is unknown."""
-        if not length_ps or not spacing_ps:
-            return None
-        return cls(count=int(length_ps / spacing_ps + 1e-9) + 1, spacing_ps=spacing_ps)
-
-
-@dataclass(frozen=True)
 class Segment:
     """One submission of a stage and what its run wrote."""
 
