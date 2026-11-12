@@ -32,7 +32,8 @@ from myrmidon.core.lineage import stage_run
 from myrmidon.core.mandate import Deliverable, Mandate
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.observable import Observable, StateRef
-from myrmidon.observables.registry import ENERGY_TERMS, OBSERVABLES, reads_of
+from myrmidon.engines.registry import ObservableReader, observable_reader
+from myrmidon.observables.registry import OBSERVABLES, reads_of
 
 if TYPE_CHECKING:
     from myrmidon.core.tool import ToolContext
@@ -54,6 +55,8 @@ class Resolved(BaseModel):
     name: str = ""
     tool: str
     reads: str = ""
+    #: how the engine that ran the stage states the property, where it states it itself
+    reader: ObservableReader | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     over: str = ""
     statistics: list[str] = Field(default_factory=list)
@@ -124,8 +127,8 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
         out.problems.append(f"{label}: no property {o.property!r}; known: "
                             + ", ".join(OBSERVABLES))
         return out
-    stage = mandate.method.stage(o.over) if mandate is not None else None
-    out.reads = reads_of(o.property, stage.regime if stage is not None else "mm")
+    out.reader = reader_of(o.property, mandate.method.stage(o.over) if mandate else None)
+    out.reads = out.reader.reads if out.reader is not None else reads_of(o.property)
     state = o.reference_state
     stated = {"target": o.target, "reference": o.reference, "align_to": o.align_to,
               "reference_state": state if state is not None and state.kind != "stage_start"
@@ -148,8 +151,8 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
         return index_selection(held.spans, atoms), kinds
 
     out.params = {"property": o.property}
-    if out.reads == "energy" and o.property in ENERGY_TERMS:
-        out.params["terms"] = ENERGY_TERMS[o.property]
+    if out.reader is not None and out.reader.terms:
+        out.params["terms"] = list(out.reader.terms)
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
@@ -184,6 +187,17 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
         else:
             out.problems.append(f"{label}: {why}")
     return out
+
+
+def reader_of(name: str, stage) -> ObservableReader | None:
+    """How the engine that runs ``stage`` states the property ``name`` of its run; with no
+    stage, how the first engine that reads it where the registry says does."""
+    from myrmidon.knowledge.stage import running_adapter
+
+    if stage is None:
+        return observable_reader(name, None, reads_of(name))
+    engine = running_adapter(stage)
+    return observable_reader(name, engine, "") if engine is not None else None
 
 
 def state_file(state: StateRef, ws: Workspace, manifest: Manifest | None) -> tuple[str, str]:

@@ -120,7 +120,7 @@ def test_an_ad_hoc_superposition_resolves_without_a_target():
 
 @pytest.mark.parametrize("regime,region,reads", [
     ("mm", None, "energy"), ("qmmm", {"components": ["ligand"]}, "run_log")])
-def test_a_coupled_stages_thermodynamics_are_read_from_its_log(regime, region, reads):
+def test_a_stages_property_is_read_as_the_engine_that_runs_it_states_it(regime, region, reads):
     stage = Stage(name="md", kind="dynamics", regime=regime, qm_region=region,
                   ensemble="NVE", duration_ps=1)
     mandate = Mandate(question="q", method=Method(stages=[stage]))

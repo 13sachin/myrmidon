@@ -18,7 +18,13 @@ from myrmidon.engines.mimic import (
     system,
     trajectory,
 )
-from myrmidon.engines.registry import EngineAdapter, InputCheck, StageRender, StageText
+from myrmidon.engines.registry import (
+    EngineAdapter,
+    InputCheck,
+    ObservableReader,
+    StageRender,
+    StageText,
+)
 from myrmidon.execution.collect import collector
 
 collector("mimic_scan")(batch.collect_scan)
@@ -79,8 +85,24 @@ def _stage_text(request: StageRender) -> StageText:
                               if " ".join(k.upper().split()) not in held)})
 
 
+#: what a coupled run's QM log states of an observable: each statistic's fact
+OBSERVABLE_READERS = {
+    "dipole": ObservableReader(
+        reads="run_log", quantity="QM dipole magnitude", unit="D",
+        fields={"mean": "dipole_debye_mean", "sd": "dipole_debye_sd",
+                "final": "dipole_debye_last"}),
+    "thermodynamics": ObservableReader(
+        reads="run_log", quantity="ionic temperature", unit="K",
+        fields={"mean": "mean_temperature_k", "sd": "sd_temperature_k",
+                "final": "final_temperature_k"}),
+    "energy_drift": ObservableReader(
+        reads="run_log", quantity="conserved-energy drift", unit="Ha/ps",
+        fields={"value": "eclassic_drift_ha_per_ps"}),
+}
+
 ADAPTER = EngineAdapter(
     name="cpmd",
+    observable_reader=OBSERVABLE_READERS.get,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
     system_facts=_system_facts,

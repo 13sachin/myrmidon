@@ -20,7 +20,6 @@ from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import (
     Layout,
     adapter,
-    adapter_running,
     adapter_with,
     adapters,
     run_kinds,
@@ -28,7 +27,7 @@ from myrmidon.engines.registry import (
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.jobs import submit_job
 from myrmidon.knowledge.inputsets import RENDERED_FILES
-from myrmidon.knowledge.stage import TemplateStore, templates_for
+from myrmidon.knowledge.stage import TemplateStore, running_adapter, templates_for
 from myrmidon.tools.inputsets import system_file
 from myrmidon.tools.qm_region import region_selections
 
@@ -442,10 +441,7 @@ class StageRunParams(BaseModel):
 
 def _engine_of(stage):
     """The adapter that runs this stage; None for no stage or one no template tells."""
-    if stage is None:
-        return None
-    templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
-    return adapter_running([t.engine for t in templates if not t.auxiliary])
+    return running_adapter(stage) if stage is not None else None
 
 
 def _run_findings(ctx: ToolContext, params: StageRunParams) -> list[Finding]:

@@ -54,24 +54,6 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     ObservableDef(name="boundary_bonds", reads="region", extractor="boundary_bonds"),
 )}
 
-#: a coupled stage's thermodynamics and drift are what its QM log states
-COUPLED: dict[str, Reads] = {"thermodynamics": "run_log", "energy_drift": "run_log"}
-#: what a run's log states of a property, as run_diagnose reports it: property -> (the
-#: quantity, its unit, statistic -> the reported field that holds it)
-LOG_QUANTITIES = {
-    "dipole": ("QM dipole magnitude", "D", {"mean": "dipole_debye_mean",
-                                            "sd": "dipole_debye_sd",
-                                            "final": "dipole_debye_last"}),
-    "thermodynamics": ("ionic temperature", "K", {"mean": "mean_temperature_k",
-                                                  "sd": "sd_temperature_k",
-                                                  "final": "final_temperature_k"}),
-    "energy_drift": ("conserved-energy drift", "Ha/ps", {"value": "eclassic_drift_ha_per_ps"}),
-}
-#: what an energy property reads of a classical run's energy file
-ENERGY_TERMS = {"thermodynamics": ["Temperature", "Pressure", "Density", "Potential"],
-                "energy_drift": ["Conserved-En."]}
-
-
 def property_named(name: str) -> str:
     """The property a name means: itself, or the property an alias names ("mindist" is
     min_distance); the name as given when neither."""
@@ -89,9 +71,7 @@ def measured_property(params: dict) -> str:
         else "force_rmse" if params.get("forces") else ""))
 
 
-def reads_of(name: str, regime: str = "mm") -> Reads:
-    """What of a run measures a property in a stage of ``regime``: a coupled stage's
-    thermodynamics and drift are what its QM log states."""
-    if regime != "mm" and name in COUPLED:
-        return COUPLED[name]
+def reads_of(name: str) -> Reads:
+    """What of a run measures a property, where the engine that ran it states nothing of
+    its own."""
     return OBSERVABLES[name].reads

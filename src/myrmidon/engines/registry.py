@@ -92,6 +92,22 @@ class FitReaders:
     bonded_n_atoms: Mapping[str, int]
 
 
+@dataclass(frozen=True)
+class ObservableReader:
+    """How an engine reads an observable from a run of its own: what of the run states it,
+    and where in that it stands."""
+
+    #: what of the run it reads: its energy file, its log
+    reads: str
+    #: an energy file's terms, as the engine labels them
+    terms: tuple[str, ...] = ()
+    #: what a log states of it: the quantity as a report names it, its unit, and each
+    #: statistic's fact among those the engine reads from its log (``run_facts``)
+    quantity: str = ""
+    unit: str = ""
+    fields: Mapping[str, str] = field(default_factory=dict)
+
+
 @dataclass
 class InputCheck:
     """What an engine says of one of its input files as it is on disk."""
@@ -237,6 +253,9 @@ class EngineAdapter:
     #: components: topology, box, solvent, ions and index, every completed step's files
     #: returned when a later one fails
     build_system: Callable[..., object] | None = None
+    #: an observable's property -> how a run of this engine states it; None for a property
+    #: its runs state nowhere of their own
+    observable_reader: Callable[[str], ObservableReader | None] | None = None
     #: (a job, its outcome: execution/simulated.py) -> the exit code of a run with that
     #: outcome, its files written where the engine's collectors read them, marked
     #: synthetic; None for a job that is not this engine's
@@ -292,6 +311,17 @@ def adapter_with(capability: str) -> EngineAdapter | None:
     """The first adapter that has this capability (a field of :class:`EngineAdapter`); None
     where no engine here has it."""
     return next((a for a in adapters() if getattr(a, capability)), None)
+
+
+def observable_reader(name: str, engine: EngineAdapter | None, reads: str
+                      ) -> ObservableReader | None:
+    """How a run of ``engine`` states the property ``name``; with no engine named, how the
+    first engine that reads it from ``reads`` does. None where the property is no engine's
+    own to state."""
+    if engine is not None:
+        return engine.observable_reader(name) if engine.observable_reader else None
+    found = (a.observable_reader(name) for a in adapters() if a.observable_reader)
+    return next((r for r in found if r is not None and r.reads == reads), None)
 
 
 def run_kinds() -> frozenset[str]:

@@ -44,6 +44,7 @@ from myrmidon.core.mandate import (
     locks_on,
     restraint_key,
 )
+from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import SystemFact, canonical, load
 from myrmidon.knowledge.inputsets import (
     Invariant,
@@ -281,6 +282,13 @@ def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
         and (any_ensemble or not t.ensembles or stage.get("ensemble") is None
              or stage.get("ensemble") in t.ensembles)
         and (engine is None or t.engine == engine))
+
+
+def running_adapter(stage):
+    """The adapter of the engine that runs this stage: a coupled stage's main program. None
+    for a stage no template tells an engine."""
+    templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
+    return adapter_running([t.engine for t in templates if not t.auxiliary])
 
 
 class Methods(BaseModel):

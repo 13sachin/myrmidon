@@ -19,13 +19,8 @@ from myrmidon.core.observation import Observation
 from myrmidon.core.tool import REGISTRY, ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.registry import adapter_with, fit_adapter
-from myrmidon.observables.registry import (
-    LOG_QUANTITIES,
-    OBSERVABLES,
-    measured_property,
-    reads_of,
-)
+from myrmidon.engines.registry import ObservableReader, adapter_with, fit_adapter
+from myrmidon.observables.registry import OBSERVABLES, measured_property, reads_of
 from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
 from myrmidon.tools.inputsets import system_file
@@ -91,6 +86,8 @@ class MeasureParams(TrajParams):
     #: what of the run the property is measured from, and the stage measured
     _reads: str = PrivateAttr(default="")
     _over: str = PrivateAttr(default="")
+    #: how the engine that ran the stage states the property, where it states it itself
+    _reader: ObservableReader | None = PrivateAttr(default=None)
     #: each side's reference -> the SHA-256 of the atoms it resolved to, and their manifest
     _selections: dict = PrivateAttr(default_factory=dict)
 
@@ -178,7 +175,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         out = _on_run(ctx, out, resolved.reads, observable.over, what)
     out._said = [*said, *out._said]
     out._statistics = list(resolved.statistics)
-    out._reads, out._over = resolved.reads, observable.over
+    out._reads, out._over, out._reader = resolved.reads, observable.over, resolved.reader
     out._selections = {n: {"sha256": s.digest, "manifest": s.manifest}
                        for n, s in sides.items()}
     if out._selections and not out._refusal:
@@ -384,7 +381,7 @@ def _measure_forces(ctx: ToolContext, params: MeasureParams) -> Observation:
 
 def _measure_log(ctx: ToolContext, params: MeasureParams) -> Observation:
     obs = run_diagnose(ctx, RunDiagnoseParams(log=params.log_file or "", stage=params.stage))
-    fields = LOG_QUANTITIES.get(params.property, ("", "", {}))[2]
+    fields = params._reader.fields if params._reader is not None else {}
     if fields and obs.ok and all(getattr(obs, f) is None for f in fields.values()):
         obs.ok = False
         obs.summary = (f"{params.property} is not in what this run's log states: "
@@ -512,9 +509,10 @@ def _quantities(reads: str, params: MeasureParams, obs: Observation) -> list[dic
             out += quantity(f"{st['name']}, settled drift", f"{unit}/ns" if unit else "/ns",
                             value=st.get("drift_per_ns"))
         return out
-    if reads == "run_log" and params.property in LOG_QUANTITIES:
-        name, unit, fields = LOG_QUANTITIES[params.property]
-        return quantity(name, unit, **{k: getattr(obs, f) for k, f in fields.items()})
+    if reads == "run_log" and params._reader is not None:
+        log = params._reader
+        return quantity(log.quantity, log.unit,
+                        **{k: getattr(obs, f) for k, f in log.fields.items()})
     if reads == "forces":
         return [*quantity("force RMSE", obs.units, value=obs.rmse),
                 *quantity("reference force RMS", obs.units, value=obs.ref_rms)]

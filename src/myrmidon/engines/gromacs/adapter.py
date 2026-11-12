@@ -25,7 +25,7 @@ from myrmidon.engines.gromacs.common import (
     extract_energy_terms,
     join_trajectories,
 )
-from myrmidon.engines.registry import EngineAdapter, InputCheck
+from myrmidon.engines.registry import EngineAdapter, InputCheck, ObservableReader
 from myrmidon.execution.collect import collector, progress
 
 collector("gromacs")(collect_run)
@@ -57,8 +57,16 @@ def _run_log(record) -> Path | None:
     return log if log.is_file() and parse.is_gromacs_log(log) else None
 
 
+#: what a classical run's energy file states of an observable, by the terms' own labels
+OBSERVABLE_READERS = {
+    "thermodynamics": ObservableReader(
+        reads="energy", terms=("Temperature", "Pressure", "Density", "Potential")),
+    "energy_drift": ObservableReader(reads="energy", terms=("Conserved-En.",)),
+}
+
 ADAPTER = EngineAdapter(
     name="gromacs",
+    observable_reader=OBSERVABLE_READERS.get,
     simulate=simulated.simulate,
     file_kinds=("topology", "index", "structure"),
     system_facts=_system_facts,
