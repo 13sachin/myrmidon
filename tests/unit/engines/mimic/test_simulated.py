@@ -121,3 +121,16 @@ def test_each_scan_point_runs_its_mm_half_on_the_scans_structure(stage):
     trr = mda.coordinates.TRR.TRRReader(str(stage / "f00004" / "run.trr"))
     prepared = json.loads((stage / "prepared.json").read_text())["frames"]
     assert (trr.n_atoms, prepared) == (1528, [{"index": 4, "prepared": True}])
+
+
+def test_fit_residual_rows_name_the_atoms_of_the_topology(stage):
+    """A simulated fit's force residuals are rows of the fitted molecule's own atoms."""
+    (stage / "mol.itp").write_text("[ moleculetype ]\nMOL 3\n\n[ atoms ]\n"
+                                   " 1 n3 1 MOL N1 1 -0.30 14.0\n 2 c3 1 MOL C2 2 0.30 12.0\n")
+    (stage / "topol.top").write_text('#include "mol.itp"\n')
+    spec = JobSpec(argv=["mimicpy", "fm", "-top", str(stage / "topol.top")], cwd=stage,
+                   stdout="fm.out", stderr="fm.err")
+    simulate(spec, Completed())
+    rows = (stage / "validation_force_residuals.csv").read_text().splitlines()[1:]
+    assert [r.split(",")[1:5] for r in rows] == [["1", "N1", "n3", "MOL"],
+                                                 ["2", "C2", "c3", "MOL"]]

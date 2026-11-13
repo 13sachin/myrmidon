@@ -11,15 +11,6 @@ FIXTURES = Path(__file__).parents[1] / "fixtures"
 CRASHED = FIXTURES / "gromacs" / "mdrun_settle_crash.log"
 
 
-# (total charge, multiplicity, MULTIPLICITY written, LSD written, the researcher's lock).
-# CPMD accepts MULTIPLICITY only in a spin-polarised run, so a closed shell omits it, and the
-# confirmed value still travels in the sidecar the run gate reads. A charge the neutral
-# acetone does not carry runs on a decision that locks the charge, in any of its forms.
-SPIN = [(-1, 1, None, False, {"run.qm_region.charge": -1}),
-        (-1, 1, None, False, {"*.qm_region.charge": -1}),
-        (0, 2, "2", True, {})]
-
-
 # --- segment chains: a continuation restarts from its predecessor -------------------
 
 
@@ -44,12 +35,6 @@ def _ran(ctx, stage, prepare=None, **run):
     done = wait_for(ctx, submitted.job_id)
     assert done.ok, done.summary
     return submitted
-
-
-#: the recorded prepqm answer (tests/fixtures/mimicpy/) for each selection a test makes
-RECORDED = {("add resname is ACT",): "act", ("add-bound resname is ACT",): "act_bound",
-            ("add resname is ACT", "add resid is 2"): "act_and_water",
-            ("add id >= 1 and id <= 10",): "ids"}
 
 
 def test_a_continuation_asks_only_what_is_left_of_the_stage(ws_ctx, monkeypatch):
@@ -254,19 +239,11 @@ def _dataset_answers(engine):
                   stdout=(FIXTURES / "fm" / "fmcheck_aligned.txt").read_text())
 
 
-# how a coupled stage is told of the snapshot it starts from
-SNAPSHOT_AS = [lambda path: {"snapshot": path}, lambda path: {"inputs": {"geometry": path}}]
-
-
 def _harness_lines_unedited(ctx, run_input: Path) -> bool:
     """What the harness rewrote in a run's own copy of its input (the &MIMIC PATHS of the run's
     directory, a RESTART line's GEOFILE, a continuation's steps) is no edit by hand."""
     from myrmidon.engines.file_origin import edit_findings
 
     return edit_findings(ctx, ctx.workspace.relpath(run_input)) == []
-
-
-# (the stage's stated multiplicity, what preparing it says)
-LEFT_OPEN = [(None, "QM_REGION_OPEN"), (2, None)]
 
 

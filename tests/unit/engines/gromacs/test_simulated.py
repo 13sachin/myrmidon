@@ -10,6 +10,7 @@ from myrmidon.engines.gromacs.collect import collect_run
 from myrmidon.engines.gromacs.parse import run_facts
 from myrmidon.engines.gromacs.run import sha256_cached, write_sidecar
 from myrmidon.engines.gromacs.simulated import simulate
+from myrmidon.engines.synthetic import written
 from myrmidon.execution.backend import JobSpec
 from myrmidon.execution.jobstore import JobRecord
 from myrmidon.execution.simulated import Completed, Failed, TimedOut
@@ -18,14 +19,15 @@ FIXTURES = Path(__file__).parents[3] / "fixtures"
 ACETONE = FIXTURES / "acetone" / "acetone_equilibrated.gro"
 
 
-def _run_input(stage: Path, integrator="md", nsteps=5000) -> Path:
-    """A run input and what its compile stated: acetone in water, 10 ps."""
+def _run_input(stage: Path, integrator="md", nsteps=5000, every="500") -> Path:
+    """A run input and what its compile stated: acetone in water, 10 ps, its frames and
+    energies written ``every`` steps."""
     tpr = stage / "nvt.tpr"
     tpr.write_bytes(b"run input")
     write_sidecar(tpr, run_input={
         "sha256": sha256_cached(tpr), "nsteps": str(nsteps), "dt": "0.002", "init-step": "0",
         "integrator": integrator, "natoms": "1528", "structure": str(ACETONE),
-        "nstxout-compressed": "500", "nstenergy": "500"})
+        "nstxout-compressed": every, "nstenergy": every})
     return tpr
 
 
@@ -136,3 +138,13 @@ def test_a_rerun_trajectory_carries_forces_on_every_frame(stage):
                      cwd=stage), Completed())
     u = mda.Universe(str(ACETONE), str(stage / "rerun.trr"))
     assert [ts.has_forces for ts in u.trajectory] == [True] * 11
+
+
+def test_a_simulated_stage_writes_the_frames_its_intervals_state(ws_ctx):
+    """A stage of 5000 steps written every 50 leaves 101 trajectory and 101 energy frames."""
+    mda = pytest.importorskip("MDAnalysis")
+    stage = ws_ctx.workspace.stage("nvt")
+    _run_input(stage, every="50")
+    simulate(_job(stage), Completed())
+    u = mda.Universe(str(ACETONE), str(stage / "nvt.xtc"))
+    assert (len(u.trajectory), len(written(stage / "nvt.edr")["time_ps"])) == (101, 101)

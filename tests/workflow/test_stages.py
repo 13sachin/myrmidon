@@ -112,13 +112,11 @@ def _run_stage(ws_ctx, name, **call):
     return obs, collected
 
 
-def test_every_shape_of_stage_runs_through_one_tool(ws_ctx):
-    """A classical run, a coupled one, a rerun over frames, a batch minimising frames and a fit
-    each go through stage_run: its inputs and starting state come from the ledger, the gate
-    holds them to the mandate, and the collection is found again as that stage's run."""
-    from myrmidon.core.lineage import stage_run as collected_run
-
-    held = coupled_study(ws_ctx, [
+@pytest.fixture
+def shapes(ws_ctx):
+    """A study approved for every shape of stage: a classical run, a coupled minimisation and
+    run, a rerun over frames, a batch minimising frames, and a fit."""
+    return coupled_study(ws_ctx, [
         {"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
         {"name": "cool", "kind": "minimize", "regime": "qmmm", "steps": 10, "temperature_k": 300,
@@ -129,61 +127,100 @@ def test_every_shape_of_stage_runs_through_one_tool(ws_ctx):
         {"name": "frames", "kind": "minimize", "starts_from": "md", "steps": 10,
          "scan": {"parameter": "frames", "values": [0]}},
         {"name": "fit", "kind": "parameter_fit", "qm_region": REGION}])
-    ws = ws_ctx.workspace
-    unprepared = REGISTRY.call("stage_run", ws_ctx, {"stage": "md"})
-    assert not unprepared.ok and unprepared.error.code == "STAGE_NOT_PREPARED"
-    assert not REGISTRY.call("stage_run", ws_ctx, {"stage": "nothing"}).ok
 
-    # a classical run: the mandate holds it, and a measurement finds it as the stage's run
+
+def _md(ws_ctx):
+    """The classical stage prepared and run: its submission and its collection."""
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "md"}).ok
     md, done = _run_stage(ws_ctx, "md")
     assert done.ok, done.summary
-    assert md.command[1] == "mdrun"
-    assert (collected_run(ws, "md")[2], "trajectory" in {a.role for a in done.artifacts}) == (
-        1, True)
-    event = next(e for e in ws.ledger.events() if e.tool == "stage_run" and e.ok)
-    assert {i.role for i in event.inputs} >= {"inputs.tpr", "inputs.mdp"}
-    assert event.params["layout"]["ntasks"] >= 1 and event.params["layout"]["why"]
+    return md, done
 
-    # a coupled run takes the restart of the stage it starts from without being told
-    # a coupled stage after a classical one starts from what it left, and the QM region must
-    # have been selected on those coordinates
-    system = {"structure": next(f.path for f in held.system.files if f.kind == "structure")}
+
+def _system(held) -> dict:
+    return {"structure": next(f.path for f in held.system.files if f.kind == "structure")}
+
+
+def test_a_stage_not_prepared_is_refused_by_its_code(ws_ctx, shapes):
+    unprepared = REGISTRY.call("stage_run", ws_ctx, {"stage": "md"})
+    assert unprepared.error.code == "STAGE_NOT_PREPARED"
+
+
+def test_a_stage_the_mandate_does_not_hold_is_refused(ws_ctx, shapes):
+    assert not REGISTRY.call("stage_run", ws_ctx, {"stage": "nothing"}).ok
+
+
+def test_a_classical_stage_runs_and_is_found_again_as_its_stages_run(ws_ctx, shapes):
+    from myrmidon.core.lineage import stage_run as collected_run
+
+    md, done = _md(ws_ctx)
+    assert (md.command[1], collected_run(ws_ctx.workspace, "md")[2],
+            "trajectory" in {a.role for a in done.artifacts}) == ("mdrun", 1, True)
+
+
+def test_a_classical_submission_records_its_inputs_and_its_layout(ws_ctx, shapes):
+    _md(ws_ctx)
+    event = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "stage_run" and e.ok)
+    assert ({i.role for i in event.inputs} >= {"inputs.tpr", "inputs.mdp"},
+            event.params["layout"]["ntasks"] >= 1, bool(event.params["layout"]["why"])) == (
+        True, True, True)
+
+
+def test_a_coupled_stage_needs_its_region_selected_on_the_coordinates_it_starts_from(
+        ws_ctx, shapes):
+    """A coupled stage after a classical one starts from what it left, and the QM region
+    selected on the system's own coordinates is refused there."""
+    _md(ws_ctx)
     apart = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "cool"})
     assert apart.error.code == "QM_REGION_ON_OTHER_COORDINATES", apart.summary
+
+
+def test_a_coupled_run_takes_the_restart_of_the_stage_it_starts_from(ws_ctx, shapes):
+    _md(ws_ctx)
+    system = _system(shapes)
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "cool", **system}).ok
     cool, done = _run_stage(ws_ctx, "cool")
     assert done.ok, done.summary
     assert cool.command[0].endswith("cpmd.x")
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "hot", **system}).ok
-    hot, done = _run_stage(ws_ctx, "hot")
+    _, done = _run_stage(ws_ctx, "hot")
     assert done.ok, done.summary
-    held = next(e for e in reversed(list(ws.ledger.events())) if e.tool == "stage_run" and e.ok)
+    held = next(e for e in reversed(list(ws_ctx.workspace.ledger.events()))
+                if e.tool == "stage_run" and e.ok)
     assert "inputs.restart" in {i.role for i in held.inputs}
 
-    # a rerun of existing frames, and a batch minimising them: a job shape each
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "again"}).ok
+
+def test_a_single_point_over_existing_frames_runs_as_a_rerun(ws_ctx, shapes):
     import MDAnalysis as mda
 
+    from myrmidon.core.lineage import stage_run as collected_run
+
+    ws = ws_ctx.workspace
+    _md(ws_ctx)
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "again"}).ok
     left = next(a.path for a in collected_run(ws, "md")[0] if a.role == "structure")
-    structure = str(ws.resolve(left))
+    system = mda.Universe(str(ws.resolve(left)))
     frames_file = ws.stage("frames_in") / "frames.trr"
-    system = mda.Universe(structure)
     with mda.Writer(str(frames_file), n_atoms=system.atoms.n_atoms) as writer:
         writer.write(system.atoms)
     again, done = _run_stage(ws_ctx, "again", inputs={"trajectory": ws.relpath(frames_file)})
-    assert "-rerun" in again.command
-    assert collected_run(ws, "again") is not None, (done.summary, done.log_tail)
+    assert ("-rerun" in again.command, collected_run(ws, "again") is not None) == (
+        True, True), (done.summary, done.log_tail)
+
+
+def test_a_scan_minimising_frames_runs_as_one_batch(ws_ctx, shapes):
+    _md(ws_ctx)
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "frames"}).ok
     frames = REGISTRY.call("stage_run", ws_ctx, {"stage": "frames"})
     assert frames.ok, frames.summary
     assert frames.command[1:3] == ["-m", "myrmidon.engines.gromacs.batch"]
 
-    # a fit: nothing runs before its dataset is collected
+
+def test_a_fit_runs_nothing_before_its_dataset_is_collected(ws_ctx, shapes):
     assert REGISTRY.call("stage_prepare", ws_ctx, {
         "stage": "fit", "overrides": {"stride": "[0,10,1]"}}).ok
     refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "fit"})
-    assert not refused.ok and refused.error.code == "STAGE_NOT_PREPARED"
+    assert refused.error.code == "STAGE_NOT_PREPARED"
 
 
 def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx):

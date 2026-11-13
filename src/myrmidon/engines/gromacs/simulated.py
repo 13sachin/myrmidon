@@ -36,7 +36,7 @@ TERMS = {"Potential": -4200.0, "Kinetic-En.": 2400.0, "Total-Energy": -1800.0,
          "Temperature": 300.0, "Pressure": 1.0, "Density": 997.0, "Volume": 27.0,
          "Box-X": 3.0, "Conserved-En.": -1800.0}
 #: at most this many frames are written to a trajectory: a simulated run needs no thousands
-MAX_FRAMES = 20
+MAX_FRAMES = 200
 
 
 def _after(argv: list[str], flag: str, default: str | None = None) -> str | None:
@@ -103,10 +103,11 @@ def _final_gro(path: Path, u, step: int) -> None:
     _mark(path, step=step)
 
 
-def _energy(path: Path, span_ps: float) -> None:
-    """A placeholder energy file and, in its sidecar, every term's series over the run."""
-    rows = int(min(max(span_ps, 1.0), 1000.0)) + 1
-    times = [span_ps * k / (rows - 1) for k in range(rows)]
+def _energy(path: Path, span_ps: float, rows: int | None = None) -> None:
+    """A placeholder energy file and, in its sidecar, every term's series over the run:
+    ``rows`` frames when the run input states its energy interval, else one a picosecond."""
+    rows = rows or int(min(max(span_ps, 1.0), 1000.0)) + 1
+    times = [span_ps * k / (rows - 1) for k in range(rows)] if rows > 1 else [0.0]
     series = {term: [round(start + 0.001 * abs(start) * ((k % 7) - 3) / 3, 6)
                      for k in range(rows)] for term, start in TERMS.items()}
     path.write_text("synthetic energy file: its series are in its sidecar\n")
@@ -216,7 +217,9 @@ def simulate(spec, outcome) -> int | None:
     _trajectory(cwd / f"{deffnm}.xtc", u, _frame_steps(end, every), dt)
     _trajectory(cwd / f"{deffnm}.trr", u, _frame_steps(
         end, int(float(facts.get("nstxout", 0) or 0)) or every), dt)
-    _energy(cwd / f"{deffnm}.edr", end * dt)
+    nstenergy = int(float(facts.get("nstenergy", 0) or 0))
+    _energy(cwd / f"{deffnm}.edr", end * dt,
+            min(end // nstenergy + 1, MAX_FRAMES) if nstenergy > 0 else None)
     _final_gro(cwd / f"{deffnm}.gro", u, end)
     if integrator != "mimic":  # a coupled run's state is CPMD's RESTART
         _checkpoint(cwd / f"{deffnm}.cpt", end, deffnm)

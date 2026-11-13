@@ -287,11 +287,12 @@ def _fit(cwd: Path, argv: list[str], spec, outcome) -> int:
     (cwd / fitted).write_text("; written by a simulated fit: charges as given\n" + (molecule or (
         "[ moleculetype ]\n ACT 3\n\n[ atoms ]\n 1 c  1 ACT C1 1  0.75000 12.0\n"
         " 2 o  1 ACT O1 2 -0.60000 16.0\n 3 hc 1 ACT H1 3  0.12500  1.0\n")))
+    first, second = _residual_atoms(molecule)
     (cwd / "validation_force_residuals.csv").write_text(
         "frame_index,gmx_id,name,type,resname,resid,element,is_bound,"
         "res_x,res_y,res_z,ref_x,ref_y,ref_z\n"
-        "3,1,C1,c,ACT,1,C,0,3.000000,4.000000,0.000000,2.000000,2.000000,2.000000\n"
-        "3,2,O1,o,ACT,1,O,0,0.000000,0.000000,1.000000,2.000000,2.000000,2.000000\n")
+        f"3,{first},0,3.000000,4.000000,0.000000,2.000000,2.000000,2.000000\n"
+        f"3,{second},0,0.000000,0.000000,1.000000,2.000000,2.000000,2.000000\n")
     (cwd / "optimization_results.txt").write_text(
         "1.0 0.5\n0.9 0.4\n\n# VALIDATION RESULTS\n# Validation SDB: 0.412345\n"
         "# Validation cost: 0.098765\n# Validation configurations: 2\n")
@@ -300,6 +301,24 @@ def _fit(cwd: Path, argv: list[str], spec, outcome) -> int:
                  "fm.log"):
         _mark(cwd / name)
     return 0
+
+
+#: the residual rows' atoms of a fit whose topology names no molecule file
+_DEFAULT_ATOMS = ("1,C1,c,ACT,1,C", "2,O1,o,ACT,1,O")
+
+
+def _residual_atoms(molecule: str | None) -> tuple[str, str]:
+    """The first two atoms of the fitted molecule as residual rows name them: (number, name,
+    type, residue name, residue number, element), the element left unstated since the
+    topology does not state it."""
+    from myrmidon.engines.gromacs.itp import itp_rows
+
+    rows = [f for _, section, f in itp_rows(molecule or "")
+            if section == "atoms" and len(f) >= 5 and f[0].isdigit()]
+    if len(rows) < 2:
+        return _DEFAULT_ATOMS
+    first, second = (f"{f[0]},{f[4]},{f[1]},{f[3]},{f[2]}," for f in rows[:2])
+    return first, second
 
 
 def _molecule(top: Path | None) -> tuple[str | None, str | None]:

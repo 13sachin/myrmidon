@@ -124,10 +124,3 @@ def test_a_fit_and_its_arms_run_on_the_parameter_sets_the_mandate_names(ws_ctx, 
         assert {i.path for i in submitted.inputs if i.role == "inputs.topology"} == {runs_on}
 
 
-# a fit study's deliverables, one row per property kind it states: (property, the stage it is
-# measured over, the parameter set that stage runs on, whether it can be measured here: the
-# rerun never runs, the QM region is held)
-FIT_DELIVERABLES = [("force_rmse", "rerun", "fit", False), ("qm_forces", "rerun", "fit", False),
-                    ("boundary_bonds", "fit", "", True)]
-
-
