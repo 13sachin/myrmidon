@@ -190,3 +190,27 @@ def test_a_bonded_sdf_states_the_formal_charges_of_the_dictionarys_atoms():
              "bonds": [["C1", "N1", 1], ["N1", "O1", 2], ["N1", "O2", 1]]}
     charges = [ln for ln in bonded_sdf(deposited, entry).splitlines() if ln.startswith("M  CHG")]
     assert charges == ["M  CHG  2   2   1   4  -1"]
+
+
+def test_a_completed_charge_job_that_reports_no_exit_code_is_read_by_its_state(ws_ctx):
+    """A job the scheduler says completed, with no exit code, is read for what it wrote."""
+    import shutil
+    from types import SimpleNamespace as NS
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.ligand import collect_charges
+
+    run = ws_ctx.workspace.stage("ligand") / "JZ4"
+    for written, recorded in {"JZ4.acpype/JZ4_GMX.itp": "jz4_gaff2_bcc.itp",
+                              "JZ4.acpype/JZ4_GMX.gro": "jz4_GMX.gro",
+                              "JZ4.acpype/JZ4_GMX.top": "jz4_GMX.top",
+                              "JZ4.acpype/posre_JZ4.itp": "posre_jz4.itp",
+                              "JZ4.acpype/sqm.out": "jz4_sqm.out"}.items():
+        (run / written).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(LIGAND / recorded, run / written)
+    record = NS(meta={"molecule": "JZ4", "run": ws_ctx.workspace.relpath(run),
+                      "net_charge": 0, "charge_method": "bcc", "atom_types": "gaff2",
+                      "restraint_fc": 1000.0, "hydrogens": "add_by_valence", "ph": None,
+                      "hydrogens_added": 12, "differs": []},
+                handle="h", spec=NS(argv=["acpype"], cwd=run))
+    assert collect_charges(ws_ctx, record, JobState.COMPLETED, None).ok

@@ -522,10 +522,10 @@ class Spend(NamedTuple):
 
 
 def cost_words(cost: Cost, spent: Spend) -> str:
-    """The cost as every approval says it: the estimate, then what the study's jobs used
-    and hold in flight, of the ceiling."""
-    return (f"{estimate_words(cost) or 'not priced'}; {spent.used:g} core-h used, "
-            f"{spent.in_flight:g} in flight, of your ceiling {cost.ceiling_core_h:g} core-h")
+    """The cost as every approval says it: the estimate, the ceiling the approval allows at
+    most, then what the study's jobs used and hold in flight."""
+    return (f"{estimate_words(cost) or 'not priced'}; at most {cost.ceiling_core_h:g} "
+            f"core-h; {spent.used:g} core-h used, {spent.in_flight:g} in flight")
 
 
 class Recovery(_Strict):

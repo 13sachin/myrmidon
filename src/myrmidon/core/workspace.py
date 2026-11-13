@@ -165,6 +165,16 @@ class Workspace:
             return str(path)
 
 
+def of_project(study: Path, origin: str) -> bool:
+    """Whether the study directory ``study`` was made from the project ``origin``: its
+    manifest records that origin. A study recording none belongs to no project."""
+    try:
+        theirs = json.loads((study / META_FILENAME).read_text()).get("origin", "")
+    except (OSError, ValueError):
+        return False
+    return bool(origin) and bool(theirs) and Path(theirs).resolve() == Path(origin).resolve()
+
+
 def sibling_file(root: Path, origin: str, path: Path) -> Path | None:
     """The file ``<study>/<rest>`` names in another study of the project ``root``'s study was
     made from: a study beside it under the same studies root whose manifest records the same
@@ -173,13 +183,7 @@ def sibling_file(root: Path, origin: str, path: Path) -> Path | None:
     if not origin or path.is_absolute() or len(path.parts) < 2 or ".." in path.parts:
         return None
     study = root.parent / path.parts[0]
-    if study.resolve() == root.resolve():
-        return None
-    try:
-        theirs = json.loads((study / META_FILENAME).read_text()).get("origin", "")
-    except (OSError, ValueError):
-        return None
-    if not theirs or Path(theirs).resolve() != Path(origin).resolve():
+    if study.resolve() == root.resolve() or not of_project(study, origin):
         return None
     found = study / Path(*path.parts[1:])
     try:

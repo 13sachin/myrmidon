@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from myrmidon.core.tool import Refused
@@ -116,3 +118,28 @@ def test_a_scratch_study_made_within_the_session_reads_what_the_session_reads(se
     scratch.mkdir(parents=True)
     assert authorize(policy.beside(scratch), root / "home/conf.gro", "read") == (
         root / "home/conf.gro").resolve()
+
+
+def test_a_project_directory_inside_the_studies_root_is_read(tmp_path):
+    """A studies root that also holds the project directory: the project's files are read."""
+    from myrmidon.core.workspace import Workspace
+
+    project = tmp_path / "work" / "lyso"
+    project.mkdir(parents=True)
+    (project / "conf.gro").write_text("x\n")
+    ws = Workspace.create(tmp_path / "work" / "s1", "s1", origin=project)
+    policy = SessionPolicy(study=ws.root, project=project.resolve(), studies=ws.root.parent,
+                           home=ws.root)
+    assert authorize(policy, project / "conf.gro", "read") == (project / "conf.gro").resolve()
+
+
+def test_a_listed_directory_inside_the_studies_root_is_read(siblings):
+    """A study of another project the person listed to read is theirs to open."""
+    policy, _, theirs = siblings
+    widened = replace(policy, read=(*policy.read, theirs.resolve()))
+    assert authorize(widened, theirs / "result.txt", "read") == (theirs / "result.txt").resolve()
+
+
+def test_another_study_of_the_project_is_listed(siblings):
+    policy, ours, _ = siblings
+    assert authorize(policy, ours, "read") == ours.resolve()

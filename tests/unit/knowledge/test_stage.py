@@ -494,3 +494,11 @@ def test_a_coupled_stage_that_is_no_dynamics_states_no_frames_over_time(stage):
     (gromacs,) = templates_for(view, TemplateStore.builtin(), "gromacs")
     assert compile_stage(STRIDED, stage, gromacs, templates=TemplateStore.builtin(),
                          methods=methods_for(STRIDED, MethodStore.builtin())).frames is None
+
+
+def test_a_qm_step_is_not_priced_from_a_charge_calculations_pace():
+    """A ligand's charge calculation of as many atoms is no measure of a coupled step."""
+    from myrmidon.knowledge.stage import Pace, measured_s_per_step
+
+    charges = Pace(engine="acpype", atoms=10, cores=1, s_per_step=40.0)
+    assert measured_s_per_step([charges], 10, None, 1) == (None, 0.0)

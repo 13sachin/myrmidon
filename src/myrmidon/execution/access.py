@@ -26,7 +26,7 @@ from typing import Literal
 
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
-from myrmidon.core.workspace import sibling_file
+from myrmidon.core.workspace import META_FILENAME, of_project
 
 Operation = Literal["read", "write_workspace", "execute"]
 
@@ -50,8 +50,8 @@ class SessionPolicy:
     @classmethod
     def of(cls, ctx) -> SessionPolicy:
         held = getattr(ctx, "policy", None)
-        if held is not None:
-            return held
+        if held is not None and held.study == ctx.workspace.root.resolve():
+            return held  # set by the caller of a scratch study, for that study alone
         ws = ctx.workspace
         listed = getattr(getattr(ctx.config, "sandbox", None), "read", None) or []
         return cls(study=ws.root.resolve(),
@@ -83,17 +83,21 @@ def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:
         return False
     if policy.home is not None and target.is_relative_to(policy.home):
         return True  # the study a scratch study was made within
+
+    def under(root: Path) -> bool:
+        return target.is_relative_to(root) and not any(
+            p.startswith(".") for p in target.relative_to(root).parts)
+
+    if operation == "read" and any(under(root) for root in policy.read):
+        return True  # the person listed it
     if policy.studies is not None and target.is_relative_to(policy.studies):
-        # another study, whatever lies above the studies root: this project's only
-        rel = target.relative_to(policy.studies)
-        return (operation == "read" and not any(p.startswith(".") for p in rel.parts)
-                and sibling_file(policy.home or policy.study, str(policy.project or ""),
-                                 rel) is not None)
-    roots = [*([policy.project] if policy.project else []),
-             *(policy.read if operation == "read" else ())]
-    return any(target.is_relative_to(root)
-               and not any(p.startswith(".") for p in target.relative_to(root).parts)
-               for root in roots)
+        first = target.relative_to(policy.studies).parts[:1]
+        study = policy.studies / first[0] if first else None
+        if study is not None and (study / META_FILENAME).is_file():
+            # another study, whatever lies above the studies root: this project's only
+            return (operation == "read" and under(policy.studies)
+                    and of_project(study, str(policy.project or "")))
+    return policy.project is not None and under(policy.project)
 
 
 def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,

@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from myrmidon.core.mandate import (
@@ -92,3 +94,10 @@ def test_the_approval_lists_each_proposed_choice_one_line_the_charge_first():
         "2 choices made for you:",
         "  the ligand at net charge -1  (its carboxylate deprotonated at pH 7)",
         "  2 fs time step with h-bond constraints  (protocol)"]
+
+
+def test_an_approval_states_its_ceiling_as_the_most_it_allows():
+    from myrmidon.core.mandate import Cost, Spend, cost_words
+
+    words = cost_words(Cost(ceiling_core_h=50.0), Spend(used=1.5, in_flight=0.0))
+    assert re.search(r"at most ([0-9.]+) core-h", words)[1] == "50"
