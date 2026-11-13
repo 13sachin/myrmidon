@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import (
-    Observation,
-)
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Precondition
 
@@ -38,7 +36,8 @@ def journal_write(ctx: ToolContext, params: JournalWriteParams) -> Observation:
 
     kinds = ("decision", "ruled_out", "suspicion", "intention")
     if params.kind not in kinds:
-        return Observation(ok=False, summary=f"kind is one of {', '.join(kinds)}")
+        return failed("JOURNAL_KIND_UNKNOWN", f"no journal kind {params.kind!r}",
+                      f"kind: one of {', '.join(kinds)}")
     journal = Journal(ctx.workspace.root)
     # an entry through the server or the loop is the model's; one from the shell a person's
     by = "model" if ctx.model_driven or ctx.unattended else "human"

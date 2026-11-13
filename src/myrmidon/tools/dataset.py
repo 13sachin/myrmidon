@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.lineage import stage_runs
 from myrmidon.core.mandate import read_mandate
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import DatasetRequest, fit_adapter
 from myrmidon.tools.inputsets import system_file
@@ -75,15 +75,15 @@ class DatasetCollectParams(BaseModel):
 )
 def dataset_collect(ctx: ToolContext, params: DatasetCollectParams) -> Observation:
     if params.stage and not stage_runs(ctx.workspace, params.stage):
-        return Observation(ok=False, summary=f"no collected run of stage {params.stage}: run and "
-                           "collect it, or name fmdata and trajectory")
-    missing = [name for name, value in (("reference forces", params.fmdata),
+        return failed("STAGE_RUN_NOT_COLLECTED", f"no run of stage {params.stage} has been "
+                      "collected", "fmdata and trajectory in place of the stage's runs")
+    missing = [name for name, value in (("fmdata", params.fmdata),
                                         ("trajectory", params.trajectory),
                                         ("topology", params.topology), ("coords", params.coords),
                                         ("selection", params.selection)) if not value]
     if missing:
-        return Observation(ok=False, summary=f"a dataset needs its {', '.join(missing)}: name "
-                           "them, or the stage whose runs wrote them")
+        return failed("DATASET_INPUT_MISSING", f"a dataset needs its {', '.join(missing)}",
+                      f"{', '.join(missing)}, or stage: the stage whose runs wrote them")
     return fit_adapter().collect_dataset(ctx, DatasetRequest(
         reference_files=params.fmdata, trajectory=params.trajectory, topology=params.topology,
         coords=params.coords, selection=params.selection, stage=params.output_stage,

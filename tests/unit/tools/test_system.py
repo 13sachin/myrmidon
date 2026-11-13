@@ -190,6 +190,30 @@ def test_a_step_that_stopped_returns_the_engines_fatal_error(building, engine):
     assert (built.ok, "Atom HB3 in residue ASN 1 was not found" in built.log_tail) == (False, True)
 
 
+@pytest.fixture
+def stopped_pdb2gmx(building, engine):
+    """A build whose pdb2gmx step stopped on a hydrogen its residue's entry does not name."""
+    from myrmidon.engines.gromacs.build import build_system
+
+    stage = building.workspace.stage("input")
+    (stage / "protein.pdb").write_text("protein\n")
+    engine.answer("gromacs", "pdb2gmx", returncode=1,
+                  stdout=(GMX / "pdb2gmx_hydrogen_not_in_rtp.out").read_text(),
+                  stderr=(GMX / "pdb2gmx_hydrogen_not_in_rtp.err").read_text())
+    return build_system(building, BuildParams(
+        structure="01_input/protein.pdb", forcefield="amber99sb-ildn", water="tip3p",
+        box_type="cubic", distance_nm=1.0))
+
+
+def test_a_pdb2gmx_step_that_stopped_fails_under_its_own_code(stopped_pdb2gmx):
+    assert stopped_pdb2gmx.error.code == "GMX_PDB2GMX_FAILED"
+
+
+def test_a_pdb2gmx_step_that_stopped_names_the_atom_the_engine_names(stopped_pdb2gmx):
+    """The message is the engine's own first error, not its exit status."""
+    assert stopped_pdb2gmx.error.message.startswith("Atom HB3 in residue ASN 1 was not found")
+
+
 @pytest.mark.parametrize("key", ["itp", "parameters"])
 def test_a_component_names_its_topology_as_parameters_or_itp(key):
     """A component's molecule is accepted under either name."""

@@ -68,7 +68,7 @@ def cut_snapshots(ctx, request):
 
     from myrmidon.analysis.trajectory import closest_settled, evenly_spaced
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.observation import Observation
+    from myrmidon.core.observation import Observation, failed
     from myrmidon.engines.inputs import resolve_in_ws
 
     qm_path = resolve_in_ws(ctx, request.qm_trajectory)
@@ -78,8 +78,8 @@ def cut_snapshots(ctx, request):
         mm_steps = [frame.step for frame in fh]
     common = [s for s in trajectory_steps(qm_path) if gromacs_step(s) in mm_steps and s in temps]
     if not common:
-        return Observation(ok=False, summary="the two engines stored no step in common: a stage "
-                           "writes both at one stride unless its input was edited")
+        return failed("SNAPSHOT_NO_COMMON_STEP", "the two engines stored no step in common: a "
+                      "stage writes both at one stride unless its input was edited")
     if request.target_temperature_k is not None:
         picks = [closest_settled([float(s) for s in common], [temps[s] for s in common],
                                  request.target_temperature_k)]
@@ -87,8 +87,9 @@ def cut_snapshots(ctx, request):
         picks = list(request.frames)
         past = [i for i in picks if not 0 <= i < len(common)]
         if past:
-            return Observation(ok=False, n_total=len(common), summary=f"frame index out of range "
-                               f"{past}: the run has {len(common)} common frames")
+            return failed("SNAPSHOT_FRAMES_OUT_OF_RANGE", f"frame index out of range {past}: "
+                          f"the run has {len(common)} common frames",
+                          f"set frames within 0..{len(common) - 1}", n_total=len(common))
     else:
         picks = evenly_spaced(len(common), request.n_frames)
     stage = ctx.workspace.stage(request.output_stage)

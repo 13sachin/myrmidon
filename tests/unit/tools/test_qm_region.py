@@ -129,3 +129,25 @@ def test_the_elements_prepqm_guessed_for_atom_types_are_read_from_its_output(ace
 def test_a_heavy_atom_left_at_lmax_s_is_said(acetone):
     _, obs = acetone
     assert "PP_LMAX_ALL_S_ON_HEAVY_ATOMS" in {f.id for f in obs.findings}
+
+
+@pytest.fixture
+def unresolved(selecting):
+    """A region one of whose components resolves to no atoms of these files."""
+    from myrmidon.tools.qm_region import QMRegionParams, qm_region
+
+    params = QMRegionParams(topology="01_prep/topol.top", coords="01_prep/conf.gro",
+                            selections=["add resname is ACT"], padding_nm=0.4)
+    params._unresolved = ["ligand: no such component"]
+    return qm_region(selecting, params)
+
+
+def test_a_component_that_resolves_to_no_atoms_fails_as_unresolved(unresolved):
+    assert unresolved.error.code == "QM_COMPONENT_UNRESOLVED"
+
+
+def test_an_unresolved_components_hint_names_a_parameter_of_the_call(unresolved):
+    from myrmidon.tools.qm_region import QMRegionParams
+
+    named = set(unresolved.error.hint.replace(",", " ").split())
+    assert named & set(QMRegionParams.model_fields)

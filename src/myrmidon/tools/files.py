@@ -9,9 +9,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.mandate import MANDATE_FILE
-from myrmidon.core.observation import (
-    Observation,
-)
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import decide
 from myrmidon.engines.inputs import materialize_symlink, symlink_component
@@ -44,25 +42,21 @@ def file_write(ctx: ToolContext, params: FileWriteParams) -> Observation:
     root = ctx.workspace.root
     target = (root / params.path).resolve()
     if not str(target).startswith(str(root) + "/"):
-        return Observation(
-            ok=False, summary=f"refused: '{params.path}' escapes the workspace"
-        )
+        return failed("FILE_OUTSIDE_STUDY", f"'{params.path}' escapes the study",
+                      "path: one inside the study")
     if target == (root / MANDATE_FILE).resolve():
-        return Observation(
-            ok=False, summary=f"refused: {MANDATE_FILE} is written only by mandate_write, "
-            "whose digest the researcher's approval is bound to")
+        return failed("FILE_IS_MANDATE", f"{MANDATE_FILE} is written only by mandate_write, "
+                      "whose digest the researcher's approval is bound to", "mandate_write")
     link = symlink_component(root, params.path)
     if link is not None:
         real = link.resolve()
         if not params.materialize:
-            return Observation(
-                ok=False,
-                summary=f"refused: '{params.path}' goes through the symlink "
-                f"{ctx.workspace.relpath(link)} -> {real}; writing would change the shared "
-                "target for everything that links it (a force-field itp zeroed this way "
-                "invalidates every fit that links it). Write to a real copy instead — "
-                "materialize=true replaces the link with a private copy first.",
-            )
+            return failed(
+                "FILE_THROUGH_SYMLINK",
+                f"'{params.path}' goes through the symlink {ctx.workspace.relpath(link)} -> "
+                f"{real}; writing would change the shared target for everything that links it "
+                "(a force-field itp zeroed this way invalidates every fit that links it)",
+                "materialize=true replaces the link with a private copy first")
         materialized = materialize_symlink(link)
         target = (root / params.path).resolve()
     else:
@@ -119,12 +113,9 @@ def file_read(ctx: ToolContext, params: FileReadParams) -> Observation:
                                              for part in Path(beside).parts):
         inside = root.parent  # another study of this project's files, not its state
     if inside is None:
-        return Observation(
-            ok=False,
-            summary=f"refused: '{params.path}' is outside {_searched(ctx)}, or hidden; "
-                    "file_read looks only there. Ask the researcher to copy the file into "
-                    "the project directory.",
-        )
+        return failed("FILE_OUTSIDE_PROJECT", f"'{params.path}' is outside {_searched(ctx)}, "
+                      "or hidden; file_read looks only there",
+                      "ask the researcher to copy the file into the project directory")
     where = _where(ctx, target)
     if target.is_dir():
         # A directory is the question "what is in here"; an agent with no listing guesses
@@ -142,11 +133,9 @@ def file_read(ctx: ToolContext, params: FileReadParams) -> Observation:
             + ("".join(f"\n{line}" for line in parsers) if parsers else ""),
         )
     if not target.is_file():
-        return Observation(
-            ok=False,
-            summary=f"file not found: {params.path} (looked in {_searched(ctx)}) — "
-                    "file_read on the directory that should hold it lists what is there",
-        )
+        return failed("FILE_NOT_FOUND", f"file not found: {params.path} (looked in "
+                      f"{_searched(ctx)})", "file_read on the directory that should hold it "
+                      "lists what is there")
     text = target.read_text(errors="replace")
     truncated = len(text) > params.max_chars
     return Observation(
@@ -230,10 +219,9 @@ def file_check(ctx: ToolContext, params: FileCheckParams) -> Observation:
     from myrmidon.engines.inputs import resolve_in_ws
 
     if not ctx.workspace.resolve(params.path).is_file():
-        return Observation(
-            ok=False, summary=f"no file at {params.path} in {_searched(ctx)}",
-            path=params.path,
-        )
+        return failed("FILE_NOT_FOUND", f"no file at {params.path} in {_searched(ctx)}",
+                      "file_read on the directory that should hold it lists what is there",
+                      path=params.path)
     real = resolve_in_ws(ctx, params.path)
     # the engine whose input it is says what it makes of it
     check = next((found for engine in adapters() if engine.input_findings
@@ -261,5 +249,7 @@ def file_check(ctx: ToolContext, params: FileCheckParams) -> Observation:
         yours=[k.key for k in origin.yours],
         edited=origin.edited,
     )
+    if decision.blocking:  # the first blocking finding is what the file is refused for
+        obs.error = refused(decision.blocking).error
     obs.kind = "observe"  # a look at a file: counted apart from the work, never a node
     return obs

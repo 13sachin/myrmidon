@@ -19,7 +19,7 @@ import shutil
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
@@ -33,6 +33,8 @@ CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
 
 #: what acpype writes when a run fails without a non-zero exit
 _ACPYPE_ERROR = re.compile(r"^\s*(?:ERROR|Error)\b.*$", re.MULTILINE)
+#: Open Babel's error: a header naming the routine, then the error's own line
+_OBABEL_ERROR = re.compile(r"\*\*\* Open Babel Error.*\n\s*(.+)")
 
 #: atomic numbers of the elements GAFF and GAFF2 type: a small organic molecule's
 ATOMIC_NUMBER = {"H": 1, "D": 1, "B": 5, "C": 6, "N": 7, "O": 8, "F": 9, "SI": 14, "P": 15,
@@ -225,10 +227,12 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
         argv += ["-p", f"{params.ph:g}"] if params.ph is not None else ["-h"]
         proc = process.run(ctx, "obabel", argv, run, env=env, timeout=timeout)
         if proc.returncode != 0 or not structure.is_file():
-            return Observation(ok=False, molecule=name,
-                               summary=f"Open Babel could not add hydrogens to "
-                               f"{params.structure} (exit {proc.returncode})",
-                               command=argv, log_tail=tail(proc.stderr + proc.stdout))
+            said = _OBABEL_ERROR.search(proc.stderr + proc.stdout)
+            return failed("OBABEL_HYDROGENS_FAILED",
+                          said.group(1).strip() if said else f"exit {proc.returncode}",
+                          summary=f"Open Babel could not add hydrogens to "
+                          f"{params.structure} (exit {proc.returncode})", molecule=name,
+                          command=argv, log_tail=tail(proc.stderr + proc.stdout))
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 
@@ -236,19 +240,19 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
     z = nuclear_charge(structure)
     if params.charge_method == "bcc" and z is not None and (z - params.net_charge) % 2:
         h = hydrogen_count(structure)
-        return Observation(
-            ok=False, molecule=name, hydrogens=h, hydrogens_added=added,
-            electrons=z - params.net_charge,
-            summary=f"{name} with {h} hydrogens and net charge {params.net_charge} has "
-            f"{z - params.net_charge} electrons: an open shell, which AM1-BCC cannot charge",
-            findings=[Precondition(
+        return refused(
+            [Precondition(
                 id="LIGAND_ODD_ELECTRONS",
                 message=f"{h} hydrogens and net charge {params.net_charge} leave "
                 f"{z - params.net_charge} electrons, an odd number",
                 means="the hydrogens and the charge describe a radical; "
                 + closed_shell(h, z, params.net_charge),
                 suggestion="state the net charge of the protonation the hydrogens give, or "
-                "another protonation", needs=["net_charge", "hydrogens"]), *differs])
+                "another protonation", needs=["net_charge", "hydrogens"]), *differs],
+            molecule=name, hydrogens=h, hydrogens_added=added,
+            electrons=z - params.net_charge,
+            summary=f"{name} with {h} hydrogens and net charge {params.net_charge} has "
+            f"{z - params.net_charge} electrons: an open shell, which AM1-BCC cannot charge")
 
     argv = [info.path, "-i", structure.name, "-b", name, "-c", params.charge_method,
             "-a", params.atom_types, "-n", str(params.net_charge), "-o", "gmx"]
@@ -259,11 +263,11 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
     log = proc.stdout + proc.stderr
     errors = _ACPYPE_ERROR.findall(log)
     if proc.returncode != 0 or errors or not (itp.is_file() and gro.is_file()):
-        return Observation(
-            ok=False, molecule=name,
+        return failed(
+            "ACPYPE_FAILED", errors[0].strip() if errors else f"exit {proc.returncode}",
             summary=f"acpype failed for {name} (exit {proc.returncode})"
             + (f": {errors[0].strip()}" if errors else ""),
-            command=argv, log_tail=tail(log, 30))
+            molecule=name, command=argv, log_tail=tail(log, 30))
 
     text = itp.read_text()
     atoms = [a for mol in parse_itp_atoms(text).values() for a in mol]
@@ -303,8 +307,8 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
             f"heavy atoms of {name} are {_ranges(heavy)}: the restraints are not the "
             "molecule's heavy atoms numbered within it"))
     if findings:
-        return Observation(ok=False, summary=f"{name}: {findings[0].message}",
-                           findings=[*findings, *differs], log_tail=tail(log, 30), **base)
+        return refused([*findings, *differs], summary=f"{name}: {findings[0].message}",
+                       log_tail=tail(log, 30), **base)
     # acpype nests its products in <name>.acpype/; the ones the study builds on are written
     # at the top of the ligand's own directory, where the next calls look for them
     for f in (gro, itp, top):

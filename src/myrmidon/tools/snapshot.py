@@ -8,11 +8,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.trajectory import displaced_structures, picked_frames
+from myrmidon.analysis.trajectory import PickedFrames, displaced_structures, picked_frames
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract
 from myrmidon.core.mandate import read_mandate
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapters
@@ -83,22 +83,25 @@ class SnapshotSelectParams(BaseModel):
 def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observation:
     if params.targets_a:
         if not (params.coords and params.pair):
-            return Observation(ok=False, summary="displacing needs coords, a pair and targets_a")
+            return failed("SNAPSHOT_DISPLACEMENT_INCOMPLETE", "displacing needs coords, a pair "
+                          "and targets_a", "coords and pair, with targets_a")
         return _observed(displaced_structures(ctx, params))
     if params.stage and not params.trajectory:
-        return Observation(ok=False, summary=f"no collected run of stage {params.stage} wrote a "
-                           "trajectory: run and collect it first")
+        return failed("STAGE_RUN_NO_TRAJECTORY", f"no collected run of stage {params.stage} "
+                      "wrote a trajectory", "trajectory: a file in place of the stage's")
     if not params.trajectory:
-        return Observation(ok=False, summary="name the stage whose run the frames come from, or "
-                           "a trajectory")
+        return failed("SNAPSHOT_SOURCE_MISSING", "no stage and no trajectory to pick frames "
+                      "from", "stage, or trajectory")
     if not params.structure:
-        return Observation(ok=False, summary="name the structure defining the atom order")
+        return failed("SNAPSHOT_STRUCTURE_MISSING", "no structure defines the atom order",
+                      "structure: the .gro of the trajectory's atoms")
     if params.qm_trajectory and params.energies:
         cutter = next(a.cut_snapshots for a in adapters() if a.cut_snapshots)
         obs = cutter(ctx, params)
     elif params.target_temperature_k is not None:
-        return Observation(ok=False, summary="a target temperature picks from a coupled run's "
-                           "own temperatures, and this run wrote none")
+        return failed("SNAPSHOT_NO_TEMPERATURES", "a target temperature picks from a coupled "
+                      "run's own temperatures, and this run wrote none",
+                      "frames or n_frames in place of target_temperature_k")
     else:
         obs = _observed(picked_frames(ctx, params))
     if obs.ok:  # the record a report reads of what was picked
@@ -111,5 +114,8 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
 
 def _observed(found) -> Observation:
     """What a pick or a displacement found, as the tool's observation."""
+    error = None if found.ok else ToolError(
+        code="SNAPSHOT_FRAME_OUT_OF_RANGE" if isinstance(found, PickedFrames)
+        else "SNAPSHOT_DISPLACEMENT_INVALID", message=found.summary)
     return Observation(ok=found.ok, summary=found.summary, artifacts=found.artifacts,
-                       **found.stated())
+                       error=error, **found.stated())

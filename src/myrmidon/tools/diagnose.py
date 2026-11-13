@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from myrmidon.core.contracts import Contract
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import FileReader, ToolContext, tool
 from myrmidon.engines.facts import is_run_log
@@ -37,7 +37,7 @@ def _located(ctx: ToolContext, params: RunDiagnoseParams) -> tuple[Path | None, 
                    and (is_run_log(p) or any(p.name in a.log_names for a in adapters()))),
                   key=lambda p: p.stat().st_mtime)
     if not logs:
-        return None, f"no engine log under {ctx.workspace.relpath(where)}: pass log explicitly"
+        return None, f"no engine log under {ctx.workspace.relpath(where)}"
     # a coupled run's directory holds both engines' logs: its account is its main program's
     beside = [p for p in logs if p.parent == logs[-1].parent]
     chosen = next((p for engine in adapters() for p in beside
@@ -59,13 +59,15 @@ def _located(ctx: ToolContext, params: RunDiagnoseParams) -> tuple[Path | None, 
 def run_diagnose(ctx: ToolContext, params: RunDiagnoseParams) -> Observation:
     path, said = _located(ctx, params)
     if path is None:
-        return Observation(ok=False, summary=said)
+        return failed("DIAGNOSE_NO_LOG", said, "set log to the run's log")
     if not path.is_file():
-        return Observation(ok=False, summary=f"no log at {ctx.workspace.relpath(path)}")
+        return failed("DIAGNOSE_LOG_NOT_FOUND", f"no log at {ctx.workspace.relpath(path)}",
+                      "set log to a file the run wrote")
     engine = adapter_of_file(path)
     if engine is None or engine.diagnose is None:
-        return Observation(ok=False, summary=f"{ctx.workspace.relpath(path)} is no log an engine "
-                           "here wrote: nothing could be read from it")
+        return failed("DIAGNOSE_NOT_A_RUN_LOG", f"{ctx.workspace.relpath(path)} is no log an "
+                      "engine here wrote: nothing could be read from it",
+                      "set log to the log an engine's run wrote")
     obs = engine.diagnose(ctx, path)
     obs.summary = said + obs.summary
     if params.stage and not params.log:

@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -243,7 +244,8 @@ def _measured_by_stub(name):
     from myrmidon.tools.measure import observable_measure
 
     return observable_measure(None, MeasureParams(
-        property=name, structure="s", trajectory="t", edr="e", data="d", log_file="l"))
+        property=name, structure="s", trajectory="t", edr="e", data="d", log_file="l",
+        topology="p", forces="f", fmdata="m", qm_selection="q"))
 
 
 @pytest.mark.parametrize("name", list(OBSERVABLES))
@@ -267,3 +269,11 @@ def test_the_boundary_selections_of_the_latest_qm_region_are_counted(ws_ctx):
 
     found = _measure_region(ws_ctx, MeasureParams(property="boundary_bonds"))
     assert found.quantities[0].statistics == {"value": 1}
+
+
+def test_a_property_measured_over_no_file_is_told_which_to_name():
+    from myrmidon.tools.measure import observable_measure
+
+    obs = observable_measure(None, MeasureParams(property="energy_terms"))
+    named = set(re.findall(r"\w+", obs.error.hint)) & set(MeasureParams.model_fields)
+    assert (obs.error.code, named) == ("MEASURE_FILES_UNNAMED", {"edr", "stage"})

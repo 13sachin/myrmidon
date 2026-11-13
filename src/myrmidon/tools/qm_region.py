@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.mandate import read_mandate
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_with
@@ -112,8 +112,13 @@ def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[
 )
 def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     engine = adapter_with("partition_qm")
-    if params._unresolved or engine is None:
-        return Observation(ok=False, summary=f"cannot select {'; '.join(params._unresolved)}: "
-                           "name those atoms as selections"
-                           if params._unresolved else "no engine here partitions a QM region")
+    if params._unresolved:
+        return failed("QM_COMPONENT_UNRESOLVED",
+                      f"cannot select {'; '.join(params._unresolved)}",
+                      "name those atoms in selections, or give components the system's "
+                      "manifest names",
+                      summary=f"cannot select {'; '.join(params._unresolved)}: name those "
+                      "atoms as selections")
+    if engine is None:
+        return failed("QM_PARTITION_UNAVAILABLE", "no engine here partitions a QM region")
     return engine.partition_qm(ctx, params)

@@ -24,6 +24,13 @@ _ERROR_BLOCK_RE = re.compile(
 _FATAL_RE = re.compile(r"Fatal error:\n(.*?)(?:\n\s*\n|\nFor more information|\Z)", re.S)
 
 
+def first_error(text: str, otherwise: str) -> str:
+    """The first error a GROMACS program names in its output, in its own words; else
+    ``otherwise``."""
+    found = grompp_errors(text)
+    return found[0].message if found else otherwise
+
+
 def grompp_errors(stderr: str) -> list[Finding]:
     """What made grompp stop, in its own words without the boilerplate after them: each
     ``ERROR n [file, line]`` block, else the fatal error's lines — except the fatal error

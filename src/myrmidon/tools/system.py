@@ -11,7 +11,7 @@ from pydantic import AliasChoices, BaseModel, Field, field_validator, model_vali
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.lineage import written_with
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapter_with
 
@@ -113,5 +113,5 @@ class BuildParams(BaseModel):
 def system_build(ctx: ToolContext, params: BuildParams) -> Observation:
     engine = adapter_with("build_system")
     if engine is None:
-        return Observation(ok=False, summary="no engine here builds a simulation system")
+        return failed("BUILD_ENGINE_UNAVAILABLE", "no engine here builds a simulation system")
     return engine.build_system(ctx, params)

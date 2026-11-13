@@ -63,8 +63,8 @@ def test_a_group_genrestr_does_not_have_comes_back_with_the_ones_it_has(restrain
                   stdout=(GMX / "genrestr_absent_group.out").read_text(),
                   stderr=(GMX / "genrestr_absent_group.err").read_text())
     restrained = _genrestr(restraining, "LIG")
-    assert (restrained.ok, "OAC" in {g.name for g in restrained.available_groups}) == (
-        False, True)
+    assert (restrained.error.code, "OAC" in {g.name for g in restrained.available_groups}) == (
+        "GENRESTR_GROUP_NOT_FOUND", True)
 
 
 def test_a_group_of_atoms_in_more_than_one_molecule_is_refused(restraining, engine):

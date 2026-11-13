@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import SelectionDefinition
-from myrmidon.core.observation import Observation, ToolError
+from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.tool import REGISTRY, ToolContext, books, tool
 from myrmidon.core.validation import Finding
 from myrmidon.execution.jobs import booked_under_mandates
@@ -574,23 +574,23 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         return Observation(ok=False, summary=why, error=ToolError(
             code="PROTOCOL_UNKNOWN", message=why, hint="name one of them, or none"))
     if not params.question.strip():
-        return Observation(ok=False, summary="a mandate states the researcher's question, "
-                           "verbatim: give `question`")
+        return failed("MANDATE_QUESTION_MISSING", "a mandate states the researcher's "
+                      "question, verbatim", "question: the researcher's words")
     params = params.model_copy(update={"deliverables": [
         d.model_copy(update={"property": property_named(d.property)}) if d.property else d
         for d in params.deliverables]})
     missing = [f.path for f in params.system_files if not ws.resolve(f.path).is_file()]
     if missing:
-        return Observation(ok=False, summary="no such system file(s): "
-                                  + ", ".join(missing) + " — name files the study holds")
+        return failed("MANDATE_SYSTEM_FILE_MISSING", "no such system file(s): "
+                      + ", ".join(missing), "system_files: files the study holds")
     approved = existing is not None and existing.digest in mandates.approved_digests(ws)
     if approved and not params.revise:
-        return Observation(
-            ok=False, summary=f"mandate revision {existing.revision} is approved; a change "
-            "to it is a revision: mandate_write with revise=true and the reason, which the "
-            "researcher approves")
+        return failed("MANDATE_CHANGE_NOT_A_REVISION", f"mandate revision {existing.revision} is "
+                      "approved; a change to it is a revision, which the researcher approves",
+                      "revise=true with the reason")
     if params.revise and approved and not params.reason.strip():
-        return Observation(ok=False, summary="a revision says why: give the reason")
+        return failed("MANDATE_REVISION_REASON_MISSING", "a revision says why",
+                      "reason: why the approved mandate changes")
     unread = _unread_targets(ctx, params.decisions_yours)
     if unread:  # a lock that holds nothing is not put to the researcher as one
         return Observation(ok=False, summary="a decision binds nothing as written: "
@@ -604,8 +604,9 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
                                            "deliverable's params"))
     unknown = _unknown_params(params.deliverables)
     if unknown:
-        return Observation(ok=False, summary="a deliverable's params are its tool's "
-                           "parameters: " + "; ".join(unknown))
+        return failed("MANDATE_DELIVERABLE_PARAM_UNKNOWN", "a deliverable's params are its "
+                      "tool's parameters: " + "; ".join(unknown),
+                      "deliverables: each one's params, only keys its tool takes")
 
     # the harness's own questions first: the model's cannot crowd them out
     questions = []
@@ -704,8 +705,8 @@ class MandateShowParams(BaseModel):
 def mandate_show(ctx: ToolContext, params: MandateShowParams) -> Observation:
     mandate = mandates.read_mandate(ctx.workspace)
     if mandate is None:
-        return Observation(ok=False, summary="this study has no mandate: write one "
-                                  "with mandate_write once the system is built")
+        return failed("MANDATE_ABSENT", "this study has no mandate",
+                      "mandate_write once the system is built")
     obs = _observe(ctx, mandate, "")
     obs.summary = (f"mandate revision {mandate.revision}, "
                    + ("approved" if obs.approved else f"not approved: {obs.why_not}")
@@ -742,11 +743,12 @@ def protocol_preview(ctx: ToolContext, params: ProtocolPreviewParams) -> Observa
         protocol, wanted = store.get_versioned(params.protocol)
     except (KeyError, AttributeError):
         known = ", ".join(sorted(p.id for p in store.all())) if store else "none"
-        return Observation(ok=False, summary=f"no protocol {params.protocol!r}; "
-                                  f"published: {known}")
+        return failed("PROTOCOL_UNKNOWN", f"no protocol {params.protocol!r}; published: "
+                      f"{known}", "protocol: one of the published ids")
     if wanted is not None and str(protocol.version) != wanted:
-        return Observation(ok=False, summary=f"this machine has {protocol.id} at "
-                                  f"v{protocol.version}, not v{wanted}")
+        return failed("PROTOCOL_OTHER_VERSION", f"this machine has {protocol.id} at "
+                      f"v{protocol.version}, not v{wanted}",
+                      f"protocol: {protocol.id}@v{protocol.version}")
     from myrmidon.orchestration.preview import stages
 
     system = {"structure": params.structure, "topology": params.topology,
@@ -759,6 +761,9 @@ def protocol_preview(ctx: ToolContext, params: ProtocolPreviewParams) -> Observa
     built = [s for s in tried if s.built]
     return Observation(
         ok=not broken, estimate_core_h=total, broken=broken,
+        error=ToolError(code="PROTOCOL_STAGES_BROKEN", message=", ".join(broken)
+                        + " do not render or build on this system: `text` says why")
+        if broken else None,
         summary=f"{protocol.id}@v{protocol.version}: {len(priced)} stage(s) book jobs, "
         f"{total:g} core-h on this machine"
         + ("" if params.structure and params.topology else " for no system in particular")

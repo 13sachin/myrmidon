@@ -13,7 +13,9 @@ from myrmidon.core.observation import (
     InputSetHit,
     InputSetSource,
     Observation,
+    failed,
     inputset_ref,
+    refused,
 )
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
@@ -780,7 +782,7 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
 
     inputset, method, resolution, findings = _resolve_protocol(ctx, params)
     if resolution is None:  # the gate already refused; belt and braces
-        return Observation(ok=False, summary=findings[0].message)
+        return refused(findings)
     method_tag = f"{method.id}@v{method.version}" if method is not None else None
 
     root = ctx.workspace.root
@@ -820,19 +822,19 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
 
     target = (root / params.output).resolve()
     if not str(target).startswith(str(root) + "/"):
-        return Observation(
-            ok=False, summary=f"refused: '{params.output}' escapes the workspace"
-        )
+        return failed("FILE_OUTSIDE_STUDY",
+                      f"refused: '{params.output}' escapes the workspace",
+                      "set output to a path inside the study")
     link = symlink_component(root, params.output)
     materialized = None
     if link is not None:
         if not params.materialize:
-            return Observation(
-                ok=False,
-                summary=f"refused: '{params.output}' goes through the symlink "
+            return failed(
+                "FILE_THROUGH_SYMLINK",
+                f"refused: '{params.output}' goes through the symlink "
                 f"{ctx.workspace.relpath(link)} -> {link.resolve()}; writing would change "
                 "the shared target. materialize=true replaces the link with a private copy.",
-            )
+                "set materialize=true")
         materialized = materialize_symlink(link)
         target = (root / params.output).resolve()
 

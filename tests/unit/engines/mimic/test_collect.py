@@ -1,9 +1,12 @@
 from dataclasses import replace
 from pathlib import Path
 
-from myrmidon.engines.mimic.collect import coupled_findings
+import pytest
 
-PREPQM = Path(__file__).parents[3] / "fixtures" / "mimicpy"
+from myrmidon.engines.mimic.collect import coupled_findings, diagnose_log
+
+FIXTURES = Path(__file__).parents[3] / "fixtures"
+PREPQM = FIXTURES / "mimicpy"
 
 
 def test_what_a_selection_wrote_is_no_stages_input_until_its_spin_is_settled(ws_ctx, engine):
@@ -62,3 +65,21 @@ def test_a_restarting_input_is_told_to_read_the_snapshots_geometry(tmp_path):
 def test_the_input_as_written_is_left_as_it_was(tmp_path):
     source, _ = _told_to_read_geometry(tmp_path)
     assert "GEOFILE" not in source.read_text()
+
+
+# (a real CPMD log, the error file CPMD left beside it, the code the diagnosis states)
+DIAGNOSED = [
+    ("cpmd/multiplicity_without_lsd.out", "cpmd/multiplicity_without_lsd.LocalError.log",
+     "CPMD_ABORTED"),
+    ("cpmd_singlepoint/unconverged.out", None, "CPMD_WAVEFUNCTION_NOT_CONVERGED"),
+    ("cpmd/acetone_bomd_running.out", None, "CPMD_NOT_FINISHED"),
+]
+
+
+@pytest.mark.parametrize("log,local_error,code", DIAGNOSED)
+def test_a_run_that_did_not_work_is_coded_by_what_stopped_it(ws_ctx, log, local_error, code):
+    stage = ws_ctx.workspace.stage("qmmm")
+    (stage / "cpmd.out").write_text((FIXTURES / log).read_text())
+    if local_error:
+        (stage / "LocalError-0-0-0.log").write_text((FIXTURES / local_error).read_text())
+    assert diagnose_log(ws_ctx, stage / "cpmd.out").error.code == code

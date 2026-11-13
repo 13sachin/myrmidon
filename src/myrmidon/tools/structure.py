@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
@@ -54,25 +54,33 @@ class FetchPdbParams(BaseModel):
 def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
     pdb_id = params.pdb_id.strip().lower()
     if len(pdb_id) != 4 or not pdb_id.isalnum():
-        return Observation(ok=False, summary=f"'{params.pdb_id}' is not a valid 4-character "
-                           "PDB id", source=f"rcsb:{params.pdb_id}")
+        return failed("PDB_ID_INVALID", f"'{params.pdb_id}' is not a valid 4-character PDB id",
+                      "set pdb_id to the entry's 4-character id, found with lookup source=pdb",
+                      source=f"rcsb:{params.pdb_id}")
     try:
         resp = httpx.get(f"https://files.rcsb.org/download/{pdb_id}.cif", timeout=60,
                          follow_redirects=True)
         resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return failed("PDB_ENTRY_NOT_FOUND", f"RCSB holds no entry {pdb_id.upper()}",
+                          "set pdb_id to an entry found with lookup source=pdb",
+                          source=f"rcsb:{pdb_id}")
+        return failed("RCSB_REQUEST_FAILED", f"RCSB fetch failed for {pdb_id}: {exc}",
+                      source=f"rcsb:{pdb_id}")
     except httpx.HTTPError as exc:
-        return Observation(ok=False, summary=f"RCSB fetch failed for {pdb_id}: {exc}",
-                           source=f"rcsb:{pdb_id}")
+        return failed("RCSB_REQUEST_FAILED", f"RCSB fetch failed for {pdb_id}: {exc}",
+                      source=f"rcsb:{pdb_id}")
     path = ctx.workspace.stage("fetch") / f"{pdb_id}.cif"
     path.write_bytes(resp.content)
     fetched = [ArtifactRef.from_path(path, "structure", root=ctx.workspace.root)]
     try:
         atoms, deposit = read_structure_atoms(path)
     except ImportError:
-        return Observation(ok=False, summary=f"Fetched {pdb_id.upper()}, which {_NO_GEMMI}",
-                           source=f"rcsb:{pdb_id}", artifacts=fetched, findings=[
-                               selection_finding("STRUCTURE_READER_MISSING", _NO_GEMMI,
-                                                 "install it", [])])
+        return refused([selection_finding("STRUCTURE_READER_MISSING", _NO_GEMMI,
+                                          "install it", [])],
+                       summary=f"Fetched {pdb_id.upper()}, which {_NO_GEMMI}",
+                       source=f"rcsb:{pdb_id}", artifacts=fetched)
     profile, _ = inspect_pdb_atoms(atoms, deposit=deposit)
     chains = sorted({a.chain for a in atoms})
     hets = sorted({a.resname for a in atoms if a.record == "HETATM"} - WATER_RESNAMES)
@@ -159,7 +167,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     source = resolve_in_ws(ctx, params.structure)
 
     def refuse(summary: str, finding: Finding) -> Observation:
-        return Observation(ok=False, summary=summary, findings=[finding])
+        return refused([finding], summary=summary)
 
     try:
         raw, deposit = read_structure_atoms(source)

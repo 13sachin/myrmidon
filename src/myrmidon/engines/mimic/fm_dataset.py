@@ -8,10 +8,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines import process
+from myrmidon.engines.gromacs.build import gmx_error
 from myrmidon.engines.gromacs.common import join_trajectories, tail
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.mimic.fm import (
@@ -20,6 +21,7 @@ from myrmidon.engines.mimic.fm import (
     parse_fmcheck_report,
     parse_h5info,
 )
+from myrmidon.engines.mimic.partition import mimicpy_error
 from myrmidon.engines.mimic.qm_region import mimicpy_bin
 from myrmidon.engines.registry import DatasetRequest
 
@@ -29,6 +31,11 @@ _BOHR_TO_A = 0.529177210903
 def _run_mimicpy(ctx: ToolContext, args: list[str], cwd: Path, timeout: int = 1800):
     argv = [mimicpy_bin(ctx), *args]
     return argv, process.run(ctx, "mimicpy", argv, cwd, timeout=timeout)
+
+
+def _said(proc) -> str:
+    """What a MiMiCPy command that stopped names as the cause, else its exit status."""
+    return mimicpy_error(proc.stdout, proc.stderr, f"exit {proc.returncode}")
 
 
 def collect_dataset(ctx: ToolContext, params: DatasetRequest) -> Observation:
@@ -80,8 +87,9 @@ def joined_trajectory(ctx: ToolContext, params: DatasetRequest) -> str | Observa
     out = stage / f"{params.output_prefix}.trr"
     proc = join_trajectories(ctx, [resolve_in_ws(ctx, t) for t in params.trajectory], out)
     if proc.returncode != 0 or not out.exists():
-        return Observation(ok=False, summary=f"gmx trjcat failed (exit {proc.returncode})",
-                           command=list(proc.args), log_tail=tail(proc.stderr))
+        return failed("GMX_TRJCAT_FAILED", gmx_error(proc),
+                      summary=f"gmx trjcat failed (exit {proc.returncode})",
+                      command=list(proc.args), log_tail=tail(proc.stderr))
     return ctx.workspace.relpath(out)
 
 
@@ -101,8 +109,8 @@ def _validated(ctx: ToolContext, params: DatasetRequest) -> Observation:
             ctx, ["json2h5", "-i", str(fmdata), "-o", str(h5)], cwd=stage
         )
         if proc.returncode != 0 or not h5.exists():
-            return Observation(
-                ok=False,
+            return failed(
+                "MIMICPY_JSON2H5_FAILED", _said(proc),
                 summary=f"json2h5 failed (exit {proc.returncode})",
                 command=argv,
                 log_tail=tail(proc.stderr + "\n" + proc.stdout, 30),
@@ -112,8 +120,9 @@ def _validated(ctx: ToolContext, params: DatasetRequest) -> Observation:
     argv, proc = _run_mimicpy(ctx, ["h5info", "-i", str(fmdata)], cwd=stage)
     info = parse_h5info(proc.stdout + proc.stderr)
     if proc.returncode != 0 or "frames" not in info:
-        return Observation(
-            ok=False,
+        return failed(
+            "MIMICPY_H5INFO_FAILED", _said(proc),
+            "give fmdata as the reference runs' FMTRAJECTORY datasets (.json or .h5)",
             summary=f"h5info failed (exit {proc.returncode}) — is {params.reference_file} an "
             "FMTRAJECTORY dataset?",
             command=argv,
@@ -182,8 +191,8 @@ def _validated(ctx: ToolContext, params: DatasetRequest) -> Observation:
         aligned_h5 = prefix.with_suffix(".h5")
         aligned_trr = prefix.with_suffix(".trr")
         if proc.returncode != 0 or not (aligned_h5.exists() and aligned_trr.exists()):
-            return Observation(
-                ok=False,
+            return failed(
+                "MIMICPY_FMCHECK_FAILED", _said(proc),
                 summary=f"writing the aligned trr/h5 pair failed (exit {proc.returncode})",
                 command=argv,
                 findings=warnings,
@@ -243,7 +252,7 @@ def merge_sources(ctx: ToolContext, params: DatasetRequest) -> Observation:
         try:
             import h5py
         except ImportError as exc:  # pragma: no cover
-            return Observation(ok=False, summary=f"h5py required: {exc}")
+            return failed("H5PY_UNAVAILABLE", str(exc), summary=f"h5py required: {exc}")
         h5_sources = []
         for i, src in enumerate(sources):
             if src.suffix == ".h5":
@@ -257,8 +266,9 @@ def merge_sources(ctx: ToolContext, params: DatasetRequest) -> Observation:
                     ctx, ["json2h5", "-i", str(src), "-o", str(conv)], cwd=stage
                 )
                 if proc.returncode != 0 or not conv.exists():
-                    return Observation(
-                        ok=False, summary=f"json2h5 failed for {src.name}", command=argv,
+                    return failed(
+                        "MIMICPY_JSON2H5_FAILED", _said(proc),
+                        summary=f"json2h5 failed for {src.name}", command=argv,
                         log_tail=tail(proc.stderr + "\n" + proc.stdout, 20),
                     )
                 h5_sources.append(conv)
@@ -288,8 +298,8 @@ def merge_sources(ctx: ToolContext, params: DatasetRequest) -> Observation:
             ctx, ["json2h5", "-i", str(merged_json), "-o", str(merged_h5)], cwd=stage
         )
         if conv.returncode != 0 or not merged_h5.exists():
-            return Observation(
-                ok=False,
+            return failed(
+                "MIMICPY_JSON2H5_FAILED", _said(conv),
                 summary=f"json2h5 failed (exit {conv.returncode})",
                 command=argv,
                 log_tail=tail(conv.stderr + "\n" + conv.stdout, 30),
@@ -320,7 +330,7 @@ def frame_report(ctx: ToolContext, params: DatasetRequest, dataset: str) -> Obse
         import h5py
         import numpy as np
     except ImportError as exc:  # pragma: no cover
-        return Observation(ok=False, summary=f"h5py/numpy required: {exc}")
+        return failed("H5PY_UNAVAILABLE", str(exc), summary=f"h5py/numpy required: {exc}")
 
     from myrmidon.engines.mimic.diagnostics import parse_cpmd_output, parse_cpmd_series
 

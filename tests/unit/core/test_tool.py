@@ -411,3 +411,16 @@ def test_a_real_file_a_synthetic_call_copied_stays_real(ws_ctx):
     ledger = ws_ctx.workspace.ledger
     assert (ledger.get(staged.provenance_id).synthetic, read.ok,
             ledger.get(read.provenance_id).synthetic) == (True, True, False)
+
+
+def test_a_failure_that_states_no_code_is_reported_as_uncoded(ctx):
+    """A tool that returns ok=False with no error is the harness's fault, said by a code."""
+    reg = ToolRegistry()
+
+    class P(BaseModel):
+        pass
+
+    reg.register(ToolSpec(name="uncoded", description="x", params_model=P,
+                          needs_workspace=False),
+                 lambda ctx, params: Observation(ok=False, summary="nothing found"))
+    assert reg.call("uncoded", ctx, {}).error.code == "FAILURE_UNCODED"

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import Context
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import system_manifest
@@ -33,6 +33,7 @@ from myrmidon.engines.gromacs.prep import (
     pdb2gmx_decisions,
     water_density,
 )
+from myrmidon.engines.gromacs.run import first_error
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.structure import SystemProfile
 from myrmidon.knowledge.residues import solvent_template
@@ -150,6 +151,12 @@ def structure_findings(p) -> list[Precondition]:
         "structure", needs=["structure", "topology"])]
 
 
+def gmx_error(proc) -> str:
+    """What a GROMACS program that stopped names as the cause: its first error in its own
+    words, else its exit status."""
+    return first_error(proc.stdout + "\n" + proc.stderr, f"exit {proc.returncode}")
+
+
 def build_system(ctx: ToolContext, p) -> Observation:
     precheck(ctx, structure_findings(p))
     ws = ctx.workspace
@@ -165,16 +172,21 @@ def build_system(ctx: ToolContext, p) -> Observation:
     def refs(files) -> list[ArtifactRef]:
         return [ArtifactRef.from_path(path, role, root=ws.root) for path, role in files]
 
-    def failed(step: str, why: str, proc=None, found=()) -> Observation:
-        return Observation(
-            ok=False, summary=f"{step} failed: {why}" + (
+    def stop(step: str, why: str, proc=None, found=(), code: str = "") -> Observation:
+        """``step`` stopped: refused on its findings, else failed under ``code`` with
+        ``why`` in the engine's own words."""
+        data = dict(
+            summary=f"{step} failed: {why}" + (
                 f"; completed {', '.join(done)}: continue from their files with the step's "
                 "own tool" if done else ""),
             failed_step=step, completed_steps=list(done), artifacts=refs(written),
             command=list(proc.args) if proc is not None else None,
             # GROMACS writes its progress on stdout and its fatal error on stderr: the error last
             log_tail=tail(proc.stdout + "\n" + proc.stderr, 30) if proc is not None else None,
-            findings=[*findings, *found], **facts)
+            **facts)
+        if found:
+            return refused([*found, *findings], **data)
+        return failed(code, why, findings=findings, **data)
 
     # (a) the topology: pdb2gmx on the structure, the one given, or the force field's alone
     structure = resolve_in_ws(ctx, p.structure) if p.structure else None
@@ -190,7 +202,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 "-i", str(run / "posre.itp"), "-ff", p.forcefield, "-water", p.water or "none"]
         proc = run_gmx(ctx, [*args, *(["-ignh"] if p.ignore_hydrogens else [])], cwd=run)
         if proc.returncode != 0 or not gro.exists():
-            return failed("pdb2gmx", f"exit {proc.returncode}", proc)
+            return stop("pdb2gmx", gmx_error(proc), proc, code="GMX_PDB2GMX_FAILED")
         out = proc.stdout + proc.stderr
         decisions = pdb2gmx_decisions(out)
         charge = pdb2gmx_charge(out)
@@ -217,7 +229,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
             define=c.restraints_define, label=f"ligands[{i}]") for i, c in enumerate(p.ligands)]
         made = assemble(gro, top, components, run, "complex", search)
         if isinstance(made, Refusal):
-            return failed("components", made.summary, found=made.findings)
+            return stop("components", made.summary, found=made.findings)
         gro, top = made.gro, made.top
         if made.net_charge is not None:
             charge = made.net_charge
@@ -243,7 +255,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         proc = run_gmx(ctx, ["editconf", "-f", str(gro), "-o", str(boxed), "-c",
                              "-d", str(p.distance_nm), "-bt", p.box_type], cwd=run)
         if proc.returncode != 0 or not boxed.exists():
-            return failed("editconf", f"exit {proc.returncode}", proc)
+            return stop("editconf", gmx_error(proc), proc, code="GMX_EDITCONF_FAILED")
         gro = boxed
         written.append((gro, "structure"))
         done.append("editconf")
@@ -257,7 +269,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
     if p.solvate:
         count, name, density = water_density(gro)
         if density is not None and density > SOLVATED_DENSITY:
-            return failed("solvate", f"the box already holds {count} {name}", found=[Precondition(
+            return stop("solvate", f"the box already holds {count} {name}", found=[Precondition(
                 id="SOLVATE_ALREADY_SOLVATED",
                 message=f"{ws.relpath(gro)} holds {count} {name} molecules, {density:.1f} per "
                 "nm³ of its box: it is solvated, and a second solvation wraps a shell around it",
@@ -272,7 +284,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         proc = run_gmx(ctx, ["solvate", "-cp", str(gro), "-cs", solvent_template(p.water),
                              "-o", str(solvated), "-p", str(top_s)], cwd=run)
         if proc.returncode != 0 or not solvated.exists():
-            return failed("solvate", f"exit {proc.returncode}", proc)
+            return stop("solvate", gmx_error(proc), proc, code="GMX_SOLVATE_FAILED")
         m = _SOLVENT.search(proc.stdout + proc.stderr)
         facts["n_solvent"] = int(m.group(1)) if m else None
         gro, top = solvated, top_s
@@ -292,7 +304,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         salt = salt_of(ion_charges(ions_itp)) if ions_itp is not None else (None, None)
         pos, neg = p.positive_ion or salt[0], p.negative_ion or salt[1]
         if pos is None or neg is None:
-            return failed("genion", "no ion names", found=[Precondition(
+            return stop("genion", "no ion names", found=[Precondition(
                 id="BUILD_IONS_UNRESOLVED",
                 message="no ions are named, and "
                 + (f"{forcefield}.ff/ions.itp" if forcefield else "no force field")
@@ -305,8 +317,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
         tpr, files, proc = genion_run_input(ctx, run, gro, top)
         written += files
         if tpr is None:
-            return failed("genion", f"grompp could not make genion's run input "
-                          f"(exit {proc.returncode})", proc)
+            return stop("genion", f"grompp could not make genion's run input: "
+                        f"{gmx_error(proc)}", proc, code="GROMPP_FAILED")
         ionized, top_i = run / "ionized.gro", run / "ionized.top"
         shutil.copy(top, top_i)
         # genion replaces molecules of one continuous group, named as the molecule it edits
@@ -321,7 +333,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
             args += ["-n", str(run / "genion.ndx")]
         proc = run_gmx(ctx, args, cwd=run, stdin=f"{group}\n")
         if proc.returncode != 0 or not ionized.exists():
-            return failed("genion", f"exit {proc.returncode}", proc)
+            return stop("genion", gmx_error(proc), proc, code="GMX_GENION_FAILED")
         m = _IONS.search(proc.stdout + proc.stderr)
         n_pos, n_neg = (int(m.group(1)), int(m.group(2))) if m else (None, None)
         facts.update(n_ions_positive=n_pos, n_ions_negative=n_neg)
@@ -346,7 +358,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
     proc = run_gmx(ctx, ["make_ndx", "-f", str(final_gro), "-o", str(ndx)], cwd=run, stdin="q\n")
     if proc.returncode != 0 or not ndx.exists():
         written[:0] = [(final_gro, "structure"), (final_top, "topology")]
-        return failed("index", f"make_ndx exit {proc.returncode}", proc)
+        return stop("index", gmx_error(proc), proc, code="GMX_MAKE_NDX_FAILED")
     n_atoms, box = read_gro_info(final_gro)
     split = layout_groups(final_top, n_atoms, search)
     if split is not None and split[1]:

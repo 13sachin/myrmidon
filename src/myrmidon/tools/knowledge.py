@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.knowledge.chemicals import PubchemParams, lookup_pubchem
 from myrmidon.knowledge.docs import DocStore, Passage, excerpt
@@ -59,21 +59,21 @@ def lookup(ctx: ToolContext, params: LookupParams) -> Observation:
     if params.source == "pdb":
         found = search_pdb(ctx, PdbSearchParams(query=params.query,
                                                 max_results=params.max_results))
-        return Observation(ok=found.ok, summary=found.summary, source="rcsb-pdb",
-                                 hits=found.hits)
+        return Observation(ok=found.ok, summary=found.summary, error=found.error,
+                           source="rcsb-pdb", hits=found.hits)
     if params.source == "ligand":
         return chem_component(params.query)
     if params.source == "pubchem":
         found = lookup_pubchem(ctx, PubchemParams(query=params.query,
                                                   query_type=params.query_type))
         fields = ("cid", "name", "formula", "molecular_weight", "charge", "smiles", "iupac_name")
-        return Observation(ok=found.ok, summary=found.summary, source="pubchem",
-                                 **{k: getattr(found, k) for k in fields})
+        return Observation(ok=found.ok, summary=found.summary, error=found.error,
+                           source="pubchem", **{k: getattr(found, k) for k in fields})
     found = search_literature(ctx, LitSearchParams(
         query=params.query, max_results=min(params.max_results, 20),
         source=params.literature_source))
-    return Observation(ok=found.ok, summary=found.summary, source="literature",
-                             papers=found.papers)
+    return Observation(ok=found.ok, summary=found.summary, error=found.error,
+                       source="literature", papers=found.papers)
 
 
 class SkillLookupParams(BaseModel):
@@ -118,9 +118,8 @@ def skill_lookup(ctx: ToolContext, params: SkillLookupParams) -> Observation:
         hit = next((f for f in found if f[0] == params.skill), None)
         if hit is None:
             known = ", ".join(f[0] for f in found) or "none"
-            return Observation(
-                ok=False, summary=f"no skill {params.skill!r}; there is: {known}"
-            )
+            return failed("SKILL_UNKNOWN", f"no skill {params.skill!r}; there is: {known}",
+                          "set skill to one of these, or leave it empty to list them")
         name, props, path = hit
         ref = ArtifactRef.from_path(
             path, "skill", ctx.workspace.root if ctx.workspace else None
@@ -190,10 +189,12 @@ def knowledge_search(ctx: ToolContext, params: KnowledgeSearchParams) -> Observa
                          installed=installed)
     if not found:
         known = ", ".join(f"{s} {'/'.join(sorted(v))}" for s, v in store.versions().items())
-        return Observation(
-            ok=False,
-            summary=f"nothing documented for {params.query!r} in the corpus "
-                    f"({known or 'empty'}); say so rather than guessing, or ask the user",
+        return failed(
+            "KNOWLEDGE_NOT_DOCUMENTED",
+            f"nothing documented for {params.query!r} in the corpus "
+            f"({known or 'empty'}); say so rather than guessing, or ask the user",
+            "set query to the option or keyword as the manual spells it"
+            + (", or leave source unset" if params.source else ""),
             versions=installed)
     shown = [p.model_copy(update={"text": excerpt(p.text, params.query)}) for p in found]
     if params.mode == "options":

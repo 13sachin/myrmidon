@@ -7,7 +7,7 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observable import Extracted, Quantity
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import gmx_bin, stage_topology, tail
@@ -29,6 +29,7 @@ from myrmidon.engines.mimic.fm import (
     parse_validation_force_residuals,
     rerun_mdp_warnings,
 )
+from myrmidon.engines.mimic.partition import mimicpy_error
 from myrmidon.engines.mimic.qm_region import mimicpy_bin
 from myrmidon.engines.registry import Layout, StageJob
 from myrmidon.execution.backend import JobSpec, JobState
@@ -171,10 +172,8 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
     of ``stderr``, where MiMiCPy says why it stopped."""
     log_path = stage_dir / "fm.log"
     if not log_path.exists():
-        return Observation(
-            ok=False,
-            summary=f"no fm.log at {ctx.workspace.relpath(log_path)} — has the fit run?",
-        )
+        return failed("FM_LOG_MISSING",
+                      f"no fm.log at {ctx.workspace.relpath(log_path)} — has the fit run?")
     facts = parse_fm_log(log_path.read_text(errors="replace"))
     results_file = log_path.parent / "optimization_results.txt"
     if results_file.exists():
@@ -317,6 +316,8 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
         force_rmse_by_type=forces.get("by_type", []),
         force_outliers=forces.get("outliers", []),
         n_force_frames=forces.get("n_frames"),
+        error=None if ok else _fit_error(completed and facts.get("completed", False),
+                                         facts, stderr),
     )
     if original_itp:
         orig_path = resolve_in_ws(ctx, original_itp)
@@ -353,11 +354,9 @@ def assemble_candidate(ctx: ToolContext, stage: Path, top: Path, replace: dict[s
     includes = includes_of(staged)
     missing = [k for k in replace if k not in includes]
     if missing:
-        return Observation(
-            ok=False,
-            summary=f"{missing} are not #include lines of {ctx.workspace.relpath(top)}; it "
-            f"includes {includes}",
-        )
+        return failed("FM_INCLUDE_NOT_IN_TOPOLOGY",
+                      f"{missing} are not #include lines of {ctx.workspace.relpath(top)}; it "
+                      f"includes {includes}")
     swapped = []
     for inc, fitted in replace.items():
         src = Path(fitted)
@@ -378,6 +377,18 @@ def assemble_candidate(ctx: ToolContext, stage: Path, top: Path, replace: dict[s
         + [ArtifactRef.from_path(stage / Path(f).name, "fitted_topology", root=root)
            for f in replace.values()],
     )
+
+
+def _fit_error(finished: bool, facts: dict, stderr: Path | None) -> ToolError:
+    """Why a fit is not clean: its optimizer's own word when the fit finished, else what
+    MiMiCPy raised."""
+    if finished:
+        return ToolError(code="FM_OPTIMIZER_FAILED", message=facts.get("optimizer_message")
+                         or "the optimizer reported no success")
+    said = (stderr.read_text(errors="replace")
+            if stderr is not None and stderr.is_file() else "")
+    return ToolError(code="MIMICPY_FM_FAILED",
+                     message=mimicpy_error("", said, "the fit did not complete"))
 
 
 def _failure_tail(log: Path, stderr: Path | None) -> str:

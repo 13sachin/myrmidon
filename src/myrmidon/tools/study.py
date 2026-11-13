@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.observation import (
     Observation,
     ToolError,
+    failed,
 )
 from myrmidon.core.studies import (
     active_workspace,
@@ -72,7 +73,7 @@ def _since(events: list) -> str:
     return ""
 
 
-def _ws_observation(ctx: ToolContext, summary: str, ok: bool = True) -> Observation:
+def _ws_observation(ctx: ToolContext, summary: str) -> Observation:
     ws = ctx.workspace
     events = list(ws.ledger.events())
     # what this study was asking. A session that comes back to a directory of files has
@@ -105,7 +106,7 @@ def _ws_observation(ctx: ToolContext, summary: str, ok: bool = True) -> Observat
                     f"{_since(events)}. Continue here, or study_create a new study?")
     n_artifacts = len({a.sha256 for ev in events for a in ev.outputs})
     return Observation(
-        ok=ok,
+        ok=True,
         summary=summary,
         workspace=str(ws.root),
         stages=_stage_names(ws),
@@ -187,11 +188,10 @@ def _name_is_taken(ctx: ToolContext, root: Path, name: str) -> Observation:
     else:
         whose = (f"Nothing records which project made it ({root}), so it may be another "
                  f"project's; open it only if you recognise it.")
-    return Observation(
-        ok=False,
-        summary=(f"the name '{name}' is taken under {studies_dir(ctx)}. For a new "
-                 f"study here, study_create name='{free}'. {whose}"),
-    )
+    return failed("STUDY_NAME_TAKEN", f"the name '{name}' is taken under {studies_dir(ctx)}",
+                  f"name='{free}' for a new study here",
+                  summary=f"the name '{name}' is taken under {studies_dir(ctx)}. For a new "
+                  f"study here, study_create name='{free}'. {whose}")
 
 
 class WorkspaceOpenParams(BaseModel):

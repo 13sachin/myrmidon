@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import httpx
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext
 
 _ARXIV = "https://export.arxiv.org/api/query"
@@ -110,9 +110,10 @@ def search_literature(ctx: ToolContext, params: LitSearchParams) -> Observation:
         except (httpx.HTTPError, ValueError) as exc:
             errors.append(f"crossref: {exc}")
     if not papers and errors:
-        return Observation(
-            ok=False, summary="literature search failed: " + "; ".join(errors)
-        )
+        other = {"arxiv": "crossref", "crossref": "arxiv"}.get(params.source)
+        return failed("LITERATURE_SEARCH_FAILED",
+                      "literature search failed: " + "; ".join(errors),
+                      f"set literature_source={other}" if other else "")
     return Observation(
         ok=True,
         summary=f"{len(papers)} paper(s) found for '{params.query}'"

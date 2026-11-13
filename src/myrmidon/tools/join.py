@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.analysis.segments import joined
 from myrmidon.core.contracts import Contract
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
@@ -44,10 +44,11 @@ def trajectory_join(ctx: ToolContext, params: TrajectoryJoinParams) -> Observati
     try:
         found = joined(ctx, StageRun.of(ctx.workspace, params.stage), "trajectory")
     except StageRunError as exc:
-        return Observation(ok=False, summary=str(exc))
-    if found.error:
-        return Observation(ok=False, summary=found.error, command=found.command,
-                           log_tail=found.log_tail or None)
+        return failed("STAGE_RUN_NOT_COLLECTED", str(exc),
+                      "stage: one whose run job_status has collected")
+    if found.error:  # the engine that joins them ran and failed, or the segments are unread
+        return failed("TRAJECTORY_JOIN_FAILED" if found.command else "TRAJECTORY_SEGMENTS_UNREAD",
+                      found.error, command=found.command, log_tail=found.log_tail or None)
     if not found.joined:  # a run appended to one file holds every segment in it
         return Observation(ok=True, summary=f"{found.path} holds every segment of stage "
                            f"{params.stage}", trajectory=found.path,

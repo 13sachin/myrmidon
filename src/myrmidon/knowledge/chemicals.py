@@ -6,7 +6,7 @@ from __future__ import annotations
 import httpx
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext
 
 _PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
@@ -27,14 +27,19 @@ def lookup_pubchem(ctx: ToolContext, params: PubchemParams) -> Observation:
         resp = httpx.get(url, timeout=30)
         resp.raise_for_status()
         props = resp.json()["PropertyTable"]["Properties"][0]
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return failed("PUBCHEM_NOT_FOUND", f"PubChem holds no compound "
+                          f"{params.query_type} '{params.query}'",
+                          "set query_type to how the query is written: name, smiles or cid")
+        return failed("PUBCHEM_REQUEST_FAILED",
+                      f"PubChem lookup failed for '{params.query}': {exc}")
     except httpx.HTTPError as exc:
-        return Observation(
-            ok=False, summary=f"PubChem lookup failed for '{params.query}': {exc}"
-        )
+        return failed("PUBCHEM_REQUEST_FAILED",
+                      f"PubChem lookup failed for '{params.query}': {exc}")
     except (KeyError, IndexError, ValueError):
-        return Observation(
-            ok=False, summary=f"PubChem returned no properties for '{params.query}'"
-        )
+        return failed("PUBCHEM_RESPONSE_UNREADABLE",
+                      f"PubChem returned no properties for '{params.query}'")
     cid = props.get("CID")
     charge = props.get("Charge")
     formula = props.get("MolecularFormula")

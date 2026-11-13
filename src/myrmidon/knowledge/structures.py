@@ -8,7 +8,7 @@ import re
 import httpx
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext
 
 _RCSB_SEARCH = "https://search.rcsb.org/rcsbsearch/v2/query"
@@ -40,11 +40,9 @@ def search_pdb(ctx: ToolContext, params: PdbSearchParams) -> Observation:
         resp.raise_for_status()
         data = resp.json()
     except httpx.HTTPError as exc:
-        return Observation(
-            ok=False, summary=f"RCSB search failed: {exc}"
-        )
+        return failed("RCSB_REQUEST_FAILED", f"RCSB search failed: {exc}")
     except ValueError:
-        return Observation(ok=False, summary="RCSB returned unparsable JSON")
+        return failed("RCSB_RESPONSE_UNREADABLE", "RCSB returned unparsable JSON")
     hits = [
         PdbHit(pdb_id=item["identifier"], score=item.get("score"))
         for item in data.get("result_set", [])
@@ -65,23 +63,24 @@ def chem_component(code: str, timeout: float = 30) -> Observation:
     carries at a study's pH, which is the protonation the researcher states."""
     code = code.strip().upper()
     if not re.fullmatch(r"[A-Z0-9]{1,5}", code):
-        return Observation(ok=False, summary=f"{code!r} is no PDB residue code: 1-5 letters "
-                           "or digits, as the deposit names the residue")
+        return failed("CCD_CODE_INVALID", f"{code!r} is no PDB residue code: 1-5 letters "
+                      "or digits, as the deposit names the residue",
+                      "set query to the residue code as the deposit names it")
     try:
         resp = httpx.get(_RCSB_CHEMCOMP.format(code=code), timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
     except httpx.HTTPStatusError as exc:
-        missing = exc.response.status_code == 404
-        return Observation(ok=False, summary=f"RCSB holds no component {code!r}" if missing
-                           else f"RCSB chemical component lookup failed: {exc}")
+        if exc.response.status_code == 404:
+            return _no_component(code)
+        return failed("RCSB_REQUEST_FAILED", f"RCSB chemical component lookup failed: {exc}")
     except httpx.HTTPError as exc:
-        return Observation(ok=False, summary=f"RCSB chemical component lookup failed: {exc}")
+        return failed("RCSB_REQUEST_FAILED", f"RCSB chemical component lookup failed: {exc}")
     except ValueError:
-        return Observation(ok=False, summary="RCSB returned unparsable JSON")
+        return failed("RCSB_RESPONSE_UNREADABLE", "RCSB returned unparsable JSON")
     comp = data.get("chem_comp") or {}
     if not comp:
-        return Observation(ok=False, summary=f"RCSB holds no component {code!r}")
+        return _no_component(code)
     descriptor = data.get("rcsb_chem_comp_descriptor") or {}
     charge = comp.get("pdbx_formal_charge")
     return Observation(
@@ -94,6 +93,11 @@ def chem_component(code: str, timeout: float = 30) -> Observation:
         molecular_weight=comp.get("formula_weight"), reference_charge=charge,
         smiles=descriptor.get("SMILES_stereo") or descriptor.get("SMILES"),
     )
+
+
+def _no_component(code: str) -> Observation:
+    return failed("CCD_CODE_NOT_FOUND", f"RCSB holds no component {code!r}",
+                  "look the compound up by name with source=pubchem")
 
 
 #: the facts of a residue code a selection carries beside each copy it writes

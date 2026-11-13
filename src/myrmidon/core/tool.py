@@ -30,7 +30,7 @@ from myrmidon.core.artifacts import ArtifactRef, consumed_inputs
 from myrmidon.core.contracts import Contract, check_outputs, layout_records
 from myrmidon.core.mandate import deliverable_findings
 from myrmidon.core.mandate import holding as holding_mandate
-from myrmidon.core.observation import Observation, ToolError
+from myrmidon.core.observation import Observation, ToolError, refused
 from myrmidon.core.provenance import (
     CALL_EVENT,
     CALL_FINDINGS,
@@ -385,6 +385,11 @@ class ToolRegistry:
             CALL_CHECKS.reset(checks)
         duration = time.monotonic() - start
 
+        if not obs.ok and obs.error is None:
+            # a failure that states no code is the harness's fault: said, never silent
+            obs.error = ToolError(code="FAILURE_UNCODED", message=obs.summary)
+            obs.findings = [*obs.findings, Finding(
+                id="FAILURE_UNCODED", message=f"{name} failed without stating a code")]
         if obs.failure != "gate_refused":
             obs.findings = [*findings, *noticed, *obs.findings]
             # a warn the tool's own check let through is one the person calling accepted
@@ -499,14 +504,12 @@ def _collected(fn: ToolFn, ctx: ToolContext, params: BaseModel) -> list[Finding]
 def _refusal(name: str, stopping: list[Finding],
              rest: list[Finding]) -> Observation:
     """A call that did not run: the stopping finding as the error, and every finding."""
-    first = stopping[0]
-    theirs = first.severity == "warn"
-    hint = first.suggestion or ("the researcher's to accept: say what it is and what it "
-                                "costs, and end the turn" if theirs else "")
-    return Observation(
-        ok=False, summary=f"{name} refused: " + " ".join(f.message for f in stopping),
-        error=ToolError(code=first.id, message=first.message, hint=hint),
-        findings=[*stopping, *rest], failure="gate_refused")
+    obs = refused([*stopping, *rest], failure="gate_refused",
+                  summary=f"{name} refused: " + " ".join(f.message for f in stopping))
+    if stopping[0].severity == "warn" and not stopping[0].suggestion:
+        obs.error.hint = ("the researcher's to accept: say what it is and what it costs, "
+                          "and end the turn")
+    return obs
 
 
 def _preview(name: str, decision, params) -> Observation:

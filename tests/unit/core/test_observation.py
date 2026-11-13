@@ -1,7 +1,8 @@
 import pytest
 
 from myrmidon.core.observable import Measurement, Observable, Quantity
-from myrmidon.core.observation import Observation, model_view, read_result
+from myrmidon.core.observation import Observation, failed, model_view, read_result, refused
+from myrmidon.core.validation import Finding, Precondition
 
 MEASUREMENT = Measurement.of(
     Observable(property="rmsd", target="ligand", over="production"),
@@ -36,3 +37,16 @@ def test_a_model_is_shown_a_results_fields_under_data(field, value):
 def test_what_the_ledger_keeps_of_a_measurement_is_its_view_of_the_result():
     kept = MEASUREMENT.measured()
     assert (kept["property"], kept["stage"], kept["frames"]) == ("rmsd", "production", 101)
+
+
+def test_a_failure_states_its_code_and_the_move_that_changes_it():
+    made = failed("THING_ABSENT", "no thing here", "give thing", log_tail="...")
+    assert (made.ok, made.error.code, made.error.hint, made.log_tail) == (
+        False, "THING_ABSENT", "give thing", "...")
+
+
+def test_a_refusal_states_its_first_findings_id_and_the_parameters_it_needs():
+    made = refused([Precondition(id="X_MISSING", message="no x", needs=["x", "y"]),
+                    Finding(id="NOTED", message="noted")])
+    assert (made.error.code, made.error.hint, [f.id for f in made.findings]) == (
+        "X_MISSING", "set x or y", ["X_MISSING", "NOTED"])

@@ -1,6 +1,7 @@
 """script_run: research scripts as provenance-bearing runs, in the session or as jobs; a
 script's run answered as the script would, its job simulated."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -338,3 +339,19 @@ def test_a_script_killed_at_the_session_limit_keeps_what_it_wrote(ws_ctx):
         "script": script, "kind": "glue", "outputs": ["never.txt"], "walltime_min": 2})
     assert (obs.state, "started frame 1" in (obs.log_tail or ""),
             "slowing" in (obs.log_tail or "")) == ("FAILED", True, True)
+
+
+def test_a_script_killed_at_the_session_limit_is_told_to_raise_its_walltime(ws_ctx):
+    from dataclasses import replace
+    from subprocess import TimeoutExpired
+
+    from myrmidon.tools.scripts import ScriptRunParams, script_run
+
+    def killed(engine, argv, cwd, stdin, env, timeout):
+        raise TimeoutExpired(argv, timeout)
+
+    script = _write(ws_ctx.workspace, "analysis/long.py", "the long script\n")
+    obs = script_run(replace(ws_ctx, process=killed), ScriptRunParams(
+        script=script, kind="glue", outputs=["never.txt"], walltime_min=2))
+    named = set(re.findall(r"\w+", obs.error.hint)) & set(ScriptRunParams.model_fields)
+    assert (obs.error.code, named) == ("RUN_WALLTIME_REACHED", {"walltime_min"})

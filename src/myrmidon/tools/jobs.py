@@ -8,9 +8,10 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from myrmidon.core.lineage import COLLECTS
-from myrmidon.core.observation import Observation, ToolError
+from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.tool import REGISTRY, ToolContext, tool
 from myrmidon.core.validation import Precondition
+from myrmidon.errors import JobNotFoundError
 from myrmidon.execution import receipt
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.collect import collect_job, run_progress
@@ -42,7 +43,10 @@ class JobStatusParams(JobIdParams):
     tags={"jobs"},
 )
 def job_status(ctx: ToolContext, params: JobStatusParams) -> Observation:
-    record, state, exit_code, changed = refresh(ctx, params.job_id)
+    try:
+        record, state, exit_code, changed = refresh(ctx, params.job_id)
+    except JobNotFoundError as exc:
+        return _unknown(exc)
     if params.wait_seconds and not state.terminal:
         deadline = time.monotonic() + params.wait_seconds
         # first look soon, then back off to every 5 s: a job that ends in half a second is
@@ -75,6 +79,11 @@ def job_status(ctx: ToolContext, params: JobStatusParams) -> Observation:
     obs.record = changed
     obs.kind = "observe"
     return obs
+
+
+def _unknown(exc: JobNotFoundError) -> Observation:
+    """A job id the study's job store does not hold."""
+    return failed("JOB_NOT_FOUND", str(exc), "job_id: the id a submission returned")
 
 
 def collected(ctx: ToolContext, job_id: str, state: JobState,
@@ -162,14 +171,14 @@ def _written_by(ctx: ToolContext, jobs: list[str]) -> dict[str, str]:
 )
 def job_cancel(ctx: ToolContext, params: JobIdParams) -> Observation:
     store = open_jobstore(ctx.workspace)
-    record = store.get(params.job_id)
+    try:
+        record = store.get(params.job_id)
+    except JobNotFoundError as exc:
+        return _unknown(exc)
     if record.state.terminal:
-        return Observation(
-            ok=False,
-            summary=f"{params.job_id} already {record.state.value}",
-            job_id=params.job_id,
-            state=record.state.value,
-        )
+        return failed("JOB_ALREADY_ENDED", f"{params.job_id} already {record.state.value}",
+                      "job_status: what the job left", job_id=params.job_id,
+                      state=record.state.value)
     booked_on(ctx.backend, record).cancel(record.handle, record.spec)
     store.update(params.job_id, JobState.CANCELLED)
     return Observation(

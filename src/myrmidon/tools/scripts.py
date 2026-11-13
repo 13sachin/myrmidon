@@ -309,7 +309,8 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
     collected = collect_outputs(cwd, params.outputs, spec.stdout, spec.stderr, exit_code,
                                 ws.root, results=params.results)
     if killed:
-        collected.diagnosis = killed
+        collected.diagnosis, collected.timed_out = killed, True
+        collected.hint = "set walltime_min above the session envelope's minutes"
     label = common.pop("label")
     return script_observation(
         label, state, exit_code, collected,

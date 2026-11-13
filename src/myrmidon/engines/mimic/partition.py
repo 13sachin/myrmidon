@@ -13,7 +13,7 @@ import re
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import declare_identity
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
@@ -117,29 +117,40 @@ def _gate(params) -> list[Finding]:
     )]
 
 
+def mimicpy_error(stdout: str, stderr: str, otherwise: str) -> str:
+    """What a MiMiCPy command that stopped names as the cause: the Python error it raised,
+    else the last line it printed (it prints its own errors on stdout, then exits), else
+    ``otherwise``."""
+    raised = "Traceback" in stderr
+    # its prompt ("> ") leads every line it answers a selection command with
+    lines = [said for ln in (stderr if raised else stdout).splitlines()
+             if (said := ln.strip().lstrip("> ")) and not ln.startswith("=====>")]
+    return lines[-1] if lines else otherwise
+
+
 def _refused(params, argv, proc, inp, ndx) -> Observation | None:
     """Why the files prepqm left are not the region asked for; None when they are."""
     rejected = rejected_commands(proc.stdout, params.selections)
     if rejected:  # the files exist, and hold the region of the commands it did not skip
-        return Observation(
-            ok=False,
-            summary=f"prepqm skipped {len(rejected)} of {len(params.selections)} selection "
-            "command(s); the region it wrote is not the one asked for",
-            command=argv,
-            findings=[Precondition(
+        return refused(
+            [Precondition(
                 id="QM_SELECTION_REJECTED",
                 message="; ".join(f"{cmd!r}: {msg}" for cmd, msg in rejected),
                 suggestion="fix those commands and select again; a selection that matched "
                 "nothing names atoms this topology does not have",
             )],
+            summary=f"prepqm skipped {len(rejected)} of {len(params.selections)} selection "
+            "command(s); the region it wrote is not the one asked for",
+            command=argv,
             log_tail=tail(proc.stdout, 40),
             selections=params.selections,
         )
     # mimicpy can exit 0 after an internal failure, an empty region among them: judge by the
     # artifacts, not the exit code
     if proc.returncode != 0 or not inp.exists() or not ndx.exists():
-        return Observation(
-            ok=False,
+        return failed(
+            "MIMICPY_PREPQM_FAILED",
+            mimicpy_error(proc.stdout, proc.stderr, f"exit {proc.returncode}"),
             summary=f"mimicpy prepqm failed (exit {proc.returncode}; cpmd.inp "
             f"{'written' if inp.exists() else 'missing'}, index.ndx "
             f"{'written' if ndx.exists() else 'missing'})",
@@ -197,11 +208,11 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     geom = qm_geometry(sections) or {}
     qm_atoms = geom.get("n_atoms")
     if uncovered:
-        return Observation(
-            ok=False,
+        return refused(
+            uncovered,
             summary="the QM region holds an element CPMD has no pseudopotential for here: "
             + "; ".join(w.message for w in uncovered),
-            command=argv, artifacts=artifacts, findings=uncovered,
+            command=argv, artifacts=artifacts,
             selections=params.selections, qm_atoms=qm_atoms,
             pseudopotentials=qm_pseudopotentials(sections),
         )

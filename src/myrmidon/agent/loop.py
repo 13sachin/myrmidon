@@ -498,10 +498,10 @@ class AgentLoop:
             obs = self.registry.call(name, self.ctx, args)
         except Exception as exc:  # the registry's own failure is the model's to hear about,
             # not the end of the researcher's chat
-            from myrmidon.core.observation import Observation
+            from myrmidon.core.observation import failed
 
-            obs = Observation(ok=False, failure="raised",
-                              summary=f"{name} raised {type(exc).__name__}: {exc}")
+            obs = failed("RAISED", f"{type(exc).__name__}: {exc}", failure="raised",
+                         summary=f"{name} raised {type(exc).__name__}: {exc}")
         call_s = time.monotonic() - call_started
         episode.n_tool_calls += 1
         dump = obs.model_dump(mode="json", exclude_none=True)

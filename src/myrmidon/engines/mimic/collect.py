@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.file_origin import rewrite_for_run
@@ -751,11 +751,19 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         tail_text = tail(text, LOG_TAIL_LINES)
         if err_text.strip():
             tail_text += "\n--- stderr ---\n" + tail(err_text, 20)
+    # what stopped the run, the first cause the log witnesses
+    error = None if ok else (
+        ToolError(code="CPMD_ABORTED", message=diagnosis) if diagnosis
+        else ToolError(code="CPMD_LOG_UNREAD", message=summary) if not read_something
+        else ToolError(code="CPMD_WAVEFUNCTION_NOT_CONVERGED", message=summary)
+        if converged is False
+        else ToolError(code="CPMD_NOT_FINISHED", message=summary))
     # the ionic temperature as the run states it: what a next stage starts from
     ionic = cpmd_facts(text)
     return Observation(
         ok=ok,
         summary=summary,
+        error=error,
         final_temperature_k=ionic.get("final_temperature_k"),
         tail_mean_temperature_k=ionic.get("tail_mean_temperature_k"),
         mean_temperature_k=ionic.get("mean_temperature_k"),

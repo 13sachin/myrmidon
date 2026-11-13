@@ -132,6 +132,27 @@ class Observation(BaseModel):
             return None  # a data field this tool did not state
 
 
+def failed(code: str, message: str, hint: str = "", *, summary: str | None = None,
+           **data) -> Observation:
+    """A call that ran and could not do what it was asked: a code unique to the cause, the
+    message in the words of what failed (an engine's own first error line), and the one move
+    that changes the outcome, empty when the harness knows none. ``data`` rides along as the
+    observation's fields (``log_tail``, ``command``, ``artifacts``, ``findings``, ...)."""
+    return Observation(ok=False, summary=summary or message,
+                       error=ToolError(code=code, message=message, hint=hint), **data)
+
+
+def refused(findings: list[Finding], *, summary: str | None = None, **data) -> Observation:
+    """A call that cannot run as made: its first finding is the error (the code its id, the
+    hint its suggestion, else the parameters any one of which resolves it), every finding
+    kept."""
+    first = findings[0]
+    hint = first.suggestion or (f"set {' or '.join(first.needs)}" if first.needs else "")
+    return Observation(ok=False, summary=summary or first.message,
+                       error=ToolError(code=first.id, message=first.message, hint=hint),
+                       findings=list(findings), **data)
+
+
 def _plain(value):
     """A numpy value as the Python number or list it is, anywhere in a data field: a typed
     field once coerced it, and the JSON a model is shown cannot carry it."""

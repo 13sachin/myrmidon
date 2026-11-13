@@ -4,6 +4,7 @@ fixtures where we have them; the inline snippets are copied from real runs (the 
 which kind of run).
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -201,3 +202,11 @@ def test_a_runs_ionic_temperature_is_what_the_next_stage_starts_from(ws_ctx):
     obs = _diagnose(ws_ctx, _fixture(CPMD / "mimic_heating_berendsen.out"))
     assert obs.final_temperature_k == pytest.approx(95.5, rel=1e-3)
     assert obs.tail_mean_temperature_k == pytest.approx(95.1667, rel=1e-3)
+
+
+def test_a_stage_that_left_no_log_is_told_to_name_the_log(ws_ctx):
+    from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
+
+    obs = run_diagnose(ws_ctx, RunDiagnoseParams(stage="qmmm"))
+    named = set(re.findall(r"\w+", obs.error.hint)) & set(RunDiagnoseParams.model_fields)
+    assert (obs.error.code, named) == ("DIAGNOSE_NO_LOG", {"log"})

@@ -52,7 +52,8 @@ def collect_minimized(ctx, record, state, exit_code):
     """A minimisation job that has ended: the minimised frames' trajectory and what each
     frame's mdrun log says."""
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.observation import Observation
+    from myrmidon.core.observation import Observation, ToolError, failed
+    from myrmidon.engines.gromacs.run import first_error
     from myrmidon.text import tail
 
     stage = Path(record.spec.cwd)
@@ -63,8 +64,9 @@ def collect_minimized(ctx, record, state, exit_code):
         text = log.read_text(errors="replace") if log.is_file() else ""
         err = stage / record.spec.stderr
         text += ("\n" + err.read_text(errors="replace")) if err.is_file() else ""
-        return Observation(
-            ok=False, summary="the minimisation job wrote no results", log_tail=tail(text, 20))
+        return failed("MINIMISATION_NO_RESULTS",
+                      first_error(text, "the minimisation job wrote no results"),
+                      summary="the minimisation job wrote no results", log_tail=tail(text, 20))
     data = json.loads(results.read_text())
     frames = data["frames"]
     converged = sum(1 for f in frames if f.get("converged"))
@@ -74,12 +76,15 @@ def collect_minimized(ctx, record, state, exit_code):
                                                   root=root))
     if log.is_file():
         artifacts.append(ArtifactRef.from_path(log, "log", root=root))
-    failed = [f["index"] for f in frames if not f.get("ok")]
+    stopped = [f["index"] for f in frames if not f.get("ok")]
+    summary = (f"{data['n_minimised']} of {data['n_requested']} frame(s) minimised, "
+               f"{converged} converged to the mdp's force tolerance"
+               + (f"; frames {stopped} failed (see {LOG_FILENAME})" if stopped else ""))
+    ok = data["n_minimised"] > 0
     return Observation(
-        ok=data["n_minimised"] > 0,
-        summary=f"{data['n_minimised']} of {data['n_requested']} frame(s) minimised, "
-        f"{converged} converged to the mdp's force tolerance"
-        + (f"; frames {failed} failed (see {LOG_FILENAME})" if failed else ""),
+        ok=ok, summary=summary,
+        error=None if ok else ToolError(code="MINIMISATION_NO_FRAME_MINIMISED", message=first_error(
+            log.read_text(errors="replace") if log.is_file() else "", summary)),
         artifacts=artifacts, frames=frames, n_requested=data["n_requested"],
         n_minimised=data["n_minimised"], n_converged=converged,
     )

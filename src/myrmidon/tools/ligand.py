@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapter_with
 
@@ -58,5 +58,6 @@ class LigandParams(BaseModel):
 def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
     engine = adapter_with("parametrize_ligand")
     if engine is None:
-        return Observation(ok=False, summary="no engine here parametrises a small molecule")
+        return failed("LIGAND_ENGINE_UNAVAILABLE", "no engine here parametrises a small "
+                      "molecule")
     return engine.parametrize_ligand(ctx, params)

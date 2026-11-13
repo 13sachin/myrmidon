@@ -11,9 +11,10 @@ from pathlib import Path
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms, preserves
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Finding
+from myrmidon.engines.gromacs.build import gmx_error
 from myrmidon.engines.gromacs.common import (
     read_gro_info,
     run_gmx,
@@ -83,14 +84,12 @@ def gmx_pdb2gmx(ctx: ToolContext, params: Pdb2gmxParams) -> Observation:
                 "changes that.",
                 suggestion="report the input as corrupt; do not retry with other flags",
             ))
-        return Observation(
-            ok=False,
-            summary=f"pdb2gmx failed (exit {proc.returncode}) — "
-            + ("the input structure contains no atoms" if advisory else "see log tail"),
-            command=command,
-            log_tail=tail(proc.stderr),
-            findings=advisory,
-        )
+        data = dict(command=command, log_tail=tail(proc.stderr))
+        if advisory:
+            return refused(advisory, summary=f"pdb2gmx failed (exit {proc.returncode}): the "
+                           "input structure contains no atoms", **data)
+        why = gmx_error(proc)
+        return failed("GMX_PDB2GMX_FAILED", why, summary=f"pdb2gmx failed: {why}", **data)
     n_atoms, box = read_gro_info(gro)
     charge = pdb2gmx_charge(proc.stderr + proc.stdout)
     from myrmidon.engines.gromacs.system import coupling_groups, restraint_defines
@@ -158,12 +157,9 @@ def gmx_editconf(ctx: ToolContext, params: EditconfParams) -> Observation:
     proc = run_gmx(ctx, args, cwd=stage)
     command = list(proc.args)
     if proc.returncode != 0 or not out.exists():
-        return Observation(
-            ok=False,
-            summary=f"editconf failed (exit {proc.returncode})",
-            command=command,
-            log_tail=tail(proc.stderr),
-        )
+        why = gmx_error(proc)
+        return failed("GMX_EDITCONF_FAILED", why, summary=f"editconf failed: {why}",
+                      command=command, log_tail=tail(proc.stderr))
     n_atoms, box = read_gro_info(out)
     warnings = []
     if params.distance_nm < 1.0:
@@ -253,12 +249,9 @@ def gmx_solvate(ctx: ToolContext, params: SolvateParams) -> Observation:
     proc = run_gmx(ctx, args, cwd=stage)
     command = list(proc.args)
     if proc.returncode != 0 or not out.exists():
-        return Observation(
-            ok=False,
-            summary=f"solvate failed (exit {proc.returncode})",
-            command=command,
-            log_tail=tail(proc.stderr),
-        )
+        why = gmx_error(proc)
+        return failed("GMX_SOLVATE_FAILED", why, summary=f"solvate failed: {why}",
+                      command=command, log_tail=tail(proc.stderr))
     n_atoms, box = read_gro_info(out)
     n_solvent = None
     m = re.search(r"Number of solvent molecules:\s*(\d+)", proc.stderr + proc.stdout)
@@ -362,14 +355,12 @@ def gmx_genion(ctx: ToolContext, params: GenionParams) -> Observation:
                 suggestion=f"retry from the original topology ({params.topology}) or the "
                 f"backup {backups[-1].name}, not from the edited copy",
             ))
-        return Observation(
-            ok=False,
-            summary=f"genion failed (exit {proc.returncode})"
-            + (f" after editing {topology.name}" if advisory else ""),
-            command=command,
-            log_tail=tail(proc.stderr),
-            findings=advisory,
-        )
+        why = gmx_error(proc)
+        return failed("GMX_GENION_FAILED", why,
+                      advisory[0].suggestion if advisory else "",
+                      summary=f"genion failed: {why}"
+                      + (f" after editing {topology.name}" if advisory else ""),
+                      command=command, log_tail=tail(proc.stderr), findings=advisory)
     n_atoms, box = read_gro_info(out)
     n_pos = n_neg = None
     m = re.search(
@@ -402,9 +393,10 @@ def _genion_run_input(ctx: ToolContext, stage: Path, structure: str, topology: P
 
     tpr, files, proc = genion_run_input(ctx, stage, resolve_in_ws(ctx, structure), topology)
     if tpr is None:
-        return None, [], Observation(
-            ok=False, summary=f"grompp could not make genion's run input from {structure} "
-            f"and {ctx.workspace.relpath(topology)} (exit {proc.returncode}) — see log tail",
+        why = gmx_error(proc)
+        return None, [], failed(
+            "GROMPP_FAILED", why, summary=f"grompp could not make genion's run input from "
+            f"{structure} and {ctx.workspace.relpath(topology)}: {why}",
             command=list(proc.args), findings=grompp_warnings(proc.stderr),
             log_tail=tail(proc.stderr, 30))
     return tpr, [artifact(ctx, path, role) for path, role in files], None

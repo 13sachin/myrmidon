@@ -5,6 +5,7 @@ import pytest
 
 from myrmidon.engines.gromacs.build import (
     bulk_water,
+    gmx_error,
     ion_charges,
     layout_groups,
     salt_of,
@@ -12,8 +13,10 @@ from myrmidon.engines.gromacs.build import (
     with_water_model,
 )
 from myrmidon.engines.gromacs.prep import SOLVATED_DENSITY, water_density
+from myrmidon.engines.process import Completed
 
 ACETONE = Path(__file__).parents[3] / "fixtures" / "acetone"
+GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
 
 def _moltype(name, n, charge=0.0):
@@ -85,3 +88,12 @@ def test_a_prepared_structure_that_is_not_gro_is_refused_by_the_engine():
     """A parametrised system's structure given beside its topology is read as a .gro."""
     p = NS(structure="system.pdb", topology="system.top")
     assert [f.id for f in structure_findings(p)] == ["BUILD_STRUCTURE_NOT_GRO"]
+
+
+def test_a_stopped_gromacs_programs_error_is_its_fatal_errors_first_paragraph():
+    """What pdb2gmx names as the cause, the atom and residue, not its exit status."""
+    proc = Completed(args=["gmx", "pdb2gmx"], returncode=1,
+                     stdout=(GMX / "pdb2gmx_hydrogen_not_in_rtp.out").read_text(),
+                     stderr=(GMX / "pdb2gmx_hydrogen_not_in_rtp.err").read_text())
+    assert gmx_error(proc) == ("Atom HB3 in residue ASN 1 was not found in rtp entry NASN "
+                               "with 16 atoms while sorting atoms.")

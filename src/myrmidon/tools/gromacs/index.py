@@ -21,9 +21,10 @@ from pydantic import BaseModel, Field, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.gromacs.build import gmx_error
 from myrmidon.engines.gromacs.common import run_gmx, tail
 from myrmidon.engines.gromacs.index import (
     ndx_groups,
@@ -121,9 +122,10 @@ def gmx_make_ndx(ctx: ToolContext, params: MakeNdxParams) -> Observation:
     proc = run_gmx(ctx, args, cwd=stage, stdin="\n".join([*commands, "q"]) + "\n")
     command = list(proc.args)
     if proc.returncode != 0 or not out.exists():
-        return Observation(
-            ok=False, summary=f"make_ndx failed (exit {proc.returncode})", command=command,
-            log_tail=tail(proc.stdout + "\n" + proc.stderr, 40))  # the fatal error last
+        why = gmx_error(proc)
+        return failed("GMX_MAKE_NDX_FAILED", why, summary=f"make_ndx failed: {why}",
+                      command=command,
+                      log_tail=tail(proc.stdout + "\n" + proc.stderr, 40))  # the fatal error last
     listing = proc.stdout.split("\n> ", 1)[0]
     n_before = len(_GROUP_LINE.findall(listing))
     groups = [IndexGroup(number=i, name=name, atoms=len(members))
@@ -137,18 +139,17 @@ def gmx_make_ndx(ctx: ToolContext, params: MakeNdxParams) -> Observation:
     created = groups[n_before:]
     resolution = [Finding(id="NDX_NAME_RESOLVED", message="; ".join(resolved))] if resolved else []
     if rejected:
-        return Observation(
-            ok=False,
-            summary=f"make_ndx skipped {len(rejected)} of {len(params.commands)} command(s); "
-            "the index it wrote is not the one asked for",
-            command=command,
-            findings=[Precondition(
+        return refused(
+            [Precondition(
                 id="NDX_COMMAND_REJECTED",
                 message="; ".join(f"{c!r}: {m}" for c, m in rejected),
                 suggestion="a group number counts every group before it, including any a "
                 "failed command left behind; build the index again from the commands that "
                 "were meant, reading the numbers from `groups`",
             ), *resolution],
+            summary=f"make_ndx skipped {len(rejected)} of {len(params.commands)} command(s); "
+            "the index it wrote is not the one asked for",
+            command=command,
             log_tail=tail(proc.stdout, 40),
             groups=groups,
             created=created,
@@ -239,20 +240,18 @@ def gmx_genrestr(ctx: ToolContext, params: GenrestrParams) -> Observation:
         text = proc.stdout + "\n" + proc.stderr
         available = [IndexGroup(number=int(n), name=name, atoms=int(k))
                      for n, name, k in _GENRESTR_GROUP.findall(text)] or None
-        missing = "No such group" in text
-        return Observation(
-            ok=False,
-            summary=f"genrestr found no group {params.group!r}" if missing
-            else f"genrestr failed (exit {proc.returncode})",
-            command=command,
-            log_tail=tail(text, 30),
-            available_groups=available,
-        )
+        data = dict(command=command, log_tail=tail(text, 30), available_groups=available)
+        if "No such group" in text:
+            return failed("GENRESTR_GROUP_NOT_FOUND", f"genrestr found no group "
+                          f"{params.group!r}", "group: a name or number of available_groups, "
+                          "or index: an .ndx that holds it", **data)
+        why = gmx_error(proc)
+        return failed("GMX_GENRESTR_FAILED", why, summary=f"genrestr failed: {why}", **data)
     atoms = [int(f[0]) for f in (ln.split() for ln in out.read_text().splitlines())
              if len(f) >= 2 and f[0].isdigit()]
     if not atoms:
-        return Observation(ok=False, summary=f"{params.output} restrains no atoms",
-                                    command=command)
+        return failed("GENRESTR_NO_ATOMS", f"{params.output} restrains no atoms",
+                      "group: one that holds atoms", command=command)
     top = resolve_in_ws(ctx, params.topology)
     gmx_info = ctx.engines.get("gromacs")
     search = (Path(gmx_info.data_dir),) if gmx_info is not None and gmx_info.data_dir else ()
@@ -261,24 +260,21 @@ def gmx_genrestr(ctx: ToolContext, params: GenrestrParams) -> Observation:
     base = dict(command=command, restrained_atoms=len(atoms), first_atom=min(atoms),
                 last_atom=max(atoms), force_constants=params.force_constants)
     if where == "spans":
-        return Observation(
-            ok=False,
-            summary=f"atoms {min(atoms)}-{max(atoms)} lie in more than one molecule",
-            findings=[Precondition(
+        return refused(
+            [Precondition(
                 id="GENRESTR_SPANS_MOLECULES",
                 message=f"group {params.group!r} holds atoms of more than one molecule of "
                 f"{params.topology}'s [ molecules ]; one [ position_restraints ] block "
                 "belongs to one moleculetype",
                 suggestion="restrain each molecule from a group of its own atoms",
             )],
+            summary=f"atoms {min(atoms)}-{max(atoms)} lie in more than one molecule",
             **base,
         )
     if isinstance(where, tuple) and where[1] != 1:
         name, first = where
-        return Observation(
-            ok=False,
-            summary=f"the restraints are numbered from the structure, not from {name}",
-            findings=[Precondition(
+        return refused(
+            [Precondition(
                 id="GENRESTR_NOT_MOLECULE_NUMBERING",
                 message=f"the atoms are {name}'s, whose first atom is atom {first} of "
                 f"{params.structure}; inside [ moleculetype ] {name} they are numbered from "
@@ -286,6 +282,7 @@ def gmx_genrestr(ctx: ToolContext, params: GenrestrParams) -> Observation:
                 suggestion=f"run genrestr on {name}'s own coordinates, numbered from 1 (the "
                 "structure it had before it was combined into the system)",
             )],
+            summary=f"the restraints are numbered from the structure, not from {name}",
             molecule=name,
             **base,
         )

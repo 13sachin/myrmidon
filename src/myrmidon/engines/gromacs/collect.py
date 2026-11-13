@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import Observation, RunProgress
+from myrmidon.core.observation import Observation, RunProgress, failed
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.gromacs.parse import (
     ROLE_BY_SUFFIX,
@@ -44,16 +44,19 @@ def spec_deffnm(record: JobRecord) -> str:
 def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     """An mdrun log's own account: how far it got and whether it finished."""
     from myrmidon.engines.gromacs.parse import run_facts
+    from myrmidon.engines.gromacs.run import grompp_errors
 
     text = path.read_text(errors="replace")
     facts = run_facts(text)
     ok = bool(facts.get("finished_normally"))
-    return Observation(
-        ok=ok,
-        summary=("Run finished normally: " if ok else "Run NOT clean: ")
-        + ", ".join(f"{k} {v}" for k, v in facts.items() if k != "finished_normally"),
-        log_tail=None if ok else tail(text, LOG_TAIL_LINES),
-        **facts)
+    summary = (("Run finished normally: " if ok else "Run NOT clean: ")
+               + ", ".join(f"{k} {v}" for k, v in facts.items() if k != "finished_normally"))
+    if ok:
+        return Observation(ok=True, summary=summary, **facts)
+    # mdrun's own words when it stopped on a fatal error; the log's tail holds the rest
+    said = grompp_errors(text)
+    return failed("GMX_MDRUN_NOT_FINISHED", said[0].message if said else summary,
+                  summary=summary, log_tail=tail(text, LOG_TAIL_LINES), **facts)
 
 
 def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:
@@ -126,8 +129,16 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
     if state is JobState.TIMEOUT or re.search(TIME_LIMIT, log_text):
         diagnosis = walltime_diagnosis(log_path, log_text)
     tail_lines = tail(log_text, LOG_TAIL_LINES) if log_text else None
-    return Observation(
-        ok=False,
+    from myrmidon.engines.gromacs.run import grompp_errors
+
+    said = grompp_errors(log_text)
+    code, message = (
+        ("RUN_WALLTIME_REACHED", diagnosis) if diagnosis
+        else ("JOB_CANCELLED", f"{job_id} cancelled") if state is JobState.CANCELLED
+        else ("GMX_MDRUN_FAILED", said[0].message if said
+              else f"{job_id} {state.value.lower()} (exit {exit_code})"))
+    return failed(
+        code, message,
         summary=f"{job_id} {state.value.lower()}"
         + (f": {diagnosis}" if diagnosis
            else ": read the engine's own words in log_tail" if tail_lines

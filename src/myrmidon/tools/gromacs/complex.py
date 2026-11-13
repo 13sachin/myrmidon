@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, refused
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.gromacs.common import read_gro_info, stage_topology
 from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
@@ -81,7 +81,7 @@ def complex_assemble(ctx: ToolContext, params: ComplexParams) -> Observation:
     if staged.name != f"{prefix}.top":
         staged.unlink()
     if isinstance(made, Refusal):
-        return Observation(ok=False, summary=made.summary, findings=made.findings)
+        return refused(made.findings, summary=made.summary)
 
     n_atoms, box_nm = read_gro_info(made.gro)
     charge = (f"{made.net_charge:g}" if made.net_charge is not None

@@ -13,7 +13,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.errors import MyrmidonError
@@ -76,9 +76,9 @@ def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:
     opened = session.run(f"open {cxc_quote(str(structure))}")
     executed.append(opened.command)
     if not opened.ok:
-        return Observation(
-            ok=False,
-            summary=f"ChimeraX could not open {params.structure}: {opened.error}",
+        return failed(
+            "VIZ_OPEN_FAILED", f"ChimeraX could not open {params.structure}: {opened.error}",
+            "set structure to a file ChimeraX reads (.pdb, .gro, .cif)",
             session_started=started,
             executed=executed,
             log_tail=session_notes([opened]) or None,
@@ -174,7 +174,8 @@ def viz_command(ctx: ToolContext, params: VizCommandParams) -> Observation:
     if params.preset:
         commands = presets.resolve(params.preset, params.qm_selection) + commands
     if not commands and not params.snapshot and not params.output:
-        return Observation(ok=False, summary="nothing to do: no commands, no snapshot")
+        return failed("VIZ_NOTHING_TO_DO", "nothing to do: no commands, no snapshot",
+                      "set commands, preset, snapshot or output")
 
     executed: list[str] = []
     results: list[CommandResult] = []
@@ -183,10 +184,10 @@ def viz_command(ctx: ToolContext, params: VizCommandParams) -> Observation:
         executed.append(command)
         results.append(result)
         if not result.ok:
-            return Observation(
-                ok=False,
-                summary=f"command failed: '{command}' — {result.error} "
+            return failed(
+                "VIZ_COMMAND_FAILED", f"command failed: '{command}' — {result.error} "
                 f"({len(executed) - 1} command(s) before it succeeded)",
+                "correct that command in commands; the ones before it have run",
                 session_started=started,
                 executed=executed,
                 log_tail=session_notes(results) or None,

@@ -24,7 +24,7 @@ from myrmidon.core.observable import (
     Quantity,
     StateRef,
 )
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
@@ -98,7 +98,8 @@ class MeasureParams(TrajParams):
     _series: str = PrivateAttr(default="")
     #: the Observable the call resolved to
     _observable: Observable | None = PrivateAttr(default=None)
-    _refusal: str = PrivateAttr(default="")
+    #: why the call cannot be measured as made, when it cannot
+    _refusal: ToolError | None = PrivateAttr(default=None)
     #: what of the run the property is measured from, and the stage measured
     _reads: str = PrivateAttr(default="")
     _over: str = PrivateAttr(default="")
@@ -118,9 +119,9 @@ class MeasureParams(TrajParams):
         return out
 
 
-def _refused(params: MeasureParams, why: str) -> MeasureParams:
+def _refused(params: MeasureParams, code: str, why: str, hint: str = "") -> MeasureParams:
     out = params.model_copy()
-    out._refusal = why
+    out._refusal = ToolError(code=code, message=why, hint=hint)
     return out
 
 
@@ -134,24 +135,31 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
                       if d.name == params.deliverable), None)
         if found is None:
             names = ", ".join(d.name for d in mandate.deliverables) if mandate else ""
-            return _refused(params, f"the mandate names no deliverable {params.deliverable!r}"
-                            + (f"; it names: {names}" if names else ""))
+            return _refused(params, "MEASURE_DELIVERABLE_UNKNOWN",
+                            f"the mandate names no deliverable {params.deliverable!r}"
+                            + (f"; it names: {names}" if names else ""),
+                            "set deliverable to one the mandate names")
         if not found.property:
-            return _refused(params, f"{found.name} is stated as a call of its own: make it")
+            return _refused(params, "MEASURE_DELIVERABLE_IS_A_CALL",
+                            f"{found.name} is stated as a call of its own: make it")
         try:
             observable = found.observable(mandate)
         except ValueError as exc:
-            return _refused(params, f"{found.name}: {exc}")
+            return _refused(params, "MEASURE_DELIVERABLE_UNRESOLVED", f"{found.name}: {exc}")
     else:
-        twice = [f"{field} and {own}" for field, owns in _STATED_TWICE.items()
+        twice = [(field, own) for field, owns in _STATED_TWICE.items()
                  for own in owns if getattr(params, field) and own in params.model_fields_set]
         if twice:
-            return _refused(params, "name the atoms once: " + "; ".join(twice))
+            return _refused(params, "MEASURE_ATOMS_NAMED_TWICE", "name the atoms once: "
+                            + "; ".join(f"{field} and {own}" for field, own in twice),
+                            "unset " + ", ".join(own for _, own in twice))
         try:
             state = (StateRef.parse(params.reference_state, mandate, params.stage)
                      if params.reference_state else None)
         except ValueError as exc:
-            return _refused(params, str(exc))
+            return _refused(params, "MEASURE_REFERENCE_STATE_UNKNOWN", str(exc),
+                            "set reference_state to stage_start, a stage's name, minimised, "
+                            "or a structure file")
         observable = Observable(
             property=params.property, target=params.target,
             reference=params.reference_subsystem, atoms=params.atoms,
@@ -164,7 +172,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     resolved = (resolve_deliverable(mandate, found, sides, manifest, ws=ws) if params.deliverable
                 else resolve(observable, mandate, manifest, sides, ws=ws))
     if resolved.problems:
-        return _refused(params, "; ".join(resolved.problems))
+        return _refused(params, "MEASURE_OBSERVABLE_UNRESOLVED", "; ".join(resolved.problems))
     what = params.deliverable or params.property
     if params.deliverable:
         # the atoms and the reference are the approved Observable's alone
@@ -199,7 +207,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     if out._selections and not out._refusal:
         held = _held_to(ctx, out.structure, manifest)
         if held:
-            return _refused(out, f"{what}: {held}")
+            return _refused(out, "MEASURE_STRUCTURE_NOT_THE_SYSTEMS", f"{what}: {held}")
     return out
 
 
@@ -265,7 +273,9 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
     try:
         run = StageRun.of(ctx.workspace, over)
     except StageRunError as exc:
-        return _refused(params, f"{what} is measured over stage {over}: {exc}")
+        return _refused(params, "MEASURE_STAGE_NOT_COLLECTED",
+                        f"{what} is measured over stage {over}: {exc}",
+                        "run the stage and collect its run with job_status first")
     update: dict = {}
     out = params.model_copy()
     said: list[Finding] = []
@@ -275,7 +285,9 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
         call's record; the refusal set when there is none."""
         found = joined(ctx, run, role, terms)
         if found.error:
-            out._refusal = f"{what} is measured over stage {over}: {found.error}"
+            out._refusal = ToolError(code="MEASURE_RUN_FILE_MISSING",
+                                     message=f"{what} is measured over stage {over}: "
+                                     f"{found.error}")
             return found
         out._read = [*out._read, *found.parts]
         if found.joined:
@@ -316,7 +328,8 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
             try:
                 log = run.artifact("qm_log")
             except StageRunError as exc:
-                return _refused(params, f"{what} is measured over stage {over}: {exc}")
+                return _refused(params, "MEASURE_RUN_FILE_MISSING",
+                                f"{what} is measured over stage {over}: {exc}")
             update["log_file"], out._read = log.path, [log]
             if len(run.files("qm_log")) > 1:
                 said.append(Finding(id="DELIVERABLE_LAST_SEGMENT", message=(
@@ -327,7 +340,8 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
         try:
             forces = run.artifact("forces")
         except StageRunError as exc:
-            return _refused(params, f"{what} is measured over stage {over}: {exc}")
+            return _refused(params, "MEASURE_RUN_FILE_MISSING",
+                            f"{what} is measured over stage {over}: {exc}")
         out._read = [forces]
         mandate = read_mandate(ctx.workspace)
         ran_on = run.file("topology")
@@ -383,11 +397,6 @@ def _prepared_on(ctx: ToolContext, stage: str) -> str | None:
 
 
 def _measure_forces(ctx: ToolContext, params: MeasureParams) -> Extracted:
-    missing = [k for k in ("topology", "structure", "forces", "fmdata", "qm_selection")
-               if not getattr(params, k)]
-    if missing:
-        return Extracted(ok=False, summary=f"a force comparison needs {', '.join(missing)}: "
-                         "name them, or the stage whose rerun wrote the forces")
     return fit_adapter().force_comparison(
         ctx, resolve_in_ws(ctx, params.topology), resolve_in_ws(ctx, params.structure),
         resolve_in_ws(ctx, params.forces), resolve_in_ws(ctx, params.fmdata),
@@ -424,6 +433,19 @@ _NEEDS = {
     "energy": (("edr",), "name the energy file, or the stage whose run wrote it"),
     "series": (("data",), "name the series file settling is read from"),
     "run_log": (("log_file",), "name the run's log, or the stage whose run wrote it"),
+    "forces": (("topology", "structure", "forces", "fmdata", "qm_selection"),
+               "a force comparison needs the topology, structure, forces, reference dataset "
+               "and QM selection: name them, or the stage whose rerun wrote the forces"),
+}
+#: an extractor that could read nothing, by the part of a run it reads: the code, and the
+#: one move that changes the outcome where there is one
+_FAILED = {
+    "trajectory": ("MEASURE_TRAJECTORY_FAILED", ""),
+    "energy": ("MEASURE_ENERGY_FAILED", "set terms to labels the energy file offers"),
+    "series": ("MEASURE_SERIES_FAILED", "set series to names the file holds"),
+    "run_log": ("MEASURE_RUN_LOG_FAILED", ""),
+    "forces": ("MEASURE_FORCES_FAILED", ""),
+    "region": ("MEASURE_NO_QM_REGION", "select the QM region with qm_region first"),
 }
 
 
@@ -443,17 +465,25 @@ _NEEDS = {
 )
 def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
     if params._refusal:
-        return Observation(ok=False, summary=params._refusal)
+        why = params._refusal
+        return failed(why.code, why.message, why.hint)
     if params.property not in OBSERVABLES:
-        return Observation(ok=False, summary="name the deliverable, or the property and the "
-                           "stage or files it is measured over; properties: "
-                           + ", ".join(OBSERVABLES))
+        return failed("MEASURE_PROPERTY_UNKNOWN", "name the deliverable, or the property and "
+                      "the stage or files it is measured over; properties: "
+                      + ", ".join(OBSERVABLES),
+                      "set deliverable, or property to one of those listed")
     reads = params._reads or reads_of(params.property)
     needed, why = _NEEDS.get(reads, ((), ""))
-    if not (all(getattr(params, k) for k in needed) or (reads == "energy" and params._series)):
-        return Observation(ok=False, summary=why)
+    missing = [k for k in needed if not getattr(params, k)]
+    if missing and not (reads == "energy" and params._series):
+        return failed("MEASURE_FILES_UNNAMED", why, f"set {' and '.join(missing)}"
+                      + ("" if params._over else ", or stage"))
     found = _EXTRACTORS[reads](ctx, params)
-    obs = Observation(ok=found.ok, summary=found.summary, command=found.command,
+    code, hint = _FAILED[reads]
+    obs = Observation(ok=found.ok, summary=found.summary,
+                      error=None if found.ok else ToolError(code=code, message=found.summary,
+                                                            hint=hint),
+                      command=found.command,
                       log_tail=found.log_tail, findings=[*params._said, *found.notes],
                       inputs=list(params._read), artifacts=[*found.artifacts, *params._wrote],
                       refs=list(params._refs))

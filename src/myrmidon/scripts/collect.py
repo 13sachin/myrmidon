@@ -20,12 +20,15 @@ from myrmidon.text import tail
 
 _GLOB_CHARS = set("*?[")
 
-_DIAGNOSES: list[tuple[str, str]] = [
-    (r"Traceback \(most recent call last\)", "Python exception — see the last log line"),
-    (r"DUE TO TIME LIMIT", "SLURM killed the job at its walltime — raise walltime_min"),
-    (r"Out Of Memory|MemoryError|oom-kill", "out of memory"),
-    (r"command not found|No such file or directory", "missing executable or path"),
-    (r"ModuleNotFoundError|ImportError", "Python import failed — wrong interpreter/env?"),
+#: (what a failed script's log shows, what it means, the one move that changes the outcome)
+_DIAGNOSES: list[tuple[str, str, str]] = [
+    (r"Traceback \(most recent call last\)", "Python exception — see the last log line", ""),
+    (r"DUE TO TIME LIMIT", "SLURM killed the job at its walltime — raise walltime_min",
+     "raise walltime_min"),
+    (r"Out Of Memory|MemoryError|oom-kill", "out of memory", ""),
+    (r"command not found|No such file or directory", "missing executable or path", ""),
+    (r"ModuleNotFoundError|ImportError", "Python import failed — wrong interpreter/env?",
+     "set interpreter to a Python that has the module"),
 ]
 
 
@@ -36,6 +39,8 @@ class ScriptCollection:
     results: dict[str, Any] = field(default_factory=dict)  # an analysis script's numbers
     log_tail: str | None = None
     diagnosis: str | None = None
+    hint: str = ""  # the one move that changes a failed script's outcome, where it is known
+    timed_out: bool = False  # stopped at the session envelope's minutes
     looked_in: list[str] = field(default_factory=list)  # where the outputs were looked for
 
 
@@ -109,9 +114,9 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
     text = stdout_tail + "\n" + stderr_tail
     if exit_code not in (0, None) or out.missing:
         out.log_tail = "\n".join(s for s in (stdout_tail, stderr_tail) if s) or None
-        for pattern, diagnosis in _DIAGNOSES:
+        for pattern, diagnosis, hint in _DIAGNOSES:
             if re.search(pattern, text):
-                out.diagnosis = diagnosis
+                out.diagnosis, out.hint = diagnosis, hint
                 if diagnosis.startswith("Python exception"):
                     last = [ln for ln in stderr_tail.splitlines() if ln.strip()]
                     if last:
@@ -131,7 +136,7 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     """A script that has ended, as one observation: ``done`` when it completed with every
     declared output, else what failed — the same for a run in the session, for the
     submission that waited and for the job_status that collected it."""
-    from myrmidon.core.observation import Observation
+    from myrmidon.core.observation import Observation, failed
 
     if state == JobState.COMPLETED and not collected.missing:
         return Observation(ok=True, summary=done, artifacts=collected.artifacts,
@@ -141,10 +146,19 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
         else f"completed but {len(collected.missing)} declared output(s) missing: "
         f"{collected.missing}, looked for in {' and '.join(collected.looked_in)}"
     )
-    return Observation(
-        ok=False,
-        summary=f"{label} {why}" + (f" — {collected.diagnosis}" if collected.diagnosis else ""),
-        artifacts=collected.artifacts, outputs_missing=collected.missing,
+    if state == JobState.COMPLETED:
+        code, hint = "SCRIPT_OUTPUTS_MISSING", (
+            collected.hint or "set outputs and results to the paths the script writes, "
+            "relative to cwd or the study root")
+    elif state == JobState.TIMEOUT or collected.timed_out:
+        code, hint = "RUN_WALLTIME_REACHED", collected.hint or "raise walltime_min"
+    elif state == JobState.CANCELLED:
+        code, hint = "JOB_CANCELLED", ""
+    else:
+        code, hint = "SCRIPT_FAILED", collected.hint
+    return failed(
+        code, f"{label} {why}" + (f" — {collected.diagnosis}" if collected.diagnosis else ""),
+        hint, artifacts=collected.artifacts, outputs_missing=collected.missing,
         results=collected.results, diagnosis=collected.diagnosis, log_tail=collected.log_tail,
         **fields,
     )
