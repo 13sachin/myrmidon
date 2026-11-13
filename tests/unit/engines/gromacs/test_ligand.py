@@ -216,21 +216,34 @@ def test_a_completed_charge_job_that_reports_no_exit_code_is_read_by_its_state(w
     assert collect_charges(ws_ctx, record, JobState.COMPLETED, None).ok
 
 
+def _entry(charges: dict, bonds: list, reference: int) -> dict:
+    """An entry of the atoms its bonds name, each atom's element the first letter of its
+    name, the charges given, every hydrogen bonded."""
+    names = sorted({n for b in bonds for n in b[:2]})
+    return {"atoms": [[n, n[0], charges.get(n, 0), 0.0, 0.0, 0.0] for n in names],
+            "bonds": bonds, "reference_charge": reference}
+
+
 # (the entry's formal charges by atom, its bonds, its reference charge, whether its bond orders
 # hold whatever the protonation): none charged; a nitro group's paired N+ and O-; an N+
-# carrying a hydrogen (protonated); an N+ with none (quaternary, permanent); a nitro group
-# beside a protonated N+; a zwitterion's unpaired N+(H) and O-; atom charges that do not add
-# up to the reference charge
+# carrying a hydrogen; an N+ with none (quaternary, permanent); a nitro group beside a
+# protonated N+; a carboxylate's O-; a sulfonate's O- beside an uncharged S; an amidinium
+# charged on its substituted N, its proton on the other N
 ENTRY_CHARGES = [
-    ({}, [["C1", "N1", 1]], 0, True),
-    ({"N1": 1, "O2": -1}, [["C1", "N1", 1], ["N1", "O1", 2], ["N1", "O2", 1]], 0, True),
+    ({}, [["C1", "N1", 1], ["C1", "H1", 1]], 0, True),
+    ({"N1": 1, "O2": -1}, [["C1", "N1", 1], ["N1", "O1", 2], ["N1", "O2", 1], ["C1", "H1", 1]],
+     0, True),
     ({"N1": 1}, [["C1", "N1", 1], ["N1", "H1", 1]], 1, False),
-    ({"N1": 1}, [["C1", "N1", 1], ["C2", "N1", 1], ["C3", "N1", 1], ["C4", "N1", 1]], 1, True),
+    ({"N1": 1}, [["C1", "N1", 1], ["C2", "N1", 1], ["C3", "N1", 1], ["C4", "N1", 1],
+                 ["C1", "H1", 1]], 1, True),
     ({"N1": 1, "O2": -1, "N2": 1},
      [["C1", "N1", 1], ["N1", "O1", 2], ["N1", "O2", 1], ["C1", "N2", 1], ["N2", "H1", 1]],
      1, False),
-    ({"N1": 1, "O1": -1}, [["C1", "N1", 1], ["N1", "H1", 1], ["C2", "O1", 1]], 0, False),
-    ({}, [["C1", "N1", 1]], 1, False),
+    ({"O2": -1}, [["C1", "O1", 2], ["C1", "O2", 1], ["C1", "H1", 1]], -1, False),
+    ({"O3": -1}, [["S1", "O1", 2], ["S1", "O2", 2], ["S1", "O3", 1], ["S1", "C1", 1],
+                  ["C1", "H1", 1]], -1, False),
+    ({"N1": 1}, [["C1", "N1", 2], ["C2", "N1", 1], ["C3", "N1", 1], ["C1", "N2", 1],
+                 ["N2", "H1", 1]], 1, False),
 ]
 
 
@@ -239,7 +252,18 @@ def test_dictionary_bond_orders_are_taken_only_when_no_charge_sets_the_protonati
         charges, bonds, reference, holds):
     from myrmidon.engines.gromacs.ligand import bonds_without_protonation
 
-    names = sorted({n for b in bonds for n in b[:2]})
-    entry = {"atoms": [[n, n[0], charges.get(n, 0), 0.0, 0.0, 0.0] for n in names],
-             "bonds": bonds, "reference_charge": reference}
-    assert bonds_without_protonation(entry) is holds
+    assert bonds_without_protonation(_entry(charges, bonds, reference)) is holds
+
+
+def test_dictionary_bond_orders_are_not_taken_when_its_charges_are_not_its_own():
+    """Atom charges that do not add up to the entry's reference charge state another form."""
+    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+
+    assert not bonds_without_protonation(_entry({}, [["C1", "N1", 1], ["C1", "H1", 1]], 1))
+
+
+def test_dictionary_bond_orders_are_not_taken_from_an_entry_listing_no_hydrogens():
+    """Without its hydrogens an entry cannot say which of its cations is protonated."""
+    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+
+    assert not bonds_without_protonation(_entry({"N1": 1}, [["C1", "N1", 1]], 1))

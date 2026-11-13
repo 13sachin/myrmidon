@@ -231,22 +231,33 @@ def with_dictionary_hydrogens(text: str, entry: dict) -> str:
     return "\n".join([*lines, "END"]) + "\n"
 
 
-def protonation_charges(entry: dict) -> list[str]:
+def _protonation_charges(entry: dict) -> list[str]:
     """The atoms whose formal charge in the dictionary's reference form sets its protonation:
-    a cation that carries a hydrogen (an ammonium's or an amidinium's N+), an anion bonded to
-    no cation (a carboxylate's O-). A cation with no hydrogen (a quaternary or N-alkylated
-    aromatic N+, a sulfonium) and a charge bonded to its opposite (a nitro group, an N-oxide,
-    an azide) belong to the bonding at any protonation."""
+    a cation that carries a hydrogen (an ammonium's N+), or whose double bond leads to a
+    neighbour holding a heteroatom that carries one (the charge drawn on a substituted N of
+    an amidinium, a guanidinium, an imidazolium); an anion bonded to no cation (a
+    carboxylate's, a phosphate's O-). A cation with neither (a quaternary or N-alkylated
+    aromatic N+, a thiazolium, a sulfonium) and a charge bonded to its opposite (a nitro
+    group, an N-oxide, an azide) belong to the bonding at any protonation."""
     charge = {a[0]: int(a[2]) for a in entry.get("atoms", []) if a[2]}
     element = {a[0]: a[1] for a in entry.get("atoms", [])}
-    neighbours: dict[str, set[str]] = {}
-    for x, y, _ in entry.get("bonds", []):
-        neighbours.setdefault(x, set()).add(y)
-        neighbours.setdefault(y, set()).add(x)
+    bonded: dict[str, dict[str, int]] = {}
+    for x, y, order in entry.get("bonds", []):
+        bonded.setdefault(x, {})[y] = order
+        bonded.setdefault(y, {})[x] = order
+
+    def hydrogen_on(name: str) -> bool:
+        return any(element.get(n) in ("H", "D") for n in bonded.get(name, {}))
+
+    def conjugated_proton(name: str) -> bool:
+        return any(order == 2 and any(
+            element.get(m) in ("N", "O", "S") and o == 1 and m != name and hydrogen_on(m)
+            for m, o in bonded.get(n, {}).items()) for n, order in bonded.get(name, {}).items())
+
     out = []
     for name, q in charge.items():
-        near = neighbours.get(name, set())
-        protonated = q > 0 and any(element.get(n) in ("H", "D") for n in near)
+        near = bonded.get(name, {})
+        protonated = q > 0 and (hydrogen_on(name) or conjugated_proton(name))
         deprotonated = q < 0 and not any(charge.get(n, 0) > 0 for n in near)
         if protonated or deprotonated:
             out.append(name)
@@ -254,12 +265,14 @@ def protonation_charges(entry: dict) -> list[str]:
 
 
 def bonds_without_protonation(entry: dict) -> bool:
-    """Whether the dictionary's bond orders hold whatever the protonation: no charge of its
-    reference form sets the protonation (``protonation_charges``), and its atoms' charges add
-    up to its reference charge, so the bond orders are those of the form its charges state."""
-    total = sum(int(a[2]) for a in entry.get("atoms", []))
-    return (not protonation_charges(entry)
-            and total == int(entry.get("reference_charge") or 0))
+    """Whether the dictionary's bond orders hold whatever the protonation: the entry lists
+    its hydrogens and its reference charge, its atoms' charges add up to that charge, and
+    none of them sets the protonation (``_protonation_charges``)."""
+    atoms = entry.get("atoms", [])
+    if entry.get("reference_charge") is None or not any(a[1] in ("H", "D") for a in atoms):
+        return False
+    return (sum(int(a[2]) for a in atoms) == int(entry["reference_charge"])
+            and not _protonation_charges(entry))
 
 
 def bonded_sdf(text: str, entry: dict) -> str:
