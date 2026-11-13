@@ -16,7 +16,7 @@ from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import SelectionDefinition
 from myrmidon.core.observation import Observation, ToolError, failed
-from myrmidon.core.tool import REGISTRY, ToolContext, books, tool
+from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.execution.jobs import spent_under_mandates
 from myrmidon.observables.registry import OBSERVABLES, property_named
@@ -336,6 +336,7 @@ def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
     call (``core/lineage.py::prepared_forms``, ``core/mandate.py::derived_choice``) in place
     of any the mandate held or the call states: written again, the mandate holds the same
     single choice, and a proposal cannot replace the form the call prepared."""
+    from myrmidon.core.evidence import Basis, unresolved
     from myrmidon.core.lineage import prepared_forms
 
     forms = prepared_forms(ctx.workspace, [f.path for f in mandate.system.files])
@@ -346,6 +347,7 @@ def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
     for p in comments_from:
         origins = {p.event, *(r.ref for r in p.references if r.kind == "event")} & derived.keys()
         if len(origins) == 1:
+            precheck(ctx, unresolved(Basis(says=p.what, references=p.references), ctx.workspace))
             choice = derived[next(iter(origins))]
             # Recorded facts stay authoritative; supplied words are labelled commentary.
             comments = [*p.comments, *([p.what] if p.what != choice.what else []),

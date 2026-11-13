@@ -600,3 +600,12 @@ def test_a_locked_charge_retains_the_recorded_preparation(included):
     assert [(p.event, p.keys, p.source, [r.ref for r in p.references]) for p in held] == [
         (made, {"net_charge": 0, "hydrogens": "add_by_valence"}, "the supplied form",
          ["a supplied record"])]
+
+
+@pytest.mark.parametrize("kind,ref", [("file", "absent.txt"), ("event", "ev-absent")])
+def test_a_comment_cannot_add_an_unresolved_reference(included, kind, ref):
+    made = _parametrised(included[0], molecule="LIG")
+    result = _write(included, decisions_proposed=[{"what": "a comment", "references": [
+        {"kind": "event", "ref": made, "claim": "the preparation"},
+        {"kind": kind, "ref": ref, "claim": "extra support"}]}])
+    assert result.error.code == "BASIS_REFERENCE_UNRESOLVED"
