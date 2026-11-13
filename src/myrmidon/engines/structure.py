@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -343,15 +344,18 @@ def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
 
 def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
                     facts: dict[str, dict], source: str,
-                    chain_ids: dict[str, str] | None = None) -> list[dict]:
+                    chain_ids: dict[str, str] | None = None,
+                    valence: Callable[[Path, dict], dict | None] | None = None) -> list[dict]:
     """Each ligand copy as ``<resname>_<chain><resid>.pdb`` (its deposited labels) with the
     CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
     maps it, and a sidecar beside it holding the dictionary's facts of its residue code;
-    one record per copy: its label, file, atom and hydrogen counts, and its heavy atoms
-    beside the dictionary's."""
+    one record per copy: its label, file, atom and hydrogen counts, its heavy atoms beside
+    the dictionary's, and the facts of its ``state``: as deposited, the dictionary's
+    reference form, its heavy atoms with every valence filled (``valence`` of the written
+    file and its entry; not computed without it), and how the two forms differ."""
     from collections import Counter
 
-    from myrmidon.knowledge.structures import formula_counts
+    from myrmidon.knowledge.structures import compare_forms, formula_counts, reference_form
 
     out = []
     for inst in instances:
@@ -379,6 +383,14 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             "heavy_atoms": sum(heavy.values()),
             "ccd_heavy_atoms": sum(n for el, n in dictionary.items() if el not in ("H", "D")),
             "ccd": ccd}
+        reference = reference_form(ccd)
+        filled = (valence(stage / name, ccd) if valence else None) or {
+            "hydrogens": None, "charge": None, "by": "not computed"}
+        record["state"] = {
+            "deposited": {"heavy_atoms": record["heavy_atoms"], "hydrogens": record["hydrogens"],
+                          "source": source},
+            "dictionary": reference, "by_valence": filled,
+            "difference": compare_forms(reference, filled, record["heavy_atoms"])}
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
             {**record, "source": source, "written_by": "structure_select"}, indent=1))
         out.append(record)

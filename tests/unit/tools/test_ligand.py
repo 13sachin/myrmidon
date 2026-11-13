@@ -40,11 +40,14 @@ def _dictionary(monkeypatch, entries):
 
 
 def _jz4(ctx) -> str:
-    """JZ4 of the 3HTB excerpt, as structure_select writes it: heavy atoms only."""
+    """JZ4 of the 3HTB excerpt, as structure_select writes it: heavy atoms only. The engine
+    calls the selection made (its valences filled by Open Babel) are forgotten: a test
+    asserts the calls of the parametrisation."""
     pdb = ctx.workspace.stage("fetch") / "3htb.pdb"
     pdb.write_text((LIGAND / "3htb_excerpt.pdb").read_text())
     sel = REGISTRY.call("structure_select", ctx, {"structure": ctx.workspace.relpath(pdb),
                                                   "chains": ["A"], "ligand": "JZ4"})
+    ctx.process.calls.clear()
     return sel.artifacts[1].path
 
 

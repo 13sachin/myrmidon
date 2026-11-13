@@ -103,6 +103,7 @@ ADAPTER = EngineAdapter(
     input_findings=_input_findings,
     checks=mdp.CHECKS,
     parametrize_ligand=ligand.parametrize_ligand,
+    valence_form=ligand.valence_form,
     charge_walltime=ligand.charge_walltime,
     ligand_findings=ligand.ligand_findings,
     build_system=build.build_system,

@@ -18,6 +18,7 @@ from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
+from myrmidon.engines.registry import adapter_with
 from myrmidon.engines.structure import (
     WATER_RESNAMES,
     apply_mutations,
@@ -273,7 +274,10 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     # one file per copy, each with its dictionary facts beside it: advisory, so an offline
     # selection still succeeds, and checked against the copy's own heavy atoms
     facts = {name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
-    ligands = write_instances(stage, instances, deposit.conect, facts, source.name, chain_ids)
+    filler = adapter_with("valence_form")
+    ligands = write_instances(stage, instances, deposit.conect, facts, source.name, chain_ids,
+                              (lambda path, entry: filler.valence_form(ctx, path, entry))
+                              if filler else None)
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
     advisory += _ligand_findings(ligands)
@@ -350,6 +354,8 @@ def _ligand_findings(ligands: list[dict]) -> list[Finding]:
             message=f"{', '.join(partial)} heavy atoms of the dictionary's are in the deposit: "
             "a partially resolved ligand",
             means="parametrised as it is, it is another molecule than the one named"))
+    for lig in ligands:
+        out.append(_state_finding(lig))
     bare = [lig["label"] for lig in ligands if lig["hydrogens"] == 0]
     if bare:
         out.append(Finding(
@@ -358,3 +364,32 @@ def _ligand_findings(ligands: list[dict]) -> list[Finding]:
             "no hydrogens: the protonation state is not in the file",
             suggestion="state the protonation and the net charge when each is parametrised"))
     return out
+
+
+def _state_finding(lig: dict) -> Finding:
+    """The facts of a ligand copy's state, each with where it comes from: as deposited, the
+    dictionary's reference form, its heavy atoms with every valence filled, and how the two
+    forms differ. Facts only: which form the study takes is the choice of whoever
+    parametrises it."""
+    state = lig["state"]
+    ref, filled = state["dictionary"], state["by_valence"]
+    said = [f"{lig['label']} as deposited: {state['deposited']['heavy_atoms']} heavy atoms, "
+            f"{state['deposited']['hydrogens']} hydrogens"]
+    if ref is None:
+        said.append("the dictionary's reference form: not looked up")
+    else:
+        charge = ref["reference_charge"]
+        said.append(
+            f"the dictionary's reference form (not its protonation at the study's pH): "
+            f"{ref['formula'] or 'formula not stated'}, "
+            f"{'hydrogens not stated' if ref['hydrogens'] is None else ref['hydrogens']}"
+            f"{'' if ref['hydrogens'] is None else ' hydrogens'} at reference charge "
+            f"{'not stated' if charge is None else f'{int(charge):+d}'}; its atoms' charges "
+            f"account for it: {ref['atom_charges']}")
+    said.append("every valence filled: not computed" if filled["hydrogens"] is None else
+                f"every valence filled: {filled['hydrogens']} hydrogens at charge "
+                f"{filled['charge']:+d} ({filled['by']})")
+    said.append(state["difference"]["says"])
+    url = ((ref or {}).get("source") or {}).get("url")
+    return Finding(id="LIGAND_STATE_FACTS", message="; ".join(said),
+                   sources=[url] if url else [])

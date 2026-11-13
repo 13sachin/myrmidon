@@ -276,6 +276,10 @@ class EngineAdapter:
     #: (ctx, ligand_parametrize's parameters) -> a small molecule as this engine reads it: its
     #: coordinates, molecule file, topology and heavy-atom restraints
     parametrize_ligand: Callable[..., object] | None = None
+    #: (ctx, a deposited small molecule's file, its dictionary entry or {}) -> its heavy
+    #: atoms with every valence filled, as this engine's ligand preparation fills them:
+    #: {"hydrogens", "charge", "by"}; None where it cannot be computed here
+    valence_form: Callable[..., dict | None] | None = None
     #: (ctx, system_build's parameters) -> a system built from a structure and its
     #: components: topology, box, solvent, ions and index, every completed step's files
     #: returned when a later one fails

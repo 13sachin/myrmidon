@@ -280,3 +280,13 @@ def test_dictionary_bond_orders_are_taken_from_an_uncharged_entry_listing_no_hyd
     from myrmidon.engines.gromacs.ligand import bonds_without_protonation
 
     assert bonds_without_protonation(_entry({}, [["C1", "O1", 2], ["C1", "C2", 1]], 0))
+
+
+def test_no_hydrogen_count_is_derived_from_a_charge_that_is_not_a_proton():
+    """A quaternary ammonium's +1 is its bonding: no form of it at charge 0 is the reference
+    form less a proton."""
+    from myrmidon.engines.gromacs.ligand import shifted_hydrogens
+
+    entry = _entry({"N1": 1}, [["C1", "N1", 1], ["C2", "N1", 1], ["C3", "N1", 1],
+                               ["C4", "N1", 1], ["C1", "H1", 1]], 1)
+    assert shifted_hydrogens({**entry, "formula": "C4 H12 N"}, 0) is None

@@ -231,55 +231,20 @@ def with_dictionary_hydrogens(text: str, entry: dict) -> str:
     return "\n".join([*lines, "END"]) + "\n"
 
 
-def _protonation_charges(entry: dict) -> list[str]:
-    """The atoms whose formal charge in the dictionary's reference form sets its protonation:
-    a cation that carries a hydrogen (an ammonium's N+), or whose double (or aromatic) bond
-    leads, one bond further, to a heteroatom that carries one, as the dictionary draws its
-    bonds (the charge drawn on a substituted N of
-    an amidinium, a guanidinium, an imidazolium); an anion bonded to no cation (a
-    carboxylate's, a phosphate's O-). A cation with neither (a quaternary or N-alkylated
-    aromatic N+, a thiazolium, a sulfonium) and a charge bonded to its opposite (a nitro
-    group, an N-oxide, an azide) belong to the bonding at any protonation."""
-    charge = {a[0]: int(a[2]) for a in entry.get("atoms", []) if a[2]}
-    element = {a[0]: a[1] for a in entry.get("atoms", [])}
-    bonded: dict[str, dict[str, int]] = {}
-    for x, y, order in entry.get("bonds", []):
-        bonded.setdefault(x, {})[y] = order
-        bonded.setdefault(y, {})[x] = order
-
-    def hydrogen_on(name: str) -> bool:
-        return any(element.get(n) in ("H", "D") for n in bonded.get(name, {}))
-
-    def conjugated_proton(name: str) -> bool:
-        # one bond away: a double (or aromatic) bond to an atom whose single (or aromatic)
-        # bond leads to a heteroatom carrying a hydrogen
-        return any(order in (2, 4) and any(
-            element.get(m) in ("N", "O", "S") and o in (1, 4) and hydrogen_on(m)
-            for m, o in bonded.get(n, {}).items()) for n, order in bonded.get(name, {}).items())
-
-    out = []
-    for name, q in charge.items():
-        near = bonded.get(name, {})
-        protonated = q > 0 and (hydrogen_on(name) or conjugated_proton(name))
-        deprotonated = q < 0 and not any(charge.get(n, 0) > 0 for n in near)
-        if protonated or deprotonated:
-            out.append(name)
-    return out
-
-
 def bonds_without_protonation(entry: dict) -> bool:
     """Whether the dictionary's bond orders hold whatever the protonation: the entry states
-    its reference charge, and its hydrogens when it has charged atoms (without them it
-    cannot say which cation is protonated), its atoms' charges add up to that charge, and
-    none of them sets the protonation (``_protonation_charges``, which looks one bond
-    away)."""
+    every bond's order, its reference charge and every atom's charge, and its hydrogens when
+    it has charged atoms (without them it cannot say which cation is protonated), its atoms'
+    charges add up to that charge, and none of them sets the protonation
+    (``knowledge.structures.protonation_charges``, which looks one bond away)."""
+    from myrmidon.knowledge.structures import atom_charges_account, protonation_charges
+
     atoms = entry.get("atoms", [])
     charged = any(a[2] for a in atoms)
-    if entry.get("reference_charge") is None or (
+    if any(order is None for _, _, order in entry.get("bonds", [])) or (
             charged and not any(a[1] in ("H", "D") for a in atoms)):
         return False
-    return (sum(int(a[2]) for a in atoms) == int(entry["reference_charge"])
-            and not _protonation_charges(entry))
+    return atom_charges_account(entry) == "yes" and not protonation_charges(entry)
 
 
 def bonded_sdf(text: str, entry: dict) -> str:
@@ -321,13 +286,31 @@ def named_as_deposited(text: str, deposited: str) -> str:
     return "\n".join([*out, "END"]) + "\n"
 
 
+def shifted_hydrogens(entry: dict, net_charge: int) -> int | None:
+    """The hydrogens of the dictionary's molecule at ``net_charge``: its formula's, shifted by
+    one per unit the charge differs from the reference charge. Only a reference charge that
+    is all protonation (``knowledge.structures.reference_charge_is_protons``) differs from
+    another by protons; for any other, and for an entry stating no formula or reference
+    charge, None (the stated charge itself is the reference charge's form: its formula's)."""
+    from myrmidon.knowledge.structures import formula_counts, reference_charge_is_protons
+
+    counts = formula_counts(entry.get("formula") or "")
+    if not counts or entry.get("reference_charge") is None:
+        return None
+    reference = int(entry["reference_charge"])
+    if net_charge != reference and not reference_charge_is_protons(entry):
+        return None
+    return counts.get("H", 0) + net_charge - reference
+
+
 def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding | None:
-    """The molecule about to be parametrised compared with its residue code's dictionary
-    formula, when its selection wrote one beside it: the dictionary's heavy atoms, and its
-    hydrogens shifted by the protons the stated charge adds to its reference form's. A
-    difference is a fact for the researcher, not a refusal: which form the molecule takes in
-    this system the difference does not establish. None when they agree or there is nothing
-    to compare with."""
+    """The molecule about to be parametrised beside its residue code's dictionary form, when
+    its selection wrote one beside it: two facts, the dictionary's formula and hydrogens at
+    its reference charge and the structure's heavy atoms and hydrogens at the stated charge,
+    and the hydrogens expected at the stated charge where the reference form's charge is
+    protons (``shifted_hydrogens``). A difference is a fact for the researcher, not a
+    refusal: which form the molecule takes in this system the difference does not
+    establish. None when they agree or there is nothing to compare with."""
     from myrmidon.knowledge.structures import formula_counts
 
     ccd = dictionary_entry(source)
@@ -338,7 +321,7 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     h = sum(a.element in ("H", "D") for a in atoms)
     heavy = len(atoms) - h
     reference = int(ccd["reference_charge"])
-    want_h = counts.get("H", 0) + net_charge - reference
+    want_h = shifted_hydrogens(ccd, net_charge)
     want_heavy = sum(n for el, n in counts.items() if el not in ("H", "D"))
     if (h, heavy) == (want_h, want_heavy):
         return None
@@ -346,6 +329,10 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     if heavy != want_heavy:
         said.append(f"the structure holds {heavy} heavy atoms and the dictionary's molecule "
                     f"{want_heavy}: atoms the deposit does not resolve, or another molecule")
+    if want_h is None:
+        said.append(f"the dictionary's reference charge {reference} is not all protonation "
+                    "(or its atoms' charges are not stated), so the hydrogens of its form at "
+                    f"net charge {net_charge} are not derived from it")
     entry = dictionary_electrons(counts, reference)
     if entry is not None and entry % 2:
         said.append(f"the dictionary's formula at its reference charge {reference} counts "
@@ -353,12 +340,15 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     z = nuclear_charge(structure)
     if z is not None:
         said.append(closed_shell(h, z, net_charge))
-    means = "; ".join(said) or None
+    source_url = (ccd.get("source") or {}).get("url")
     return Finding(
         id="LIGAND_FORMULA_DIFFERS_FROM_CCD",
-        message=f"{heavy} heavy atoms and {h} hydrogens, where the dictionary's {ccd['formula']} "
-        f"(reference charge {reference}) at net charge {net_charge} has {want_heavy} and "
-        f"{want_h}", means=means,
+        message=f"the structure: {heavy} heavy atoms and {h} hydrogens at net charge "
+        f"{net_charge}; the dictionary's {ccd['formula']}: {want_heavy} heavy atoms and "
+        f"{counts.get('H', 0)} hydrogens at its reference charge {reference}"
+        + (f", {want_h} hydrogens at net charge {net_charge}"
+           if want_h is not None and net_charge != reference else ""),
+        means="; ".join(said) or None, sources=[source_url] if source_url else [],
         suggestion="hydrogens 'from_dictionary' gives the dictionary's reference form at its "
         "reference charge, when that form is the one meant; else state the charge and the "
         "hydrogens of the form meant")
@@ -402,6 +392,65 @@ def ligand_findings(ctx: ToolContext, params) -> list:
     return found
 
 
+def _session_env(ctx: ToolContext, info) -> dict[str, str]:
+    """The environment a quick call of acpype's tools runs in: their directory first on the
+    PATH, threads held to the session's cores."""
+    return {**os.environ,
+            "PATH": str(Path(info.path).parent) + os.pathsep + os.environ.get("PATH", ""),
+            "OMP_NUM_THREADS": str(ctx.config.session.max_cores)}
+
+
+def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
+                         ph: float | None, env: dict[str, str], timeout: float):
+    """Open Babel's hydrogens for a molecule, written to ``out``: every valence filled, or
+    for a pH. It reads the dictionary's bond orders and charges when the entry's atoms are the
+    deposit's and its reference form sets no protonation (``bonds_without_protonation``): a
+    deposit states none, and Open Babel guessing them from geometry can misread a double
+    bond. (the call's outcome, its argv, the charge of the formal charges it was given)."""
+    deposited = given.read_text(errors="replace")
+    read, charge = given, 0
+    if (given.suffix.lower() == ".pdb" and entry.get("atoms")
+            and bonds_without_protonation(entry)
+            and not any(atoms_differ(parse_pdb_atoms(deposited)[0], entry))):
+        read = out.with_name(f"{out.stem}_bonds.sdf")
+        read.write_text(bonded_sdf(deposited, entry))
+        charge = sum(a[2] for a in entry["atoms"] if a[1] not in ("H", "D"))
+    obabel = shutil.which("obabel", path=env["PATH"]) or "obabel"
+    argv = [obabel, str(read), "-O", str(out)]
+    argv += ["-p", f"{ph:g}"] if ph is not None else ["-h"]
+    proc = process.run(ctx, "obabel", argv, out.parent, env=env, timeout=timeout)
+    if proc.returncode == 0 and out.is_file() and read != given:
+        out.write_text(named_as_deposited(out.read_text(errors="replace"), deposited))
+    return proc, argv, charge
+
+
+def valence_form(ctx: ToolContext, path: Path, entry: dict) -> dict | None:
+    """The deposited heavy atoms of a molecule with every valence filled, as hydrogens
+    'add_by_valence' fills them: ``hydrogens`` and ``charge`` (the formal charges Open Babel
+    was given, 0 when it read none) and ``by``, the command. None where it cannot be computed
+    here: no acpype (whose Open Babel it is), a file that is not PDB, Open Babel failing.
+    ``by`` says which bond orders it read."""
+    import tempfile
+
+    info = ctx.engines.get("acpype")
+    if info is None or not info.available or path.suffix.lower() != ".pdb":
+        return None
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        out = Path(tmp) / path.name
+        try:
+            proc, argv, charge = open_babel_hydrogens(
+                ctx, path, entry, out, None, _session_env(ctx, info),
+                ctx.config.session.max_minutes * 60)
+        except (OSError, process.TimeoutExpired):
+            return None
+        if proc.returncode != 0 or not out.is_file():
+            return None
+        return {"hydrogens": hydrogen_count(out), "charge": charge,
+                "by": "Open Babel -h on the dictionary's bond orders and charges"
+                if argv[1].endswith(".sdf") else
+                "Open Babel -h on bond orders it perceives from the deposited geometry"}
+
+
 def parametrize_ligand(ctx: ToolContext, params):
     """acpype on one molecule: its .gro, .itp, topology and heavy-atom restraints, with the
     charge calculation in the session when it fits there; else the job (a ``StageJob``) its
@@ -417,10 +466,7 @@ def parametrize_ligand(ctx: ToolContext, params):
     shutil.copy(source, given)
 
     envelope = ctx.config.session
-    bindir = str(Path(info.path).parent)
-    env = {**os.environ, "PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
-           "OMP_NUM_THREADS": str(envelope.max_cores)}
-    timeout = envelope.max_minutes * 60
+    env, timeout = _session_env(ctx, info), envelope.max_minutes * 60
 
     structure, added = given, None
     entry = dictionary_entry(source)
@@ -430,20 +476,9 @@ def parametrize_ligand(ctx: ToolContext, params):
         structure.write_text(with_dictionary_hydrogens(deposited, entry))
         added = (hydrogen_count(structure) or 0) - (hydrogen_count(given) or 0)
     elif params.hydrogens != "present":
-        # the dictionary's bond orders, when its atoms are the deposit's and its reference
-        # form sets no protonation: a deposit states none, and Open Babel guessing them from
-        # geometry can misread a double bond
-        read = given
-        if (given.suffix.lower() == ".pdb" and entry.get("atoms")
-                and bonds_without_protonation(entry)
-                and not any(atoms_differ(parse_pdb_atoms(deposited)[0], entry))):
-            read = run / f"{name}_bonds.sdf"
-            read.write_text(bonded_sdf(deposited, entry))
-        obabel = shutil.which("obabel", path=env["PATH"]) or "obabel"
         structure = run / f"{name}_h{source.suffix.lower()}"
-        argv = [obabel, str(read), "-O", str(structure)]
-        argv += ["-p", f"{params.ph:g}"] if params.ph is not None else ["-h"]
-        proc = process.run(ctx, "obabel", argv, run, env=env, timeout=timeout)
+        proc, argv, _ = open_babel_hydrogens(ctx, given, entry, structure, params.ph, env,
+                                             timeout)
         if proc.returncode != 0 or not structure.is_file():
             said = _OBABEL_ERROR.search(proc.stderr + proc.stdout)
             return failed("OBABEL_HYDROGENS_FAILED",
@@ -451,9 +486,6 @@ def parametrize_ligand(ctx: ToolContext, params):
                           summary=f"Open Babel could not add hydrogens to "
                           f"{params.structure} (exit {proc.returncode})", molecule=name,
                           command=argv, log_tail=tail(proc.stderr + proc.stdout))
-        if read != given:
-            structure.write_text(named_as_deposited(structure.read_text(errors="replace"),
-                                                    deposited))
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 

@@ -109,43 +109,158 @@ CCD_FACTS = ("name", "formula", "reference_charge", "smiles")
 
 def ccd_facts(code: str) -> dict:
     """The dictionary's name, formula, reference charge and SMILES of a residue code, with
-    its atoms and bonds when its entry can be read; empty when they cannot be looked up
-    (offline, or a code the dictionary does not hold)."""
+    its atoms and bonds when its entry can be read, and the entry's ``source``: the URL read
+    and the SHA-256 of its text (null when only the summary could be read). Empty when they
+    cannot be looked up (offline, or a code the dictionary does not hold)."""
     found = chem_component(code, timeout=10)
     if not found.ok:
         return {}
-    return {**{key: getattr(found, key, None) for key in CCD_FACTS},
-            **ccd_table_of(code, timeout=10)}
+    table = ccd_table_of(code, timeout=10)
+    source = table.pop("source", None) or {
+        "url": _RCSB_CHEMCOMP.format(code=code.strip().upper()), "sha256": None}
+    return {**{key: getattr(found, key, None) for key in CCD_FACTS}, **table, "source": source}
 
 
 def ccd_table_of(code: str, timeout: float = 30) -> dict:
     """A residue code's atoms and bonds as its dictionary entry states them
-    (``ccd_table``); empty when the entry cannot be read."""
+    (``ccd_table``), with the ``source`` read (its URL and the SHA-256 of its text); empty
+    when the entry cannot be read."""
+    import hashlib
+
+    url = _RCSB_CHEMCOMP_CIF.format(code=code.strip().upper())
     try:
-        resp = httpx.get(_RCSB_CHEMCOMP_CIF.format(code=code.strip().upper()), timeout=timeout)
+        resp = httpx.get(url, timeout=timeout)
         resp.raise_for_status()
-        return ccd_table(resp.text)
+        table = ccd_table(resp.text)
     except Exception:  # noqa: BLE001 — the table adds to the entry, which holds without it
         return {}
+    digest = hashlib.sha256(resp.text.encode()).hexdigest()
+    return {**table, "source": {"url": url, "sha256": digest}} if table else {}
 
 
 def ccd_table(text: str) -> dict:
     """The atoms and bonds of a dictionary entry's CIF: ``atoms`` as [name, element, formal
     charge, x, y, z] at the entry's ideal coordinates (Å), ``bonds`` as [name, name, order]
-    (``BOND_ORDERS``); empty when the text holds no atom table."""
+    (``BOND_ORDERS``); a charge or an order the entry does not state is None, never 0 or a
+    single bond. Empty when the text holds no atom table."""
     import gemmi
+
+    def stated(value: str) -> str | None:
+        return None if value in ("?", ".", "") else value
 
     block = gemmi.cif.read_string(text).sole_block()
     rows = [[gemmi.cif.as_string(v) for v in r] for r in block.find("_chem_comp_atom.", [
         "atom_id", "type_symbol", "charge", "pdbx_model_Cartn_x_ideal",
         "pdbx_model_Cartn_y_ideal", "pdbx_model_Cartn_z_ideal"])]
-    atoms = [[r[0], r[1].upper(), int(r[2]) if r[2] not in ("?", ".", "") else 0,
+    atoms = [[r[0], r[1].upper(), int(r[2]) if stated(r[2]) else None,
               *(float(v) for v in r[3:6])] for r in rows if "?" not in r[3:6]]
     bonds = [[gemmi.cif.as_string(r[0]), gemmi.cif.as_string(r[1]),
-              BOND_ORDERS.get(r[2].upper(), 1)]
+              BOND_ORDERS.get(r[2].upper())]
              for r in block.find("_chem_comp_bond.", ["atom_id_1", "atom_id_2",
                                                       "value_order"])]
     return {"atoms": atoms, "bonds": bonds} if atoms else {}
+
+
+def protonation_charges(entry: dict) -> list[str]:
+    """The atoms whose formal charge in the dictionary's reference form sets its protonation:
+    a cation that carries a hydrogen (an ammonium's N+), or whose double (or aromatic) bond
+    leads, one bond further, to a heteroatom that carries one, as the dictionary draws its
+    bonds (the charge drawn on a substituted N of an amidinium, a guanidinium, an
+    imidazolium); an anion bonded to no cation (a carboxylate's, a phosphate's O-). A cation
+    with neither (a quaternary or N-alkylated aromatic N+, a thiazolium, a sulfonium) and a
+    charge bonded to its opposite (a nitro group, an N-oxide, an azide) belong to the bonding
+    at any protonation. A charge the entry does not state is none of them."""
+    charge = {a[0]: int(a[2]) for a in entry.get("atoms", []) if a[2]}
+    element = {a[0]: a[1] for a in entry.get("atoms", [])}
+    bonded: dict[str, dict[str, int | None]] = {}
+    for x, y, order in entry.get("bonds", []):
+        bonded.setdefault(x, {})[y] = order
+        bonded.setdefault(y, {})[x] = order
+
+    def hydrogen_on(name: str) -> bool:
+        return any(element.get(n) in ("H", "D") for n in bonded.get(name, {}))
+
+    def conjugated_proton(name: str) -> bool:
+        # one bond away: a double (or aromatic) bond to an atom whose single (or aromatic)
+        # bond leads to a heteroatom carrying a hydrogen
+        return any(order in (2, 4) and any(
+            element.get(m) in ("N", "O", "S") and o in (1, 4) and hydrogen_on(m)
+            for m, o in bonded.get(n, {}).items()) for n, order in bonded.get(name, {}).items())
+
+    out = []
+    for name, q in charge.items():
+        near = bonded.get(name, {})
+        protonated = q > 0 and (hydrogen_on(name) or conjugated_proton(name))
+        deprotonated = q < 0 and not any(charge.get(n, 0) > 0 for n in near)
+        if protonated or deprotonated:
+            out.append(name)
+    return out
+
+
+def atom_charges_account(entry: dict) -> str:
+    """Whether the formal charges of an entry's atoms add up to its reference charge:
+    ``"yes"``, ``"no"``, or ``"not stated"`` when the entry states no reference charge, no
+    atoms, or a charge of one of them."""
+    atoms = entry.get("atoms") or []
+    if entry.get("reference_charge") is None or not atoms or any(a[2] is None for a in atoms):
+        return "not stated"
+    return "yes" if sum(a[2] for a in atoms) == int(entry["reference_charge"]) else "no"
+
+
+def reference_charge_is_protons(entry: dict) -> bool:
+    """Whether the reference form's net charge is all protonation: its atoms' charges account
+    for it, and those that belong to the bonding (``protonation_charges`` names the others)
+    add up to zero. Only then does another net charge mean as many protons more or fewer."""
+    if atom_charges_account(entry) != "yes":
+        return False
+    protons = set(protonation_charges(entry))
+    return sum(a[2] for a in entry["atoms"] if a[0] not in protons) == 0
+
+
+def reference_form(entry: dict) -> dict | None:
+    """The dictionary's reference form as facts: its formula, reference charge, hydrogens,
+    whether its atom charges account for that charge (``atom_charges_account``), and the
+    source read; None when the selection holds no entry. A value the entry does not state
+    is None."""
+    if not entry.get("formula") and entry.get("reference_charge") is None:
+        return None
+    counts = formula_counts(entry.get("formula") or "")
+    return {"formula": entry.get("formula"), "reference_charge": entry.get("reference_charge"),
+            "hydrogens": (counts.get("H", 0) + counts.get("D", 0)) if counts else None,
+            "atom_charges": atom_charges_account(entry), "source": entry.get("source")}
+
+
+def compare_forms(reference: dict | None, valence: dict | None, deposited_heavy: int) -> dict:
+    """How the dictionary's reference form stands to the deposited heavy atoms with every
+    valence filled: ``hydrogens`` and ``charge`` (the reference form's minus the filled
+    one's) and ``says``, one sentence of fact. Both are None, and ``says`` why, when either
+    form is unknown or the two hold different heavy atoms."""
+    def unknown(why: str) -> dict:
+        return {"hydrogens": None, "charge": None, "says": f"cannot be compared: {why}"}
+
+    if reference is None or reference.get("hydrogens") is None \
+            or reference.get("reference_charge") is None:
+        return unknown("the dictionary's reference form is not known")
+    if valence is None or valence.get("hydrogens") is None:
+        return unknown("the hydrogens of filled valences were not computed")
+    heavy = sum(n for el, n in formula_counts(reference["formula"]).items()
+                if el not in ("H", "D"))
+    if heavy != deposited_heavy:
+        return unknown(f"the deposit holds {deposited_heavy} heavy atoms and the dictionary's "
+                       f"molecule {heavy}")
+    dh = reference["hydrogens"] - valence["hydrogens"]
+    dq = int(reference["reference_charge"]) - valence["charge"]
+    at = f"{int(reference['reference_charge']):+d}"
+    if dh == dq == 0:
+        says = (f"the two agree: {reference['hydrogens']} hydrogens at charge "
+                f"{valence['charge']:+d}")
+    elif dh == dq:
+        says = (f"the reference form carries {abs(dh)} {'more' if dh > 0 else 'fewer'} "
+                f"hydrogen{'s' * (abs(dh) != 1)} than the valences need, at charge {at}")
+    else:
+        says = (f"the reference form carries {dh:+d} hydrogens and charge {dq:+d} beside the "
+                "filled valences: they differ by more than protons")
+    return {"hydrogens": dh, "charge": dq, "says": says}
 
 
 def formula_counts(formula: str) -> dict[str, int]:

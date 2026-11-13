@@ -12,6 +12,13 @@ EXCERPT = (FIXTURES / "ligand" / "3htb_excerpt.pdb").read_text()
 LYSOZYME = (FIXTURES / "structure" / "1hel_excerpt.pdb").read_text()
 
 
+@pytest.fixture(autouse=True)
+def open_babel(engine):
+    """A selection fills each ligand copy's valences with Open Babel: answered with what it
+    made of the excerpt's JZ4, twelve hydrogens (ligand/README.md)."""
+    engine.answer("obabel", writes={"-O": FIXTURES / "ligand" / "jz4_obabel_h.pdb"})
+
+
 def _deposit(ctx, text=EXCERPT, name="3htb.pdb") -> str:
     pdb = ctx.workspace.stage("fetch") / name
     pdb.write_text(text)
@@ -204,9 +211,9 @@ def _dictionary(monkeypatch, entries):
         status_code = 200
 
         def __init__(self, code):
-            name, formula = entries[code]
+            name, formula, *charge = entries[code]
             self.data = {"chem_comp": {"id": code, "name": name, "formula": formula,
-                                       "pdbx_formal_charge": 0},
+                                       "pdbx_formal_charge": charge[0] if charge else 0},
                          "rcsb_chem_comp_descriptor": {"SMILES": "C"}}
 
         def raise_for_status(self):
@@ -234,3 +241,17 @@ def test_a_ligand_the_deposit_resolves_in_part_is_said(ws_ctx, monkeypatch, jz4,
     _dictionary(monkeypatch, {**CCD, "JZ4": jz4})
     sel = _select(ws_ctx, chains=["A"], ligands=["JZ4", "BME"])
     assert ("STRUCTURE_LIGAND_ATOMS_MISSING" in {f.id for f in sel.findings}) is missing
+
+
+def test_a_selection_states_how_the_reference_form_differs_from_filled_valences(
+        ws_ctx, monkeypatch):
+    """A reference form of one hydrogen more at charge +1 than Open Babel's twelve at 0."""
+    _dictionary(monkeypatch, {"JZ4": ("2-propylphenol, protonated", "C9 H13 O", 1)})
+    (lig,) = _select(ws_ctx, chains=["A"], ligand="JZ4").ligands
+    difference = lig["state"]["difference"]
+    assert (difference["hydrogens"], difference["charge"]) == (1, 1)
+
+
+def test_a_selection_without_the_dictionary_states_the_comparison_as_unknown(ws_ctx):
+    (lig,) = _select(ws_ctx, chains=["A"], ligand="JZ4").ligands
+    assert (lig["state"]["dictionary"], lig["state"]["difference"]["hydrogens"]) == (None, None)
