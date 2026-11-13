@@ -8,6 +8,8 @@ is resolved against.
             components   one per molecule copy; a repeated population (water, ions) as one
                          range of copies, each copy still addressable
             groups       named unions of component ids
+            index_groups named sets of atoms that are no union of components (a researcher's
+                         own index group), as 1-based inclusive spans
             capabilities what the engine can switch on, each verified under its context
             files        every input a published fact was derived from, with its SHA-256
       ──► digest: SHA-256 of the canonical payload, the identity a study pins
@@ -30,6 +32,17 @@ from pydantic import BaseModel, ConfigDict, Field
 SCHEMA = 1
 
 Status = Literal["resolved", "unresolved"]
+
+
+def spans(atoms) -> list[tuple[int, int]]:
+    """1-based inclusive (first, last) runs of a set of atom ordinals, in order."""
+    out: list[tuple[int, int]] = []
+    for a in sorted(set(atoms)):
+        if out and a == out[-1][1] + 1:
+            out[-1] = (out[-1][0], a)
+        else:
+            out.append((a, a))
+    return out
 
 
 class _Model(BaseModel):
@@ -144,6 +157,9 @@ class Manifest(_Model):
     templates: dict[str, list[TemplateAtom]] = Field(default_factory=dict)
     components: list[Component] = Field(default_factory=list)
     groups: dict[str, list[str]] = Field(default_factory=dict)
+    #: name -> 1-based inclusive (first, last) spans of a named set of atoms no union of
+    #: components covers exactly
+    index_groups: dict[str, list[tuple[int, int]]] = Field(default_factory=dict)
     correspondence: dict[str, Correspondence] = Field(default_factory=dict)
     #: ``<engine>:<name>`` -> what it does
     capabilities: dict[str, Capability] = Field(default_factory=dict)
@@ -193,6 +209,7 @@ class Manifest(_Model):
             "context": self.context.model_dump(),
             "components": [comp(c) for c in self.components],
             "groups": self.groups,
+            **({"index_groups": self.index_groups} if self.index_groups else {}),
             "coverage": {key: {"status": cap.status, "defines": cap.context.defines,
                                **({"atoms": {cov.molecule: len(cov.atoms)
                                              for cov in cap.coverage}} if cap.coverage else {}),

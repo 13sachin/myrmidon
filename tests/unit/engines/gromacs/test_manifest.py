@@ -150,3 +150,37 @@ def test_a_structure_whose_atom_names_are_not_the_topologys_is_unresolved(two_ac
     made = system_manifest(ctx, files)
     assert (made.correspondence["structure"].status, made.status) == ("unresolved",
                                                                       "unresolved")
+
+
+def _indexed(two_acetones, engine, groups: str):
+    """The two acetones' manifest read with an index file of ``groups`` beside them."""
+    ctx, files = two_acetones
+    ndx = files["topology"].parent / "index.ndx"
+    ndx.write_text(groups)
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    return system_manifest(ctx, {**files, "index": ndx})
+
+
+def test_an_included_topology_file_names_its_single_molecule_as_a_group(two_acetones, engine):
+    """acetone.itp defines ACT alone: "acetone" names both copies of ACT."""
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    assert system_manifest(ctx, files).groups["acetone"] == ["ACT#1", "ACT#2"]
+
+
+def test_an_index_group_equal_to_whole_components_is_a_group_of_them(two_acetones, engine):
+    """An index group holding exactly the first acetone's atoms is a group of that copy."""
+    made = _indexed(two_acetones, engine, "[ QMatoms ]\n" + " ".join(map(str, range(1, 11))))
+    assert made.groups["QMatoms"] == ["ACT#1"]
+
+
+def test_an_index_group_of_other_atoms_is_kept_as_spans(two_acetones, engine):
+    """An index group cutting through a molecule is kept as its atoms' spans."""
+    made = _indexed(two_acetones, engine, "[ carbonyl ]\n2 4 5\n")
+    assert made.index_groups["carbonyl"] == [(2, 2), (4, 5)]
+
+
+def test_a_default_index_group_is_not_ingested(two_acetones, engine):
+    """A group make_ndx writes of any system is neither a group nor an index group."""
+    made = _indexed(two_acetones, engine, "[ System ]\n" + " ".join(map(str, range(1, 27))))
+    assert ("System" in made.groups, "System" in made.index_groups) == (False, False)

@@ -41,14 +41,23 @@ from myrmidon.core.manifest import (
     ResidueLabel,
     TemplateAtom,
     read_manifest,
+    spans,
     write_atomically,
 )
+from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/1"
+EXTRACTOR = "gromacs-manifest/2"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
+
+#: the groups gmx make_ndx writes of any system: its own parts, which the components and
+#: their kinds already name
+DEFAULT_INDEX_GROUPS = frozenset({
+    "System", "Protein", "Protein-H", "C-alpha", "Backbone", "MainChain", "MainChain+Cb",
+    "MainChain+H", "SideChain", "SideChain-H", "Prot-Masses", "non-Protein", "Non-Protein",
+    "Water", "SOL", "non-Water", "Ion", "Water_and_ions", "Other"})
 
 _INCLUDE = re.compile(r'^\s*#\s*include\s+(["<])([^">]+)[">]')
 _DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\s*(\S*)")
@@ -134,6 +143,44 @@ class Closure:
 
 def _defined_molecules(text: str) -> list[str]:
     return list(dict.fromkeys(mol for mol, _s, _f in itp_rows(text) if mol is not None))
+
+
+def _stem_groups(closure: Closure, comps: list[Component], taken: set[str]
+                 ) -> dict[str, list[str]]:
+    """An included file outside a force field that defines one molecule of the system names
+    that molecule by its file's stem (``acetone.itp`` defining ``ACT``): stem -> its copies.
+    A stem that is already a name, or the molecule's own, adds nothing."""
+    out: dict[str, list[str]] = {}
+    for path, found in closure.files:
+        if not found or ".ff" in path.parent.name:
+            continue
+        mols = _defined_molecules(path.read_text(errors="replace"))
+        ids = [c.id for c in comps if mols and c.molecule == mols[0]]
+        stem = path.stem
+        if len(mols) == 1 and ids and stem != mols[0] and stem not in taken | set(out):
+            out[stem] = ids
+    return out
+
+
+def _index_groups(text: str, comps: list[Component], n_atoms: int
+                  ) -> tuple[dict[str, list[str]], dict[str, list[tuple[int, int]]]]:
+    """A researcher's own groups in an index file: (those that are whole components, as
+    their ids; the others, as spans of atoms). A default group make_ndx writes of any
+    system, and one with atoms outside the system, are not read."""
+    whole: dict[str, list[str]] = {}
+    kept: dict[str, list[tuple[int, int]]] = {}
+    for name, members in ndx_groups(text):
+        atoms = set(members)
+        if (name in DEFAULT_INDEX_GROUPS or not atoms or min(atoms) < 1
+                or max(atoms) > n_atoms or name in whole or name in kept):
+            continue
+        inside = [c for c in comps if set(range(c.start, c.end + 1)) <= atoms]
+        covered = {a for c in inside for a in range(c.start, c.end + 1)}
+        if covered == atoms:
+            whole[name] = [c.id for c in inside]
+        else:
+            kept[name] = spans(atoms)
+    return whole, kept
 
 
 def read_templates(text: str) -> dict[str, list[TemplateAtom]]:
@@ -449,6 +496,12 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
     made.components = comps
     made.groups = {name: [c.id for c in comps if c.molecule in part["molecules"]]
                    for name, part in parts_of_text(text, residuetypes).items()}
+    names = set(made.groups) | {c.id for c in comps}
+    made.groups.update(_stem_groups(closure, comps, names))
+    if ndx is not None and ndx.is_file():
+        whole, made.index_groups = _index_groups(ndx.read_text(errors="replace"), comps,
+                                                 n_atoms)
+        made.groups.update({k: v for k, v in whole.items() if k not in made.groups})
     made.correspondence = {"structure": _structure_match(atoms, comps, templates),
                            "deposit": _deposit_labels(comps, residue_map)}
     made.capabilities = _capabilities(ctx, top, structure, made.context, closure, text, comps,

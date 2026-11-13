@@ -4,6 +4,7 @@ the system (a measurement, a QM region, a restraint) reads the same atoms throug
     reference against a manifest
       ├─ component id (an entry, or one copy of a population) ──► its ordinals
       ├─ group ──► the union of its members
+      ├─ index group (a researcher's own set of atoms) ──► its spans
       ├─ selection name ──► its definition, resolved
       ├─ unique alias (a molecule, a residue name, a kind) ──► that component
       ├─ ambiguous alias ──► finding with the candidate ids
@@ -31,6 +32,7 @@ from myrmidon.core.manifest import (
     Manifest,
     ResolvedSelection,
     SelectionDefinition,
+    spans,
 )
 
 
@@ -42,16 +44,6 @@ class SelectionFinding:
     code: str
     message: str
     candidates: list[str] = field(default_factory=list)
-
-
-def _spans(atoms: list[int]) -> list[tuple[int, int]]:
-    out: list[tuple[int, int]] = []
-    for a in sorted(set(atoms)):
-        if out and a == out[-1][1] + 1:
-            out[-1] = (out[-1][0], a)
-        else:
-            out.append((a, a))
-    return out
 
 
 def _copy_atoms(comp: Component, n: int | None = None) -> list[int]:
@@ -80,6 +72,10 @@ def _reference(manifest: Manifest, ref: str, selections: dict[str, SelectionDefi
                 return found
             atoms += found[0]
         return atoms, [{"reference": ref, "group": members}]
+    if ref in manifest.index_groups:
+        atoms = [a for first, last in manifest.index_groups[ref]
+                 for a in range(first, last + 1)]
+        return atoms, [{"reference": ref, "index_group": ref}]
     if ref in selections:
         if ref in seen:
             return SelectionFinding("SELECTION_CYCLE", f"selection {ref} is defined through "
@@ -98,13 +94,17 @@ def _reference(manifest: Manifest, ref: str, selections: dict[str, SelectionDefi
                or {a.resname.lower() for a in manifest.templates.get(c.molecule, [])} == {word}]
     if len(matches) == 1:
         return _copy_atoms(matches[0]), [{"reference": ref, "alias_of": matches[0].id}]
+    # a group named in another case: one group of that name, whatever its case
+    spelled = [g for g in (*manifest.groups, *manifest.index_groups) if g.lower() == word]
+    if len(spelled) == 1:
+        return _reference(manifest, spelled[0], {}, ws, seen)
     if matches:
         return SelectionFinding("SELECTION_AMBIGUOUS", f"{ref} names {len(matches)} "
                                 "components; name one, or a group", [c.id for c in matches])
     return SelectionFinding("SELECTION_UNKNOWN", f"{ref} names no component, group or "
                             "selection of this system",
                             [*(c.id for c in manifest.components), *manifest.groups,
-                             *selections])
+                             *manifest.index_groups, *selections])
 
 
 _RANGE = re.compile(r"^(-?\d+)(?:-(-?\d+))?$")
@@ -264,7 +264,7 @@ def _resolved(manifest: Manifest, atoms: list[int], derivation: list[dict], *,
     charges = [manifest.atom(a)[1].charge for a in atoms]
     charge = None if None in charges else round(sum(charges), 4) + 0.0
     return ResolvedSelection(manifest=manifest.digest, reference=reference,
-                             definition=definition, spans=_spans(atoms),
+                             definition=definition, spans=spans(atoms),
                              derivation=derivation, coordinates=coordinates, charge=charge)
 
 
@@ -283,7 +283,7 @@ def resolve(manifest: Manifest, ref: str | SelectionDefinition,
     if isinstance(ref, SelectionDefinition):
         return _definition(manifest, ref, selections, ws, frozenset())
     named = (ref in selections and ref not in manifest.groups
-             and manifest.component(ref) is None
+             and ref not in manifest.index_groups and manifest.component(ref) is None
              and all(c.id != ref for c in manifest.components))
     if named:  # a named selection keeps its definition and its coordinates
         found = _definition(manifest, selections[ref], selections, ws, frozenset({ref}))

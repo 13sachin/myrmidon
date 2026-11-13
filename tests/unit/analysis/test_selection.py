@@ -113,6 +113,7 @@ RESOLVED = [
                                "coordinates": "01_input/conf.gro", "include": "residues"}),
      [(3, 4)], -0.05),
     ("pocket", [(3, 4)], -0.05),
+    ("PROTEIN", [(1, 6)], -0.05),  # a group in another case
 ]
 
 
@@ -201,3 +202,10 @@ def test_prepqm_is_given_each_span_by_its_one_based_ids(system):
     found = resolve(manifest, "ligand", POCKET, ws)
     ids = {int(w) for cmd in atom_selections(found.spans) for w in cmd.split() if w.isdigit()}
     assert ids == {a for span in found.spans for a in span}
+
+
+def test_an_index_group_resolves_to_its_atoms(system):
+    """A researcher's index group of atoms no component bounds denotes those atoms."""
+    manifest, ws = system
+    indexed = manifest.model_copy(update={"index_groups": {"QMatoms": [(3, 4), (7, 9)]}})
+    assert resolve(indexed.sealed(), "QMatoms", ws=ws).spans == [(3, 4), (7, 9)]
