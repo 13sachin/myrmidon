@@ -145,6 +145,9 @@ class ToolContext:
     # answers a quick engine call in place of running it (engines/process.py); None runs
     # the engine
     process: object = None
+    # the paths the session may touch (execution/access.SessionPolicy); None builds it from
+    # the study, its project and the config, as a scratch study's caller sets its own
+    policy: object = None
 
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}

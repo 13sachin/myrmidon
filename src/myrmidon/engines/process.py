@@ -56,7 +56,7 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
     # character, never a failure of the call. The call runs as a process group of its own,
     # so a timeout ends whatever it started too (acpype's sqm, a script's children)
     with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,  # noqa: S603
-                          stdin=subprocess.PIPE if stdin is not None else None,
+                          stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           encoding="utf-8", errors="replace") as proc:
         try:
@@ -65,6 +65,9 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
             _end_group(proc)
             out, err = proc.communicate()
             raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from exc
+        except BaseException:  # an interrupt leaves nothing it started running
+            _end_group(proc)
+            raise
     return Completed(argv, proc.returncode, out, err)
 
 

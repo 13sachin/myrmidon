@@ -23,6 +23,7 @@ from pathlib import Path
 from myrmidon.core.contracts import run_length
 from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.core.workspace import Workspace
+from myrmidon.execution.access import SessionPolicy
 
 PREVIEW_DIR = "preview"
 #: the system's files a stage is prepared on
@@ -58,9 +59,10 @@ def stages(ctx: ToolContext, protocol, system: dict[str, str],
     trial = None
     if ctx.workspace is not None and system.get("structure") and system.get("topology"):
         root = Path(ctx.workspace.state_dir) / PREVIEW_DIR / uuid.uuid4().hex[:8]
-        # made from the study, so it reads the study's files as a study reads its project's
+        # made from the study, whose paths it resolves; it reads what the session reads
         trial = replace(ctx, workspace=Workspace.create(root, name="preview",
                                                         origin=ctx.workspace.root),
+                        policy=SessionPolicy.of(ctx).beside(root),
                         unattended=True)
     try:
         return _stages(ctx, trial, protocol, system, overrides)

@@ -13,8 +13,9 @@ from pydantic import BaseModel, Field, model_validator
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
-from myrmidon.engines.registry import adapter_with
+from myrmidon.engines.registry import StageJob, adapter_with
 from myrmidon.execution.backend import Resources
+from myrmidon.execution.jobs import submit_job
 
 
 class LigandParams(BaseModel):
@@ -89,7 +90,13 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
     if engine is None:
         return failed("LIGAND_ENGINE_UNAVAILABLE", "no engine here parametrises a small "
                       "molecule")
-    return engine.parametrize_ligand(ctx, params)
+    made = engine.parametrize_ligand(ctx, params)
+    if not isinstance(made, StageJob):
+        return made
+    job_id, est = submit_job(ctx, made.spec, kind=made.kind, label=made.label, meta=made.meta)
+    return Observation(ok=True, summary=f"submitted as {job_id}, est. {est} core-h: "
+                       f"{made.summary}", job_id=job_id, core_h_estimate=est, placement="job",
+                       molecule=made.meta.get("molecule"), command=made.spec.argv)
 
 
 def _checks(ctx: ToolContext, params: LigandParams) -> list:

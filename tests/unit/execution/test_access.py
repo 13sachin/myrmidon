@@ -72,3 +72,47 @@ def test_a_project_file_is_not_a_workspace_write(session):
     policy, root = session
     with pytest.raises(Refused):
         authorize(policy, root / "home/conf.gro", "write_workspace")
+
+
+def _study(root, name: str, origin):
+    from myrmidon.core.workspace import Workspace
+
+    ws = Workspace.create(root / "studies" / name, name, origin=origin)
+    (ws.root / "result.txt").write_text("x\n")
+    return ws.root
+
+
+@pytest.fixture
+def siblings(session):
+    """Beside the session's study, another study of its project and one of another project."""
+    policy, root = session
+    ours = _study(root, "s2", policy.project)
+    theirs = _study(root, "s3", root / "elsewhere")
+    return policy, ours, theirs
+
+
+def test_another_study_of_the_project_is_read(siblings):
+    policy, ours, _ = siblings
+    assert authorize(policy, ours / "result.txt", "read") == (ours / "result.txt").resolve()
+
+
+def test_a_study_of_another_project_is_refused(siblings):
+    policy, _, theirs = siblings
+    with pytest.raises(Refused):
+        authorize(policy, theirs / "result.txt", "read")
+
+
+def test_a_link_into_a_study_of_another_project_is_refused(siblings):
+    policy, _, theirs = siblings
+    link = policy.study / "borrowed.txt"
+    link.symlink_to(theirs / "result.txt")
+    with pytest.raises(Refused):
+        authorize(policy, link, "read")
+
+
+def test_a_scratch_study_made_within_the_session_reads_what_the_session_reads(session):
+    policy, root = session
+    scratch = policy.study / ".myrmidon" / "preview" / "t1"
+    scratch.mkdir(parents=True)
+    assert authorize(policy.beside(scratch), root / "home/conf.gro", "read") == (
+        root / "home/conf.gro").resolve()

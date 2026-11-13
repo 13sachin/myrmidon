@@ -20,13 +20,13 @@ A refusal never carries a byte of the file it refused.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
-from myrmidon.core.workspace import META_FILENAME
+from myrmidon.core.workspace import sibling_file
 
 Operation = Literal["read", "write_workspace", "execute"]
 
@@ -37,55 +37,63 @@ RECORDS = ("myrmidon.ledger.jsonl", "myrmidon.workspace.json")
 @dataclass(frozen=True)
 class SessionPolicy:
     """The roots a session reaches: its study, the project directory the study was made
-    from, the project's other studies, and the directories the person listed to read."""
+    from, the project's other studies under the studies root, and the directories the person
+    listed to read. ``home`` is the study whose project's studies count as its own (the
+    study itself, or the one a scratch study was made within)."""
 
     study: Path
     project: Path | None = None
     studies: Path | None = None
     read: tuple[Path, ...] = ()
+    home: Path | None = None
 
     @classmethod
     def of(cls, ctx) -> SessionPolicy:
+        held = getattr(ctx, "policy", None)
+        if held is not None:
+            return held
         ws = ctx.workspace
         listed = getattr(getattr(ctx.config, "sandbox", None), "read", None) or []
         return cls(study=ws.root.resolve(),
                    project=Path(ws.origin).resolve() if ws.origin else None,
                    studies=ws.root.resolve().parent,
-                   read=tuple(Path(p).expanduser().resolve() for p in listed))
+                   read=tuple(Path(p).expanduser().resolve() for p in listed),
+                   home=ws.root.resolve())
+
+    def beside(self, scratch: Path) -> SessionPolicy:
+        """The policy of a scratch study made within this session (a protocol's trial): it
+        writes its own directory and reads what this session reads."""
+        return replace(self, study=scratch.resolve(), home=self.home or self.study)
 
     def roots(self, operation: Operation) -> list[Path]:
         if operation == "write_workspace":
             return [self.study]
+        own = [self.study, *([self.home] if self.home and self.home != self.study else [])]
         if operation == "execute":
-            return [self.study, *([self.project] if self.project else [])]
-        return [self.study, *([self.project] if self.project else []),
+            return [*own, *([self.project] if self.project else [])]
+        return [*own, *([self.project] if self.project else []),
                 *([self.studies] if self.studies else []), *self.read]
 
 
-def _same_project(policy: SessionPolicy, study: Path) -> bool:
-    """Whether another study under the studies root was made from this session's project."""
-    import json
-
-    try:
-        origin = json.loads((study / META_FILENAME).read_text()).get("origin", "")
-    except (OSError, ValueError):
-        return False
-    return bool(origin) and policy.project is not None and Path(origin) == policy.project
-
-
 def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:
-    for root in policy.roots(operation):
-        if not target.is_relative_to(root):
-            continue
-        rel = target.relative_to(root).parts
-        if root == policy.study:
-            return operation != "write_workspace" or not (rel and rel[0] in RECORDS)
-        if any(part.startswith(".") for part in rel):
-            continue
-        if root == policy.studies and not (rel and _same_project(policy, root / rel[0])):
-            continue
-        return True
-    return False
+    if target.is_relative_to(policy.study):
+        rel = target.relative_to(policy.study).parts
+        return operation != "write_workspace" or not (rel and rel[0] in RECORDS)
+    if operation == "write_workspace":
+        return False
+    if policy.home is not None and target.is_relative_to(policy.home):
+        return True  # the study a scratch study was made within
+    if policy.studies is not None and target.is_relative_to(policy.studies):
+        # another study, whatever lies above the studies root: this project's only
+        rel = target.relative_to(policy.studies)
+        return (operation == "read" and not any(p.startswith(".") for p in rel.parts)
+                and sibling_file(policy.home or policy.study, str(policy.project or ""),
+                                 rel) is not None)
+    roots = [*([policy.project] if policy.project else []),
+             *(policy.read if operation == "read" else ())]
+    return any(target.is_relative_to(root)
+               and not any(p.startswith(".") for p in target.relative_to(root).parts)
+               for root in roots)
 
 
 def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,

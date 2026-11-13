@@ -175,3 +175,18 @@ def test_a_charge_other_than_the_reference_is_refused_in_dictionary_mode(deposit
     found = dictionary_findings(source, _params(ctx, source, hydrogens="from_dictionary",
                                                 net_charge=-1))
     assert [f.id for f in found] == ["LIGAND_CHARGE_NOT_THE_DICTIONARYS"]
+
+
+def test_a_bonded_sdf_states_the_formal_charges_of_the_dictionarys_atoms():
+    """A nitro group's N+ and O- reach Open Babel, so it adds no hydrogen to either."""
+    from myrmidon.engines.gromacs.ligand import bonded_sdf
+    from myrmidon.engines.structure import pdb_atom_line
+
+    atoms = [("C1", "C", 0), ("N1", "N", 1), ("O1", "O", 0), ("O2", "O", -1)]
+    deposited = "\n".join(pdb_atom_line(i, n, "NMX", "A", 1, "", (float(i), 0.0, 0.0), e,
+                                        record="HETATM")
+                          for i, (n, e, _) in enumerate(atoms, start=1)) + "\nEND\n"
+    entry = {"atoms": [[n, e, q, 0.0, 0.0, 0.0] for n, e, q in atoms],
+             "bonds": [["C1", "N1", 1], ["N1", "O1", 2], ["N1", "O2", 1]]}
+    charges = [ln for ln in bonded_sdf(deposited, entry).splitlines() if ln.startswith("M  CHG")]
+    assert charges == ["M  CHG  2   2   1   4  -1"]

@@ -203,7 +203,9 @@ def file_check(ctx: ToolContext, params: FileCheckParams) -> Observation:
     from myrmidon.engines.file_origin import render as render_origin
     from myrmidon.engines.inputs import resolve_in_ws
 
-    if not ctx.workspace.resolve(params.path).is_file():
+    # what the session may not read is refused whether or not it exists
+    if not authorize(SessionPolicy.of(ctx), ctx.workspace.resolve(params.path), "read",
+                     named=params.path).is_file():
         return failed("FILE_NOT_FOUND", f"no file at {params.path} in {_searched(ctx)}",
                       "file_read on the directory that should hold it lists what is there",
                       path=params.path)

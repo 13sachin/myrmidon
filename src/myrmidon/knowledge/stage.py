@@ -952,7 +952,8 @@ def measured_s_per_step(paces: list[Pace], qm_atoms: int | None, cutoff_ry: floa
     """(the measurement, the seconds per step it means on ``cores``), on the same QM region size
     and cutoff — a step's cost grows steeply with both, so no other measurement stands in — and
     scaled to these cores by the exponent the engine's catalog states."""
-    same = [p for p in paces if p.atoms == qm_atoms and p.cutoff_ry == cutoff_ry]
+    same = [p for p in paces if p.engine == "cpmd" and p.atoms == qm_atoms
+            and p.cutoff_ry == cutoff_ry]
     pace, _ = pace_for(same, "s_per_step", cores)
     if pace is None:
         return None, 0.0

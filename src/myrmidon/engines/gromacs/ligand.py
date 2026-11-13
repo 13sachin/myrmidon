@@ -232,9 +232,9 @@ def with_dictionary_hydrogens(text: str, entry: dict) -> str:
 
 
 def bonded_sdf(text: str, entry: dict) -> str:
-    """A deposited molecule's heavy atoms in an SDF that states the dictionary's bond orders,
-    in the deposit's atom order, with no charges: what Open Babel completes by valence or for
-    a pH."""
+    """A deposited molecule's heavy atoms in an SDF that states the dictionary's bond orders
+    and the formal charges its atoms carry (a nitro group's N+ and O-), in the deposit's atom
+    order: what Open Babel completes by valence or for a pH."""
     atoms, _, _ = parse_pdb_atoms(text)
     heavy = [a for a in atoms if a.element not in ("H", "D")]
     index = {a.name.strip(): i for i, a in enumerate(heavy, start=1)}
@@ -242,18 +242,24 @@ def bonded_sdf(text: str, entry: dict) -> str:
              if x in index and y in index]
     rows = [f"{a.x:10.4f}{a.y:10.4f}{a.z:10.4f} {a.element.capitalize():<3s} 0  0  0  0  0  0"
             for a in heavy]
+    charged = [(index[a[0]], int(a[2])) for a in entry["atoms"] if a[0] in index and a[2]]
+    charges = [f"M  CHG{len(chunk):3d}" + "".join(f"{i:4d}{q:4d}" for i, q in chunk)
+               for chunk in (charged[k:k + 8] for k in range(0, len(charged), 8))]
     return "\n".join([heavy[0].resname, "  myrmidon", "",
                        f"{len(heavy):3d}{len(bonds):3d}  0  0  0  0  0  0  0  0999 V2000",
                        *rows, *(f"{i:3d}{j:3d}{o:3d}  0" for i, j, o in bonds),
-                       "M  END", "$$$$"]) + "\n"
+                       *charges, "M  END", "$$$$"]) + "\n"
 
 
 def named_as_deposited(text: str, deposited: str) -> str:
     """Open Babel's output from a bonded SDF, its heavy atoms (first, in the deposit's order)
-    given back the deposit's names and residue."""
+    given back the deposit's names and residue; as written when its heavy atoms are not the
+    deposit's elements in order."""
     atoms, _, _ = parse_pdb_atoms(deposited)
     heavy = [a for a in atoms if a.element not in ("H", "D")]
     made, _, _ = parse_pdb_atoms(text)
+    if [a.element for a in made[:len(heavy)]] != [a.element for a in heavy]:
+        return text  # not the deposit's order: its own names, rather than another atom's
     first = heavy[0]
     out = []
     for i, a in enumerate(made):
@@ -344,10 +350,10 @@ def ligand_findings(ctx: ToolContext, params) -> list:
     return found
 
 
-def parametrize_ligand(ctx: ToolContext, params) -> Observation:
-    """acpype on one molecule: its .gro, .itp, topology and heavy-atom restraints; the
-    charge calculation in the session when it fits there, else booked as a job. Its tool
-    checks ``ligand_findings`` first."""
+def parametrize_ligand(ctx: ToolContext, params):
+    """acpype on one molecule: its .gro, .itp, topology and heavy-atom restraints, with the
+    charge calculation in the session when it fits there; else the job (a ``StageJob``) its
+    tool submits. Its tool checks ``ligand_findings`` first."""
     info = ctx.engines.get("acpype")
     if info is None or not info.available:
         raise EngineNotFoundError("acpype", info.hint if info is not None else "")
@@ -425,7 +431,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
     resources = params.resources()
     placement = place(resources, envelope)
     if not placement.in_session:
-        return _booked(ctx, run, argv, resources, facts, placement.reason,
+        return _booked(run, argv, resources, facts, placement.reason,
                        {"PATH": env["PATH"], "OMP_NUM_THREADS": "1"})
     started = time.monotonic()
     try:
@@ -448,23 +454,19 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
     return made
 
 
-def _booked(ctx: ToolContext, run: Path, argv: list[str], resources, facts: dict, why: str,
-            env: dict[str, str]) -> Observation:
-    """The charge calculation submitted as a job, the parametrisation's facts with it, so the
-    collection runs the checks a call in the session does."""
+def _booked(run: Path, argv: list[str], resources, facts: dict, why: str,
+            env: dict[str, str]):
+    """The charge calculation as a job for its tool to submit, the parametrisation's facts
+    with it, so the collection runs the checks a call in the session does."""
+    from myrmidon.engines.registry import StageJob
     from myrmidon.execution.backend import JobSpec
-    from myrmidon.execution.jobs import submit_job
 
     spec = JobSpec(argv=argv, cwd=run, env=env, stdout="acpype.out", stderr="acpype.err",
                    resources=resources)
-    job_id, est = submit_job(ctx, spec, kind=CHARGES_JOB, label=f"ligand:{facts['molecule']}",
-                             meta=facts)
-    return Observation(
-        ok=True, summary=f"{facts['molecule']}'s {CHARGE_METHODS[facts['charge_method']]} "
-        f"charges submitted as {job_id}, est. {est} core-h ({why}); job_status collects the "
-        "parameters, checked as in the session",
-        job_id=job_id, core_h_estimate=est, placement="job", molecule=facts["molecule"],
-        command=argv)
+    return StageJob(spec=spec, kind=CHARGES_JOB, label=f"ligand:{facts['molecule']}",
+                    meta=facts, summary=f"{facts['molecule']}'s "
+                    f"{CHARGE_METHODS[facts['charge_method']]} charges ({why}); job_status "
+                    "collects the parameters, checked as in the session")
 
 
 #: the kind of job a charge calculation booked as one is collected as
@@ -484,8 +486,13 @@ def collect_charges(ctx: ToolContext, record, state, exit_code: int | None) -> O
                       "walltime", "book it again with a longer walltime_min, or "
                       "charge_method='gas'", molecule=record.meta["molecule"],
                       log_tail=tail(log, 30))
-    return charged(ctx, run, record.meta, log, exit_code if exit_code is not None else 1,
-                   list(record.spec.argv))
+    code = 0 if state is JobState.COMPLETED else (exit_code if exit_code else 1)
+    made = charged(ctx, run, record.meta, log, code, list(record.spec.argv))
+    elapsed = getattr(ctx.backend, "elapsed_s", None)
+    seconds = elapsed(record.handle, record.spec) if made.ok and elapsed else None
+    if seconds and record.meta.get("charge_method") == "bcc":
+        record_charge_pace(ctx, made.n_atoms, seconds, run)
+    return made
 
 
 def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
