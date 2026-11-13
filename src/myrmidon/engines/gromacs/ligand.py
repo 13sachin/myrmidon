@@ -231,30 +231,42 @@ def with_dictionary_hydrogens(text: str, entry: dict) -> str:
     return "\n".join([*lines, "END"]) + "\n"
 
 
-def _paired_charges(entry: dict) -> tuple[dict[str, int], set[str]]:
-    """(each charged atom's formal charge, the atoms bonded to one of the opposite charge)."""
+def protonation_charges(entry: dict) -> list[str]:
+    """The atoms whose formal charge in the dictionary's reference form sets its protonation:
+    a cation that carries a hydrogen (an ammonium's or an amidinium's N+), an anion bonded to
+    no cation (a carboxylate's O-). A cation with no hydrogen (a quaternary or N-alkylated
+    aromatic N+, a sulfonium) and a charge bonded to its opposite (a nitro group, an N-oxide,
+    an azide) belong to the bonding at any protonation."""
     charge = {a[0]: int(a[2]) for a in entry.get("atoms", []) if a[2]}
-    paired = {a for x, y, _ in entry.get("bonds", []) for a, b in ((x, y), (y, x))
-              if charge.get(a, 0) * charge.get(b, 0) < 0}
-    return charge, paired
+    element = {a[0]: a[1] for a in entry.get("atoms", [])}
+    neighbours: dict[str, set[str]] = {}
+    for x, y, _ in entry.get("bonds", []):
+        neighbours.setdefault(x, set()).add(y)
+        neighbours.setdefault(y, set()).add(x)
+    out = []
+    for name, q in charge.items():
+        near = neighbours.get(name, set())
+        protonated = q > 0 and any(element.get(n) in ("H", "D") for n in near)
+        deprotonated = q < 0 and not any(charge.get(n, 0) > 0 for n in near)
+        if protonated or deprotonated:
+            out.append(name)
+    return out
 
 
 def bonds_without_protonation(entry: dict) -> bool:
-    """Whether the dictionary's bond orders hold whatever the protonation: every charge its
-    atoms carry is part of the bonding (bonded to one of the opposite charge). An entry whose
-    reference form is protonated or deprotonated states the bond orders of that form, which
-    another protonation does not share."""
-    charge, paired = _paired_charges(entry)
-    return set(charge) <= paired
+    """Whether the dictionary's bond orders hold whatever the protonation: no charge of its
+    reference form sets the protonation (``protonation_charges``), and its atoms' charges add
+    up to its reference charge, so the bond orders are those of the form its charges state."""
+    total = sum(int(a[2]) for a in entry.get("atoms", []))
+    return (not protonation_charges(entry)
+            and total == int(entry.get("reference_charge") or 0))
 
 
 def bonded_sdf(text: str, entry: dict) -> str:
     """A deposited molecule's heavy atoms in an SDF that states the dictionary's bond orders
-    and the formal charges its bonding needs, in the deposit's atom order: what Open Babel
-    completes by valence or for a pH. A charge is stated when the atom is bonded to one of
-    the opposite charge (a nitro group's N+ and O-, an N-oxide, an azide); one that sets the
-    molecule's protonation (an ammonium's N+, a carboxylate's O-) is the mode's to decide,
-    never the dictionary's reference form's."""
+    and its atoms' formal charges, in the deposit's atom order: what Open Babel completes by
+    valence or for a pH, for an entry whose charges set no protonation
+    (``bonds_without_protonation``)."""
     atoms, _, _ = parse_pdb_atoms(text)
     heavy = [a for a in atoms if a.element not in ("H", "D")]
     index = {a.name.strip(): i for i, a in enumerate(heavy, start=1)}
@@ -262,9 +274,7 @@ def bonded_sdf(text: str, entry: dict) -> str:
              if x in index and y in index]
     rows = [f"{a.x:10.4f}{a.y:10.4f}{a.z:10.4f} {a.element.capitalize():<3s} 0  0  0  0  0  0"
             for a in heavy]
-    charge, paired = _paired_charges(entry)
-    charged = [(index[a[0]], charge[a[0]]) for a in entry["atoms"]
-               if a[0] in index and a[0] in paired]
+    charged = [(index[a[0]], int(a[2])) for a in entry["atoms"] if a[0] in index and a[2]]
     charges = [f"M  CHG{len(chunk):3d}" + "".join(f"{i:4d}{q:4d}" for i, q in chunk)
                for chunk in (charged[k:k + 8] for k in range(0, len(charged), 8))]
     return "\n".join([heavy[0].resname, "  myrmidon", "",
