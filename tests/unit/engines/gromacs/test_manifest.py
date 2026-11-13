@@ -223,8 +223,7 @@ def test_reinterpreting_an_index_keeps_the_solvent_replacement_record(two_aceton
     _preprocessed(engine, PREPROCESSED, RESTRAINED)
     made = system_manifest(ctx, files)
     made.solvent_replacement = SolventReplacement(
-        source=FileRead(role="structure", path="original.gro", sha256="source"),
-        solute_spans=[(1, 20)])
+        mapping=FileRead(role="atom_mapping", path="mapping.json", sha256="mapping"))
     write_atomically(manifest_location(ctx.workspace, files["topology"]), made.sealed())
     index = files["structure"].with_suffix(".ndx")
     index.write_text("[ Custom ]\n1 2\n")

@@ -15,7 +15,8 @@ import re
 import shutil
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.contracts import AtomMapping, MappedAtoms
 from myrmidon.core.manifest import Context, FileRead, Manifest, SolventReplacement, write_atomically
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
@@ -266,11 +267,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
             gro, top, original_ions = rebox_solute(structure, top, source, run)
         except ValueError as exc:
             return stop("rebox", str(exc), code="REBOX_SOURCE_UNRESOLVED")
-        replacement = SolventReplacement(
-            source=FileRead(role="structure", path=ws.relpath(structure),
-                            sha256=sha256_file(structure)),
-            solute_spans=[(c.start, c.end) for c in source.components
-                          if c.kind not in ("solvent", "ions")])
+        replacement = AtomMapping(
+            source=ArtifactRef.from_path(structure, "structure", root=ws.root),
+            source_atoms=source.n_atoms)
+        retained = [i for c in source.components if c.kind not in ("solvent", "ions")
+                    for i in range(c.start, c.end + 1)]
         charge = _net_charge(top, search)
         written += [(gro, "structure"), (top, "topology")]
         done.append("rebox")
@@ -457,15 +458,33 @@ def build_system(ctx: ToolContext, p) -> Observation:
     final = [(final_gro, "structure"), (final_top, "topology"), (ndx, "index")]
     manifest = system_manifest(ctx, {"topology": final_top, "structure": final_gro,
                                      "index": ndx}, Context())
-    if replacement is not None and manifest is not None:
-        manifest.solvent_replacement = replacement
-        manifest = manifest.sealed()
-        write_atomically(manifest_location(ws, final_top), manifest)
+    mapping_input = []
+    if replacement is not None:
+        for path, role in [*final, *written]:
+            if role == "structure":
+                count = read_gro_info(path)[0]
+                if count < len(retained):
+                    return stop("rebox", "a build output lost solute atoms",
+                                code="REBOX_SOLUTE_LOST")
+                replacement.targets.append(MappedAtoms(
+                    target=ArtifactRef.from_path(path, role, root=ws.root),
+                    source_ordinals=[*retained, *([None] * (count - len(retained)))]))
+        mapping_path = run / "atom_mapping.json"
+        mapping_path.write_text(replacement.model_dump_json(indent=1))
+        mapping = ArtifactRef.from_path(mapping_path, "atom_mapping", root=ws.root)
+        replacement = AtomMapping.read(mapping_path, mapping.sha256)
+        if manifest is not None:
+            manifest.solvent_replacement = SolventReplacement(mapping=FileRead(
+                role="atom_mapping", path=mapping.path, sha256=mapping.sha256))
+            manifest = manifest.sealed()
+            write_atomically(manifest_location(ws, final_top), manifest)
+        mapping_input = [mapping]
+        written.append((mapping_path, "atom_mapping"))
     return Observation(
         ok=True,
         summary=f"Built {ws.relpath(final_gro)}: " + "; ".join(said)
         + f"; {n_atoms} atoms, net charge " + (f"{net:g}" if net is not None else "not read"),
-        artifacts=refs([*final, *written]),
+        artifacts=refs([*final, *written]), inputs=mapping_input,
         findings=findings,
         structure=ws.relpath(final_gro), topology=ws.relpath(final_top),
         index=ws.relpath(ndx), completed_steps=done, n_atoms=n_atoms,

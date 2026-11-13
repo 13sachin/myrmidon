@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
-from myrmidon.core.contracts import Contract, Produces, new_atoms
+from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.lineage import written_with
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -127,7 +127,9 @@ class BuildParams(BaseModel):
     contract=Contract(consumes={"structure": "structure", "topology": "topology",
                                 "rebox_from": "structure",
                                 "ligands": COMPONENT_KINDS},
-                      produces=(Produces("structure", layout_of=new_atoms),
+                      reads={"atom_mapping": "data"},
+                      produces=(Produces("structure", layout_of=lambda p: (
+                          ("mapped", "atom_mapping") if p.get("rebox_from") else "new")),
                                 Produces("topology"), Produces("index"))),
 )
 def system_build(ctx: ToolContext, params: BuildParams) -> Observation:

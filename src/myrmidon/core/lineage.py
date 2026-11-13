@@ -726,23 +726,33 @@ def atom_descent(ws, sha: str, origin: str) -> str:
     ``unresolved`` when nothing recorded establishes it, however many atoms the two hold. A
     call's declaration is read as it was recorded then, never by what its tool declares
     now."""
-    records: dict[str, list[dict]] = {}
+    from myrmidon.core.contracts import AtomMapping
+
+    records: dict[str, list[tuple]] = {}
     for ev in ws.ledger.events():
         if ev.ok:
             for rec in ev.layouts:
-                records.setdefault(rec["sha256"], []).append(rec)
+                records.setdefault(rec["sha256"], []).append((rec, {i.sha256 for i in ev.inputs}))
 
     def down(at: str, seen: frozenset[str]) -> str:
         if at == origin:
             return "same"
         found = "unresolved"
-        for rec in records.get(at, ()):
+        for rec, inputs in records.get(at, ()):
             if rec["relation"] == "preserves" and rec["source_sha256"] not in seen:
                 below = down(rec["source_sha256"], seen | {at})
                 if below != "unresolved":
                     return below
             elif rec["relation"] == "mapped":
-                found = "mapped"
+                try:
+                    mapping = AtomMapping.read(ws.resolve(rec["mapping"]), rec["mapping_sha256"])
+                except (OSError, ValueError, KeyError):
+                    continue
+                source = mapping.source.sha256
+                if (source in inputs and source not in seen
+                        and any(t.target.sha256 == at for t in mapping.targets)
+                        and down(source, seen | {at}) != "unresolved"):
+                    found = "mapped"
         return found
 
     return down(sha, frozenset())

@@ -144,7 +144,6 @@ def test_fresh_solvent_requires_a_classical_first_stage(regimes, blocked):
          "steps": 10, "qm_region": {"components": ["solute"], "charge": 0}}
         for i, regime in enumerate(regimes)]}})
     manifest = Manifest(solvent_replacement=SolventReplacement(
-        source=FileRead(role="structure", path="source.gro", sha256="abc"),
-        solute_spans=[(1, 3)]))
+        mapping=FileRead(role="atom_mapping", path="mapping.json", sha256="abc")))
     assert [f.id for f in solvent_findings(mandate, manifest)] == (
         ["SYSTEM_SOLVENT_NOT_EQUILIBRATED"] if blocked else [])

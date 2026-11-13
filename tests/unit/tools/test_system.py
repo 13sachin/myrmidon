@@ -299,3 +299,26 @@ def test_reboxing_uses_the_source_runs_parameters_instead_of_the_mandates_system
     params = BuildParams(rebox_from=ws.relpath(coordinates), box_type="cubic", distance_nm=1.2,
                          water="spc").sized(ws_ctx)
     assert params.topology == ws.relpath(fitted)
+
+
+def test_rebuilt_solute_atom_descent_is_recorded_by_the_contract(reboxed):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import atom_descent
+
+    ctx, source, obs = reboxed
+    ws = ctx.workspace
+    assert atom_descent(ws, sha256_file(ws.resolve(obs.structure)),
+                        sha256_file(ws.resolve(source["structure"]))) == "mapped"
+
+
+def test_each_reboxed_structure_has_its_own_atom_correspondence(reboxed):
+    from myrmidon.core.contracts import AtomMapping
+
+    ctx, _, _ = reboxed
+    ws = ctx.workspace
+    event = [ev for ev in ws.ledger.events() if ev.tool == "system_build"][-1]
+    record = next(i for i in event.inputs if i.role == "atom_mapping")
+    mapping = AtomMapping.read(ws.resolve(record.path), record.sha256)
+    assert {t.target.sha256: len(t.source_ordinals) for t in mapping.targets} == {
+        a.sha256: int(ws.resolve(a.path).read_text().splitlines()[1])
+        for a in event.outputs if a.role == "structure"}

@@ -22,6 +22,48 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from myrmidon.core.artifacts import ArtifactRef, sha256_file
+
+
+class MappedAtoms(BaseModel):
+    """A target atom's 1-based source ordinal, or None for an atom introduced in the target."""
+
+    model_config = ConfigDict(extra="forbid")
+    target: ArtifactRef
+    source_ordinals: list[StrictInt | None]
+
+
+class AtomMapping(BaseModel):
+    """Content-bound atom correspondence from one source to each derived structure."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: ArtifactRef
+    source_atoms: int = Field(gt=0)
+    targets: list[MappedAtoms] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_ordinals(self):
+        held = {}
+        for target in self.targets:
+            if not target.source_ordinals or not any(v is not None for v in target.source_ordinals):
+                raise ValueError("a correspondence must retain source atoms")
+            if any(v is not None and not 1 <= v <= self.source_atoms
+                   for v in target.source_ordinals):
+                raise ValueError("a source ordinal is outside the source structure")
+            previous = held.setdefault(target.target.sha256, target.source_ordinals)
+            if previous != target.source_ordinals:
+                raise ValueError("identical target bytes have different correspondences")
+        return self
+
+    @classmethod
+    def read(cls, path: Path, digest: str) -> AtomMapping:
+        """A mapping read only while its bytes match the recorded artifact."""
+        if sha256_file(path) != digest:
+            raise ValueError("atom mapping changed after it was recorded")
+        return cls.model_validate_json(path.read_text())
+
 Props = dict[str, bool]
 
 #: roles some tools record under a name of their own, read as the kind they are; an engine

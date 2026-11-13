@@ -150,10 +150,9 @@ class BoxGeometry(_Model):
 
 
 class SolventReplacement(_Model):
-    """The original structure's solute spans retained in order, beside fresh solvent."""
+    """Fresh solvent beside solute atoms whose correspondence is a recorded mapping."""
 
-    source: FileRead
-    solute_spans: list[tuple[int, int]]
+    mapping: FileRead
     equilibrated: bool = False
 
 

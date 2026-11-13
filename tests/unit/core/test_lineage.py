@@ -166,19 +166,47 @@ def test_a_file_with_the_same_atoms_no_call_vouches_for_establishes_nothing(ws_c
 # (whether the call read the mapping it declares, how the output's atoms stand): a declared
 # mapping is a mapping to translate, never the same atoms; one whose mapping was not read is
 # nothing
-@pytest.mark.parametrize("also_read,status", [([_ref(8, "mapping")], "mapped"),
-                                             ([], "unresolved")])
-def test_a_declared_mapping_is_one_to_translate(ws_ctx, also_read, status):
+@pytest.fixture
+def mapped_atoms(ws_ctx):
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.contracts import Contract, Produces
-    from myrmidon.core.lineage import atom_descent
+    from myrmidon.core.contracts import AtomMapping, Contract, MappedAtoms, Produces
 
     origin = ArtifactRef(path="input/conf.gro", role="structure", sha256=ORIGIN, size_bytes=1)
+    target = _ref(9)
+    path = ws_ctx.workspace.stage("mapping") / "atoms.json"
+    path.write_text(AtomMapping(source=origin, source_atoms=1,
+        targets=[MappedAtoms(target=target, source_ordinals=[1, None])]).model_dump_json())
+    mapping = ArtifactRef.from_path(path, "mapping", root=ws_ctx.workspace.root)
     contract = Contract(consumes={"structure": "structure", "mapping": "data"},
                         produces=(Produces("structure",
                                            layout_of=lambda _p: ("mapped", "mapping")),))
-    _recorded(ws_ctx, "t", [origin, *also_read], _ref(9), contract=contract)
-    assert atom_descent(ws_ctx.workspace, _ref(9).sha256, ORIGIN) == status
+    return origin, target, mapping, contract
+
+
+@pytest.mark.parametrize("also_read,status", [(1, "mapped"), (0, "unresolved")])
+def test_a_declared_mapping_is_one_to_translate(ws_ctx, mapped_atoms, also_read, status):
+    from myrmidon.core.lineage import atom_descent
+
+    origin, target, mapping, contract = mapped_atoms
+    _recorded(ws_ctx, "t", [origin, *([mapping][:also_read])], target, contract=contract)
+    assert atom_descent(ws_ctx.workspace, target.sha256, ORIGIN) == status
+
+
+def test_a_mapping_does_not_establish_descent_from_an_unrelated_origin(ws_ctx, mapped_atoms):
+    from myrmidon.core.lineage import atom_descent
+
+    origin, target, mapping, contract = mapped_atoms
+    _recorded(ws_ctx, "t", [origin, mapping], target, contract=contract)
+    assert atom_descent(ws_ctx.workspace, target.sha256, "unrelated") == "unresolved"
+
+
+def test_a_changed_mapping_cannot_establish_atom_descent(ws_ctx, mapped_atoms):
+    from myrmidon.core.lineage import atom_descent
+
+    origin, target, mapping, contract = mapped_atoms
+    _recorded(ws_ctx, "t", [origin, mapping], target, contract=contract)
+    ws_ctx.workspace.resolve(mapping.path).write_text("{}")
+    assert atom_descent(ws_ctx.workspace, target.sha256, ORIGIN) == "unresolved"
 
 
 @pytest.fixture
