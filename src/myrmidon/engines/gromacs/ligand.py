@@ -250,8 +250,10 @@ def _protonation_charges(entry: dict) -> list[str]:
         return any(element.get(n) in ("H", "D") for n in bonded.get(name, {}))
 
     def conjugated_proton(name: str) -> bool:
-        return any(order == 2 and any(
-            element.get(m) in ("N", "O", "S") and o == 1 and m != name and hydrogen_on(m)
+        # one bond away: a double (or aromatic) bond to an atom whose single (or aromatic)
+        # bond leads to a heteroatom carrying a hydrogen
+        return any(order in (2, 4) and any(
+            element.get(m) in ("N", "O", "S") and o in (1, 4) and m != name and hydrogen_on(m)
             for m, o in bonded.get(n, {}).items()) for n, order in bonded.get(name, {}).items())
 
     out = []
@@ -265,11 +267,15 @@ def _protonation_charges(entry: dict) -> list[str]:
 
 
 def bonds_without_protonation(entry: dict) -> bool:
-    """Whether the dictionary's bond orders hold whatever the protonation: the entry lists
-    its hydrogens and its reference charge, its atoms' charges add up to that charge, and
-    none of them sets the protonation (``_protonation_charges``)."""
+    """Whether the dictionary's bond orders hold whatever the protonation: the entry states
+    its reference charge, and its hydrogens when it has charged atoms (without them it
+    cannot say which cation is protonated), its atoms' charges add up to that charge, and
+    none of them sets the protonation (``_protonation_charges``, which looks one bond
+    away)."""
     atoms = entry.get("atoms", [])
-    if entry.get("reference_charge") is None or not any(a[1] in ("H", "D") for a in atoms):
+    charged = any(a[2] for a in atoms)
+    if entry.get("reference_charge") is None or (
+            charged and not any(a[1] in ("H", "D") for a in atoms)):
         return False
     return (sum(int(a[2]) for a in atoms) == int(entry["reference_charge"])
             and not _protonation_charges(entry))

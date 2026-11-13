@@ -228,7 +228,9 @@ def _entry(charges: dict, bonds: list, reference: int) -> dict:
 # hold whatever the protonation): none charged; a nitro group's paired N+ and O-; an N+
 # carrying a hydrogen; an N+ with none (quaternary, permanent); a nitro group beside a
 # protonated N+; a carboxylate's O-; a sulfonate's O- beside an uncharged S; an amidinium
-# charged on its substituted N, its proton on the other N
+# charged on its substituted N, its proton on the other N, in Kekule and in aromatic bonds;
+# an N-alkylated iminium whose double-bonded carbon's neighbour carries a hydrogen but is no
+# heteroatom (permanent)
 ENTRY_CHARGES = [
     ({}, [["C1", "N1", 1], ["C1", "H1", 1]], 0, True),
     ({"N1": 1, "O2": -1}, [["C1", "N1", 1], ["N1", "O1", 2], ["N1", "O2", 1], ["C1", "H1", 1]],
@@ -244,6 +246,10 @@ ENTRY_CHARGES = [
                   ["C1", "H1", 1]], -1, False),
     ({"N1": 1}, [["C1", "N1", 2], ["C2", "N1", 1], ["C3", "N1", 1], ["C1", "N2", 1],
                  ["N2", "H1", 1]], 1, False),
+    ({"N1": 1}, [["C1", "N1", 4], ["C2", "N1", 4], ["C3", "N1", 1], ["C1", "N2", 4],
+                 ["N2", "H1", 1]], 1, False),
+    ({"N1": 1}, [["C1", "N1", 2], ["C2", "N1", 1], ["C3", "N1", 1], ["C1", "C4", 1],
+                 ["C4", "H1", 1]], 1, True),
 ]
 
 
