@@ -257,6 +257,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     deviations, raw = departures(mandate, events, staged, signed, since, held,
                                  ran={name for ev in events if ev.event_id in lin.completed
                                       for name in lin.stages_of(ev)})
+    deviations += other_envelopes(events, ctx.config.session)
     s["deviations"] = ([deviation_line(d) for d in deviations]
                        or ["none: every stage ran as approved"])
     values += [ReportValue(step=f"stage:{d['stage']}", label="never ran", value=True,
@@ -375,6 +376,18 @@ def departures(mandate, events, staged, signed, since, held, ran: set[str]
     return out, len(flagged)
 
 
+def other_envelopes(events, envelope) -> list[dict]:
+    """Calls that ran in the session under another envelope than this machine's config
+    states (``envelope``, its ``ref``): a limit raised for one call is said, never
+    invisible."""
+    mine = envelope.ref()
+    prefix = mine.split(":", 1)[0] + ":"
+    return [{"kind": "envelope", "tool": ev.tool, "envelope": ref[len(prefix):],
+             "machine": mine[len(prefix):]}
+            for ev in events if ev.kind == "call"
+            for ref in ev.knowledge_refs if ref.startswith(prefix) and ref != mine]
+
+
 def deviation_line(d: dict) -> str:
     """A departure as the report states it: in words, with no event id."""
     stage = f" for stage {d['stage']}" if d.get("stage") else ""
@@ -391,6 +404,9 @@ def deviation_line(d: dict) -> str:
                            + ", and was not made good",
         "failed_call": lambda: f"{d['tool']}{stage} failed, and was not made good",
         "revision": lambda: f"revision approved by {d['approver']}",
+        "envelope": lambda: f"{d['tool']} ran in the session under {d['envelope']} "
+                            f"(cores x minutes), where this machine's config states "
+                            f"{d['machine']}",
     }[d["kind"]]()
 
 

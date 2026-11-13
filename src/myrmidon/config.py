@@ -96,6 +96,9 @@ class ComputeDefaults(BaseModel):
     # the fastest a single MD job plausibly runs here (ns/day, small system, one
     # node); a booking that needs more than this cannot finish the run it carries
     plausible_ns_per_day: float = 1000.0
+    # seconds an AM1-BCC charge calculation of 50 atoms is taken to need until one is
+    # measured here; a molecule's is scaled by the cube of its atom count
+    plausible_charge_s: float = 60.0
     plausible_s_per_step: PlausibleStep = Field(default_factory=PlausibleStep)
     # the least a dynamics run is booked for before any run here has been measured: its
     # pace above is a ceiling, so a booking from it alone would be too short
@@ -146,6 +149,11 @@ class SessionEnvelope(BaseModel):
 
     max_cores: int = Field(default=1, ge=1)
     max_minutes: int = Field(default=5, ge=1)
+
+    def ref(self) -> str:
+        """How a call that ran in the session names this envelope on its ledger event:
+        ``envelope:<cores>x<minutes>``."""
+        return f"envelope:{self.max_cores}x{self.max_minutes}"
 
 
 class SandboxSettings(BaseModel):

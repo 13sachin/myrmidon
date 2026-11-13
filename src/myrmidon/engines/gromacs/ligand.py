@@ -16,17 +16,19 @@ import json
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext, precheck
+from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.engines.gromacs.itp import itp_rows, parse_itp_atoms
 from myrmidon.engines.inputs import require_input, resolve_in_ws
 from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
 from myrmidon.errors import EngineNotFoundError
+from myrmidon.execution.placement import place
 from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
@@ -328,12 +330,24 @@ def ligand_findings(ctx: ToolContext, params) -> list:
             suggestion="state the protonation: hydrogens 'add_by_valence', 'add_at_ph' or "
             "'from_dictionary', or give a structure that carries them",
             needs=["hydrogens"])]
-    return dictionary_findings(structure, params)
+    found = dictionary_findings(structure, params)
+    placement = place(params.resources(), ctx.config.session)
+    if not found and not placement.in_session:
+        minutes, why = charge_walltime(ctx, params)
+        booked = params.resources().walltime_min
+        found.append(Finding(
+            id="LIGAND_CHARGES_BOOKED",
+            message=f"the charge calculation is booked as a job of {booked} min "
+            f"({placement.reason}); estimated {minutes} min: {why}",
+            suggestion="charge_method='gas' runs in the session and costs nothing; on a "
+            "machine that bills nodes whole, the job's node is billed whole"))
+    return found
 
 
 def parametrize_ligand(ctx: ToolContext, params) -> Observation:
-    """acpype on one molecule: its .gro, .itp, topology and heavy-atom restraints."""
-    precheck(ctx, ligand_findings(ctx, params))
+    """acpype on one molecule: its .gro, .itp, topology and heavy-atom restraints; the
+    charge calculation in the session when it fits there, else booked as a job. Its tool
+    checks ``ligand_findings`` first."""
     info = ctx.engines.get("acpype")
     if info is None or not info.available:
         raise EngineNotFoundError("acpype", info.hint if info is not None else "")
@@ -403,16 +417,93 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
 
     argv = [info.path, "-i", structure.name, "-b", name, "-c", params.charge_method,
             "-a", params.atom_types, "-n", str(params.net_charge), "-o", "gmx"]
-    proc = process.run(ctx, "acpype", argv, run, env=env, timeout=timeout)
+    facts = {"molecule": name, "run": ctx.workspace.relpath(run),
+             "net_charge": params.net_charge, "charge_method": params.charge_method,
+             "atom_types": params.atom_types, "restraint_fc": params.restraint_fc,
+             "hydrogens": params.hydrogens, "ph": params.ph, "hydrogens_added": added,
+             "differs": [f.model_dump() for f in differs]}
+    resources = params.resources()
+    placement = place(resources, envelope)
+    if not placement.in_session:
+        return _booked(ctx, run, argv, resources, facts, placement.reason,
+                       {"PATH": env["PATH"], "OMP_NUM_THREADS": "1"})
+    started = time.monotonic()
+    try:
+        proc = process.run(ctx, "acpype", argv, run, env=env, timeout=timeout)
+    except process.TimeoutExpired:
+        return failed(
+            "LIGAND_CHARGES_TIMEOUT",
+            f"{CHARGE_METHODS[params.charge_method]} charges for {name} did not finish in the "
+            f"session's {envelope.max_minutes} min; nothing it started is left running",
+            "book it: walltime_min above the session's minutes (preview=true shows the "
+            "price); or charge_method='gas', which costs nothing", molecule=name,
+            command=argv, session_envelope=envelope.model_dump())
+    made = charged(ctx, run, facts, proc.stdout + proc.stderr, proc.returncode, argv)
+    if made.ok and params.charge_method == "bcc":
+        record_charge_pace(ctx, made.n_atoms, time.monotonic() - started, run)
+    made.session_envelope, made.placement = envelope.model_dump(), "session"
+    # the envelope it ran under, on its ledger event: a report states one the machine's
+    # config does not (orchestration/report.py)
+    made.refs = [*made.refs, envelope.ref()]
+    return made
+
+
+def _booked(ctx: ToolContext, run: Path, argv: list[str], resources, facts: dict, why: str,
+            env: dict[str, str]) -> Observation:
+    """The charge calculation submitted as a job, the parametrisation's facts with it, so the
+    collection runs the checks a call in the session does."""
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobs import submit_job
+
+    spec = JobSpec(argv=argv, cwd=run, env=env, stdout="acpype.out", stderr="acpype.err",
+                   resources=resources)
+    job_id, est = submit_job(ctx, spec, kind=CHARGES_JOB, label=f"ligand:{facts['molecule']}",
+                             meta=facts)
+    return Observation(
+        ok=True, summary=f"{facts['molecule']}'s {CHARGE_METHODS[facts['charge_method']]} "
+        f"charges submitted as {job_id}, est. {est} core-h ({why}); job_status collects the "
+        "parameters, checked as in the session",
+        job_id=job_id, core_h_estimate=est, placement="job", molecule=facts["molecule"],
+        command=argv)
+
+
+#: the kind of job a charge calculation booked as one is collected as
+CHARGES_JOB = "ligand_charges"
+
+
+def collect_charges(ctx: ToolContext, record, state, exit_code: int | None) -> Observation:
+    """A charge calculation that ran as a job, read as a call in the session reads it."""
+    from myrmidon.core.observation import JobState
+
+    run = ctx.workspace.root / record.meta["run"]
+    log = "".join((run / n).read_text(errors="replace") for n in ("acpype.out", "acpype.err")
+                  if (run / n).is_file())
+    if state is JobState.TIMEOUT:
+        return failed("LIGAND_CHARGES_TIMEOUT",
+                      f"the charge calculation of {record.meta['molecule']} reached its "
+                      "walltime", "book it again with a longer walltime_min, or "
+                      "charge_method='gas'", molecule=record.meta["molecule"],
+                      log_tail=tail(log, 30))
+    return charged(ctx, run, record.meta, log, exit_code if exit_code is not None else 1,
+                   list(record.spec.argv))
+
+
+def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
+            argv: list[str]) -> Observation:
+    """What acpype wrote for a molecule, checked: its charges sum to the net charge stated,
+    its coordinates are its topology's atoms, sqm completed, its restraints are its heavy
+    atoms; the files the study builds on, at the top of the ligand's directory."""
+    name, method_key = facts["molecule"], facts["charge_method"]
+    differs = [Finding.read(f) for f in facts.get("differs", [])]
+    added = facts.get("hydrogens_added")
     out_dir = run / f"{name}.acpype"
     itp, gro, top = (out_dir / f"{name}_GMX{ext}" for ext in (".itp", ".gro", ".top"))
     posre = out_dir / f"posre_{name}.itp"
-    log = proc.stdout + proc.stderr
     errors = _ACPYPE_ERROR.findall(log)
-    if proc.returncode != 0 or errors or not (itp.is_file() and gro.is_file()):
+    if returncode != 0 or errors or not (itp.is_file() and gro.is_file()):
         return failed(
-            "ACPYPE_FAILED", errors[0].strip() if errors else f"exit {proc.returncode}",
-            summary=f"acpype failed for {name} (exit {proc.returncode})"
+            "ACPYPE_FAILED", errors[0].strip() if errors else f"exit {returncode}",
+            summary=f"acpype failed for {name} (exit {returncode})"
             + (f": {errors[0].strip()}" if errors else ""),
             molecule=name, command=argv, log_tail=tail(log, 30))
 
@@ -423,26 +514,27 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
     n_gro = int(gro.read_text().splitlines()[1].strip())
     sqm = out_dir / "sqm.out"
     completed = ("Calculation Completed" in sqm.read_text(errors="replace")
-                 if params.charge_method == "bcc" and sqm.is_file() else None)
+                 if method_key == "bcc" and sqm.is_file() else None)
     heavy = heavy_atoms(text)
     restrained = restrained_atoms(posre.read_text()) if posre.is_file() else []
-    method = CHARGE_METHODS[params.charge_method]
+    method = CHARGE_METHODS[method_key]
     define = f"POSRES_{name.upper()}"
+    fc = facts["restraint_fc"]
     base = dict(molecule=name, n_atoms=len(atoms), hydrogens_added=added, net_charge=total,
-                charge_method=method, atom_types=params.atom_types, atomtypes=atomtypes,
+                charge_method=method, atom_types=facts["atom_types"], atomtypes=atomtypes,
                 sqm_completed=completed, restrained_atoms=len(restrained),
-                restraint_fc=params.restraint_fc, command=argv)
+                restraint_fc=fc, command=argv)
     findings: list[Finding] = []
-    if abs(total - params.net_charge) > 1e-3:
+    if abs(total - facts["net_charge"]) > 1e-3:
         findings.append(Precondition(
             id="LIGAND_CHARGE_SUM",
             message=f"the written charges sum to {total:g} e, not the net charge "
-            f"{params.net_charge} stated", needs=["net_charge"]))
+            f"{facts['net_charge']} stated", needs=["net_charge"]))
     if n_gro != len(atoms):
         findings.append(Precondition(
             id="LIGAND_COORDINATES_MISMATCH",
             message=f"{gro.name} holds {n_gro} atoms and {itp.name} defines {len(atoms)}"))
-    if params.charge_method == "bcc" and not completed:
+    if method_key == "bcc" and not completed:
         findings.append(Precondition(
             id="LIGAND_SQM_INCOMPLETE",
             message="sqm did not report a completed AM1 calculation; the AM1-BCC charges "
@@ -462,21 +554,22 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
         shutil.copy2(f, run / f.name)
     gro, itp, top = (run / f.name for f in (gro, itp, top))
     restraints = run / posre.name
-    restraints.write_text(posre.read_text() if params.restraint_fc == 1000.0
-                          else with_force_constant(posre.read_text(), params.restraint_fc))
+    restraints.write_text(posre.read_text() if fc == 1000.0
+                          else with_force_constant(posre.read_text(), fc))
     root = ctx.workspace.root
+    ph = facts.get("ph")
     hydro = {"present": "hydrogens as given",
              "add_by_valence": f"{added} hydrogens added by valence with Open Babel",
-             "add_at_ph": f"{added} hydrogens added for pH {params.ph:g} with Open Babel"
-             if params.ph is not None else "",
+             "add_at_ph": f"{added} hydrogens added for pH {ph:g} with Open Babel"
+             if ph is not None else "",
              "from_dictionary": f"{added} hydrogens of the dictionary's reference form"
-             }[params.hydrogens]
+             }[facts["hydrogens"]]
     return Observation(
         ok=True,
-        summary=f"{name} parametrised: {params.atom_types.upper()} atom types, {method} "
+        summary=f"{name} parametrised: {facts['atom_types'].upper()} atom types, {method} "
         f"charges summing to {total:g} e, {len(atoms)} atoms ({hydro}); "
         f"{len(atomtypes)} atom types defined in the itp; {len(restrained)} heavy atoms "
-        f"restrained at {params.restraint_fc:g} kJ/mol/nm² under -D{define}",
+        f"restrained at {fc:g} kJ/mol/nm² under -D{define}",
         artifacts=[ArtifactRef.from_path(gro, "structure", root=root),
                    ArtifactRef.from_path(itp, "itp", root=root),
                    ArtifactRef.from_path(top, "topology", root=root),
@@ -484,6 +577,54 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
         restraints_define=define, findings=differs,
         **base,
     )
+
+
+def record_charge_pace(ctx: ToolContext, n_atoms: int, seconds: float, run: Path) -> None:
+    """How long a charge calculation of so many atoms took here, kept as the machine's pace:
+    the next molecule's is priced from it."""
+    from myrmidon.execution.pace import record_pace
+    from myrmidon.knowledge.stage import Pace
+
+    if n_atoms > 0 and seconds > 0:
+        record_pace(ctx.config.studies_root, Pace(
+            engine="acpype", atoms=n_atoms, cores=1, s_per_step=round(seconds, 3),
+            where=f"{ctx.workspace.root.name}/{ctx.workspace.relpath(run)}"))
+
+
+def charge_walltime(ctx: ToolContext, params) -> tuple[int, str]:
+    """(minutes, why) a molecule's charge calculation is booked for: the pace measured here
+    on the nearest size, scaled by the cube of the atom count (an AM1 calculation's cost
+    grows about so), else the machine config's plausible pace; Gasteiger charges take a
+    minute. The atoms are the dictionary's when its entry is beside the structure, else
+    twice the deposited heavy atoms."""
+    import math
+
+    from myrmidon.execution.pace import read_paces
+    from myrmidon.knowledge.stage import MARGIN
+
+    if params.charge_method != "bcc":
+        return 1, "Gasteiger charges take no quantum calculation"
+    source = ctx.workspace.resolve(params.structure)
+    entry = dictionary_entry(source)
+    if entry.get("atoms"):
+        n = len(entry["atoms"])
+    else:
+        atoms = parse_pdb_atoms(source.read_text(errors="replace"))[0] \
+            if source.suffix.lower() == ".pdb" and source.is_file() else []
+        heavy = sum(a.element not in ("H", "D") for a in atoms)
+        n = len(atoms) if params.hydrogens == "present" else 2 * heavy
+    n = max(n, 1)
+    paces = [p for p in read_paces(ctx.config.studies_root)
+             if p.engine == "acpype" and p.s_per_step]
+    if paces:
+        ref = min(paces, key=lambda p: abs(p.atoms - n))
+        seconds = ref.s_per_step * (n / ref.atoms) ** 3
+        why = f"{ref.s_per_step:g} s measured here for {ref.atoms} atoms, scaled to {n}"
+    else:
+        seconds = ctx.config.compute.plausible_charge_s * (n / 50) ** 3
+        why = (f"unmeasured here: {ctx.config.compute.plausible_charge_s:g} s for 50 atoms "
+               f"(compute.plausible_charge_s), scaled to {n}")
+    return math.ceil(seconds * MARGIN / 60) + 1, why
 
 
 def _ranges(numbers: list[int]) -> str:

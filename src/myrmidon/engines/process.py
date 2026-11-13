@@ -53,8 +53,27 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
     if port is not None:
         return port(engine, argv, Path(cwd or Path.cwd()), stdin, env, timeout)
     # a byte that is not UTF-8 (an engine's log, a script's output) is read as a stand-in
-    # character, never a failure of the call
-    proc = subprocess.run(argv, cwd=cwd, input=stdin, env=env,  # noqa: S603
-                          capture_output=True, encoding="utf-8", errors="replace",
-                          timeout=timeout)
-    return Completed(argv, proc.returncode, proc.stdout, proc.stderr)
+    # character, never a failure of the call. The call runs as a process group of its own,
+    # so a timeout ends whatever it started too (acpype's sqm, a script's children)
+    with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,  # noqa: S603
+                          stdin=subprocess.PIPE if stdin is not None else None,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          encoding="utf-8", errors="replace") as proc:
+        try:
+            out, err = proc.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _end_group(proc)
+            out, err = proc.communicate()
+            raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from exc
+    return Completed(argv, proc.returncode, out, err)
+
+
+def _end_group(proc: subprocess.Popen) -> None:
+    """Kill the process group a call started, and every process in it."""
+    import os
+    import signal
+
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()

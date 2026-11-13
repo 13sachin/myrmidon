@@ -6,17 +6,24 @@ engine's adapter runs the parametrisation and checks what it wrote."""
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.tool import ToolContext, tool
+from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.engines.registry import adapter_with
+from myrmidon.execution.backend import Resources
 
 
 class LigandParams(BaseModel):
+    #: the fields this call's cost is computed from
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("walltime_min",)
+    #: a charge calculation that fits the session envelope runs there, not as a job
+    SESSION_OK: ClassVar[bool] = True
+
+    preview: bool = Field(default=False, description=PREVIEW_HELP)
     structure: str = Field(description="the ligand's coordinates (.pdb or .mol2), one "
                            "molecule; one of structure_select's ligand files for a deposited one")
     net_charge: int = Field(description="the ligand's net charge in its protonation state")
@@ -38,6 +45,24 @@ class LigandParams(BaseModel):
         default=1000.0, gt=0,
         description="force constant of the heavy atoms' position restraints, kJ/mol/nm²")
 
+    walltime_min: int | None = Field(
+        default=None, ge=1,
+        description="minutes the charge calculation may run: within the session's envelope "
+        "it runs here, above it it is a job; unset: estimated from the atom count and the "
+        "pace measured on this machine")
+
+    def resources(self) -> Resources:
+        """What the charge calculation books: one core, a serial program, for its minutes."""
+        return Resources(ntasks=1, cpus_per_task=1, walltime_min=self.walltime_min or 1)
+
+    def sized(self, ctx: ToolContext) -> LigandParams:
+        """The walltime a call states none of, estimated by the engine that charges it."""
+        engine = adapter_with("charge_walltime")
+        if self.walltime_min is not None or engine is None:
+            return self
+        minutes, _ = engine.charge_walltime(ctx, self)
+        return self.model_copy(update={"walltime_min": minutes})
+
     @model_validator(mode="after")
     def _ph_with_ph(self) -> LigandParams:
         if (self.hydrogens == "add_at_ph") != (self.ph is not None):
@@ -53,13 +78,21 @@ class LigandParams(BaseModel):
                 "charges must sum to the net charge.",
     tags={"prep", "ligand"},
     requires={"acpype"},
+    expensive=True,
     contract=Contract(consumes={"structure": "structure"},
                       produces=(Produces("structure", layout_of=new_atoms), Produces("itp"),
                                 Produces("topology"), Produces("position_restraints"))),
 )
 def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
+    precheck(ctx, _checks(ctx, params))
     engine = adapter_with("parametrize_ligand")
     if engine is None:
         return failed("LIGAND_ENGINE_UNAVAILABLE", "no engine here parametrises a small "
                       "molecule")
     return engine.parametrize_ligand(ctx, params)
+
+
+def _checks(ctx: ToolContext, params: LigandParams) -> list:
+    """What stops the call before anything runs, as the engine that parametrises states it."""
+    engine = adapter_with("ligand_findings")
+    return engine.ligand_findings(ctx, params) if engine is not None else []

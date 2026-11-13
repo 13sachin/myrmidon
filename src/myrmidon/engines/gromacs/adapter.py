@@ -31,6 +31,7 @@ from myrmidon.execution.collect import collector, progress
 collector("gromacs")(collect_run)
 progress("gromacs")(mdrun_progress)
 collector("minimize_frames")(collect_minimized)
+collector(ligand.CHARGES_JOB)(ligand.collect_charges)
 
 
 def _system_facts(files: Mapping[str, Path], data_dir: Path | None,
@@ -102,6 +103,8 @@ ADAPTER = EngineAdapter(
     input_findings=_input_findings,
     checks=mdp.CHECKS,
     parametrize_ligand=ligand.parametrize_ligand,
+    charge_walltime=ligand.charge_walltime,
+    ligand_findings=ligand.ligand_findings,
     build_system=build.build_system,
     run_reads=("mdp", "tpr", "checkpoint", "structure", "topology", "index", "trajectory"),
 )

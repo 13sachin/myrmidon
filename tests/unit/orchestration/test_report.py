@@ -345,3 +345,17 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
     assert {v.step for v in report.values if v.label == "never ran"} == {
         "stage:nvt", "stage:npt", "stage:production"}
 
+
+
+def test_a_call_run_under_another_session_envelope_is_a_deviation():
+    from types import SimpleNamespace as NS
+
+    from myrmidon.config import SessionEnvelope
+    from myrmidon.orchestration.report import other_envelopes
+
+    widened = NS(kind="call", tool="ligand_parametrize",
+                 knowledge_refs=[SessionEnvelope(max_cores=4, max_minutes=20).ref()])
+    kept = NS(kind="call", tool="ligand_parametrize",
+              knowledge_refs=[SessionEnvelope().ref()])
+    assert [d["envelope"] for d in other_envelopes([widened, kept], SessionEnvelope())] == [
+        "4x20"]

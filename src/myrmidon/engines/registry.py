@@ -165,6 +165,10 @@ class EngineAdapter:
     name: str
     #: the file kinds of a system this engine reads
     file_kinds: tuple[str, ...] = ()
+    #: (ctx, a ligand_parametrize call) -> what stops it before anything runs
+    ligand_findings: Callable[..., list] | None = None
+    #: (ctx, a ligand_parametrize call) -> (minutes, why) its charge calculation is booked for
+    charge_walltime: Callable[..., tuple[int, str]] | None = None
     #: a file's suffix -> the kind a tool reads such a file of this engine's as
     input_suffixes: Mapping[str, str] = field(default_factory=dict)
     #: (files by kind, the engine's data directory, the rules to keep) -> facts by engine key

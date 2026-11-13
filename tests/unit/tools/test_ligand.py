@@ -66,7 +66,7 @@ def _parametrise(ctx, structure, **params):
 def test_a_structure_said_to_carry_hydrogens_it_lacks_is_refused_before_anything_runs(
         parametrising, engine):
     refused = _parametrise(parametrising, _jz4(parametrising), hydrogens="present")
-    assert ([f.id for f in refused.findings], engine.calls) == (["LIGAND_HYDROGENS_ABSENT"], [])
+    assert (refused.error.code, engine.calls) == ("LIGAND_HYDROGENS_ABSENT", [])
 
 
 def test_an_element_gaff_has_no_type_for_is_refused_before_anything_runs(parametrising, engine):
@@ -74,7 +74,7 @@ def test_an_element_gaff_has_no_type_for_is_refused_before_anything_runs(paramet
     zinc.write_text(pdb_atom_line(1, "ZN", "ZNC", "A", 1, "", (15.0, 15.0, 15.0), "ZN")
                     .replace("ATOM  ", "HETATM") + "\nEND\n")
     refused = _parametrise(parametrising, parametrising.workspace.relpath(zinc))
-    assert ([f.id for f in refused.findings], engine.calls) == (["LIGAND_OUTSIDE_GAFF"], [])
+    assert (refused.error.code, engine.calls) == ("LIGAND_OUTSIDE_GAFF", [])
 
 
 @pytest.mark.parametrize("hydrogens,flags", [({"hydrogens": "add_by_valence"}, ["-h"]),
@@ -111,3 +111,53 @@ def test_a_parametrised_ligand_hands_on_its_coordinates_molecule_topology_and_re
 def test_a_ligand_that_is_the_dictionarys_molecule_is_parametrised(parametrising, monkeypatch):
     _dictionary(monkeypatch, CCD)
     assert _parametrise(parametrising, _jz4(parametrising)).ok
+
+
+def test_a_small_ligands_charges_are_computed_in_the_session(parametrising):
+    assert _parametrise(parametrising, _jz4(parametrising)).placement == "session"
+
+
+def test_charges_longer_than_the_session_are_booked_as_a_job(parametrising):
+    from myrmidon.execution.jobs import existing_jobstore
+
+    booked = _parametrise(parametrising, _jz4(parametrising), walltime_min=60)
+    assert existing_jobstore(parametrising.workspace).get(booked.job_id).meta["kind"] == (
+        "ligand_charges")
+
+
+def _acpype_job_writes_what_it_wrote(spec, outcome):
+    """A booked acpype job answered with what acpype wrote for the molecule (ligand/)."""
+    import shutil
+
+    if "acpype" not in str(spec.argv[0]):
+        return None
+    for written, recorded in ACPYPE_WROTE.items():
+        (Path(spec.cwd) / written).parent.mkdir(exist_ok=True)
+        shutil.copy(recorded, Path(spec.cwd) / written)
+    return 0
+
+
+def test_a_booked_charge_calculation_is_collected_with_the_sessions_checks(parametrising):
+    """What the job wrote is read into the molecule's files, as in the session."""
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    ctx = replace(parametrising, backend=SimulatedBackend(writers=[
+        _acpype_job_writes_what_it_wrote]))
+    booked = _parametrise(ctx, _jz4(ctx), walltime_min=60)
+    done = REGISTRY.call("job_status", ctx, {"job_id": booked.job_id, "wait_seconds": 20})
+    assert {a.role for a in done.artifacts} >= {"itp", "position_restraints"}, done.summary
+
+
+def test_a_preview_of_a_booked_charge_calculation_names_the_charges_that_cost_nothing(
+        parametrising):
+    looked = _parametrise(parametrising, _jz4(parametrising), walltime_min=60, preview=True)
+    assert "LIGAND_CHARGES_BOOKED" in {f.id for f in looked.findings}
+
+
+def test_a_refused_booking_leaves_no_job(parametrising):
+    """A model's booking with no approved mandate is refused, and nothing is submitted."""
+    from myrmidon.execution.jobs import existing_jobstore
+
+    parametrising.person = None
+    refused = _parametrise(parametrising, _jz4(parametrising), walltime_min=60)
+    assert (refused.ok, existing_jobstore(parametrising.workspace)) == (False, None)
