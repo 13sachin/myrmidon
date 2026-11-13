@@ -331,6 +331,20 @@ def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
     return asked
 
 
+def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
+    """One choice per molecule a recorded call prepared for the system, derived from that
+    call (``core/lineage.py::prepared_forms``, ``core/mandate.py::derived_choice``) in place
+    of any the mandate held or the call states: written again, the mandate holds the same
+    single choice, and a proposal cannot replace the form the call prepared."""
+    from myrmidon.core.lineage import prepared_forms
+
+    kept = [p for p in mandate.decisions.proposed if not p.event]
+    derived = [mandates.derived_choice(ev, form, mandate.decisions.yours)
+               for ev, form in prepared_forms(ctx.workspace,
+                                              [f.path for f in mandate.system.files])]
+    mandate.decisions.proposed = [*(p for p in derived if p is not None), *kept]
+
+
 def _protocol_invariants(ctx: ToolContext, mandate: mandates.Mandate) -> list:
     from myrmidon.tools.inputsets import protocol_of
 
@@ -651,6 +665,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         return _unbound([*mandates.lock_findings(mandate), *unresolved])
     facts = mandate_facts(ctx, mandate)
     read = _read_system(mandate, facts)
+    _derived_choices(ctx, mandate)
     asked = _region_charges(ctx, mandate)
     if asked:
         mandate.questions = [*mandate.questions, *asked][:mandates.MAX_QUESTIONS]

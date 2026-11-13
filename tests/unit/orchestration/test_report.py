@@ -359,3 +359,15 @@ def test_a_call_run_under_another_session_envelope_is_a_deviation():
               knowledge_refs=[SessionEnvelope().ref()])
     assert [d["envelope"] for d in other_envelopes([widened, kept], SessionEnvelope())] == [
         "4x20"]
+
+
+def test_the_report_prints_the_choice_as_the_mandate_holds_it():
+    from myrmidon.core.evidence import Reference
+    from myrmidon.core.mandate import Decisions, Mandate, Proposal, proposal_lines
+    from myrmidon.orchestration.report import method_lines
+
+    choice = Proposal(what="the ligand prepared at net charge 0", event="ev-1",
+                      source="neutral at the study's pH", references=[
+                          Reference(kind="source", ref="a paper", claim="its pKa")])
+    lines = method_lines(Mandate(question="q", decisions=Decisions(proposed=[choice])))
+    assert all(f"              {line}" in lines for line in proposal_lines(choice))

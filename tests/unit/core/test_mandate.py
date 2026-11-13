@@ -101,3 +101,24 @@ def test_an_approval_states_its_ceiling_as_the_most_it_allows():
 
     words = cost_words(Cost(ceiling_core_h=50.0), Spend(used=1.5, in_flight=0.0))
     assert re.search(r"at most ([0-9.]+) core-h", words)[1] == "50"
+
+
+def test_a_choice_without_a_basis_says_so_at_approval():
+    proposed = Proposal(what="the ligand prepared at net charge 0", event="ev-1")
+    assert choices(Decisions(proposed=[proposed])) == [
+        "1 choice made for you:", "  the ligand prepared at net charge 0",
+        "    no basis stated"]
+
+
+def test_a_mandate_approved_before_keeps_its_digest():
+    """A mandate written before proposals could carry an event or references
+    (fixtures/mandate/README.md)."""
+    from pathlib import Path
+
+    import yaml
+
+    from myrmidon.core.mandate import compute_digest
+
+    text = (Path(__file__).parents[2] / "fixtures" / "mandate" / "approved_mandate.yaml")
+    mandate = Mandate.model_validate(yaml.safe_load(text.read_text()))
+    assert compute_digest(None, mandate) == mandate.digest

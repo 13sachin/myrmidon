@@ -308,8 +308,9 @@ def test_a_result_states_the_prepared_form_and_its_basis(ligand):
 
     ctx, source = ligand
     made = parametrize_ligand(ctx, _params(ctx, source, basis=Basis(**BASIS)))
-    assert (made.prepared_form, made.basis) == (
-        {"hydrogens": 12, "net_charge": 0, "mode": "add_by_valence", "ph": None}, BASIS)
+    assert made.result.shown() == {
+        "prepared_form": {"molecule": "LIG", "hydrogens": 12, "net_charge": 0,
+                          "mode": "add_by_valence"}, "basis": BASIS}
 
 
 def test_no_basis_where_two_forms_are_possible_is_an_advisory_finding(ligand):
@@ -325,4 +326,4 @@ def test_no_basis_where_two_forms_are_possible_is_an_advisory_finding(ligand):
 
 def test_collected_charges_state_the_basis_they_were_submitted_with(ws_ctx):
     """The basis recorded with a booked charge calculation is the collected result's."""
-    assert _collected(ws_ctx, basis=BASIS).basis == BASIS
+    assert _collected(ws_ctx, basis=BASIS).result.basis.model_dump() == BASIS

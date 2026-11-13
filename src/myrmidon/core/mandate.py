@@ -43,6 +43,7 @@ from pydantic import (
 )
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core.evidence import PreparedForm, Reference
 from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
 from myrmidon.core.observable import Align, AtomFilter, Observable, StateRef, Statistic
 from myrmidon.core.provenance import ProvenanceEvent
@@ -426,7 +427,9 @@ class Decision(_Strict):
 
 
 class Proposal(_Strict):
-    """What the model proposes on the researcher's behalf, with where it comes from."""
+    """What the model proposes on the researcher's behalf, with where it comes from. A
+    choice derived from a recorded call (``derived_choice``) names that call's ``event``;
+    its ``source`` is the basis the call was given and ``references`` what it rests on."""
 
     what: str
     # what the proposal would fix, as a decision would lock it: stage fields by path, or
@@ -435,6 +438,28 @@ class Proposal(_Strict):
     target: str = "*"
     keys: dict[str, Any] = Field(default_factory=dict)
     source: str = ""
+    event: str = Field(default="", description="set by the harness: the recorded call a "
+                       "derived choice comes from, one per molecule a call prepared")
+    references: list[Reference] = Field(default_factory=list)
+
+
+def derived_choice(event: ProvenanceEvent, form: PreparedForm,
+                   yours: list[Decision]) -> Proposal | None:
+    """The choice a recorded call made in preparing a molecule (``form``, its result), as the
+    mandate holds it: the prepared form, the basis the call was given and its references.
+    None when a decision of the researcher's locks the same net charge on that call's tool:
+    the choice is theirs, and that decision states it."""
+    for d in yours:
+        if d.target in (event.tool, "*") and d.keys.get("net_charge") == form.net_charge:
+            return None
+    how = f"hydrogens {form.mode}" + (f" at pH {form.ph:g}" if form.ph is not None else "")
+    keys = {"net_charge": form.net_charge, "hydrogens": form.mode,
+            **({"ph": form.ph} if form.ph is not None else {})}
+    return Proposal(
+        what=f"{form.molecule} prepared with {form.hydrogens} hydrogens at net charge "
+        f"{form.net_charge:+d} ({how})", target=event.tool, keys=keys,
+        source=form.basis.says if form.basis else "", event=event.event_id,
+        references=list(form.basis.references) if form.basis else [])
 
 
 class Decisions(_Strict):
@@ -458,7 +483,24 @@ def choices(decisions: Decisions) -> list[str]:
         return []
     n = len(ordered)
     return [f"{n} choice{'' if n == 1 else 's'} made for you:"] + [
-        f"  {p.what}" + (f"  ({p.source})" if p.source else "") for p in ordered]
+        line for p in ordered for line in proposal_lines(p)]
+
+
+#: how a reference of each kind is shown: checked to exist in the study, or as stated
+_AS = {"event": "resolved", "file": "resolved", "source": "as cited",
+       "researcher": "the researcher's words, as the model reports them"}
+
+
+def proposal_lines(p: Proposal, indent: str = "  ") -> list[str]:
+    """One proposal as an approval shows it: its words and its source; a choice derived from
+    a recorded call with its basis, or the words "no basis stated", and each reference it
+    rests on, as resolved in the study or as cited."""
+    if not p.event:
+        return [f"{indent}{p.what}" + (f"  ({p.source})" if p.source else "")]
+    return [f"{indent}{p.what}",
+            f"{indent}  basis: {p.source}" if p.source else f"{indent}  no basis stated",
+            *(f"{indent}  rests on {r.kind} {r.ref} ({_AS[r.kind]}): {r.claim}"
+              for r in p.references)]
 
 
 class Deliverable(_Strict):
@@ -1174,10 +1216,11 @@ def render(mandate: Mandate, spent: Spend | None = None,
     if detail:
         lines.append(pad + "proposed" + ("" if proposed else "   (none)"))
         for p in proposed:
-            source = f"  ({p.source})" if p.source else ""
+            source = f"  ({p.source})" if p.source and not p.event else ""
             said = "".join(x for x in (f"  →  would lock {_keys(p.locks)}" if p.locks else "",
                                        f"  →  {_keys(p.keys)}" if p.keys else ""))
             lines.append(f"{pad}  {p.what}{said}{_on(p.target)}{source}")
+            lines += [pad + line for line in proposal_lines(p)[1:]]
     else:
         lines += [pad + line for line in choices(mandate.decisions)] or [
             pad + "no choices made for you"]

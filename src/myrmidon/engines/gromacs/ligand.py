@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.evidence import PreparedForm
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
@@ -648,12 +649,10 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     define = f"POSRES_{name.upper()}"
     fc = facts["restraint_fc"]
     basis = facts.get("basis")
-    prepared = {"hydrogens": len(atoms) - len(heavy), "net_charge": facts["net_charge"],
-                "mode": facts["hydrogens"], "ph": facts.get("ph")}
     base = dict(molecule=name, n_atoms=len(atoms), hydrogens_added=added, net_charge=total,
                 charge_method=method, atom_types=facts["atom_types"], atomtypes=atomtypes,
                 sqm_completed=completed, restrained_atoms=len(restrained),
-                restraint_fc=fc, command=argv, prepared_form=prepared, basis=basis)
+                restraint_fc=fc, command=argv)
     findings: list[Finding] = []
     if abs(total - facts["net_charge"]) > 1e-3:
         findings.append(Precondition(
@@ -707,6 +706,9 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
                    ArtifactRef.from_path(restraints, "position_restraints", root=root)],
         restraints_define=define,
         findings=[*differs, *(Finding.read(f) for f in facts.get("advisory", []))],
+        result=PreparedForm(molecule=name, hydrogens=len(atoms) - len(heavy),
+                            net_charge=facts["net_charge"], mode=facts["hydrogens"],
+                            ph=facts.get("ph"), basis=basis),
         **base,
     )
 

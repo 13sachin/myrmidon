@@ -168,7 +168,7 @@ def test_a_refused_booking_leaves_no_job(parametrising):
 
 def test_a_call_without_a_basis_is_valid(parametrising):
     made = _parametrise(parametrising, _jz4(parametrising))
-    assert (made.ok, made.basis) == (True, None)
+    assert (made.ok, made.result.basis) == (True, None)
 
 
 def test_a_reference_to_an_event_the_study_does_not_hold_is_refused(parametrising):

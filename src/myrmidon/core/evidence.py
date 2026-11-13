@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from myrmidon.core.observation import Result
 from myrmidon.core.validation import Precondition
 from myrmidon.core.workspace import Workspace
 
@@ -37,6 +38,27 @@ class Basis(BaseModel):
 
     says: str = Field(description="why this choice, one sentence")
     references: list[Reference] = Field(default_factory=list)
+
+
+class PreparedForm(Result):
+    """The form of a molecule a call prepared, and the basis the call was given: what a
+    mandate derives its choice from, read back from the ledger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    result_type: Literal["prepared_form"] = "prepared_form"
+    molecule: str
+    hydrogens: int
+    net_charge: int
+    #: how its hydrogens were given: as the call's parameter names it
+    mode: str
+    ph: float | None = None
+    basis: Basis | None = None
+
+    def shown(self) -> dict:
+        form = self.model_dump(mode="json", exclude={"result_type", "basis"}, exclude_none=True)
+        return {"prepared_form": form,
+                "basis": self.basis.model_dump() if self.basis else "no basis stated"}
 
 
 def resolves(reference: Reference, workspace: Workspace) -> bool | None:

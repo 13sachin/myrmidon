@@ -249,10 +249,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     s["results"] = table if mandate.deliverables else ["(the mandate names no deliverables)"]
     values += found
     s["stages"], stages = stage_rows(mandate, staged, segments)
-    rendered = mandates.render(mandate).split("\n")
-    start = next(i for i, line in enumerate(rendered) if line.startswith("SYSTEM"))
-    end = next(i for i, line in enumerate(rendered) if line.startswith("DECISIONS"))
-    s["methods"] = ["```", *rendered[start:end - 1], "```"]
+    s["methods"] = ["```", *method_lines(mandate), "```"]
 
     deviations, raw = departures(mandate, events, staged, signed, since, held,
                                  ran={name for ev in events if ev.event_id in lin.completed
@@ -285,6 +282,18 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "deliverables": delivered, "stages": stages,
               "refused_or_failed_calls": raw, "deviations": deviations}
     return s, values, record
+
+
+def method_lines(mandate) -> list[str]:
+    """The system, the method and the decisions as the approval rendered them: the
+    researcher's in their words, and each choice made for them with its basis and what it
+    rests on, as the mandate holds it."""
+    from myrmidon.core import mandate as mandates
+
+    rendered = mandates.render(mandate).split("\n")
+    start = next(i for i, line in enumerate(rendered) if line.startswith("SYSTEM"))
+    end = next(i for i, line in enumerate(rendered) if line.startswith("DELIVERABLES"))
+    return rendered[start:end - 1]
 
 
 def stage_rows(mandate, staged, segments: dict[str, list]) -> tuple[list[str], list[dict]]:

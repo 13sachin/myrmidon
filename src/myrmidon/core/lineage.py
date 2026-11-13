@@ -241,6 +241,42 @@ def written_with(ws, path, role: str) -> str | None:
     return None
 
 
+def prepared_forms(ws, paths) -> list[tuple[object, object]]:
+    """Each recorded call in the descent of these files whose result states the form of a
+    molecule it prepared (``core/evidence.py::PreparedForm``), with that result: the call
+    that wrote a file's bytes, else those its inputs came from, nearest first; a booked job
+    is its submission, its result the collection's. One entry per call, in the order met;
+    empty for files no recorded call prepared (the researcher's own topology)."""
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.evidence import PreparedForm
+
+    lin = lineage(ws)
+    collected = {}
+    for ev in ws.ledger.events():
+        for ref in ev.knowledge_refs if ev.ok else ():
+            if ref.startswith(COLLECTS) and isinstance(ev.result, PreparedForm):
+                collected[ref[len(COLLECTS):]] = ev.result
+    frontier, seen, found = [], set(), {}
+    for path in paths:
+        try:
+            frontier.append(sha256_cached(ws.resolve(path)))
+        except OSError:
+            continue
+    while frontier:
+        sha = frontier.pop(0)
+        if sha in seen:
+            continue
+        seen.add(sha)
+        for ev in lin.writers.get(sha, ())[-1:]:
+            form = ev.result if isinstance(ev.result, PreparedForm) \
+                else collected.get(ev.event_id)
+            if form is not None:
+                found.setdefault(ev.event_id, (ev, form))
+                continue
+            frontier += [inp.sha256 for inp in ev.inputs]
+    return list(found.values())
+
+
 def lineage(ws) -> Lineage:
     """The study's ledger read for descent, with the kinds the engines declared."""
     from myrmidon.core.contracts import IDENTITY, parameter_kinds

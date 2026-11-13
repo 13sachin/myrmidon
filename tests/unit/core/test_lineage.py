@@ -208,3 +208,26 @@ def test_a_file_edited_since_its_call_has_nothing_written_with_it(parametrised):
     ws, run = parametrised
     (run / "mol.itp").write_text("[ moleculetype ]\nMOL 3\n; edited\n")
     assert written_with(ws, run / "mol.itp", "position_restraints") is None
+
+
+def test_a_booked_preparation_is_found_through_its_collection(ws_ctx):
+    """A system molecule built from what a collected charge job wrote: its preparation is
+    the submission, its prepared form the collection's result."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.evidence import PreparedForm
+    from myrmidon.core.lineage import COLLECTS, prepared_forms
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    run, built = ws.stage("ligand"), ws.stage("build")
+    (run / "mol.itp").write_text("[ moleculetype ]\nMOL 3\n")
+    (built / "MOL.itp").write_text("[ moleculetype ]\nMOL 3\n; its own atom types apart\n")
+    made = ArtifactRef.from_path(run / "mol.itp", "itp", root=ws.root)
+    submitted = ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize"))
+    ws.ledger.append(ProvenanceEvent(
+        tool="job_status", outputs=[made], knowledge_refs=[f"{COLLECTS}{submitted}"],
+        result=PreparedForm(molecule="MOL", hydrogens=8, net_charge=0, mode="present")))
+    ws.ledger.append(ProvenanceEvent(tool="system_build", inputs=[made], outputs=[
+        ArtifactRef.from_path(built / "MOL.itp", "itp", root=ws.root)]))
+    assert [ev.event_id for ev, _ in prepared_forms(ws, [ws.relpath(built / "MOL.itp")])] == [
+        submitted]

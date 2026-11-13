@@ -1,0 +1,44 @@
+schema: 3
+question: How does the ligand sit in its pocket over 1 ns at 300 K?
+system:
+  description: ''
+  files: []
+method:
+  protocol: ''
+  stages:
+  - name: em
+    kind: minimize
+    regime: mm
+    restraints: []
+  - name: md
+    kind: dynamics
+    regime: mm
+    ensemble: NPT
+    temperature_k: 300.0
+    pressure_bar: 1.0
+    duration_ps: 1000.0
+    restraints: []
+decisions:
+  yours:
+  - said: 300 K
+    locks:
+      '*.temperature_k': 300
+    target: '*'
+  proposed:
+  - what: the ligand at net charge +1, as the dictionary's reference form
+    target: ligand_parametrize
+    keys:
+      net_charge: 1
+    source: wwPDB Chemical Component Dictionary
+deliverables: []
+cost:
+  estimate_core_h: 4.0
+  ceiling_core_h: 20.0
+recovery:
+  reruns: 1
+  model_fixes: 2
+status: ready
+questions: []
+revision: 1
+reason: ''
+digest: ad6e28fa3a68422044abe01f6de5f7452ac921c74abbc7ae5afa2d00efb50254

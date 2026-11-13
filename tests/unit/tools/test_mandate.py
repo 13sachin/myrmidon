@@ -518,3 +518,56 @@ def test_a_lock_on_the_spin_does_not_settle_an_open_charge(ws_ctx):
     settled = REGISTRY.call("mandate_write", ws_ctx, {**call, "decisions_yours": [charge]})
     assert settled.status == "ready", settled.summary
 
+
+
+def _parametrised(ctx, path="01_input/jz4.itp", **form) -> str:
+    """The ledger event of a parametrisation that wrote the molecule file ``path`` and
+    states the form it prepared."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.evidence import PreparedForm
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ctx.workspace
+    return ws.ledger.append(ProvenanceEvent(
+        tool="ligand_parametrize", outputs=[ArtifactRef.from_path(ws.resolve(path), "itp",
+                                                                  root=ws.root)],
+        result=PreparedForm(**{"molecule": "JZ4", "hydrogens": 12, "net_charge": 0,
+                               "mode": "add_by_valence", **form})))
+
+
+def _derived(study) -> list:
+    return [p for p in _held(study).decisions.proposed if p.event]
+
+
+def test_a_parametrised_ligand_yields_one_derived_choice(included):
+    made = _parametrised(included[0])
+    _write(included)
+    assert [p.event for p in _derived(included)] == [made]
+
+
+def test_writing_the_mandate_again_keeps_one_choice(included):
+    _parametrised(included[0])
+    _write(included)
+    _write(included, revise=True)
+    assert len(_derived(included)) == 1
+
+
+def test_a_model_proposal_cannot_replace_the_derived_form(included):
+    made = _parametrised(included[0])
+    _write(included, decisions_proposed=[{
+        "what": "JZ4 as the dictionary's +1 form", "event": made,
+        "target": "ligand_parametrize", "keys": {"net_charge": 1}}])
+    assert [p.keys["net_charge"] for p in _derived(included)] == [0]
+
+
+def test_a_charge_the_researcher_locked_is_shown_as_theirs(included):
+    _parametrised(included[0])
+    _write(included, decisions_yours=[*LOCKS, {"said": "JZ4 is neutral here",
+                                               "target": "ligand_parametrize",
+                                               "keys": {"net_charge": 0}}])
+    assert _derived(included) == []
+
+
+def test_a_molecule_no_call_wrote_has_no_derived_choice(included):
+    _write(included)
+    assert _derived(included) == []
