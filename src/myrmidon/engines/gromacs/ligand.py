@@ -245,9 +245,8 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
                 id="LIGAND_ODD_ELECTRONS",
                 message=f"{h} hydrogens and net charge {params.net_charge} leave "
                 f"{z - params.net_charge} electrons, an odd number",
-                means="the hydrogens and the charge describe a radical; with these "
-                f"hydrogens a closed shell has net charge {params.net_charge - 1} or "
-                f"{params.net_charge + 1}",
+                means="the hydrogens and the charge describe a radical; "
+                + closed_shell(h, z, params.net_charge),
                 suggestion="state the net charge of the protonation the hydrogens give, or "
                 "another protonation", needs=["net_charge", "hydrogens"]), *differs])
 

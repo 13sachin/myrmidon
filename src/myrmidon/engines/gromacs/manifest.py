@@ -155,7 +155,7 @@ def _stem_groups(closure: Closure, comps: list[Component], taken: set[str]
         if not found or ".ff" in path.parent.name:
             continue
         mols = _defined_molecules(path.read_text(errors="replace"))
-        if len(mols) != 1 or mols[0].lower() in path.stem.lower():
+        if len(mols) != 1 or mols[0].lower() in re.split(r"[_\-.]", path.stem.lower()):
             continue  # a file named for its molecule says nothing its name does not
         ids = [c.id for c in comps if c.molecule == mols[0]]
         if ids and path.stem not in taken | set(out):

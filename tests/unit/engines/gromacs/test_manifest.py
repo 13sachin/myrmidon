@@ -193,3 +193,14 @@ def test_an_index_group_named_like_a_group_of_the_system_does_not_shadow_it(two_
     made = _indexed(two_acetones, engine, "[ acetone ]\n2 4\n")
     assert (made.groups["acetone"], "acetone" in made.index_groups, len(made.findings)) == (
         ["ACT#1", "ACT#2"], False, 1)
+
+
+def test_an_included_file_named_for_its_molecule_adds_no_group(two_acetones, engine):
+    """A file whose name is its molecule's (act.itp defining ACT) names nothing new."""
+    ctx, files = two_acetones
+    stage = files["topology"].parent
+    (stage / "acetone.itp").rename(stage / "ACT_GMX.itp")
+    top = files["topology"]
+    top.write_text(top.read_text().replace('"acetone.itp"', '"ACT_GMX.itp"'))
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    assert "ACT_GMX" not in system_manifest(ctx, files).groups
