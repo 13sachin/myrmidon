@@ -1,8 +1,9 @@
 """Compute accounting: the number every submission must show before it runs.
 
 Estimates are walltime upper bounds — what the scheduler *may* charge — so a
-gate can put the number to the researcher before the job exists. Actual usage comes from
-the backend (``ExecutionBackend.usage``) once the job finishes.
+gate can put the number to the researcher before the job exists. An ended job is billed the
+same way for the time it ran (``ExecutionBackend.elapsed_s``), in
+``execution/jobs.py::billed_core_h``.
 """
 
 from __future__ import annotations
@@ -25,12 +26,15 @@ def cores_booked(resources: Resources, compute: ComputeDefaults) -> int:
     return requested
 
 
-def estimate_core_h(resources: Resources, compute: ComputeDefaults) -> float:
-    """What the booking is billed: cores booked × walltime, at the partition's rate per
-    core-hour (``config.PartitionCompute``, read from the scheduler by ``init``)."""
+def estimate_core_h(resources: Resources, compute: ComputeDefaults,
+                    minutes: float | None = None) -> float:
+    """What the booking is billed: cores booked × walltime (or the ``minutes`` it ran), at
+    the partition's rate per core-hour (``config.PartitionCompute``, read from the scheduler
+    by ``init``)."""
     _, node = compute.billing(resources.partition)
     rate = node.billed_per_node_h / node.cores_per_node
-    return round(cores_booked(resources, compute) * rate * resources.walltime_min / 60.0, 3)
+    minutes = resources.walltime_min if minutes is None else minutes
+    return round(cores_booked(resources, compute) * rate * minutes / 60.0, 3)
 
 
 def describe_booking(resources: Resources, compute: ComputeDefaults) -> str:
@@ -44,15 +48,16 @@ def describe_booking(resources: Resources, compute: ComputeDefaults) -> str:
             + (f" at {rate:g} per core-hour" if rate != 1 else ""))
 
 
-def spec_core_h(spec: JobSpec, compute: ComputeDefaults) -> float:
-    """Estimate for a whole JobSpec, including MiMiC coupled programs."""
+def spec_core_h(spec: JobSpec, compute: ComputeDefaults, minutes: float | None = None) -> float:
+    """What a whole JobSpec is billed, its coupled programs' ranks included: for its
+    walltime, or for the ``minutes`` it ran."""
     res = spec.resources
     ranks = spec.mpi_ranks or 0
     for cc in spec.coupled or []:
         ranks += cc.mpi_ranks or 0
     if ranks > res.ntasks:
         res = res.model_copy(update={"ntasks": ranks})
-    return estimate_core_h(res, compute)
+    return estimate_core_h(res, compute, minutes)
 
 
 def fit_warning(

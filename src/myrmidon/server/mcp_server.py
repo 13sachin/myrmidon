@@ -33,10 +33,8 @@ def build_backend(config: MyrmidonConfig):
     if config.backend == "slurm":
         from myrmidon.execution.slurm import SlurmBackend
 
-        compute = config.compute
         return SlurmBackend(
             config.slurm,
-            cores_per_node=compute.cores_per_node if compute.node_exclusive else None,
             env_script=str(config.env_script) if config.env_script else None,
         )
     return LocalBackend(mpirun=config.mpirun_bin)

@@ -18,7 +18,7 @@ from myrmidon.core.manifest import SelectionDefinition
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.tool import REGISTRY, ToolContext, books, tool
 from myrmidon.core.validation import Finding
-from myrmidon.execution.jobs import booked_under_mandates
+from myrmidon.execution.jobs import spent_under_mandates
 from myrmidon.observables.registry import OBSERVABLES, property_named
 
 #: what the turn does after a ready mandate, in every client
@@ -234,8 +234,10 @@ def _selection_files(ws, stated: set[str]) -> list[mandates.SystemFile]:
             if kind in wrote and kind not in stated]
 
 
-def _spent(ws) -> float:
-    return booked_under_mandates(ws, mandates.approved_digests(ws))
+def _spent(ctx: ToolContext) -> mandates.Spend:
+    ws = ctx.workspace
+    return spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
+                                ctx.config.compute)
 
 
 def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = None):
@@ -426,14 +428,15 @@ def _unbound(said: list[str]) -> Observation:
 def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Observation:
     ws = ctx.workspace
     held = mandates.holding(ws)
-    spent = _spent(ws)
+    spent = _spent(ctx)
     comp = compiled(ctx, mandate)
     return Observation(
         ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
         digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
         estimate_core_h=mandate.cost.estimate_core_h,
         stage_prices={name: p.model_dump() for name, p in comp.prices.items()},
-        ceiling_core_h=mandate.cost.ceiling_core_h, spent_core_h=spent,
+        ceiling_core_h=mandate.cost.ceiling_core_h, spent_core_h=spent.total,
+        used_core_h=spent.used, in_flight_core_h=spent.in_flight,
         approved=held is not None and held.digest == mandate.digest,
         why_not=mandates.why_not_holding(ws),
         text=mandates.render(mandate, spent, compiled=comp.lines, priced=comp.priced,
@@ -698,7 +701,7 @@ class MandateShowParams(BaseModel):
 @tool(
     "mandate_show",
     description="The study's mandate as the researcher reads it, whether an approval of it "
-    "holds, and what its jobs have booked against the ceiling.",
+    "holds, and what its jobs used and hold in flight against the ceiling.",
     tags={"mandate"},
     navigation=True,
 )
@@ -710,7 +713,8 @@ def mandate_show(ctx: ToolContext, params: MandateShowParams) -> Observation:
     obs = _observe(ctx, mandate, "")
     obs.summary = (f"mandate revision {mandate.revision}, "
                    + ("approved" if obs.approved else f"not approved: {obs.why_not}")
-                   + f"; {obs.spent_core_h:g} of {obs.ceiling_core_h:g} core-h booked")
+                   + f"; {obs.used_core_h:g} core-h used, {obs.in_flight_core_h:g} in flight, "
+                   f"of {obs.ceiling_core_h:g}")
     obs.kind = "observe"
     return obs
 

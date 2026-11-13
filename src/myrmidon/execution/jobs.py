@@ -7,7 +7,9 @@ import uuid
 from pathlib import Path
 from typing import NamedTuple
 
+from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.mandate import Spend
 from myrmidon.core.provenance import CALL_INPUTS
 from myrmidon.core.tool import ToolContext
 from myrmidon.execution.accounting import spec_core_h
@@ -92,11 +94,40 @@ def refresh(ctx: ToolContext, job_id: str) -> tuple[JobRecord, JobState, int | N
     return record, status.state, status.exit_code, changed
 
 
-def booked_under_mandates(workspace, digests: set[str]) -> float:
-    """Core-hours booked by the study's jobs submitted under any of these mandates: their
-    estimates, the upper bound the scheduler may charge."""
+def billed_core_h(store: JobStore, record: JobRecord, backend,
+                  compute: ComputeDefaults) -> float | None:
+    """What an ended job was billed: the seconds it ran, as its backend accounts them,
+    priced as its booking was (the cores its partition bills, whole nodes where it allocates
+    them, at the partition's rate). Recorded on the job once known, so the backend is asked
+    once. None while the job is in flight, or its backend (None: not asked) does not know."""
+    if record.meta.get("core_h_billed") is not None:
+        return float(record.meta["core_h_billed"])
+    if not record.state.terminal or backend is None:
+        return None
+    elapsed = booked_on(backend, record).elapsed_s(record.handle, record.spec)
+    if elapsed is None:
+        return None
+    billed = spec_core_h(record.spec, compute, minutes=elapsed / 60.0)
+    store.set_meta(record.job_id, core_h_billed=billed)
+    return billed
+
+
+def spent_under_mandates(workspace, digests: set[str], backend,
+                         compute: ComputeDefaults) -> Spend:
+    """What the study's jobs submitted under any of these mandates hold against a ceiling:
+    an ended job what it was billed, else its booking (the most the scheduler may bill),
+    used; a job in flight its booking."""
     store = existing_jobstore(workspace)
     if store is None or not digests:
-        return 0.0
-    return round(sum(float(rec.meta.get("core_h_estimate") or 0.0) for rec in store.list()
-                     if rec.meta.get("mandate") in digests), 3)
+        return Spend()
+    used = in_flight = 0.0
+    for rec in store.list():
+        if rec.meta.get("mandate") not in digests:
+            continue
+        booking = float(rec.meta.get("core_h_estimate") or 0.0)
+        if not rec.state.terminal:
+            in_flight += booking
+            continue
+        billed = billed_core_h(store, rec, backend, compute)
+        used += booking if billed is None else billed
+    return Spend(used=round(used, 3), in_flight=round(in_flight, 3))

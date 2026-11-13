@@ -45,9 +45,8 @@ interface ApprovalView {
   study: string;
   digest: string;
   question: string;
-  estimate?: string;
+  cost: string;
   ceiling_core_h: number;
-  spent_core_h?: number;
   revision?: number;
   blocked?: string;
   approved?: boolean;
@@ -105,10 +104,8 @@ function run(argv: string[], cwd: string, timeout = 120_000): { status: number; 
 /** What the dialog itself shows: a few lines a terminal of any height holds, with the
  *  full mandate already in the transcript above it. */
 function dialogText(view: ApprovalView): string {
-  const estimate = view.estimate ? `${view.estimate}; ` : "";
-  const spent = view.spent_core_h ? `, ${view.spent_core_h} already booked` : "";
   return [view.question, "",
-    `cost      ${estimate}at most ${view.ceiling_core_h} core-h${spent}`,
+    `cost      ${view.cost}`,
     `revision  ${view.revision}`,
     `digest    ${view.digest.slice(0, 12)} — the approval is recorded against this`].join("\n");
 }

@@ -17,7 +17,7 @@ from myrmidon.core.observation import JobTally, Observation, ToolTally
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.accounting import spec_core_h
-from myrmidon.execution.jobs import booked_on, existing_jobstore
+from myrmidon.execution.jobs import billed_core_h, existing_jobstore
 
 #: the calls that open a session's work in a study; the default window starts at the last
 _SESSION_OPENERS = {"study_create", "study_open"}
@@ -129,9 +129,8 @@ def summarize(
             est = rec.meta.get("core_h_estimate")
             if est is None and compute is not None:
                 est = spec_core_h(rec.spec, compute)
-            actual = None
-            if poll_usage and backend is not None and rec.state.terminal:
-                actual = booked_on(backend, rec).usage(rec.handle, rec.spec)
+            actual = (billed_core_h(store, rec, backend if poll_usage else None, compute)
+                      if compute is not None else None)
             if actual is not None:
                 core_h_actual += actual
                 any_actual = True

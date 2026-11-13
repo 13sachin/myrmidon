@@ -111,9 +111,10 @@ class ExecutionBackend(ABC):
     def cancel(self, handle: str, spec: JobSpec) -> None:
         """Best-effort cancellation."""
 
-    def usage(self, handle: str, spec: JobSpec) -> float | None:
-        """Core-hours actually consumed by a finished job, if the backend can
-        tell (SLURM accounting; local: elapsed × cores). None when unknown."""
+    def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
+        """The seconds an ended job ran, as the backend accounts it (SLURM's accounting; local:
+        from its start to its exit). None while the backend does not know. What that time
+        is billed is `execution/jobs.py::billed_core_h`'s."""
         return None
 
     # -- chained submission (optional capability) --------------------------

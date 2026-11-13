@@ -53,10 +53,23 @@ def test_a_cancelled_job_never_lands(tmp_path):
     assert _states(backend, handle, spec, 2) == [JobState.CANCELLED, JobState.CANCELLED]
 
 
-def test_a_simulated_job_books_no_compute(tmp_path):
+# (the outcome stated, the seconds the job ran): none unless told, its walltime when the
+# scheduler stopped it
+@pytest.mark.parametrize("outcome,elapsed_s", [(Completed(), 0.0),
+                                               (Completed(elapsed_s=18), 18.0),
+                                               (TimedOut(0.5), 3600.0)])
+def test_a_landed_job_ran_the_seconds_its_outcome_states(tmp_path, outcome, elapsed_s):
+    backend = SimulatedBackend(lambda spec: outcome, writers=[_wrote])
+    spec = _job(tmp_path)
+    handle = backend.submit(spec)
+    _states(backend, handle, spec, 2)
+    assert backend.elapsed_s(handle, spec) == elapsed_s
+
+
+def test_a_job_that_has_not_landed_has_no_elapsed_time(tmp_path):
     backend = SimulatedBackend(writers=[_wrote])
     spec = _job(tmp_path)
-    assert backend.usage(backend.submit(spec), spec) == 0.0
+    assert backend.elapsed_s(backend.submit(spec), spec) is None
 
 
 def test_a_job_no_engine_here_writes_is_said_when_it_lands(tmp_path):

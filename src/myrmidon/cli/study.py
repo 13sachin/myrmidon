@@ -75,7 +75,7 @@ def plan_show(
     """The study's mandate as the researcher approved it, with what its jobs booked, then
     the trace: every call the ledger records, with its outcome, its files and its job."""
     from myrmidon.core import mandate as mandates
-    from myrmidon.execution.jobs import booked_under_mandates
+    from myrmidon.execution.jobs import spent_under_mandates
     from myrmidon.orchestration.report import trace_lines
 
     ctx = tool_context(workspace)
@@ -87,9 +87,10 @@ def plan_show(
         from myrmidon.tools.mandate import compiled
 
         comp = compiled(ctx, mandate)
-        typer.echo(mandates.render(mandate,
-                                   booked_under_mandates(ws, mandates.approved_digests(ws)),
-                                   comp.lines, comp.priced, comp.measured, detail=detail,
+        spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
+                                     ctx.config.compute)
+        typer.echo(mandates.render(mandate, spent, comp.lines, comp.priced, comp.measured,
+                                   detail=detail,
                                    core_h={n: p.core_h for n, p in comp.prices.items()},
                                    sampled=comp.sampled_words()))
     typer.echo("")

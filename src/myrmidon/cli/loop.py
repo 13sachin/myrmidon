@@ -65,11 +65,12 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
 
     import myrmidon
     from myrmidon.core import mandate as mandates
-    from myrmidon.execution.jobs import booked_under_mandates
+    from myrmidon.execution.jobs import spent_under_mandates
 
     ws = ctx.workspace
     mandate = mandates.read_mandate(ws)
-    spent = booked_under_mandates(ws, mandates.approved_digests(ws))
+    spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
+                                 ctx.config.compute)
     from myrmidon.tools.mandate import compiled
 
     comp = compiled(ctx, mandate) if mandate is not None else None

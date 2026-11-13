@@ -296,12 +296,13 @@ def compose(ctx, mandate, waking: list[Failure], unseen: list[str],
     """The wake's prompt, from the study alone: the mandate, what ended since the last
     turn, and for a failure its log's last lines and what its engine says of its text
     inputs."""
-    from myrmidon.execution.jobs import booked_under_mandates
+    from myrmidon.execution.jobs import spent_under_mandates
 
     ws = ctx.workspace
     events = list(ws.ledger.events())
     by_id = {e.event_id: e for e in events}
-    spent = booked_under_mandates(ws, mandates.approved_digests(ws))
+    spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
+                                 ctx.config.compute)
     lines = [
         f"You are carrying on the study at {ws.root} unattended; it is open. No person is "
         "present: what its approved mandate does not grant — a bigger ceiling, a different "

@@ -80,13 +80,9 @@ def _dialog_text(view: dict) -> str:
     """What the researcher is asked: a dozen lines a terminal of any height holds, with
     the full mandate already above it."""
     digest = str(view.get("digest", ""))
-    estimate = str(view.get("estimate") or "")
     return "\n".join([
         str(view.get("question", "")), "",
-        f"cost       {estimate + '; ' if estimate else ''}"
-        f"at most {view.get('ceiling_core_h', 0):g} core-h"
-        + (f", {view.get('spent_core_h'):g} already booked" if view.get("spent_core_h")
-           else ""),
+        f"cost       {view.get('cost', '')}",
         f"revision   {view.get('revision')}", "",
         f"digest     {digest[:12]}",
         f"To approve, type `/approve yes` (or `/approve {digest[:12]}`).",

@@ -210,7 +210,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     from myrmidon.core import mandate as mandates
     from myrmidon.core.lineage import lineage, stage_segments
     from myrmidon.core.observation import ReportValue
-    from myrmidon.execution.jobs import booked_under_mandates, existing_jobstore
+    from myrmidon.execution.jobs import existing_jobstore, spent_under_mandates
 
     ws = ctx.workspace
     events = list(ws.ledger.events())
@@ -262,11 +262,13 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
                        or ["none: every stage ran as approved"])
     values += [ReportValue(step=f"stage:{d['stage']}", label="never ran", value=True,
                            event="", file="") for d in deviations if d["kind"] == "never_ran"]
-    booked = booked_under_mandates(ws, digests)
+    booked = round(sum(float(rec.meta.get("core_h_estimate") or 0.0) for rec in runs), 3)
+    spent = spent_under_mandates(ws, digests, ctx.backend, ctx.config.compute)
     s["record"] = [
         f"- revision {mandate.revision}, digest {mandate.digest[:12]}, "
         + (f"approved by {held.approver} (event {held.event_id})" if held else "NOT approved"),
-        f"- core-hours booked: {_fmt(booked)} of the ceiling's "
+        f"- core-hours: {_fmt(booked)} booked; {_fmt(spent.used)} used, "
+        f"{_fmt(spent.in_flight)} in flight, of the ceiling's "
         f"{_fmt(mandate.cost.ceiling_core_h)}",
         *(f"- {stage} wrote: " + ", ".join(f"{role} `{path}`" for role, path in files.items())
           for stage, files in key_outputs(events, staged).items()),
@@ -276,7 +278,9 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     record = {"question": mandate.question, "mandate_digest": mandate.digest,
               "revision": mandate.revision,
               "approval_event": held.event_id if held is not None else "",
-              "core_h_booked": booked, "core_h_ceiling": mandate.cost.ceiling_core_h,
+              "core_h_booked": booked, "core_h_used": spent.used,
+              "core_h_in_flight": spent.in_flight,
+              "core_h_ceiling": mandate.cost.ceiling_core_h,
               "synthetic": any(rec.backend == SIMULATED for rec in runs),
               "deliverables": delivered, "stages": stages,
               "refused_or_failed_calls": raw, "deviations": deviations}

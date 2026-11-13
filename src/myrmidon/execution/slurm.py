@@ -57,7 +57,6 @@ class SlurmBackend(ExecutionBackend):
         sacct: str = "sacct",
         scancel: str = "scancel",
         use_srun: bool = True,
-        cores_per_node: int | None = None,
         env_script: str | None = None,
     ):
         self.defaults = defaults or SlurmDefaults()
@@ -68,10 +67,6 @@ class SlurmBackend(ExecutionBackend):
         self.sacct = sacct
         self.scancel = scancel
         self.use_srun = use_srun
-        # Node-exclusive sites bill nodes × cores_per_node, while sacct's AllocCPUS
-        # counts hardware threads (twice the cores on a hyperthreaded node) — set this to
-        # account the way the site does.
-        self.cores_per_node = cores_per_node
 
     # -- script rendering -------------------------------------------------
     def render_script(self, spec: JobSpec, job_name: str) -> str:
@@ -284,9 +279,8 @@ class SlurmBackend(ExecutionBackend):
             [self.scancel, handle], capture_output=True, text=True, timeout=60
         )
 
-    def usage(self, handle: str, spec: JobSpec) -> float | None:
-        """Core-hours from sacct: AllocNodes × cores_per_node × ElapsedRaw on
-        node-exclusive sites, else AllocCPUS × ElapsedRaw."""
+    def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
+        """The job's ElapsedRaw from sacct; None while accounting holds no line for it."""
         try:
             sacct = subprocess.run(  # noqa: S603
                 [self.sacct, "-j", handle, "-n", "-X", "-P",
@@ -297,7 +291,7 @@ class SlurmBackend(ExecutionBackend):
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
-        return sacct_core_hours(sacct.stdout, self.cores_per_node)
+        return sacct_elapsed_s(sacct.stdout)
 
 
 def submitted_job_id(stdout: str) -> str | None:
@@ -330,14 +324,12 @@ def sacct_status(stdout: str) -> JobStatus | None:
     return None
 
 
-def sacct_core_hours(stdout: str, cores_per_node: int | None) -> float | None:
-    """Core-hours from ``sacct -o AllocNodes,AllocCPUS,ElapsedRaw -P``: whole nodes on a
-    node-exclusive site (``cores_per_node``), else the CPUs allocated."""
+def sacct_elapsed_s(stdout: str) -> float | None:
+    """The seconds a job ran, from ``sacct -o AllocNodes,AllocCPUS,ElapsedRaw -P``; None
+    when accounting holds no line for it yet."""
     for line in stdout.strip().splitlines():
         fields = line.strip().split("|")
         if len(fields) < 3 or not all(f.isdigit() for f in fields[:3]):
             continue
-        nodes, cpus, elapsed = (int(f) for f in fields[:3])
-        cores = nodes * cores_per_node if cores_per_node else cpus
-        return round(cores * elapsed / 3600.0, 3)
+        return float(fields[2])
     return None

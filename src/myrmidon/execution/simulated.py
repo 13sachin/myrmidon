@@ -8,9 +8,9 @@ collectors read, marked synthetic, the receipt records how it ended, and the job
 outcome's state from then on. The state lives beside the job (``.<handle>.simulated.json`` in
 its directory), so a later session polls the same job as it would a scheduler's.
 
-    submit ──► recorded, nothing runs
-    poll   ──► RUNNING once ──► the outcome lands ──► COMPLETED / FAILED / TIMEOUT
-    usage  ──► 0.0 core-h: nothing was booked
+    submit  ──► recorded, nothing runs
+    poll    ──► RUNNING once ──► the outcome lands ──► COMPLETED / FAILED / TIMEOUT
+    elapsed ──► the seconds the outcome states it ran: 0 unless told, its walltime when timed out
 """
 
 from __future__ import annotations
@@ -36,17 +36,20 @@ def _now() -> str:
 @dataclass(frozen=True)
 class Completed:
     """The run went to its end; with ``log``, on the words of a real engine log of a run that
-    ended so (a wavefunction stopped at its iteration cap, which exits as a success)."""
+    ended so (a wavefunction stopped at its iteration cap, which exits as a success), after
+    ``elapsed_s`` seconds."""
 
     log: Path | None = None
+    elapsed_s: float = 0.0
 
 
 @dataclass(frozen=True)
 class Failed:
-    """The run stopped on an error: ``log`` is a real engine log of such a stop, which the
-    run leaves as its own."""
+    """The run stopped on an error after ``elapsed_s`` seconds: ``log`` is a real engine log
+    of such a stop, which the run leaves as its own."""
 
     log: Path
+    elapsed_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -161,7 +164,9 @@ class SimulatedBackend(ExecutionBackend):
             receipt.finished(spec.receipt, spec.receipt_inputs, handle, _now(), code)
             landed = (JobState.TIMEOUT if isinstance(outcome, TimedOut)
                       else JobState.COMPLETED if code == 0 else JobState.FAILED)
-            state = {**state, "state": landed.value, "exit_code": code}
+            elapsed = (spec.resources.walltime_min * 60.0 if isinstance(outcome, TimedOut)
+                        else outcome.elapsed_s)
+            state = {**state, "state": landed.value, "exit_code": code, "elapsed_s": elapsed}
             self._write(handle, spec, state)
         return JobStatus(state=JobState(state["state"]), exit_code=state.get("exit_code"),
                          detail=state.get("detail"))
@@ -178,5 +183,6 @@ class SimulatedBackend(ExecutionBackend):
         if state and JobState(state["state"]) in (JobState.QUEUED, JobState.RUNNING):
             self._write(handle, spec, {**state, "state": JobState.CANCELLED.value})
 
-    def usage(self, handle: str, spec: JobSpec) -> float | None:
-        return 0.0
+    def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
+        """What the job's outcome states it ran, once it has landed."""
+        return self._read(handle, spec).get("elapsed_s")

@@ -4,8 +4,8 @@ The registry applies it to any tool whose params state ``resources()``, judging 
 findings with the tool's own checks, so no submitting tool can leave the core-hour check
 out. A job runs under the
 researcher's approved mandate (core/mandate.py) and within its ceiling, less what the
-study's jobs under it have already booked; outside one, only a person's own call submits
-it.
+study's ended jobs under it were billed and its jobs in flight booked; outside one, only a
+person's own call submits it.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from myrmidon.core.provenance import CALL_MANDATE
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.execution.accounting import budget_warnings
-from myrmidon.execution.jobs import booked_under_mandates
+from myrmidon.execution.jobs import spent_under_mandates
 from myrmidon.execution.placement import place
 
 
@@ -50,7 +50,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
     held = mandates.read_mandate(ws) if CALL_MANDATE.get() else None
     if held is not None and held.digest == CALL_MANDATE.get():
         checked += ["mandate_ceiling", "mandate_system", "mandate_decisions"]
-        return [*_within(ws, held, est, findings), *submission_findings(
+        return [*_within(ctx, held, est, findings), *submission_findings(
             ws, held, tool, params.model_dump(mode="json", exclude_none=True),
             resources.model_dump(mode="json", exclude_none=True), ctx.config.backend,
             expect=lock_expectations(ctx, held))
@@ -160,19 +160,23 @@ def manifest_facts(ctx: ToolContext, mandate: mandates.Mandate) -> dict:
     return facts
 
 
-def _within(ws, held: mandates.Mandate, est: float, findings: list[Finding]):
-    """The price against what the mandate has left. Its ceiling is the researcher's
-    approval of the spend, so the machine's approval threshold has no say under it; the
-    machine's hard limit and the fit still do."""
-    spent = booked_under_mandates(ws, mandates.approved_digests(ws))
+def _within(ctx: ToolContext, held: mandates.Mandate, est: float, findings: list[Finding]):
+    """The price against what the mandate has left: the ceiling less what ended jobs were
+    billed and jobs in flight booked. Its ceiling is the researcher's approval of the
+    spend, so the machine's approval threshold has no say under it; the machine's hard
+    limit and the fit still do."""
+    ws = ctx.workspace
+    spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
+                                 ctx.config.compute)
     ceiling = held.cost.ceiling_core_h
-    left = round(ceiling - spent, 3)
+    left = round(ceiling - spent.total, 3)
     yield from findings
     if est > left:
         yield Theirs(
             id="MANDATE_CEILING",
             message=f"not submitted: the job needs {est:g} core-h and the mandate has "
-            f"{left:g} of its {ceiling:g} core-h left ({spent:g} booked)",
+            f"{left:g} of its {ceiling:g} core-h left ({spent.used:g} used, "
+            f"{spent.in_flight:g} in flight)",
             suggestion="say so and end the turn: the researcher raises the ceiling "
             "(mandate_write with revise=true, which they approve) or stops here")
         return

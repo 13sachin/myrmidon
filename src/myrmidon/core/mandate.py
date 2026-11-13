@@ -28,7 +28,7 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 import yaml
 from pydantic import (
@@ -486,6 +486,26 @@ def estimate_words(cost: Cost) -> str:
         return (f"estimated {cost.estimate_core_h:g} core-h"
                 + (f" without {left}, which nothing prices yet" if left else ""))
     return f"not estimated: {left} not priced yet" if left else ""
+
+
+class Spend(NamedTuple):
+    """What a study's jobs hold against its ceiling: ``used``, what its ended jobs were
+    billed (an ended job's booking while its billing is not known), and ``in_flight``, the
+    bookings of the jobs that have not ended."""
+
+    used: float = 0.0
+    in_flight: float = 0.0
+
+    @property
+    def total(self) -> float:
+        return round(self.used + self.in_flight, 3)
+
+
+def cost_words(cost: Cost, spent: Spend) -> str:
+    """The cost as every approval says it: the estimate, then what the study's jobs used
+    and hold in flight, of the ceiling."""
+    return (f"{estimate_words(cost) or 'not priced'}; {spent.used:g} core-h used, "
+            f"{spent.in_flight:g} in flight, of your ceiling {cost.ceiling_core_h:g} core-h")
 
 
 class Recovery(_Strict):
@@ -1072,7 +1092,7 @@ def deliverable_words(d: Deliverable, sampled: str = "") -> str:
         f": {said}" if said else "")
 
 
-def render(mandate: Mandate, spent_core_h: float = 0.0,
+def render(mandate: Mandate, spent: Spend | None = None,
            compiled: dict[str, list[str]] | None = None,
            priced: dict[str, str] | None = None,
            measured: dict[str, str] | None = None, detail: bool = False,
@@ -1081,11 +1101,12 @@ def render(mandate: Mandate, spent_core_h: float = 0.0,
     """The mandate as the researcher reads it: the question, the system, the stages in
     physical words with their prices (``core_h``), the decisions in the researcher's words, the
     deliverables with what their stages write for them (``sampled``), the cost against the
-    ceiling, and the revision and short digest the approval binds to. ``detail`` adds what
-    the model and an auditor read: the system's files, what the engines are told per stage
-    (``compiled``), each stage's price basis (``priced``), the locks each decision sets, the
-    call that measures each deliverable (``measured``), the recovery terms and the full
-    digest, as the caller compiled them."""
+    ceiling with what the study's jobs used and hold in flight (``spent``), and the revision
+    and short digest the approval binds to. ``detail`` adds what the model and an auditor
+    read: the system's files, what the engines are told per stage (``compiled``), each
+    stage's price basis (``priced``), the locks each decision sets, the call that measures
+    each deliverable (``measured``), the recovery terms and the full digest, as the caller
+    compiled them."""
     pad = " " * 14
     priced = priced or {}
     lines = [f"QUESTION      {mandate.question}", ""]
@@ -1155,10 +1176,7 @@ def render(mandate: Mandate, spent_core_h: float = 0.0,
         if detail and (measured or {}).get(d.name):
             lines.append(f"{pad}    → {measured[d.name]}")
     lines.append("")
-    est = estimate_words(mandate.cost) or "not priced"
-    lines.append(f"COST          {est}; your ceiling {mandate.cost.ceiling_core_h:g} core-h"
-                 + (f"; {spent_core_h:g} core-h already booked in this study"
-                    if spent_core_h else "") + ".")
+    lines.append(f"COST          {cost_words(mandate.cost, spent or Spend())}.")
     for name, basis in priced.items():
         if detail or name in mandate.cost.unpriced:
             lines.append(f"{pad}{name}: {basis}")
@@ -1177,7 +1195,7 @@ def render(mandate: Mandate, spent_core_h: float = 0.0,
     return "\n".join(lines)
 
 
-def view(ws, mandate: Mandate | None, spent_core_h: float = 0.0,
+def view(ws, mandate: Mandate | None, spent: Spend | None = None,
          compiled: dict[str, list[str]] | None = None,
          priced: dict[str, str] | None = None,
          measured: dict[str, str] | None = None, detail: bool = False,
@@ -1187,6 +1205,7 @@ def view(ws, mandate: Mandate | None, spent_core_h: float = 0.0,
     ``detail`` the model's and an auditor's), the numbers, the digest, and what keeps it
     from being approved now ("" when nothing does)."""
     blocked = ""
+    spent = spent or Spend()
     if mandate is None:
         why = why_not_holding(ws)
         return {"kind": "mandate", "study": str(ws.root), "text": why, "digest": "",
@@ -1199,7 +1218,7 @@ def view(ws, mandate: Mandate | None, spent_core_h: float = 0.0,
         "kind": "mandate",
         "study": str(ws.root),
         "question": mandate.question,
-        "text": render(mandate, spent_core_h, compiled, priced, measured, detail=detail,
+        "text": render(mandate, spent, compiled, priced, measured, detail=detail,
                        core_h=core_h, sampled=sampled),
         "digest": mandate.digest,
         "revision": mandate.revision,
@@ -1208,7 +1227,10 @@ def view(ws, mandate: Mandate | None, spent_core_h: float = 0.0,
         "estimate_core_h": mandate.cost.estimate_core_h,
         "estimate": estimate_words(mandate.cost),
         "ceiling_core_h": mandate.cost.ceiling_core_h,
-        "spent_core_h": spent_core_h,
+        "spent_core_h": spent.total,
+        "used_core_h": spent.used,
+        "in_flight_core_h": spent.in_flight,
+        "cost": cost_words(mandate.cost, spent),
         "approved": mandate.digest in approved_digests(ws),
         "blocked": blocked,
     }

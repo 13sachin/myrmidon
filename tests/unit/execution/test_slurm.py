@@ -10,7 +10,7 @@ from myrmidon.core.observation import JobState
 from myrmidon.execution.backend import CoupledCmd, JobSpec, Resources
 from myrmidon.execution.slurm import (
     SlurmBackend,
-    sacct_core_hours,
+    sacct_elapsed_s,
     sacct_status,
     squeue_status,
     submitted_job_id,
@@ -51,10 +51,12 @@ def test_a_job_accounting_holds_no_line_for_yet_has_no_ended_state():
     assert sacct_status("") is None
 
 
-# (cores a node bills, the core-hours): whole nodes on an exclusive site, else the CPUs
-@pytest.mark.parametrize("cores_per_node,core_h", [(128, 0.498), (None, 0.996)])
-def test_a_jobs_core_hours_are_read_from_its_accounting(cores_per_node, core_h):
-    assert sacct_core_hours((SLURM / "sacct_usage.txt").read_text(), cores_per_node) == core_h
+def test_a_jobs_elapsed_seconds_are_read_from_its_accounting():
+    assert sacct_elapsed_s((SLURM / "sacct_usage.txt").read_text()) == 14.0
+
+
+def test_a_job_accounting_holds_no_line_for_yet_has_no_elapsed_time():
+    assert sacct_elapsed_s("") is None
 
 
 # (the job, whether its program is threaded): every srun step gets the job's cores per task

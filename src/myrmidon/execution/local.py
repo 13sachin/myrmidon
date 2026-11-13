@@ -146,16 +146,13 @@ class LocalBackend(ExecutionBackend):
             detail="process gone without exit sentinel (killed or machine rebooted)",
         )
 
-    def usage(self, handle: str, spec: JobSpec) -> float | None:
-        """Elapsed wall time (pid file → exit sentinel mtimes) × requested cores."""
+    def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
+        """From the pid file to the exit sentinel, by their modification times."""
         run_dir = self._run_dir(spec, handle)
         pid_file, exit_file = run_dir / ".pid", run_dir / ".exit"
         if not (pid_file.exists() and exit_file.exists()):
             return None
-        elapsed = max(0.0, exit_file.stat().st_mtime - pid_file.stat().st_mtime)
-        res = spec.resources
-        cores = max(1, spec.mpi_ranks or res.ntasks) * max(1, res.cpus_per_task)
-        return round(elapsed * cores / 3600.0, 4)
+        return max(0.0, exit_file.stat().st_mtime - pid_file.stat().st_mtime)
 
     def cancel(self, handle: str, spec: JobSpec) -> None:
         run_dir = self._run_dir(spec, handle)
