@@ -157,3 +157,12 @@ def test_a_missing_input_is_refused_with_the_study_file_of_that_name(ws_ctx):
     with pytest.raises(MyrmidonError) as nothing:
         resolve_in_ws(ws_ctx, "absent.gro")
     assert "holds a file" not in str(nothing.value)
+
+
+def test_a_read_outside_the_session_is_refused_by_code(ws_ctx, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("not the study's\n")
+    obs = REGISTRY.call("file_read", ws_ctx, {"path": str(elsewhere / "secret.txt")})
+    assert obs.error.code == "ACCESS_OUTSIDE_SESSION"
+

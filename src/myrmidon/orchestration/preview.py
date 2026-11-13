@@ -58,7 +58,9 @@ def stages(ctx: ToolContext, protocol, system: dict[str, str],
     trial = None
     if ctx.workspace is not None and system.get("structure") and system.get("topology"):
         root = Path(ctx.workspace.state_dir) / PREVIEW_DIR / uuid.uuid4().hex[:8]
-        trial = replace(ctx, workspace=Workspace.create(root, name="preview"),
+        # made from the study, so it reads the study's files as a study reads its project's
+        trial = replace(ctx, workspace=Workspace.create(root, name="preview",
+                                                        origin=ctx.workspace.root),
                         unattended=True)
     try:
         return _stages(ctx, trial, protocol, system, overrides)

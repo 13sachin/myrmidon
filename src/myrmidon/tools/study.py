@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import (
     Observation,
-    ToolError,
     failed,
 )
 from myrmidon.core.studies import (
@@ -126,10 +125,10 @@ class WorkspaceCreateParams(BaseModel):
 
 @tool(
     "study_create",
-    description="Start a study: one question, its own directory and provenance ledger, "
-    "made active. Every subsequent tool call is recorded in its ledger. Not needed when "
-    "a study is already active for this question (study_open with no path shows it): a "
-    "new study starts empty, and paths then resolve inside it.",
+    description="Start a study for one question: its directory and ledger, made active."
+    " Not needed when one is active (study_open with no path shows it). A relative "
+    "path resolves in the study, then in the project directory: the researcher's files are "
+    "read in place (project_files lists them): nothing needs copying.",
     tags={"workspace"},
     needs_workspace=False,
 )
@@ -141,8 +140,44 @@ def study_create(ctx: ToolContext, params: WorkspaceCreateParams) -> Observation
     ws = Workspace.create(root, params.name, params.description, origin=project_dir())
     ctx.workspace = ws
     mark_active(ctx, ws)
-    return _ws_observation(ctx, f"Study created and active: {ws.root}"
-                           + _left_behind(previous))
+    obs = _ws_observation(ctx, f"Study created and active: {ws.root}" + _left_behind(previous))
+    obs.project_files = project_files(ctx)
+    if obs.project_files:
+        obs.summary += ("\n  the project's files, read in place by these paths (nothing needs "
+                        "copying):\n  " + "\n  ".join(f"{f['path']} ({f['kind']})"
+                                                         for f in obs.project_files))
+    return obs
+
+
+#: how many of the project's files a new study lists
+PROJECT_FILES_SHOWN = 40
+
+
+def project_files(ctx: ToolContext) -> list[dict]:
+    """The project directory's files a session may read, two levels deep, each
+    ``{path, kind}``: the relative path that reaches it from the study and the kind a tool
+    reads it as (``file`` when no engine reads it by its suffix)."""
+    from myrmidon.engines.registry import kind_of_input
+    from myrmidon.errors import MyrmidonError
+    from myrmidon.execution.access import SessionPolicy, authorize
+
+    ws = ctx.workspace
+    if not ws.origin:
+        return []
+    project, policy = Path(ws.origin), SessionPolicy.of(ctx)
+    out: list[dict] = []
+    for path in sorted([*project.glob("*"), *project.glob("*/*")]):
+        if len(out) >= PROJECT_FILES_SHOWN:
+            break
+        if not path.is_file() or path.resolve().is_relative_to(ws.root.parent):
+            continue
+        try:
+            authorize(policy, path, "read")
+        except MyrmidonError:
+            continue
+        out.append({"path": str(path.relative_to(project)),
+                    "kind": kind_of_input(path) or "file"})
+    return out
 
 
 def _left_behind(previous: Workspace | None) -> str:
@@ -258,12 +293,8 @@ def _no_study(ctx: ToolContext) -> Observation:
         summary += (" This project's earlier studies, under " + str(studies_dir(ctx))
                     + " (study_open with a name continues one):\n  "
                     + "\n  ".join(study_lines(earlier)))
-    return Observation(
-        ok=False, summary=summary, studies=earlier,
-        error=ToolError(code="NO_STUDY", message="no study is open",
-                        hint="study_create with a name and description for this question"
-                        + ("; study_open with one of the names above continues it"
-                           if earlier else "")))
+    # a look at where the session is, never a failure
+    return Observation(ok=True, kind="observe", summary=summary, studies=earlier)
 
 
 def _whose(ws: Workspace) -> str:

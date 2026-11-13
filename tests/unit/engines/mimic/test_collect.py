@@ -83,3 +83,22 @@ def test_a_run_that_did_not_work_is_coded_by_what_stopped_it(ws_ctx, log, local_
     if local_error:
         (stage / "LocalError-0-0-0.log").write_text((FIXTURES / local_error).read_text())
     assert diagnose_log(ws_ctx, stage / "cpmd.out").error.code == code
+
+
+def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp_path):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.mimic.collect import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    where = tmp_path / "researcher"
+    where.mkdir()
+    (where / "run.inp").write_text((FIXTURES / "mimic_stages" / "nve_test_run_real.inp")
+                                   .read_text())
+    (where / "mimic.tpr").write_text("run input\n")
+    job = build_job(ws_ctx, NS(kind="dynamics", name="nve"),
+                    {"cpmd_input": where / "run.inp", "tpr": where / "mimic.tpr"},
+                    Layout(ntasks=1, partner_ntasks=1),
+                    NS(resources=Resources, continue_run=False, snapshot=None))
+    assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())

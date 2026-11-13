@@ -129,7 +129,7 @@ def _acetone_case(tmp_path):
 def test_a_topologys_forces_are_compared_with_the_reference_per_atom_type(ws_ctx, tmp_path):
     """The rerun's forces against the dataset's, through the CPMD-order mapping, in atomic
     units: only the atom type carrying the planted residual is off."""
-    top, gro, sele, h5, rerun, q = _acetone_case(tmp_path)
+    top, gro, sele, h5, rerun, q = _acetone_case(ws_ctx.workspace.root)
     obs = REGISTRY.call("observable_measure", ws_ctx, {
         "topology": str(top), "structure": str(gro), "forces": str(rerun), "fmdata": str(h5),
         "qm_selection": str(sele), "frames": [0, 2, 4], "label": "cand"})

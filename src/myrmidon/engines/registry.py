@@ -165,6 +165,8 @@ class EngineAdapter:
     name: str
     #: the file kinds of a system this engine reads
     file_kinds: tuple[str, ...] = ()
+    #: a file's suffix -> the kind a tool reads such a file of this engine's as
+    input_suffixes: Mapping[str, str] = field(default_factory=dict)
     #: (files by kind, the engine's data directory, the rules to keep) -> facts by engine key
     system_facts: Callable[[Mapping[str, Path], Path | None, set[str] | None], dict] | None = None
     #: (ctx, files by kind, the engine's data directory, the interpretation context or None
@@ -309,6 +311,13 @@ def adapter_running(engines: list[str]) -> EngineAdapter | None:
 def adapters_reading(kinds: set[str] | Mapping[str, object]) -> Iterator[EngineAdapter]:
     """The adapters that read at least one of these file kinds."""
     return (a for a in adapters() if set(a.file_kinds) & set(kinds))
+
+
+def kind_of_input(path: Path) -> str | None:
+    """The kind a tool reads this file as, by the suffix an engine reads it under; None for a
+    file no engine reads by its suffix."""
+    return next((a.input_suffixes[path.suffix.lower()] for a in adapters()
+                 if path.suffix.lower() in a.input_suffixes), None)
 
 
 def adapter_of_log(text: str) -> EngineAdapter | None:

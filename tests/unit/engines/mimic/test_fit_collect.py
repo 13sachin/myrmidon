@@ -35,3 +35,23 @@ def test_a_fit_without_its_log_fails_as_not_run(ws_ctx):
     from myrmidon.engines.mimic.fit_collect import collect_fit
 
     assert collect_fit(ws_ctx, ws_ctx.workspace.stage("fit")).error.code == "FM_LOG_MISSING"
+
+
+def test_a_fits_inputs_outside_the_study_build_a_job_run_in_the_study(ws_ctx, tmp_path):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.mimic.fit_collect import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    where = tmp_path / "researcher"
+    where.mkdir()
+    inputs = {kind: where / name for kind, name in (
+        ("topology", "topol.top"), ("structure", "conf.gro"), ("reference_dataset", "ref.h5"),
+        ("trajectory", "frames.trr"), ("index", "index.ndx"), ("qm_selection", "sele.dat"),
+        ("fm_input", "fm.inp"), ("mdp", "rerun.mdp"))}
+    for path in inputs.values():
+        path.write_text("x\n")
+    job = build_job(ws_ctx, NS(kind="parameter_fit", name="fit"), inputs, Layout(ntasks=1),
+                    NS(resources=Resources, fit_mode=None))
+    assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())

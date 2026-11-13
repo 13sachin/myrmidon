@@ -148,6 +148,13 @@ class SessionEnvelope(BaseModel):
     max_minutes: int = Field(default=5, ge=1)
 
 
+class SandboxSettings(BaseModel):
+    """What a session may reach beyond its study and its project directory: the directories
+    the person lists for reading (a shared data set, a colleague's prepared system)."""
+
+    read: list[Path] = Field(default_factory=list)
+
+
 class MyrmidonConfig(BaseModel):
     gromacs_bin: str = "gmx"
     cpmd_bin: str = "cpmd.x"
@@ -172,6 +179,7 @@ class MyrmidonConfig(BaseModel):
     slurm: SlurmDefaults = Field(default_factory=SlurmDefaults)
     compute: ComputeDefaults = Field(default_factory=ComputeDefaults)
     session: SessionEnvelope = Field(default_factory=SessionEnvelope)
+    sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
     # which layers of input sets and protocols a session reads (knowledge/layered.py): the
     # package's own pack ("engine"), the directory beside the machine config ("site"), the
     # project's ("project"). ["engine"] is a session on the shipped knowledge alone

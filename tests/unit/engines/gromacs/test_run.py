@@ -178,3 +178,24 @@ def test_a_simulated_runs_checkpoint_states_its_outputs_without_the_engine(tmp_p
     mark(tmp_path / "md.cpt", step=250, outputs=["md.log", "md.xtc"])
     assert (checkpoint_output_names(_gmx(engine), tmp_path / "md.cpt"), engine.calls) == (
         ["md.log", "md.xtc"], [])
+
+
+def _outside(tmp_path, name: str, text: str = "x\n") -> Path:
+    """A file in a directory beside the study: the researcher's, read where it is."""
+    where = tmp_path / "researcher"
+    where.mkdir(exist_ok=True)
+    (where / name).write_text(text)
+    return where / name
+
+
+def test_a_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp_path):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.gromacs.run import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    job = build_job(ws_ctx, NS(kind="dynamics", name="md"),
+                    {"tpr": _outside(tmp_path, "md.tpr")}, Layout(ntasks=1),
+                    NS(resources=Resources, extend_ps=None))
+    assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())

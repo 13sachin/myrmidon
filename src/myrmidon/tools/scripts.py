@@ -36,6 +36,7 @@ from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
+from myrmidon.execution.access import Operation, SessionPolicy, authorize
 from myrmidon.execution.backend import JobSpec, JobState, Resources
 from myrmidon.execution.collect import collector
 from myrmidon.execution.jobs import refresh, submit_job
@@ -177,9 +178,11 @@ def script_resources(params: ScriptRunParams) -> Resources:
     )
 
 
-def _resolve(ctx: ToolContext, path: str) -> Path:
-    p = Path(path).expanduser()
-    return p.resolve() if p.is_absolute() else (ctx.workspace.root / p).resolve()
+def _resolve(ctx: ToolContext, path: str, operation: Operation = "read") -> Path:
+    """A path the call names, under the study when relative, held to what the session may
+    ``operation`` (``execution/access.py``)."""
+    return authorize(SessionPolicy.of(ctx), ctx.workspace.root / Path(path).expanduser(),
+                     operation, named=path)
 
 
 def _resolve_input(ctx: ToolContext, path: str, cwd: str | None) -> Path:
@@ -187,9 +190,9 @@ def _resolve_input(ctx: ToolContext, path: str, cwd: str | None) -> Path:
     places a path in a study is written relative to, in the order its outputs are looked
     for (`scripts.collect`): what the script reads is what sits where it runs."""
     at_root = _resolve(ctx, path)
-    if cwd is None or Path(path).is_absolute():
+    if cwd is None:
         return at_root
-    at_cwd = (_resolve(ctx, cwd) / path).resolve()
+    at_cwd = _resolve(ctx, str(_resolve(ctx, cwd) / path))
     return at_cwd if at_cwd.exists() else at_root
 
 
@@ -237,7 +240,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
             "script_run that path",
             needs=["script"],
         )], checked
-    script = _resolve(ctx, params.script)
+    script = _resolve(ctx, params.script, "execute")
     if not script.is_file():
         warnings.append(Precondition(
             id="SCRIPT_MISSING", message=f"script not found: {params.script}",
@@ -332,7 +335,7 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
 def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     precheck(ctx, script_gate(ctx, params)[0])
     ws = ctx.workspace
-    script = _resolve(ctx, params.script)
+    script = _resolve(ctx, params.script, "execute")
     stage = ws.stage(params.stage)
     cwd = _resolve(ctx, params.cwd) if params.cwd else stage
     cwd.mkdir(parents=True, exist_ok=True)

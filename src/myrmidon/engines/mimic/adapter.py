@@ -121,6 +121,7 @@ ADAPTER = EngineAdapter(
     observable_reader=OBSERVABLE_READERS.get,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
+    input_suffixes={".inp": "cpmd_input"},
     system_facts=_system_facts,
     renders=("cpmd_inp",),
     render=lambda values, _origin, header: cpmd_input.render_cpmd_from_values(values, header),

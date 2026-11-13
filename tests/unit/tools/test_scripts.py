@@ -175,9 +175,23 @@ def test_compute_budget_gate(ws_ctx):
     assert "SCRIPT_IS_PHYSICS" in {w.id for w in physics.findings}
 
 
-def _in_a_repository(tmp_path, engine, status: str):
-    """A script in a git repository; git answering its short commit, then its status."""
-    repo = tmp_path / "research"
+@pytest.fixture
+def in_project(ws_ctx, tmp_path):
+    """A study made from a project directory of its own."""
+    from dataclasses import replace
+
+    from myrmidon.core.workspace import Workspace
+
+    project = tmp_path / "project"
+    project.mkdir()
+    ws = Workspace.create(tmp_path / "studies" / "s", "s", origin=project)
+    return replace(ws_ctx, workspace=ws), project
+
+
+def _in_a_repository(where, engine, status: str):
+    """A script in a git repository under ``where``; git answering its short commit, then its
+    status."""
+    repo = where / "research"
     (repo / ".git").mkdir(parents=True)
     script = repo / "analyze.py"
     script.write_text("open('out.txt', 'w').write('x')\n")
@@ -189,16 +203,24 @@ def _in_a_repository(tmp_path, engine, status: str):
 
 # (what git status --porcelain answered, the script dirty)
 @pytest.mark.parametrize("status,dirty", [("", False), (" M analyze.py\n", True)])
-def test_the_scripts_commit_and_whether_it_was_edited_are_recorded(ws_ctx, engine, tmp_path,
+def test_the_scripts_commit_and_whether_it_was_edited_are_recorded(in_project, engine,
                                                                    status, dirty):
-    obs = REGISTRY.call("script_run", ws_ctx, _in_a_repository(tmp_path, engine, status))
+    ctx, project = in_project
+    obs = REGISTRY.call("script_run", ctx, _in_a_repository(project, engine, status))
     assert (obs.git_commit, obs.git_dirty) == ("1a2b3c4", dirty)
 
 
-def test_a_script_outside_the_study_is_recorded_where_it_is(ws_ctx, engine, tmp_path):
-    call = _in_a_repository(tmp_path, engine, "")
-    obs = REGISTRY.call("script_run", ws_ctx, call)
+def test_a_script_in_the_project_directory_is_recorded_where_it_is(in_project, engine):
+    ctx, project = in_project
+    call = _in_a_repository(project, engine, "")
+    obs = REGISTRY.call("script_run", ctx, call)
     assert (obs.inputs[0].role, obs.inputs[0].path) == ("script", call["script"])
+
+
+def test_a_script_outside_the_session_is_refused_by_code(ws_ctx, engine, tmp_path):
+    obs = REGISTRY.call("script_run", ws_ctx, _in_a_repository(tmp_path / "elsewhere", engine,
+                                                                ""))
+    assert obs.error.code == "ACCESS_OUTSIDE_SESSION"
 
 
 class _StillRunning(SimulatedBackend):

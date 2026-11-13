@@ -14,6 +14,7 @@ from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import decide
 from myrmidon.engines.inputs import materialize_symlink, symlink_component
 from myrmidon.engines.registry import InputCheck, adapters
+from myrmidon.execution.access import SessionPolicy, authorize
 
 
 class FileWriteParams(BaseModel):
@@ -96,26 +97,10 @@ class FileReadParams(BaseModel):
 )
 def file_read(ctx: ToolContext, params: FileReadParams) -> Observation:
     root = ctx.workspace.root
-    # The researcher's files are in the project directory, never in a new study, and the
-    # study's own root ('', '.') is readable too. Nothing beyond the two: what is read
-    # goes to the model's server, and the machine's secrets are files too.
-    target = ctx.workspace.resolve(params.path).resolve()
-    allowed = [root.resolve()] + ([Path(ctx.workspace.origin).resolve()]
-                                  if ctx.workspace.origin else [])
-    inside = next((a for a in allowed if target.is_relative_to(a)), None)
-    # a study made from $HOME has the home directory as its project: hidden paths there
-    # (~/.config/myrmidon/secrets.env, ~/.ssh) are not the researcher's inputs
-    if inside is not None and inside != allowed[0] and any(
-            part.startswith(".") for part in target.relative_to(inside).parts):
-        inside = None
-    beside = ctx.workspace.sibling_path(target)
-    if inside is None and beside and not any(part.startswith(".")
-                                             for part in Path(beside).parts):
-        inside = root.parent  # another study of this project's files, not its state
-    if inside is None:
-        return failed("FILE_OUTSIDE_PROJECT", f"'{params.path}' is outside {_searched(ctx)}, "
-                      "or hidden; file_read looks only there",
-                      "ask the researcher to copy the file into the project directory")
+    # what is read goes to the model's server, and the machine's secrets are files too:
+    # the session's policy decides what it may read
+    target = authorize(SessionPolicy.of(ctx), ctx.workspace.resolve(params.path), "read",
+                       named=params.path)
     where = _where(ctx, target)
     if target.is_dir():
         # A directory is the question "what is in here"; an agent with no listing guesses

@@ -494,7 +494,7 @@ def _collected(fn: ToolFn, ctx: ToolContext, params: BaseModel) -> list[Finding]
     token = CALL_CHECKS.set("collect")
     try:
         fn(ctx, params)
-    except Collected as found:
+    except (Collected, Refused) as found:  # a refusal raised before precheck is its finding
         return found.findings
     finally:
         CALL_CHECKS.reset(token)
