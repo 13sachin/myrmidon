@@ -84,3 +84,94 @@ ENTRIES = [("C9 H12 O", 0, 74), ("C9 H11 O", 0, 73), ("C7 H9 N2", 1, 64), ("C2 H
 def test_a_dictionary_entry_counts_its_electrons_at_its_reference_charge(formula, reference,
                                                                          electrons):
     assert dictionary_electrons(formula_counts(formula), reference) == electrons
+
+
+CCD = Path(__file__).parents[3] / "fixtures" / "ccd"
+
+
+@pytest.fixture
+def entry():
+    """The dictionary's ibuprofen: its formula, reference charge, atoms and bonds."""
+    from myrmidon.knowledge.structures import ccd_table
+
+    return {"formula": "C13 H18 O2", "reference_charge": 0,
+            **ccd_table((CCD / "IBP.cif").read_text())}
+
+
+@pytest.fixture
+def deposited_with_entry(ws_ctx, engine, entry):
+    """A deposited copy of the molecule in the study, its dictionary entry beside it as a
+    selection writes it, and Open Babel answering with what it made of it."""
+    engine.answer("obabel", writes={"-O": CCD / "ibp_obabel_h.pdb"})
+    source = ws_ctx.workspace.stage("select") / "IBP_A2001.pdb"
+    source.write_text((CCD / "ibp_2bxg_A2001.pdb").read_text())
+    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"ccd": entry}))
+    return ws_ctx, source
+
+
+def _placed(entry):
+    from myrmidon.engines.gromacs.ligand import with_dictionary_hydrogens
+    from myrmidon.engines.structure import parse_pdb_atoms
+
+    text = with_dictionary_hydrogens((CCD / "ibp_2bxg_A2001.pdb").read_text(), entry)
+    return parse_pdb_atoms(text)[0]
+
+
+def test_the_dictionary_form_carries_the_dictionarys_hydrogens(entry):
+    assert sum(a.element == "H" for a in _placed(entry)) == 18
+
+
+def test_the_dictionary_forms_heavy_atoms_keep_their_deposited_coordinates(entry):
+    from myrmidon.engines.structure import parse_pdb_atoms
+
+    deposited = parse_pdb_atoms((CCD / "ibp_2bxg_A2001.pdb").read_text())[0]
+    assert [a.xyz for a in _placed(entry) if a.element != "H"] == [a.xyz for a in deposited]
+
+
+def test_each_dictionary_hydrogen_sits_a_bond_length_from_its_parent(entry):
+    """A hydrogen placed on its parent's neighbourhood is 0.9 to 1.2 Å from that parent."""
+    import numpy as np
+
+    atoms = {a.name.strip(): np.array(a.xyz) for a in _placed(entry)}
+    lengths = [float(np.linalg.norm(atoms[h] - atoms[p])) for h, p in (
+        (y, x) if y.startswith("H") else (x, y) for x, y, _ in entry["bonds"]
+        if (x.startswith("H") or y.startswith("H")))]
+    assert all(0.9 < d < 1.2 for d in lengths), lengths
+
+
+def test_a_bonded_sdf_states_the_dictionarys_bond_orders(entry):
+    from myrmidon.engines.gromacs.ligand import bonded_sdf
+
+    lines = bonded_sdf((CCD / "ibp_2bxg_A2001.pdb").read_text(), entry).splitlines()
+    n_atoms, n_bonds = int(lines[3][:3]), int(lines[3][3:6])
+    stated = sorted(int(ln[6:9]) for ln in lines[4 + n_atoms:4 + n_atoms + n_bonds])
+    heavy = {a[0] for a in entry["atoms"] if a[1] != "H"}
+    assert stated == sorted(o for x, y, o in entry["bonds"] if x in heavy and y in heavy)
+
+
+def test_valence_hydrogens_are_asked_of_open_babel_with_the_dictionarys_bond_orders(
+        deposited_with_entry, engine):
+    ctx, source = deposited_with_entry
+    engine.answer("acpype", returncode=1)
+    parametrize_ligand(ctx, _params(ctx, source, name="IBP"))
+    (babel,) = [argv for e, argv, _ in engine.calls if e == "obabel"]
+    assert babel[1].endswith(".sdf")
+
+
+def test_an_atom_the_dictionary_does_not_name_is_refused_in_dictionary_mode(
+        deposited_with_entry):
+    from myrmidon.engines.gromacs.ligand import dictionary_findings
+
+    ctx, source = deposited_with_entry
+    source.write_text(source.read_text().replace(" C13 ", " CX9 "))
+    found = dictionary_findings(source, _params(ctx, source, hydrogens="from_dictionary"))
+    assert [f.id for f in found] == ["LIGAND_ATOMS_DIFFER_FROM_CCD"]
+
+
+def test_a_charge_other_than_the_reference_is_refused_in_dictionary_mode(deposited_with_entry):
+    from myrmidon.engines.gromacs.ligand import dictionary_findings
+
+    ctx, source = deposited_with_entry
+    found = dictionary_findings(source, _params(ctx, source, hydrogens="from_dictionary",
+                                                net_charge=-1))
+    assert [f.id for f in found] == ["LIGAND_CHARGE_NOT_THE_DICTIONARYS"]

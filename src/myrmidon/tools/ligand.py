@@ -20,10 +20,12 @@ class LigandParams(BaseModel):
     structure: str = Field(description="the ligand's coordinates (.pdb or .mol2), one "
                            "molecule; one of structure_select's ligand files for a deposited one")
     net_charge: int = Field(description="the ligand's net charge in its protonation state")
-    hydrogens: Literal["present", "add_by_valence", "add_at_ph"] = Field(
+    hydrogens: Literal["present", "add_by_valence", "add_at_ph", "from_dictionary"] = Field(
         description="'present': the structure carries every hydrogen; 'add_by_valence': "
         "Open Babel completes every valence (each group neutral); 'add_at_ph': Open Babel "
-        "protonates for the pH given in ph")
+        "protonates for the pH given in ph; both take the dictionary's bond orders when its "
+        "atoms are the deposit's. 'from_dictionary': the dictionary's own hydrogens, its "
+        "reference form at its reference charge, for when that form is the one meant")
     ph: float | None = Field(default=None, description="the pH, with add_at_ph")
     atom_types: Literal["gaff2", "gaff"] = Field(description="the atom-type family")
     charge_method: Literal["bcc", "gas"] = Field(

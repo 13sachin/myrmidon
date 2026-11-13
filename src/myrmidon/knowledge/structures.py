@@ -13,6 +13,9 @@ from myrmidon.core.tool import ToolContext
 
 _RCSB_SEARCH = "https://search.rcsb.org/rcsbsearch/v2/query"
 _RCSB_CHEMCOMP = "https://data.rcsb.org/rest/v1/core/chemcomp/{code}"
+_RCSB_CHEMCOMP_CIF = "https://files.rcsb.org/ligands/view/{code}.cif"
+#: a dictionary bond's order as its CIF states it; an aromatic bond is SDF's 4
+BOND_ORDERS = {"SING": 1, "DOUB": 2, "TRIP": 3, "AROM": 4}
 
 
 class PdbHit(BaseModel):
@@ -105,10 +108,44 @@ CCD_FACTS = ("name", "formula", "reference_charge", "smiles")
 
 
 def ccd_facts(code: str) -> dict:
-    """The dictionary's name, formula, reference charge and SMILES of a residue code; empty
-    when they cannot be looked up (offline, or a code the dictionary does not hold)."""
+    """The dictionary's name, formula, reference charge and SMILES of a residue code, with
+    its atoms and bonds when its entry can be read; empty when they cannot be looked up
+    (offline, or a code the dictionary does not hold)."""
     found = chem_component(code, timeout=10)
-    return {key: getattr(found, key, None) for key in CCD_FACTS} if found.ok else {}
+    if not found.ok:
+        return {}
+    return {**{key: getattr(found, key, None) for key in CCD_FACTS},
+            **ccd_table_of(code, timeout=10)}
+
+
+def ccd_table_of(code: str, timeout: float = 30) -> dict:
+    """A residue code's atoms and bonds as its dictionary entry states them
+    (``ccd_table``); empty when the entry cannot be read."""
+    try:
+        resp = httpx.get(_RCSB_CHEMCOMP_CIF.format(code=code.strip().upper()), timeout=timeout)
+        resp.raise_for_status()
+        return ccd_table(resp.text)
+    except Exception:  # noqa: BLE001 — the table adds to the entry, which holds without it
+        return {}
+
+
+def ccd_table(text: str) -> dict:
+    """The atoms and bonds of a dictionary entry's CIF: ``atoms`` as [name, element, formal
+    charge, x, y, z] at the entry's ideal coordinates (Å), ``bonds`` as [name, name, order]
+    (``BOND_ORDERS``); empty when the text holds no atom table."""
+    import gemmi
+
+    block = gemmi.cif.read_string(text).sole_block()
+    rows = [[gemmi.cif.as_string(v) for v in r] for r in block.find("_chem_comp_atom.", [
+        "atom_id", "type_symbol", "charge", "pdbx_model_Cartn_x_ideal",
+        "pdbx_model_Cartn_y_ideal", "pdbx_model_Cartn_z_ideal"])]
+    atoms = [[r[0], r[1].upper(), int(r[2]) if r[2] not in ("?", ".", "") else 0,
+              *(float(v) for v in r[3:6])] for r in rows if "?" not in r[3:6]]
+    bonds = [[gemmi.cif.as_string(r[0]), gemmi.cif.as_string(r[1]),
+              BOND_ORDERS.get(r[2].upper(), 1)]
+             for r in block.find("_chem_comp_bond.", ["atom_id_1", "atom_id_2",
+                                                      "value_order"])]
+    return {"atoms": atoms, "bonds": bonds} if atoms else {}
 
 
 def formula_counts(formula: str) -> dict[str, int]:

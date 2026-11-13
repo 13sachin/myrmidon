@@ -25,7 +25,7 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.engines.gromacs.itp import itp_rows, parse_itp_atoms
 from myrmidon.engines.inputs import require_input, resolve_in_ws
-from myrmidon.engines.structure import parse_pdb_atoms
+from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail
 
@@ -130,6 +130,137 @@ def closed_shell(h: int, z: int, net_charge: int) -> str:
             f"electrons; a closed shell has net charge {net_charge - 1} or {net_charge + 1}")
 
 
+def dictionary_entry(source: Path) -> dict:
+    """The residue code's dictionary entry its selection wrote beside a ligand (formula,
+    reference charge, atoms and bonds); empty when none was written."""
+    try:
+        ccd = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())["ccd"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return ccd if isinstance(ccd, dict) else {}
+
+
+def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
+    """(the deposit's heavy atoms the dictionary does not name, the dictionary's heavy atoms
+    the deposit lacks), by atom name."""
+    deposited = {a.name.strip() for a in atoms if a.element not in ("H", "D")}
+    named = {a[0] for a in entry.get("atoms", []) if a[1] not in ("H", "D")}
+    return sorted(deposited - named), sorted(named - deposited)
+
+
+def dictionary_findings(source: Path, params) -> list[Precondition]:
+    """What stops the dictionary's hydrogens being given to a ligand: no entry with its
+    atoms beside it, a net charge other than the entry's reference charge (the form asked
+    for is the entry's), or heavy atoms the deposit and the entry do not share by name."""
+    if params.hydrogens != "from_dictionary":
+        return []
+    entry = dictionary_entry(source)
+    if not entry.get("atoms") or entry.get("reference_charge") is None:
+        return [Precondition(
+            id="LIGAND_DICTIONARY_ABSENT",
+            message=f"{params.structure} has no dictionary entry with its atoms beside it",
+            suggestion="give one of structure_select's ligand files, or hydrogens "
+            "'add_by_valence' or 'add_at_ph'", needs=["structure", "hydrogens"])]
+    reference = int(entry["reference_charge"])
+    if params.net_charge != reference:
+        return [Precondition(
+            id="LIGAND_CHARGE_NOT_THE_DICTIONARYS",
+            message=f"from_dictionary gives the dictionary's reference form, at net charge "
+            f"{reference}; net charge {params.net_charge} is another form",
+            suggestion=f"set net_charge to {reference} for the reference form, or hydrogens "
+            "'add_by_valence' or 'add_at_ph' with the charge of the form meant",
+            needs=["net_charge", "hydrogens"])]
+    atoms, _, _ = parse_pdb_atoms(source.read_text(errors="replace"))
+    extra, missing = atoms_differ(atoms, entry)
+    if extra or missing:
+        return [Precondition(
+            id="LIGAND_ATOMS_DIFFER_FROM_CCD",
+            message=f"the deposit's heavy atoms {', '.join(extra) or 'none'} are not the "
+            f"dictionary's, and its {', '.join(missing) or 'none'} are not deposited",
+            suggestion="complete or rename the molecule's atoms as the dictionary names them, "
+            "or hydrogens 'add_by_valence' or 'add_at_ph'", needs=["structure", "hydrogens"])]
+    return []
+
+
+def _kabsch(moving, fixed):
+    """(rotation, translation) taking the points ``moving`` onto ``fixed``, least squares."""
+    import numpy as np
+
+    mc, fc = moving.mean(axis=0), fixed.mean(axis=0)
+    u, _, vt = np.linalg.svd((moving - mc).T @ (fixed - fc))
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    rot = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+    return rot, fc - rot @ mc
+
+
+def with_dictionary_hydrogens(text: str, entry: dict) -> str:
+    """A deposited molecule's heavy atoms, unmoved, and the dictionary's hydrogens: each turned
+    as the superposition of the entry's ideal coordinates of its parent atom and the parent's
+    heavy neighbours (and theirs, until three points) onto the deposited ones turns them, at
+    the dictionary's distance from its deposited parent."""
+    import numpy as np
+
+    atoms, _, _ = parse_pdb_atoms(text)
+    heavy = [a for a in atoms if a.element not in ("H", "D")]
+    where = {a.name.strip(): np.array(a.xyz) for a in heavy}
+    ideal = {a[0]: np.array(a[3:6], dtype=float) for a in entry["atoms"]}
+    element = {a[0]: a[1] for a in entry["atoms"]}
+    bonded: dict[str, set[str]] = {}
+    for x, y, _ in entry["bonds"]:
+        bonded.setdefault(x, set()).add(y)
+        bonded.setdefault(y, set()).add(x)
+    lines = [a.model_copy(update={"serial": i}).line for i, a in enumerate(heavy, start=1)]
+    first = heavy[0]
+    for name in (n for n in ideal if element[n] in ("H", "D")):
+        parent = next(n for n in bonded.get(name, ()) if n in where)
+        points = [parent, *sorted(n for n in bonded[parent] if n in where)]
+        for n in list(points[1:]):
+            if len(points) >= 3:
+                break
+            points += sorted(m for m in bonded[n] if m in where and m not in points)
+        if len(points) < 3:
+            points = sorted(where)
+        rot, _ = _kabsch(np.array([ideal[n] for n in points]),
+                         np.array([where[n] for n in points]))
+        # turned as the neighbourhood is, and held to its parent at the dictionary's length
+        xyz = tuple(float(v) for v in rot @ (ideal[name] - ideal[parent]) + where[parent])
+        lines.append(pdb_atom_line(len(lines) + 1, name, first.resname, first.chain,
+                                   first.resseq, first.icode, xyz, "H", record="HETATM"))
+    return "\n".join([*lines, "END"]) + "\n"
+
+
+def bonded_sdf(text: str, entry: dict) -> str:
+    """A deposited molecule's heavy atoms in an SDF that states the dictionary's bond orders,
+    in the deposit's atom order, with no charges: what Open Babel completes by valence or for
+    a pH."""
+    atoms, _, _ = parse_pdb_atoms(text)
+    heavy = [a for a in atoms if a.element not in ("H", "D")]
+    index = {a.name.strip(): i for i, a in enumerate(heavy, start=1)}
+    bonds = [(index[x], index[y], order) for x, y, order in entry["bonds"]
+             if x in index and y in index]
+    rows = [f"{a.x:10.4f}{a.y:10.4f}{a.z:10.4f} {a.element.capitalize():<3s} 0  0  0  0  0  0"
+            for a in heavy]
+    return "\n".join([heavy[0].resname, "  myrmidon", "",
+                       f"{len(heavy):3d}{len(bonds):3d}  0  0  0  0  0  0  0  0999 V2000",
+                       *rows, *(f"{i:3d}{j:3d}{o:3d}  0" for i, j, o in bonds),
+                       "M  END", "$$$$"]) + "\n"
+
+
+def named_as_deposited(text: str, deposited: str) -> str:
+    """Open Babel's output from a bonded SDF, its heavy atoms (first, in the deposit's order)
+    given back the deposit's names and residue."""
+    atoms, _, _ = parse_pdb_atoms(deposited)
+    heavy = [a for a in atoms if a.element not in ("H", "D")]
+    made, _, _ = parse_pdb_atoms(text)
+    first = heavy[0]
+    out = []
+    for i, a in enumerate(made):
+        name = heavy[i].name.strip() if i < len(heavy) else a.name
+        out.append(pdb_atom_line(i + 1, name, first.resname, first.chain, first.resseq,
+                                 first.icode, a.xyz, a.element, record="HETATM"))
+    return "\n".join([*out, "END"]) + "\n"
+
+
 def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding | None:
     """The molecule about to be parametrised compared with its residue code's dictionary
     formula, when its selection wrote one beside it: the dictionary's heavy atoms, and its
@@ -139,11 +270,8 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     to compare with."""
     from myrmidon.knowledge.structures import formula_counts
 
-    try:
-        ccd = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())["ccd"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    counts = formula_counts((ccd or {}).get("formula") or "")
+    ccd = dictionary_entry(source)
+    counts = formula_counts(ccd.get("formula") or "")
     if not counts or structure.suffix.lower() != ".pdb" or ccd.get("reference_charge") is None:
         return None
     atoms, _, _ = parse_pdb_atoms(structure.read_text(errors="replace"))
@@ -170,7 +298,10 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
         id="LIGAND_FORMULA_DIFFERS_FROM_CCD",
         message=f"{heavy} heavy atoms and {h} hydrogens, where the dictionary's {ccd['formula']} "
         f"(reference charge {reference}) at net charge {net_charge} has {want_heavy} and "
-        f"{want_h}", means=means)
+        f"{want_h}", means=means,
+        suggestion="hydrogens 'from_dictionary' gives the dictionary's reference form at its "
+        "reference charge, when that form is the one meant; else state the charge and the "
+        "hydrogens of the form meant")
 
 
 def ligand_findings(ctx: ToolContext, params) -> list:
@@ -194,10 +325,10 @@ def ligand_findings(ctx: ToolContext, params) -> list:
             id="LIGAND_HYDROGENS_ABSENT",
             message=f"{params.structure} carries no hydrogens, and charges computed for it "
             "would be a radical's",
-            suggestion="state the protonation: hydrogens 'add_by_valence' or 'add_at_ph', "
-            "or give a structure that carries them",
+            suggestion="state the protonation: hydrogens 'add_by_valence', 'add_at_ph' or "
+            "'from_dictionary', or give a structure that carries them",
             needs=["hydrogens"])]
-    return []
+    return dictionary_findings(structure, params)
 
 
 def parametrize_ligand(ctx: ToolContext, params) -> Observation:
@@ -220,10 +351,23 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
     timeout = envelope.max_minutes * 60
 
     structure, added = given, None
-    if params.hydrogens != "present":
+    entry = dictionary_entry(source)
+    deposited = given.read_text(errors="replace")
+    if params.hydrogens == "from_dictionary":
+        structure = run / f"{name}_h.pdb"
+        structure.write_text(with_dictionary_hydrogens(deposited, entry))
+        added = (hydrogen_count(structure) or 0) - (hydrogen_count(given) or 0)
+    elif params.hydrogens != "present":
+        # the dictionary's bond orders, when its atoms are the deposit's: a deposit states
+        # none, and Open Babel guessing them from geometry can misread a double bond
+        read = given
+        if (given.suffix.lower() == ".pdb" and entry.get("atoms")
+                and not any(atoms_differ(parse_pdb_atoms(deposited)[0], entry))):
+            read = run / f"{name}_bonds.sdf"
+            read.write_text(bonded_sdf(deposited, entry))
         obabel = shutil.which("obabel", path=env["PATH"]) or "obabel"
         structure = run / f"{name}_h{source.suffix.lower()}"
-        argv = [obabel, str(given), "-O", str(structure)]
+        argv = [obabel, str(read), "-O", str(structure)]
         argv += ["-p", f"{params.ph:g}"] if params.ph is not None else ["-h"]
         proc = process.run(ctx, "obabel", argv, run, env=env, timeout=timeout)
         if proc.returncode != 0 or not structure.is_file():
@@ -233,6 +377,9 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
                           summary=f"Open Babel could not add hydrogens to "
                           f"{params.structure} (exit {proc.returncode})", molecule=name,
                           command=argv, log_tail=tail(proc.stderr + proc.stdout))
+        if read != given:
+            structure.write_text(named_as_deposited(structure.read_text(errors="replace"),
+                                                    deposited))
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 
@@ -321,7 +468,9 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
     hydro = {"present": "hydrogens as given",
              "add_by_valence": f"{added} hydrogens added by valence with Open Babel",
              "add_at_ph": f"{added} hydrogens added for pH {params.ph:g} with Open Babel"
-             if params.ph is not None else ""}[params.hydrogens]
+             if params.ph is not None else "",
+             "from_dictionary": f"{added} hydrogens of the dictionary's reference form"
+             }[params.hydrogens]
     return Observation(
         ok=True,
         summary=f"{name} parametrised: {params.atom_types.upper()} atom types, {method} "
