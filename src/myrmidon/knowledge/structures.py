@@ -21,7 +21,7 @@ class PdbHit(BaseModel):
 
 
 class PdbSearchParams(BaseModel):
-    query: str = Field(description="free-text query, e.g. 'trp-cage miniprotein'")
+    query: str = Field(description="free-text query, e.g. 'a miniprotein'")
     max_results: int = Field(default=10, ge=1, le=50)
 
 

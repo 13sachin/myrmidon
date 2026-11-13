@@ -83,7 +83,7 @@ class TrajParams(BaseModel):
     selection: str = Field(
         default="protein",
         description="MDAnalysis selection the metric is computed over (e.g. 'protein and "
-        "backbone' or 'resname JZ4 and not name H*'; never use 'heavy')",
+        "backbone' or 'resname LIG and not name H*'; never use 'heavy')",
     )
     selection2: str = Field(
         default="", description="second selection (rdf, mindist and contacts)"

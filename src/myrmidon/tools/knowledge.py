@@ -30,7 +30,7 @@ from myrmidon.knowledge.structures import PdbSearchParams, chem_component, searc
 class LookupParams(BaseModel):
     source: Literal["pdb", "ligand", "pubchem", "literature"] = Field(
         description="pdb: full-text search of the RCSB PDB (entry ids for fetch_pdb); "
-        "ligand: what a deposited residue code (JZ4, ATP) is — name, formula, SMILES and "
+        "ligand: what a deposited residue code (LIG) is — name, formula, SMILES and "
         "the charge of the dictionary's reference form, not its protonation at the study's "
         "pH — from the PDB's chemical component dictionary; "
         "pubchem: a compound's formula, weight, net charge, SMILES and IUPAC name; "

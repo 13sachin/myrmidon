@@ -43,8 +43,7 @@ stages:
 sources:
 - kind: tutorial
   text: >-
-    Lemkul, "Protein-Ligand Complex" GROMACS tutorial — T4 lysozyme L99A with 2-propylphenol (PDB
-    3HTB); the sequence of selection, ligand topology, assembly, restrained NVT and NPT with the ligand
+    Lemkul, "Protein-Ligand Complex" GROMACS tutorial: the sequence of selection, ligand topology, assembly, restrained NVT and NPT with the ligand
     coupled to the protein, and production.
   locator: http://www.mdtutorials.com/gmx/complex/
 - kind: doi

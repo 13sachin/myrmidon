@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
+from myrmidon.tools.system import ComponentIn
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
 GMX = FIXTURES / "gromacs"
@@ -187,3 +188,9 @@ def test_a_step_that_stopped_returns_the_engines_fatal_error(building, engine):
         "structure": "01_input/protein.pdb", "forcefield": "amber99sb-ildn", "water": "tip3p",
         "box_type": "cubic", "distance_nm": 1.0})
     assert (built.ok, "Atom HB3 in residue ASN 1 was not found" in built.log_tail) == (False, True)
+
+
+@pytest.mark.parametrize("key", ["itp", "parameters"])
+def test_a_component_names_its_topology_as_parameters_or_itp(key):
+    """A component's molecule is accepted under either name."""
+    assert ComponentIn.model_validate({"structure": "lig.gro", key: "lig.itp"}).itp == "lig.itp"

@@ -32,10 +32,6 @@ class LigandParams(BaseModel):
         default=None, max_length=5,
         description="the molecule and residue name in the topology (default: the "
         "structure's residue name)")
-    dictionary_formula: bool = Field(
-        default=True, description="hold the molecule to its residue code's dictionary formula "
-        "at the stated charge, when its selection looked it up; false for a molecule that "
-        "differs from it on purpose (a covalent adduct, a modified form), said in the report")
     restraint_fc: float = Field(
         default=1000.0, gt=0,
         description="force constant of the heavy atoms' position restraints, kJ/mol/nm²")

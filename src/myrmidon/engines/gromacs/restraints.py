@@ -81,7 +81,7 @@ def switch_atoms(manifest: Manifest) -> dict[str, tuple[set[int], list[list[str]
 
 
 def _labels(manifest: Manifest, atoms: set[int], at_most: int = 4) -> str:
-    """Where some atoms are, by component: ``Protein_chain_A#1 (12 atoms), JZ4#1 (3)``."""
+    """Where some atoms are, by component: ``Protein_chain_A#1 (12 atoms), LIG#1 (3)``."""
     by: dict[str, int] = {}
     for a in sorted(atoms):
         found = manifest.atom(a)

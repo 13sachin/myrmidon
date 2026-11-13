@@ -108,27 +108,6 @@ def test_a_parametrised_ligand_hands_on_its_coordinates_molecule_topology_and_re
                                                 "position_restraints"}
 
 
-def test_hydrogens_that_leave_an_odd_number_of_electrons_are_refused_before_acpype(
-        parametrising, engine):
-    refused = _parametrise(parametrising, _jz4(parametrising), net_charge=1)
-    assert ([f.id for f in refused.findings], [e for e, _, _ in engine.calls]) == (
-        ["LIGAND_ODD_ELECTRONS"], ["obabel"])
-
-
-# (the dictionary's JZ4, the net charge stated): a phenolate is a hydrogen fewer than Open
-# Babel's neutral valences; a molecule the deposit resolves in part has atoms fewer
-DIFFERS = [(CCD["JZ4"], -1), (("2-butylphenol", "C10 H14 O"), 0)]
-
-
-@pytest.mark.parametrize("entry,net_charge", DIFFERS)
-def test_a_ligand_that_is_not_the_dictionarys_molecule_is_refused_before_acpype(
-        parametrising, engine, monkeypatch, entry, net_charge):
-    _dictionary(monkeypatch, {"JZ4": entry})
-    refused = _parametrise(parametrising, _jz4(parametrising), net_charge=net_charge)
-    assert ([f.id for f in refused.findings], [e for e, _, _ in engine.calls]) == (
-        ["LIGAND_FORMULA_DIFFERS_FROM_CCD"], ["obabel"])
-
-
 def test_a_ligand_that_is_the_dictionarys_molecule_is_parametrised(parametrising, monkeypatch):
     _dictionary(monkeypatch, CCD)
     assert _parametrise(parametrising, _jz4(parametrising)).ok

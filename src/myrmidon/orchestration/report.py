@@ -56,7 +56,7 @@ _KEY_PARAMS = {
     "structure_select": ("structure", "chains", "ligand", "ligands", "keep", "mutations",
                          "altloc"),
     "ligand_parametrize": ("structure", "net_charge", "hydrogens", "ph", "atom_types",
-                           "charge_method", "dictionary_formula", "restraint_fc"),
+                           "charge_method", "restraint_fc"),
     "complex_assemble": ("structure", "ligands", "ligand_itp", "ligand_restraints",
                          "restraints_define"),
     "system_build": ("structure", "topology", "ligands", "forcefield", "water", "box_type",

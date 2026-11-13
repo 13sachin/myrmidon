@@ -63,10 +63,10 @@ GMX_TOOLS = [
         "boolean operators are '|' (OR / union), '&' (AND / intersection), and '!' (NOT / "
         "negation). Atom-name selection uses 'a' (e.g. '0 & ! a H*' selects all non-hydrogen "
         "heavy atoms of group 0, useful on a single-ligand coordinate file so atoms are "
-        "numbered from 1). Residue-name selection uses 'r' (e.g. 'r JZ4'). To merge a "
+        "numbered from 1). Residue-name selection uses 'r' (e.g. 'r LIG'). To merge a "
         "protein and a bound ligand into one temperature-coupling bath (so a small ligand "
         "is never coupled to its own thermostat), use command '\"Protein\" | \"Other\"' or "
-        "'\"Protein\" | \"JZ4\"', producing group Protein_Other alongside Water_and_ions.",
+        "'\"Protein\" | \"LIG\"', producing group Protein_Other alongside Water_and_ions.",
         "#gmx-make-ndx",
     ),
     (
@@ -86,10 +86,10 @@ GMX_TOOLS = [
         "gmx select",
         "gmx select writes dynamic or static atom/residue selections using GROMACS selection "
         "syntax (distinct from traditional make_ndx prompt syntax). Syntax examples: "
-        "'resname JZ4 and not name \"H*\"', 'group \"Protein\" and within 0.4 of resname JZ4', "
+        "'resname LIG and not name \"H*\"', 'group \"Protein\" and within 0.4 of resname LIG', "
         "'backbone', 'resid 1 to 100'. Note: for trajectory analysis in myrmidon, "
         "traj_analyze uses MDAnalysis selection syntax ('protein and backbone', "
-        "'resname JZ4 and not name H*', 'resid 42'), NOT make_ndx ('0 & ! a H*') and NOT "
+        "'resname LIG and not name H*', 'resid 42'), NOT make_ndx ('0 & ! a H*') and NOT "
         "the keyword 'heavy'.",
         "#gmx-select",
     ),
@@ -100,7 +100,7 @@ GMX_TOOLS = [
         "force constants -fc (default 1000 1000 1000 kJ mol^-1 nm^-2). CRITICAL: atom "
         "indices in [ position_restraints ] are 1-based WITHIN THE MOLECULETYPE, not "
         "global system atom numbers. Always run gmx_make_ndx and gmx_genrestr on the "
-        "isolated ligand structure (e.g. JZ4_GMX.gro where atoms are numbered 1..N_lig) "
+        "isolated ligand structure (e.g. LIG_GMX.gro where atoms are numbered 1..N_lig) "
         "before complex_assemble, never on the assembled complex.",
         "#gmx-genrestr",
     ),
@@ -172,9 +172,9 @@ GMX_TOOLS = [
         "Myrmidon tools use three distinct atom-selection grammars — never mix them:\n"
         "1. traj_analyze (MDAnalysis selection grammar):\n"
         "   - Protein backbone: 'protein and backbone'\n"
-        "   - Ligand heavy atoms: 'resname JZ4 and not name H*' (NEVER use 'heavy' — "
+        "   - Ligand heavy atoms: 'resname LIG and not name H*' (NEVER use 'heavy' — "
         "'heavy' is not a valid MDAnalysis token)\n"
-        "   - All ligand atoms: 'resname JZ4'\n"
+        "   - All ligand atoms: 'resname LIG'\n"
         "   - Protein heavy atoms: 'protein and not name H*'\n"
         "   - Specific residues: 'resid 42:50 and protein' (uses topology 1-based residue "
         "numbers from .gro/.tpr; check structure_select or system_inspect residue_map when "
@@ -183,7 +183,7 @@ GMX_TOOLS = [
         "   - Merge protein and ligand bath: '\"Protein\" | \"Other\"' (double quotes around "
         "group names, '|' for union, '&' for intersection, '!' for negation)\n"
         "   - Heavy atoms of group 0: '0 & ! a H*'\n"
-        "   - Residue by name: 'r JZ4'.\n"
+        "   - Residue by name: 'r LIG'.\n"
         "3. mimic_select_qm (MiMiCPy prepqm selection grammar):\n"
         "   - Commands start with 'add ', 'add-bound ', 'delete ', or 'clear'\n"
         "   - Clauses use 'FIELD is VALUE' joined by 'and'/'or': e.g. 'add resname is ACT', "

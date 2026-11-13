@@ -22,7 +22,7 @@ class QMRegionParams(BaseModel):
         "(resname, resid, name, id, ...) joined by 'and'/'or': 'add resid is 42 and name is OG'"))
     components: list[str] = Field(default_factory=list, description=(
         "components, groups or selections taken in before the selections, as the mandate "
-        "or the system's manifest names them ('ligand', 'JZ4#1', a selection): each adds "
+        "or the system's manifest names them ('ligand', 'LIG#1', a selection): each adds "
         "exactly its atoms"))
     padding_nm: float = Field(gt=0, description=(
         "vacuum between the QM atoms and the QM cell wall, per side (nm); prepqm's default of 0 "

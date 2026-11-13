@@ -7,7 +7,7 @@ later one fails, so the step's own tool continues from there."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation
@@ -18,11 +18,13 @@ from myrmidon.engines.registry import adapter_with
 class ComponentIn(BaseModel):
     structure: str = Field(description="its coordinates (.gro) in the system's frame: "
                            "ligand_parametrize's structure")
-    itp: str = Field(description="its molecule (.itp): ligand_parametrize's, or one built "
-                     "outside (a metal centre, a cofactor)")
+    itp: str = Field(validation_alias=AliasChoices("itp", "parameters"),
+                     description="its molecule (.itp), also spelled parameters: "
+                     "ligand_parametrize's, or one built outside (a metal centre, a cofactor)")
     restraints: str | None = Field(
         default=None, description="its heavy atoms' [ position_restraints ], numbered within "
-        "it: ligand_parametrize's position_restraints; null leaves it unrestrained")
+        "it; null takes those the call that wrote its .itp recorded beside it "
+        "(ligand_parametrize's), and leaves it unrestrained when none did")
     restraints_define: str | None = Field(
         default=None, description="the define that switches them on (default "
         "POSRES_<MOLECULE>, as ligand_parametrize reports it)")
@@ -72,8 +74,8 @@ class BuildParams(BaseModel):
             raise ValueError("give forcefield: without a topology the system is parametrised "
                              "in it")
         if self.topology is not None:
-            if self.structure is None or not self.structure.endswith(".gro"):
-                raise ValueError("a topology describes a structure: give that .gro")
+            if self.structure is None:
+                raise ValueError("a topology describes a structure: give that structure")
             if self.forcefield is not None:
                 raise ValueError("the topology names its force field; leave forcefield unset")
         if (self.box_type is None) != (self.distance_nm is None):

@@ -21,7 +21,7 @@ from pathlib import Path
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, precheck
-from myrmidon.core.validation import Precondition
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.engines.gromacs.itp import itp_rows, parse_itp_atoms
 from myrmidon.engines.inputs import require_input, resolve_in_ws
@@ -111,11 +111,13 @@ def with_force_constant(text: str, fc: float) -> str:
     return "\n".join(out) + "\n"
 
 
-def formula_finding(source: Path, structure: Path, net_charge: int) -> Precondition | None:
-    """The molecule about to be parametrised held to its residue code's dictionary formula,
-    when its selection wrote one beside it: the dictionary's heavy atoms, and its hydrogens
-    shifted by the protons the stated charge adds to its reference form's. None when they
-    agree or there is nothing to hold it to."""
+def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding | None:
+    """The molecule about to be parametrised compared with its residue code's dictionary
+    formula, when its selection wrote one beside it: the dictionary's heavy atoms, and its
+    hydrogens shifted by the protons the stated charge adds to its reference form's. A
+    difference is a fact for the researcher, not a refusal: which form the molecule takes in
+    this system the difference does not establish. None when they agree or there is nothing
+    to compare with."""
     from myrmidon.knowledge.structures import formula_counts
 
     try:
@@ -128,20 +130,24 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Precondit
     atoms, _, _ = parse_pdb_atoms(structure.read_text(errors="replace"))
     h = sum(a.element in ("H", "D") for a in atoms)
     heavy = len(atoms) - h
-    want_h = counts.get("H", 0) + net_charge - int(ccd["reference_charge"])
+    reference = int(ccd["reference_charge"])
+    want_h = counts.get("H", 0) + net_charge - reference
     want_heavy = sum(n for el, n in counts.items() if el not in ("H", "D"))
     if (h, heavy) == (want_h, want_heavy):
         return None
-    return Precondition(
+    if heavy == want_heavy:
+        means = (f"these {h} hydrogens on the dictionary's heavy atoms are its form at net "
+                 f"charge {reference + h - counts.get('H', 0)}; at net charge {net_charge} "
+                 f"the dictionary's form carries {want_h}. Charge and hydrogens describe one "
+                 "protonation only when they agree")
+    else:
+        means = (f"the structure holds {heavy} heavy atoms and the dictionary's molecule "
+                 f"{want_heavy}: atoms the deposit does not resolve, or another molecule")
+    return Finding(
         id="LIGAND_FORMULA_DIFFERS_FROM_CCD",
         message=f"{heavy} heavy atoms and {h} hydrogens, where the dictionary's {ccd['formula']} "
-        f"(reference charge {ccd['reference_charge']}) at net charge {net_charge} has "
-        f"{want_heavy} and {want_h}",
-        means="the protonation or the coordinates are another molecule than the one named: "
-        "a hydrogen too many or too few, or atoms the deposit does not resolve",
-        suggestion="state the net charge of the protonation meant, protonate otherwise, or "
-        "complete the molecule; dictionary_formula false for a molecule meant to differ",
-        needs=["net_charge", "hydrogens", "dictionary_formula"])
+        f"(reference charge {reference}) at net charge {net_charge} has {want_heavy} and "
+        f"{want_h}", means=means)
 
 
 def ligand_findings(ctx: ToolContext, params) -> list:
@@ -205,11 +211,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 
-    differs = (formula_finding(source, structure, params.net_charge)
-               if params.dictionary_formula else None)
-    if differs is not None:
-        return Observation(ok=False, molecule=name, hydrogens_added=added,
-                           summary=f"{name}: {differs.message}", findings=[differs])
+    differs = [f for f in [formula_finding(source, structure, params.net_charge)] if f]
     z = nuclear_charge(structure)
     if params.charge_method == "bcc" and z is not None and (z - params.net_charge) % 2:
         h = hydrogen_count(structure)
@@ -226,7 +228,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
                 f"hydrogens a closed shell has net charge {params.net_charge - 1} or "
                 f"{params.net_charge + 1}",
                 suggestion="state the net charge of the protonation the hydrogens give, or "
-                "another protonation", needs=["net_charge", "hydrogens"])])
+                "another protonation", needs=["net_charge", "hydrogens"]), *differs])
 
     argv = [info.path, "-i", structure.name, "-b", name, "-c", params.charge_method,
             "-a", params.atom_types, "-n", str(params.net_charge), "-o", "gmx"]
@@ -259,7 +261,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
                 charge_method=method, atom_types=params.atom_types, atomtypes=atomtypes,
                 sqm_completed=completed, restrained_atoms=len(restrained),
                 restraint_fc=params.restraint_fc, command=argv)
-    findings = []
+    findings: list[Finding] = []
     if abs(total - params.net_charge) > 1e-3:
         findings.append(Precondition(
             id="LIGAND_CHARGE_SUM",
@@ -282,7 +284,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
             "molecule's heavy atoms numbered within it"))
     if findings:
         return Observation(ok=False, summary=f"{name}: {findings[0].message}",
-                           findings=findings, log_tail=tail(log, 30), **base)
+                           findings=[*findings, *differs], log_tail=tail(log, 30), **base)
     # acpype nests its products in <name>.acpype/; the ones the study builds on are written
     # at the top of the ligand's own directory, where the next calls look for them
     for f in (gro, itp, top):
@@ -306,7 +308,7 @@ def parametrize_ligand(ctx: ToolContext, params) -> Observation:
                    ArtifactRef.from_path(itp, "itp", root=root),
                    ArtifactRef.from_path(top, "topology", root=root),
                    ArtifactRef.from_path(restraints, "position_restraints", root=root)],
-        restraints_define=define,
+        restraints_define=define, findings=differs,
         **base,
     )
 

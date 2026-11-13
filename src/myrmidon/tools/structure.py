@@ -41,7 +41,7 @@ _NO_GEMMI = "reading mmCIF needs gemmi (pip install 'myrmidon[structure]')"
 
 
 class FetchPdbParams(BaseModel):
-    pdb_id: str = Field(description="4-character RCSB PDB id, e.g. 1L2Y")
+    pdb_id: str = Field(description="4-character RCSB PDB id, e.g. 1ABC")
 
 
 @tool(
@@ -98,7 +98,7 @@ class StructureSelectParams(BaseModel):
         "macromolecule, as the deposit names them, e.g. ['A']")
     ligand: str | None = Field(
         default=None, description="residue name of one ligand copy to split out (e.g. "
-        "'JZ4'); null with no ligands is an apo system")
+        "'LIG'); null with no ligands is an apo system")
     ligand_chain: str | None = Field(
         default=None, description="that copy's chain, when the residue name occurs in more "
         "than one chain")

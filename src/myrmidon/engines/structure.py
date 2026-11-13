@@ -600,7 +600,7 @@ class SystemProfile(BaseModel):
     ligand: str | None = None
     ligand_atoms: int = 0
     ligand_hydrogens: int | None = None
-    ligands: list[str] = Field(default_factory=list)  # "A:JZ4167 (10 atoms, 0 hydrogens)"
+    ligands: list[str] = Field(default_factory=list)  # "A:LIG167 (10 atoms, 0 hydrogens)"
     sequence_gaps: list[str] = Field(default_factory=list)  # e.g. "A:2-21"
     disulfide_candidates: list[str] = Field(default_factory=list)  # e.g. "A:CYS14-A:CYS38 (2.04 A)"
     histidines: list[str] = Field(default_factory=list)  # e.g. "A:HIS31"
