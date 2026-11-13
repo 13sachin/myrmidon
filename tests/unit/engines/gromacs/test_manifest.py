@@ -230,3 +230,34 @@ def test_reinterpreting_an_index_keeps_the_solvent_replacement_record(two_aceton
     _preprocessed(engine, PREPROCESSED, RESTRAINED)
     assert system_manifest(ctx, {**files, "index": index}).solvent_replacement == (
         made.solvent_replacement)
+
+
+@pytest.fixture
+def insertion_coded_manifest(ws_ctx, tmp_path):
+    from myrmidon.core.manifest import Manifest
+    from myrmidon.engines.gromacs.manifest import Closure, _read
+
+    labels = ["184A", "188A", "221A"]
+    text = "[ moleculetype ]\nProtein_chain_A 3\n[ atoms ]\n" + "".join(
+        f"{i} N {label} GLY N {i} 0.0 14.01\n" for i, label in enumerate(labels, 1))
+    text += "[ system ]\npeptide\n[ molecules ]\nProtein_chain_A 1\n"
+    top, gro = tmp_path / "system.top", tmp_path / "system.gro"
+    top.write_text(text)
+    gro.write_text("peptide\n3\n" + "".join(
+        f"{i:5d}{'GLY':<5}{'N':>5}{i:5d}{.1*i:8.3f}{.2:8.3f}{.3:8.3f}\n"
+        for i in range(1, 4)) + "3 3 3\n")
+    return _read(ws_ctx, Manifest(), text, [], top, gro, Closure(top, [], []),
+                 tmp_path, None, None, {i: f"A:GLY{v}" for i, v in enumerate(labels, 1)})
+
+
+def test_insertion_coded_residues_keep_verified_atom_correspondence(insertion_coded_manifest):
+    made = insertion_coded_manifest
+    assert (made.status, made.n_atoms,
+            {k: v.status for k, v in made.correspondence.items()}) == (
+                "resolved", 3, {"structure": "verified", "deposit": "verified"})
+
+
+@pytest.mark.parametrize("number,expected", [("12", 12), ("-2A", "-2A"), ("7AB", "7AB")])
+def test_template_residue_numbers_keep_integer_or_insertion_tokens(number, expected):
+    text = f"[ moleculetype ]\nPeptide 3\n[ atoms ]\n1 N {number} GLY N 1 0 14\n"
+    assert read_templates(text)["Peptide"][0].resnr == expected

@@ -70,7 +70,7 @@ class Context(_Model):
 class TemplateAtom(_Model):
     name: str
     resname: str
-    resnr: int  # as the molecule's own definition numbers its residues
+    resnr: int | str  # as the molecule's own definition numbers its residues
     charge: float | None = None
 
 

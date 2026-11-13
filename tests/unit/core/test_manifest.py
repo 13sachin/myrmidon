@@ -15,3 +15,9 @@ def test_an_index_group_is_shown_by_its_atom_count():
     """The view states how many atoms an index group holds, never its spans."""
     made = Manifest(index_groups={"site": [(1, 4), (9, 10)]})
     assert made.view()["index_groups"] == {"site": 6}
+
+
+def test_integer_residue_numbers_remain_readable_in_saved_manifests():
+    made = Manifest.model_validate_json(
+        '{"templates":{"Peptide":[{"name":"N","resname":"GLY","resnr":12}]}}')
+    assert made.templates["Peptide"][0].resnr == 12

@@ -48,7 +48,7 @@ from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/3"
+EXTRACTOR = "gromacs-manifest/4"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
 
@@ -191,8 +191,9 @@ def read_templates(text: str) -> dict[str, list[TemplateAtom]]:
             continue
         try:
             charge = float(f[6]) if len(f) > 6 else None
+            resnr = f[2] if re.fullmatch(r"-?\d+[A-Za-z]+", f[2]) else int(f[2])
             out.setdefault(mol, []).append(
-                TemplateAtom(name=f[4], resname=f[3], resnr=int(f[2]), charge=charge))
+                TemplateAtom(name=f[4], resname=f[3], resnr=resnr, charge=charge))
         except ValueError:
             continue
     return out
