@@ -63,9 +63,9 @@ def grompp_warnings(stderr: str) -> list[Finding]:
                     id="GROMPP_NET_CHARGE",
                     message=f"system net charge {charge.group(1)} e with Ewald electrostatics: "
                     "GROMACS would add a uniform background charge and the dynamics would be "
-                    "of the wrong system. Neutralize with gmx_genion — given this structure "
-                    "and topology it builds its own run input — then grompp the neutral "
-                    "system cleanly. " + text,
+                    "of the wrong system. Neutralise it with system_build given this "
+                    "structure and topology (solvate false when it holds its water), then "
+                    "grompp the neutral system it returns. " + text,
                 )
             )
         else:
@@ -172,8 +172,9 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
     if proc.returncode != 0 or not tpr.exists():
         errors = [w for w in engine_notes if w.id in ("GROMPP_ERROR", "GROMPP_FATAL")]
         warned = [w.id for w in engine_notes if w.id in ("GROMPP_WARNING", "GROMPP_NET_CHARGE")]
-        hint = ("neutralise first: gmx_genion builds its own run input from the structure, "
-                "then this grompp runs on the structure and topology it returns"
+        hint = ("neutralise first: system_build with this structure and topology (solvate "
+                "false when it holds its water) adds the counter-ions; this grompp then runs on "
+                "the structure and topology it returns"
                 if "GROMPP_NET_CHARGE" in warned else
                 "fix what grompp's error names" if errors else
                 "read grompp's words in the log tail and fix the cause; max_warn only hides it")

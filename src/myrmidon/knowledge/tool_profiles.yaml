@@ -1,16 +1,50 @@
-# Which tools a client is shown, by the kind of question (config: `tool_profile`). `core` is
-# always shown; a profile adds the tools its kind of study is carried out with. Every other
-# registered tool stays one `tool_lookup` and `tool_run` away. `tool_profile = "all"` shows
-# every tool whose engines this machine has.
-core: [study_open, study_create, file_read, file_write, file_check, doctor, skill_lookup,
-       tool_lookup, knowledge_search, inputset_lookup, inputset_apply, protocol_lookup,
-       protocol_preview, mandate_write, mandate_show, job_status, job_cancel, journal_write,
-       script_run, study_report, stage_prepare, stage_run, run_diagnose, observable_measure]
-prep: [fetch_pdb, lookup, structure_select, ligand_parametrize, system_build, complex_assemble,
-       gmx_pdb2gmx, gmx_editconf, gmx_solvate, gmx_genion, gmx_make_ndx, gmx_genrestr]
-md: [fetch_pdb, structure_select, ligand_parametrize, system_build, complex_assemble,
-     gmx_pdb2gmx, gmx_editconf, gmx_solvate, gmx_genion, gmx_make_ndx, gmx_genrestr,
-     snapshot_select]
-qmmm: [gmx_make_ndx, qm_region, snapshot_select]
-fm: [qm_region, snapshot_select, dataset_collect]
-analysis: [snapshot_select, viz_open, viz_command, session_summary]
+# Which tools the model is shown (config: `tool_profile`). A profile lists every tool it
+# shows; a registered tool it does not list is not reachable by the model, and stays
+# callable by the harness (stage_prepare calls inputset_apply through the registry) and by a
+# person (`myrmidon call`). `tool_profile = "all"` shows every tool whose engines this
+# machine has.
+study:
+  # the study and its record
+  - study_create
+  - study_open
+  - study_report
+  - journal_write
+  # the system: system_build carries the single build steps; gmx_make_ndx stays shown
+  # until a coupled stage's index is derived by stage_prepare
+  - fetch_pdb
+  - structure_select
+  - ligand_parametrize
+  - system_build
+  - gmx_make_ndx
+  # the mandate
+  - protocol_lookup
+  - protocol_preview
+  - mandate_write
+  - mandate_show
+  # a stage and its run
+  - stage_prepare
+  - stage_run
+  - job_status
+  - job_cancel
+  - run_diagnose
+  # measuring
+  - observable_measure
+  # fitting and QM/MM
+  - qm_region
+  - snapshot_select
+  - dataset_collect
+  # knowledge
+  - skill_lookup
+  - inputset_lookup
+  - knowledge_search
+  - lookup
+  - tool_lookup
+  # files and the harness
+  - file_read
+  - file_write
+  - file_check
+  - script_run
+  - doctor
+  # looking at a structure
+  - viz_open
+  - viz_command

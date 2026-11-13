@@ -698,12 +698,12 @@ def inputset_apply_gate(ctx: ToolContext, params: InputSetApplyParams):
         # what to do instead rather than what is missing.
         if resolution.renders == "none":
             message = (
-                f"{inputset.id} renders no file — it states values. Call inputset_apply "
-                "without `output` to resolve them, with their origins and sources."
+                f"{inputset.id} renders no file — it states values; inputset_lookup with "
+                "its id gives them with their origins and sources."
             )
         else:
             message = (
-                "inputset_apply renders .mdp, CPMD input and fit input files; declare the "
+                ".mdp, CPMD input and fit input files are rendered; declare the "
                 "inputset's `renders` or give the output an .mdp/.inp/.dat suffix."
             )
         warnings.append(

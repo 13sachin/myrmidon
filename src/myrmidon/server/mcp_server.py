@@ -26,7 +26,7 @@ from myrmidon.engines.discovery import discover
 from myrmidon.execution.local import LocalBackend
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.protocols import ProtocolStore
-from myrmidon.knowledge.tool_profiles import shown
+from myrmidon.knowledge.tool_profiles import exposed
 
 
 def build_backend(config: MyrmidonConfig):
@@ -109,42 +109,10 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext):
 
 
 def exposed_tools(ctx: ToolContext) -> list[ToolSpec]:
-    """What this server shows the model: the tools whose engines are present on this
-    machine, narrowed to the core set and the config's `tool_profile` unless it is "all".
-    A tool outside the profile is not hidden from the model: `tool_lookup` names it, and
-    `tool_run` calls it."""
-    names = shown(ctx.config.tool_profile)
-    available = REGISTRY.available(ctx.engines)
-    return available if names is None else [s for s in available if s.name in names]
-
-
-TOOL_RUN = ("Call a tool tool_lookup names that this list does not show, by name, with its "
-            "parameters as a JSON object; without them it returns the tool's parameter "
-            "schema. The call is the tool's own, gated and recorded under its name.")
-
-
-def _tool_run(ctx: ToolContext):
-    def tool_run(name: str, params: dict | None = None) -> dict:
-        try:
-            spec = REGISTRY.get(name)
-        except Exception:
-            return {"ok": False, "summary": f"no tool {name!r}: tool_lookup names them"}
-        if spec not in REGISTRY.available(ctx.engines):
-            return {"ok": False, "summary": f"{name} needs an engine this machine does not "
-                    "have: " + ", ".join(sorted(spec.requires))}
-        schema = spec.params_model.model_json_schema()
-        unknown = sorted(set(params or {}) - set(spec.params_model.model_fields))
-        if params is None or unknown:
-            said = f"{name} takes no {', '.join(unknown)}; " if unknown else ""
-            return {"ok": False, "summary": said + f"{name}'s parameters are in `schema`",
-                    "schema": schema}
-        result = model_view(REGISTRY.call(name, ctx, params))
-        if not result.get("ok") and (result.get("error") or {}).get("code") == "INVALID_PARAMS":
-            result["schema"] = schema
-        return result
-
-    tool_run.__doc__ = TOOL_RUN
-    return tool_run
+    """What this server shows the model: the config's `tool_profile`, narrowed to the tools
+    whose engines are present on this machine. A tool outside it is not reachable by the
+    model."""
+    return exposed(REGISTRY, ctx.engines, ctx.config.tool_profile)
 
 
 def approx_tokens(spec: ToolSpec) -> int:
@@ -162,11 +130,8 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
 
         ctx.workspace = Workspace.open(Path(workspace))
     mcp = MCPServer("myrmidon")
-    exposed = exposed_tools(ctx)
-    for spec in exposed:
+    for spec in exposed_tools(ctx):
         mcp.add_tool(
             _make_handler(spec, ctx), name=spec.name, description=spec.description
         )
-    if len(exposed) < len(REGISTRY.available(ctx.engines)):
-        mcp.add_tool(_tool_run(ctx), name="tool_run", description=TOOL_RUN)
     return mcp

@@ -185,10 +185,10 @@ class MyrmidonConfig(BaseModel):
     # project's ("project"). ["engine"] is a session on the shipped knowledge alone
     knowledge_layers: list[Literal["engine", "site", "project"]] = Field(
         default_factory=lambda: ["engine", "site", "project"])
-    # the tools a client is shown (knowledge/tool_profiles.yaml): "all", or a profile —
-    # "md", "qmmm", "fm", "prep", "analysis", joined with "+" — beside the core set; the
-    # rest stay reachable through tool_lookup and tool_run
-    tool_profile: str = "all"
+    # the tools the model is shown (knowledge/tool_profiles.yaml): "study", the supported
+    # study surface, or "all", every tool whose engines are present. A tool the profile
+    # does not show is not reachable by the model; the harness and `myrmidon call` reach it
+    tool_profile: str = "study"
 
     @model_validator(mode="after")
     def _submissions_go_to_the_slurm_partition(self) -> MyrmidonConfig:

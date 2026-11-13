@@ -2,8 +2,8 @@
 
 1. Anything that runs, submits or parses an engine goes through the myrmidon tools, never
    the shell: they hash every input and output and record every call in the ledger. A tool
-   you cannot see is found with `tool_lookup`, which also says which engine it needs; when
-   the engine is missing, name it and stop rather than scripting around it.
+   whose engine this machine lacks is not in your list: `tool_lookup` names it and the
+   engine it needs; name it and stop rather than scripting around it.
 2. Files are cheap. Read inputs, logs and outputs with any file tool you have, or
    `file_read`, which also lists a directory. When you write or change an engine input, use
    `file_write`: the ledger records the file as yours.

@@ -967,8 +967,8 @@ def _measured_on(ws, mandate: Mandate, tool: str, params: dict) -> list[Finding]
                 id="DELIVERABLE_STAGE_MISMATCH",
                 message=f"if this call measures {d.name!r}, it measures it on {path}, which "
                 f"{made} wrote, not stage {d.over}",
-                suggestion=f"render {d.over}'s file with inputset_apply stage={d.over}, run "
-                "it, and measure its output"))
+                suggestion=f"stage_prepare stage={d.over} writes its run input; run it with "
+                f"stage_run stage={d.over} and measure its output"))
     return out
 
 

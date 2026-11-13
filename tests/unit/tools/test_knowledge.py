@@ -4,7 +4,6 @@ import httpx
 import pytest
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.errors import MyrmidonError
 
 
 class FakeResponse:
@@ -131,24 +130,3 @@ def test_every_engine_check_carries_a_source():
     for check in (c for c in checks if c.sha256):
         fixture = root / check.sources[0]
         assert hashlib.sha256(fixture.read_bytes()).hexdigest() == check.sha256, check.id
-
-
-def test_a_tool_profile_names_registered_tools_and_narrows_what_a_client_sees(ws_ctx):
-    """A profile shows the core set and its own tools; a tool outside it is still one
-    tool_run away, and the call is that tool's own."""
-    from myrmidon.core.tool import REGISTRY
-    from myrmidon.knowledge.tool_profiles import profiles
-    from myrmidon.server.mcp_server import _tool_run, exposed_tools
-
-    registered = {s.name for s in REGISTRY.specs()}
-    assert [t for tools in profiles().values() for t in tools if t not in registered] == []
-    ws_ctx.config.tool_profile = "md"
-    shown = {s.name for s in exposed_tools(ws_ctx)}
-    assert {"mandate_write", "stage_run", "tool_lookup", "gmx_pdb2gmx"} <= shown
-    assert "dataset_collect" not in shown and len(shown) < len(registered)
-    result = _tool_run(ws_ctx)("study_open", {})
-    assert result["ok"] and list(ws_ctx.workspace.ledger.events())[-1].tool == "study_open"
-    assert "schema" in _tool_run(ws_ctx)("study_open", {"wrong": 1})
-    with pytest.raises(MyrmidonError, match="the profiles are"):
-        ws_ctx.config.tool_profile = "nonesuch"
-        exposed_tools(ws_ctx)

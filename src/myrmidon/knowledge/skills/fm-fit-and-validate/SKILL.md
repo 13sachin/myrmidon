@@ -13,7 +13,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Build a better force field for this molecule — and of these candidates, which one agrees best?"
-  myrmidon-tools: "study_open mandate_write mandate_show inputset_lookup inputset_apply knowledge_search tool_lookup stage_prepare stage_run snapshot_select observable_measure study_report job_status file_write file_check"
+  myrmidon-tools: "study_open mandate_write mandate_show inputset_lookup knowledge_search tool_lookup stage_prepare stage_run snapshot_select observable_measure study_report job_status file_write file_check"
   myrmidon-protocols: "fm_reference_singlepoint"
   myrmidon-stages: "gromacs.single_point gromacs.minimize"
 ---

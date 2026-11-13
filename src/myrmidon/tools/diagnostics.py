@@ -58,18 +58,21 @@ class ToolLookupParams(BaseModel):
     needs_workspace=False,
 )
 def tool_lookup(ctx: ToolContext, params: ToolLookupParams) -> Observation:
-    """Keyword overlap against every registered tool's name, description and tags.
+    """Keyword overlap against the name, description and tags of every tool the profile
+    shows, whether or not its engines are here; a tool the profile does not show is never
+    named, since the model cannot call it.
 
-    The model is shown the tools whose engines this machine has, and a tool whose engine
-    is absent is not in its list. An agent that cannot see `observable_measure` and is asked
-    which force field agrees best with a QM/MM reference reimplements molecular mechanics
-    in a script and reports numbers that are not the engine's. What this tool adds is the
+    The model is shown the profile's tools whose engines this machine has, and a tool whose
+    engine is absent is not in its list. An agent that cannot see `observable_measure` and
+    is asked which force field agrees best with a QM/MM reference reimplements molecular
+    mechanics in a script and reports numbers that are not the engine's. What this tool adds is the
     sentence the agent could not otherwise say: *the tool for this exists, and it needs
     an engine that is not installed here*.
     """
     from myrmidon.core.tool import REGISTRY
 
-    specs = REGISTRY.specs()
+    profiled = shown_by(ctx.config.tool_profile)
+    specs = [s for s in REGISTRY.specs() if profiled is None or s.name in profiled]
     up = {name for name, info in ctx.engines.items() if getattr(info, "available", False)}
     missing = {s.name: sorted(s.requires - up) for s in specs if not s.requires <= up}
     words = {w for w in re.split(r"[^a-z0-9]+", params.query.lower()) if len(w) > 2}
@@ -100,10 +103,6 @@ def tool_lookup(ctx: ToolContext, params: ToolLookupParams) -> Observation:
                     f"({', '.join(missing[hidden[0]])} for {hidden[0]}). Do not reimplement "
                     "one: name it and stop, so the user can install the engine or move to a "
                     "machine that has it.")
-    profiled = shown_by(ctx.config.tool_profile)
-    if profiled is not None and any(s.name not in profiled for s in hits):
-        summary += ("\nA tool named here that an MCP client's list does not show is called "
-                    "with tool_run(name, params).")
     return Observation(ok=bool(hits), summary=summary, shown=shown, hidden=hidden)
 
 

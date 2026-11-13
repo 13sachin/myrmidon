@@ -139,12 +139,12 @@ def unsourced_finding(sources: list[ParameterSource]) -> Finding | None:
         id="PARAM_UNSOURCED",
         message="no recorded source for the parameters in "
         + "; ".join(s.line for s in unsourced),
-        assumption="every value in these files is taken on the author's word. A file "
-        "rendered by inputset_apply records which inputset each value came from, and "
-        "which values the caller set instead",
-        suggestion="inputset_lookup for an inputset that covers this step, then "
-        "inputset_apply to render it; if the values came from the user, say so in the "
-        "answer so the record is not silent about it",
+        assumption="every value in these files is taken on the author's word. A "
+        "stage's file written by stage_prepare records which inputset each value came "
+        "from, and which values the caller set instead",
+        suggestion="stage_prepare for a stage of the mandate writes the file with its "
+        "sources; inputset_lookup names an inputset that covers this step. If the values "
+        "came from the user, say so in the answer so the record is not silent about it",
     )
 
 

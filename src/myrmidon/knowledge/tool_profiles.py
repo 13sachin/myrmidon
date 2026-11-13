@@ -1,4 +1,4 @@
-"""Tool profiles: which tools a client is shown for a kind of question (tool_profiles.yaml)."""
+"""Tool profiles: which tools the model is shown (tool_profiles.yaml)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from myrmidon.core.tool import ToolRegistry, ToolSpec
 from myrmidon.errors import MyrmidonError
 
 PROFILES_FILE = Path(__file__).parent / "tool_profiles.yaml"
@@ -21,16 +22,19 @@ def profiles() -> dict[str, tuple[str, ...]]:
 
 
 def shown(profile: str) -> set[str] | None:
-    """The tool names a profile shows — `core` and each `+`-joined profile named — or None
-    for every tool. A profile nobody defined is an error naming those that are."""
+    """The tool names a profile shows, or None for every tool. A profile nobody defined is
+    an error naming those that are."""
     if profile == ALL:
         return None
     known = profiles()
-    unknown = [p for p in filter(None, profile.split("+")) if p not in known]
-    if unknown:
-        raise MyrmidonError(f"tool_profile {profile!r}: no profile {', '.join(unknown)}; "
-                            f"the profiles are {ALL}, " + ", ".join(sorted(known)))
-    names = set(known["core"])
-    for part in filter(None, profile.split("+")):
-        names |= set(known[part])
-    return names
+    if profile not in known:
+        raise MyrmidonError(f"tool_profile {profile!r}: no such profile; the profiles are "
+                            f"{ALL}, " + ", ".join(sorted(known)))
+    return set(known[profile])
+
+
+def exposed(registry: ToolRegistry, engines: dict, profile: str) -> list[ToolSpec]:
+    """The tools the model is shown: those the profile shows whose engines are present."""
+    names = shown(profile)
+    available = registry.available(engines)
+    return available if names is None else [s for s in available if s.name in names]

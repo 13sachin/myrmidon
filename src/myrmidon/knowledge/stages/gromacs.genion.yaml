@@ -3,7 +3,7 @@ engine: gromacs
 renders: mdp
 kinds: []
 title: The run input genion reads
-applicability: The .mdp a solvated system is preprocessed with so that gmx_genion has a run
+applicability: The .mdp a solvated system is preprocessed with so that genion has a run
   input to read. genion takes only the coordinates, the topology and the box from it, so these
   values never shape a simulation; they let grompp write that run input. A plain cut-off keeps
   a charged system from being refused before it is neutralised, where Ewald electrostatics

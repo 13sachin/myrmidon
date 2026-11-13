@@ -18,7 +18,7 @@ from myrmidon.agent.prompts import default_system_prompt
 from myrmidon.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
 from myrmidon.core.observation import model_view
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
-from myrmidon.errors import UnknownToolError
+from myrmidon.knowledge.tool_profiles import exposed
 
 _MAX_TOOL_RESULT_CHARS = 8000
 #: tool results this many model calls old are sent as their outcome and summary line: the
@@ -121,10 +121,10 @@ class Episode(BaseModel):
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
 
 
-def tool_schemas(registry: ToolRegistry, engines: dict) -> list[dict]:
-    """OpenAI-style tool definitions from the same specs the MCP server shows: every
-    registered tool whose engines are present on this machine."""
-    specs = registry.available(engines)
+def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[dict]:
+    """OpenAI-style tool definitions from the same specs the MCP server shows: the
+    profile's tools whose engines are present on this machine."""
+    specs = exposed(registry, engines, profile)
     return [
         {
             "type": "function",
@@ -227,7 +227,8 @@ class AgentLoop:
         if messages is not None:
             self.messages = list(messages)
             events = self.transcript.events()
-            self._schemas = tool_schemas(self.registry, self.ctx.engines)
+            self._schemas = tool_schemas(self.registry, self.ctx.engines,
+                                         self.ctx.config.tool_profile)
             self._schema_hashes = {e["sha256"] for e in events
                                    if e.get("kind") == "tool_schemas"}
             self._calls = sum(1 for e in events if e.get("kind") == "model_call")
@@ -251,7 +252,8 @@ class AgentLoop:
         self.messages.append({"role": "user", "content": prompt})
         transcript.emit("user", content=prompt)
         if self._schemas is None:
-            self._schemas = tool_schemas(self.registry, self.ctx.engines)
+            self._schemas = tool_schemas(self.registry, self.ctx.engines,
+                                         self.ctx.config.tool_profile)
             transcript.emit("tools", n_tools=len(self._schemas),
                             schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
         if self._opening_due:
@@ -453,12 +455,10 @@ class AgentLoop:
                         )
                         transcript.emit("tool_call", tool=name, error="bad-args", turn=turn)
                         continue
-                    try:
-                        self.registry.get(name)
-                    except UnknownToolError:
-                        # a name the model invented is its mistake to recover from, told
-                        # like unparsable arguments; raising would end the episode as a
-                        # harness error and excuse the model
+                    if name not in {s["function"]["name"] for s in self._schemas}:
+                        # a name the model was not given is its mistake to recover from,
+                        # told like unparsable arguments; raising would end the episode as
+                        # a harness error and excuse the model
                         result_text = json.dumps(
                             {"ok": False, "summary": f"unknown tool '{name}': call one of "
                              "the tools you were given"})

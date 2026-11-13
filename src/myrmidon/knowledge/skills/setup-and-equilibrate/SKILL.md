@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
-  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup inputset_apply knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build complex_assemble gmx_pdb2gmx gmx_editconf gmx_solvate gmx_genion gmx_make_ndx gmx_genrestr observable_measure job_status study_report stage_prepare stage_run"
+  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build gmx_make_ndx observable_measure job_status study_report stage_prepare stage_run"
   myrmidon-protocols: "mimic_qmmm_solvated_solute protein_ligand_complex_in_water"
   myrmidon-stages: "gromacs.minimize gromacs.dynamics"
 ---
@@ -88,11 +88,10 @@ By system class:
 
 A topology the user brings is used as it is. For a solute that will carry a QM region, a
 cell whose clearance exceeds the run's cutoffs. When `system_build` fails at a step it
-returns every completed step's files and the failing log: read the log, then continue with
-that step's own tool (`gmx_editconf`, `gmx_solvate`, `gmx_genion`, `gmx_make_ndx`) from the
-last good file, or call `system_build` again with what the log says changed. The granular
-tools are also the way to a step the build does not take (a group of your own:
-`gmx_make_ndx`, names in double quotes, numbers bare).
+returns every completed step's files and the failing log: read the log, then call
+`system_build` again with what the log says changed, from the last good structure and its
+topology (`solvate: false` once it holds its water). A group of your own is `gmx_make_ndx`,
+names in double quotes, numbers bare.
 
 Read the findings each build call returns before the next one. `protocol_lookup` names a
 published sequence whose stages are a starting point. Then `mandate_write`: the system files
@@ -122,7 +121,7 @@ asked.
 - A submission: say the job id and the core-hours booked, then stop.
 - A submission the gate did not make: say what it named; a different system or a bigger
   ceiling is `mandate_write` with `revise=true` and the reason.
-- A refusal from `system_build`, `gmx_solvate`, `gmx_genion` or `stage_prepare` that no file
+- A refusal from `system_build` or `stage_prepare` that no file
   of the study answers: the system is not what the sequence assumed; say what the engine
   said.
 - Another segment past the ceiling, or "equilibrated" with no criterion stated: theirs.

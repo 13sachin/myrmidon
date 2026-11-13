@@ -81,6 +81,15 @@ def test_the_first_reply_without_tool_calls_is_the_answer(ctx, tmp_path):
     assert [e["kind"] for e in _events(episode)][-3:] == ["turn", "assistant", "episode_end"]
 
 
+def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, tmp_path):
+    fn = scripted(FakeMessage(tool_calls=[FakeToolCall("session_summary", {})]),
+                  FakeMessage(content="done"))
+    loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    episode = loop.run("What went through the harness?")
+    calls = [e for e in _events(episode) if e["kind"] == "tool_call"]
+    assert [c.get("error") for c in calls] == ["unknown-tool"]
+
+
 def _events(episode):
     from pathlib import Path
 
