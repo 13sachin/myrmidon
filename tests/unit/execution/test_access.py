@@ -143,3 +143,13 @@ def test_a_listed_directory_inside_the_studies_root_is_read(siblings):
 def test_another_study_of_the_project_is_listed(siblings):
     policy, ours, _ = siblings
     assert authorize(policy, ours, "read") == ours.resolve()
+
+
+def test_a_held_policy_is_used_only_for_the_study_it_was_made_for(session):
+    from types import SimpleNamespace as NS
+
+    policy, root = session
+    other = root / "studies" / "s9"
+    other.mkdir(parents=True)
+    ctx = NS(workspace=NS(root=other, origin=""), config=None, policy=policy)
+    assert SessionPolicy.of(ctx).study == other.resolve()

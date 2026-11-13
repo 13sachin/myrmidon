@@ -214,3 +214,36 @@ def test_a_completed_charge_job_that_reports_no_exit_code_is_read_by_its_state(w
                       "hydrogens_added": 12, "differs": []},
                 handle="h", spec=NS(argv=["acpype"], cwd=run))
     assert collect_charges(ws_ctx, record, JobState.COMPLETED, None).ok
+
+
+def test_a_bonded_sdf_leaves_a_protonation_charge_to_the_mode():
+    """An ammonium-like N+ of the dictionary's reference form, bonded to no opposite charge,
+    is not stated: whether it is protonated is what add_by_valence and add_at_ph decide."""
+    from myrmidon.engines.gromacs.ligand import bonded_sdf
+    from myrmidon.engines.structure import pdb_atom_line
+
+    atoms = [("C1", "C", 0), ("N1", "N", 1)]
+    deposited = "\n".join(pdb_atom_line(i, n, "AMX", "A", 1, "", (float(i), 0.0, 0.0), e,
+                                        record="HETATM")
+                          for i, (n, e, _) in enumerate(atoms, start=1)) + "\nEND\n"
+    entry = {"atoms": [[n, e, q, 0.0, 0.0, 0.0] for n, e, q in atoms],
+             "bonds": [["C1", "N1", 1]]}
+    assert not any(ln.startswith("M  CHG") for ln in bonded_sdf(deposited, entry).splitlines())
+
+
+# (the entry's formal charges by atom, its bonds, whether its bond orders hold whatever the
+# protonation): none charged; a nitro group's paired N+ and O-; a protonated N+ alone
+ENTRY_CHARGES = [({}, [["C1", "N1", 1]], True),
+                 ({"N1": 1, "O2": -1}, [["N1", "O1", 2], ["N1", "O2", 1]], True),
+                 ({"N1": 1}, [["C1", "N1", 1]], False)]
+
+
+@pytest.mark.parametrize("charges,bonds,holds", ENTRY_CHARGES)
+def test_dictionary_bond_orders_are_taken_only_when_no_charge_sets_the_protonation(
+        charges, bonds, holds):
+    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+
+    names = sorted({n for b in bonds for n in b[:2]})
+    entry = {"atoms": [[n, n[0], charges.get(n, 0), 0.0, 0.0, 0.0] for n in names],
+             "bonds": bonds}
+    assert bonds_without_protonation(entry) is holds

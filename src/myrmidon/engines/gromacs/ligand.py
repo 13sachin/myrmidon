@@ -231,10 +231,30 @@ def with_dictionary_hydrogens(text: str, entry: dict) -> str:
     return "\n".join([*lines, "END"]) + "\n"
 
 
+def _paired_charges(entry: dict) -> tuple[dict[str, int], set[str]]:
+    """(each charged atom's formal charge, the atoms bonded to one of the opposite charge)."""
+    charge = {a[0]: int(a[2]) for a in entry.get("atoms", []) if a[2]}
+    paired = {a for x, y, _ in entry.get("bonds", []) for a, b in ((x, y), (y, x))
+              if charge.get(a, 0) * charge.get(b, 0) < 0}
+    return charge, paired
+
+
+def bonds_without_protonation(entry: dict) -> bool:
+    """Whether the dictionary's bond orders hold whatever the protonation: every charge its
+    atoms carry is part of the bonding (bonded to one of the opposite charge). An entry whose
+    reference form is protonated or deprotonated states the bond orders of that form, which
+    another protonation does not share."""
+    charge, paired = _paired_charges(entry)
+    return set(charge) <= paired
+
+
 def bonded_sdf(text: str, entry: dict) -> str:
     """A deposited molecule's heavy atoms in an SDF that states the dictionary's bond orders
-    and the formal charges its atoms carry (a nitro group's N+ and O-), in the deposit's atom
-    order: what Open Babel completes by valence or for a pH."""
+    and the formal charges its bonding needs, in the deposit's atom order: what Open Babel
+    completes by valence or for a pH. A charge is stated when the atom is bonded to one of
+    the opposite charge (a nitro group's N+ and O-, an N-oxide, an azide); one that sets the
+    molecule's protonation (an ammonium's N+, a carboxylate's O-) is the mode's to decide,
+    never the dictionary's reference form's."""
     atoms, _, _ = parse_pdb_atoms(text)
     heavy = [a for a in atoms if a.element not in ("H", "D")]
     index = {a.name.strip(): i for i, a in enumerate(heavy, start=1)}
@@ -242,7 +262,9 @@ def bonded_sdf(text: str, entry: dict) -> str:
              if x in index and y in index]
     rows = [f"{a.x:10.4f}{a.y:10.4f}{a.z:10.4f} {a.element.capitalize():<3s} 0  0  0  0  0  0"
             for a in heavy]
-    charged = [(index[a[0]], int(a[2])) for a in entry["atoms"] if a[0] in index and a[2]]
+    charge, paired = _paired_charges(entry)
+    charged = [(index[a[0]], charge[a[0]]) for a in entry["atoms"]
+               if a[0] in index and a[0] in paired]
     charges = [f"M  CHG{len(chunk):3d}" + "".join(f"{i:4d}{q:4d}" for i, q in chunk)
                for chunk in (charged[k:k + 8] for k in range(0, len(charged), 8))]
     return "\n".join([heavy[0].resname, "  myrmidon", "",
@@ -378,10 +400,12 @@ def parametrize_ligand(ctx: ToolContext, params):
         structure.write_text(with_dictionary_hydrogens(deposited, entry))
         added = (hydrogen_count(structure) or 0) - (hydrogen_count(given) or 0)
     elif params.hydrogens != "present":
-        # the dictionary's bond orders, when its atoms are the deposit's: a deposit states
-        # none, and Open Babel guessing them from geometry can misread a double bond
+        # the dictionary's bond orders, when its atoms are the deposit's and its reference
+        # form sets no protonation: a deposit states none, and Open Babel guessing them from
+        # geometry can misread a double bond
         read = given
         if (given.suffix.lower() == ".pdb" and entry.get("atoms")
+                and bonds_without_protonation(entry)
                 and not any(atoms_differ(parse_pdb_atoms(deposited)[0], entry))):
             read = run / f"{name}_bonds.sdf"
             read.write_text(bonded_sdf(deposited, entry))
