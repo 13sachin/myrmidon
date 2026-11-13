@@ -145,3 +145,54 @@ def test_reboxing_removes_only_solvent_and_ion_molecule_rows(rebox_source):
 
     _, top, _ = rebox_solute(*rebox_source)
     assert [(name, n) for name, n, _ in molecule_layout(top.read_text())] == [("LIG", 1)]
+
+
+@pytest.fixture
+def restored_ion_commands(ws_ctx, solvated, engine, monkeypatch):
+    """Recorded quick-call outputs exercise command construction, not engine chemistry."""
+    from myrmidon.core.manifest import Component, Manifest
+    from myrmidon.engines.gromacs import build
+    from myrmidon.tools.system import BuildParams
+
+    ws = ws_ctx.workspace
+    ws.resolve(solvated["structure"]).write_bytes((GMX / "build_genion.gro").read_bytes())
+    ws.resolve(solvated["topology"]).write_bytes((GMX / "build_genion.top").read_bytes())
+    source = Manifest(n_atoms=993, components=[
+        Component(id="solute", molecule="ACT", kind="ligand", index=1, start=1,
+                  atoms_per_copy=10, charge=0),
+        Component(id="water", molecule="SOL", kind="solvent", index=1, start=11,
+                  atoms_per_copy=3, copies=327, charge=0),
+        Component(id="cation", molecule="NA", kind="ions", index=1, start=992,
+                  atoms_per_copy=1, charge=1),
+        Component(id="anion", molecule="CL", kind="ions", index=1, start=993,
+                  atoms_per_copy=1, charge=-1)])
+    manifests = iter([source, None])
+    monkeypatch.setattr(build, "system_manifest", lambda *a, **kw: next(manifests))
+    engine.answer("gromacs", "editconf", writes={"-o": GMX / "build_editconf.gro"})
+    engine.answer("gromacs", "solvate", writes={
+        "-o": GMX / "build_solvate.gro", "-p": GMX / "build_solvate.top"})
+    engine.answer("gromacs", "grompp", writes={"-o": "compiled input\n"})
+    engine.answer("gromacs", "genion", writes={
+        "-o": GMX / "build_genion.gro", "-p": GMX / "build_genion.top"})
+    engine.answer("gromacs", "make_ndx", writes={"-o": GMX / "build_make_ndx.ndx"})
+    result = build.build_system(ws_ctx, BuildParams(
+        rebox_from=solvated["structure"], topology=solvated["topology"],
+        box_type="cubic", distance_nm=1.2, water="spc"))
+    assert result.ok, result.summary
+    return engine
+
+
+def test_restoration_names_each_species_with_its_signed_valence_and_exact_count(
+        restored_ion_commands):
+    calls = restored_ion_commands.argv("gromacs", "genion")
+    assert [a[a.index("-p") + 2:a.index("-p") + 8] for a in calls] == [
+        ["-pname", "NA", "-pq", "1", "-np", "1"],
+        ["-nname", "CL", "-nq", "-1", "-nn", "1"]]
+
+
+def test_each_ion_restoration_pass_reads_the_previous_pass_output(restored_ion_commands):
+    ions = restored_ion_commands.argv("gromacs", "genion")
+    compiles = restored_ion_commands.argv("gromacs", "grompp")
+    assert (compiles[1][compiles[1].index("-c") + 1],
+            compiles[1][compiles[1].index("-p") + 1]) == (
+                ions[0][ions[0].index("-o") + 1], ions[0][ions[0].index("-p") + 1])
