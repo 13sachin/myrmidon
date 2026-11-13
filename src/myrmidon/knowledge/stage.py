@@ -1121,12 +1121,14 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     reference resolved to (``sides``) in ``manifest``; a structure it is measured from is
     held to that manifest in the study ``ws``."""
     from myrmidon.core.invariants import evaluate_invariants
+    from myrmidon.core.mandate import solvent_findings
     from myrmidon.engines.facts import system_requirements
 
     out = MandateCompiled(notes=list(methods.missing),
                           problems=lock_problems(mandate, templates))
     out.requirements = [f for regime in sorted({s.regime for s in mandate.method.stages})
                         for f in system_requirements(regime, facts)]
+    out.requirements += solvent_findings(mandate, manifest)
     # the system's structure is where the first stage starts; a later one starts from what
     # the stage before it leaves, which its render reads
     later_facts = {k: v for k, v in facts.items() if k not in STARTING_STATE}

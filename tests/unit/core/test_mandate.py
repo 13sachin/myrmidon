@@ -132,3 +132,19 @@ def test_approval_shows_the_preparation_held_by_a_researcher_decision():
     decisions = Decisions(yours=[Decision(said="use this form", preparations=[prepared])])
     assert choices(decisions) == [
         'Prepared forms held by your decision: "use this form"', *proposal_lines(prepared)]
+
+
+@pytest.mark.parametrize("regimes,blocked", [(["qmmm"], True), (["mm", "qmmm"], False)])
+def test_fresh_solvent_requires_a_classical_first_stage(regimes, blocked):
+    from myrmidon.core.mandate import Mandate, solvent_findings
+    from myrmidon.core.manifest import FileRead, Manifest, SolventReplacement
+
+    mandate = Mandate.model_validate({"question": "equilibrate", "method": {"stages": [
+        {"name": f"stage{i}", "kind": "dynamics", "regime": regime, "ensemble": "NVE",
+         "steps": 10, "qm_region": {"components": ["solute"], "charge": 0}}
+        for i, regime in enumerate(regimes)]}})
+    manifest = Manifest(solvent_replacement=SolventReplacement(
+        source=FileRead(role="structure", path="source.gro", sha256="abc"),
+        solute_spans=[(1, 3)]))
+    assert [f.id for f in solvent_findings(mandate, manifest)] == (
+        ["SYSTEM_SOLVENT_NOT_EQUILIBRATED"] if blocked else [])

@@ -97,3 +97,51 @@ def test_a_stopped_gromacs_programs_error_is_its_fatal_errors_first_paragraph():
                      stderr=(GMX / "pdb2gmx_hydrogen_not_in_rtp.err").read_text())
     assert gmx_error(proc) == ("Atom HB3 in residue ASN 1 was not found in rtp entry NASN "
                                "with 16 atoms while sorting atoms.")
+
+
+@pytest.fixture
+def rebox_source(tmp_path):
+    from myrmidon.core.manifest import Component, Manifest
+
+    top = tmp_path / "source.top"
+    top.write_text("[ system ]\nmixture\n[ molecules ]\nLIG 1\nSOL 1\nCAT 2\n")
+    gro = tmp_path / "source.gro"
+    lines = [f"{i:5d}{res:<5}{name:>5}{i:5d}{i * .1:8.3f}{.2:8.3f}{.3:8.3f}"
+             for i, (res, name) in enumerate(
+                 [("LIG", "C1"), ("LIG", "O1"), ("SOL", "OW"), ("CAT", "X"),
+                  ("CAT", "X")], 1)]
+    gro.write_text("mixture\n5\n" + "\n".join(lines) + "\n3 3 3\n")
+    manifest = Manifest(n_atoms=5, components=[
+        Component(id="LIG#1", molecule="LIG", kind="ligand", index=1, start=1,
+                  atoms_per_copy=2, charge=-2),
+        Component(id="SOL#1", molecule="SOL", kind="solvent", index=1, start=3,
+                  atoms_per_copy=1, charge=0),
+        Component(id="CAT#1-2", molecule="CAT", kind="ions", index=1, start=4,
+                  atoms_per_copy=1, copies=2, charge=1)])
+    target = tmp_path / "new"
+    target.mkdir()
+    return gro, top, manifest, target
+
+
+def test_reboxing_keeps_the_solute_coordinates(rebox_source):
+    from myrmidon.engines.gromacs.build import rebox_solute
+    from myrmidon.engines.gromacs.complex import read_gro
+
+    gro, top, manifest, target = rebox_source
+    made, _, _ = rebox_solute(gro, top, manifest, target)
+    assert read_gro(made)[1] == read_gro(gro)[1][:2]
+
+
+def test_reboxing_records_each_original_counterion_population(rebox_source):
+    from myrmidon.engines.gromacs.build import rebox_solute
+
+    _, _, ions = rebox_solute(*rebox_source)
+    assert ions == {"CAT": (2, 1)}
+
+
+def test_reboxing_removes_only_solvent_and_ion_molecule_rows(rebox_source):
+    from myrmidon.engines.gromacs.build import rebox_solute
+    from myrmidon.engines.gromacs.itp import molecule_layout
+
+    _, top, _ = rebox_solute(*rebox_source)
+    assert [(name, n) for name, n, _ in molecule_layout(top.read_text())] == [("LIG", 1)]

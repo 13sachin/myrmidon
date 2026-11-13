@@ -47,7 +47,7 @@ from myrmidon.core.evidence import PreparedForm, Reference
 from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
 from myrmidon.core.observable import Align, AtomFilter, Observable, StateRef, Statistic
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.text import YAML_LOADER
 
 MANDATE_FILE = "mandate.yaml"
@@ -1309,3 +1309,15 @@ def view(ws, mandate: Mandate | None, spent: Spend | None = None,
         "approved": mandate.digest in approved_digests(ws),
         "blocked": blocked,
     }
+
+
+def solvent_findings(mandate: Mandate, manifest: Manifest | None) -> list[Finding]:
+    """A system with replacement solvent starts with a classical stage."""
+    replacement = manifest.solvent_replacement if manifest else None
+    stages = mandate.method.stages
+    if replacement and not replacement.equilibrated and stages and stages[0].regime != "mm":
+        return [Precondition(
+            id="SYSTEM_SOLVENT_NOT_EQUILIBRATED",
+            message="the replacement solvent has not been equilibrated",
+            suggestion="start this system with classical equilibration before coupled stages")]
+    return []

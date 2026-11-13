@@ -10,7 +10,8 @@ from __future__ import annotations
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.lineage import written_with
+from myrmidon.core.lineage import system_file, written_with
+from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapter_with
@@ -36,6 +37,8 @@ COMPONENT_KINDS = {"structure": "structure", "itp": "itp", "restraints": "positi
 
 
 class BuildParams(BaseModel):
+    rebox_from: str | None = Field(default=None, description="replace solvent around this "
+                                   "run structure, keeping its solute geometry and ion counts")
     structure: str | None = Field(
         default=None, description="the polymer's structure (.pdb: structure_select's), or "
         "with topology an already parametrised system (.gro); null builds the components "
@@ -69,9 +72,17 @@ class BuildParams(BaseModel):
 
     @model_validator(mode="after")
     def _complete(self) -> BuildParams:
+        if self.rebox_from:
+            if self.structure and self.structure != self.rebox_from:
+                raise ValueError("rebox_from is the structure; give only one source")
+            self.structure = self.rebox_from
+            if self.ligands or self.forcefield or not self.box_type or not self.solvate:
+                raise ValueError("reboxing needs a new box and solvent on the existing topology")
+            if self.concentration_mol_l or self.positive_ion or self.negative_ion:
+                raise ValueError("reboxing preserves the source ion populations")
         if self.structure is None and not self.ligands:
             raise ValueError("give a structure, ligands, or both")
-        if self.topology is None and self.forcefield is None:
+        if self.topology is None and self.forcefield is None and not self.rebox_from:
             raise ValueError("give forcefield: without a topology the system is parametrised "
                              "in it")
         if self.topology is not None:
@@ -90,6 +101,12 @@ class BuildParams(BaseModel):
     def sized(self, ctx: ToolContext) -> BuildParams:
         """Each component without restraints given those the call that wrote its molecule's
         bytes recorded with them, so the ledger records the file the build reads."""
+        if self.rebox_from and self.topology is None:
+            mandate = read_mandate(ctx.workspace)
+            top = system_file(ctx.workspace, mandate, "topology") if mandate else None
+            if not top:
+                raise ValueError("give the topology of rebox_from")
+            return self.model_copy(update={"topology": top})
         ligands = []
         for c in self.ligands:
             itp = ctx.workspace.resolve(c.itp)
@@ -106,6 +123,7 @@ class BuildParams(BaseModel):
                 "and manifest; on a failure, every completed step's files and the failing log.",
     tags={"prep"},
     contract=Contract(consumes={"structure": "structure", "topology": "topology",
+                                "rebox_from": "structure",
                                 "ligands": COMPONENT_KINDS},
                       produces=(Produces("structure", layout_of=new_atoms),
                                 Produces("topology"), Produces("index"))),

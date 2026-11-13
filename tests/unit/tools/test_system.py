@@ -237,3 +237,34 @@ def test_a_component_without_restraints_takes_those_its_parametrization_recorded
     params = BuildParams(forcefield="amber99sb-ildn", solvate=False, ligands=[
         {"structure": ws.relpath(run / "LIG.gro"), "itp": ws.relpath(run / "LIG_GMX.itp")}])
     assert params.sized(ws_ctx).ligands[0].restraints == ws.relpath(run / "posre_LIG.itp")
+
+
+def test_reboxing_names_its_structure_and_box_in_one_call():
+    params = BuildParams(rebox_from="run.gro", topology="system.top", box_type="cubic",
+                         distance_nm=1.2, water="spc")
+    assert params.structure == "run.gro"
+
+
+@pytest.fixture
+def reboxed(ws_ctx, solvated, engine):
+    _answers(engine)
+    engine.answer("gromacs", "grompp", writes={
+        "-pp": GMX / "grompp_pp_acetone_equilibrated.top", "-o": "run input\n"})
+    engine.then("gromacs", "grompp", writes={
+        "-pp": GMX / "build_grompp_pp.top", "-o": "run input\n"})
+    obs = REGISTRY.call("system_build", ws_ctx, {
+        "rebox_from": solvated["structure"], "topology": solvated["topology"],
+        "box_type": "cubic", "distance_nm": 1.2, "water": "spc"})
+    assert obs.ok, obs.summary
+    return ws_ctx, solvated, obs
+
+
+def test_a_rebuilt_system_records_that_its_solvent_needs_equilibration(reboxed):
+    _, _, obs = reboxed
+    assert obs.manifest["solvent_replacement"]["equilibrated"] is False
+
+
+def test_a_rebuilt_system_records_the_source_structure_on_the_ledger(reboxed):
+    ctx, source, _ = reboxed
+    event = [ev for ev in ctx.workspace.ledger.events() if ev.tool == "system_build"][-1]
+    assert source["structure"] in {i.path for i in event.inputs if i.role == "rebox_from"}

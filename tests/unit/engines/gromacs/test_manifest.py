@@ -213,3 +213,21 @@ def test_the_manifest_exposes_the_coordinate_box(two_acetones, engine):
 
     assert system_manifest(ctx, files).view()["box"] == box_geometry(
         files["structure"]).model_dump()
+
+
+def test_reinterpreting_an_index_keeps_the_solvent_replacement_record(two_acetones, engine):
+    from myrmidon.core.manifest import FileRead, SolventReplacement, write_atomically
+    from myrmidon.engines.facts import manifest_location
+
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    made = system_manifest(ctx, files)
+    made.solvent_replacement = SolventReplacement(
+        source=FileRead(role="structure", path="original.gro", sha256="source"),
+        solute_spans=[(1, 20)])
+    write_atomically(manifest_location(ctx.workspace, files["topology"]), made.sealed())
+    index = files["structure"].with_suffix(".ndx")
+    index.write_text("[ Custom ]\n1 2\n")
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    assert system_manifest(ctx, {**files, "index": index}).solvent_replacement == (
+        made.solvent_replacement)

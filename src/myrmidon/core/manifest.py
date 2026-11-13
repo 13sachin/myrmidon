@@ -149,6 +149,14 @@ class BoxGeometry(_Model):
     lengths_nm: list[float] = Field(default_factory=list)
 
 
+class SolventReplacement(_Model):
+    """The original structure's solute spans retained in order, beside fresh solvent."""
+
+    source: FileRead
+    solute_spans: list[tuple[int, int]]
+    equilibrated: bool = False
+
+
 class Manifest(_Model):
     schema_version: int = SCHEMA
     #: extractor -> version, engine -> version
@@ -160,6 +168,7 @@ class Manifest(_Model):
     files: list[FileRead] = Field(default_factory=list)
     #: whether the files listed are exactly the ones the engine read under the context
     closure_verified: bool = False
+    solvent_replacement: SolventReplacement | None = None
     box: BoxGeometry = Field(default_factory=BoxGeometry)
     n_atoms: int = 0
     templates: dict[str, list[TemplateAtom]] = Field(default_factory=dict)
@@ -216,6 +225,8 @@ class Manifest(_Model):
             "digest": self.digest, "status": self.status, "atoms": self.n_atoms,
             "context": self.context.model_dump(),
             "box": self.box.model_dump(),
+            **({"solvent_replacement": self.solvent_replacement.model_dump()}
+               if self.solvent_replacement else {}),
             "components": [comp(c) for c in self.components],
             "groups": self.groups,
             **({"index_groups": {name: sum(b - a + 1 for a, b in runs)

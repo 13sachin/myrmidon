@@ -474,6 +474,9 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
 
         made = Manifest(producer=_producer(ctx), context=context, files=expected,
                         box=box_geometry(structure))
+        if held is not None and [f for f in held.files if f.role != "index"] == [
+                f for f in expected if f.role != "index"]:
+            made.solvent_replacement = held.solvent_replacement
         if text is None:
             made.status, made.findings = "unresolved", stopped
         else:

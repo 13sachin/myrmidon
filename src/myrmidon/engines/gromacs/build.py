@@ -15,15 +15,15 @@ import re
 import shutil
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.manifest import Context
+from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.manifest import Context, FileRead, Manifest, SolventReplacement, write_atomically
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.facts import system_manifest
+from myrmidon.engines.facts import manifest_location, system_manifest
 from myrmidon.engines.gromacs import system
 from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topology
-from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
+from myrmidon.engines.gromacs.complex import Component, Refusal, assemble, gro_line, read_gro
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, parse_itp_atoms
 from myrmidon.engines.gromacs.prep import (
@@ -157,6 +157,43 @@ def gmx_error(proc) -> str:
     return first_error(proc.stdout + "\n" + proc.stderr, f"exit {proc.returncode}")
 
 
+def rebox_solute(structure: Path, topology: Path, manifest: Manifest, target: Path
+                 ) -> tuple[Path, Path, dict[str, tuple[int, int]]]:
+    """Extract the manifest's solute without moving atoms and retain every ion population."""
+    title, atoms, box = read_gro(structure)
+    if manifest.status != "resolved" or manifest.n_atoms != len(atoms):
+        raise ValueError("reboxing needs a resolved manifest matching the source structure")
+    kept = [c for c in manifest.components if c.kind not in ("solvent", "ions")]
+    if not kept:
+        raise ValueError("the source manifest contains no solute")
+    ions = {}
+    for c in manifest.components:
+        if c.kind == "ions":
+            if c.atoms_per_copy != 1:
+                raise ValueError(f"genion cannot restore polyatomic ion {c.molecule}")
+            if c.charge is None or not c.charge or abs(c.charge - round(c.charge)) > 1e-3:
+                raise ValueError(f"the charge of ion {c.molecule} is unresolved")
+            ions[c.molecule] = (ions.get(c.molecule, (0, 0))[0] + c.copies, round(c.charge))
+    selected = [atoms[i - 1] for c in kept for i in range(c.start, c.end + 1)]
+    gro = target / "solute.gro"
+    gro.write_text(title + "\n" + str(len(selected)) + "\n" + "\n".join(
+        gro_line(line, int(line[:5]), i) for i, line in enumerate(selected, 1))
+        + "\n" + box + "\n")
+    remove = {c.molecule for c in manifest.components if c.kind in ("solvent", "ions")}
+    lines, section = [], ""
+    for line in topology.read_text().splitlines():
+        fields = line.split(";")[0].split()
+        match = re.match(r"\s*\[\s*(\w+)\s*\]", line)
+        if match:
+            section = match[1].lower()
+        if section == "molecules" and fields and fields[0] in remove:
+            continue
+        lines.append(line)
+    top = target / "solute.top"
+    top.write_text("\n".join(lines) + "\n")
+    return gro, top, ions
+
+
 def build_system(ctx: ToolContext, p) -> Observation:
     precheck(ctx, structure_findings(p))
     ws = ctx.workspace
@@ -219,6 +256,26 @@ def build_system(ctx: ToolContext, p) -> Observation:
         includes = ["forcefield.itp", *([f"{p.water}.itp"] if p.water else []), "ions.itp"]
         top.write_text("".join(f'#include "{forcefield}.ff/{inc}"\n\n' for inc in includes)
                        + f"[ system ]\n{p.output_prefix}\n\n[ molecules ]\n")
+    replacement = None
+    original_ions = {}
+    if p.rebox_from:
+        source = system_manifest(ctx, {"structure": structure, "topology": top})
+        if source is None:
+            return stop("rebox", "no source manifest", code="REBOX_SOURCE_UNRESOLVED")
+        try:
+            gro, top, original_ions = rebox_solute(structure, top, source, run)
+        except ValueError as exc:
+            return stop("rebox", str(exc), code="REBOX_SOURCE_UNRESOLVED")
+        replacement = SolventReplacement(
+            source=FileRead(role="structure", path=ws.relpath(structure),
+                            sha256=sha256_file(structure)),
+            solute_spans=[(c.start, c.end) for c in source.components
+                          if c.kind not in ("solvent", "ions")])
+        charge = _net_charge(top, search)
+        written += [(gro, "structure"), (top, "topology")]
+        done.append("rebox")
+        facts["restored_ions"] = original_ions
+        said.append("solute retained; solvent replaced and not equilibrated")
     facts["forcefield"] = forcefield
 
     # (b) the components, each with its atom types, restraints and one [ molecules ] row
@@ -256,6 +313,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
                              "-d", str(p.distance_nm), "-bt", p.box_type], cwd=run)
         if proc.returncode != 0 or not boxed.exists():
             return stop("editconf", gmx_error(proc), proc, code="GMX_EDITCONF_FAILED")
+        if replacement is not None:
+            title, atoms, _ = read_gro(gro)
+            box = read_gro(boxed)[2]
+            boxed.write_text(title + "\n" + str(len(atoms)) + "\n"
+                             + "\n".join(atoms) + "\n" + box + "\n")
         gro = boxed
         written.append((gro, "structure"))
         done.append("editconf")
@@ -298,11 +360,18 @@ def build_system(ctx: ToolContext, p) -> Observation:
     # vacuum build are solute, never counter-ions
     density = water_density(gro)[2]
     wet = p.solvate or (density is not None and density > SOLVATED_DENSITY)
-    if wet and ((p.neutralize and charged) or p.concentration_mol_l):
+    ion_passes = list(original_ions.items()) if replacement is not None else [(None, None)]
+    for ion_name, population in ion_passes:
+        if not wet or (replacement is None and not (
+                (p.neutralize and charged) or p.concentration_mol_l)):
+            continue
         ions_itp = next((d / f"{forcefield}.ff" / "ions.itp" for d in (run, *search)
                          if forcefield and (d / f"{forcefield}.ff" / "ions.itp").is_file()), None)
         salt = salt_of(ion_charges(ions_itp)) if ions_itp is not None else (None, None)
         pos, neg = p.positive_ion or salt[0], p.negative_ion or salt[1]
+        if population:
+            count, valence = population
+            pos, neg = ion_name, ion_name
         if pos is None or neg is None:
             return stop("genion", "no ion names", found=[Precondition(
                 id="BUILD_IONS_UNRESOLVED",
@@ -314,12 +383,17 @@ def build_system(ctx: ToolContext, p) -> Observation:
         facts.update(positive_ion=pos, negative_ion=neg, ions_from=", ".join(dict.fromkeys(
             "given" if given else f"{forcefield}.ff/ions.itp"
             for given in (p.positive_ion, p.negative_ion))))
-        tpr, files, proc = genion_run_input(ctx, run, gro, top)
+        if population:
+            facts["ions_from"] = "source manifest"
+        ion_run = run / f"ions_{len(done)}" if replacement is not None else run
+        ion_run.mkdir(exist_ok=True)
+        tpr, files, proc = genion_run_input(ctx, ion_run, gro, top)
         written += files
         if tpr is None:
             return stop("genion", f"grompp could not make genion's run input: "
                         f"{gmx_error(proc)}", proc, code="GROMPP_FAILED")
-        ionized, top_i = run / "ionized.gro", run / "ionized.top"
+        suffix = f"ionized_{len(done)}" if replacement is not None else "ionized"
+        ionized, top_i = run / f"{suffix}.gro", run / f"{suffix}.top"
         shutil.copy(top, top_i)
         # genion replaces molecules of one continuous group, named as the molecule it edits
         # in [ molecules ]: the bulk water alone, not crystal waters kept before a component
@@ -328,6 +402,12 @@ def build_system(ctx: ToolContext, p) -> Observation:
         args = ["genion", "-s", str(tpr), "-o", str(ionized), "-p", str(top_i),
                 "-pname", pos, "-nname", neg, *(["-neutral"] if p.neutralize else []),
                 *(["-conc", str(p.concentration_mol_l)] if p.concentration_mol_l else [])]
+        if population:
+            count, valence = population
+            args = ["genion", "-s", str(tpr), "-o", str(ionized), "-p", str(top_i),
+                    "-pname" if valence > 0 else "-nname", ion_name,
+                    "-pq" if valence > 0 else "-nq", str(valence),
+                    "-np" if valence > 0 else "-nn", str(count)]
         if bulk is not None:
             index_with(run / "genion.ndx", [bulk], keep=False)
             args += ["-n", str(run / "genion.ndx")]
@@ -341,11 +421,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
         written += [(gro, "structure"), (top, "topology")]
         done.append("genion")
         said.append(f"+{n_pos} {pos} / -{n_neg} {neg} ({facts['ions_from']})")
-        if charge is not None and n_pos is not None:
+        if charge is not None and population:
+            charge = round(charge + population[0] * population[1], 4)
+        elif charge is not None and n_pos is not None:
             charge = round(charge + n_pos - n_neg, 4)
-    elif wet:
-        said.append("neutral: no ions added")
-    elif charged and p.neutralize:
+    if not wet and charged and p.neutralize:
         said.append("no water: no ions added")
 
     # the system's own names, then (f) its index: make_ndx's default groups, and the solute
@@ -377,6 +457,10 @@ def build_system(ctx: ToolContext, p) -> Observation:
     final = [(final_gro, "structure"), (final_top, "topology"), (ndx, "index")]
     manifest = system_manifest(ctx, {"topology": final_top, "structure": final_gro,
                                      "index": ndx}, Context())
+    if replacement is not None and manifest is not None:
+        manifest.solvent_replacement = replacement
+        manifest = manifest.sealed()
+        write_atomically(manifest_location(ws, final_top), manifest)
     return Observation(
         ok=True,
         summary=f"Built {ws.relpath(final_gro)}: " + "; ".join(said)
