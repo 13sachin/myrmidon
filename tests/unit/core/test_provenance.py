@@ -284,10 +284,16 @@ def test_a_measurement_is_read_back_from_the_ledger_as_it_was_written(ws_ctx):
 def test_a_ledger_reads_a_prepared_form_with_only_the_ledger_loaded():
     """A process that imports the ledger and nothing else reads every result type an event
     carries."""
+    import os
     import subprocess
     import sys
+    from pathlib import Path
+
+    import myrmidon
 
     read = ("from myrmidon.core.provenance import ProvenanceEvent; ProvenanceEvent("
             "tool='t', result={'result_type': 'prepared_form', 'molecule': 'M', "
             "'hydrogens': 1, 'net_charge': 0, 'mode': 'present'})")
-    assert subprocess.run([sys.executable, "-c", read], capture_output=True).returncode == 0
+    env = {**os.environ, "PYTHONPATH": str(Path(myrmidon.__file__).parents[1])}
+    assert subprocess.run([sys.executable, "-c", read], capture_output=True,
+                          env=env).returncode == 0
