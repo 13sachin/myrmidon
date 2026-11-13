@@ -149,16 +149,17 @@ def _stem_groups(closure: Closure, comps: list[Component], taken: set[str]
                  ) -> dict[str, list[str]]:
     """An included file outside a force field that defines one molecule of the system names
     that molecule by its file's stem (``acetone.itp`` defining ``ACT``): stem -> its copies.
-    A stem that is already a name, or the molecule's own, adds nothing."""
+    A stem that is already a name, or holds the molecule's own name, adds nothing."""
     out: dict[str, list[str]] = {}
     for path, found in closure.files:
         if not found or ".ff" in path.parent.name:
             continue
         mols = _defined_molecules(path.read_text(errors="replace"))
-        ids = [c.id for c in comps if mols and c.molecule == mols[0]]
-        stem = path.stem
-        if len(mols) == 1 and ids and stem != mols[0] and stem not in taken | set(out):
-            out[stem] = ids
+        if len(mols) != 1 or mols[0].lower() in path.stem.lower():
+            continue  # a file named for its molecule says nothing its name does not
+        ids = [c.id for c in comps if c.molecule == mols[0]]
+        if ids and path.stem not in taken | set(out):
+            out[path.stem] = ids
     return out
 
 
@@ -498,10 +499,13 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
                    for name, part in parts_of_text(text, residuetypes).items()}
     names = set(made.groups) | {c.id for c in comps}
     made.groups.update(_stem_groups(closure, comps, names))
+    shadowed: list[str] = []
     if ndx is not None and ndx.is_file():
-        whole, made.index_groups = _index_groups(ndx.read_text(errors="replace"), comps,
-                                                 n_atoms)
+        whole, kept = _index_groups(ndx.read_text(errors="replace"), comps, n_atoms)
+        shadowed = [k for k, v in whole.items() if made.groups.get(k, v) != v]
+        shadowed += [k for k in kept if k in made.groups]
         made.groups.update({k: v for k, v in whole.items() if k not in made.groups})
+        made.index_groups = {k: v for k, v in kept.items() if k not in made.groups}
     made.correspondence = {"structure": _structure_match(atoms, comps, templates),
                            "deposit": _deposit_labels(comps, residue_map)}
     made.capabilities = _capabilities(ctx, top, structure, made.context, closure, text, comps,
@@ -509,6 +513,8 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
     unknown = [c.molecule for c in comps if c.charge is None]
     # grompp's warnings on the system as given; its notes are on this reader's own mdp
     made.findings = [n.message for n in notes if n.id != "GROMPP_NOTE"]
+    made.findings += [f"the index group {name} has another group's name and other atoms: "
+                      f"{name} names the system's group" for name in shadowed]
     if unknown:
         made.findings.append(f"no partial charges read for {', '.join(dict.fromkeys(unknown))}")
     if made.correspondence["structure"].status != "verified":

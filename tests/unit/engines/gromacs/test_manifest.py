@@ -184,3 +184,12 @@ def test_a_default_index_group_is_not_ingested(two_acetones, engine):
     """A group make_ndx writes of any system is neither a group nor an index group."""
     made = _indexed(two_acetones, engine, "[ System ]\n" + " ".join(map(str, range(1, 27))))
     assert ("System" in made.groups, "System" in made.index_groups) == (False, False)
+
+
+def test_an_index_group_named_like_a_group_of_the_system_does_not_shadow_it(two_acetones,
+                                                                            engine):
+    """A researcher's group named like one the system already has, over other atoms, leaves
+    that name the system's group and is said."""
+    made = _indexed(two_acetones, engine, "[ acetone ]\n2 4\n")
+    assert (made.groups["acetone"], "acetone" in made.index_groups, len(made.findings)) == (
+        ["ACT#1", "ACT#2"], False, 1)

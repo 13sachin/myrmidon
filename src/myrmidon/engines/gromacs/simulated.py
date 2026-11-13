@@ -103,11 +103,13 @@ def _final_gro(path: Path, u, step: int) -> None:
     _mark(path, step=step)
 
 
-def _energy(path: Path, span_ps: float, rows: int | None = None) -> None:
-    """A placeholder energy file and, in its sidecar, every term's series over the run:
-    ``rows`` frames when the run input states its energy interval, else one a picosecond."""
-    rows = rows or int(min(max(span_ps, 1.0), 1000.0)) + 1
-    times = [span_ps * k / (rows - 1) for k in range(rows)] if rows > 1 else [0.0]
+def _energy(path: Path, span_ps: float, times: list[float] | None = None) -> None:
+    """A placeholder energy file and, in its sidecar, every term's series over the run: at
+    ``times`` when the run input states its energy interval, else one a picosecond."""
+    if times is None:
+        rows = int(min(max(span_ps, 1.0), 1000.0)) + 1
+        times = [span_ps * k / (rows - 1) for k in range(rows)]
+    rows = len(times)
     series = {term: [round(start + 0.001 * abs(start) * ((k % 7) - 3) / 3, 6)
                      for k in range(rows)] for term, start in TERMS.items()}
     path.write_text("synthetic energy file: its series are in its sidecar\n")
@@ -219,7 +221,7 @@ def simulate(spec, outcome) -> int | None:
         end, int(float(facts.get("nstxout", 0) or 0)) or every), dt)
     nstenergy = int(float(facts.get("nstenergy", 0) or 0))
     _energy(cwd / f"{deffnm}.edr", end * dt,
-            min(end // nstenergy + 1, MAX_FRAMES) if nstenergy > 0 else None)
+            [step * dt for step in _frame_steps(end, nstenergy)] if nstenergy > 0 else None)
     _final_gro(cwd / f"{deffnm}.gro", u, end)
     if integrator != "mimic":  # a coupled run's state is CPMD's RESTART
         _checkpoint(cwd / f"{deffnm}.cpt", end, deffnm)

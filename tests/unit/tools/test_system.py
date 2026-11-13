@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.tools.system import ComponentIn
+from myrmidon.tools.system import BuildParams, ComponentIn
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
 GMX = FIXTURES / "gromacs"
@@ -194,3 +194,22 @@ def test_a_step_that_stopped_returns_the_engines_fatal_error(building, engine):
 def test_a_component_names_its_topology_as_parameters_or_itp(key):
     """A component's molecule is accepted under either name."""
     assert ComponentIn.model_validate({"structure": "lig.gro", key: "lig.itp"}).itp == "lig.itp"
+
+
+def test_a_component_without_restraints_takes_those_its_parametrization_recorded(ws_ctx):
+    """A component's restraints left unnamed are the ones the call that wrote its molecule's
+    bytes recorded with them, filled before the ledger records the call."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    run = ws.stage("ligand")
+    for name, text in (("LIG.gro", "lig\n"), ("LIG_GMX.itp", "[ moleculetype ]\nLIG 3\n"),
+                       ("posre_LIG.itp", "[ position_restraints ]\n1 1 1000 1000 1000\n")):
+        (run / name).write_text(text)
+    ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize", outputs=[
+        ArtifactRef.from_path(run / "LIG_GMX.itp", "itp", root=ws.root),
+        ArtifactRef.from_path(run / "posre_LIG.itp", "position_restraints", root=ws.root)]))
+    params = BuildParams(forcefield="amber99sb-ildn", solvate=False, ligands=[
+        {"structure": ws.relpath(run / "LIG.gro"), "itp": ws.relpath(run / "LIG_GMX.itp")}])
+    assert params.sized(ws_ctx).ligands[0].restraints == ws.relpath(run / "posre_LIG.itp")

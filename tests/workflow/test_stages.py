@@ -147,23 +147,38 @@ def test_a_stage_not_prepared_is_refused_by_its_code(ws_ctx, shapes):
 
 
 def test_a_stage_the_mandate_does_not_hold_is_refused(ws_ctx, shapes):
-    assert not REGISTRY.call("stage_run", ws_ctx, {"stage": "nothing"}).ok
+    refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "nothing"})
+    assert refused.error.code == "MANDATE_STAGE_UNKNOWN", refused.summary
 
 
-def test_a_classical_stage_runs_and_is_found_again_as_its_stages_run(ws_ctx, shapes):
+def test_a_classical_stage_runs_as_mdrun(ws_ctx, shapes):
+    md, _ = _md(ws_ctx)
+    assert md.command[1] == "mdrun"
+
+
+def test_a_classical_run_is_found_again_as_its_stages_one_run(ws_ctx, shapes):
     from myrmidon.core.lineage import stage_run as collected_run
 
-    md, done = _md(ws_ctx)
-    assert (md.command[1], collected_run(ws_ctx.workspace, "md")[2],
-            "trajectory" in {a.role for a in done.artifacts}) == ("mdrun", 1, True)
+    _md(ws_ctx)
+    assert collected_run(ws_ctx.workspace, "md")[2] == 1
 
 
-def test_a_classical_submission_records_its_inputs_and_its_layout(ws_ctx, shapes):
+def test_a_classical_run_leaves_its_trajectory(ws_ctx, shapes):
+    _, done = _md(ws_ctx)
+    assert "trajectory" in {a.role for a in done.artifacts}
+
+
+def test_a_classical_submission_records_its_run_inputs(ws_ctx, shapes):
     _md(ws_ctx)
     event = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "stage_run" and e.ok)
-    assert ({i.role for i in event.inputs} >= {"inputs.tpr", "inputs.mdp"},
-            event.params["layout"]["ntasks"] >= 1, bool(event.params["layout"]["why"])) == (
-        True, True, True)
+    assert {i.role for i in event.inputs} >= {"inputs.tpr", "inputs.mdp"}
+
+
+def test_a_classical_submission_records_the_layout_it_chose_and_why(ws_ctx, shapes):
+    _md(ws_ctx)
+    event = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "stage_run" and e.ok)
+    layout = event.params["layout"]
+    assert layout["ntasks"] >= 1 and layout["why"], layout
 
 
 def test_a_coupled_stage_needs_its_region_selected_on_the_coordinates_it_starts_from(
@@ -204,8 +219,8 @@ def test_a_single_point_over_existing_frames_runs_as_a_rerun(ws_ctx, shapes):
     with mda.Writer(str(frames_file), n_atoms=system.atoms.n_atoms) as writer:
         writer.write(system.atoms)
     again, done = _run_stage(ws_ctx, "again", inputs={"trajectory": ws.relpath(frames_file)})
-    assert ("-rerun" in again.command, collected_run(ws, "again") is not None) == (
-        True, True), (done.summary, done.log_tail)
+    assert "-rerun" in again.command
+    assert collected_run(ws, "again") is not None, (done.summary, done.log_tail)
 
 
 def test_a_scan_minimising_frames_runs_as_one_batch(ws_ctx, shapes):

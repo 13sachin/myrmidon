@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.gromacs.ligand import parametrize_ligand
+from myrmidon.engines.gromacs.ligand import dictionary_electrons, parametrize_ligand
+from myrmidon.knowledge.structures import formula_counts
 from myrmidon.tools.ligand import LigandParams
 
 LIGAND = Path(__file__).parents[3] / "fixtures" / "ligand"
@@ -56,3 +57,30 @@ def test_an_odd_electron_count_is_refused_for_a_closed_shell_method(ligand):
     _dictionary(source, "C9 H12 O")
     refused = parametrize_ligand(ctx, _params(ctx, source, net_charge=1))
     assert (refused.ok, refused.findings[0].id) == (False, "LIGAND_ODD_ELECTRONS")
+
+
+def test_an_odd_electron_count_is_refused_before_acpype_runs(ligand, engine):
+    ctx, source = ligand
+    parametrize_ligand(ctx, _params(ctx, source, net_charge=1))
+    assert [e for e, _, _ in engine.calls] == ["obabel"]
+
+
+def test_a_structure_missing_atoms_of_the_dictionarys_molecule_is_a_finding(ligand):
+    """A deposit that resolves fewer heavy atoms than the dictionary's molecule holds is
+    parametrised, the difference stated."""
+    ctx, source = ligand
+    _dictionary(source, "C10 H14 O")
+    made = parametrize_ligand(ctx, _params(ctx, source))
+    assert (made.ok, [f.id for f in made.findings]) == (
+        True, ["LIGAND_FORMULA_DIFFERS_FROM_CCD"])
+
+
+# (a dictionary formula, its reference charge, the electrons they count): an entry may count
+# an odd number, which states no closed-shell form; an element outside GAFF counts none
+ENTRIES = [("C9 H12 O", 0, 74), ("C9 H11 O", 0, 73), ("C7 H9 N2", 1, 64), ("C2 H6 Zn", 0, None)]
+
+
+@pytest.mark.parametrize("formula,reference,electrons", ENTRIES)
+def test_a_dictionary_entry_counts_its_electrons_at_its_reference_charge(formula, reference,
+                                                                         electrons):
+    assert dictionary_electrons(formula_counts(formula), reference) == electrons

@@ -49,17 +49,21 @@ def test_a_stage_is_rendered_from_the_input_set_its_kind_names(ws_ctx, approved)
     assert any(r.startswith("inputset:gromacs.dynamics@v") for r in rendered.knowledge_refs)
 
 
-def test_a_preview_books_nothing_whatever_it_finds(ws_ctx, approved):
-    """A preview of a stage that would run, and of one its tool's own checks refuse, both
-    leave the study without a job."""
+def test_a_preview_of_a_stage_that_would_run_books_nothing(ws_ctx, approved):
     from myrmidon.execution.jobs import existing_jobstore
 
     looked = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
+    assert looked.ok, looked.summary
+    assert existing_jobstore(ws_ctx.workspace) is None
+
+
+def test_a_preview_sees_the_tools_own_checks_and_books_nothing(ws_ctx, approved):
+    from myrmidon.execution.jobs import existing_jobstore
+
     missing = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True,
                                                   "inputs": {"tpr": "02_run/none.tpr"}})
-    assert (looked.ok, missing.ok, any(f.id.startswith("INPUT_MISSING")
-                                       for f in missing.findings),
-            existing_jobstore(ws_ctx.workspace)) == (True, False, True, None)
+    assert any(f.id.startswith("INPUT_MISSING") for f in missing.findings), missing.summary
+    assert existing_jobstore(ws_ctx.workspace) is None
 
 
 def test_a_run_on_the_approved_system_descends_from_it_through_the_ledger(ws_ctx, approved):
@@ -159,8 +163,3 @@ def test_the_report_states_how_far_each_stage_ran(traced):
     stages = {row["stage"]: row for row in traced["stages"]}
     assert (stages["nvt"]["reached"] == stages["nvt"]["target"],
             stages["nvt_again"]["reached"]) == (True, "failed")
-
-
-# --- unattended continuation under the mandate -----------------------------------------
-
-

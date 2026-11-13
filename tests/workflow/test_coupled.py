@@ -245,5 +245,3 @@ def _harness_lines_unedited(ctx, run_input: Path) -> bool:
     from myrmidon.engines.file_origin import edit_findings
 
     return edit_findings(ctx, ctx.workspace.relpath(run_input)) == []
-
-

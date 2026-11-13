@@ -15,7 +15,7 @@ import re
 import shutil
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import Context
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, precheck
@@ -137,22 +137,6 @@ def index_with(ndx: Path, groups: list[tuple[str, list[int]]], keep: bool = True
     ndx.write_text("\n".join(out) + "\n")
 
 
-def recorded_restraints(ws, itp: Path) -> Path | None:
-    """The position restraints the latest call that wrote a molecule's bytes wrote beside
-    them (a parametrisation's), found in the ledger by the molecule's path or hash; None when
-    no recorded call wrote both."""
-    sha, rel = sha256_cached(itp), ws.relpath(itp)
-    for ev in reversed(list(ws.ledger.events())):
-        if ev.kind != "call" or not ev.ok:
-            continue
-        if not any(o.sha256 == sha or o.path == rel for o in ev.outputs):
-            continue
-        posre = next((o for o in ev.outputs if o.role == "position_restraints"), None)
-        if posre is not None and (path := ws.root / posre.path).is_file():
-            return path
-    return None
-
-
 def structure_findings(p) -> list[Precondition]:
     """A parametrised system's structure that GROMACS cannot read beside its topology: its
     coordinates are read as a .gro, in the topology's atom order."""
@@ -227,14 +211,10 @@ def build_system(ctx: ToolContext, p) -> Observation:
 
     # (b) the components, each with its atom types, restraints and one [ molecules ] row
     if p.ligands:
-        components = []
-        for i, c in enumerate(p.ligands):
-            itp = resolve_in_ws(ctx, c.itp)
-            components.append(Component(
-                structure=resolve_in_ws(ctx, c.structure), itp=itp,
-                restraints=(resolve_in_ws(ctx, c.restraints) if c.restraints
-                            else recorded_restraints(ws, itp)),
-                define=c.restraints_define, label=f"ligands[{i}]"))
+        components = [Component(
+            structure=resolve_in_ws(ctx, c.structure), itp=resolve_in_ws(ctx, c.itp),
+            restraints=resolve_in_ws(ctx, c.restraints) if c.restraints else None,
+            define=c.restraints_define, label=f"ligands[{i}]") for i, c in enumerate(p.ligands)]
         made = assemble(gro, top, components, run, "complex", search)
         if isinstance(made, Refusal):
             return failed("components", made.summary, found=made.findings)

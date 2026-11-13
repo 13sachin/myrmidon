@@ -122,5 +122,3 @@ def test_a_fit_and_its_arms_run_on_the_parameter_sets_the_mandate_names(ws_ctx, 
         submitted = next(e for e in reversed(list(ws.ledger.events()))
                          if e.tool == "stage_run" and e.ok)
         assert {i.path for i in submitted.inputs if i.role == "inputs.topology"} == {runs_on}
-
-

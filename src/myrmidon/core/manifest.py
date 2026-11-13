@@ -195,8 +195,8 @@ class Manifest(_Model):
 
     def view(self) -> dict:
         """What an observation shows of it: each component with its kind, atoms and charge,
-        the groups, what each capability covers and under which context, and whether each
-        source of identity agrees."""
+        the groups, each index group's atom count, what each capability covers and under
+        which context, and whether each source of identity agrees."""
         def comp(c: Component) -> dict:
             row = {"id": c.id, "kind": c.kind, "atoms": c.copies * c.atoms_per_copy,
                    "charge": c.charge if c.charge is not None else "unresolved"}
@@ -209,7 +209,9 @@ class Manifest(_Model):
             "context": self.context.model_dump(),
             "components": [comp(c) for c in self.components],
             "groups": self.groups,
-            **({"index_groups": self.index_groups} if self.index_groups else {}),
+            **({"index_groups": {name: sum(b - a + 1 for a, b in runs)
+                                 for name, runs in self.index_groups.items()}}
+               if self.index_groups else {}),
             "coverage": {key: {"status": cap.status, "defines": cap.context.defines,
                                **({"atoms": {cov.molecule: len(cov.atoms)
                                              for cov in cap.coverage}} if cap.coverage else {}),

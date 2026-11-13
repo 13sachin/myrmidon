@@ -2,7 +2,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from myrmidon.core.lineage import Lineage, satisfies
+from myrmidon.core.lineage import Lineage, satisfies, written_with
 
 # (a value as a file writes it, the researcher's constraint, met)
 CONSTRAINTS = [
@@ -179,3 +179,32 @@ def test_a_declared_mapping_is_one_to_translate(ws_ctx, also_read, status):
                                            layout_of=lambda _p: ("mapped", "mapping")),))
     _recorded(ws_ctx, "t", [origin, *also_read], _ref(9), contract=contract)
     assert atom_descent(ws_ctx.workspace, _ref(9).sha256, ORIGIN) == status
+
+
+@pytest.fixture
+def parametrised(ws_ctx):
+    """A molecule and its restraints, both written by one recorded call."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    run = ws.stage("ligand")
+    (run / "mol.itp").write_text("[ moleculetype ]\nMOL 3\n")
+    (run / "posre.itp").write_text("[ position_restraints ]\n1 1 1000 1000 1000\n")
+    ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize", outputs=[
+        ArtifactRef.from_path(run / "mol.itp", "itp", root=ws.root),
+        ArtifactRef.from_path(run / "posre.itp", "position_restraints", root=ws.root)]))
+    return ws, run
+
+
+def test_a_file_written_with_another_is_found_by_the_bytes_of_the_first(parametrised):
+    ws, run = parametrised
+    assert written_with(ws, run / "mol.itp", "position_restraints") == ws.relpath(
+        run / "posre.itp")
+
+
+def test_a_file_edited_since_its_call_has_nothing_written_with_it(parametrised):
+    """Bytes no recorded call wrote take nothing another call wrote beside the old ones."""
+    ws, run = parametrised
+    (run / "mol.itp").write_text("[ moleculetype ]\nMOL 3\n; edited\n")
+    assert written_with(ws, run / "mol.itp", "position_restraints") is None

@@ -111,6 +111,23 @@ def with_force_constant(text: str, fc: float) -> str:
     return "\n".join(out) + "\n"
 
 
+def dictionary_electrons(counts: dict[str, int], reference_charge: int) -> int | None:
+    """The electrons a dictionary formula counts at its reference charge; None when an
+    element of it is outside ATOMIC_NUMBER."""
+    if any(el not in ATOMIC_NUMBER for el in counts):
+        return None
+    return sum(ATOMIC_NUMBER[el] * n for el, n in counts.items()) - reference_charge
+
+
+def closed_shell(h: int, z: int, net_charge: int) -> str:
+    """Which net charges leave a molecule of nuclear charge ``z`` closed-shell, as said of
+    the stated one."""
+    if (z - net_charge) % 2 == 0:
+        return f"with these {h} hydrogens net charge {net_charge} is a closed shell"
+    return (f"with these {h} hydrogens net charge {net_charge} leaves an odd number of "
+            f"electrons; a closed shell has net charge {net_charge - 1} or {net_charge + 1}")
+
+
 def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding | None:
     """The molecule about to be parametrised compared with its residue code's dictionary
     formula, when its selection wrote one beside it: the dictionary's heavy atoms, and its
@@ -135,14 +152,18 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     want_heavy = sum(n for el, n in counts.items() if el not in ("H", "D"))
     if (h, heavy) == (want_h, want_heavy):
         return None
-    if heavy == want_heavy:
-        means = (f"these {h} hydrogens on the dictionary's heavy atoms are its form at net "
-                 f"charge {reference + h - counts.get('H', 0)}; at net charge {net_charge} "
-                 f"the dictionary's form carries {want_h}. Charge and hydrogens describe one "
-                 "protonation only when they agree")
-    else:
-        means = (f"the structure holds {heavy} heavy atoms and the dictionary's molecule "
-                 f"{want_heavy}: atoms the deposit does not resolve, or another molecule")
+    said = []
+    if heavy != want_heavy:
+        said.append(f"the structure holds {heavy} heavy atoms and the dictionary's molecule "
+                    f"{want_heavy}: atoms the deposit does not resolve, or another molecule")
+    entry = dictionary_electrons(counts, reference)
+    if entry is not None and entry % 2:
+        said.append(f"the dictionary's formula at its reference charge {reference} counts "
+                    f"{entry} electrons, an odd number: it states no closed-shell form")
+    z = nuclear_charge(structure)
+    if z is not None:
+        said.append(closed_shell(h, z, net_charge))
+    means = "; ".join(said) or None
     return Finding(
         id="LIGAND_FORMULA_DIFFERS_FROM_CCD",
         message=f"{heavy} heavy atoms and {h} hydrogens, where the dictionary's {ccd['formula']} "

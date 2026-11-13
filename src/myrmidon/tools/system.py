@@ -10,6 +10,7 @@ from __future__ import annotations
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
+from myrmidon.core.lineage import written_with
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import adapter_with
@@ -85,6 +86,17 @@ class BuildParams(BaseModel):
         if self.solvate and self.water is None:
             raise ValueError("name the water model to solvate with")
         return self
+
+    def sized(self, ctx: ToolContext) -> BuildParams:
+        """Each component without restraints given those the call that wrote its molecule's
+        bytes recorded with them, so the ledger records the file the build reads."""
+        ligands = []
+        for c in self.ligands:
+            itp = ctx.workspace.resolve(c.itp)
+            found = (written_with(ctx.workspace, itp, "position_restraints")
+                     if c.restraints is None and itp.is_file() else None)
+            ligands.append(c.model_copy(update={"restraints": found}) if found else c)
+        return self.model_copy(update={"ligands": ligands})
 
 
 @tool(

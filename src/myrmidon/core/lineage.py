@@ -228,6 +228,19 @@ def kind_read(tool: str, role: str) -> str | None:
     return canonical(contract.reads[param]) if param in contract.reads else None
 
 
+def written_with(ws, path, role: str) -> str | None:
+    """The study path of the ``role`` output the latest call that wrote these bytes wrote
+    with them (a parametrisation's restraints beside its molecule), by hash; None when no
+    recorded call wrote these bytes, or it wrote no such output."""
+    from myrmidon.core.artifacts import sha256_cached
+
+    for ev in lineage(ws).writers.get(sha256_cached(path), ())[-1:]:
+        for out in ev.outputs:
+            if out.role == role and (ws.root / out.path).is_file():
+                return out.path
+    return None
+
+
 def lineage(ws) -> Lineage:
     """The study's ledger read for descent, with the kinds the engines declared."""
     from myrmidon.core.contracts import IDENTITY, parameter_kinds
