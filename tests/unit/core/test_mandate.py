@@ -2,10 +2,13 @@ import pytest
 
 from myrmidon.core.mandate import (
     Decision,
+    Decisions,
     Deliverable,
     Hamiltonian,
     Mandate,
+    Proposal,
     Subsystem,
+    choices,
     deliverable_words,
 )
 from myrmidon.core.manifest import SelectionDefinition
@@ -78,3 +81,14 @@ def test_a_lock_of_nothing_on_a_list_field_is_the_empty_list(given, read):
 def test_a_deliverables_line_states_what_its_stage_writes_for_it(statistics, sampled, ends):
     d = Deliverable(name="d", property="rmsd", target="ligand", over="md", statistics=statistics)
     assert deliverable_words(d, sampled).endswith(ends)
+
+
+def test_the_approval_lists_each_proposed_choice_one_line_the_charge_first():
+    proposed = [Proposal(what="2 fs time step with h-bond constraints", source="protocol"),
+                Proposal(what="the ligand at net charge -1",
+                         keys={"net_charge": -1}, target="ligand_parametrize",
+                         source="its carboxylate deprotonated at pH 7")]
+    assert choices(Decisions(proposed=proposed)) == [
+        "2 choices made for you:",
+        "  the ligand at net charge -1  (its carboxylate deprotonated at pH 7)",
+        "  2 fs time step with h-bond constraints  (protocol)"]

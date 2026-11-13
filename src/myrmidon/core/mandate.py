@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple
@@ -439,6 +440,25 @@ class Proposal(_Strict):
 class Decisions(_Strict):
     yours: list[Decision] = Field(default_factory=list)
     proposed: list[Proposal] = Field(default_factory=list)
+
+
+#: what a proposal sets that the researcher reads first: a charge, a protonation, a force field
+_READ_FIRST = re.compile(r"charge|proton|force[ _-]?field", re.IGNORECASE)
+
+
+def choices(decisions: Decisions) -> list[str]:
+    """The proposed decisions as an approval lists them: their count, then one line each
+    with its source, those whose words or the fields they set name a charge, a protonation
+    or a force field first. Empty when none was proposed."""
+    def first(p: Proposal) -> bool:
+        return bool(_READ_FIRST.search(" ".join([p.what, *p.locks, *p.keys])))
+
+    ordered = sorted(decisions.proposed, key=lambda p: not first(p))
+    if not ordered:
+        return []
+    n = len(ordered)
+    return [f"{n} choice{'' if n == 1 else 's'} made for you:"] + [
+        f"  {p.what}" + (f"  ({p.source})" if p.source else "") for p in ordered]
 
 
 class Deliverable(_Strict):
@@ -1151,15 +1171,16 @@ def render(mandate: Mandate, spent: Spend | None = None,
         lines.append(f"{pad}  \"{d.said}\""
                      + (f"  →  {locked or 'nothing locked'}" + (_on(d.target) if d.keys
                                                                  else "") if detail else ""))
-    lines.append(pad + "proposed" + ("" if proposed else "   (none)"))
-    for p in proposed:
-        source = f"  ({p.source})" if p.source else ""
-        if not detail:
-            lines.append(f"{pad}  {p.what}{source}")
-            continue
-        said = "".join(x for x in (f"  →  would lock {_keys(p.locks)}" if p.locks else "",
-                                   f"  →  {_keys(p.keys)}" if p.keys else ""))
-        lines.append(f"{pad}  {p.what}{said}{_on(p.target)}{source}")
+    if detail:
+        lines.append(pad + "proposed" + ("" if proposed else "   (none)"))
+        for p in proposed:
+            source = f"  ({p.source})" if p.source else ""
+            said = "".join(x for x in (f"  →  would lock {_keys(p.locks)}" if p.locks else "",
+                                       f"  →  {_keys(p.keys)}" if p.keys else ""))
+            lines.append(f"{pad}  {p.what}{said}{_on(p.target)}{source}")
+    else:
+        lines += [pad + line for line in choices(mandate.decisions)] or [
+            pad + "no choices made for you"]
     lines.append("")
     lines.append("DELIVERABLES  " + ("" if mandate.deliverables else "(none named)"))
     for d in mandate.deliverables:
@@ -1231,6 +1252,7 @@ def view(ws, mandate: Mandate | None, spent: Spend | None = None,
         "used_core_h": spent.used,
         "in_flight_core_h": spent.in_flight,
         "cost": cost_words(mandate.cost, spent),
+        "choices": choices(mandate.decisions),
         "approved": mandate.digest in approved_digests(ws),
         "blocked": blocked,
     }

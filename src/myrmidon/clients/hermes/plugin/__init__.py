@@ -77,12 +77,13 @@ def _approval_text(view: dict) -> str:
 
 
 def _dialog_text(view: dict) -> str:
-    """What the researcher is asked: a dozen lines a terminal of any height holds, with
-    the full mandate already above it."""
+    """What the researcher is asked: the cost, every choice made for them a line each, and
+    the digest, with the full mandate already above it."""
     digest = str(view.get("digest", ""))
     return "\n".join([
         str(view.get("question", "")), "",
         f"cost       {view.get('cost', '')}",
+        *[str(line) for line in view.get("choices") or []],
         f"revision   {view.get('revision')}", "",
         f"digest     {digest[:12]}",
         f"To approve, type `/approve yes` (or `/approve {digest[:12]}`).",

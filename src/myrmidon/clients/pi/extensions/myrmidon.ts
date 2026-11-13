@@ -46,6 +46,7 @@ interface ApprovalView {
   digest: string;
   question: string;
   cost: string;
+  choices?: string[];
   ceiling_core_h: number;
   revision?: number;
   blocked?: string;
@@ -101,11 +102,12 @@ function run(argv: string[], cwd: string, timeout = 120_000): { status: number; 
 
 // ---------------------------------------------------------------- the approval
 
-/** What the dialog itself shows: a few lines a terminal of any height holds, with the
- *  full mandate already in the transcript above it. */
+/** What the dialog itself shows: the cost, every choice made for the researcher a line
+ *  each, and the digest, with the full mandate already in the transcript above it. */
 function dialogText(view: ApprovalView): string {
   return [view.question, "",
     `cost      ${view.cost}`,
+    ...(view.choices ?? []),
     `revision  ${view.revision}`,
     `digest    ${view.digest.slice(0, 12)} — the approval is recorded against this`].join("\n");
 }
