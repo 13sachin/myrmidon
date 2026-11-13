@@ -164,3 +164,16 @@ def test_a_refused_booking_leaves_no_job(parametrising):
     parametrising.person = None
     refused = _parametrise(parametrising, _jz4(parametrising), walltime_min=60)
     assert (refused.ok, existing_jobstore(parametrising.workspace)) == (False, None)
+
+
+def test_a_call_without_a_basis_is_valid(parametrising):
+    made = _parametrise(parametrising, _jz4(parametrising))
+    assert (made.ok, made.basis) == (True, None)
+
+
+def test_a_reference_to_an_event_the_study_does_not_hold_is_refused(parametrising):
+    refused = _parametrise(parametrising, _jz4(parametrising), basis={
+        "says": "as the earlier measurement found",
+        "references": [{"kind": "event", "ref": "ev-not-in-this-study",
+                        "claim": "a measured state"}]})
+    assert refused.error.code == "BASIS_REFERENCE_UNRESOLVED"

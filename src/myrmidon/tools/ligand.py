@@ -11,6 +11,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
+from myrmidon.core.evidence import Basis, unresolved
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.engines.registry import StageJob, adapter_with
@@ -45,6 +46,11 @@ class LigandParams(BaseModel):
     restraint_fc: float = Field(
         default=1000.0, gt=0,
         description="force constant of the heavy atoms' position restraints, kJ/mol/nm²")
+    basis: Basis | None = Field(
+        default=None,
+        description="why this form (hydrogens and net charge): one sentence and what it rests "
+        "on (events or files of this study, sources as cited, the researcher's words); "
+        "recorded with the result and shown at approval")
 
     walltime_min: int | None = Field(
         default=None, ge=1,
@@ -85,7 +91,7 @@ class LigandParams(BaseModel):
                                 Produces("topology"), Produces("position_restraints"))),
 )
 def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
-    precheck(ctx, _checks(ctx, params))
+    precheck(ctx, [*unresolved(params.basis, ctx.workspace), *_checks(ctx, params)])
     engine = adapter_with("parametrize_ligand")
     if engine is None:
         return failed("LIGAND_ENGINE_UNAVAILABLE", "no engine here parametrises a small "

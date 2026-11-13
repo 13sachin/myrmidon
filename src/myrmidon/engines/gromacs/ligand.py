@@ -142,6 +142,38 @@ def dictionary_entry(source: Path) -> dict:
     return ccd if isinstance(ccd, dict) else {}
 
 
+def selection_state(source: Path) -> dict:
+    """The facts of a ligand's state its selection wrote beside it (``state``: as deposited,
+    the dictionary's reference form, every valence filled, how they differ); empty when none
+    was written."""
+    try:
+        state = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())["state"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def basis_finding(source: Path, basis) -> Finding | None:
+    """No basis stated for the form prepared where the selection's facts show two forms of
+    the molecule (the dictionary's reference form and every valence filled differ): the
+    forms named, the call unchanged. None with a basis, or where the facts show one form or
+    none."""
+    if basis is not None:
+        return None
+    state = selection_state(source)
+    difference = state.get("difference") or {}
+    if not difference.get("hydrogens") and not difference.get("charge"):
+        return None
+    ref, filled = state["dictionary"], state["by_valence"]
+    return Finding(
+        id="LIGAND_BASIS_NOT_STATED",
+        message=f"no basis is stated for the form prepared, where the selection shows two: "
+        f"the dictionary's reference form, {ref['hydrogens']} hydrogens at charge "
+        f"{int(ref['reference_charge']):+d}, and every valence filled, {filled['hydrogens']} "
+        f"hydrogens at charge {int(filled['charge']):+d}",
+        suggestion="state basis: why this form, and what it rests on; approval shows it")
+
+
 def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
     """(the deposit's heavy atoms the dictionary does not name, the dictionary's heavy atoms
     the deposit lacks), by atom name."""
@@ -513,7 +545,9 @@ def parametrize_ligand(ctx: ToolContext, params):
              "net_charge": params.net_charge, "charge_method": params.charge_method,
              "atom_types": params.atom_types, "restraint_fc": params.restraint_fc,
              "hydrogens": params.hydrogens, "ph": params.ph, "hydrogens_added": added,
-             "differs": [f.model_dump() for f in differs]}
+             "differs": [f.model_dump() for f in differs],
+             "basis": params.basis.model_dump() if params.basis else None,
+             "advisory": [f.model_dump() for f in [basis_finding(source, params.basis)] if f]}
     resources = params.resources()
     placement = place(resources, envelope)
     if not placement.in_session:
@@ -613,10 +647,13 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     method = CHARGE_METHODS[method_key]
     define = f"POSRES_{name.upper()}"
     fc = facts["restraint_fc"]
+    basis = facts.get("basis")
+    prepared = {"hydrogens": len(atoms) - len(heavy), "net_charge": facts["net_charge"],
+                "mode": facts["hydrogens"], "ph": facts.get("ph")}
     base = dict(molecule=name, n_atoms=len(atoms), hydrogens_added=added, net_charge=total,
                 charge_method=method, atom_types=facts["atom_types"], atomtypes=atomtypes,
                 sqm_completed=completed, restrained_atoms=len(restrained),
-                restraint_fc=fc, command=argv)
+                restraint_fc=fc, command=argv, prepared_form=prepared, basis=basis)
     findings: list[Finding] = []
     if abs(total - facts["net_charge"]) > 1e-3:
         findings.append(Precondition(
@@ -662,12 +699,14 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
         summary=f"{name} parametrised: {facts['atom_types'].upper()} atom types, {method} "
         f"charges summing to {total:g} e, {len(atoms)} atoms ({hydro}); "
         f"{len(atomtypes)} atom types defined in the itp; {len(restrained)} heavy atoms "
-        f"restrained at {fc:g} kJ/mol/nm² under -D{define}",
+        f"restrained at {fc:g} kJ/mol/nm² under -D{define}; "
+        + (f"basis: {basis['says']}" if basis else "no basis stated"),
         artifacts=[ArtifactRef.from_path(gro, "structure", root=root),
                    ArtifactRef.from_path(itp, "itp", root=root),
                    ArtifactRef.from_path(top, "topology", root=root),
                    ArtifactRef.from_path(restraints, "position_restraints", root=root)],
-        restraints_define=define, findings=differs,
+        restraints_define=define,
+        findings=[*differs, *(Finding.read(f) for f in facts.get("advisory", []))],
         **base,
     )
 

@@ -192,8 +192,9 @@ def test_a_bonded_sdf_states_the_formal_charges_of_the_dictionarys_atoms():
     assert charges == ["M  CHG  2   2   1   4  -1"]
 
 
-def test_a_completed_charge_job_that_reports_no_exit_code_is_read_by_its_state(ws_ctx):
-    """A job the scheduler says completed, with no exit code, is read for what it wrote."""
+def _collected(ws_ctx, **meta):
+    """A charge job the scheduler says completed, with no exit code, collected from what
+    acpype wrote for JZ4; ``meta`` adds to what its submission recorded."""
     import shutil
     from types import SimpleNamespace as NS
 
@@ -211,9 +212,14 @@ def test_a_completed_charge_job_that_reports_no_exit_code_is_read_by_its_state(w
     record = NS(meta={"molecule": "JZ4", "run": ws_ctx.workspace.relpath(run),
                       "net_charge": 0, "charge_method": "bcc", "atom_types": "gaff2",
                       "restraint_fc": 1000.0, "hydrogens": "add_by_valence", "ph": None,
-                      "hydrogens_added": 12, "differs": []},
+                      "hydrogens_added": 12, "differs": [], **meta},
                 handle="h", spec=NS(argv=["acpype"], cwd=run))
-    assert collect_charges(ws_ctx, record, JobState.COMPLETED, None).ok
+    return collect_charges(ws_ctx, record, JobState.COMPLETED, None)
+
+
+def test_a_completed_charge_job_that_reports_no_exit_code_is_read_by_its_state(ws_ctx):
+    """A job the scheduler says completed, with no exit code, is read for what it wrote."""
+    assert _collected(ws_ctx).ok
 
 
 def _entry(charges: dict, bonds: list, reference: int) -> dict:
@@ -290,3 +296,33 @@ def test_no_hydrogen_count_is_derived_from_a_charge_that_is_not_a_proton():
     entry = _entry({"N1": 1}, [["C1", "N1", 1], ["C2", "N1", 1], ["C3", "N1", 1],
                                ["C4", "N1", 1], ["C1", "H1", 1]], 1)
     assert shifted_hydrogens({**entry, "formula": "C4 H12 N"}, 0) is None
+
+
+#: a basis as a model gives it: why the form, and a source outside the study
+BASIS = {"says": "neutral: the reported pKa puts the protonated form below 1 % at pH 7",
+         "references": [{"kind": "source", "ref": "a paper, 2001", "claim": "a pKa of 2"}]}
+
+
+def test_a_result_states_the_prepared_form_and_its_basis(ligand):
+    from myrmidon.core.evidence import Basis
+
+    ctx, source = ligand
+    made = parametrize_ligand(ctx, _params(ctx, source, basis=Basis(**BASIS)))
+    assert (made.prepared_form, made.basis) == (
+        {"hydrogens": 12, "net_charge": 0, "mode": "add_by_valence", "ph": None}, BASIS)
+
+
+def test_no_basis_where_two_forms_are_possible_is_an_advisory_finding(ligand):
+    """A selection that showed the reference form one proton above the filled valences."""
+    ctx, source = ligand
+    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"state": {
+        "dictionary": {"hydrogens": 13, "reference_charge": 1},
+        "by_valence": {"hydrogens": 12, "charge": 0},
+        "difference": {"hydrogens": 1, "charge": 1}}}))
+    made = parametrize_ligand(ctx, _params(ctx, source))
+    assert (made.ok, [f.id for f in made.findings]) == (True, ["LIGAND_BASIS_NOT_STATED"])
+
+
+def test_collected_charges_state_the_basis_they_were_submitted_with(ws_ctx):
+    """The basis recorded with a booked charge calculation is the collected result's."""
+    assert _collected(ws_ctx, basis=BASIS).basis == BASIS

@@ -1,0 +1,62 @@
+"""What a consequential choice rests on: its basis, a sentence and the references it cites.
+
+A basis is a claim the model makes, not a permission: it never changes whether a call runs or
+what it costs. A reference to the study (an event of its ledger, a file of it) must resolve,
+or the call is refused with the reference named; a paper, a database entry or a URL is
+recorded as stated and shown as cited; a reference of kind ``researcher`` is the model's
+report of what the person said, which makes nothing theirs (only a decision of the mandate
+does). References are checked for existence, never for truth."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from myrmidon.core.validation import Precondition
+from myrmidon.core.workspace import Workspace
+
+
+class Reference(BaseModel):
+    """One thing a basis rests on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["event", "file", "source", "researcher"] = Field(
+        description="'event': a call of this study's ledger, by its event id; 'file': a file "
+        "of the study, by its path; 'source': a paper, database entry or URL, as cited; "
+        "'researcher': what the person said, in their words")
+    ref: str = Field(description="the event id, the study path, or the citation as stated")
+    claim: str = Field(description="what this supports, one sentence")
+
+
+class Basis(BaseModel):
+    """Why a choice was made: one sentence, and what it rests on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    says: str = Field(description="why this choice, one sentence")
+    references: list[Reference] = Field(default_factory=list)
+
+
+def resolves(reference: Reference, workspace: Workspace) -> bool | None:
+    """Whether a reference to the study names something it holds: an event its ledger
+    records, a file the path reaches. None for a reference that is not to the study (a
+    source, the researcher's words), which is recorded as cited."""
+    if reference.kind == "event":
+        return workspace.ledger.get(reference.ref) is not None
+    if reference.kind == "file":
+        return workspace.resolve(reference.ref).is_file()
+    return None
+
+
+def unresolved(basis: Basis | None, workspace: Workspace) -> list[Precondition]:
+    """A refusal for each reference to the study that names nothing it holds."""
+    if basis is None:
+        return []
+    return [Precondition(
+        id="BASIS_REFERENCE_UNRESOLVED",
+        message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
+        suggestion="cite an event id of this study's ledger or a path of one of its files, "
+        "or give it as kind 'source' when it is outside the study", needs=["basis"])
+        for r in basis.references if resolves(r, workspace) is False]
