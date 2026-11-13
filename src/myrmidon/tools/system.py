@@ -10,10 +10,11 @@ from __future__ import annotations
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.lineage import system_file, written_with
-from myrmidon.core.mandate import read_mandate
+from myrmidon.core.lineage import written_with
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
+from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_with
 
 
@@ -102,11 +103,12 @@ class BuildParams(BaseModel):
         """Each component without restraints given those the call that wrote its molecule's
         bytes recorded with them, so the ledger records the file the build reads."""
         if self.rebox_from and self.topology is None:
-            mandate = read_mandate(ctx.workspace)
-            top = system_file(ctx.workspace, mandate, "topology") if mandate else None
-            if not top:
-                raise ValueError("give the topology of rebox_from")
-            return self.model_copy(update={"topology": top})
+            try:
+                top = StageRun.input_for(ctx.workspace, resolve_in_ws(ctx, self.rebox_from),
+                                         "topology")
+            except StageRunError:
+                return self
+            return self.model_copy(update={"topology": top.path})
         ligands = []
         for c in self.ligands:
             itp = ctx.workspace.resolve(c.itp)
@@ -129,6 +131,10 @@ class BuildParams(BaseModel):
                                 Produces("topology"), Produces("index"))),
 )
 def system_build(ctx: ToolContext, params: BuildParams) -> Observation:
+    if params.rebox_from and params.topology is None:
+        return failed("REBOX_TOPOLOGY_UNRESOLVED",
+                      "no unambiguous unchanged topology is recorded for the source run",
+                      "give topology: the parameters the source coordinates were run with")
     engine = adapter_with("build_system")
     if engine is None:
         return failed("BUILD_ENGINE_UNAVAILABLE", "no engine here builds a simulation system")

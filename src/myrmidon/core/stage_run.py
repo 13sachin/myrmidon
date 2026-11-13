@@ -78,6 +78,26 @@ class StageRun:
                    segments=segments or (Segment("", tuple(outputs), tuple(inputs)),))
 
     @classmethod
+    def input_for(cls, ws, output: Path, role: str) -> ArtifactRef:
+        """An unchanged input of the run that wrote these output bytes; ambiguity refuses."""
+        from myrmidon.core.lineage import lineage
+
+        lin = lineage(ws)
+        candidates = {}
+        for event in lin.writers.get(sha256_file(output), ()):
+            if event.event_id not in lin.submissions:
+                continue
+            segment = Segment(event.event_id, inputs=tuple(event.inputs))
+            found = segment.file(role)
+            if found is not None:
+                candidates[found.sha256] = (event, segment, found)
+        if len(candidates) != 1:
+            raise StageRunError(f"{output}: no unambiguous recorded run input for {role}; "
+                                "supply that file explicitly")
+        event, segment, found = next(iter(candidates.values()))
+        return cls(event.params.get("stage", ""), ws.root, (segment,)).verified(found)
+
+    @classmethod
     def left(cls, ws, stage: str) -> StageRun:
         """The latest run of ``stage`` however it ended, as one segment holding what its
         submission and its collection recorded: a run that failed left a log to read.

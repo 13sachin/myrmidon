@@ -81,3 +81,55 @@ READ = (_File("inputs.tpr", "md.tpr"),)
                                        ("log", "cpmd.out"), ("run_input", "md.tpr")])
 def test_a_segments_file_of_a_role_is_the_one_that_role_reads(role, path):
     assert Segment("s", WROTE, READ).file(role).path == path
+
+
+@pytest.fixture
+def source_run(ws_ctx):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    root = ws.stage("production")
+    topology, coordinates = root / "fitted.top", root / "final.gro"
+    topology.write_text("the parameters of this run\n")
+    coordinates.write_text("the coordinates this run produced\n")
+    sub = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", knowledge_refs=["stage:production"],
+        inputs=[ArtifactRef.from_path(topology, "extra_files.topology", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
+        outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
+    return ws, coordinates, topology
+
+
+def test_source_coordinates_resolve_the_topology_their_run_read(source_run):
+    ws, coordinates, topology = source_run
+    assert StageRun.input_for(ws, coordinates, "topology").path == ws.relpath(topology)
+
+
+def test_a_changed_run_input_cannot_be_inferred_from_its_output(source_run):
+    ws, coordinates, topology = source_run
+    topology.write_text("different parameters\n")
+    with pytest.raises(StageRunError):
+        StageRun.input_for(ws, coordinates, "topology")
+
+
+def test_unrecorded_coordinates_cannot_infer_a_runs_topology(source_run):
+    ws, coordinates, _ = source_run
+    coordinates.write_text("coordinates from somewhere else\n")
+    with pytest.raises(StageRunError):
+        StageRun.input_for(ws, coordinates, "topology")
+
+
+def test_identical_outputs_from_different_parameter_sets_are_ambiguous(source_run):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws, coordinates, topology = source_run
+    other = topology.with_name("other.top")
+    other.write_text("another parameter set\n")
+    sub = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=[
+        ArtifactRef.from_path(other, "extra_files.topology", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
+        outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
+    with pytest.raises(StageRunError):
+        StageRun.input_for(ws, coordinates, "topology")
