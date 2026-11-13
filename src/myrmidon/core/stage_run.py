@@ -98,7 +98,7 @@ class StageRun:
                 found = inputs.file(role)
                 if found is not None:
                     dependencies = tuple(i for i in source.inputs
-                                         if i.role.startswith(role + "."))
+                                         if i.role.startswith(found.role + "."))
                     identity = (found.sha256, tuple(sorted(
                         (i.path, i.sha256) for i in dependencies)))
                     candidates[identity] = (event, segment, found, dependencies)

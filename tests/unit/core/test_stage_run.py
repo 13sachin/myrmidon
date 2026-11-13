@@ -98,7 +98,7 @@ def source_run(ws_ctx):
     sub = ws.ledger.append(ProvenanceEvent(
         tool="stage_run", knowledge_refs=["stage:production"],
         inputs=[ArtifactRef.from_path(topology, "extra_files.topology", root=ws.root),
-                ArtifactRef.from_path(include, "topology.include", root=ws.root)]))
+                ArtifactRef.from_path(include, "extra_files.topology.include", root=ws.root)]))
     ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
         outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
     return ws, coordinates, topology
@@ -154,8 +154,29 @@ def test_same_topology_with_different_includes_is_ambiguous(source_run):
     other.write_text("another included parameter set\n")
     sub = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=[
         ArtifactRef.from_path(topology, "extra_files.topology", root=ws.root),
-        ArtifactRef.from_path(other, "topology.include", root=ws.root)]))
+        ArtifactRef.from_path(other, "extra_files.topology.include", root=ws.root)]))
     ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
         outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
     with pytest.raises(StageRunError):
         StageRun.input_for(ws, coordinates, "topology")
+
+
+def test_submission_and_preparation_with_the_same_parameters_agree(source_run):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws, coordinates, topology = source_run
+    compiled = topology.with_suffix(".tpr")
+    compiled.write_text("compiled parameters\n")
+    include = topology.with_suffix(".itp")
+    ws.ledger.append(ProvenanceEvent(tool="stage_prepare", inputs=[
+        ArtifactRef.from_path(topology, "topology", root=ws.root),
+        ArtifactRef.from_path(include, "topology.include", root=ws.root)], outputs=[
+            ArtifactRef.from_path(compiled, "tpr", root=ws.root)]))
+    sub = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=[
+        ArtifactRef.from_path(topology, "inputs.topology", root=ws.root),
+        ArtifactRef.from_path(include, "inputs.topology.include", root=ws.root),
+        ArtifactRef.from_path(compiled, "inputs.tpr", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
+        outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
+    assert StageRun.input_for(ws, coordinates, "topology").path == ws.relpath(topology)
