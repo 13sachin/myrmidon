@@ -338,11 +338,37 @@ def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
     single choice, and a proposal cannot replace the form the call prepared."""
     from myrmidon.core.lineage import prepared_forms
 
-    kept = [p for p in mandate.decisions.proposed if not p.event]
-    derived = [mandates.derived_choice(ev, form, mandate.decisions.yours)
-               for ev, form in prepared_forms(ctx.workspace,
-                                              [f.path for f in mandate.system.files])]
-    mandate.decisions.proposed = [*(p for p in derived if p is not None), *kept]
+    forms = prepared_forms(ctx.workspace, [f.path for f in mandate.system.files])
+    derived = {ev.event_id: mandates.derived_choice(ev, form) for ev, form in forms}
+    kept = []
+    comments_from = [*mandate.decisions.proposed,
+                     *(p for d in mandate.decisions.yours for p in d.preparations)]
+    for p in comments_from:
+        origins = {p.event, *(r.ref for r in p.references if r.kind == "event")} & derived.keys()
+        if len(origins) == 1:
+            choice = derived[next(iter(origins))]
+            # Recorded facts stay authoritative; supplied words are labelled commentary.
+            comments = [*p.comments, *([p.what] if p.what != choice.what else []),
+                        *([p.source] if p.source and p.source != choice.source else [])]
+            choice.comments = list(dict.fromkeys([*choice.comments, *comments]))
+            for reference in p.references:
+                if reference not in choice.references:
+                    choice.references.append(reference)
+        elif not p.event:
+            kept.append(p)
+    for d in mandate.decisions.yours:
+        d.preparations = []
+    proposed = []
+    for ev, form in forms:
+        choice = derived[ev.event_id]
+        owner = next((d for d in mandate.decisions.yours
+                      if d.target in (ev.tool, "*")
+                      and d.keys.get("net_charge") == form.net_charge), None)
+        if owner is None:
+            proposed.append(choice)
+        else:
+            owner.preparations.append(choice)
+    mandate.decisions.proposed = [*proposed, *kept]
 
 
 def _protocol_invariants(ctx: ToolContext, mandate: mandates.Mandate) -> list:

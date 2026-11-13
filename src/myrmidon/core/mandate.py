@@ -424,6 +424,8 @@ class Decision(_Strict):
     locks: Locks = Field(default_factory=dict)
     target: str = "*"
     keys: dict[str, Any] = Field(default_factory=dict)
+    preparations: list[Proposal] = Field(default_factory=list, description=
+        "set by the harness: prepared forms held by this decision")
 
 
 class Proposal(_Strict):
@@ -441,17 +443,15 @@ class Proposal(_Strict):
     event: str = Field(default="", description="set by the harness: the recorded call a "
                        "derived choice comes from, one per molecule a call prepared")
     references: list[Reference] = Field(default_factory=list)
+    comments: list[str] = Field(default_factory=list)
 
 
-def derived_choice(event: ProvenanceEvent, form: PreparedForm,
-                   yours: list[Decision]) -> Proposal | None:
-    """The choice a recorded call made in preparing a molecule (``form``, its result), as the
-    mandate holds it: the prepared form, the basis the call was given and its references.
-    None when a decision of the researcher's locks the same net charge on that call's tool:
-    the choice is theirs, and that decision states it."""
-    for d in yours:
-        if d.target in (event.tool, "*") and d.keys.get("net_charge") == form.net_charge:
-            return None
+Decision.model_rebuild()
+
+
+def derived_choice(event: ProvenanceEvent, form: PreparedForm) -> Proposal:
+    """The prepared form and basis recorded by a call, irrespective of who chose it.
+    The mandate associates this record with a locking decision or a proposal."""
     how = f"hydrogens {form.mode}" + (f" at pH {form.ph:g}" if form.ph is not None else "")
     keys = {"net_charge": form.net_charge, "hydrogens": form.mode,
             **({"ph": form.ph} if form.ph is not None else {})}
@@ -478,12 +478,16 @@ def choices(decisions: Decisions) -> list[str]:
     def first(p: Proposal) -> bool:
         return bool(_READ_FIRST.search(" ".join([p.what, *p.locks, *p.keys])))
 
+    held = [line for d in decisions.yours if d.preparations
+            for line in [f'Prepared forms held by your decision: "{d.said}"',
+                         *(line for p in d.preparations for line in proposal_lines(p))]]
     ordered = sorted(decisions.proposed, key=lambda p: not first(p))
     if not ordered:
-        return []
+        return held
     n = len(ordered)
-    return [f"{n} choice{'' if n == 1 else 's'} made for you:"] + [
+    return [*held, f"{n} choice{'' if n == 1 else 's'} made for you:"] + [
         line for p in ordered for line in proposal_lines(p)]
+
 
 
 #: how a reference of each kind is shown: checked to exist in the study, or as stated
@@ -500,7 +504,8 @@ def proposal_lines(p: Proposal, indent: str = "  ") -> list[str]:
     return [f"{indent}{p.what}",
             f"{indent}  basis: {p.source}" if p.source else f"{indent}  no basis stated",
             *(f"{indent}  rests on {r.kind} {r.ref} ({_AS[r.kind]}): {r.claim}"
-              for r in p.references)]
+              for r in p.references),
+            *(f"{indent}  model comment: {comment}" for comment in p.comments)]
 
 
 class Deliverable(_Strict):
@@ -648,7 +653,8 @@ class Mandate(_Strict):
                           "reference_frame", "statistics"):
                 deliverable.pop(later, None)
         for decision in [*body["decisions"]["yours"], *body["decisions"]["proposed"]]:
-            decision.pop("locks", None)
+            for later in ("locks", "event", "references", "comments", "preparations"):
+                decision.pop(later, None)
         body["system"].pop("subsystems", None)
         body["system"].pop("hamiltonian", None)
         body["cost"].pop("unpriced", None)
@@ -1214,6 +1220,10 @@ def render(mandate: Mandate, spent: Spend | None = None,
                      + (f"  →  {locked or 'nothing locked'}" + (_on(d.target) if d.keys
                                                                  else "") if detail else ""))
     if detail:
+        for d in yours:
+            if d.preparations:
+                lines.append(f'{pad}  prepared under "{d.said}"')
+                lines += [pad + line for p in d.preparations for line in proposal_lines(p)]
         lines.append(pad + "proposed" + ("" if proposed else "   (none)"))
         for p in proposed:
             source = f"  ({p.source})" if p.source and not p.event else ""

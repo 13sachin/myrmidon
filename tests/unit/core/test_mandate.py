@@ -122,3 +122,13 @@ def test_a_mandate_approved_before_keeps_its_digest():
     text = (Path(__file__).parents[2] / "fixtures" / "mandate" / "approved_mandate.yaml")
     mandate = Mandate.model_validate(yaml.safe_load(text.read_text()))
     assert compute_digest(None, mandate) == mandate.digest
+
+
+def test_approval_shows_the_preparation_held_by_a_researcher_decision():
+    from myrmidon.core.mandate import Decision, proposal_lines
+
+    prepared = Proposal(what="LIG prepared with 12 hydrogens", event="ev-prepared",
+                        source="the supplied form")
+    decisions = Decisions(yours=[Decision(said="use this form", preparations=[prepared])])
+    assert choices(decisions) == [
+        'Prepared forms held by your decision: "use this form"', *proposal_lines(prepared)]

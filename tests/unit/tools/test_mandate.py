@@ -571,3 +571,32 @@ def test_a_charge_the_researcher_locked_is_shown_as_theirs(included):
 def test_a_molecule_no_call_wrote_has_no_derived_choice(included):
     _write(included)
     assert _derived(included) == []
+
+
+@pytest.mark.parametrize("link", ["event", "reference"])
+def test_a_linked_comment_is_part_of_one_prepared_choice(included, link):
+    made = _parametrised(included[0], molecule="LIG")
+    links = {"event": {"event": made}, "reference": {"references": [
+        {"kind": "event", "ref": made, "claim": "the preparation"}]}}
+    _write(included, decisions_proposed=[{"what": "a comment on this form", **links[link]}])
+    assert [(p.event, p.comments) for p in _held(included).decisions.proposed] == [
+        (made, ["a comment on this form"])]
+
+
+def test_a_rewritten_choice_keeps_one_copy_of_its_comment(included):
+    made = _parametrised(included[0], molecule="LIG")
+    _write(included, decisions_proposed=[{"what": "a comment on this form", "event": made}])
+    _write(included, revise=True)
+    assert [(p.event, p.comments) for p in _held(included).decisions.proposed] == [
+        (made, ["a comment on this form"])]
+
+
+def test_a_locked_charge_retains_the_recorded_preparation(included):
+    made = _parametrised(included[0], molecule="LIG", basis={"says": "the supplied form",
+        "references": [{"kind": "source", "ref": "a supplied record", "claim": "identity"}]})
+    _write(included, decisions_yours=[*LOCKS, {"said": "use the neutral form",
+        "target": "ligand_parametrize", "keys": {"net_charge": 0}}])
+    held = _held(included).decisions.yours[-1].preparations
+    assert [(p.event, p.keys, p.source, [r.ref for r in p.references]) for p in held] == [
+        (made, {"net_charge": 0, "hydrogens": "add_by_valence"}, "the supplied form",
+         ["a supplied record"])]

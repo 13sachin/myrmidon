@@ -371,3 +371,15 @@ def test_the_report_prints_the_choice_as_the_mandate_holds_it():
                           Reference(kind="source", ref="a paper", claim="its pKa")])
     lines = method_lines(Mandate(question="q", decisions=Decisions(proposed=[choice])))
     assert {line.strip() for line in proposal_lines(choice)} <= {line.strip() for line in lines}
+
+
+def test_the_report_keeps_the_preparation_under_the_researcher_decision():
+    from myrmidon.core.mandate import Decision, Decisions, Mandate, Proposal, proposal_lines
+    from myrmidon.orchestration.report import method_lines
+
+    prepared = Proposal(what="LIG prepared with 12 hydrogens", event="ev-prepared",
+                        source="the supplied form")
+    mandate = Mandate(question="q", decisions=Decisions(yours=[
+        Decision(said="use this form", preparations=[prepared])]))
+    assert {line.strip() for line in proposal_lines(prepared)} <= {
+        line.strip() for line in method_lines(mandate)}
