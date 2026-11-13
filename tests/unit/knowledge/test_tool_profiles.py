@@ -18,7 +18,7 @@ SRC = Path(myrmidon.__file__).parent
 #: the supported study surface
 STUDY = {
     "study_create", "study_open", "study_report", "journal_write",
-    "fetch_pdb", "structure_select", "ligand_parametrize", "system_build", "gmx_make_ndx",
+    "fetch_pdb", "structure_select", "ligand_parametrize", "system_build",
     "protocol_lookup", "protocol_preview", "mandate_write", "mandate_show",
     "stage_prepare", "stage_run", "job_status", "job_cancel", "run_diagnose",
     "observable_measure", "qm_region", "snapshot_select", "dataset_collect",
@@ -30,7 +30,8 @@ STUDY = {
 #: registered, called by the harness or a person, never shown: the steps system_build takes,
 #: what stage_prepare and the collector call, and the session summary
 NOT_SHOWN = ["inputset_apply", "trajectory_join", "session_summary", "complex_assemble",
-             "gmx_pdb2gmx", "gmx_editconf", "gmx_solvate", "gmx_genion", "gmx_genrestr"]
+             "gmx_pdb2gmx", "gmx_editconf", "gmx_solvate", "gmx_genion", "gmx_genrestr",
+             "gmx_make_ndx"]
 
 
 @pytest.fixture

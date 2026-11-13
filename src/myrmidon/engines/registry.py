@@ -253,6 +253,8 @@ class EngineAdapter:
     #: (ctx, the partition call's parameters) -> the system split into its QM region and the
     #: rest, with what the selection leaves of the region's chemistry
     partition_qm: Callable[..., object] | None = None
+    #: (system index or None, partition index, output path) -> the derived stage index
+    stage_index: Callable[..., Path] | None = None
     #: (1-based inclusive spans of atom ordinals) -> the selection commands that take exactly
     #: those atoms into a QM region
     select_atoms: Callable[..., list] | None = None

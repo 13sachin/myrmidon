@@ -245,3 +245,27 @@ def _harness_lines_unedited(ctx, run_input: Path) -> bool:
     from myrmidon.engines.file_origin import edit_findings
 
     return edit_findings(ctx, ctx.workspace.relpath(run_input)) == []
+
+
+def test_a_coupled_stage_derives_its_index_without_an_index_tool_call(ws_ctx):
+    from tests.conftest import coupled_study
+
+    from myrmidon.core.lineage import stage_files
+    from myrmidon.core.mandate import record_approval, write_mandate
+    from myrmidon.engines.gromacs.index import ndx_groups
+
+    held = coupled_study(ws_ctx, [_qmmm("production")])
+    ws = ws_ctx.workspace
+    index = ws.stage("input") / "system.ndx"
+    index.write_text("[ System ]\n1 2 3\n[ Custom ]\n2 3\n")
+    from myrmidon.core.mandate import SystemFile
+
+    held.system.files = [f for f in held.system.files if f.kind != "index"]
+    held.system.files.append(SystemFile(path=ws.relpath(index), kind="index"))
+    write_mandate(ws, held)
+    record_approval(ws, held, approver="researcher", via="terminal")
+    _ran(ws_ctx, "production")
+    groups = dict(ndx_groups(ws.resolve(stage_files(ws, "production")["index"]).read_text()))
+    assert groups["Custom"] == [2, 3]
+    assert any(name.upper().startswith("QM") for name in groups)
+    assert not any(ev.tool == "gmx_make_ndx" for ev in ws.ledger.events())

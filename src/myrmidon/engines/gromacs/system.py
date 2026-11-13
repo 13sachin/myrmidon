@@ -187,6 +187,18 @@ def coupling_groups(top: Path, search_dirs: list[Path], ndx: Path | None = None,
                       sha256=_hash(*read))
 
 
+def stage_index(system: Path | None, region: Path, output: Path) -> Path:
+    """The stage's index: its classical groups together with the partition's QM atoms."""
+    from myrmidon.engines.gromacs.build import index_with
+
+    if system is None or system.read_bytes() == region.read_bytes():
+        output.write_bytes(region.read_bytes())
+        return output
+    output.write_text(system.read_text())
+    index_with(output, ndx_groups(region.read_text()))
+    return output
+
+
 def qm_group(ndx: Path, name: str | None = None) -> SystemFact | None:
     """The index group of the QM atoms: `name` when the index holds it, else the one group
     whose name starts with QM."""

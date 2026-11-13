@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
-  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build gmx_make_ndx observable_measure job_status study_report stage_prepare stage_run"
+  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build observable_measure job_status study_report stage_prepare stage_run"
   myrmidon-protocols: "mimic_qmmm_solvated_solute protein_ligand_complex_in_water"
   myrmidon-stages: "gromacs.minimize gromacs.dynamics"
 ---
@@ -90,8 +90,8 @@ A topology the user brings is used as it is. For a solute that will carry a QM r
 cell whose clearance exceeds the run's cutoffs. When `system_build` fails at a step it
 returns every completed step's files and the failing log: read the log, then call
 `system_build` again with what the log says changed, from the last good structure and its
-topology (`solvate: false` once it holds its water). A group of your own is `gmx_make_ndx`,
-names in double quotes, numbers bare.
+topology (`solvate: false` once it holds its water). Supply an existing index among the
+system files to keep its groups; `stage_prepare` adds the QM group for a coupled stage.
 
 Read the findings each build call returns before the next one. `protocol_lookup` names a
 published sequence whose stages are a starting point. Then `mandate_write`: the system files

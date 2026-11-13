@@ -938,3 +938,26 @@ def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
     sections = parse_cpmd(ws.resolve(after.files["cpmd_input"]).read_text())
     assert keyword_value(sections, restart) is None
 
+
+
+def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import latest_outputs
+
+    held = coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics",
+                                   "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+                                   "qm_region": REGION}])
+    ws = ws_ctx.workspace
+    own = ws.stage("input") / "own.ndx"
+    own.write_text("[ Custom ]\n1 2\n")
+    region = ws.resolve(latest_outputs(ws, "qm_region")["index"])
+    held.system.files = [f for f in held.system.files if f.kind != "index"]
+    held.system.files.append(mandates.SystemFile(path=ws.relpath(own), kind="index"))
+    mandates.write_mandate(ws, held)
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production"})
+    assert prepared.ok, prepared.summary
+    event = [ev for ev in ws.ledger.events() if ev.tool == "stage_prepare"][-1]
+    made = next(a for a in event.outputs if a.role == "index")
+    assert (made.sha256, {(a.path, a.sha256) for a in event.inputs if a.role == "index"}) == (
+        sha256_file(ws.resolve(made.path)),
+        {(ws.relpath(p), sha256_file(p)) for p in (own, region)})

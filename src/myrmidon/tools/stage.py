@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.contracts import Contract, includes_of
-from myrmidon.core.lineage import stage_files, stage_parameters
+from myrmidon.core.lineage import latest_outputs, stage_files, stage_parameters
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -190,6 +190,18 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                         stopping[0].suggestion or "")
     index = params.index or system_file(ctx, mandate, "index", stage.name)
     stage_dir = ctx.workspace.stage(stage.name)
+    derived_index = None
+    index_sources = []
+    index_engine = adapter_with("stage_index")
+    region_index = latest_outputs(ctx.workspace, "qm_region", stage.name).get("index")
+    if stage.regime != "mm" and region_index and index_engine is not None:
+        sources = [resolve_in_ws(ctx, p) for p in (index, region_index) if p]
+        derived_index = index_engine.stage_index(
+            resolve_in_ws(ctx, index) if index else None,
+            resolve_in_ws(ctx, region_index), fresh_path(stage_dir / "index.ndx"))
+        index_sources = [ArtifactRef.from_path(p, "index", root=ctx.workspace.root)
+                         for p in dict.fromkeys(sources)]
+        index = ctx.workspace.relpath(derived_index)
     prepared: dict[str, str] = {}
     values: dict[str, dict] = {}
     findings: list = [*(partitioned.findings if partitioned is not None else [])]
@@ -231,6 +243,11 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         source = ArtifactRef.from_path(held["source"], "topology", root=root)
         obs.inputs = [*(i for i in obs.inputs if i.path not in {m.path for m in made}
                         and i.path != source.path), source]
+    if derived_index is not None:
+        made = ArtifactRef.from_path(derived_index, "index", root=ctx.workspace.root)
+        obs.artifacts.append(made)
+        obs.inputs = [i for i in obs.inputs if i.path != made.path]
+        obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
     obs.values = values
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review

@@ -9,13 +9,11 @@ study:
   - study_open
   - study_report
   - journal_write
-  # the system: system_build carries the single build steps; gmx_make_ndx stays shown
-  # until a coupled stage's index is derived by stage_prepare
+  # the system: system_build carries the single build steps
   - fetch_pdb
   - structure_select
   - ligand_parametrize
   - system_build
-  - gmx_make_ndx
   # the mandate
   - protocol_lookup
   - protocol_preview

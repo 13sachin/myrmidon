@@ -70,6 +70,7 @@ ADAPTER = EngineAdapter(
     observable_reader=OBSERVABLE_READERS.get,
     simulate=simulated.simulate,
     file_kinds=("topology", "index", "structure"),
+    stage_index=system.stage_index,
     input_suffixes={".gro": "structure", ".pdb": "structure", ".top": "topology",
                     ".itp": "itp", ".ndx": "index", ".mdp": "mdp", ".tpr": "tpr",
                     ".cpt": "checkpoint", ".xtc": "trajectory", ".trr": "trajectory",
