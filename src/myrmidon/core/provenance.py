@@ -18,6 +18,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.evidence import PreparedForm  # noqa: F401 — a result type events carry
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
 from myrmidon.core.observation import Result, read_result
 

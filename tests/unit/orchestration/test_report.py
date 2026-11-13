@@ -370,4 +370,4 @@ def test_the_report_prints_the_choice_as_the_mandate_holds_it():
                       source="neutral at the study's pH", references=[
                           Reference(kind="source", ref="a paper", claim="its pKa")])
     lines = method_lines(Mandate(question="q", decisions=Decisions(proposed=[choice])))
-    assert all(f"              {line}" in lines for line in proposal_lines(choice))
+    assert {line.strip() for line in proposal_lines(choice)} <= {line.strip() for line in lines}

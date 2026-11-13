@@ -252,8 +252,8 @@ def compare_forms(reference: dict | None, valence: dict | None, deposited_heavy:
     dq = int(reference["reference_charge"]) - valence["charge"]
     at = f"{int(reference['reference_charge']):+d}"
     if dh == dq == 0:
-        says = (f"the two agree: {reference['hydrogens']} hydrogens at charge "
-                f"{valence['charge']:+d}")
+        says = (f"the two agree in hydrogens and net charge: {reference['hydrogens']} "
+                f"hydrogens at charge {valence['charge']:+d}")
     elif dh == dq:
         says = (f"the reference form carries {abs(dh)} {'more' if dh > 0 else 'fewer'} "
                 f"hydrogen{'s' * (abs(dh) != 1)} than the valences need, at charge {at}")

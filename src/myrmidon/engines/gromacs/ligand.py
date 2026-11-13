@@ -133,25 +133,27 @@ def closed_shell(h: int, z: int, net_charge: int) -> str:
             f"electrons; a closed shell has net charge {net_charge - 1} or {net_charge + 1}")
 
 
+def _selection_record(source: Path, key: str) -> dict:
+    """One part of what a selection wrote beside a ligand (its sidecar); empty when none
+    was written."""
+    try:
+        found = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())[key]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def dictionary_entry(source: Path) -> dict:
     """The residue code's dictionary entry its selection wrote beside a ligand (formula,
     reference charge, atoms and bonds); empty when none was written."""
-    try:
-        ccd = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())["ccd"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
-    return ccd if isinstance(ccd, dict) else {}
+    return _selection_record(source, "ccd")
 
 
 def selection_state(source: Path) -> dict:
     """The facts of a ligand's state its selection wrote beside it (``state``: as deposited,
     the dictionary's reference form, every valence filled, how they differ); empty when none
     was written."""
-    try:
-        state = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())["state"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
-    return state if isinstance(state, dict) else {}
+    return _selection_record(source, "state")
 
 
 def basis_finding(source: Path, basis) -> Finding | None:
@@ -439,7 +441,8 @@ def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
     for a pH. It reads the dictionary's bond orders and charges when the entry's atoms are the
     deposit's and its reference form sets no protonation (``bonds_without_protonation``): a
     deposit states none, and Open Babel guessing them from geometry can misread a double
-    bond. (the call's outcome, its argv, the charge of the formal charges it was given)."""
+    bond. (the call's outcome, its argv, the file it read, the charge of the formal charges
+    it was given)."""
     deposited = given.read_text(errors="replace")
     read, charge = given, 0
     if (given.suffix.lower() == ".pdb" and entry.get("atoms")
@@ -454,7 +457,7 @@ def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
     proc = process.run(ctx, "obabel", argv, out.parent, env=env, timeout=timeout)
     if proc.returncode == 0 and out.is_file() and read != given:
         out.write_text(named_as_deposited(out.read_text(errors="replace"), deposited))
-    return proc, argv, charge
+    return proc, argv, read, charge
 
 
 def valence_form(ctx: ToolContext, path: Path, entry: dict) -> dict | None:
@@ -471,7 +474,7 @@ def valence_form(ctx: ToolContext, path: Path, entry: dict) -> dict | None:
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         out = Path(tmp) / path.name
         try:
-            proc, argv, charge = open_babel_hydrogens(
+            proc, _, read, charge = open_babel_hydrogens(
                 ctx, path, entry, out, None, _session_env(ctx, info),
                 ctx.config.session.max_minutes * 60)
         except (OSError, process.TimeoutExpired):
@@ -480,7 +483,7 @@ def valence_form(ctx: ToolContext, path: Path, entry: dict) -> dict | None:
             return None
         return {"hydrogens": hydrogen_count(out), "charge": charge,
                 "by": "Open Babel -h on the dictionary's bond orders and charges"
-                if argv[1].endswith(".sdf") else
+                if read != path else
                 "Open Babel -h on bond orders it perceives from the deposited geometry"}
 
 
@@ -510,8 +513,8 @@ def parametrize_ligand(ctx: ToolContext, params):
         added = (hydrogen_count(structure) or 0) - (hydrogen_count(given) or 0)
     elif params.hydrogens != "present":
         structure = run / f"{name}_h{source.suffix.lower()}"
-        proc, argv, _ = open_babel_hydrogens(ctx, given, entry, structure, params.ph, env,
-                                             timeout)
+        proc, argv, _, _ = open_babel_hydrogens(ctx, given, entry, structure, params.ph,
+                                                env, timeout)
         if proc.returncode != 0 or not structure.is_file():
             said = _OBABEL_ERROR.search(proc.stderr + proc.stdout)
             return failed("OBABEL_HYDROGENS_FAILED",

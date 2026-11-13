@@ -17,6 +17,7 @@ REFERENCES = [
     (Reference(kind="file", ref="notes.txt", claim="a measured pKa"), True),
     (Reference(kind="file", ref="absent.txt", claim="nothing"), False),
     (Reference(kind="event", ref="ev-none", claim="nothing"), False),
+    (Reference(kind="file", ref="/etc/hostname", claim="a file outside the study"), False),
     (Reference(kind="source", ref="a paper, 2001", claim="a pKa of 12"), None),
     (Reference(kind="researcher", ref="neutral, they said", claim="the state"), None),
 ]

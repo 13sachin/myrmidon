@@ -9,13 +9,16 @@ does). References are checked for existence, never for truth."""
 
 from __future__ import annotations
 
-from typing import Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from myrmidon.core.observation import Result
 from myrmidon.core.validation import Precondition
-from myrmidon.core.workspace import Workspace
+
+if TYPE_CHECKING:
+    from myrmidon.core.workspace import Workspace
 
 
 class Reference(BaseModel):
@@ -63,12 +66,20 @@ class PreparedForm(Result):
 
 def resolves(reference: Reference, workspace: Workspace) -> bool | None:
     """Whether a reference to the study names something it holds: an event its ledger
-    records, a file the path reaches. None for a reference that is not to the study (a
-    source, the researcher's words), which is recorded as cited."""
+    records, a file the path reaches within the study, the directory it was made from or
+    the project's other studies (an absolute path elsewhere is no file of the study). None
+    for a reference that is not to the study (a source, the researcher's words), which is
+    recorded as cited."""
     if reference.kind == "event":
         return workspace.ledger.get(reference.ref) is not None
     if reference.kind == "file":
-        return workspace.resolve(reference.ref).is_file()
+        from myrmidon.core.workspace import sibling_file
+
+        found = workspace.resolve(reference.ref)
+        roots = [workspace.root, *([workspace.origin] if workspace.origin else [])]
+        within = any(found.resolve().is_relative_to(Path(r).resolve()) for r in roots) or (
+            sibling_file(workspace.root, workspace.origin, Path(reference.ref)) is not None)
+        return found.is_file() and within
     return None
 
 
