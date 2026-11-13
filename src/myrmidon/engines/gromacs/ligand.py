@@ -233,8 +233,9 @@ def with_dictionary_hydrogens(text: str, entry: dict) -> str:
 
 def _protonation_charges(entry: dict) -> list[str]:
     """The atoms whose formal charge in the dictionary's reference form sets its protonation:
-    a cation that carries a hydrogen (an ammonium's N+), or whose double bond leads to a
-    neighbour holding a heteroatom that carries one (the charge drawn on a substituted N of
+    a cation that carries a hydrogen (an ammonium's N+), or whose double (or aromatic) bond
+    leads, one bond further, to a heteroatom that carries one, as the dictionary draws its
+    bonds (the charge drawn on a substituted N of
     an amidinium, a guanidinium, an imidazolium); an anion bonded to no cation (a
     carboxylate's, a phosphate's O-). A cation with neither (a quaternary or N-alkylated
     aromatic N+, a thiazolium, a sulfonium) and a charge bonded to its opposite (a nitro
@@ -253,7 +254,7 @@ def _protonation_charges(entry: dict) -> list[str]:
         # one bond away: a double (or aromatic) bond to an atom whose single (or aromatic)
         # bond leads to a heteroatom carrying a hydrogen
         return any(order in (2, 4) and any(
-            element.get(m) in ("N", "O", "S") and o in (1, 4) and m != name and hydrogen_on(m)
+            element.get(m) in ("N", "O", "S") and o in (1, 4) and hydrogen_on(m)
             for m, o in bonded.get(n, {}).items()) for n, order in bonded.get(name, {}).items())
 
     out = []

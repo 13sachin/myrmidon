@@ -268,8 +268,15 @@ def test_dictionary_bond_orders_are_not_taken_when_its_charges_are_not_its_own()
     assert not bonds_without_protonation(_entry({}, [["C1", "N1", 1], ["C1", "H1", 1]], 1))
 
 
-def test_dictionary_bond_orders_are_not_taken_from_an_entry_listing_no_hydrogens():
+def test_dictionary_bond_orders_are_not_taken_from_a_charged_entry_listing_no_hydrogens():
     """Without its hydrogens an entry cannot say which of its cations is protonated."""
     from myrmidon.engines.gromacs.ligand import bonds_without_protonation
 
     assert not bonds_without_protonation(_entry({"N1": 1}, [["C1", "N1", 1]], 1))
+
+
+def test_dictionary_bond_orders_are_taken_from_an_uncharged_entry_listing_no_hydrogens():
+    """With no charged atom there is no cation whose protonation the hydrogens would say."""
+    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+
+    assert bonds_without_protonation(_entry({}, [["C1", "O1", 2], ["C1", "C2", 1]], 0))
