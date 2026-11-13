@@ -204,3 +204,12 @@ def test_an_included_file_named_for_its_molecule_adds_no_group(two_acetones, eng
     top.write_text(top.read_text().replace('"acetone.itp"', '"ACT_GMX.itp"'))
     _preprocessed(engine, PREPROCESSED, RESTRAINED)
     assert "ACT_GMX" not in system_manifest(ctx, files).groups
+
+
+def test_the_manifest_exposes_the_coordinate_box(two_acetones, engine):
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    from myrmidon.engines.gromacs.system import box_geometry
+
+    assert system_manifest(ctx, files).view()["box"] == box_geometry(
+        files["structure"]).model_dump()

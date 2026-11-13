@@ -255,6 +255,8 @@ class EngineAdapter:
     partition_qm: Callable[..., object] | None = None
     #: (system index or None, partition index, output path) -> the derived stage index
     stage_index: Callable[..., Path] | None = None
+    #: (regime, system facts) -> requirements this engine cannot execute without
+    system_requirements: Callable[..., list] | None = None
     #: (1-based inclusive spans of atom ordinals) -> the selection commands that take exactly
     #: those atoms into a QM region
     select_atoms: Callable[..., list] | None = None

@@ -703,6 +703,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     if not unbound:
         dropped += _unread_dropped(mandate)
     comp = compiled(ctx, mandate, facts)
+    precheck(ctx, comp.requirements)
     if unbound or comp.problems:  # what the researcher would approve cannot bind as written
         return _unbound([*unbound, *comp.problems])
     comp.notes += dropped

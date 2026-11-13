@@ -151,3 +151,10 @@ def test_an_unresolved_components_hint_names_a_parameter_of_the_call(unresolved)
 
     named = set(unresolved.error.hint.replace(",", " ").split())
     assert named & set(QMRegionParams.model_fields)
+
+
+def test_a_skewed_periodic_box_is_refused_before_partition(selecting):
+    path = selecting.workspace.resolve("01_prep/conf.gro")
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join([*lines[:-1], "3 3 3 0 0 0 0 1 1"]) + "\n")
+    assert _select(selecting, ["add id is 1"]).error.code == "QMMM_BOX_NOT_RECTANGULAR"

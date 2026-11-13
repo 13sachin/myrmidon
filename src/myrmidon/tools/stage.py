@@ -16,6 +16,7 @@ from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import (
     Layout,
@@ -178,6 +179,9 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     topology, waits = ((params.topology, "") if params.topology
                        else stage_parameters(ctx.workspace, mandate, stage))
     later = later or waits
+    if structure:
+        facts = system_facts({"structure": resolve_in_ws(ctx, structure)})
+        precheck(ctx, system_requirements(stage.regime, facts))
     partitioned = _partition(ctx, mandate, stage, structure, topology)
     if partitioned is not None and not partitioned.ok:
         return _refused(f"stage {stage.name}'s QM region could not be partitioned: "

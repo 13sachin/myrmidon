@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import math
 import re
 from pathlib import Path
 
 from myrmidon.core.contracts import declare_identity, declare_includes
+from myrmidon.core.manifest import BoxGeometry
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, itp_rows, molecule_layout
 from myrmidon.knowledge.catalog import SystemFact
@@ -226,6 +228,30 @@ def atom_count(structure: Path) -> SystemFact | None:
                       sha256=_hash(structure))
 
 
+def box_geometry(structure: Path) -> BoxGeometry:
+    """Read GRO vectors in v1x,v2y,v3z,v1y,v1z,v2x,v2z,v3x,v3y order.
+
+    Source: https://manual.gromacs.org/current/reference-manual/file-formats.html#gro
+    """
+    try:
+        lines = structure.read_text().splitlines()
+        count = int(lines[1])
+        fields = [float(v) for v in lines[count + 2].split()]
+        if count < 0 or len(fields) not in (3, 9) or not all(map(math.isfinite, fields)):
+            return BoxGeometry()
+        if any(v <= 0 for v in fields[:3]):
+            return BoxGeometry()
+    except (OSError, ValueError, IndexError):
+        return BoxGeometry()
+    values = fields + [0.0] * (9 - len(fields))
+    vectors = [(values[0], values[3], values[4]), (values[5], values[1], values[6]),
+               (values[7], values[8], values[2])]
+    lengths = [math.sqrt(sum(v * v for v in row)) for row in vectors]
+    shape = "triclinic" if any(values[3:]) else (
+        "cubic" if fields[0] == fields[1] == fields[2] else "rectangular")
+    return BoxGeometry(shape=shape, lengths_nm=lengths)
+
+
 def system_facts(top: Path | None = None, ndx: Path | None = None,
                  structure: Path | None = None, data_dir: Path | None = None,
                  rules: set[str] | None = None) -> dict[str, SystemFact]:
@@ -250,6 +276,12 @@ def system_facts(top: Path | None = None, ndx: Path | None = None,
         facts += starting_state(structure)
     if structure is not None and wanted("atoms") and (fact := atom_count(structure)) is not None:
         facts.append(fact)
+    if structure is not None and wanted("box"):
+        box = box_geometry(structure)
+        facts += [SystemFact(key=key, value=value, rule="box", read=[str(structure)],
+                             sha256=_hash(structure)) for key, value in (
+            ("box_shape", box.shape),
+            ("box_lengths_nm", " ".join(str(v) for v in box.lengths_nm)))]
     return {f.key: f for f in facts}
 
 

@@ -131,3 +131,28 @@ def test_an_index_with_only_the_partition_preserves_its_bytes(tmp_path, has_syst
     region.write_text(original)
     output = stage_index(region if has_system else None, region, tmp_path / "stage.ndx")
     assert output.read_text() == original
+
+
+@pytest.mark.parametrize("line,shape,lengths", [
+    ("3 3 3", "cubic", [3, 3, 3]),
+    ("3 4 5", "rectangular", [3, 4, 5]),
+    ("3 3 3 0 0 0 0 0 0", "cubic", [3, 3, 3]),
+    ("2 2 1.41421356 0 0 0 0 1 1", "triclinic", [2, 2, 2]),
+    ("3 4 5 0 0 1 0 0 2", "triclinic", [3, 17 ** .5, 29 ** .5]),
+])
+def test_box_geometry_reads_all_vectors(tmp_path, line, shape, lengths):
+    from myrmidon.engines.gromacs.system import box_geometry
+
+    structure = tmp_path / "system.gro"
+    structure.write_text(f"system\n0\n{line}\n")
+    box = box_geometry(structure)
+    assert (box.shape, box.lengths_nm) == (shape, pytest.approx(lengths))
+
+
+@pytest.mark.parametrize("line", ["0 0 0", "3 4", "nan 3 3", "-3 3 3", "bad"])
+def test_an_unreadable_box_has_unknown_geometry(tmp_path, line):
+    from myrmidon.engines.gromacs.system import box_geometry
+
+    structure = tmp_path / "system.gro"
+    structure.write_text(f"system\n0\n{line}\n")
+    assert box_geometry(structure).shape == "unknown"

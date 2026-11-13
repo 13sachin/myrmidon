@@ -609,3 +609,12 @@ def test_a_comment_cannot_add_an_unresolved_reference(included, kind, ref):
         {"kind": "event", "ref": made, "claim": "the preparation"},
         {"kind": kind, "ref": ref, "claim": "extra support"}]}])
     assert result.error.code == "BASIS_REFERENCE_UNRESOLVED"
+
+
+def test_a_coupled_mandate_refuses_a_skewed_system_before_approval(ws_ctx):
+    planted_complex(ws_ctx)
+    structure = "\n".join([*COMPLEX_GRO.splitlines()[:-1], "3 3 3 0 0 0 0 1 1"]) + "\n"
+    files = planted_system(ws_ctx, manifest=complex_manifest(), topology=COMPLEX_TOP,
+                           structure=structure)
+    obs = _write((ws_ctx, files), decisions_yours=[], **QMMM_WRITE)
+    assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR", obs.summary

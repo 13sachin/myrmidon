@@ -48,7 +48,7 @@ from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/2"
+EXTRACTOR = "gromacs-manifest/3"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
 
@@ -470,7 +470,10 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".manifest-") as tmp:
         scratch = Path(tmp)
         text, stopped, notes = _preprocess(ctx, top, structure, context, scratch, "system")
-        made = Manifest(producer=_producer(ctx), context=context, files=expected)
+        from myrmidon.engines.gromacs.system import box_geometry
+
+        made = Manifest(producer=_producer(ctx), context=context, files=expected,
+                        box=box_geometry(structure))
         if text is None:
             made.status, made.findings = "unresolved", stopped
         else:

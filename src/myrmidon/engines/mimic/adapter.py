@@ -123,6 +123,7 @@ ADAPTER = EngineAdapter(
     file_kinds=("cpmd_input",),
     input_suffixes={".inp": "cpmd_input"},
     system_facts=_system_facts,
+    system_requirements=system.system_requirements,
     renders=("cpmd_inp",),
     render=lambda values, _origin, header: cpmd_input.render_cpmd_from_values(values, header),
     stage_text=_stage_text,

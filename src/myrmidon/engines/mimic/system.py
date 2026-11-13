@@ -217,3 +217,21 @@ def pp_findings(sections: dict[str, list[str]], run_dir: Path | None,
             suggestion=f"add a pseudopotential for {element} of the method's family to the "
             "library and name it in pp_info, or leave the element out of the QM region"))
     return out, True
+
+
+def system_requirements(regime: str, facts: dict) -> list[Finding]:
+    """The coupled engine represents the full periodic cell by three orthogonal lengths."""
+    box = facts.get("box_shape")
+    if regime != "qmmm" or box is None or box.value in ("cubic", "rectangular"):
+        return []
+    unknown = box.value == "unknown"
+    kind = Finding if unknown else Precondition
+    return [kind(
+        id="QMMM_BOX_UNKNOWN" if unknown else "QMMM_BOX_NOT_RECTANGULAR",
+        message=f"the coupled stage needs a rectangular periodic box; read {box.value}",
+        suggestion=("supply a structure with a readable periodic box" if unknown else
+                    'system_build with rebox_from=<the equilibrated structure>, box_type="cubic"'),
+        sources=["https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/"
+                 "doc/manual/manual.tex#mimic-box"],
+        needs=["structure"],
+    )]

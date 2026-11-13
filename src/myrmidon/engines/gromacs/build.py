@@ -388,7 +388,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         net_charge=net,
         manifest=manifest.view() if manifest is not None else None,
         system_profile=profile.model_dump(exclude_defaults=True),
-        **{**facts, "box_nm": box})
+        **{**facts, "box_nm": box, "box": system.box_geometry(final_gro).model_dump()})
 
 
 def _net_charge(top: Path, search: tuple[Path, ...]) -> float | None:

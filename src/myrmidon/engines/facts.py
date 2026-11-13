@@ -195,3 +195,9 @@ def system_manifest(ctx, files: dict, context=None):
             return engine.system_manifest(ctx, files, data_dir_of(ctx.engines), context,
                                           manifest_location(ws, top), residue_map)
     return None
+
+
+def system_requirements(regime: str, facts: dict) -> list:
+    """The requirements each adapter states for running this regime on these facts."""
+    return [finding for engine in adapters() if engine.system_requirements
+            for finding in engine.system_requirements(regime, facts)]

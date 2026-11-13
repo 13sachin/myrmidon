@@ -502,3 +502,22 @@ def test_a_qm_step_is_not_priced_from_a_charge_calculations_pace():
 
     charges = Pace(engine="acpype", atoms=10, cores=1, s_per_step=40.0)
     assert measured_s_per_step([charges], 10, None, 1) == (None, 0.0)
+
+
+@pytest.mark.parametrize("shape,code", [
+    ("cubic", None), ("rectangular", None), ("triclinic", "QMMM_BOX_NOT_RECTANGULAR"),
+])
+def test_a_coupled_mandate_checks_the_system_box(shape, code):
+    from tests.conftest import QM_HAMILTONIAN, REGION
+
+    mandate = Mandate.model_validate({"question": "coupled dynamics",
+        "system": {"hamiltonian": QM_HAMILTONIAN},
+        "method": {"stages": [{"name": "production", "kind": "dynamics",
+        "regime": "qmmm", "ensemble": "NVE", "steps": 10, "qm_region": REGION}]}})
+    compiled = compile_mandate(
+        mandate, templates=TemplateStore.builtin(),
+        methods=methods_for(mandate, MethodStore.builtin(), "amber03"),
+        facts={"box_shape": SystemFact(key="box_shape", value=shape, rule="box",
+                                       read=[], sha256="")},
+        atoms=None, paces=[], compute=ComputeDefaults())
+    assert [f.id for f in compiled.requirements] == ([code] if code else [])

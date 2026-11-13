@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.tool import ToolContext, tool
+from myrmidon.core.tool import ToolContext, precheck, tool
+from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_with
 
@@ -121,4 +122,6 @@ def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
                       "atoms as selections")
     if engine is None:
         return failed("QM_PARTITION_UNAVAILABLE", "no engine here partitions a QM region")
+    facts = system_facts({"structure": resolve_in_ws(ctx, params.coords)})
+    precheck(ctx, system_requirements("qmmm", facts))
     return engine.partition_qm(ctx, params)

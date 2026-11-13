@@ -142,6 +142,13 @@ class Correspondence(_Model):
     finding: str = ""
 
 
+class BoxGeometry(_Model):
+    """The periodic cell's shape and vector lengths; unknown when it cannot be read."""
+
+    shape: Literal["unknown", "cubic", "rectangular", "triclinic"] = "unknown"
+    lengths_nm: list[float] = Field(default_factory=list)
+
+
 class Manifest(_Model):
     schema_version: int = SCHEMA
     #: extractor -> version, engine -> version
@@ -153,6 +160,7 @@ class Manifest(_Model):
     files: list[FileRead] = Field(default_factory=list)
     #: whether the files listed are exactly the ones the engine read under the context
     closure_verified: bool = False
+    box: BoxGeometry = Field(default_factory=BoxGeometry)
     n_atoms: int = 0
     templates: dict[str, list[TemplateAtom]] = Field(default_factory=dict)
     components: list[Component] = Field(default_factory=list)
@@ -207,6 +215,7 @@ class Manifest(_Model):
         return {
             "digest": self.digest, "status": self.status, "atoms": self.n_atoms,
             "context": self.context.model_dump(),
+            "box": self.box.model_dump(),
             "components": [comp(c) for c in self.components],
             "groups": self.groups,
             **({"index_groups": {name: sum(b - a + 1 for a, b in runs)
