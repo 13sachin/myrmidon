@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import math
 import re
 from pathlib import Path
 
+from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.contracts import declare_identity, declare_includes
 from myrmidon.core.manifest import BoxGeometry
+from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, itp_rows, molecule_layout
 from myrmidon.knowledge.catalog import SystemFact
@@ -193,11 +196,17 @@ def stage_index(system: Path | None, region: Path, output: Path) -> Path:
     """The stage's index: its classical groups together with the partition's QM atoms."""
     from myrmidon.engines.gromacs.build import index_with
 
+    groups = ndx_groups(region.read_text())
+    if len(groups) != 1 or not groups[0][1]:
+        raise ValueError("the partition index must hold exactly one nonempty atom group")
     if system is None or system.read_bytes() == region.read_bytes():
         output.write_bytes(region.read_bytes())
-        return output
-    output.write_text(system.read_text())
-    index_with(output, ndx_groups(region.read_text()))
+    else:
+        output.write_text(system.read_text())
+        index_with(output, groups)
+    sidecar_path(output.parent, output.name).write_text(json.dumps({
+        "written_by": "stage_prepare", "qm_group": groups[0][0],
+        "index_sha256": sha256_file(output)}, indent=1))
     return output
 
 
@@ -205,6 +214,20 @@ def qm_group(ndx: Path, name: str | None = None) -> SystemFact | None:
     """The index group of the QM atoms: `name` when the index holds it, else the one group
     whose name starts with QM."""
     groups = [g for g, _ in ndx_groups(ndx.read_text())]
+    read = [ndx]
+    side = sidecar_path(ndx.parent, ndx.name)
+    if side.is_file():
+        try:
+            identity = json.loads(side.read_text())
+            if identity.get("index_sha256") != sha256_file(ndx):
+                return None
+            recorded = identity.get("qm_group")
+            if recorded not in groups:
+                return None
+        except (OSError, ValueError, AttributeError):
+            return None
+        name = recorded
+        read.append(side)
     if name and name in groups:
         chosen = name
     else:
@@ -212,8 +235,8 @@ def qm_group(ndx: Path, name: str | None = None) -> SystemFact | None:
         if len(qm) != 1:
             return None
         chosen = qm[0]
-    return SystemFact(key="QMMM-grps", value=chosen, rule="qm_group", read=[str(ndx)],
-                      sha256=_hash(ndx))
+    return SystemFact(key="QMMM-grps", value=chosen, rule="qm_group", read=[str(p) for p in read],
+                      sha256=_hash(*read))
 
 
 def atom_count(structure: Path) -> SystemFact | None:

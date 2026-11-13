@@ -17,6 +17,7 @@ from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import system_facts, system_requirements
+from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import (
     Layout,
@@ -200,9 +201,12 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     region_index = latest_outputs(ctx.workspace, "qm_region", stage.name).get("index")
     if stage.regime != "mm" and region_index and index_engine is not None:
         sources = [resolve_in_ws(ctx, p) for p in (index, region_index) if p]
-        derived_index = index_engine.stage_index(
-            resolve_in_ws(ctx, index) if index else None,
-            resolve_in_ws(ctx, region_index), fresh_path(stage_dir / "index.ndx"))
+        try:
+            derived_index = index_engine.stage_index(
+                resolve_in_ws(ctx, index) if index else None,
+                resolve_in_ws(ctx, region_index), fresh_path(stage_dir / "index.ndx"))
+        except ValueError as exc:
+            return _refused(str(exc), "QM_INDEX_GROUP_UNRESOLVED", [])
         index_sources = [ArtifactRef.from_path(p, "index", root=ctx.workspace.root)
                          for p in dict.fromkeys(sources)]
         index = ctx.workspace.relpath(derived_index)
@@ -249,7 +253,9 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                         and i.path != source.path), source]
     if derived_index is not None:
         made = ArtifactRef.from_path(derived_index, "index", root=ctx.workspace.root)
-        obs.artifacts.append(made)
+        obs.artifacts += [made, ArtifactRef.from_path(
+            sidecar_path(derived_index.parent, derived_index.name), "provenance",
+            root=ctx.workspace.root)]
         obs.inputs = [i for i in obs.inputs if i.path != made.path]
         obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
     obs.values = values

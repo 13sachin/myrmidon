@@ -156,3 +156,27 @@ def test_an_unreadable_box_has_unknown_geometry(tmp_path, line):
     structure = tmp_path / "system.gro"
     structure.write_text(f"system\n0\n{line}\n")
     assert box_geometry(structure).shape == "unknown"
+
+
+@pytest.mark.parametrize("name,existing", [
+    ("ActiveSite", "QM_analysis"), ("QMatoms", "QM_old"),
+])
+def test_a_derived_index_identifies_the_partition_group_without_guessing(tmp_path, name, existing):
+    from myrmidon.engines.gromacs.system import qm_group, stage_index
+
+    system = tmp_path / "system.ndx"
+    system.write_text(f"[ {existing} ]\n2 3\n")
+    region = tmp_path / "region.ndx"
+    region.write_text(f"[ {name} ]\n1\n")
+    made = stage_index(system, region, tmp_path / "stage.ndx")
+    assert qm_group(made).value == name
+
+
+def test_a_changed_stage_index_cannot_reuse_its_recorded_group_identity(tmp_path):
+    from myrmidon.engines.gromacs.system import qm_group, stage_index
+
+    region = tmp_path / "region.ndx"
+    region.write_text("[ ActiveSite ]\n1\n")
+    made = stage_index(None, region, tmp_path / "stage.ndx")
+    made.write_text("[ QM_other ]\n2\n")
+    assert qm_group(made) is None
