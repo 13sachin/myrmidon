@@ -283,3 +283,17 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
     assert diagnosed["hot"].finished_normally is True, diagnosed["hot"].summary
 
 
+
+
+def test_collected_classical_coordinates_recover_the_prepared_topology(ws_ctx, complex_system):
+    from myrmidon.core.stage_run import StageRun
+
+    ws = ws_ctx.workspace
+    _approved(ws_ctx, complex_system)
+    _prepared(ws_ctx, "production", complex_system)
+    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "production"})
+    assert job.ok, job.summary
+    REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
+    coordinates = StageRun.of(ws, "production").artifact("structure")
+    assert StageRun.input_for(ws, ws.resolve(coordinates.path), "topology").path == (
+        complex_system["topology"])

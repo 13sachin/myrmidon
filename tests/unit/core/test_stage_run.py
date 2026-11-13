@@ -92,10 +92,13 @@ def source_run(ws_ctx):
     root = ws.stage("production")
     topology, coordinates = root / "fitted.top", root / "final.gro"
     topology.write_text("the parameters of this run\n")
+    include = root / "fitted.itp"
+    include.write_text("included parameters\n")
     coordinates.write_text("the coordinates this run produced\n")
     sub = ws.ledger.append(ProvenanceEvent(
         tool="stage_run", knowledge_refs=["stage:production"],
-        inputs=[ArtifactRef.from_path(topology, "extra_files.topology", root=ws.root)]))
+        inputs=[ArtifactRef.from_path(topology, "extra_files.topology", root=ws.root),
+                ArtifactRef.from_path(include, "topology.include", root=ws.root)]))
     ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
         outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
     return ws, coordinates, topology
@@ -129,6 +132,29 @@ def test_identical_outputs_from_different_parameter_sets_are_ambiguous(source_ru
     other.write_text("another parameter set\n")
     sub = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=[
         ArtifactRef.from_path(other, "extra_files.topology", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
+        outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
+    with pytest.raises(StageRunError):
+        StageRun.input_for(ws, coordinates, "topology")
+
+
+def test_changed_included_parameters_prevent_inference(source_run):
+    ws, coordinates, topology = source_run
+    topology.with_suffix(".itp").write_text("changed included parameters\n")
+    with pytest.raises(StageRunError):
+        StageRun.input_for(ws, coordinates, "topology")
+
+
+def test_same_topology_with_different_includes_is_ambiguous(source_run):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws, coordinates, topology = source_run
+    other = topology.with_name("other.itp")
+    other.write_text("another included parameter set\n")
+    sub = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=[
+        ArtifactRef.from_path(topology, "extra_files.topology", root=ws.root),
+        ArtifactRef.from_path(other, "topology.include", root=ws.root)]))
     ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
         outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
     with pytest.raises(StageRunError):

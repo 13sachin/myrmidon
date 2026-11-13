@@ -88,14 +88,28 @@ class StageRun:
             if event.event_id not in lin.submissions:
                 continue
             segment = Segment(event.event_id, inputs=tuple(event.inputs))
-            found = segment.file(role)
-            if found is not None:
-                candidates[found.sha256] = (event, segment, found)
+            sources = [event]
+            run_input = segment.file("run_input")
+            if run_input is not None:
+                sources += [writer for writer in lin.writers.get(run_input.sha256, ())
+                            if writer.event_id not in lin.submissions]
+            for source in sources:
+                inputs = Segment(source.event_id, inputs=tuple(source.inputs))
+                found = inputs.file(role)
+                if found is not None:
+                    dependencies = tuple(i for i in source.inputs
+                                         if i.role.startswith(role + "."))
+                    identity = (found.sha256, tuple(sorted(
+                        (i.path, i.sha256) for i in dependencies)))
+                    candidates[identity] = (event, segment, found, dependencies)
         if len(candidates) != 1:
             raise StageRunError(f"{output}: no unambiguous recorded run input for {role}; "
                                 "supply that file explicitly")
-        event, segment, found = next(iter(candidates.values()))
-        return cls(event.params.get("stage", ""), ws.root, (segment,)).verified(found)
+        event, segment, found, dependencies = next(iter(candidates.values()))
+        run = cls(event.params.get("stage", ""), ws.root, (segment,))
+        for dependency in dependencies:
+            run.verified(dependency)
+        return run.verified(found)
 
     @classmethod
     def left(cls, ws, stage: str) -> StageRun:
