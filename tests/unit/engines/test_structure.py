@@ -56,6 +56,19 @@ def _chain_atom(number, residue, record='ATOM', chain='A', icode='', serial=None
                    resname=residue, chain=chain, resseq=number, icode=icode, element='C')
 
 
+@pytest.mark.parametrize('chain', ['A', ''])
+def test_ter_separates_chemical_segments_without_changing_author_chain_ids(chain):
+    from myrmidon.engines.structure import parse_pdb_atoms, pdb_records
+
+    first = _chain_atom(1, 'ALA', chain=chain)
+    second = _chain_atom(5, 'GLY', chain=chain)
+    text = first.line + '\nTER\n' + second.line + '\nTER\nEND\n'
+    atoms, _, _ = parse_pdb_atoms(text).value
+    assert [a.chain for a in atoms] == [chain, chain]
+    assert atoms[0].segment != atoms[1].segment
+    assert pdb_records(atoms, [], {}, 'REMARK').splitlines().count('TER') == 2
+
+
 def test_a_hetero_residue_discarded_inside_a_chain_is_named_with_its_neighbours():
     from myrmidon.engines.structure import discarded_chain_findings
 

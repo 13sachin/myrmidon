@@ -142,16 +142,27 @@ class Pdb2gmxAnswers:
         self.termini = termini or {}
         self.disulfides = disulfides
         self.merge_chains = merge_chains
-        self.groups = [[c] for c in dict.fromkeys(a.chain for a in self.atoms)]
-        self.merge_all_count = max(0, len({a.chain for a in self.atoms
-                                          if a.resname not in WATER_RESNAMES}) - 1)
+        self.segments: list[list[PdbAtom]] = []
+        self.atom_segments = []
+        previous = None
+        for atom in self.atoms:
+            identity = (atom.chain, atom.segment)
+            if identity != previous:
+                self.segments.append([])
+                previous = identity
+            self.segments[-1].append(atom)
+            self.atom_segments.append(len(self.segments) - 1)
+        self.chemical_segments = [i for i, atoms in enumerate(self.segments)
+                                  if any(a.resname not in WATER_RESNAMES for a in atoms)]
+        self.groups = [[i] for i in self.chemical_segments]
+        self.merge_all_count = max(0, len(self.groups) - 1)
         self.group = self.groups[0] if self.groups else []
         self.buffer = ""
-        self.prompted: set[tuple[str, str]] = set()
-        self.pending: list[tuple[str, str, str, str]] = []
-        self.reported: dict[tuple[str, str], str] = {}
+        self.prompted: set[tuple[int, str]] = set()
+        self.pending: list[tuple[int, str, str, str]] = []
+        self.reported: dict[tuple[int, str], str] = {}
         self.linked: set[frozenset[str]] = set()
-        self.merged: set[frozenset[str]] = set()
+        self.merged: set[frozenset[int]] = set()
         self.merge_count: int | None = None
 
     def __call__(self, chunk: str) -> str | None:
@@ -162,13 +173,24 @@ class Pdb2gmxAnswers:
             event = match.lastgroup
             text = match.group()
             if event == "processing":
-                chain = re.search(r"'([^']*)'", text)[1]
-                self.group = next((g for g in self.groups if chain in g), [])
-                if not self.group:
+                number, chain = re.search(r"Processing chain (\d+) '([^']*)'", text).groups()
+                index = int(number) - 1
+                self.group = self.groups[index] if 0 <= index < len(self.groups) else []
+                if not self.group or self.segments[self.group[0]][0].chain != chain.strip():
                     raise Pdb2gmxPromptError(f"cannot resolve {text.strip()} in the input")
             elif event == "merge":
-                left, right = re.findall(r"chain id '([^']*)'", text)
-                pair = frozenset((left, right))
+                endpoints = re.findall(r"chain id '([^']*)', atom (\d+) ([^)]+)\)", text)
+                indices = []
+                for chain, number, name in endpoints:
+                    index = int(number) - 1
+                    atom = self.atoms[index] if 0 <= index < len(self.atoms) else None
+                    if atom is None or atom.chain != chain.strip() or atom.name != name:
+                        raise Pdb2gmxPromptError(f"cannot resolve merge endpoint: {text}")
+                    indices.append(self.atom_segments[index])
+                if len(indices) != 2 or indices[0] == indices[1]:
+                    raise Pdb2gmxPromptError(f"cannot resolve distinct chemical segments: {text}")
+                left, right = indices
+                pair = frozenset(self.segments[i][0].chain for i in indices)
                 requested = (self.merge_chains == "all" or
                              (isinstance(self.merge_chains, list) and
                               pair in map(frozenset, self.merge_chains)))
@@ -179,7 +201,7 @@ class Pdb2gmxAnswers:
                         raise Pdb2gmxPromptError(f"cannot resolve distinct input chains: {text}")
                     groups[0].extend(groups[1])
                     self.groups.remove(groups[1])
-                    self.merged.add(pair)
+                    self.merged.add(frozenset(indices))
             elif event == "link":
                 answers.append(self._link(text))
             elif event == "menu":
@@ -201,27 +223,28 @@ class Pdb2gmxAnswers:
     def _terminus(self, text: str) -> str:
         side, residue = re.match(r"Select (start|end) terminus type for (\S+)", text).groups()
         candidates = []
-        for chain in self.group:
-            atoms = [a for a in self.atoms if a.chain == chain]
+        for segment in self.group:
+            atoms = self.segments[segment]
             atom = atoms[0] if side == "start" else atoms[-1]
-            if f"{atom.resname}-{atom.resseq}" == residue and (chain, side) not in self.prompted:
-                candidates.append(chain)
+            if f"{atom.resname}-{atom.resseq}" == residue and (segment, side) not in self.prompted:
+                candidates.append(segment)
         if not candidates:
             raise Pdb2gmxPromptError(f"cannot resolve input terminus: {text.splitlines()[0]}")
-        chain = candidates[0]
+        segment = candidates[0]
+        chain = self.segments[segment][0].chain
         wanted = self.termini.get(chain, {}).get(side)
         options = {name.strip(): number for number, name in
                    re.findall(r"^[ \t]*(\d+): ([^\n]+)", text, re.MULTILINE)}
         if wanted not in options:
             raise Pdb2gmxPromptError(f"{text.splitlines()[0]} (chain {chain}): requested "
                                    f"{wanted!r}; choices are {', '.join(options)}")
-        self.prompted.add((chain, side))
-        self.pending.append((chain, side, residue, wanted))
+        self.prompted.add((segment, side))
+        self.pending.append((segment, side, residue, wanted))
         return options[wanted] + "\n"
 
     def _link(self, text: str) -> str:
         endpoints = re.findall(r"(\S+)-(\d+) (\S+)-(\d+)", text)
-        atoms = [a for a in self.atoms if a.chain in self.group]
+        atoms = [a for segment in self.group for a in self.segments[segment]]
         labels = []
         for residue, number, name, index in endpoints:
             position = int(index) - 1
@@ -243,12 +266,16 @@ class Pdb2gmxAnswers:
         differences = []
         for chain, ends in self.termini.items():
             for side, wanted in ends.items():
-                actual = self.reported.get((chain, side))
-                if actual != wanted:
-                    differences.append(f"chain {chain} {side} terminus requested {wanted}; "
-                                       f"engine reported {actual or 'no applied terminus'}")
+                segments = [i for i in self.chemical_segments if self.segments[i][0].chain == chain]
+                for segment in segments or [None]:
+                    actual = self.reported.get((segment, side))
+                    if actual != wanted:
+                        differences.append(f"chain {chain} {side} terminus requested {wanted}; "
+                                           f"segment {segment}; engine reported "
+                                           f"{actual or 'no applied terminus'}")
+        merged_labels = {frozenset(self.segments[i][0].chain for i in pair) for pair in self.merged}
         for choices, accepted, name in ((self.disulfides, self.linked, "disulfide"),
-                                         (self.merge_chains, self.merged, "chain merge")):
+                                         (self.merge_chains, merged_labels, "chain merge")):
             if isinstance(choices, list):
                 for pair in choices:
                     if frozenset(pair) not in accepted:

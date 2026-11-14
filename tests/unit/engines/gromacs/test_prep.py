@@ -18,6 +18,47 @@ def _answers(**overrides):
     return Pdb2gmxAnswers(atoms, **(choices | overrides))
 
 
+@pytest.mark.parametrize('chain', ['A', ''])
+def test_each_segment_of_a_repeated_chain_id_has_its_own_termini(chain):
+    from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
+    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+
+    lines = []
+    for serial, number, residue in [(1, 1, 'LYS'), (2, 2, 'GLY'),
+                                     (3, 5, 'ALA'), (4, 6, 'TYR')]:
+        lines.append(pdb_atom_line(serial, 'CA', residue, chain, number, '', (0, 0, 0), 'C'))
+        if serial in (2, 4):
+            lines.append('TER')
+    atoms, _, _ = parse_pdb_atoms('\n'.join(lines)).value
+    reader = Pdb2gmxAnswers(atoms, termini={chain: {'start': 'NH3+', 'end': 'COO-'}})
+    answers = []
+    for group, start, end in [(1, 'LYS-1', 'GLY-2'), (2, 'ALA-5', 'TYR-6')]:
+        reader(f"Processing chain {group} '{chain or ' '}' (2 atoms, 2 residues)\n")
+        answers.append(reader(f'Select start terminus type for {start}\n 0: NH3+\n 1: None\n'))
+        reader(f'Start terminus {start}: NH3+\n')
+        answers.append(reader(f'Select end terminus type for {end}\n 0: COO-\n 1: None\n'))
+        reader(f'End terminus {end}: COO-\n')
+    assert answers == ['0\n'] * 4
+    assert reader.unapplied() == []
+
+
+@pytest.mark.parametrize('chain', ['A', ''])
+def test_adjacent_segments_with_the_same_chain_id_can_be_merged(chain):
+    from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
+    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+
+    first = pdb_atom_line(1, 'CA', 'GLY', chain, 2, '', (0, 0, 0), 'C')
+    second = pdb_atom_line(2, 'CA', 'ALA', chain, 5, '', (1, 0, 0), 'C')
+    atoms, _, _ = parse_pdb_atoms(first + '\nTER\n' + second + '\nTER\n').value
+    reader = Pdb2gmxAnswers(atoms, merge_chains='all')
+    prompt = (f"Merge chain ending with residue GLY2 (chain id '{chain or ' '}', atom 1 CA) "
+              f"and chain starting with residue ALA5 (chain id '{chain or ' '}', atom 2 CA) "
+              "into a single moleculetype (keeping termini)? [n/y]")
+    assert reader(prompt) == 'y\n'
+    reader('Merged chains into joint molecule definitions at 1 places.\n')
+    assert reader.unapplied() == []
+
+
 @pytest.mark.parametrize('chunk_size', [1, 19, 65536])
 def test_each_prompt_of_the_recorded_output_is_answered_with_the_choice_asked(chunk_size):
     reader = _answers()

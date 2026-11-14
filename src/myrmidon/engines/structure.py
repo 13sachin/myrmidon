@@ -28,6 +28,8 @@ class PdbAtom(BaseModel):
     resseq: int
     icode: str
     element: str
+    #: chemical segment in input order; TER/subchain boundaries can repeat a chain id
+    segment: int = 0
     x: float = 0.0
     y: float = 0.0
     z: float = 0.0
@@ -74,6 +76,8 @@ def parse_pdb_atoms(text: str) -> Reading[tuple[list[PdbAtom], int, list[str]]]:
     models = 0
     reading = Reading((atoms, 1, conect))
     in_first = True
+    segment = 0
+    after_ter = False
     for line in text.splitlines():
         record = line[:6].strip()
         if record == "MODEL":
@@ -83,6 +87,8 @@ def parse_pdb_atoms(text: str) -> Reading[tuple[list[PdbAtom], int, list[str]]]:
             in_first = False
         elif record == "CONECT":
             conect.append(line)
+        elif record == "TER" and in_first:
+            after_ter = True
         elif record in ("ATOM", "HETATM") and in_first:
             original = line
             line = line.ljust(80)
@@ -103,10 +109,14 @@ def parse_pdb_atoms(text: str) -> Reading[tuple[list[PdbAtom], int, list[str]]]:
                              + ", ".join(invalid))
                 continue
             name = line[12:16].strip()
+            chain = line[21].strip()
+            if atoms and (after_ter or chain != atoms[-1].chain):
+                segment += 1
+            after_ter = False
             element = line[76:78].strip() or name.lstrip("0123456789")[:1]
             atoms.append(PdbAtom(record=record, serial=serial, name=name,
                                  altloc=line[16].strip(), resname=line[17:21].strip(),
-                                 chain=line[21].strip(), resseq=resseq,
+                                 chain=chain, resseq=resseq, segment=segment,
                                  icode=line[26].strip(), element=element.upper(),
                                  **{key: value.value for key, value in fields.items()},
                                  element_stated=bool(line[76:78].strip())))
@@ -209,13 +219,19 @@ def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
 
     st = gemmi.read_structure(str(path))
     atoms: list[PdbAtom] = []
-    for chain in (st[0] if len(st) else []):
+    segment = -1
+    previous = None
+    for chain_index, chain in enumerate(st[0] if len(st) else []):
         for res in chain:
+            identity = (chain_index, res.subchain)
+            if identity != previous:
+                segment += 1
+                previous = identity
             for a in res:
                 atoms.append(PdbAtom(
                     record="HETATM" if res.het_flag == "H" else "ATOM", serial=a.serial,
                     name=a.name, altloc=a.altloc if a.altloc != "\x00" else "",
-                    resname=res.name, chain=chain.name, resseq=res.seqid.num,
+                    resname=res.name, chain=chain.name, resseq=res.seqid.num, segment=segment,
                     icode=res.seqid.icode.strip(), element=a.element.name.upper(),
                     x=a.pos.x, y=a.pos.y, z=a.pos.z, occupancy=a.occ, bfactor=a.b_iso))
     block = gemmi.cif.read(str(path)).sole_block()
@@ -292,6 +308,7 @@ def pdb_records(polymer: list[PdbAtom], hetero: list[PdbAtom], chains: dict[str,
     for i, a in enumerate(polymer):
         lines.append(record(a))
         if (i + 1 == len(polymer) or polymer[i + 1].chain != a.chain
+                or polymer[i + 1].segment != a.segment
                 or (a.residue in (end_after or set())
                     and polymer[i + 1].residue != a.residue)):
             lines.append("TER")
@@ -365,7 +382,7 @@ def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0, *,
         if (i + 1 == len(polymer) or polymer[i + 1].residue != a.residue) \
                 and a.residue in built:
             new = built.pop(a.residue)
-            out.extend(new)
+            out.extend(b.model_copy(update={"segment": a.segment}) for b in new)
             names[f"{a.chain}:{a.resname}{a.resseq}{a.icode}"] = [b.name for b in new]
     return out, names
 
@@ -786,7 +803,7 @@ def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]
         if a.residue not in swaps:
             out.append(a)
         elif a.residue in made:
-            out.extend(made.pop(a.residue))
+            out.extend(b.model_copy(update={"segment": a.segment}) for b in made.pop(a.residue))
     return out, unbuilt
 
 
