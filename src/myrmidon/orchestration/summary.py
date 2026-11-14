@@ -17,14 +17,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from myrmidon.core.contracts import parameter_kinds
-from myrmidon.core.observation import JobTally, Observation, ToolTally
+from myrmidon.core.mandate import APPROVE_EVENT
+from myrmidon.core.observation import JobTally, Observation, ToolTally, parse_inputset_ref
 from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
 
-#: the calls that open a session's work in a study; the default window starts at the last
-_SESSION_OPENERS = {"study_create", "study_open"}
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)\s*([mhd])$")
 
 
@@ -45,7 +45,7 @@ def window_start(since: str | None, events: list[ProvenanceEvent]) -> datetime:
     now = datetime.now(UTC)
     if not since or since == "session":
         for ev in reversed(events):
-            if ev.tool in _SESSION_OPENERS:
+            if any(spec.name == ev.tool and spec.session_opener for spec in REGISTRY.specs()):
                 return ev.timestamp
         return events[0].timestamp if events else now
     if since == "all":
@@ -85,7 +85,7 @@ def summarize(
             observations += 1
             continue
         calls[ev.tool] += 1
-        if ev.tool == "mandate_approve":
+        if ev.tool == APPROVE_EVENT:
             approvals += 1  # the researcher's approval of a mandate
         if ev.kind == "gate_refused":
             refusals += 1
@@ -103,12 +103,16 @@ def summarize(
     runs_unsourced: list[str] = []
     param_files = _param_files()
     for ev in window:
-        if ev.tool == "inputset_apply" and ev.ok:
-            name = ev.params.get("inputset")
-            stage = ev.params.get("stage")
-            label = f"{name} stage {stage}" if stage else str(name)
-            if name and label not in protocols_used:
-                protocols_used.append(label)
+        if ev.ok:
+            for ref in ev.knowledge_refs:
+                named = parse_inputset_ref(ref)
+                if named is None:
+                    continue
+                name, version, _ = named
+                stage = ev.params.get("stage")
+                label = f"{name}@v{version}" + (f" stage {stage}" if stage else "")
+                if label not in protocols_used:
+                    protocols_used.append(label)
         key = param_files.get(ev.tool)
         if key and ev.kind == "call" and ev.params.get(key):
             from myrmidon.core.sourcing import parameter_source

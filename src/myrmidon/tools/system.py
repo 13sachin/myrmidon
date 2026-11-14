@@ -137,6 +137,18 @@ class BuildParams(BaseModel):
 
 @tool(
     "system_build",
+    report_params=('structure',
+     'topology',
+     'ligands',
+     'forcefield',
+     'water',
+     'box_type',
+     'distance_nm',
+     'solvate',
+     'neutralize',
+     'concentration_mol_l',
+     'positive_ion',
+     'negative_ion'),
     description="Build a simulation system in one call: topology (pdb2gmx, or the one given), "
                 "components placed, box, water, ions, index. Returns the final files, net charge "
                 "and manifest; on a failure, every completed step's files and the failing log.",

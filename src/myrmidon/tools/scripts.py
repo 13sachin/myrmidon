@@ -325,6 +325,7 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
 
 @tool(
     "script_run",
+    report_params=('script', 'args', 'walltime_min', 'ntasks'),
     description="Run a research script (python, sh, executable) with provenance: script hash and "
                 "git commit, declared inputs and outputs hashed, its kind (glue, analysis, "
                 "physics). Inside the session envelope it runs at once; above it, it books a job "

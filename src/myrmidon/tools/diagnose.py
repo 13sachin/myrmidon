@@ -49,6 +49,7 @@ def _located(ctx: ToolContext, params: RunDiagnoseParams) -> tuple[Path | None, 
 
 @tool(
     "run_diagnose",
+    report_params=('stage', 'log'),
     description="Read a run's log, whichever engine wrote it, into typed facts: whether it "
     "finished, steps, convergence, temperatures, drift, a fit's health. ok=False when it did not "
     "finish or converge, with the log's last lines to read the cause from.",

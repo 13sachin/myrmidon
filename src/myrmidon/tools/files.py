@@ -33,6 +33,7 @@ def _written_kind(ctx, params: dict) -> str:
 
 @tool(
     "file_write",
+    report_params=('path',),
     description="Write a text file inside the active workspace (e.g. an .mdp you "
     "authored). The file is hashed into provenance. Paths outside the workspace are "
     "refused.",
@@ -197,6 +198,7 @@ class FileCheckParams(BaseModel):
 
 @tool(
     "file_check",
+    counts_as_work=False,
     description="Check one engine input file without running it: what its engine says, where "
                 "every value came from, and what changed by hand since it was rendered. Use before"
                 " running an edited file, or to answer 'where did this number come from'. A look, "

@@ -49,6 +49,7 @@ class Pdb2gmxParams(BaseModel):
 
 @tool(
     "gmx_pdb2gmx",
+    report_params=('forcefield', 'water', 'ignore_hydrogens'),
     description="Generate a GROMACS topology from a structure. Force field and water "
     "model are required — myrmidon never chooses them silently. Reports atom count and "
     "net charge parsed from GROMACS output.",
@@ -139,6 +140,7 @@ class EditconfParams(BaseModel):
 
 @tool(
     "gmx_editconf",
+    report_params=('box_type', 'distance_nm'),
     description="Define the simulation box around a structure. The solute-box distance "
     "is required. Warns when the clearance is below 1.0 nm (periodic-image contact risk).",
     tags={"gromacs", "prep"},
@@ -224,6 +226,7 @@ def solvate_gate(ctx: ToolContext, params: SolvateParams):
 
 @tool(
     "gmx_solvate",
+    report_params=('solvent',),
     description="Solvate the boxed structure. The topology is copied into the stage and "
     "the copy is updated, so the topology you passed is left as the study's starting "
     "point — use the topology artifact this returns for every later step. Reports the "
@@ -306,6 +309,7 @@ class GenionParams(BaseModel):
 
 @tool(
     "gmx_genion",
+    report_params=('neutralize', 'concentration_mol_l', 'positive_ion', 'negative_ion'),
     description="Replace solvent molecules with ions to neutralize and/or reach a target "
     "concentration. The topology is copied into the stage and the copy is updated — use "
     "the topology artifact this returns for every later step. Reports ion counts parsed "

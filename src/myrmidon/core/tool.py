@@ -166,6 +166,11 @@ class ToolSpec:
     # finds something to act on rather than acts: a lookup, a listing, a status report.
     # The report does not count it as work.
     navigation: bool = False
+    # Navigation calls remain excluded; other tools may declare bookkeeping separately.
+    counts_as_work: bool = True
+    session_opener: bool = False
+    # An empty declaration displays the event's first four nonempty parameters.
+    report_params: tuple[str, ...] = ()
     # what the tool consumes and produces, by artifact kind (core/contracts.py): the call
     # is checked against it after it runs, and the ledger's edges follow it
     contract: Contract | None = None
@@ -678,6 +683,9 @@ def tool(
     needs_workspace: bool = True,
     reads: tuple[FileReader, ...] = (),
     navigation: bool = False,
+    counts_as_work: bool = True,
+    session_opener: bool = False,
+    report_params: tuple[str, ...] = (),
     contract: Contract | None = None,
     registry: ToolRegistry = REGISTRY,
 ):
@@ -706,6 +714,9 @@ def tool(
             needs_workspace=needs_workspace,
             reads=tuple(reads),
             navigation=navigation,
+            counts_as_work=counts_as_work,
+            session_opener=session_opener,
+            report_params=tuple(report_params),
             contract=contract,
         )
         registry.register(spec, fn)

@@ -13,12 +13,7 @@ ENGINE_PLACES = {
     'config.py': 1,
     'tools/qm_region.py': 1,
 }
-TOOL_PLACES = {
-    'orchestration/continuation.py': 4,
-    'orchestration/fit_report.py': 2,
-    'orchestration/report.py': 25,
-    'orchestration/summary.py': 3,
-}
+TOOL_PLACES = {}
 
 
 def _strings(text, *, registry_calls=False):
@@ -88,7 +83,7 @@ def test_no_engine_is_named_outside_its_owners_beyond_the_listed_places():
     _assert_listed(_engine_places(), ENGINE_PLACES)
 
 
-def test_orchestration_branches_on_no_tool_name_beyond_the_listed_places():
+def test_orchestration_branches_on_no_tool_name():
     _assert_listed(_tool_places(), TOOL_PLACES)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Precondition
@@ -97,6 +98,7 @@ def study_report_gate(ctx: ToolContext, params: StudyReportParams):
                 "system and methods, deviations, record, a fit's tables. The harness writes "
                 "every value; you add prose per section.",
     tags={"report"},
+    contract=Contract(produces=(Produces("report"),)),
 )
 def study_report(ctx: ToolContext, params: StudyReportParams) -> Observation:
     precheck(ctx, study_report_gate(ctx, params)[0])

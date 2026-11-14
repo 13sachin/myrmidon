@@ -129,6 +129,8 @@ class WorkspaceCreateParams(BaseModel):
 
 @tool(
     "study_create",
+    counts_as_work=False,
+    session_opener=True,
     description="Start a study for one question: its directory and ledger, made active."
     " Not needed when one is active (study_open with no path shows it). A relative "
     "path resolves in the study, then in the project directory: the researcher's files are "
@@ -241,6 +243,8 @@ class WorkspaceOpenParams(BaseModel):
 
 @tool(
     "study_open",
+    counts_as_work=False,
+    session_opener=True,
     description="Open an existing study and make it active — or, with no path, report "
     "the active one: its question, stages, artifact and event counts, pending jobs.",
     tags={"workspace"},

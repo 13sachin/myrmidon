@@ -61,6 +61,7 @@ class FetchPdbParams(BaseModel):
 
 @tool(
     "fetch_pdb",
+    report_params=('pdb_id',),
     description="Fetch a PDB entry as mmCIF with its chains and experimental conditions, "
     "or a component's ideal coordinates with bonds and ligand sidecar. The dictionary's "
     "reference form is not its protonation at the study's pH.",
@@ -207,6 +208,7 @@ def _relabel(label: str, chains: dict[str, str]) -> str:
 
 @tool(
     "structure_select",
+    report_params=('structure', 'chains', 'ligand', 'ligands', 'keep', 'mutations', 'altloc'),
     description="Split a deposited structure (.cif or .pdb) into the macromolecule (chains kept, "
                 "residues mutated or protonated as named), one file per ligand copy, and what "
                 "is discarded (waters, buffer, other chains, alternate locations), with counts "

@@ -48,6 +48,7 @@ class ComplexParams(BaseModel):
 
 @tool(
     "complex_assemble",
+    report_params=('structure', 'ligands', 'ligand_itp', 'ligand_restraints', 'restraints_define'),
     description="Assemble a polymer with its components from gmx_pdb2gmx's and "
                 "ligand_parametrize's outputs: atom types, molecules, restraints, [ molecules ] "
                 "rows, coordinates appended. Reports atom counts and the net charge read back; "

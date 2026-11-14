@@ -57,6 +57,7 @@ class VizOpenParams(BaseModel):
 
 @tool(
     "viz_open",
+    counts_as_work=False,
     description="Open a structure in the live ChimeraX session (launching it on first "
     "use — on macOS a window appears that the user can watch and rotate). Reports atom "
     "count, chains, and non-polymer residues parsed from the file, plus a draft "
@@ -155,6 +156,7 @@ class VizCommandParams(BaseModel):
 
 @tool(
     "viz_command",
+    counts_as_work=False,
     description="Drive the live ChimeraX session: run commands in order and return a draft "
                 "snapshot (stops at the first failing command); with output=, render a publication"
                 " figure with its camera recorded; close_session=true closes it.",

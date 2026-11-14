@@ -114,6 +114,7 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
 
 @tool(
     "stage_prepare",
+    report_params=('stage', 'structure', 'topology', 'max_warn'),
     description="Compile a mandate stage into everything its run reads, in one call: its "
     "engine files (each value's origin in a sidecar), complete with what the system holds, "
     "and the compiled run input; the engine's own checks come back as findings.",
@@ -549,6 +550,7 @@ def _source_findings(ctx: ToolContext, params: StageRunParams, files: dict) -> l
 
 @tool(
     "stage_run",
+    report_params=('stage', 'cores', 'walltime_min', 'continue_run', 'extend_ps'),
     description="Submit a mandate stage's run under the approved mandate: its compiled inputs and "
     "starting state come from the ledger, its ranks and threads from the engine's rules, its "
     "walltime from its length. Returns a job_id; job_status collects it.",

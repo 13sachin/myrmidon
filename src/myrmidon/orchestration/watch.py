@@ -16,6 +16,7 @@ import time
 from collections.abc import Iterator
 from datetime import datetime
 
+from myrmidon.core.mandate import APPROVE_EVENT
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.collect import run_progress
 from myrmidon.execution.jobs import existing_jobstore
@@ -51,7 +52,7 @@ def _event_line(ev) -> str:
     when = _clock(ev.timestamp.astimezone() if ev.timestamp else None)
     if ev.kind == "gate_refused":
         return f"{when}  refused   {ev.tool:<18} — a finding needs a decision"
-    if ev.tool == "mandate_approve":
+    if ev.tool == APPROVE_EVENT:
         return f"{when}  approval  the mandate {ev.mandate[:12]}"
     if ev.kind == "observe":
         return ""  # a look is not a step; the job lines already say what is happening

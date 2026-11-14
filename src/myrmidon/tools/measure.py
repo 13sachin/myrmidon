@@ -464,6 +464,15 @@ _FAILED = {
 
 @tool(
     "observable_measure",
+    report_params=('deliverable',
+     'property',
+     'stage',
+     'selection',
+     'pairs',
+     'terms',
+     'topology',
+     'max_drift_per_ns',
+     'max_halves_sigma'),
     description="Measure any observable: deliverable=<name> as the mandate states it, or "
     "stage=<name> property=<name> on that stage's latest run, its subsystems named as a "
     "deliverable's (target, ...), or over files you name. Harness-computed statistics, kept on "

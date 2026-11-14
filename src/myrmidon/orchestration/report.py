@@ -18,57 +18,23 @@ from myrmidon.orchestration.summary import summarize
 #: the backend of a run nothing ran (``--mock``)
 SIMULATED = SimulatedBackend.name
 
-#: calls the report does not count as work besides the navigation tools (which declare
-#: it: `ToolSpec.navigation`): session bookkeeping, a look at a file, interactive viewers,
-#: and tool names a ledger may carry that no registered tool answers to
-BOOKKEEPING_TOOLS = frozenset({
-    "study_create", "study_open", "file_check", "viz_open", "viz_command",
-    "lesson_record", "lesson_search",
-})
-
-
 def bookkeeping(tool: str) -> bool:
     """A call the study report does not count as work."""
-    if tool in BOOKKEEPING_TOOLS:
+    # Legacy journal names have no registered tool declaration.
+    if tool in {"lesson_record", "lesson_search"}:
         return True
     try:
-        return REGISTRY.get(tool).navigation
+        spec = REGISTRY.get(tool)
+        return spec.navigation or not spec.counts_as_work
     except UnknownToolError:
         return False
 
 
-_KEY_PARAMS = {
-    "gmx_pdb2gmx": ("forcefield", "water", "ignore_hydrogens"),
-    "gmx_editconf": ("box_type", "distance_nm"),
-    "gmx_solvate": ("solvent",),
-    "gmx_genion": ("neutralize", "concentration_mol_l", "positive_ion", "negative_ion"),
-    "gmx_make_ndx": ("structure", "commands"),
-    "gmx_genrestr": ("structure", "group", "force_constants"),
-    "stage_prepare": ("stage", "structure", "topology", "max_warn"),
-    "stage_run": ("stage", "cores", "walltime_min", "continue_run", "extend_ps"),
-    "observable_measure": ("deliverable", "property", "stage", "selection", "pairs", "terms",
-                           "topology", "max_drift_per_ns", "max_halves_sigma"),
-    "run_diagnose": ("stage", "log"),
-    "dataset_collect": ("stage", "fmdata", "trajectory"),
-    "snapshot_select": ("stage", "target_temperature_k", "n_frames", "frames"),
-    "script_run": ("script", "args", "walltime_min", "ntasks"),
-    "qm_region": ("coords", "selections", "padding_nm", "template"),
-    "file_write": ("path",),
-    "fetch_pdb": ("pdb_id",),
-    "structure_select": ("structure", "chains", "ligand", "ligands", "keep", "mutations",
-                         "altloc"),
-    "ligand_parametrize": ("structure", "net_charge", "hydrogens", "ph", "atom_types",
-                           "charge_method", "restraint_fc"),
-    "complex_assemble": ("structure", "ligands", "ligand_itp", "ligand_restraints",
-                         "restraints_define"),
-    "system_build": ("structure", "topology", "ligands", "forcefield", "water", "box_type",
-                     "distance_nm", "solvate", "neutralize", "concentration_mol_l",
-                     "positive_ion", "negative_ion"),
-}
-
-
 def _params_line(ev: ProvenanceEvent) -> str:
-    keys = _KEY_PARAMS.get(ev.tool)
+    try:
+        keys = REGISTRY.get(ev.tool).report_params
+    except UnknownToolError:
+        keys = ()
     items = (
         [(k, ev.params[k]) for k in keys if k in ev.params and ev.params[k] not in (None, [], "")]
         if keys else [(k, v) for k, v in ev.params.items()

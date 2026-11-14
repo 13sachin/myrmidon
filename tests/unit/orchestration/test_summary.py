@@ -260,3 +260,29 @@ def test_tick_status_failure_preserves_observed_job_state(ws_ctx, monkeypatch):
     assert report.running == [job]
     assert 'STATUS_UPDATE_FAILED' in report.render()
     assert 'status filesystem unavailable' in report.render()
+
+
+def test_session_opening_and_input_sets_follow_declarations_and_references(ws_ctx, monkeypatch):
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    from myrmidon.core.observation import inputset_ref
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.report import bookkeeping
+    from myrmidon.orchestration.summary import summarize, window_start
+
+    spec, fn = REGISTRY._tools["file_write"]
+    monkeypatch.setitem(REGISTRY._tools, "other_opener", (
+        replace(spec, name="other_opener", session_opener=True, counts_as_work=False), fn))
+    now = datetime.now(UTC)
+    events = [ProvenanceEvent(tool="file_write", timestamp=now-timedelta(minutes=1)),
+              ProvenanceEvent(tool="other_opener", timestamp=now),
+              ProvenanceEvent(tool="other_renderer", timestamp=now, params={"stage": "run"},
+                              knowledge_refs=[inputset_ref("method", 3, "abc")])]
+    for event in events:
+        ws_ctx.workspace.ledger.append(event)
+    assert window_start("session", events) == now
+    assert bookkeeping("other_opener")
+    assert not bookkeeping("file_write")
+    summary = summarize(ws_ctx.workspace, since="all")
+    assert summary.protocols_used == ["method@v3 stage run"]

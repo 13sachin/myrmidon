@@ -72,6 +72,7 @@ class SnapshotSelectParams(BaseModel):
 
 @tool(
     "snapshot_select",
+    report_params=('stage', 'target_temperature_k', 'n_frames', 'frames'),
     description="Pick starting configurations from a stage's run or a trajectory: the settled "
     "frame nearest a temperature, evenly spaced frames or indices, or a pair displaced to target "
     "distances. A coupled stage's come as a matched GEOMETRY and .gro.",

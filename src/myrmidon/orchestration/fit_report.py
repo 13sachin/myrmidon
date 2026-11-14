@@ -11,6 +11,7 @@ from pathlib import Path
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observable import Measurement, incomparable
 from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.tool import REGISTRY, books
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.registry import FitReaders, fit_adapter
 from myrmidon.observables.registry import measured_property
@@ -455,10 +456,16 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
         {"topology": (ev.params.get("inputs") or {}).get("topology"),
          "trajectory": (ev.params.get("inputs") or {}).get("trajectory"),
          "frames": _scan_of(ev.params.get("stage"), mandate), "event": ev.event_id}
-        for ev in events if ev.kind == "call" and ev.ok and ev.tool == "stage_run"
+        for ev in events if ev.kind == "call" and ev.ok and _booked_stage(ev)
         and _scan_of(ev.params.get("stage"), mandate)]
     return {"forces": forces, "geometry": geometry, "minimisations": minimisations,
             "not_compared": refused}
+
+
+def _booked_stage(event) -> bool:
+    """Whether this event names a stage and calls a tool that books resources."""
+    return bool(event.params.get("stage")) and any(
+        spec.name == event.tool and books(spec) for spec in REGISTRY.specs())
 
 
 def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
@@ -476,7 +483,7 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
 
     def of_kind(ev, kind: str) -> bool:
         found = (mandate.method.stage(ev.params.get("stage")) if mandate is not None
-                 and ev.tool == "stage_run" else None)
+                 and _booked_stage(ev) else None)
         return found is not None and found.kind == kind and found.regime != "mm"
 
     single_points = [e for e in events if e.kind == "call" and e.ok and of_kind(e, "single_point")]

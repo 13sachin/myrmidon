@@ -99,6 +99,7 @@ def _listed_groups(ctx: ToolContext, source: list[str], stage: Path, name: str
 
 @tool(
     "gmx_make_ndx",
+    report_params=('structure', 'commands'),
     description="Build an index (.ndx) of atom groups with gmx make_ndx, for tc-grps, "
     "energygrps, a QM region, restraints or analysis. Reports every group with its atom "
     "count as written. A command make_ndx cannot apply is a refusal, not a smaller index "
@@ -212,6 +213,7 @@ class GenrestrParams(BaseModel):
 
 @tool(
     "gmx_genrestr",
+    report_params=('structure', 'group', 'force_constants'),
     description="Write position restraints for a group with gmx genrestr. Restraints are numbered "
                 "within one molecule, so a group not numbered from its molecule's first atom is "
                 "refused. Reports the moleculetype the .itp must be included in.",

@@ -192,3 +192,41 @@ def test_without_a_wake_model_the_researcher_is_told_once(ws_ctx):
         tick(ws_ctx)
     assert len(Inbox(ws.root).notices()) == 1
 
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_a_collection_is_known_by_its_reference(ws_ctx, ok):
+    from myrmidon.core.lineage import COLLECTS
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.continuation import _collections
+
+    collected = ProvenanceEvent(tool="another_collector", ok=ok,
+                                knowledge_refs=[COLLECTS + "ev-submission"])
+    ws_ctx.workspace.ledger.append(collected)
+    # A failed attempt with no submission lineage, and a poll, assert no collection.
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="job_status", ok=False))
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="job_status", kind="observe"))
+    assert [event.event_id for event in _collections(ws_ctx.workspace)] == [collected.event_id]
+
+
+def test_a_report_is_current_only_when_its_declared_output_follows_collection(ws_ctx, monkeypatch):
+    from dataclasses import replace
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.lineage import COLLECTS
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.continuation import _reported
+
+    ws = ws_ctx.workspace
+    spec, fn = REGISTRY._tools["study_report"]
+    monkeypatch.setitem(REGISTRY._tools, "other_report", (replace(spec, name="other_report"), fn))
+    ws.ledger.append(ProvenanceEvent(tool="study_report"))
+    assert not _reported(ws)  # a successful call alone asserts no written report
+    report = ws.root / "report.md"
+    report.write_text("results")
+    output = ArtifactRef.from_path(report, "report", ws.root)
+    ws.ledger.append(ProvenanceEvent(tool="other_report", outputs=[output]))
+    assert _reported(ws)
+    ws.ledger.append(ProvenanceEvent(tool="another_collector", ok=False,
+                                    knowledge_refs=[COLLECTS + "ev-submission"]))
+    assert not _reported(ws)

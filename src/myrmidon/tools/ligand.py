@@ -92,6 +92,13 @@ class LigandParams(BaseModel):
 
 @tool(
     "ligand_parametrize",
+    report_params=('structure',
+     'net_charge',
+     'hydrogens',
+     'ph',
+     'atom_types',
+     'charge_method',
+     'restraint_fc'),
     description="Parametrise a small organic molecule (acpype: GAFF2/GAFF types, AM1-BCC/"
                 "Gasteiger charges): coordinates, .itp, topology and heavy-atom restraints. "
                 "Types, charge method, protonation and net charge are the researcher's; the "

@@ -31,7 +31,7 @@ from pathlib import Path
 from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.observation import JobState, Observation
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
+from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, contract_of
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.orchestration.report import trace_lines
@@ -385,7 +385,7 @@ def _failures(ws, ids: list[str], new: bool = False) -> list[Failure]:
     store = open_jobstore(ws)
     out = []
     for event in events:
-        if (event.tool != "job_status" or event.kind != "call" or event.ok
+        if (not _is_collection(event) or event.ok
                 or (event.event_id in ids) is new):
             continue
         ref = next((r for r in event.knowledge_refs if r.startswith(COLLECTS)), "")
@@ -400,17 +400,25 @@ def _failures(ws, ids: list[str], new: bool = False) -> list[Failure]:
     return out
 
 
+def _is_collection(event) -> bool:
+    """A collection states which submission it collects; a poll or attempt alone does not."""
+    return event.kind == "call" and any(
+        ref.startswith(COLLECTS) and ref != COLLECTS for ref in event.knowledge_refs)
+
+
 def _collections(ws) -> list:
-    return [e for e in ws.ledger.events() if e.tool == "job_status" and e.kind == "call"]
+    return [e for e in ws.ledger.events() if _is_collection(e)]
 
 
 def _reported(ws) -> bool:
     """Whether the study's report was written after its last collection."""
     last = None
     for event in ws.ledger.events():
-        if event.tool == "job_status" and event.kind == "call":
+        if _is_collection(event):
             last = None
-        elif event.tool == "study_report" and event.ok:
+        elif event.ok and (contract := contract_of(event.tool)) is not None and any(
+                output.role == produced.kind == "report"
+                for output in event.outputs for produced in contract.produces):
             last = event
     return last is not None
 
