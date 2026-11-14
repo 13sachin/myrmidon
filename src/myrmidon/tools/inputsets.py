@@ -21,8 +21,8 @@ from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import materialize_symlink, symlink_component
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import rendered_files
 from myrmidon.knowledge.catalog import canonical
-from myrmidon.knowledge.inputsets import RENDERED_FILES
 
 
 def get_protocol_store(ctx: ToolContext):
@@ -366,7 +366,7 @@ def _method_for(ctx: ToolContext, params: InputSetApplyParams, inputset, store
         message=f"{inputset.id} says what the run is for, not how its interactions are "
         "computed: name the method set — one of " + (", ".join(candidates) or "none")
         + (", or pass the topology, whose force field names it"
-           if inputset.engine == "gromacs" else ""),
+           if reads_forcefield else ""),
         suggestion="method = the method set the study uses", needs=["method", "topology"])]
 
 
@@ -436,7 +436,8 @@ def _resolve_protocol(ctx: ToolContext, params: InputSetApplyParams):
     return inputset, method, resolution, findings
 
 
-_RENDERERS = {suffix: renders for renders, (_, suffix) in RENDERED_FILES.items()}
+def _renderers() -> dict[str, str]:
+    return {suffix: renders for renders, (_, suffix) in rendered_files().items()}
 
 
 def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
@@ -464,7 +465,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
             + (f"; its stages: {names}" if names else "; write the mandate's stages first"),
             suggestion="render a stage the mandate names, or name the input set for a run "
             "outside them", needs=["stage"])]
-    renders = _RENDERERS.get(Path(params.output).suffix) if params.output else None
+    renders = _renderers().get(Path(params.output).suffix) if params.output else None
     store = TemplateStore.default()
     view = stage.model_dump(mode="json")
     found = [t for t in templates_for(view, store) if renders is None or t.renders == renders]
@@ -624,8 +625,8 @@ def _render_kind(resolution, output: str | None) -> str | None:
     """
     if output is None or resolution.renders == "none":
         return None
-    kind = resolution.renders or _RENDERERS.get(Path(output).suffix)
-    return kind if kind in RENDERED_FILES else None
+    kind = resolution.renders or _renderers().get(Path(output).suffix)
+    return kind if kind in rendered_files() else None
 
 
 def rendered_by_stage(ctx: ToolContext) -> dict[str, dict]:
@@ -752,7 +753,8 @@ def inputset_apply_gate(ctx: ToolContext, params: InputSetApplyParams):
 
 
 #: the artifact kind each rendered file is
-_RENDERED_KIND = {renders: kind for renders, (kind, _) in RENDERED_FILES.items()}
+def _rendered_kinds() -> dict[str, str]:
+    return {renders: kind for renders, (kind, _) in rendered_files().items()}
 
 
 def _rendered_kind(ctx, params: dict) -> str | None:
@@ -762,15 +764,15 @@ def _rendered_kind(ctx, params: dict) -> str | None:
 
     if params.get("stage") and not params.get("inputset"):
         output = params.get("output")
-        renders = _RENDERERS.get(Path(output).suffix) if output else None
-        return _RENDERED_KIND.get(renders) if renders else None
+        renders = _renderers().get(Path(output).suffix) if output else None
+        return _rendered_kinds().get(renders) if renders else None
     try:
         inputset = get_protocol_store(ctx).get(str(params.get("inputset", "")))
     except (KeyError, AttributeError):
         return None
     kind = _render_kind(resolve(inputset, dict(params.get("overrides") or {})),
                         params.get("output"))
-    return _RENDERED_KIND.get(kind) if kind else None
+    return _rendered_kinds().get(kind) if kind else None
 
 
 @tool(

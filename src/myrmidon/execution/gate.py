@@ -94,7 +94,8 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
     the facts its system files hold (knowledge/stage.py). None when nothing is locked."""
     if not any(d.locks for d in held.decisions.yours):
         return None
-    from myrmidon.knowledge.inputsets import ENGINE_OF_RENDERS, RENDERED_FILES
+    from myrmidon.engines.registry import rendered_files
+    from myrmidon.knowledge.inputsets import rendering_engine
     from myrmidon.knowledge.stage import MethodStore, TemplateStore, expected_keys, methods_for
 
     reading = mandate_facts(ctx, held)
@@ -102,8 +103,8 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
     ff = facts.get("forcefield")
     templates, methods = TemplateStore.default(), MethodStore.default()
     hamiltonian = methods_for(held, methods, ff.value if ff is not None else None)
-    engine_of = {kind: ENGINE_OF_RENDERS.get(renders)
-                 for renders, (kind, _) in RENDERED_FILES.items()}
+    engine_of = {kind: rendering_engine(renders)
+                 for renders, (kind, _) in rendered_files().items()}
 
     def expect(kind: str, stage: str | None):
         engine = engine_of.get(kind)

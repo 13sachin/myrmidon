@@ -11,10 +11,10 @@ from __future__ import annotations
 import re
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import AfterValidator, BaseModel, Field, PrivateAttr
 
 from myrmidon.core.validation import Check, Finding
 from myrmidon.knowledge.sources import Source
@@ -22,7 +22,13 @@ from myrmidon.text import YAML_LOADER
 
 CATALOG_DIR = Path(__file__).parent / "catalog"
 
-Engine = Literal["gromacs", "cpmd"]
+def _existing_engine(name: str) -> str:
+    if name not in engines():
+        raise ValueError(f"no key catalog for engine {name!r}")
+    return name
+
+
+Engine = Annotated[str, AfterValidator(_existing_engine)]
 
 
 class EngineKey(BaseModel):
@@ -38,7 +44,8 @@ class EngineKey(BaseModel):
 
 
 class Catalog(BaseModel):
-    engine: Engine
+    engine: str
+    key_syntax: Literal["sectioned", "flat"]
     version: str
     sources: list[Source]
     obsolete: list[str] = Field(default_factory=list)
@@ -52,7 +59,23 @@ class Catalog(BaseModel):
         default=None)
 
     def get(self, key: str) -> EngineKey | None:
-        return self.keys.get(canonical(key) if self.engine == "gromacs" else key.upper())
+        return self.keys.get(canonical(key) if self.key_syntax == "flat" else key.upper())
+
+    def parse(self, key: str, *, written: bool = False) -> EngineKey | None:
+        """Read a key's spelling; written keys must include the section marker."""
+        if self.key_syntax == "sectioned":
+            if written and not key.startswith("&"):
+                return None
+            section, _, line = key.lstrip("&").partition("/")
+            return self.keyword(section, line)
+        return self.get(key)
+
+    def identity(self, key: str) -> str:
+        """One name for all spellings and options of a keyword."""
+        if self.key_syntax == "flat":
+            return canonical(key)
+        entry = self.parse(key)
+        return f"{entry.section}/{entry.name}" if entry is not None else key
 
     def keyword(self, section: str, line: str) -> EngineKey | None:
         """The CPMD keyword a line of `section` sets, matched the way CPMD's parser
@@ -139,8 +162,14 @@ def _version_tuple(version: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", version)[:2]) or (0,)
 
 
+def engines() -> tuple[str, ...]:
+    """Engine names for which a catalog ships."""
+    return tuple(sorted({p.stem.rsplit("-", 1)[0] for p in CATALOG_DIR.glob("*.yaml")}))
+
+
 def shipped_versions(engine: Engine) -> list[str]:
-    return sorted((p.stem.split("-", 1)[1] for p in CATALOG_DIR.glob(f"{engine}-*.yaml")),
+    return sorted((p.stem[len(engine) + 1:] for p in CATALOG_DIR.glob("*.yaml")
+                   if p.stem.rsplit("-", 1)[0] == engine),
                   key=_version_tuple)
 
 

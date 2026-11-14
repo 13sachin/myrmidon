@@ -182,8 +182,8 @@ class EngineAdapter:
     #: to adopt the recorded one, where the manifest lives, (the deposit's residue map, its
     #: labels) or None) -> the system's manifest (core/manifest.py), reused while it holds
     system_manifest: Callable[..., object] | None = None
-    #: the kinds of input file it renders (knowledge/inputsets.RENDERED_FILES)
-    renders: tuple[str, ...] = ()
+    #: renderer name -> (artifact kind, filename suffix)
+    renders: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     #: (values, origin of each, header lines) -> the file's text
     render: Callable[[dict, dict, list[str]], str] | None = None
     #: a stage's values -> its file, where the engine adds to them what the system holds
@@ -313,6 +313,11 @@ def adapter(engine: str) -> EngineAdapter:
     if engine not in _ADAPTERS:
         raise KeyError(engine)
     return importlib.import_module(_ADAPTERS[engine]).ADAPTER
+
+
+def rendered_files() -> dict[str, tuple[str, str]]:
+    """The artifact kind and suffix each registered renderer writes."""
+    return {name: output for a in adapters() for name, output in a.renders.items()}
 
 
 def adapter_rendering(renders: str) -> EngineAdapter | None:

@@ -13,12 +13,8 @@ ENGINE_PLACES = {
     'config.py': 1,
     'execution/collect.py': 1,
     'execution/pace.py': 6,
-    'knowledge/catalog.py': 3,
     'knowledge/docs.py': 4,
-    'knowledge/inputsets.py': 7,
-    'knowledge/stage.py': 5,
-    'tools/inputsets.py': 1,
-    'tools/mandate.py': 3,
+    'knowledge/stage.py': 4,
     'tools/qm_region.py': 1,
 }
 TOOL_PLACES = {

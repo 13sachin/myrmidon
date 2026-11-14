@@ -25,11 +25,11 @@ from myrmidon.engines.registry import (
     adapter,
     adapter_with,
     adapters,
+    rendered_files,
     run_kinds,
 )
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.jobs import submit_job
-from myrmidon.knowledge.inputsets import RENDERED_FILES
 from myrmidon.knowledge.stage import TemplateStore, running_adapter, templates_for
 from myrmidon.tools.inputsets import system_file
 from myrmidon.tools.qm_region import region_selections
@@ -219,7 +219,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     for template in templates:
         engine = adapter(template.engine)
         output = stage_dir / (template.file_name
-                              or f"{stage.name}{RENDERED_FILES[template.renders][1]}")
+                              or f"{stage.name}{rendered_files()[template.renders][1]}")
         rendered = REGISTRY.call("inputset_apply", ctx, {
             "stage": stage.name, "output": ctx.workspace.relpath(output),
             "structure": structure, "topology": topology, "index": index,
@@ -229,7 +229,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
             return _refused(rendered.summary, rendered.error.code if rendered.error
                             else "STAGE_RENDER_FAILED", findings,
                             rendered.error.hint if rendered.error else "", files=prepared)
-        kind = RENDERED_FILES[template.renders][0]
+        kind = rendered_files()[template.renders][0]
         prepared[kind] = ctx.workspace.relpath(output)
         values[kind] = rendered.values
     checked = _protocol_rules(ctx, mandate, stage, values)
@@ -343,7 +343,7 @@ def _with_run_input(ctx: ToolContext, params: StagePrepareParams, stage, stage_d
         engine = adapter(template.engine)
         if engine.compile_run_input is None or template.auxiliary:
             continue
-        kind = RENDERED_FILES[template.renders][0]
+        kind = rendered_files()[template.renders][0]
         files = {k: resolve_in_ws(ctx, v) for k, v in system.items() if v}
         compiled = engine.compile_run_input(ctx, ctx.workspace.resolve(prepared[kind]), files,
                                             stage_dir, stage.name, params.max_warn,

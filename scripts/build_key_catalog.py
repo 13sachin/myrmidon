@@ -126,6 +126,7 @@ def gromacs_catalog(version: str, readir: Path) -> dict:
     first_doc = next(iter(corpus.values()))
     return {
         "engine": "gromacs",
+        "key_syntax": "flat",
         "version": version,
         "sources": [
             {"kind": "engine_output",
@@ -277,6 +278,7 @@ def cpmd_catalog(cpmd: Path, commit: str) -> dict:
     tree = f"https://gitlab.com/mimic-project/cpmd/-/tree/{commit}"
     return {
         "engine": "cpmd",
+        "key_syntax": "sectioned",
         "version": version.group(1) if version else "unknown",
         "sources": [
             {"kind": "engine_manual",

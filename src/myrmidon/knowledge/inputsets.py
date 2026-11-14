@@ -38,7 +38,7 @@ from myrmidon.core.invariants import (  # re-exported: inputsets are where invar
     InvariantResult,
     evaluate_invariants,
 )
-from myrmidon.knowledge.catalog import Catalog, EngineKey, SystemFact, canonical, load
+from myrmidon.knowledge.catalog import Catalog, Engine, EngineKey, SystemFact, canonical, load
 from myrmidon.knowledge.layered import LayeredStore, Scope
 from myrmidon.knowledge.sources import Source
 
@@ -74,10 +74,6 @@ __all__ = [
     "resolve",
 ]
 
-
-#: what an input set's ``renders`` writes: the artifact kind and the file's suffix
-RENDERED_FILES = {"mdp": ("mdp", ".mdp"), "cpmd_inp": ("cpmd_input", ".inp"),
-                  "fminput": ("fm_input", ".dat")}
 
 class ValueSpec(BaseModel):
     """One parameter and why it has the value it has.
@@ -124,8 +120,15 @@ class ValueSpec(BaseModel):
 FACTS = ("coupling_groups", "restraint_defines", "qm_group", "starting_state")
 #: keys with one value per temperature-coupling group
 PER_COUPLING_GROUP = ("tau_t", "ref_t")
-#: the engine that reads the file an input set renders
-ENGINE_OF_RENDERS = {"mdp": "gromacs", "cpmd_inp": "cpmd"}
+
+
+def rendering_engine(renders: str | None) -> str | None:
+    """The renderer's engine, when its keys have a catalog."""
+    from myrmidon.engines.registry import adapter_rendering
+    from myrmidon.knowledge.catalog import engines
+
+    owner = adapter_rendering(renders or "")
+    return owner.name if owner is not None and owner.name in engines() else None
 
 
 class InputSet(BaseModel):
@@ -140,7 +143,7 @@ class InputSet(BaseModel):
     parameters: dict[str, ValueSpec] = Field(default_factory=dict)
     # "none": this input set states values and renders no file. An omitted `renders`
     # is not the same thing — that one is rendered by the output file's suffix.
-    renders: Literal["mdp", "cpmd_inp", "fminput", "ndx", "sbatch", "none"] | None = None
+    renders: str | None = None
     sources: list[Source] = Field(min_length=1)  # without sources it is opinion
     invariants: list[Invariant] = Field(default_factory=list)
     pitfalls: list[str] = Field(default_factory=list)  # finding ids that bite this
@@ -150,7 +153,7 @@ class InputSet(BaseModel):
     # a purpose set (what the run is for) or a method set (how interactions are computed);
     # neither: a set whose values are its own, rendered alone
     axis: Literal["purpose", "method"] | None = None
-    engine: Literal["gromacs", "cpmd"] | None = None
+    engine: Engine | None = None
     # a force-field method set: the force-field directories it is for, by prefix
     forcefields: list[str] = Field(default_factory=list)
 
@@ -186,7 +189,7 @@ class InputSet(BaseModel):
                     "steps, which is procedure — declare it on the protocol, not the input set"
                 )
         if self.axis is not None:
-            self.engine = self.engine or ENGINE_OF_RENDERS.get(self.renders or "")
+            self.engine = self.engine or rendering_engine(self.renders)
             if self.engine is None:
                 raise ValueError(f"{self.id}: a {self.axis} set names its engine")
             self._check_keys(load(self.engine))
@@ -237,21 +240,12 @@ class InputSetStore(LayeredStore[InputSet]):
 def engine_key(catalog: Catalog, key: str) -> EngineKey | None:
     """The catalog entry an input-set key sets: an mdp key however spelled, or a CPMD
     `&SECTION/KEYWORD LINE` by the keyword its line matches."""
-    if catalog.engine == "cpmd":
-        section, _, line = key.lstrip("&").partition("/")
-        return catalog.keyword(section, line)
-    return catalog.get(key)
+    return catalog.parse(key)
 
 
 def _identity(catalog: Catalog | None, key: str) -> str:
-    """One name for a key across a purpose set, a method set and the caller: two CPMD lines
-    of one keyword (TEMPERATURE, TEMPERATURE RAMP) are the same key."""
-    if catalog is None:
-        return key
-    entry = engine_key(catalog, key)
-    if entry is None:
-        return canonical(key) if catalog.engine == "gromacs" else key
-    return f"{entry.section}/{entry.name}" if catalog.engine == "cpmd" else canonical(key)
+    """One catalog name for a key across the purpose, method and caller."""
+    return catalog.identity(key) if catalog is not None else key
 
 
 class Resolution(BaseModel):
@@ -313,7 +307,7 @@ def resolve(
     """Merge a purpose set with its method set, the facts read from the system and the
     caller's overrides, keeping the origin of every key. Overrides are allowed and loud:
     what is prevented is silent drift, not deviation: every override is recorded."""
-    engine = inputset.engine or ENGINE_OF_RENDERS.get(inputset.renders or "")
+    engine = inputset.engine or rendering_engine(inputset.renders)
     catalog = load(engine) if engine else None
     layers = [x for x in (method, inputset) if x is not None]
     facts = {_identity(catalog, k): v for k, v in (facts or {}).items()}

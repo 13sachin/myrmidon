@@ -29,7 +29,7 @@ def _stage_text(request: StageRender) -> StageText:
 ADAPTER = EngineAdapter(
     name="mimicpy",
     simulate=simulated.simulate,
-    renders=("fminput",),
+    renders={"fminput": ("fm_input", ".dat")},
     render=lambda values, origin, header: fm.render_fminput(values, origin, header),
     stage_text=_stage_text,
     reads_key=lambda key: not key.startswith("&"),

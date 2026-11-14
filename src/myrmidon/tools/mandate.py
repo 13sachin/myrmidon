@@ -127,8 +127,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
     parameters, the engine keys of the set's engine, any of these for ``*`` — is checked
     against nothing at submission: the researcher would approve a lock that holds nothing."""
     from myrmidon.execution.backend import Resources
-    from myrmidon.knowledge.catalog import load
-    from myrmidon.knowledge.inputsets import ENGINE_OF_RENDERS, engine_key
+    from myrmidon.knowledge.catalog import engines, load
+    from myrmidon.knowledge.inputsets import rendering_engine
     from myrmidon.knowledge.stage import TemplateStore
 
     booking = {spec.name: spec for spec in REGISTRY.specs() if books(spec)}
@@ -140,17 +140,14 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
     sets |= {t.id: t for t in TemplateStore.default().all() if t.kinds and t.id not in sets}
     known |= set(sets)
     catalogs = {}
-    for engine in ("gromacs", "cpmd"):
+    for engine in engines():
         try:
             catalogs[engine] = load(engine)
         except Exception:  # noqa: BLE001 — an engine with no shipped catalog reads nothing
             continue
 
     def known_to(catalog, key: str) -> bool:
-        # the gate reads a CPMD keyword by its &SECTION/KEYWORD LINE spelling only
-        if catalog.engine == "cpmd" and not key.startswith("&"):
-            return False
-        return engine_key(catalog, key) is not None
+        return catalog.parse(key, written=True) is not None
 
     def read_on(target: str, key: str) -> bool:
         if target in booking:
@@ -164,7 +161,7 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
             if getattr(inputset, "axis", None) == "method" or inputset.renders == "none":
                 return False
             catalog = catalogs.get(inputset.engine
-                                   or ENGINE_OF_RENDERS.get(inputset.renders or "") or "")
+                                   or rendering_engine(inputset.renders) or "")
             return key in inputset.parameters or (
                 catalog is not None and known_to(catalog, key))
         return (any(read_on(t, key) for t in (*booking, *backends))
@@ -179,7 +176,7 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
         if target in sets:
             inputset = sets[target]
             catalog = catalogs.get(inputset.engine
-                                   or ENGINE_OF_RENDERS.get(inputset.renders or "") or "")
+                                   or rendering_engine(inputset.renders) or "")
             return [*inputset.parameters, *(catalog.keys if catalog is not None else [])]
         return []
 

@@ -47,7 +47,7 @@ from myrmidon.core.mandate import (
 )
 from myrmidon.core.validation import Finding
 from myrmidon.engines.registry import adapter_running
-from myrmidon.knowledge.catalog import SystemFact, canonical, load
+from myrmidon.knowledge.catalog import SystemFact, load
 from myrmidon.knowledge.inputsets import (
     Invariant,
     Resolution,
@@ -1216,6 +1216,5 @@ def decided_keys(engine: str) -> frozenset[str]:
         for key in template.parameters:
             entry = engine_key(catalog, key)
             if entry is not None:
-                out.add(f"{entry.section}/{entry.name}" if engine == "cpmd"
-                        else canonical(entry.name))
+                out.add(catalog.identity(key))
     return frozenset(out)
