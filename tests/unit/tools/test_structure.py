@@ -255,3 +255,59 @@ def test_a_selection_states_how_the_reference_form_differs_from_filled_valences(
 def test_a_selection_without_the_dictionary_states_the_comparison_as_unknown(ws_ctx):
     (lig,) = _select(ws_ctx, chains=["A"], ligand="JZ4").ligands
     assert (lig["state"]["dictionary"], lig["state"]["difference"]["hydrogens"]) == (None, None)
+
+
+def test_ligand_read_findings_reach_the_selection_result():
+    from myrmidon.engines.reading import Unread
+    from myrmidon.tools.structure import _ligand_findings
+
+    lig = {"label": "A:LIG1", "heavy_atoms": 1, "ccd_heavy_atoms": 1, "hydrogens": 1,
+           "state": {"dictionary": None, "by_valence": {"hydrogens": None},
+                     "deposited": {"heavy_atoms": 1, "hydrogens": 1},
+                     "difference": {"says": "not compared"}},
+           "findings": [Unread("valence_form", 1, "row", "unavailable")
+                                       .finding("ligand.pdb").model_dump(mode="json")]}
+    assert [f.details["section"] for f in _ligand_findings([lig])
+            if f.id == "READER_DATA_UNREAD"] == ["valence_form"]
+
+
+def test_structure_selection_refusal_keeps_unread_metadata(ws_ctx, monkeypatch):
+    import gemmi
+
+    from myrmidon.core.tool import REGISTRY
+
+    stage = ws_ctx.workspace.stage("input")
+    path = stage / "empty.pdb"
+    path.write_text("END\n")
+
+    def unread(*args):
+        raise ValueError("invalid header")
+
+    monkeypatch.setattr(gemmi, "read_structure", unread)
+    obs = REGISTRY.call("structure_select", ws_ctx,
+                        {"structure": "01_input/empty.pdb", "chains": ["A"]})
+    assert not obs.ok
+    assert any(f.id == "READER_DATA_UNREAD" and f.details["file"] == str(path)
+               for f in obs.findings)
+
+
+def test_successful_selection_keeps_unread_metadata(ws_ctx, monkeypatch):
+    import gemmi
+
+    def unread(*args):
+        raise ValueError("invalid header")
+
+    monkeypatch.setattr(gemmi, "read_structure", unread)
+    obs = _select(ws_ctx, chains=["A"], ligand="JZ4")
+    assert obs.ok, obs.summary
+    assert any(f.id == "READER_DATA_UNREAD" and f.details["reason"] == "invalid header"
+               for f in obs.findings)
+
+
+def test_selection_refuses_partial_pdb_with_original_record(ws_ctx):
+    atom = next(line for line in EXCERPT.splitlines() if line.startswith("ATOM"))
+    bad = atom[:30] + "     bad" + atom[38:]
+    source = _deposit(ws_ctx, EXCERPT + "\n" + bad, name="invalid.pdb")
+    obs = _select(ws_ctx, structure=source, chains=["A"])
+    assert not obs.ok
+    assert any(f.details.get("first_row") == bad for f in obs.findings)

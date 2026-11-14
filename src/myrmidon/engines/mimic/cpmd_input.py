@@ -5,10 +5,12 @@ following line(s)."""
 
 from __future__ import annotations
 
+import math
 import re
 
 from myrmidon.core.contracts import Property, declare_alias, declare_identity, define_kind
 from myrmidon.core.validation import Check, Finding
+from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import Catalog, catalog_findings
 
 _SECTION_RE = re.compile(r"^\s*&(\w+)", re.IGNORECASE)
@@ -132,7 +134,7 @@ def has_keyword(lines: list[str], keyword: str) -> bool:
 declare_alias("cpmd_inp", "cpmd_input")
 define_kind(
     "cpmd_input", lambda path: parse_cpmd(path.read_text()),
-    Property("fm_reference", lambda s: has_keyword(s.get("CPMD", []), "FORCE_MATCHING")),
+    Property("fm_reference", lambda s: (has_keyword(s.get("CPMD", []), "FORCE_MATCHING"), [])),
     normalize=lambda d: d if all(isinstance(v, list) for v in d.values())
     else sections_from_values(d),
     lookup=keyword_value,
@@ -159,17 +161,59 @@ def drop_keyword(lines: list[str], keyword: str) -> list[str]:
 
 
 _BOHR_PER_ANGSTROM = 1.8897259886
-_FLOAT = r"(-?\d+\.\d*(?:[eE][-+]?\d+)?)"
-_COORD_RE = re.compile(rf"^\s*{_FLOAT}\s+{_FLOAT}\s+{_FLOAT}\s*$")
+def _coordinates(lines: list[str], source: str | None) -> Reading[list[tuple[float, ...]]]:
+    """Read each pseudopotential's declared coordinate rows without guessing missing atoms."""
+    reading = Reading([])
+    lines = [line for line in lines if line.split("#", 1)[0].strip()]
+    i = 0
+    while i < len(lines):
+        header = lines[i]
+        if not header.lstrip().startswith("*"):
+            reading.skip("&ATOMS", header, "unsupported atom-section row", file=source)
+            i += 1
+            continue
+        end = next((j for j in range(i + 1, len(lines))
+                    if lines[j].lstrip().startswith("*")), len(lines))
+        block = lines[i + 1:end]
+        i = end
+        if not block or not re.match(r"\s*LMAX\s*=", block[0], re.IGNORECASE):
+            reading.skip("&ATOMS", header, "pseudopotential LMAX line missing or unsupported",
+                         file=source)
+            continue
+        count_row = block[1] if len(block) > 1 else ""
+        try:
+            count = int(count_row.split("#", 1)[0])
+            if count < 0:
+                raise ValueError("negative count")
+        except ValueError:
+            reading.skip("&ATOMS", count_row, "expected nonnegative atom count", file=source)
+            continue
+        rows = block[2:]
+        if len(rows) != count:
+            reading.skip("&ATOMS", rows[count] if len(rows) > count else header,
+                         f"declared {count} atoms but found {len(rows)} coordinate rows",
+                         file=source)
+        for row in rows:
+            try:
+                coords = tuple(float(v) for v in row.split("#", 1)[0].split())
+                if len(coords) != 3 or not all(map(math.isfinite, coords)):
+                    raise ValueError("invalid coordinate")
+            except ValueError:
+                reading.skip("&ATOMS", row, "expected three finite coordinates", file=source)
+                continue
+            reading.value.append(coords)
+    return reading
 
 
-def qm_geometry(sections: dict[str, list[str]]) -> dict | None:
+def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None
+                ) -> Reading[dict | None]:
     """QM cell (bohr) and QM-atom extent (bohr) parsed from &SYSTEM/&ATOMS.
 
-    Returns {cell_bohr, extent_bohr, min_vacuum_bohr, n_atoms} or None when the
+    Reads {cell_bohr, extent_bohr, min_vacuum_bohr, n_atoms}, or None when the
     input has no CELL or no coordinates. Handles ``CELL`` (a, b/a, c/a, cosines),
     ``CELL ABSOLUTE`` (a, b, c) and the ``ANGSTROM`` unit switch.
     """
+    reading: Reading[dict | None] = Reading(None)
     system = sections.get("SYSTEM", [])
     cell_line = None
     absolute = False
@@ -180,19 +224,23 @@ def qm_geometry(sections: dict[str, list[str]]) -> dict | None:
             if i + 1 < len(system):
                 cell_line = system[i + 1]
             break
-    coords = [
-        tuple(float(v) for v in m.groups())
-        for line in sections.get("ATOMS", [])
-        if (m := _COORD_RE.match(line))
-    ]
-    if cell_line is None or not coords:
-        return None
+    coord_read = _coordinates(sections.get("ATOMS", []), source)
+    reading.unread.extend(coord_read.unread)
+    coords = coord_read.value
+    if cell_line is None:
+        if any(line.strip().upper().startswith("CELL") for line in system):
+            reading.skip("&SYSTEM/CELL", "CELL", "cell values missing", file=source)
+        return reading
     try:
         nums = [float(v) for v in cell_line.split()[:3]]
+        if len(nums) < 3 or not all(math.isfinite(v) for v in nums):
+            raise ValueError("invalid cell dimensions")
     except ValueError:
-        return None
-    if len(nums) < 3:
-        return None
+        reading.skip("&SYSTEM/CELL", cell_line, "expected three finite cell dimensions",
+                     file=source)
+        return reading
+    if not coords or coord_read.unread:
+        return reading
     a, b, c = nums
     cell = [a, b, c] if absolute else [a, a * b, a * c]
     scale = _BOHR_PER_ANGSTROM if has_keyword(system, "ANGSTROM") else 1.0
@@ -201,12 +249,14 @@ def qm_geometry(sections: dict[str, list[str]]) -> dict | None:
         (max(p[k] for p in coords) - min(p[k] for p in coords)) * scale for k in range(3)
     ]
     vacuum = min((cell[k] - extent[k]) / 2.0 for k in range(3))
-    return {
+    reading.value = {
         "cell_bohr": [round(v, 3) for v in cell],
         "extent_bohr": [round(v, 3) for v in extent],
         "min_vacuum_bohr": round(vacuum, 3),
         "n_atoms": len(coords),
     }
+
+    return reading
 
 
 def set_paths(sections: dict[str, list[str]], run_dir: str) -> dict[str, list[str]]:
@@ -309,15 +359,16 @@ CHECKS = (*KEY_CHECKS.values(), MIMIC_BOX_MISSING, QM_CELL_NO_VACUUM, QM_CELL_TI
 
 
 def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
-                  restart_from: str | None = None) -> list[Finding]:
+                  restart_from: str | None = None, *, source: str = "CPMD input") -> list[Finding]:
     """What CPMD does silently with this input as it is (the restart a call names among it),
     and its keywords as the version's catalog reads them."""
     cpmd = sections.get("CPMD", [])
-    geom = qm_geometry(sections) or {}
+    geometry = qm_geometry(sections, source=source)
+    geom = geometry.value or {}
     vacuum, cell = geom.get("min_vacuum_bohr"), "x".join(str(v) for v in geom.get("cell_bohr", []))
     maxstep = (get_keyword(cpmd, "MAXSTEP") or "").strip()
     optimising = has_keyword(cpmd, "WAVEFUNCTION OPTIMIZATION")
-    out: list[Finding] = []
+    out: list[Finding] = geometry.findings(source)
     if "MIMIC" in sections and get_keyword(sections["MIMIC"], "BOX") is None:
         out.append(MIMIC_BOX_MISSING.finding(
             "&MIMIC has no BOX line",
@@ -356,7 +407,10 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             "on record", assumption="CPMD's compiled default number of MD steps",
             suggestion="state the stage's steps or duration_ps in the mandate, and "
             "stage_prepare it again"))
-    if optimising and maxstep and _first_number(maxstep) < 20:
+    limit = (_first_number(maxstep) if optimising and has_keyword(cpmd, "MAXSTEP")
+             else Reading(None))
+    out.extend(limit.findings(source))
+    if limit.value is not None and limit.value < 20:
         out.append(SCF_LIMIT_TOO_LOW.finding(
             f"a WAVEFUNCTION OPTIMIZATION run with MAXSTEP {maxstep}",
             means="MAXSTEP bounds SCF iterations here; an unconverged single point still exits "
@@ -367,11 +421,16 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
         unknown_means="CPMD lists it among the unknown keywords and runs without it")]
 
 
-def _first_number(text: str) -> float:
+def _first_number(text: str) -> Reading[float | None]:
+    reading: Reading[float | None] = Reading(None)
     try:
-        return float(text.split()[0])
+        value = float(text.split()[0])
+        if not math.isfinite(value):
+            raise ValueError("non-finite value")
+        reading.value = value
     except (ValueError, IndexError):
-        return float("inf")
+        reading.skip("&CPMD/MAXSTEP", text, "expected a finite number")
+    return reading
 
 
 #: the keywords mimicpy's prepqm writes from the system and the researcher's charge: the QM

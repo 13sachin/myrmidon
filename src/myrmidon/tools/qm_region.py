@@ -123,5 +123,5 @@ def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     if engine is None:
         return failed("QM_PARTITION_UNAVAILABLE", "no engine here partitions a QM region")
     facts = system_facts({"structure": resolve_in_ws(ctx, params.coords)})
-    precheck(ctx, system_requirements("qmmm", facts))
+    precheck(ctx, [*facts.findings("system"), *system_requirements("qmmm", facts.value)])
     return engine.partition_qm(ctx, params)

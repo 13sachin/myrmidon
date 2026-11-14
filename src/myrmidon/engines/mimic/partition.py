@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import declare_identity
@@ -30,6 +31,7 @@ from myrmidon.engines.mimic.qm_region import (
     unknown_commands,
 )
 from myrmidon.engines.mimic.system import pp_findings, qm_pseudopotentials
+from myrmidon.engines.reading import Reading
 from myrmidon.text import tail
 
 #: the tool whose call is the partition, as the ledger records it
@@ -73,8 +75,23 @@ def atom_selections(spans: list[tuple[int, int]]) -> list[str]:
     return out
 
 
+def _read_chemistry(path: Path) -> Reading[dict]:
+    """A recorded selection's chemistry, including evidence if it cannot be read."""
+    reading: Reading[dict] = Reading({})
+    text = ""
+    try:
+        text = path.read_text()
+        value = json.loads(text)
+        if not isinstance(value, dict):
+            raise ValueError("expected a chemistry object")
+        reading.value = value
+    except (OSError, ValueError) as exc:
+        reading.skip("region chemistry", text.splitlines()[0] if text else str(path), str(exc))
+    return reading
+
+
 def open_chemistry(ws, stages: list, decisions: list, selected_for: str | None = None
-                   ) -> list[str]:
+                   ) -> tuple[list[str], list[Finding]]:
     """What the latest QM selection (for a stage, if named) left open of the region's chemistry
     and no stage or decision settles: a charge whose atoms sum to no integer is the researcher's
     unless they locked it, a multiplicity the electrons do not decide unless a stage states it."""
@@ -83,11 +100,11 @@ def open_chemistry(ws, stages: list, decisions: list, selected_for: str | None =
     regions = [s.qm_region for s in stages if s.qm_region is not None]
     side = latest_outputs(ws, PARTITION_TOOL, selected_for).get("provenance")
     if not regions or side is None:
-        return []
-    try:
-        left = json.loads(ws.resolve(side).read_text())
-    except (OSError, ValueError):
-        return []
+        return [], []
+    reading = _read_chemistry(ws.resolve(side))
+    if reading.unread:
+        return [], reading.findings(side)
+    left = reading.value
     questions = []
     from myrmidon.core.mandate import charge_lock
 
@@ -99,7 +116,7 @@ def open_chemistry(ws, stages: list, decisions: list, selected_for: str | None =
                          "charges sum to no integer: say what the selection cuts)")
     if left.get("multiplicity") is None and any(r.multiplicity is None for r in regions):
         questions.append(f"What is the QM region's spin multiplicity? ({left.get('spin_why')})")
-    return questions
+    return questions, []
 
 
 def _gate(params) -> list[Finding]:
@@ -205,11 +222,13 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
                  ArtifactRef.from_path(selection, "qm_selection", root=root),
                  ArtifactRef.from_path(sidecar, "provenance", root=root)]
     uncovered, _ = pp_findings(sections, stage)
-    geom = qm_geometry(sections) or {}
+    geometry = qm_geometry(sections, source=ctx.workspace.relpath(inp))
+    geom = geometry.value or {}
+    findings.extend(geometry.findings(ctx.workspace.relpath(inp)))
     qm_atoms = geom.get("n_atoms")
     if uncovered:
         return refused(
-            uncovered,
+            [*uncovered, *findings],
             summary="the QM region holds an element CPMD has no pseudopotential for here: "
             + "; ".join(w.message for w in uncovered),
             command=argv, artifacts=artifacts,

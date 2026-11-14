@@ -15,7 +15,7 @@ GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
 def test_the_restraints_grompp_inlined_under_posres_are_the_heavy_atoms_pdb2gmx_chose():
     text = (GMX / "grompp_pp_trpcage_posres.top").read_text()
-    heavy = {i + 1 for i, atom in enumerate(read_templates(text)["Protein_chain_A"])
+    heavy = {i + 1 for i, atom in enumerate(read_templates(text).value["Protein_chain_A"])
              if not atom.name.startswith("H")}
     assert {i for i, _ in _restraints(text)["Protein_chain_A"]} == heavy
 
@@ -212,7 +212,7 @@ def test_the_manifest_exposes_the_coordinate_box(two_acetones, engine):
     from myrmidon.engines.gromacs.system import box_geometry
 
     assert system_manifest(ctx, files).view()["box"] == box_geometry(
-        files["structure"]).model_dump()
+        files["structure"]).value.model_dump()
 
 
 def test_reinterpreting_an_index_keeps_the_solvent_replacement_record(two_acetones, engine):
@@ -260,4 +260,189 @@ def test_insertion_coded_residues_keep_verified_atom_correspondence(insertion_co
 @pytest.mark.parametrize("number,expected", [("12", 12), ("-2A", "-2A"), ("7AB", "7AB")])
 def test_template_residue_numbers_keep_integer_or_insertion_tokens(number, expected):
     text = f"[ moleculetype ]\nPeptide 3\n[ atoms ]\n1 N {number} GLY N 1 0 14\n"
-    assert read_templates(text)["Peptide"][0].resnr == expected
+    assert read_templates(text).value["Peptide"][0].resnr == expected
+
+
+def test_unread_template_atoms_keep_the_row_and_reason():
+    read = read_templates("[ moleculetype ]\nPeptide 3\n[ atoms ]\n1 N bad GLY N 1 0 14\n")
+    assert [(u.section, u.count, u.first_row, u.reason) for u in read.unread] == [
+        ("atoms", 1, "1 N bad GLY N 1 0 14", "invalid residue number")]
+
+
+def test_atom_count_mismatch_identifies_unpaired_atom_types():
+    from myrmidon.core.manifest import Component, TemplateAtom
+    from myrmidon.engines.gromacs.manifest import _structure_match
+
+    found = _structure_match([(1, "GLY", "N"), (2, "ALA", "CA")],
+        [Component(id="Peptide#1", molecule="Peptide", kind="protein", index=1,
+                   start=1, atoms_per_copy=1)],
+        {"Peptide": [TemplateAtom(name="N", resname="GLY", resnr=1)]})
+    assert found.details == {"structure_atoms": 2, "topology_atoms": 1,
+        "structure_unpaired_count": 1, "topology_unpaired_count": 0,
+        "structure_unpaired": [{"resname": "ALA", "atom": "CA", "count": 1}],
+        "topology_unpaired": []}
+
+
+@pytest.mark.parametrize("text,section", [
+    ("title\ninvalid\n", "atom_count"),
+    ("title\n1\ninvalid residue row\n3 3 3\n", "atoms"),
+    ("title\n2\n    1GLY      N    1   0.100   0.200   0.300\n3 3 3\n", "atoms"),
+])
+def test_structure_reader_reports_malformed_gro_data(tmp_path, text, section):
+    from myrmidon.engines.gromacs.manifest import _structure_atoms
+
+    path = tmp_path / "structure.gro"
+    path.write_text(text)
+    result = _structure_atoms(path)
+    assert [(u.section, u.count) for u in result.unread] == [(section, 1)]
+
+
+def test_structure_reader_reports_unsupported_format(tmp_path):
+    from myrmidon.engines.gromacs.manifest import _structure_atoms
+
+    path = tmp_path / "structure.xyz"
+    path.write_text("0\nempty\n")
+    result = _structure_atoms(path)
+    assert (result.value, result.unread[0].reason) == (None, "unsupported structure format")
+
+
+def test_manifest_keeps_structure_read_failure_and_does_not_shift_residue_labels(ws_ctx, tmp_path):
+    from myrmidon.core.manifest import Manifest
+    from myrmidon.engines.gromacs.manifest import Closure, _read
+
+    text = ("[ moleculetype ]\nPeptide 3\n[ atoms ]\n"
+            "1 N 1 GLY N 1 0 14\n2 C 2 ALA CA 2 0 12\n"
+            "[ molecules ]\nPeptide 1\n")
+    top, gro = tmp_path / "system.top", tmp_path / "system.gro"
+    top.write_text(text)
+    gro.write_text("peptide\n2\nunread\n    2ALA     CA    2   0.100   0.200   0.300\n3 3 3\n")
+    made = _read(ws_ctx, Manifest(), text, [], top, gro, Closure(top, [], []),
+                 tmp_path, None, None, {})
+    assert (made.status, [r.number for c in made.components for r in c.residues],
+            [f.details["section"] for f in made.findings if not isinstance(f, str)]) == (
+                "unresolved", [None, None], ["atoms"])
+
+
+def test_capability_scan_returns_unread_rows_under_the_switched_context(tmp_path, monkeypatch):
+    from myrmidon.engines.gromacs import manifest
+
+    text = ("[ moleculetype ]\nPeptide 3\n[ atoms ]\n1 N 1 GLY N 1 0 14\n"
+            "#ifdef POSRES\n[ position_restraints ]\n1 1 1000 1000 1000\n#endif\n")
+    top = tmp_path / "system.top"
+    top.write_text(text)
+    monkeypatch.setattr(manifest, "_preprocess", lambda *args: (
+        text.replace("1 N 1 GLY", "1 N invalid GLY"), [], []))
+    result = manifest._capabilities(None, top, tmp_path / "system.gro", Context(),
+        manifest.Closure(top, [], []), text, [], tmp_path, None, None)
+    assert (result.value["gromacs:define:POSRES"].status,
+            [(u.section, u.count) for u in result.unread]) == (
+                "unresolved", [("atoms (defines: -DPOSRES)", 1)])
+
+
+def test_structure_reader_counts_missing_atom_rows(tmp_path):
+    from myrmidon.engines.gromacs.manifest import _structure_atoms
+
+    path = tmp_path / "structure.gro"
+    path.write_text("title\n3\n    1GLY      N    1   0.100   0.200   0.300\n")
+    result = _structure_atoms(path)
+    assert [(u.section, u.count, u.reason) for u in result.unread] == [
+        ("atoms", 2, "missing atom row")]
+
+
+def test_deposit_count_mismatch_names_residues_without_partners():
+    from myrmidon.core.manifest import Component, ResidueLabel
+    from myrmidon.engines.gromacs.manifest import _deposit_labels
+
+    component = Component(id="Peptide#1", molecule="Peptide", kind="protein", index=1,
+        start=1, atoms_per_copy=2, residues=[
+            ResidueLabel(offset=0, resname="GLY", number=1),
+            ResidueLabel(offset=1, resname="SER", number=2)])
+    result = _deposit_labels([component], {1: "A:GLY1", 2: "A:ALA2A", 3: "A:SER3"})
+    assert result.details == {"comparison": "residue_name_alignment", "system_residues": 2,
+        "deposit_residues": 3, "system_unpaired_count": 0, "deposit_unpaired_count": 1,
+        "system_unpaired": [], "deposit_unpaired": ["A:ALA2A"]}
+
+
+def test_equal_length_atom_mismatch_keeps_both_identities():
+    from myrmidon.core.manifest import Component, TemplateAtom
+    from myrmidon.engines.gromacs.manifest import _structure_match
+
+    result = _structure_match([(4, "GLY", "CA")], [
+        Component(id="Peptide#1", molecule="Peptide", kind="protein", index=1,
+                  start=1, atoms_per_copy=1)],
+        {"Peptide": [TemplateAtom(name="N", resname="GLY", resnr=4)]})
+    assert result.details == {"mismatch_count": 1, "mismatches": [
+        {"ordinal": 1, "topology": {"resname": "GLY", "atom": "N"},
+         "structure": {"residue": 4, "resname": "GLY", "atom": "CA"}}]}
+
+
+def test_present_deposit_map_with_no_polymer_is_a_mismatch():
+    from myrmidon.engines.gromacs.manifest import _deposit_labels
+
+    result = _deposit_labels([], {1: "A:GLY1"})
+    assert (result.status, result.details.get("deposit_unpaired")) == (
+        "unresolved", ["A:GLY1"])
+
+
+def test_unread_box_keeps_manifest_unresolved_with_source(two_acetones, engine):
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    structure = files["structure"]
+    lines = structure.read_text().splitlines()
+    lines[-1] = "bad box"
+    structure.write_text("\n".join(lines) + "\n")
+    made = system_manifest(ctx, files)
+    assert made.status == "unresolved"
+    findings = [f for f in made.findings if getattr(f, "id", None) == "READER_DATA_UNREAD"]
+    assert any(f.details["first_row"] == "bad box"
+               and f.details["file"] == str(structure) for f in findings)
+
+
+def test_unread_deposit_map_survives_manifest_serialization(two_acetones, engine):
+    import json
+
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    source = ctx.workspace.root / RESIDUE_MAP_FILE
+    source.parent.mkdir(exist_ok=True)
+    source.write_text('{"bad": "A:ALA184A"}')
+    made = system_manifest(ctx, files)
+    assert made.status == "unresolved"
+    assert made.correspondence["deposit"].status == "unresolved"
+    saved = json.loads(made.model_dump_json())
+    assert any(isinstance(f, dict) and f.get("details", {}).get("file") == str(source)
+               for f in saved["findings"])
+
+
+def test_rejected_insertion_codes_name_every_unmatched_residue(monkeypatch, request):
+    from myrmidon.engines.gromacs import manifest
+
+    fullmatch = manifest.re.fullmatch
+
+    def integer_residues_only(pattern, string, *args, **kwargs):
+        if pattern == r"-?\d+[A-Za-z]+":
+            return None
+        return fullmatch(pattern, string, *args, **kwargs)
+
+    monkeypatch.setattr(manifest.re, "fullmatch", integer_residues_only)
+    made = request.getfixturevalue("insertion_coded_manifest")
+    assert made.status == "unresolved"
+    finding = made.correspondence["deposit"].finding
+    assert all(label in finding for label in ("184A", "188A", "221A"))
+    unread = [f for f in made.findings if getattr(f, "id", None) == "READER_DATA_UNREAD"]
+    assert unread[0].details["count"] == 3
+    assert "184A" in unread[0].details["first_row"]
+
+
+def test_repeated_residue_names_do_not_shift_unmatched_insertion_labels():
+    from myrmidon.core.manifest import Component, TemplateAtom
+    from myrmidon.engines.gromacs.manifest import _deposit_labels, _residues
+
+    numbers = [184, "184A", 185, 186, 187, 188, "188A", 189, 221, "221A"]
+    kept = [n for n in numbers if isinstance(n, int)]
+    templates = {"Protein": [TemplateAtom(name="N", resname="GLY", resnr=n) for n in kept]}
+    comps = [Component(id="Protein#1", molecule="Protein", kind="protein", index=1,
+                       start=1, atoms_per_copy=len(kept))]
+    _residues(comps, templates, None)
+    read = _deposit_labels(comps, {i: f"A:GLY{n}" for i, n in enumerate(numbers, 1)}, templates)
+    assert read.details["deposit_unpaired"] == ["A:GLY184A", "A:GLY188A", "A:GLY221A"]

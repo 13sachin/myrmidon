@@ -21,6 +21,7 @@ from myrmidon.engines.mimic.cpmd_input import (
     parse_cpmd,
     qm_geometry,
 )
+from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
 
 _ELEMENT = re.compile(r"[A-Z][a-z]?")
@@ -28,13 +29,13 @@ _COORD = re.compile(r"^[-+]?\d*\.\d+([eE][-+]?\d+)?\s+[-+]?\d*\.\d+")
 
 
 def system_facts(cpmd_input: Path | None, rules: set[str] | None = None
-                 ) -> dict[str, SystemFact]:
+                 ) -> Reading[dict[str, SystemFact]]:
     """What a system's CPMD input holds, by the key each fact decides: its ``&ATOMS`` block
     (rule ``qm_atoms``), every keyword prepqm writes from the system (rule ``qm_system``) and
     the QM region's size and grid (rule ``qm_size``: ``qm_atoms``, ``cell_bohr``,
     ``cutoff_ry``). ``rules`` keeps only the ones named; none without an input."""
     if cpmd_input is None:
-        return {}
+        return Reading({})
     sections = parse_cpmd(cpmd_input.read_text())
     digest, read = sha256_file(cpmd_input), [str(cpmd_input)]
     facts: list[SystemFact] = []
@@ -47,13 +48,15 @@ def system_facts(cpmd_input: Path | None, rules: set[str] | None = None
     fact("&ATOMS", "\n".join(sections["ATOMS"]) if "ATOMS" in sections else None, "qm_atoms")
     for keyword in sorted(PREPQM_KEYWORDS):
         fact(f"&{keyword}", keyword_value(sections, f"&{keyword}"), "qm_system")
-    geometry = qm_geometry(sections) or {}
+    geometry_reading = qm_geometry(sections, source=str(cpmd_input))
+    geometry = geometry_reading.value or {}
     fact("qm_atoms", geometry.get("n_atoms"), "qm_size")
     cell = geometry.get("cell_bohr")
     fact("cell_bohr", " ".join(str(v) for v in cell) if cell else None, "qm_size")
     cutoff = keyword_value(sections, "&SYSTEM/CUTOFF")
     fact("cutoff_ry", cutoff.split()[0] if cutoff else None, "qm_size")
-    return {f.key: f for f in facts}
+    return Reading({f.key: f for f in facts},
+                   geometry_reading.unread if rules is None or "qm_size" in rules else [])
 
 
 def qm_pseudopotentials(sections: dict[str, list[str]]) -> dict[str, str]:

@@ -25,6 +25,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.validation import Finding
 
 
 class MappedAtoms(BaseModel):
@@ -64,7 +65,8 @@ class AtomMapping(BaseModel):
             raise ValueError("atom mapping changed after it was recorded")
         return cls.model_validate_json(path.read_text())
 
-Props = dict[str, bool]
+Props = dict[str, bool | None]
+RunLength = tuple[float | None, float | None]
 
 #: roles some tools record under a name of their own, read as the kind they are; an engine
 #: module declares its own
@@ -85,7 +87,7 @@ class Property:
     """A fact about an artifact of one kind, decided over the file's parsed parameters."""
 
     name: str
-    holds: Callable[[dict], bool]
+    holds: Callable[[dict], tuple[bool | None, list[Finding]]]
 
 
 @dataclass(frozen=True)
@@ -99,7 +101,7 @@ class Kind:
     lookup: Callable[[dict, str], str | None] | None = None
     # (values) -> (the run's simulated length in ps, its length in steps): what a
     # run-parameter file says about how long its run goes, None where it says nothing
-    length: Callable[[dict], tuple[float | None, float | None]] | None = None
+    length: Callable[[dict], tuple[RunLength, list[Finding]]] | None = None
 
 
 KINDS: dict[str, Kind] = {}
@@ -115,7 +117,7 @@ RESELECTS: set[str] = set()
 def define_kind(kind: str, parser: Callable[[Path], dict], *properties: Property,
                 normalize: Callable[[dict], dict] | None = None,
                 lookup: Callable[[dict, str], str | None] | None = None,
-                length: Callable[[dict], tuple[float | None, float | None]] | None = None
+                length: Callable[[dict], tuple[RunLength, list[Finding]]] | None = None
                 ) -> None:
     """Register a kind's parser and properties; an engine module calls this once."""
     KINDS[kind] = Kind(parser, properties, normalize or (lambda d: d), lookup, length)
@@ -164,23 +166,27 @@ def lookup(kind: str, path: Path, key: str) -> str | None:
     return k.lookup(k.parser(path), key) if k.lookup is not None else None
 
 
-def run_length(kind: str, values: dict) -> tuple[float | None, float | None]:
-    """(ps, steps) a run-parameter file of this kind with these values runs for; (None,
-    None) for a kind that says nothing about it."""
+def run_length(kind: str, values: dict) -> tuple[RunLength, list[Finding]]:
+    """Run ps and steps with read findings; unknown for a kind with no length reader."""
     k = KINDS.get(canonical(kind))
     if k is None or k.length is None:
-        return None, None
+        return (None, None), []
     return k.length(k.normalize(values))
 
 
-def props_of_values(kind: str, values: dict) -> Props | None:
-    """The properties a file of this kind rendered from these values would hold; None for
-    a kind with no properties."""
+def props_of_values(kind: str, values: dict) -> tuple[Props | None, list[Finding]]:
+    """Output properties and their evidence; unknown values remain distinct from false."""
     k = KINDS.get(canonical(kind))
     if k is None:
-        return None
+        return None, []
     values = k.normalize(values)
-    return {p.name: bool(p.holds(values)) for p in k.properties}
+    props = {}
+    findings = []
+    for prop in k.properties:
+        value, notes = prop.holds(values)
+        props[prop.name] = value
+        findings.extend(notes)
+    return props, findings
 
 
 #: how an atom-bearing output's atoms stand to the atoms of what it was made from:
@@ -268,37 +274,50 @@ class Contract:
         return canonical(kind), written
 
 
-def props_of_file(kind: str, path: Path) -> Props | None:
+def _property_read_failure(path: str, reason: str) -> Finding:
+    return Finding(id="READER_DATA_UNREAD", message=f"{path}: properties unread: {reason}",
+                   sources=[path], details={"file": path, "section": "properties", "count": 1,
+                                           "first_row": path, "reason": reason})
+
+
+def props_of_file(kind: str, path: Path) -> tuple[Props | None, list[Finding]]:
     """The properties this file holds; None when the kind has no parser or the file cannot
     be read."""
     k = KINDS.get(canonical(kind))
     if k is None:
-        return None
+        return None, []
     try:
-        return props_of_values(kind, k.parser(path))
-    except (OSError, ValueError):
-        return None
+        props, findings = props_of_values(kind, k.parser(path))
+        findings = [f.model_copy(update={"sources": [str(path)],
+                     "message": f"{path}: {f.message}",
+                     "details": {**f.details, "file": str(path)}}) for f in findings]
+        return props, findings
+    except (OSError, ValueError) as exc:
+        return None, [_property_read_failure(str(path), str(exc))]
 
 
-def _file_props(ws, kind: str, value: str) -> Props | None:
+def _file_props(ws, kind: str, value: str) -> tuple[Props | None, list[Finding]]:
     if ws is None:
-        return None
+        return None, []
     try:
         path = ws.resolve(value)
-        return props_of_file(kind, path) if path.is_file() else None
-    except (OSError, ValueError):
-        return None
+        return props_of_file(kind, path)
+    except (OSError, ValueError) as exc:
+        return None, [_property_read_failure(value, str(exc))]
 
 
-def check_outputs(contract: Contract, ctx, params: dict, artifacts) -> list[str]:
+def check_outputs(contract: Contract, ctx, params: dict, artifacts
+                  ) -> tuple[list[str], list[Finding]]:
     """The kinds a tool that just ran declared it would write under its actual inputs but
     did not record: each as "no trajectory recorded, though the tpr writes frames"."""
     ws = getattr(ctx, "workspace", None)
     inputs: dict[str, Props | None] = {}
+    findings = []
     for param in contract.consumes:
         value = params.get(param)
         if isinstance(value, str) and value:
-            inputs[param] = _file_props(ws, contract.accepts(param)[0], value)
+            inputs[param], notes = _file_props(ws, contract.accepts(param)[0], value)
+            findings.extend(notes)
     recorded = {canonical(a.role) for a in artifacts}
     missing = []
     for p in contract.produces:
@@ -308,7 +327,7 @@ def check_outputs(contract: Contract, ctx, params: dict, artifacts) -> list[str]
         if kind and written and kind not in recorded:
             missing.append(f"no {kind} recorded" + (
                 f", though {p.when.replace('.', ' has ')}" if p.when else ""))
-    return missing
+    return missing, findings
 
 
 def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> list[dict]:

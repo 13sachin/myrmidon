@@ -15,6 +15,7 @@ from myrmidon.core.lineage import submission_findings
 from myrmidon.core.provenance import CALL_MANDATE
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
+from myrmidon.engines.reading import Reading
 from myrmidon.execution.accounting import budget_warnings
 from myrmidon.execution.jobs import spent_under_mandates
 from myrmidon.execution.placement import place
@@ -96,7 +97,8 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
     from myrmidon.knowledge.inputsets import ENGINE_OF_RENDERS, RENDERED_FILES
     from myrmidon.knowledge.stage import MethodStore, TemplateStore, expected_keys, methods_for
 
-    facts = mandate_facts(ctx, held)
+    reading = mandate_facts(ctx, held)
+    facts = reading.value
     ff = facts.get("forcefield")
     templates, methods = TemplateStore.default(), MethodStore.default()
     hamiltonian = methods_for(held, methods, ff.value if ff is not None else None)
@@ -107,12 +109,13 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
         engine = engine_of.get(kind)
         if engine is None:
             return {}, []
-        return expected_keys(held, stage, engine, templates=templates, methods=hamiltonian,
-                             facts=facts)
+        values, notes = expected_keys(held, stage, engine, templates=templates,
+                                      methods=hamiltonian, facts=facts)
+        return values, notes + [f.message for f in reading.findings("system")]
     return expect
 
 
-def mandate_facts(ctx: ToolContext, mandate: mandates.Mandate) -> dict:
+def mandate_facts(ctx: ToolContext, mandate: mandates.Mandate) -> Reading[dict]:
     """The facts the mandate's system files hold: its topology's force field, restraints
     and groups, its index's QM group, its structure's starting state."""
     from myrmidon.engines.facts import data_dir_of, system_facts
@@ -123,7 +126,7 @@ def mandate_facts(ctx: ToolContext, mandate: mandates.Mandate) -> dict:
         if path.is_file():
             files.setdefault(f.kind, path)
     facts = system_facts(files, data_dir_of(ctx.engines))
-    facts.update(manifest_facts(ctx, mandate))
+    facts.value.update(manifest_facts(ctx, mandate))
     return facts
 
 

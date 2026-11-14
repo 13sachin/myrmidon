@@ -38,6 +38,7 @@ class Finding(BaseModel):
     sources: list[str] = Field(default_factory=list)  # where the knowledge comes from
     # parameters any one of which, given, resolves the finding
     needs: list[str] | None = None
+    details: dict = Field(default_factory=dict)  # structured evidence behind the finding
 
     @computed_field
     @property

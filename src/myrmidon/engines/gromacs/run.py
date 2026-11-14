@@ -4,6 +4,7 @@ booked walltime can cover the dynamics or the minimisation it carries."""
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.gromacs.common import run_gmx
+from myrmidon.engines.reading import Reading
 
 _WARNING_BLOCK_RE = re.compile(r"WARNING \d+ \[[^\]]*\]:\s*\n((?:\s{2,}.*\n?)+)")
 _NET_CHARGE_RE = re.compile(r"System has non-zero total charge:\s*(-?[\d.]+)")
@@ -294,10 +296,17 @@ def _sidecar(tpr: Path) -> Path:
 def write_sidecar(tpr: Path, **fields) -> Path:
     """``fields`` written into the run input's sidecar, beside what it already holds."""
     sidecar = _sidecar(tpr)
-    try:
-        held = json.loads(sidecar.read_text())
-    except (OSError, ValueError):
-        held = {}
+    held = {}
+    if sidecar.exists():
+        text = ""
+        try:
+            text = sidecar.read_text()
+            held = json.loads(text)
+            if not isinstance(held, dict):
+                raise ValueError("expected a sidecar object")
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"cannot update {sidecar}: {exc}; existing metadata retained; "
+                             f"first: {text.splitlines()[0] if text else '(unread)'}") from exc
     sidecar.write_text(json.dumps({**held, **fields}, indent=1))
     return sidecar
 
@@ -326,38 +335,64 @@ def compiled_facts(tpr: Path, mdout: Path, structure: Path, mdp: Path | None = N
     return {"sha256": sha256_cached(tpr), **facts}
 
 
-def run_input_held(tpr: Path) -> dict[str, str]:
-    """What the run input's compile stated of it (:func:`compiled_facts`), while the file is
-    the one compiled; empty otherwise."""
+def run_input_held(tpr: Path) -> Reading[dict[str, str]]:
+    """Cached compile facts, retaining unread or stale metadata instead of using it."""
+    reading: Reading[dict[str, str]] = Reading({})
+    side = _sidecar(tpr)
+    if not side.exists():
+        return reading
+    text = ""
     try:
-        held = json.loads(_sidecar(tpr).read_text()).get("run_input", {})
-    except (OSError, ValueError, AttributeError):
-        return {}
-    return held if held.get("sha256") == sha256_cached(tpr) else {}
+        text = side.read_text()
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("expected a sidecar object")
+        if "run_input" not in data:
+            return reading
+        held = data["run_input"]
+        if not isinstance(held, dict):
+            raise ValueError("expected a run_input object")
+        if held.get("sha256") != sha256_cached(tpr):
+            reading.skip("cached run input", json.dumps(held),
+                         "run input changed or cached digest is missing", file=str(side))
+            return reading
+        reading.value = held
+    except (OSError, ValueError) as exc:
+        reading.skip("cached run input", text.splitlines()[0] if text else str(side),
+                     str(exc), file=str(side))
+    return reading
 
 
-def tpr_facts(ctx: ToolContext, tpr) -> dict[str, str]:
-    """What the .tpr says about the run it carries: the facts its compile wrote beside it,
-    while the file is the one compiled and they are all there; else read with
-    ``gmx dump -s``."""
+def tpr_facts(ctx: ToolContext, tpr) -> Reading[dict[str, str]]:
+    """Compile facts or an engine dump, with any failed cache read retained."""
     held = run_input_held(tpr)
-    if all(k in held for k in TPR_FIELDS):
-        return {k: held[k] for k in TPR_FIELDS}
+    if all(k in held.value for k in TPR_FIELDS):
+        return Reading({k: held.value[k] for k in TPR_FIELDS}, held.unread)
     proc = run_gmx(ctx, ["dump", "-s", str(tpr)], cwd=tpr.parent)
-    return dict(_TPR_FIELD_RE.findall(proc.stdout))
+    return Reading(dict(_TPR_FIELD_RE.findall(proc.stdout)), held.unread)
 
 
-def tpr_run_length_ns(ctx: ToolContext, tpr) -> float | None:
-    """Simulated time the .tpr carries (nsteps × dt, minus init-step), read
-    with ``gmx dump -s`` — the number a walltime booking has to be able to cover."""
-    fields = tpr_facts(ctx, tpr)
-    try:
-        nsteps, dt = int(fields["nsteps"]), float(fields["dt"])
-    except (KeyError, ValueError):
-        return None
-    if nsteps < 0:
-        return None  # -1: run until stopped
-    return round(max(0, nsteps - int(fields.get("init-step", 0))) * dt / 1000.0, 6)
+def tpr_run_length_ns(ctx: ToolContext, tpr) -> Reading[float | None]:
+    """Simulated time in ns, retaining unread fields; negative nsteps means unlimited."""
+    facts = tpr_facts(ctx, tpr)
+    fields = facts.value
+    reading: Reading[float | None] = Reading(None, list(facts.unread))
+    invalid = False
+    values = {}
+    for key, convert in (("nsteps", int), ("dt", float), ("init-step", int)):
+        raw = fields.get(key, 0 if key == "init-step" else None)
+        try:
+            value = convert(raw)
+            if not math.isfinite(value):
+                raise ValueError("non-finite value")
+            values[key] = value
+        except (ValueError, TypeError, OverflowError):
+            invalid = True
+            reading.skip("run length", f"{key} = {raw}", "expected a finite numeric value")
+    if not invalid and values["nsteps"] >= 0:
+        reading.value = round(max(0, values["nsteps"] - values["init-step"]) * values["dt"]
+                              / 1000.0, 6)
+    return reading
 
 
 def beside(ctx: ToolContext, run_input: Path) -> Path:
@@ -369,6 +404,17 @@ def beside(ctx: ToolContext, run_input: Path) -> Path:
             else ctx.workspace.stage("run"))
 
 
+def _run_atoms(fields: dict) -> Reading[int | None]:
+    """Atom count used for pricing, retaining unread data instead of a silent fallback."""
+    reading: Reading[int | None] = Reading(None)
+    try:
+        reading.value = int(fields["natoms"])
+    except (KeyError, ValueError, TypeError, OverflowError):
+        reading.skip("run atoms", f"natoms = {fields.get('natoms', 'missing')}",
+                     "expected an integer")
+    return reading
+
+
 def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
                    ) -> tuple[int | None, str]:
     """(minutes, why) the run a .tpr carries needs here: a minimisation's fixed walltime
@@ -377,24 +423,32 @@ def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
     from myrmidon.execution.pace import read_paces, study_paces
     from myrmidon.knowledge.stage import TemplateStore, booked_minutes, walltime
 
-    fields = tpr_facts(ctx, tpr)
+    facts = tpr_facts(ctx, tpr)
+    fields = facts.value
+    cache_why = "; ".join(f.message for f in facts.findings(str(tpr)))
     if fields.get("integrator") in EM_INTEGRATORS:
         fixed = next((t.pricing["walltime_min"] for t in TemplateStore.default().all()
                       if t.engine == "gromacs" and "minimize" in t.kinds
                       and "walltime_min" in t.pricing), None)
         return (booked_minutes(fixed, 0), f"{fixed:g} min, the walltime for a minimisation"
-                ) if fixed else (None, "")
-    ns = ns or tpr_run_length_ns(ctx, tpr)
-    try:
-        atoms = int(fields["natoms"])
-    except (KeyError, ValueError):
-        atoms = None
+                + ("; " + cache_why if cache_why else "")) if fixed else (None, cache_why)
+    length = tpr_run_length_ns(ctx, tpr) if ns is None else Reading(ns, facts.unread)
+    ns = length.value
+    atom_reading = _run_atoms(fields)
+    atoms = atom_reading.value
+    unread = "; ".join(f.message for f in [*length.findings(str(tpr)),
+                                            *atom_reading.findings(str(tpr))])
     if not ns:
-        return None, ""
+        return None, unread
+    paces, pace_findings = study_paces(ctx.workspace)
     minutes, why, measured = walltime(
         ns=ns, atoms=atoms, cores=cores,
-        paces=[*study_paces(ctx.workspace), *read_paces(ctx.config.studies_root)],
+        paces=[*paces, *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute, booking=True)
+    if pace_findings:
+        why += "; " + "; ".join(f.message for f in pace_findings)
+    if unread:
+        why += "; " + unread
     if not measured:  # a floor is no booking: an unmeasured run gets the machine's least
         least = ctx.config.compute.unmeasured_walltime_min
         return (max(booked_minutes(minutes), least),
@@ -418,7 +472,8 @@ def checkpoint_output_names(ctx: ToolContext, cpt) -> list[str]:
     return _CPT_OUTPUT_RE.findall(proc.stdout)
 
 
-def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool) -> dict:
+def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool
+                 ) -> tuple[dict, list[Finding]]:
     """What a classical stage's run reads besides what was prepared: to continue, the checkpoint
     its last run left; a frame batch, the trajectory of the run it starts from, with the
     topology it runs on and the structure it builds each frame from."""
@@ -444,7 +499,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
                 named = stage_parameters(ctx.workspace, mandate, stage)[0]
             if named and kind not in prepared:
                 out[kind] = named
-    return out
+    return out, []
 
 
 def frame_batch(stage) -> bool:
@@ -455,15 +510,35 @@ def frame_batch(stage) -> bool:
         and stage.scan.parameter == "frames")
 
 
-def _frames_in(structure: Path, trajectory: Path) -> int | None:
-    """How many frames a trajectory holds, read against its structure; None when it cannot be
-    read here, which the batch's own read will say."""
+def _frames_in(structure: Path, trajectory: Path) -> Reading[int | None]:
+    """Trajectory frame count and any failure reading it against this structure."""
     import MDAnalysis as mda
 
+    reading: Reading[int | None] = Reading(None)
     try:
-        return len(mda.Universe(str(structure), str(trajectory)).trajectory)
-    except (OSError, ValueError):
-        return None
+        for path in (structure, trajectory):
+            if not path.exists():
+                raise FileNotFoundError(f"input file does not exist: {path}")
+        with mda.Universe(str(structure), str(trajectory)).trajectory as frames:
+            reading.value = len(frames)
+    except (OSError, ValueError) as exc:
+        reading.skip("trajectory frames", f"{structure} + {trajectory}", str(exc))
+    return reading
+
+
+def _minimisation_size(fields: dict) -> Reading[tuple[int, int] | None]:
+    """Steps and atoms used for the minimisation warning, or why they are unknown."""
+    reading: Reading[tuple[int, int] | None] = Reading(None)
+    values = []
+    for key in ("nsteps", "natoms"):
+        try:
+            values.append(int(fields[key]))
+        except (KeyError, ValueError, TypeError, OverflowError):
+            reading.skip("minimisation size", f"{key} = {fields.get(key, 'missing')}",
+                         "expected an integer")
+    if not reading.unread:
+        reading.value = values[0], values[1]
+    return reading
 
 
 def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min: int,
@@ -483,8 +558,11 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             "{trajectory: <path>}")]
     if stage.kind == "minimize" and frame_batch(stage):
         if "structure" in inputs:
-            total = _frames_in(inputs["structure"], inputs["trajectory"])
-            past = [f for f in stage.scan.values if total and not 0 <= int(f) < total]
+            reading = _frames_in(inputs["structure"], inputs["trajectory"])
+            total = reading.value
+            findings.extend(reading.findings(ctx.workspace.relpath(inputs["trajectory"])))
+            past = [f for f in stage.scan.values
+                    if total is not None and not 0 <= int(f) < total]
             if past:
                 findings.append(Precondition(
                     id="STAGE_FRAMES_OUT_OF_RANGE",
@@ -497,7 +575,9 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             message=f"stage {stage.name} has no compiled run input",
             suggestion=f"stage_prepare stage={stage.name}: its structure and topology must be "
             "there for it to compile")]
-    fields = tpr_facts(ctx, tpr)
+    facts = tpr_facts(ctx, tpr)
+    fields = facts.value
+    findings.extend(facts.findings(ctx.workspace.relpath(tpr)))
     if stage.kind == "single_point":
         if fields.get("integrator") == "mimic":
             findings.append(Precondition(
@@ -529,16 +609,18 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
                 suggestion="continue the run from the directory it wrote"))
         return findings
     if fields.get("integrator") in EM_INTEGRATORS:
-        try:
-            steps, atoms = int(fields["nsteps"]), int(fields["natoms"])
-        except (KeyError, ValueError):
-            steps = atoms = 0
-        if steps > 0 and atoms > 0:
-            findings.append(minimisation_warning(steps, atoms, walltime_min, ctx))
+        reading = _minimisation_size(fields)
+        findings.extend(reading.findings(ctx.workspace.relpath(tpr)))
+        if reading.value is not None:
+            steps, atoms = reading.value
+            if steps > 0 and atoms > 0:
+                findings.append(minimisation_warning(steps, atoms, walltime_min, ctx))
     else:
+        findings.extend(_run_atoms(fields).findings(ctx.workspace.relpath(tpr)))
         length = tpr_run_length_ns(ctx, tpr)
-        if length is not None:
-            findings.append(throughput_warning(length, walltime_min, ctx))
+        findings.extend(f for f in length.findings(ctx.workspace.relpath(tpr)) if f not in findings)
+        if length.value is not None:
+            findings.append(throughput_warning(length.value, walltime_min, ctx))
     return findings
 
 
@@ -582,14 +664,19 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         argv = [gmx_bin(ctx), "mdrun", "-s", str(tpr), "-rerun", str(inputs["trajectory"]),
                 "-deffnm", name, "-o", f"{name}.trr", "-e", f"{name}.edr", "-g", f"{name}.log"]
     artifacts = [ArtifactRef.from_path(tpr, "tpr", root=ctx.workspace.root)]
+    findings = []
     if "checkpoint" in inputs:
         extended = fresh_path(run_dir / f"{name}_ext.tpr")
         args = ["convert-tpr", "-s", str(tpr), "-o", str(extended)]
         if request.extend_ps:
             args += ["-extend", str(request.extend_ps)]
         else:  # a run stopped at its walltime goes on to the end its .tpr states
-            args += ["-until", str(_end_ps(ctx, tpr))]
-        held = run_input_held(tpr)
+            end = _end_ps(ctx, tpr)
+            args += ["-until", str(end.value)]
+            findings.extend(end.findings(str(tpr)))
+        cached = run_input_held(tpr)
+        held = cached.value
+        findings.extend(f for f in cached.findings(str(tpr)) if f not in findings)
         converted = run_gmx(ctx, args, cwd=run_dir)
         if converted.returncode != 0 or not extended.exists():
             raise ValueError(f"convert-tpr failed (exit {converted.returncode}): "
@@ -607,11 +694,12 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     spec = JobSpec(argv=argv, cwd=run_dir, stdout=f"{name}.stdout", stderr=f"{name}.stderr",
                    resources=request.resources())
     return StageJob(
-        spec=spec, kind="gromacs", label=f"stage:{name}", artifacts=artifacts,
+        spec=spec, kind="gromacs", label=f"stage:{name}", artifacts=artifacts, findings=findings,
         summary=f"outputs {name}.* in {ctx.workspace.relpath(run_dir)}")
 
 
-def _end_ps(ctx: ToolContext, tpr: Path) -> float:
+def _end_ps(ctx: ToolContext, tpr: Path) -> Reading[float]:
     """The simulated time a .tpr's run ends at."""
-    fields = tpr_facts(ctx, tpr)
-    return int(fields.get("nsteps", 0)) * float(fields.get("dt", 0))
+    facts = tpr_facts(ctx, tpr)
+    return Reading(int(facts.value.get("nsteps", 0)) * float(facts.value.get("dt", 0)),
+                   facts.unread)

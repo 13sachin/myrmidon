@@ -26,3 +26,21 @@ DECISIONS = [
 @pytest.mark.parametrize(("output", "decided"), DECISIONS)
 def test_what_pdb2gmx_decides_by_itself_is_read_from_its_output(output, decided):
     assert pdb2gmx_decisions((GMX / output).read_text()) == decided
+
+
+@pytest.mark.parametrize("box", ["invalid 3 3", "3 3", "", "nan 3 3", "inf 3 3"])
+def test_water_density_retains_unread_box_rows(tmp_path, box):
+    from myrmidon.engines.gromacs.prep import water_density
+
+    path = tmp_path / "system.gro"
+    path.write_text("water\n1\n    1SOL     OW    1   0.100   0.200   0.300\n" + box + "\n")
+    result = water_density(path)
+    assert (result.value[2], [(u.section, u.count) for u in result.unread]) == (
+        None, [("box", 1)])
+
+
+def test_water_density_retains_file_read_failure(tmp_path):
+    from myrmidon.engines.gromacs.prep import water_density
+
+    result = water_density(tmp_path / "missing.gro")
+    assert (result.value[2], result.unread[0].section) == (None, "structure")

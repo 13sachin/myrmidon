@@ -30,3 +30,29 @@ def test_a_simulated_runs_energy_file_is_read_from_what_it_stated(tmp_path, engi
     mark(tmp_path / "md.edr", terms={"Potential": [-1.0, -2.0]}, time_ps=[0.0, 1.0])
     xvg, _ = extract_energy_terms(_gmx(engine), tmp_path / "md.edr", ["potential"], tmp_path)
     assert ('@ s0 legend "Potential"' in xvg.read_text(), engine.calls) == (True, [])
+
+
+def test_atom_count_retains_unread_structure_header(tmp_path):
+    from myrmidon.engines.gromacs.common import _atoms_in
+
+    path = tmp_path / "system.gro"
+    path.write_text("structure\ninvalid\n")
+    result = _atoms_in(path)
+    assert (result.value, result.unread[0].section) == (None, "atom_count")
+
+
+def test_atom_count_reports_unsupported_format(tmp_path):
+    from myrmidon.engines.gromacs.common import _atoms_in
+
+    result = _atoms_in(tmp_path / "system.unknown")
+    assert (result.value, result.unread[0].reason) == (None, "unsupported atom-count format")
+
+
+def test_bonded_structure_keeps_atom_count_failure_without_running_engine(ws_ctx, tmp_path):
+    from myrmidon.engines.gromacs.common import bonded_structure
+
+    path = tmp_path / "system.gro"
+    path.write_text("structure\ninvalid\n")
+    result = bonded_structure(ws_ctx, tmp_path / "run.tpr", path, tmp_path / "bonded.pdb")
+    assert (result.value, result.unread[0].section, ws_ctx.process.calls) == (
+        None, "atom_count", [])

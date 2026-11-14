@@ -157,29 +157,35 @@ def measure_trajectory(ctx: ToolContext, params) -> TrajectoryMetric:
     structure = resolve_in_ws(ctx, params.structure)
     try:
         mda.Universe(str(structure))
-    except Exception:  # noqa: BLE001 — any reader failure is a file it cannot take
-        bonded = _with_bonds(ctx, structure, resolve_in_ws(ctx, params.trajectory),
-                             ctx.workspace.stage("analysis"))
-        if bonded is not None:
-            written = ctx.workspace.relpath(bonded)
+    except Exception as exc:  # noqa: BLE001 — reader failures need the engine fallback.
+        trajectory = resolve_in_ws(ctx, params.trajectory)
+        bonded = _with_bonds(ctx, structure, trajectory, ctx.workspace.stage("analysis"))
+        notes = bonded.findings(str(trajectory))
+        if bonded.value is not None:
+            written = ctx.workspace.relpath(bonded.value)
             found = _analyze(ctx, params.model_copy(update={"structure": written}))
-            found.notes = [Finding(
+            found.notes = [*notes, Finding(
                 id="TRAJECTORY_STRUCTURE_WRITTEN",
                 message=f"{params.structure} cannot be read as a topology here: measured with "
                 f"its atoms and bonds as its engine writes them, {written}"), *found.notes]
             return found
+        return TrajectoryMetric(ok=False, metric=params.metric, notes=notes,
+                                summary=f"the structure could not be read: {exc}")
     return _analyze(ctx, params)
 
 
 def _with_bonds(ctx: ToolContext, run_input, trajectory, stage):
     """The run input's atoms and bonds from the trajectory's first frame, as the engine that
-    reads it writes them; None where no engine can."""
+    reads it writes them, retaining evidence when no engine can."""
     from myrmidon.core.artifacts import fresh_path
+    from myrmidon.engines.reading import Reading
     from myrmidon.engines.registry import adapter_with
 
     engine = adapter_with("bonded_structure")
     if engine is None:
-        return None
+        read = Reading(None)
+        read.skip("bonded_structure", str(run_input), "no engine supports bonded structures")
+        return read
     return engine.bonded_structure(ctx, run_input, trajectory,
                                    fresh_path(stage / f"{run_input.stem}_bonded.pdb"))
 
@@ -431,7 +437,8 @@ def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndar
     from myrmidon.core.artifacts import fresh_path
     from myrmidon.engines.structure import load_residue_map
 
-    res_map = load_residue_map(ctx.workspace.root if ctx.workspace else None)
+    map_read = load_residue_map(ctx.workspace.root if ctx.workspace else None)
+    res_map = map_read.value
     n_frames = stop - start
     counts: dict[int, int] = {}
     min_dists: dict[int, float] = {}
@@ -490,6 +497,7 @@ def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndar
         series_file=ctx.workspace.relpath(out),
         frames=n_frames,
         quantities=Quantity.of("contacting residues", "", value=len(rows)),
+        notes=map_read.findings("residue map"),
         metric="contacts",
         unit="fraction",
         axis="resid",

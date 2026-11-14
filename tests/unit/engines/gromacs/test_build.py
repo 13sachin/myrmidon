@@ -74,13 +74,13 @@ def test_the_salt_added_is_named_as_the_force_fields_ions_name_it(ions, salt):
 
 def test_an_ions_charge_is_its_atoms_rounded(tmp_path):
     (tmp_path / "ions.itp").write_text(_moltype("NA", 1, 1.0) + _moltype("CL", 1, -0.9999))
-    assert ion_charges(tmp_path / "ions.itp") == {"NA": 1, "CL": -1}
+    assert ion_charges(tmp_path / "ions.itp").value == {"NA": 1, "CL": -1}
 
 
 @pytest.mark.parametrize("gro,solvated", [("acetone_equilibrated.gro", True),
                                           ("acetone_alone.gro", False)])
 def test_a_box_is_solvated_when_its_water_is_as_dense_as_a_liquids(gro, solvated):
-    density = water_density(ACETONE / gro)[2]
+    density = water_density(ACETONE / gro).value[2]
     assert (density > SOLVATED_DENSITY) is solvated
 
 
@@ -196,3 +196,33 @@ def test_each_ion_restoration_pass_reads_the_previous_pass_output(restored_ion_c
     assert (compiles[1][compiles[1].index("-c") + 1],
             compiles[1][compiles[1].index("-p") + 1]) == (
                 ions[0][ions[0].index("-o") + 1], ions[0][ions[0].index("-p") + 1])
+
+
+def test_unread_atom_charge_cannot_be_reported_as_a_partial_net_charge(tmp_path):
+    from myrmidon.engines.gromacs.build import _net_charge
+
+    top = tmp_path / "system.top"
+    top.write_text("[ moleculetype ]\nIon 1\n[ atoms ]\n1 X 1 ION X 1 bad 1\n"
+                   "[ system ]\nions\n[ molecules ]\nIon 1\n")
+    result = _net_charge(top, ())
+    assert (result.value, result.unread[0].section) == (None, "atoms")
+
+
+def test_explicit_molecule_charges_do_not_require_forcefield_parameters(tmp_path):
+    from myrmidon.engines.gromacs.build import _net_charge
+
+    top = tmp_path / "system.top"
+    top.write_text('#include "forcefield.itp"\n[ moleculetype ]\nPeptide 3\n'
+                   '[ atoms ]\n1 N 1 GLY N 1 1.0 14\n[ molecules ]\nPeptide 2\n')
+    result = _net_charge(top, ())
+    assert (result.value, result.unread) == (2.0, [])
+
+
+def test_missing_molecule_charges_retain_missing_include_evidence(tmp_path):
+    from myrmidon.engines.gromacs.build import _net_charge
+
+    top = tmp_path / "system.top"
+    top.write_text('#include "peptide.itp"\n[ molecules ]\nPeptide 2\n')
+    result = _net_charge(top, ())
+    assert (result.value, [(u.section, u.first_row) for u in result.unread]) == (
+        None, [("include", "peptide.itp")])

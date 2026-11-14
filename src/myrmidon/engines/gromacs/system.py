@@ -8,7 +8,6 @@ input takes from the system is as traceable as one an input set states.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import math
@@ -21,6 +20,7 @@ from myrmidon.core.manifest import BoxGeometry
 from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, itp_rows, molecule_layout
+from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
 
 #: what a GROMACS system is: its coordinates, its topology and the molecule files it
@@ -210,22 +210,31 @@ def stage_index(system: Path | None, region: Path, output: Path) -> Path:
     return output
 
 
-def qm_group(ndx: Path, name: str | None = None) -> SystemFact | None:
-    """The index group of the QM atoms: `name` when the index holds it, else the one group
-    whose name starts with QM."""
-    groups = [g for g, _ in ndx_groups(ndx.read_text())]
+def qm_group(ndx: Path, name: str | None = None) -> Reading[SystemFact | None]:
+    """The recorded QM group, or the unique group whose name starts with QM."""
+    result = Reading(None)
+    try:
+        groups = [g for g, _ in ndx_groups(ndx.read_text())]
+    except OSError as exc:
+        result.skip("index", str(ndx), str(exc), file=str(ndx))
+        return result
     read = [ndx]
     side = sidecar_path(ndx.parent, ndx.name)
     if side.is_file():
+        raw = ""
         try:
-            identity = json.loads(side.read_text())
+            raw = side.read_text()
+            identity = json.loads(raw)
+            if not isinstance(identity, dict):
+                raise ValueError("group identity must be an object")
             if identity.get("index_sha256") != sha256_file(ndx):
-                return None
+                raise ValueError("stale group identity: index digest does not match")
             recorded = identity.get("qm_group")
             if recorded not in groups:
-                return None
-        except (OSError, ValueError, AttributeError):
-            return None
+                raise ValueError("recorded QM group is absent from index")
+        except (OSError, ValueError) as exc:
+            result.skip("QM group identity", raw, str(exc), file=str(side))
+            return result
         name = recorded
         read.append(side)
     if name and name in groups:
@@ -233,51 +242,67 @@ def qm_group(ndx: Path, name: str | None = None) -> SystemFact | None:
     else:
         qm = [g for g in groups if g.upper().startswith("QM")]
         if len(qm) != 1:
-            return None
+            return result
         chosen = qm[0]
-    return SystemFact(key="QMMM-grps", value=chosen, rule="qm_group", read=[str(p) for p in read],
-                      sha256=_hash(*read))
+    result.value = SystemFact(key="QMMM-grps", value=chosen, rule="qm_group",
+                              read=[str(p) for p in read], sha256=_hash(*read))
+    return result
 
 
-def atom_count(structure: Path) -> SystemFact | None:
-    """The atoms a .gro holds, from its second line: what a run's ranks divide."""
+def atom_count(structure: Path) -> Reading[SystemFact | None]:
+    """The atom count declared on the second GRO line, with unread evidence."""
+    result = Reading(None)
+    row = ""
     try:
         with structure.open() as fh:
             fh.readline()
-            count = int(fh.readline().split()[0])
-    except (OSError, ValueError, IndexError):
-        return None
-    return SystemFact(key="atoms", value=str(count), rule="atoms", read=[str(structure)],
-                      sha256=_hash(structure))
+            row = fh.readline().rstrip("\r\n")
+            count = int(row)
+            if count < 0:
+                raise ValueError("negative atom count")
+    except (OSError, ValueError) as exc:
+        result.skip("GRO atom count", row, str(exc), file=str(structure))
+        return result
+    result.value = SystemFact(key="atoms", value=str(count), rule="atoms",
+                              read=[str(structure)], sha256=_hash(structure))
+    return result
 
 
-def box_geometry(structure: Path) -> BoxGeometry:
+def box_geometry(structure: Path) -> Reading[BoxGeometry]:
     """Read GRO vectors in v1x,v2y,v3z,v1y,v1z,v2x,v2z,v3x,v3y order.
 
     Source: https://manual.gromacs.org/current/reference-manual/file-formats.html#gro
     """
+    result = Reading(BoxGeometry())
+    row = ""
     try:
         lines = structure.read_text().splitlines()
-        count = int(lines[1])
-        fields = [float(v) for v in lines[count + 2].split()]
-        if count < 0 or len(fields) not in (3, 9) or not all(map(math.isfinite, fields)):
-            return BoxGeometry()
+        row = lines[1]
+        count = int(row)
+        if count < 0:
+            raise ValueError("negative atom count")
+        row = lines[count + 2] if len(lines) > count + 2 else ""
+        fields = [float(v) for v in row.split()]
+        if len(fields) not in (3, 9) or not all(map(math.isfinite, fields)):
+            raise ValueError("box requires three or nine finite values")
         if any(v <= 0 for v in fields[:3]):
-            return BoxGeometry()
-    except (OSError, ValueError, IndexError):
-        return BoxGeometry()
+            raise ValueError("box diagonal must be positive")
+    except (OSError, ValueError, IndexError) as exc:
+        result.skip("GRO box", row, str(exc), file=str(structure))
+        return result
     values = fields + [0.0] * (9 - len(fields))
     vectors = [(values[0], values[3], values[4]), (values[5], values[1], values[6]),
                (values[7], values[8], values[2])]
-    lengths = [math.sqrt(sum(v * v for v in row)) for row in vectors]
+    lengths = [math.hypot(*row) for row in vectors]
     shape = "triclinic" if any(values[3:]) else (
         "cubic" if fields[0] == fields[1] == fields[2] else "rectangular")
-    return BoxGeometry(shape=shape, lengths_nm=lengths)
+    result.value = BoxGeometry(shape=shape, lengths_nm=lengths)
+    return result
 
 
 def system_facts(top: Path | None = None, ndx: Path | None = None,
                  structure: Path | None = None, data_dir: Path | None = None,
-                 rules: set[str] | None = None) -> dict[str, SystemFact]:
+                 rules: set[str] | None = None) -> Reading[dict[str, SystemFact]]:
     """Every fact the given files hold, by the engine key it decides (``forcefield`` by its
     own name); ``rules`` keeps only the ones named."""
     def wanted(rule: str) -> bool:
@@ -285,6 +310,7 @@ def system_facts(top: Path | None = None, ndx: Path | None = None,
 
     search = [data_dir] if data_dir is not None else []
     facts: list[SystemFact] = []
+    result = Reading({})
     if top is not None:
         if wanted("forcefield") and (ff := forcefield(top)) is not None:
             facts.append(ff)
@@ -293,23 +319,32 @@ def system_facts(top: Path | None = None, ndx: Path | None = None,
                 top, search, ndx, data_dir / "residuetypes.dat" if data_dir else None))
         if wanted("restraint_defines"):
             facts.append(restraint_defines(top, search))
-    if ndx is not None and wanted("qm_group") and (fact := qm_group(ndx)) is not None:
-        facts.append(fact)
+    if ndx is not None and wanted("qm_group"):
+        read = qm_group(ndx)
+        result.unread.extend(read.unread)
+        if read.value is not None:
+            facts.append(read.value)
     if structure is not None and wanted("starting_state"):
         facts += starting_state(structure)
-    if structure is not None and wanted("atoms") and (fact := atom_count(structure)) is not None:
-        facts.append(fact)
+    if structure is not None and wanted("atoms"):
+        read = atom_count(structure)
+        result.unread.extend(read.unread)
+        if read.value is not None:
+            facts.append(read.value)
     if structure is not None and wanted("box"):
-        box = box_geometry(structure)
+        box_read = box_geometry(structure)
+        result.unread.extend(box_read.unread)
+        box = box_read.value
         facts += [SystemFact(key=key, value=value, rule="box", read=[str(structure)],
                              sha256=_hash(structure)) for key, value in (
             ("box_shape", box.shape),
-            ("box_lengths_nm", " ".join(str(v) for v in box.lengths_nm)))]
-    return {f.key: f for f in facts}
+            ("box_lengths_nm", " ".join(str(v) for v in box.lengths_nm))) if not box_read.unread]
+    result.value = {f.key: f for f in facts}
+    return result
 
 
 def subsystems_of(top: Path, search_dirs: list[Path],
-                  residuetypes: Path | None = None) -> dict[str, dict]:
+                  residuetypes: Path | None = None) -> Reading[dict[str, dict]]:
     """The system's parts as its topology lays them out, by what each molecule type is: the
     protein chains, nucleic acids, the solvent, the ions, the membrane's lipids, each
     cofactor and each other molecule — one ``ligand``, or each by its own name when there
@@ -359,15 +394,25 @@ def _resnames(text: str) -> dict[str, list[str]]:
     return resnames
 
 
-def parts_of_text(text: str, residuetypes: Path | None = None) -> dict[str, dict]:
+def parts_of_text(text: str, residuetypes: Path | None = None) -> Reading[dict[str, dict]]:
     """:func:`subsystems_of` over a topology's text, its includes already in it."""
     layout = molecule_layout(text)
     resnames = _resnames(text)
     charges: dict[str, float] = {}
+    incomplete: set[str] = set()
+    reading = Reading({})
     for mol, section, f in itp_rows(text):
-        if section == "atoms" and mol is not None and len(f) >= 7:
-            with contextlib.suppress(ValueError):
-                charges[mol] = charges.get(mol, 0.0) + float(f[6])
+        if section != "atoms" or mol is None:
+            continue
+        try:
+            charge = float(f[6])
+            total = charges.get(mol, 0.0) + charge
+            if not math.isfinite(total):
+                raise ValueError("nonfinite charge")
+            charges[mol] = total
+        except (ValueError, IndexError):
+            reading.skip("atoms", " ".join(f), "missing or invalid partial charge")
+            incomplete.add(mol)
     kinds = molecule_kinds(text, residuetypes)
     parts: dict[str, dict] = {}
     singles: dict[str, list[tuple[str, int, int | None]]] = {"ligand": [], "cofactor": []}
@@ -381,7 +426,8 @@ def parts_of_text(text: str, residuetypes: Path | None = None) -> dict[str, dict
             names = resnames.get(mol) or [mol]
             part["resnames"] += [r for r in names if r not in part["resnames"]]
         if kind in ("ligand", "cofactor"):
-            known = size is not None and part.get("charge", 0.0) is not None
+            known = (size is not None and mol in charges and mol not in incomplete
+                     and part.get("charge", 0.0) is not None)
             part["charge"] = (round(part.get("charge", 0.0) + charges.get(mol, 0.0) * copies,
                                     3) + 0.0) if known else None
 
@@ -394,7 +440,8 @@ def parts_of_text(text: str, residuetypes: Path | None = None) -> dict[str, dict
     for kind, mols in singles.items():
         for mol, copies, size in mols:
             add(kind if len(mols) == 1 else mol.lower(), kind, mol, copies, size, True)
-    return parts
+    reading.value = parts
+    return reading
 
 
 def local_includes(top: Path, depth: int = 0) -> list[Path]:

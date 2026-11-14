@@ -295,8 +295,11 @@ def _fit_block(root: Path, rnd: FMRound) -> dict:
     if log_ref:
         csv_path = root / Path(log_ref.path).parent / _readers().residuals_file
         if csv_path.exists():
-            d["forces"] = _readers().parse_validation_force_residuals(
+            reading = _readers().parse_validation_force_residuals(
                 csv_path.read_text(errors="replace"))
+            d["forces"] = reading.value
+            d["unread"] = [f.model_dump(mode="json")
+                           for f in reading.findings(str(csv_path.relative_to(root)))]
             if d["forces"]:
                 d["forces"]["file"] = _ref(ArtifactRef.from_path(csv_path, "force_residuals",
                                                                  root=root))
@@ -348,7 +351,9 @@ def _parameters_block(root: Path, rnd: FMRound) -> list[dict]:
             entry["note"] = "fitted file missing from disk"
             out.append(entry)
             continue
-        entry["unphysical"] = _readers().unphysical_force_constants(fitted_text)
+        unphysical = _readers().unphysical_force_constants(fitted_text)
+        entry["unphysical"] = unphysical.value
+        entry["unread"] = [f.model_dump(mode="json") for f in unphysical.findings(a.path)]
         orig = pairs.get(a.path)
         orig_text = _read(root, orig)
         if orig_text is None:
@@ -360,10 +365,18 @@ def _parameters_block(root: Path, rnd: FMRound) -> list[dict]:
         read = _readers()
         atoms_before = read.parse_itp_atoms(orig_text)
         atoms_after = read.parse_itp_atoms(fitted_text)
-        entry["charges"] = charge_diff(atoms_before, atoms_after)
-        entry["bonded"] = bonded_diff(read.parse_itp_bonded(orig_text),
-                                      read.parse_itp_bonded(fitted_text),
-                                      atoms_after, floor_fraction=floor)
+        bonds_before = read.parse_itp_bonded(orig_text)
+        bonds_after = read.parse_itp_bonded(fitted_text)
+        entry["unread"] += [f.model_dump(mode="json")
+                            for parsed, path in ((atoms_before, orig), (atoms_after, a.path),
+                                                 (bonds_before, orig), (bonds_after, a.path))
+                            for f in parsed.findings(path)]
+        if entry["unread"]:
+            entry["note"] = "parameter comparison is incomplete: unread topology rows"
+        else:
+            entry["charges"] = charge_diff(atoms_before.value, atoms_after.value)
+            entry["bonded"] = bonded_diff(bonds_before.value, bonds_after.value,
+                                          atoms_after.value, floor_fraction=floor)
         out.append(entry)
     return out
 
@@ -605,6 +618,7 @@ def render_fit_report(data: dict, max_rows: int = 40) -> str:
         if f.get("log_ends_with"):
             L += ["", "fm.log ends with:", "", "```", *f["log_ends_with"], "```"]
         L.append("")
+        L += [f"> {finding['message']}" for finding in f.get("unread", [])]
         fo = f.get("forces") or {}
         if fo:
             L += [f"### Held-out force error ({fo['n_frames']} validation frames, "
@@ -635,10 +649,11 @@ def render_fit_report(data: dict, max_rows: int = 40) -> str:
             L += [f"### Parameters: `{fitted}` ({entry['fitted']['sha256'][:12]})", ""]
             if entry.get("note"):
                 L += [f"> {entry['note']}", ""]
+            L += [f"> {finding['message']}" for finding in entry.get("unread", [])]
             if entry.get("unphysical"):
                 L += [f"> **{len(entry['unphysical'])} unphysical bonded term(s)** (k ≤ 0): "
                       + "; ".join(entry["unphysical"][:5]), ""]
-            if not entry.get("original"):
+            if not entry.get("original") or entry.get("unread"):
                 continue
             L.append(f"original: `{entry['original']['path']}` "
                      f"({entry['original']['sha256'][:12]})")

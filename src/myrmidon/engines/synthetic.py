@@ -24,5 +24,7 @@ def written(path: Path) -> dict | None:
     try:
         held = json.loads(sidecar(Path(path)).read_text())
     except (OSError, ValueError):
+        # No data lost: Marker probe distinguishes synthetic files from engine files; no scientific
+        # parser.
         return None
     return held if isinstance(held, dict) and held.get("synthetic") else None

@@ -99,6 +99,8 @@ def _after(block: str, keyword: str) -> list[float] | None:
             try:
                 return [float(x) for x in lines[i + 1].split()]
             except ValueError:
+                # No data lost: Synthetic fixture writer input probe, not a scientific engine
+                # reader.
                 return None
     return None
 
@@ -196,6 +198,7 @@ def _numbers(line: str) -> bool:
     try:
         [float(x) for x in line.split()]
     except ValueError:
+        # No data lost: Syntactic predicate for synthetic output; false is its complete answer.
         return False
     return True
 

@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from myrmidon.core.mandate import (
     Mandate,
@@ -881,6 +881,13 @@ class Pace(BaseModel):
     s_per_step: float | None = None
     cutoff_ry: float | None = None  # a QM step's plane-wave cutoff
     where: str = ""  # the study and the run it was measured on
+    findings: list[Finding] = Field(default_factory=list)
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def _read_findings(cls, value):
+        return [Finding.read(f) for f in value] if isinstance(value, list) else value
+
 
 
 #: how much longer than the measured pace a booking allows
@@ -977,7 +984,8 @@ def qm_walltime(*, steps: int, qm_atoms: int | None, cutoff_ry: float | None, co
         return steps * seconds / 60 * MARGIN, f"{steps} steps; {why}"
     return (steps * seconds / 60 * MARGIN,
             f"{steps} steps at {seconds:.3g} s/step, measured on {qm_atoms} QM atoms at "
-            f"{cutoff_ry} Ry ({pace.where})")
+            f"{cutoff_ry} Ry ({pace.where})"
+            + ("; " + "; ".join(f.message for f in pace.findings) if pace.findings else ""))
 
 
 def booked_minutes(minutes: float, start: float = 2.0) -> int:
@@ -1034,6 +1042,8 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
         else:
             minutes = steps * seconds / 60 * margin
             price.basis = f"{steps} steps at {seconds:.3g} s/step ({pace.where})"
+            if pace.findings:
+                price.basis += "; " + "; ".join(f.message for f in pace.findings)
             price.measured = True
     else:
         price.basis = "unpriced: no template prices this stage"

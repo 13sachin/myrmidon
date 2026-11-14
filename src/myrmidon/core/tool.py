@@ -411,10 +411,11 @@ class ToolRegistry:
         if obs.ok and spec.contract is not None and ctx.workspace is not None:
             # the tool held to its contract: a kind it declared it would write under
             # these inputs and did not record is said, never passed over
-            obs.findings = [*obs.findings, *(
+            missing, read_findings = check_outputs(spec.contract, ctx, dumped, obs.artifacts)
+            obs.findings = [*obs.findings, *read_findings, *(
                 Finding(id="CONTRACT_OUTPUT_MISSING",
                         message=f"{name}: {note}")
-                for note in check_outputs(spec.contract, ctx, dumped, obs.artifacts))]
+                for note in missing)]
         self._record(
             ctx, spec, dumped, obs, approved_ids, inputs,
             duration_s=duration, kind="gate_refused" if obs.failure == "gate_refused"

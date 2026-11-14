@@ -57,7 +57,7 @@ def test_parse_validation_force_residuals():
         "9,2,O1,o,ACT,1,O,0,0,0,1,2,2,2\n"
         "9,3,H1,hc,ACT,1,H,0,2,0,0,2,2,2\n"
     )
-    f = parse_validation_force_residuals(text)
+    f = parse_validation_force_residuals(text).value
     assert f["n_frames"] == 2 and f["n_atoms"] == 3 and f["n_samples"] == 6
     # |res|^2 per sample: 25,1,0,0,1,4 -> rmse sqrt(31/6); ref |.|^2 = 12 every sample
     assert f["rmse"] == pytest.approx((31 / 6) ** 0.5, abs=1e-4)
@@ -70,16 +70,17 @@ def test_parse_validation_force_residuals():
     assert f["worst_atoms"][0]["name"] == "C1" and f["outliers"] == []
     # one atom far above the rest is an outlier
     text2 = text.replace("3,1,C1,c,ACT,1,C,0,3,4,0", "3,1,C1,c,ACT,1,C,0,30,40,0")
-    f2 = parse_validation_force_residuals(text2)
+    f2 = parse_validation_force_residuals(text2).value
     assert [a["name"] for a in f2["outliers"]] == ["C1"]
-    assert parse_validation_force_residuals("frame_index,gmx_id\n") == {}
+    assert parse_validation_force_residuals("frame_index,gmx_id\n").value == {}
 
 
 def test_parse_real_validation_force_residuals():
     """Fixture written by mimicpy's own compute_validation_sdf on the acetone QM region
     (synthetic frames, real writer); the per-type RMSE it logged alongside:
     o 647.50, hc 517.06, c 415.54, c3 347.06 (Hartree/Bohr; synthetic magnitudes)."""
-    f = parse_validation_force_residuals((FIXTURES / "validation_force_residuals.csv").read_text())
+    f = parse_validation_force_residuals(
+        (FIXTURES / "validation_force_residuals.csv").read_text()).value
     assert f["n_frames"] == 2 and f["n_atoms"] == 10 and f["n_samples"] == 20
     by = {t["type"]: t for t in f["by_type"]}
     assert set(by) == {"c", "o", "hc", "c3"}
@@ -134,9 +135,54 @@ PLAUSIBILITY = [
                          ids=[f"{i}-{'+'.join(sorted(c[2])) or 'clean'}"
                               for i, c in enumerate(PLAUSIBILITY)])
 def test_a_fitted_parameter_that_is_not_chemistry_is_a_finding(fitted, original, findings):
-    assert set(implausible_parameters(fitted, original)) == findings
+    assert set(implausible_parameters(fitted, original).value) == findings
 
 
 @pytest.mark.parametrize("finding", sorted({f for _, _, found in PLAUSIBILITY for f in found}))
 def test_every_parameter_finding_has_its_explanation(finding):
     assert finding in PARAMETER_FINDINGS
+
+
+def test_parameter_checks_report_unread_charge_rows():
+    from myrmidon.engines.mimic.fm import implausible_parameters
+
+    result = implausible_parameters(
+        "[ moleculetype ]\nPeptide 3\n[ atoms ]\n1 N 1 GLY N 1 bad 14\n")
+    assert result.unread[0].section == "atoms"
+
+
+@pytest.mark.parametrize("row", [
+    "0,1,bad,0,0,1,0,0", "0,1,0,0,0,1", "0,invalid,0,0,0,1,0,0",
+])
+def test_force_residual_reader_reports_unread_samples(row):
+    text = "frame_index,gmx_id,res_x,res_y,res_z,ref_x,ref_y,ref_z\n" + row + "\n"
+    result = parse_validation_force_residuals(text)
+    assert (result.value, [(u.section, u.count) for u in result.unread]) == (
+        {}, [("force_residuals", 1)])
+
+
+@pytest.mark.parametrize("stride", ["[0,10,bad]", "[0,10,0]", "[0,10]"])
+def test_unread_fit_stride_is_visible_in_rendered_findings(stride):
+    from myrmidon.core.observation import Observation, model_view
+    from myrmidon.engines.mimic.fit_adapter import _stage_text
+    from myrmidon.engines.mimic.fm import stride_count
+    from myrmidon.engines.registry import StageRender
+
+    reading = stride_count({"stride": stride})
+    assert reading.value is None
+    assert reading.unread[0].section == "stride"
+    assert reading.unread[0].first_row == stride
+    rendered = _stage_text(StageRender(None, {"stride": stride}, {}, []))
+    view = model_view(Observation(ok=True, summary="rendered", findings=rendered.findings))
+    assert view["findings"][0]["details"]["first_row"] == stride
+    assert view["findings"][0]["id"] == "READER_DATA_UNREAD"
+
+
+def test_missing_and_empty_fit_strides_are_distinct_from_unread():
+    from myrmidon.engines.mimic.fm import stride_count
+
+    missing = stride_count({})
+    assert missing.value is None and not missing.unread
+    empty = stride_count({"stride": "[0,0,1]"})
+    assert empty.value == 0 and not empty.unread
+    assert stride_count({"stride": "[0,10,2]"}).value == 5

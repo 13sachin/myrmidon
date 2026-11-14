@@ -102,7 +102,8 @@ def _system(tmp_path, gro):
     (tmp_path / "topol.top").write_text(COMPLEX_TOP)
     shutil.copytree(FIXTURES / "acetone" / "amber03.ff", tmp_path / "amber03.ff")
     (tmp_path / "conf.gro").write_text(gro)
-    return system_facts({"topology": tmp_path / "topol.top", "structure": tmp_path / "conf.gro"})
+    return system_facts({"topology": tmp_path / "topol.top",
+                         "structure": tmp_path / "conf.gro"}).value
 
 
 # (the structure the stage starts from, the stage, what its file holds): production continues
@@ -302,7 +303,7 @@ def test_a_stage_held_at_one_temperature_is_not_ramped():
 
 
 #: the real step lines of a CPMD log: 15.27 s and 14.46 s
-SECONDS = seconds_per_step((FIXTURES / "cpmd" / "nose_steps.out").read_text())
+SECONDS = seconds_per_step((FIXTURES / "cpmd" / "nose_steps.out").read_text()).value
 
 # (the paces measured here, whether the price is measured, the walltime booked on 48 cores):
 # unmeasured, the machine's reference step of this region, 3.2 s on 5 cores, scaled to the

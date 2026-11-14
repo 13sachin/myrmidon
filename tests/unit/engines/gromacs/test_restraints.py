@@ -100,3 +100,30 @@ def test_the_compiled_restraints_are_held_to_the_atoms_asked(held, asked, verdic
     record, refused = preprocessed_check(text, manifest, asked)
     assert (record["layout"], record["restraints"], bool(refused)) == (
         "verified", verdict, verdict != "exact")
+
+
+def test_unread_restraint_constant_retains_its_row():
+    from myrmidon.engines.gromacs.restraints import _constant
+
+    result = _constant([["1", "invalid", "invalid", "invalid"]])
+    assert (result.value, [(u.section, u.count, u.first_row) for u in result.unread]) == (
+        None, [("position_restraints", 1, "1 invalid invalid invalid")])
+
+
+def test_restraint_plan_reports_unread_constants_for_requested_atoms():
+    manifest = _restrained_manifest()
+    manifest.capabilities["gromacs:define:POSRES"].coverage[0].parameters = [
+        ["1", "invalid", "invalid", "invalid"]]
+    result = restraint_plan(manifest, [("protein", {1, 2, 3}, {1, 2, 3, 4}, None)])
+    assert [(f.id, f.details["section"]) for f in result.findings] == [
+        ("READER_DATA_UNREAD", "position_restraints (POSRES)")]
+
+
+def test_unread_unused_switch_does_not_prevent_a_valid_restraint_plan():
+    manifest = _restrained_manifest()
+    manifest.capabilities["gromacs:define:OTHER"] = manifest.capabilities[
+        "gromacs:define:POSRES"].model_copy(deep=True)
+    manifest.capabilities["gromacs:define:OTHER"].coverage[0].parameters = [
+        ["1", "invalid", "invalid", "invalid"]]
+    result = restraint_plan(manifest, [("protein", {1, 2, 3}, {1, 2, 3, 4}, 1000)])
+    assert (result.defines, result.why) == (["POSRES"], "")

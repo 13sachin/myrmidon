@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from myrmidon.core.manifest import Manifest
+from myrmidon.core.validation import Finding
 from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
+from myrmidon.engines.reading import Reading
 
 #: the switch a generated restraint include is guarded by
 GENERATED = "MYRMIDON_POSRES"
@@ -45,6 +47,7 @@ class RestraintPlan:
     generate: dict[str, list[tuple[int, list[str]]]] = field(default_factory=dict)
     atoms: set[int] = field(default_factory=set)
     why: str = ""
+    findings: list[Finding] = field(default_factory=list)
 
     @property
     def define(self) -> str:
@@ -92,19 +95,26 @@ def _labels(manifest: Manifest, atoms: set[int], at_most: int = 4) -> str:
                                          if len(words) > at_most else "")
 
 
-def _constant(params: list[list[str]]) -> float | None:
-    """The one isotropic force constant every row applies (``1 1000 1000 1000``); None when
-    they differ or there are none."""
-    found = {tuple(p) for p in params}
-    if len(found) != 1:
-        return None
-    (row,) = found
-    if len(row) == 4 and row[0] == "1" and len(set(row[1:])) == 1:
+def _constant(params: list[list[str]]) -> Reading[float | None]:
+    """The one isotropic force constant, or None for absent/differing valid rows."""
+    read = Reading(None)
+    values = []
+    for row in params:
+        # Other restraint functions do not state the isotropic constant sought here.
+        if not row or row[0] != "1":
+            continue
+        if len(row) != 4:
+            read.skip("position_restraints", " ".join(row), "missing force constant fields")
+            continue
         try:
-            return float(row[1])
+            values.append(tuple(float(v) for v in row[1:]))
         except ValueError:
-            return None
-    return None
+            read.skip("position_restraints", " ".join(row), "invalid force constant")
+    if not read.unread and len(values) == len(params) and values and len(set(values)) == 1:
+        row = values[0]
+        if len(set(row)) == 1:
+            read.value = row[0]
+    return read
 
 
 def _disjoint(candidates: list[str], switches: dict, taken: set[int]) -> list[str]:
@@ -148,10 +158,20 @@ def restraint_plan(manifest: Manifest,
                             f"constants, {stated[a]:g} and {k:g} kJ/mol/nm²")
                 return plan
 
+    constants = {d: _constant(params) for d, (_, params) in switches.items()}
+    source = next((f.path for f in manifest.files if f.role == "topology"), "system manifest")
+    for d, reading in constants.items():
+        if switches[d][0] & wanted:
+            plan.findings.extend(replace(u, section=f"{u.section} ({d})").finding(source)
+                                 for u in reading.unread)
+    if any(constants[d].unread for d in plan.defines):
+        plan.why = "; ".join(f.message for f in plan.findings)
+        return plan
+
     def fits(d: str) -> bool:
-        atoms, params = switches[d]
-        own = _constant(params)
-        return bool(atoms) and atoms <= wanted and all(
+        atoms, _ = switches[d]
+        own = constants[d].value
+        return not constants[d].unread and bool(atoms) and atoms <= wanted and all(
             stated.get(a, own) == own for a in atoms)
 
     plan.defines += _disjoint([d for d in switches if d not in plan.defines and fits(d)],
@@ -162,9 +182,17 @@ def restraint_plan(manifest: Manifest,
         return plan
     beside = [f"{d} would also hold {_labels(manifest, atoms - wanted)}"
               for d, (atoms, _) in switches.items() if atoms & missing and atoms - wanted]
-    agreed = _constant([p for d in plan.defines for p in switches[d][1]]
-                       or [p for _, ps in switches.values() for p in ps])
-    rows, why = _generated(manifest, missing, {a: stated.get(a, agreed) for a in missing})
+    basis = plan.defines or list(switches)
+    agreed = _constant([p for d in basis for p in switches[d][1]])
+    if agreed.unread and any(a not in stated for a in missing):
+        for d in basis:
+            if not switches[d][0] & wanted:
+                plan.findings.extend(
+                    replace(u, section=f"{u.section} ({d})").finding(source)
+                    for u in constants[d].unread)
+        plan.why = "; ".join(f.message for f in plan.findings)
+        return plan
+    rows, why = _generated(manifest, missing, {a: stated.get(a, agreed.value) for a in missing})
     if rows is None:
         plan.why = (f"no restraint switch holds {len(missing)} of the {len(wanted)} atoms asked "
                     f"({_labels(manifest, missing)})" + ("; " + "; ".join(beside) if beside
@@ -297,7 +325,10 @@ def preprocessed_check(text: str, manifest: Manifest, restrained: set[int] | Non
     refused: list[str] = []
     seq = [m for m, copies, _ in molecule_layout(text) for _ in range(copies)]
     want = [c.molecule for c in manifest.components for _ in range(c.copies)]
-    templates = read_templates(text)
+    reading = read_templates(text)
+    templates = reading.value
+    record["unread"] = [f.model_dump(mode="json") for f in reading.findings("preprocessed")]
+    refused += [f.message for f in reading.findings("preprocessed")]
     names = {m: [a.name for a in t] for m, t in templates.items()}
     if seq != want or any(names.get(m) != [a.name for a in manifest.templates.get(m, [])]
                           for m in set(want)):

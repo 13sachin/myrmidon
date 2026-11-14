@@ -20,15 +20,15 @@ def files(tmp_path):
                                        ("cell_bohr", "20.0 21.0 22.0"), ("cutoff_ry", "70.0"),
                                        ("&SYSTEM/CHARGE", "0")])
 def test_a_systems_facts_are_read_by_the_engine_each_file_belongs_to(files, key, value):
-    assert system_facts(files)[key].value == value
+    assert system_facts(files).value[key].value == value
 
 
 def test_a_qm_regions_atoms_are_a_fact_of_its_input(files):
-    assert "1.0 2.0 3.0" in system_facts(files)["&ATOMS"].value
+    assert "1.0 2.0 3.0" in system_facts(files).value["&ATOMS"].value
 
 
 def test_the_facts_asked_by_rule_are_those_alone(files):
-    assert set(system_facts({"cpmd_input": files["cpmd_input"]}, rules={"qm_size"})) == {
+    assert set(system_facts({"cpmd_input": files["cpmd_input"]}, rules={"qm_size"}).value) == {
         "qm_atoms", "cell_bohr", "cutoff_ry"}
 
 
@@ -60,3 +60,72 @@ def test_a_logs_statement_counts_the_steps_it_is_over(ws_ctx):
     found = log_statement(ws_ctx, log, "thermodynamics",
                           ADAPTER.observable_reader("thermodynamics"))
     assert found.frames == len(parse_cpmd_series(log.read_text()))
+
+
+def test_system_fact_aggregation_keeps_reader_evidence(monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.engines import facts
+    from myrmidon.engines.reading import Reading
+
+    reading = Reading({})
+    reading.skip("CELL", "bad", "invalid cell", file="run.inp")
+    monkeypatch.setattr(facts, "adapters_reading", lambda files: [
+        SimpleNamespace(system_facts=lambda *args: reading)])
+    result = facts.system_facts({})
+    assert result.value == {}
+    assert result.findings("system")[0].details["file"] == "run.inp"
+
+
+def test_unread_qm_cell_reaches_system_and_layout_readings(files):
+    from myrmidon.core.observation import Observation, model_view
+    from myrmidon.engines.mimic.layout import layout_facts
+
+    source = files["cpmd_input"]
+    source.write_text(CPMD_INPUT.replace("20.0 21.0 22.0", "bad 21.0 22.0"))
+    for reading in (system_facts(files), layout_facts(files)):
+        assert "cell_bohr" not in reading.value
+        shown = model_view(Observation(
+            ok=True, summary="read", findings=reading.findings("system")))
+        assert shown["findings"][0]["details"]["file"] == str(source)
+        assert shown["findings"][0]["details"]["section"] == "&SYSTEM/CELL"
+
+
+def test_unread_dipole_reaches_observable_notes_and_report_values(ws_ctx):
+    import shutil
+    from pathlib import Path
+
+    from myrmidon.engines.facts import dipole_values, log_statement
+    from myrmidon.engines.mimic.adapter import ADAPTER
+
+    log = ws_ctx.workspace.stage("run") / "cpmd.out"
+    shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
+    dipole = log.parent / "DIPOLE"
+    dipole.write_text("bad row\n")
+    stated = log_statement(ws_ctx, log, "dipole", ADAPTER.observable_reader("dipole"))
+    assert not stated.ok
+    assert any(f.details.get("file") == str(dipole) for f in stated.notes)
+    read, source = dipole_values(log)
+    assert read.value == []
+    assert source == dipole
+    assert read.unread[0].first_row == "bad row"
+
+
+def test_unread_averages_survive_diagnosis_and_report_extraction(ws_ctx, monkeypatch):
+    from myrmidon.engines.facts import log_statement
+    from myrmidon.orchestration import report
+
+    log = ws_ctx.workspace.stage("run") / "md.log"
+    log.write_text("GROMACS - gmx mdrun\nFinished mdrun on rank 0\n"
+                   "A V E R A G E S\nEnergies (kJ/mol)\n"
+                   f"{'Temperature':>15}{'Pressure':>15}\n"
+                   f"{'300':>15}{'bad':>15}\n\n")
+    stated = log_statement(ws_ctx, log, "thermodynamics", None)
+    assert stated.ok
+    assert len(stated.notes) == 1
+    assert stated.notes[0].details["file"] == str(log)
+    monkeypatch.setattr(report, "engine_log", lambda rec: log)
+    read = report.run_values_of(ws_ctx.workspace, "run", None, "event")
+    assert read.value
+    assert read.unread[0].file == str(log)
+    assert "bad" in read.unread[0].first_row

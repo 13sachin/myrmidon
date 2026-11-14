@@ -151,6 +151,7 @@ def same_defaults(a: list[str], b: list[str]) -> bool:
             and all(math.isclose(float(x), float(y), abs_tol=1e-3) for x, y in
                     zip(a[3:5], b[3:5], strict=True))
     except ValueError:
+        # No data lost: Text fallback compares full convention fields.
         return a[:5] == b[:5]
 
 
@@ -160,6 +161,7 @@ def _same_type(a: list[str], b: list[str]) -> bool:
         return all(math.isclose(float(x), float(y), rel_tol=1e-4, abs_tol=1e-9)
                    for x, y in zip(a[-2:], b[-2:], strict=True))
     except ValueError:
+        # No data lost: Text fallback compares complete parameter fields.
         return a[-2:] == b[-2:]
 
 
@@ -169,7 +171,10 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     component placed in order: ``<prefix>.gro`` and ``<prefix>.top`` in ``stage``, beside
     each component's molecule, restraints and the atom types they bring."""
     host_text, _ = expanded_topology(host_top, search)
-    taken = set(parse_itp_atoms(host_text)) | {
+    host_read = parse_itp_atoms(host_text)
+    if host_read.unread:
+        return Refusal("the host topology has unread atoms", host_read.findings(str(host_top)))
+    taken = set(host_read.value) | {
         f[0] for _, s, f in itp_rows(host_text) if s == "moleculetype" and f}
     ff_types = {f[0]: f for _, s, f in itp_rows(host_text) if s == "atomtypes"}
     ff_defaults = defaults_of(host_text)
@@ -187,7 +192,11 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 f"{c.itp.name} ({c.label}) carries a [ defaults ] section, which only the "
                 "force field states once; give the molecule's .itp, not a whole topology",
                 [c.label])])
-        molecules = parse_itp_atoms(itp_text)
+        molecule_read = parse_itp_atoms(itp_text)
+        if molecule_read.unread:
+            return Refusal("the component topology has unread atoms",
+                           molecule_read.findings(str(c.itp)))
+        molecules = molecule_read.value
         if len(molecules) != 1:
             return Refusal(f"{c.itp.name} defines {len(molecules)} molecules", [itp_block(
                 "COMPLEX_LIGAND_NOT_ONE_MOLECULE",
@@ -293,8 +302,11 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                               *merged, box]) + "\n")
 
     written, unresolved = expanded_topology(top, search)
+    written_read = parse_itp_atoms(written)
+    if written_read.unread:
+        return Refusal("the assembled topology has unread atoms", written_read.findings(str(top)))
     charges = {m: sum(a["charge"] for a in atoms)
-               for m, atoms in parse_itp_atoms(written).items()}
+               for m, atoms in written_read.value.items()}
     layout = molecule_layout(written)
     net = (round(sum(n * charges[m] for m, n, _ in layout), 4)
            if all(m in charges for m, _, _ in layout) else None)

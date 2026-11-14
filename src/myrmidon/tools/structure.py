@@ -76,7 +76,8 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
     path.write_bytes(resp.content)
     fetched = [ArtifactRef.from_path(path, "structure", root=ctx.workspace.root)]
     try:
-        atoms, deposit = read_structure_atoms(path)
+        reading = read_structure_atoms(path)
+        atoms, deposit = reading.value
     except ImportError:
         return refused([selection_finding("STRUCTURE_READER_MISSING", _NO_GEMMI,
                                           "install it", [])],
@@ -93,6 +94,7 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
         + (f", crystallised at pH {deposit.experimental_ph:g}"
            if deposit.experimental_ph is not None else ""),
         source=f"rcsb:{pdb_id}", artifacts=fetched, n_atoms=len(atoms), chains=chains,
+        findings=reading.findings(str(path)),
         het_residues=hets, system_profile=profile.model_dump(exclude_defaults=True))
 
 
@@ -167,14 +169,20 @@ def _relabel(label: str, chains: dict[str, str]) -> str:
 def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observation:
     source = resolve_in_ws(ctx, params.structure)
 
+    read_findings: list[Finding] = []
+
     def refuse(summary: str, finding: Finding) -> Observation:
-        return refused([finding], summary=summary)
+        return refused([finding, *read_findings], summary=summary)
 
     try:
-        raw, deposit = read_structure_atoms(source)
+        reading = read_structure_atoms(source)
+        raw, deposit = reading.value
+        read_findings = reading.findings(str(source))
     except ImportError:
         return refuse(f"{params.structure} is mmCIF", selection_finding(
             "STRUCTURE_READER_MISSING", _NO_GEMMI, "install it, or give the entry as .pdb", []))
+    if any(u.section in ("ATOM", "HETATM") for u in reading.unread):
+        return refused(read_findings, summary="structure atom records could not all be read")
     atoms, n_alt, lacking = resolve_altlocs(raw, params.altloc)
     if lacking:
         return refuse(
@@ -316,7 +324,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
         + (f"; built {sum(map(len, built.values()))} missing heavy atoms in "
            f"{', '.join(built)}" if built else ""),
         artifacts=artifacts,
-        findings=advisory,
+        findings=[*read_findings, *advisory],
         chains=params.chains,
         chain_ids={k: v for k, v in chain_ids.items() if k != v},
         protein_atoms=len(polymer) + len(hetero),
@@ -345,7 +353,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
 def _ligand_findings(ligands: list[dict]) -> list[Finding]:
     """What a ligand copy as deposited says before it is parametrised: fewer heavy atoms than
     the dictionary's molecule, and no hydrogens."""
-    out = []
+    out = [Finding.read(f) for lig in ligands for f in lig.get("findings", [])]
     partial = [f"{lig['label']} ({lig['heavy_atoms']} of {lig['ccd_heavy_atoms']})"
                for lig in ligands if lig["ccd_heavy_atoms"] > lig["heavy_atoms"]]
     if partial:

@@ -277,3 +277,20 @@ def test_a_property_measured_over_no_file_is_told_which_to_name():
     obs = observable_measure(None, MeasureParams(property="energy_terms"))
     named = set(re.findall(r"\w+", obs.error.hint)) & set(MeasureParams.model_fields)
     assert (obs.error.code, named) == ("MEASURE_FILES_UNNAMED", {"edr", "stage"})
+
+
+def test_unread_structure_count_is_exposed_on_measurement_refusal(ws_ctx):
+    from types import SimpleNamespace
+
+    from myrmidon.tools.measure import MeasureParams, _held_to, _refused, observable_measure
+
+    path = ws_ctx.workspace.stage("input") / "broken.gro"
+    path.write_text("structure\ninvalid\n")
+    mismatch, findings = _held_to(ws_ctx, "01_input/broken.gro", SimpleNamespace(n_atoms=3))
+    assert not mismatch
+    assert findings[0].details["file"] == str(path)
+    params = _refused(MeasureParams(), "MEASURE_STRUCTURE_UNREAD", "atom count not read")
+    params._said = findings
+    obs = observable_measure(ws_ctx, params)
+    assert not obs.ok
+    assert obs.model_dump()["findings"][0]["details"]["first_row"] == "invalid"

@@ -25,3 +25,44 @@ def test_the_reference_forces_a_run_wrote_are_read_without_their_sidecars(tmp_pa
     for name in ("FMTRAJECTORY.json", "FMTRAJECTORY.json.myrmidon.json", "cpmd.out"):
         (tmp_path / name).write_text("{}")
     assert [p.name for p in force_references(tmp_path)] == ["FMTRAJECTORY.json"]
+
+
+def test_timing_reader_keeps_valid_steps_and_unread_rows():
+    from myrmidon.engines.mimic.diagnostics import seconds_per_step
+
+    reading = seconds_per_step("1 300.0 -10.0 -9.0 0.0 bad\n2 300.0 -10.0 -9.0 0.0 2.0")
+    assert reading.value == 2.0
+    assert reading.unread[0].section == "MD step timing"
+    assert reading.unread[0].first_row.endswith("bad")
+    assert seconds_per_step("").value is None
+    assert not seconds_per_step("").unread
+
+
+@pytest.mark.parametrize("bad", ["broken", "1 2 3", "1 0 0 0 nan 0 0"])
+def test_dipole_statistics_keep_valid_rows_and_explain_omissions(bad):
+    from myrmidon.engines.mimic.diagnostics import dipole_facts
+
+    read = dipole_facts("VOLUME(OMEGA IN BOHR^3): 10", "1 0 0 0 1 0 0\n" + bad,
+                        source="DIPOLE", log_source="cpmd.out")
+    assert read.value["dipole_steps"] == 1
+    assert read.value["dipole_debye_mean"] == pytest.approx(25.41746)
+    assert read.unread[0].first_row == bad
+    assert read.findings("input")[0].details["file"] == "DIPOLE"
+
+
+@pytest.mark.parametrize("volume", ["bad", "nan", "-1", "0"])
+def test_unread_dipole_volume_produces_no_statistics(volume):
+    from myrmidon.engines.mimic.diagnostics import dipole_facts
+
+    read = dipole_facts(f"VOLUME(OMEGA IN BOHR^3): {volume}", "1 0 0 0 1 0 0",
+                        log_source="cpmd.out")
+    assert read.value == {}
+    assert read.findings("input")[0].details["file"] == "cpmd.out"
+
+
+def test_empty_dipole_is_distinct_from_unread_rows():
+    from myrmidon.engines.mimic.diagnostics import dipole_facts
+
+    read = dipole_facts("", "\n")
+    assert read.value == {}
+    assert not read.unread

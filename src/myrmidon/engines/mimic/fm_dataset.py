@@ -65,6 +65,7 @@ def collect_dataset(ctx: ToolContext, params: DatasetRequest) -> Observation:
     try:
         frames = frame_report(ctx, params, dataset)
     except Exception as exc:  # noqa: BLE001 -- the dataset holds without its summary, and says so
+        # No data lost: Skipped summary is surfaced as FM_FRAME_REPORT_SKIPPED.
         collected.findings = [*collected.findings, Finding(
             id="FM_FRAME_REPORT_SKIPPED",
             message=f"what the frames hold was not summarised: {exc}")]
@@ -252,6 +253,7 @@ def merge_sources(ctx: ToolContext, params: DatasetRequest) -> Observation:
         try:
             import h5py
         except ImportError as exc:  # pragma: no cover
+            # No data lost: Missing library becomes H5PY_UNAVAILABLE.
             return failed("H5PY_UNAVAILABLE", str(exc), summary=f"h5py required: {exc}")
         h5_sources = []
         for i, src in enumerate(sources):
@@ -330,6 +332,7 @@ def frame_report(ctx: ToolContext, params: DatasetRequest, dataset: str) -> Obse
         import h5py
         import numpy as np
     except ImportError as exc:  # pragma: no cover
+        # No data lost: Missing library becomes H5PY_UNAVAILABLE.
         return failed("H5PY_UNAVAILABLE", str(exc), summary=f"h5py/numpy required: {exc}")
 
     from myrmidon.engines.mimic.diagnostics import parse_cpmd_output, parse_cpmd_series

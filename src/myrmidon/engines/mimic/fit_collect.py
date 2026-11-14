@@ -31,6 +31,7 @@ from myrmidon.engines.mimic.fm import (
 )
 from myrmidon.engines.mimic.partition import mimicpy_error
 from myrmidon.engines.mimic.qm_region import mimicpy_bin
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import Layout, StageJob
 from myrmidon.execution.backend import JobSpec, JobState
 from myrmidon.execution.collect import collector
@@ -44,7 +45,8 @@ FIT_INPUTS = ("topology", "structure", "reference_dataset", "trajectory", "index
 FITTED_PREFIXES = ("opt_", "resp_")
 
 
-def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool) -> dict:
+def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool
+                 ) -> tuple[dict, list[Finding]]:
     """What a fit reads besides the files its preparation rendered (its input and its classical
     rerun's): the system's files, the selection, and the latest reference dataset with the
     trajectory collected beside it."""
@@ -70,7 +72,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
                 if found:
                     out["trajectory"] = found
                 break
-    return out
+    return out, []
 
 
 def fm_dataset_frames(ctx: ToolContext, dataset: Path) -> int | None:
@@ -114,8 +116,8 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     return findings
 
 
-def layout_facts(_inputs, _stage=None) -> dict:
-    return {}
+def layout_facts(_inputs, _stage=None) -> Reading[dict]:
+    return Reading({})
 
 
 def resolve_layout(cores: int, _facts) -> Layout:
@@ -182,6 +184,7 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
 
     artifacts = [ArtifactRef.from_path(log_path, "fm_log", root=ctx.workspace.root)]
     max_dq = mean_dq = n_q = None
+    read_findings = []
     opt_itps: list[Path] = []
     for name in facts.get("itp_files", []):
         candidate = log_path.parent / name
@@ -205,9 +208,11 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
         opt_itp = next((t for t in twins if t in opt_itps),
                        opt_itps[0] if len(opt_itps) == 1 else None)
     if original_itp and opt_itp is not None:
-        before = dict(atom_charges(resolve_in_ws(ctx, original_itp).read_text()))
-        after = dict(atom_charges(opt_itp.read_text()))
-        common = sorted(set(before) & set(after))
+        before_read = atom_charges(resolve_in_ws(ctx, original_itp).read_text())
+        after_read = atom_charges(opt_itp.read_text())
+        read_findings += before_read.findings(original_itp) + after_read.findings(str(opt_itp))
+        before, after = dict(before_read.value), dict(after_read.value)
+        common = sorted(set(before) & set(after)) if not read_findings else []
         if common:
             deltas = [abs(after[a] - before[a]) for a in common]
             max_dq = round(max(deltas), 5)
@@ -217,14 +222,16 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
     forces: dict = {}
     residuals_csv = log_path.parent / VALIDATION_RESIDUALS_FILENAME
     if residuals_csv.exists():
-        forces = parse_validation_force_residuals(residuals_csv.read_text(errors="replace"))
-        if forces:
+        reading = parse_validation_force_residuals(residuals_csv.read_text(errors="replace"))
+        forces = reading.value
+        read_findings.extend(reading.findings(ctx.workspace.relpath(residuals_csv)))
+        if forces or reading.unread:
             artifacts.append(ArtifactRef.from_path(residuals_csv, "force_residuals",
                                                    root=ctx.workspace.root))
 
     ok = (completed and facts.get("completed", False)
           and facts.get("optimizer_success") is not False)
-    warnings: list[Finding] = []
+    warnings: list[Finding] = list(read_findings)
     if forces.get("outliers"):
         worst = forces["outliers"][:5]
         warnings.append(Finding(
@@ -249,7 +256,8 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
             itp.read_text(errors="replace"),
             source.read_text(errors="replace") if source is not None else None,
         )
-        for finding, rows in rows_by_finding.items():
+        warnings += rows_by_finding.findings(str(itp))
+        for finding, rows in rows_by_finding.value.items():
             by_finding.setdefault(finding, []).extend(f"{itp.name}: {r}" for r in rows)
     unphysical = by_finding.get("FM_UNPHYSICAL_PARAMS", [])
     for finding, rows in sorted(by_finding.items()):
@@ -458,15 +466,24 @@ def force_comparison(ctx: ToolContext, top: Path, structure: Path, forces: Path,
     try:
         header, rows = force_residual_rows(forces, structure, fmdata, qm_region, frames)
     except ValueError as exc:
+        # No data lost: Failure is retained in ForceComparison summary/ok.
         return ForceComparison(ok=False, summary=f"{label}: {exc}", topology=str(top),
                                label=label)
     stage = ctx.workspace.stage("analysis")
     csv_path = fresh_path(stage / f"force_residuals_{label}.csv")
     csv_path.write_text(header + "\n" + "\n".join(rows) + "\n")
-    parsed = parse_validation_force_residuals(csv_path.read_text())
+    reading = parse_validation_force_residuals(csv_path.read_text())
+    parsed = reading.value
+    if not parsed:
+        return ForceComparison(
+            ok=False, summary=f"{label}: no readable force samples",
+            topology=str(top), label=label,
+            notes=reading.findings(ctx.workspace.relpath(csv_path)))
     parsed.pop("worst_atoms", None)
     summary_path = fresh_path(stage / f"{label}_force_compare.json")
-    summary_path.write_text(json.dumps({"label": label, "frames": frames, **parsed},
+    summary_path.write_text(json.dumps({"label": label, "frames": frames, **parsed,
+                                       "unread": [f.model_dump(mode="json") for f in
+                                                  reading.findings(ctx.workspace.relpath(csv_path))]},
                                        indent=1) + "\n")
     root = ctx.workspace.root
     return ForceComparison(
@@ -477,6 +494,7 @@ def force_comparison(ctx: ToolContext, top: Path, structure: Path, forces: Path,
         + f"; {len(parsed['outliers'])} outlier atom(s)",
         artifacts=[ArtifactRef.from_path(summary_path, "data", root=root),
                    ArtifactRef.from_path(csv_path, "force_residuals", root=root)],
+        notes=reading.findings(ctx.workspace.relpath(csv_path)),
         series_file=ctx.workspace.relpath(summary_path), frames=parsed.get("n_frames"),
         quantities=[*Quantity.of("force RMSE", FORCE_UNITS, value=parsed.get("rmse")),
                     *Quantity.of("reference force RMS", FORCE_UNITS,

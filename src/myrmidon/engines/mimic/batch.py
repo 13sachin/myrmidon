@@ -18,6 +18,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from myrmidon.core.validation import Finding
+from myrmidon.engines.reading import Reading
+
 PREPARED_FILENAME = "prepared.json"
 #: what a scan's collection says of each frame, beside the frames' directories
 FRAMES_FILENAME = "frames.json"
@@ -54,6 +57,8 @@ def prepare(p: dict) -> list[dict]:
     try:
         u = mda.Universe(p["structure"], p["trajectory"])
     except (OSError, ValueError) as exc:  # no frame can be read against the structure
+        # No data lost: Per-frame failure is written to the log and prepared=false record; the
+        # collector retains failed frames.
         with open(log, "a") as fh:
             fh.write(f"{p['trajectory']}: {exc}\n")
         u = None
@@ -68,6 +73,8 @@ def prepare(p: dict) -> list[dict]:
             with mda.Writer(str(coords), n_atoms=len(u.atoms)) as w:
                 w.write(u.atoms)
         except (IndexError, OSError, ValueError) as exc:  # this frame alone fails
+            # No data lost: Per-frame failure is written to the log and prepared=false record; the
+            # collector retains failed frames.
             with open(log, "a") as fh:
                 fh.write(f"frame {frame}: {exc}\n")
             out.append({"index": int(frame), "point": point_name(frame), "prepared": False})
@@ -97,31 +104,70 @@ def is_scan(stage) -> bool:
             and stage.scan.parameter == "frames")
 
 
-def frames_done(ctx, stage) -> set[int]:
-    """The frames of a scan stage a collected run has computed."""
+def _completed_frames(path: Path) -> Reading[tuple[set[int], list[Finding]]]:
+    """Completed frame identities and saved findings, with unread history retained."""
+    reading: Reading[tuple[set[int], list[Finding]]] = Reading((set(), []))
+    text = ""
+    try:
+        text = path.read_text()
+        data = json.loads(text)
+        if not isinstance(data, dict) or not isinstance(data.get("frames"), list):
+            raise ValueError("expected an object containing a frames list")
+    except (OSError, ValueError) as exc:
+        reading.skip("completed frames", text.splitlines()[0] if text else str(path), str(exc))
+        return reading
+    done, findings = reading.value
+    for row in data["frames"]:
+        if (not isinstance(row, dict) or type(row.get("index")) is not int
+                or type(row.get("ok")) is not bool):
+            reading.skip("completed frames", json.dumps(row),
+                         "expected integer index and boolean ok")
+        elif row["ok"]:
+            done.add(row["index"])
+    saved = data.get("findings", [])
+    if not isinstance(saved, list):
+        reading.skip("saved findings", json.dumps(saved), "expected a findings list")
+        return reading
+    for row in saved:
+        try:
+            if not isinstance(row, dict):
+                raise ValueError("expected a finding object")
+            findings.append(Finding.read(row))
+        except (ValueError, TypeError) as exc:
+            reading.skip("saved findings", json.dumps(row), str(exc))
+    return reading
+
+
+def frames_done(ctx, stage) -> tuple[set[int], list[Finding]]:
+    """Computed scan frames and any evidence that their collected history is incomplete."""
     from myrmidon.core.lineage import stage_runs
 
     done: set[int] = set()
+    findings = []
     for outputs, _ in stage_runs(ctx.workspace, stage.name):
         for a in outputs:
             if Path(a.path).name == FRAMES_FILENAME:
-                try:
-                    data = json.loads(ctx.workspace.resolve(a.path).read_text())
-                except (OSError, ValueError):
-                    continue
-                done |= {f["index"] for f in data.get("frames", []) if f.get("ok")}
-    return done
+                reading = _completed_frames(ctx.workspace.resolve(a.path))
+                completed, saved = reading.value
+                done |= completed
+                findings.extend([*saved, *reading.findings(a.path)])
+    return done, findings
 
 
-def frames_in(structure: Path, trajectory: Path) -> int | None:
-    """How many frames a trajectory holds, read against its structure; None when it cannot be
-    read here, which the job's own read will say."""
+def frames_in(structure: Path, trajectory: Path) -> Reading[int | None]:
+    """Trajectory frame count and any failure reading it against this structure."""
     import MDAnalysis as mda
 
+    reading: Reading[int | None] = Reading(None)
     try:
-        return len(mda.Universe(str(structure), str(trajectory)).trajectory)
-    except (OSError, ValueError):
-        return None
+        for path in (structure, trajectory):
+            if not path.exists():
+                raise FileNotFoundError(f"input file does not exist: {path}")
+        with mda.Universe(str(structure), str(trajectory)).trajectory as frames:
+            reading.value = len(frames)
+    except (OSError, ValueError) as exc:
+        reading.skip("trajectory frames", f"{structure} + {trajectory}", str(exc))
+    return reading
 
 
 def frames_in_flight(ctx, stage) -> set[int]:
@@ -138,18 +184,19 @@ def frames_in_flight(ctx, stage) -> set[int]:
             and ev.event_id not in collected for f in ev.params.get("frames") or ()}
 
 
-def frames_to_run(ctx, stage, asked: list[int]) -> list[int]:
+def frames_to_run(ctx, stage, asked: list[int]) -> tuple[list[int], list[Finding]]:
     """The frames a run of a scan stage computes: those asked, else every frame of the scan
     no collected run has computed and no running one is computing."""
     if asked:
-        return [int(f) for f in asked]
-    taken = frames_done(ctx, stage) | frames_in_flight(ctx, stage)
-    return [int(f) for f in stage.scan.values if int(f) not in taken]
+        return [int(f) for f in asked], []
+    done, findings = frames_done(ctx, stage)
+    taken = done | frames_in_flight(ctx, stage)
+    return [int(f) for f in stage.scan.values if int(f) not in taken], findings
 
 
-def scan_frames(ctx, stage, asked: list[int]) -> list[int] | None:
+def scan_frames(ctx, stage, asked: list[int]) -> tuple[list[int] | None, list[Finding]]:
     """The frames a run of a stage computes, when it is a scan's; None for any other stage."""
-    return frames_to_run(ctx, stage, asked) if is_scan(stage) else None
+    return frames_to_run(ctx, stage, asked) if is_scan(stage) else (None, [])
 
 
 def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
@@ -163,7 +210,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     from myrmidon.execution.backend import CoupledCmd, JobSpec
 
     ws = ctx.workspace
-    frames = frames_to_run(ctx, stage, getattr(request, "frames", []))
+    frames, findings = frames_to_run(ctx, stage, getattr(request, "frames", []))
     made = [ev for ev in ws.ledger.events()
             if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
     selection = next((ev for ev in reversed(made) if ev.params.get("stage") == stage.name),
@@ -211,9 +258,32 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
             stderr=f"{stage.name}.stderr")])
     return StageJob(
         spec=spec, kind="mimic_scan", label=f"stage:{stage.name}:{len(frames)} frames",
-        meta={"deffnm": stage.name, "frames": frames},
+        meta={"deffnm": stage.name, "frames": frames,
+              "findings": [f.model_dump(mode="json") for f in findings]},
         summary=f"{len(frames)} frame(s) of {inputs['trajectory'].name}, each partitioned by "
         f"prepqm and run coupled, in {ws.relpath(run_dir)}")
+
+
+def _prepared_frames(path: Path) -> Reading[dict[int, bool]]:
+    """Preparation status per frame, retaining unread file and row evidence."""
+    reading: Reading[dict[int, bool]] = Reading({})
+    text = ""
+    try:
+        text = path.read_text()
+        data = json.loads(text)
+        if not isinstance(data, dict) or not isinstance(data.get("frames"), list):
+            raise ValueError("expected an object containing a frames list")
+    except (OSError, ValueError) as exc:
+        reading.skip("prepared frames", text.splitlines()[0] if text else str(path), str(exc))
+        return reading
+    for row in data["frames"]:
+        if (not isinstance(row, dict) or type(row.get("index")) is not int
+                or type(row.get("prepared")) is not bool):
+            reading.skip("prepared frames", json.dumps(row),
+                         "expected integer index and boolean prepared")
+            continue
+        reading.value[row["index"]] = row["prepared"]
+    return reading
 
 
 def collect_scan(ctx, record, state, exit_code):
@@ -227,11 +297,10 @@ def collect_scan(ctx, record, state, exit_code):
     run_dir, root = Path(record.spec.cwd), ctx.workspace.root
     deffnm = record.meta.get("deffnm", "")
     artifacts, frames = [], []
-    try:
-        prepared = {f["index"]: f["prepared"] for f in json.loads(
-            (run_dir / PREPARED_FILENAME).read_text())["frames"]}
-    except (OSError, ValueError, KeyError):
-        prepared = {}
+    preparation = _prepared_frames(run_dir / PREPARED_FILENAME)
+    prepared = preparation.value
+    findings = [*(Finding.read(f) for f in record.meta.get("findings", [])),
+                *preparation.findings(ctx.workspace.relpath(run_dir / PREPARED_FILENAME))]
     for frame in record.meta.get("frames", []):
         work = run_dir / point_name(frame)
         log = work / "cpmd.out"
@@ -240,7 +309,7 @@ def collect_scan(ctx, record, state, exit_code):
         trajectory = work / f"{deffnm}.trr"
         ok = bool(facts.get("finished_normally") and forces and trajectory.is_file()
                   and facts.get("wavefunction_converged", True))
-        frames.append({"index": frame, "ok": ok, "prepared": prepared.get(frame, False),
+        frames.append({"index": frame, "ok": ok, "prepared": prepared.get(frame),
                        "converged": facts.get("wavefunction_converged"),
                        "scf_iterations": facts.get("scf_iterations")})
         if log.is_file():
@@ -249,7 +318,9 @@ def collect_scan(ctx, record, state, exit_code):
             artifacts += [*(ArtifactRef.from_path(f, "fm_reference", root=root) for f in forces),
                           ArtifactRef.from_path(trajectory, "trajectory", root=root)]
     summary_file = run_dir / FRAMES_FILENAME
-    summary_file.write_text(json.dumps({"frames": frames}, indent=1) + "\n")
+    summary_file.write_text(json.dumps({"frames": frames,
+                                       "findings": [f.model_dump(mode="json") for f in findings]},
+                                      indent=1) + "\n")
     artifacts.append(ArtifactRef.from_path(summary_file, "data", root=root))
     done = [f["index"] for f in frames if f["ok"]]
     failed = [f["index"] for f in frames if not f["ok"]]
@@ -259,6 +330,7 @@ def collect_scan(ctx, record, state, exit_code):
         summary=f"{len(done)} of {len(frames)} frame(s) computed"
         + (f"; frames {failed} did not finish or converge" if failed else ""),
         artifacts=artifacts, frames=frames, n_frames=len(frames), n_computed=len(done),
+        findings=findings,
         log_tail=tail(prep.read_text(errors="replace"), 20) if failed and prep.is_file()
         else None)
 

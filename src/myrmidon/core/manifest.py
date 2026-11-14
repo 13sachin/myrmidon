@@ -26,7 +26,9 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from myrmidon.core.validation import Finding
 
 #: the manifest's schema; a manifest of another is produced again, never read
 SCHEMA = 1
@@ -140,6 +142,7 @@ class Correspondence(_Model):
 
     status: Literal["verified", "unresolved", "absent"]
     finding: str = ""
+    details: dict = Field(default_factory=dict)
 
 
 class BoxGeometry(_Model):
@@ -162,7 +165,7 @@ class Manifest(_Model):
     producer: dict[str, str] = Field(default_factory=dict)
     status: Status = "resolved"
     #: what kept a fact unresolved, in the engine's words where it gave them
-    findings: list[str] = Field(default_factory=list)
+    findings: list[str | Finding] = Field(default_factory=list)
     context: Context = Field(default_factory=Context)
     files: list[FileRead] = Field(default_factory=list)
     #: whether the files listed are exactly the ones the engine read under the context
@@ -180,6 +183,11 @@ class Manifest(_Model):
     #: ``<engine>:<name>`` -> what it does
     capabilities: dict[str, Capability] = Field(default_factory=dict)
     digest: str = ""
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def read_findings(cls, values):
+        return [Finding.read(v) if isinstance(v, dict) else v for v in values]
 
     def payload_digest(self) -> str:
         """SHA-256 of the canonical payload, its own digest left out."""
@@ -238,7 +246,10 @@ class Manifest(_Model):
                                **({"finding": cap.finding} if cap.finding else {})}
                          for key, cap in self.capabilities.items()},
             "correspondence": {k: v.status for k, v in self.correspondence.items()},
-            **({"findings": self.findings} if self.findings else {}),
+            "correspondence_details": {k: v.details for k, v in self.correspondence.items()
+                                       if v.details},
+            **({"findings": [f.model_dump(mode="json") if isinstance(f, Finding) else f
+                             for f in self.findings]} if self.findings else {}),
         }
 
 

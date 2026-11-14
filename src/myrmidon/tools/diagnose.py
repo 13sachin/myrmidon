@@ -92,7 +92,9 @@ def _over_segments(ctx: ToolContext, stage: str, obs: Observation) -> None:
         engine = adapter_of_file(path) if path.is_file() else None
         if engine is None or engine.run_facts is None:
             return
-        steps += engine.run_facts(path.read_text(errors="replace")).get("md_steps_completed") or 0
+        reading = engine.run_facts(path.read_text(errors="replace"))
+        obs.findings += reading.findings(str(path))
+        steps += reading.value.get("md_steps_completed") or 0
     obs.segments = len(logs)
     obs.stage_md_steps = steps
     obs.summary += f"; stage {stage}: {steps} MD steps over its {len(logs)} segments"

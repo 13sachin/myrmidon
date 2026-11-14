@@ -975,3 +975,75 @@ def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
     obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production",
                                                 "structure": ws.relpath(structure)})
     assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR"
+
+
+def test_stage_preview_exposes_unread_layout_facts(ws_ctx, nvt_system, monkeypatch):
+    from dataclasses import replace
+
+    from myrmidon.core.observation import model_view
+    from myrmidon.tools import stage as stage_tools
+
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
+    assert prepared.ok
+    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    from myrmidon.engines.reading import Reading
+
+    unread_engine = replace(engine, layout_facts=lambda *args: Reading({"atoms": "invalid"}))
+    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
+    result = model_view(REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True}))
+    assert [f["details"]["section"] for f in result["findings"]
+            if f["id"] == "READER_DATA_UNREAD"] == ["atoms"]
+
+
+def test_stage_preview_exposes_unread_frame_history(ws_ctx, nvt_system, monkeypatch):
+    from dataclasses import replace
+
+    from myrmidon.core.observation import model_view
+    from myrmidon.engines.reading import Unread
+    from myrmidon.tools import stage as stage_tools
+
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
+    assert prepared.ok
+    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    finding = Unread("completed frames", 1, "{", "invalid JSON").finding("frames.json")
+    unread_engine = replace(engine, scan_frames=lambda *args: (None, [finding]))
+    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
+    result = model_view(REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True}))
+    assert any(f.get("details") == finding.details for f in result["findings"])
+
+
+@pytest.mark.parametrize("supplied", [{}, {"trajectory": "absent.xtc"}])
+def test_stage_preview_exposes_input_selection_findings(ws_ctx, nvt_system, monkeypatch, supplied):
+    from dataclasses import replace
+
+    from myrmidon.core.observation import model_view
+    from myrmidon.engines.reading import Unread
+    from myrmidon.tools import stage as stage_tools
+
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
+    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    finding = Unread("trajectory frames", 1, "structure + trajectory", "unread").finding("bad.xtc")
+    unread_engine = replace(engine, stage_inputs=lambda *args: (supplied, [finding]))
+    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
+    result = model_view(REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True}))
+    assert any(f.get("details") == finding.details for f in result["findings"])
+
+
+def test_stage_submission_preserves_job_construction_findings(ws_ctx, nvt_system, monkeypatch):
+    from dataclasses import replace
+
+    from myrmidon.core.observation import model_view
+    from myrmidon.engines.reading import Unread
+    from myrmidon.tools import stage as stage_tools
+
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
+    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    finding = Unread("cached run input", 1, "{", "invalid JSON").finding("run.json")
+
+    def build(*args):
+        return replace(engine.build_job(*args), findings=[finding])
+
+    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: replace(engine, build_job=build))
+    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
+    assert obs.ok, obs.summary
+    assert any(f.get("details") == finding.details for f in model_view(obs)["findings"])

@@ -10,10 +10,12 @@ a cut-off) is the agent's.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from myrmidon.core.contracts import Property, define_kind
 from myrmidon.core.validation import Check, Finding
+from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import Catalog, canonical, catalog_findings, load
 
 
@@ -39,40 +41,68 @@ def _normalized(values: dict) -> dict[str, str]:
     return {canonical(k): str(v) for k, v in values.items()}
 
 
-def _int_of(params: dict[str, str], key: str, default: int) -> int:
+def _int_of(params: dict[str, str], key: str, default: int) -> Reading[int | None]:
+    if key not in params:
+        return Reading(default)
+    read = _number_of(params[key], section=key)
+    if read.value is not None:
+        if not read.value.is_integer():
+            read.skip(key, params[key], "expected integer")
+            return Reading(None, read.unread)
+        return Reading(int(read.value), read.unread)
+    return Reading(None, read.unread)
+
+
+def _number_of(value, *, section: str = "numeric value") -> Reading[float | None]:
+    read = Reading(None)
+    if value is None:
+        return read
     try:
-        return int(float(params[key].split()[0]))
-    except (KeyError, ValueError, IndexError):
-        return default
+        number = float(str(value).strip())
+        if not math.isfinite(number):
+            raise ValueError("nonfinite number")
+        read.value = number
+    except (ValueError, IndexError):
+        read.skip(section, str(value), "expected finite number")
+    return read
 
 
-# What an mdp decides about the run's outputs, as GROMACS defaults them: no coordinates
-# unless an output interval is set, energies every 1000 steps unless set to 0.
-def _length(p: dict) -> tuple[float | None, float | None]:
-    """(ps, steps): nsteps × dt, and nsteps; a negative nsteps runs without end."""
-    steps = _number_of(p.get("nsteps"))
-    dt = _number_of(p.get("dt"))
-    if steps is None or steps < 0:
-        return None, None
-    return (steps * dt if dt else None), steps
+def _length(p: dict) -> Reading[tuple[float | None, float | None]]:
+    """Run ps and steps, retaining malformed numbers separately from absent values."""
+    steps = _int_of(p, "nsteps", -1)
+    dt = _number_of(p.get("dt"), section="dt")
+    unread = [*steps.unread, *dt.unread]
+    if steps.value is None or steps.value < 0:
+        return Reading((None, None), unread)
+    ps = steps.value * dt.value if dt.value is not None else None
+    read = Reading((ps, steps.value), unread)
+    if ps is not None and not math.isfinite(ps):
+        read.skip("run length", f"{steps.value} * {dt.value}", "nonfinite duration")
+        read.value = (None, steps.value)
+    return read
 
 
-def _number_of(value) -> float | None:
-    try:
-        return float(str(value).split()[0])
-    except (TypeError, ValueError, IndexError):
-        return None
+def _length_facts(p: dict):
+    read = _length(p)
+    return read.value, read.findings("MDP values")
+
+
+def _output(p: dict, keys: tuple[str, ...], default: int = 0):
+    readings = [_int_of(p, key, default) for key in keys]
+    findings = [f for read in readings for f in read.findings("MDP values")]
+    known = any(read.value is not None and read.value > 0 for read in readings)
+    value = True if known else None if findings else False
+    return value, findings
 
 
 define_kind(
     "mdp", parse_mdp_file,
-    Property("frames", lambda p: any(_int_of(p, k, 0) > 0
-                           for k in ("nstxout", "nstxout_compressed", "nstxtcout"))),
-    Property("energies", lambda p: _int_of(p, "nstenergy", 1000) > 0),
-    Property("forces", lambda p: _int_of(p, "nstfout", 0) > 0),
+    Property("frames", lambda p: _output(p, ("nstxout", "nstxout_compressed", "nstxtcout"))),
+    Property("energies", lambda p: _output(p, ("nstenergy",), 1000)),
+    Property("forces", lambda p: _output(p, ("nstfout",))),
     normalize=_normalized,
     lookup=lambda p, key: p.get(canonical(key)),
-    length=lambda p: _length(p),
+    length=_length_facts,
 )
 
 
@@ -80,6 +110,7 @@ def _same(a: str, b: str) -> bool:
     try:
         return [float(x) for x in a.split()] == [float(x) for x in b.split()]
     except ValueError:
+        # No data lost: Text comparison retains non-numeric values.
         return a.strip().lower() == b.strip().lower()
 
 

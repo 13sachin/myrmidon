@@ -61,7 +61,7 @@ def _jz4(where: Path, names=None, restrained=range(1, 11), itp=JZ4_ITP, molecule
          ) -> Component:
     """JZ4's coordinates (its atoms in the order ``names`` gives, the .itp's by default),
     molecule and restraints."""
-    names = names or [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text())["JZ4"]]
+    names = names or [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text()).value["JZ4"]]
     rows = "".join(f"    1  {molecule}{name:>5}{i:5d}   2.000   2.000   2.000\n"
                    for i, name in enumerate(names, start=1))
     (where / f"{molecule}.gro").write_text(f"{molecule}\n{len(names):5d}\n{rows}   3.0 3.0 3.0\n")
@@ -125,7 +125,7 @@ def test_restraints_not_numbered_within_the_component_are_refused(host):
 
 
 def test_coordinates_whose_atoms_are_not_the_molecules_in_its_order_are_refused(host):
-    names = [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text())["JZ4"]]
+    names = [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text()).value["JZ4"]]
     assert _refused(_assemble(host, _jz4(host, names=names[1:] + names[:1]))) == [
         "COMPLEX_LIGAND_ATOM_ORDER"]
 

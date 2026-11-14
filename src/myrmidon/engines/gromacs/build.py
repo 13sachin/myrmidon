@@ -36,6 +36,7 @@ from myrmidon.engines.gromacs.prep import (
 )
 from myrmidon.engines.gromacs.run import first_error
 from myrmidon.engines.inputs import resolve_in_ws
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import SystemProfile
 from myrmidon.knowledge.residues import solvent_template
 from myrmidon.text import tail
@@ -44,10 +45,11 @@ _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
 _SOLVENT = re.compile(r"Number of solvent molecules:\s*(\d+)")
 
 
-def ion_charges(itp: Path) -> dict[str, int]:
-    """molecule -> its net charge, rounded, for each molecule of a force field's ions.itp."""
-    return {mol: round(sum(a["charge"] for a in atoms))
-            for mol, atoms in parse_itp_atoms(itp.read_text(errors="replace")).items()}
+def ion_charges(itp: Path) -> Reading[dict[str, int]]:
+    """Complete ion charges, with unread atoms preventing partial charge totals."""
+    read = parse_itp_atoms(itp.read_text(errors="replace"))
+    return Reading({mol: round(sum(a["charge"] for a in atoms))
+                    for mol, atoms in read.value.items()} if not read.unread else {}, read.unread)
 
 
 def salt_of(ions: dict[str, int]) -> tuple[str | None, str | None]:
@@ -83,8 +85,8 @@ def laid_out(top: Path, n_atoms: int, search: tuple[Path, ...]
 
 def _solvent_molecules(top: Path, search: tuple[Path, ...]) -> tuple[set[str], set[str]]:
     """(the water molecules, the ions) of a topology, as its subsystems read them."""
-    parts = system.subsystems_of(top, list(search))
-    kinds = [{m for part in parts.values() if part["kind"] == kind for m in part["molecules"]}
+    molecules = system.molecule_kinds(expanded_topology(top, list(search))[0])
+    kinds = [{mol for mol, found in molecules.items() if found == kind}
              for kind in ("solvent", "ions")]
     return kinds[0], kinds[1]
 
@@ -266,13 +268,16 @@ def build_system(ctx: ToolContext, p) -> Observation:
         try:
             gro, top, original_ions = rebox_solute(structure, top, source, run)
         except ValueError as exc:
+            # No data lost: Coded refusal includes the extraction exception.
             return stop("rebox", str(exc), code="REBOX_SOURCE_UNRESOLVED")
         replacement = AtomMapping(
             source=ArtifactRef.from_path(structure, "structure", root=ws.root),
             source_atoms=source.n_atoms)
         retained = [i for c in source.components if c.kind not in ("solvent", "ions")
                     for i in range(c.start, c.end + 1)]
-        charge = _net_charge(top, search)
+        charge_read = _net_charge(top, search)
+        charge = charge_read.value
+        findings += charge_read.findings(str(top))
         written += [(gro, "structure"), (top, "topology")]
         done.append("rebox")
         facts["restored_ions"] = original_ions
@@ -292,9 +297,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if made.net_charge is not None:
             charge = made.net_charge
         elif charge is not None:  # the polymer's charge from pdb2gmx, the components' added
-            placed = parse_itp_atoms(expanded_topology(top, search)[0])
-            charge += sum(sum(a["charge"] for a in placed.get(c.molecule, []))
-                          for c in made.placed)
+            placed_read = parse_itp_atoms(expanded_topology(top, search)[0])
+            findings += placed_read.findings(str(top))
+            placed = placed_read.value
+            charge = None if placed_read.unread else charge + sum(
+                sum(a["charge"] for a in placed.get(c.molecule, [])) for c in made.placed)
         written += [(gro, "structure"), (top, "topology")]
         done.append("components")
         facts["components"] = [vars(c) for c in made.placed]
@@ -305,7 +312,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
                                                 if c.define else "") + ")"
             for c in made.placed))
     elif charge is None:
-        charge = _net_charge(top, search)
+        charge_read = _net_charge(top, search)
+        charge = charge_read.value
+        findings += charge_read.findings(str(top))
 
     # (c) the box, then whether it already holds the solvent
     if p.box_type is not None:
@@ -330,7 +339,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 "cutoffs the solute may see its periodic image"))
     facts["box_nm"] = read_gro_info(gro)[1]
     if p.solvate:
-        count, name, density = water_density(gro)
+        density_reading = water_density(gro)
+        count, name, density = density_reading.value
+        findings += density_reading.findings(str(gro))
         if density is not None and density > SOLVATED_DENSITY:
             return stop("solvate", f"the box already holds {count} {name}", found=[Precondition(
                 id="SOLVATE_ALREADY_SOLVATED",
@@ -342,7 +353,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
         # (d) water, from the template of the water model's geometry, its molecule defined
         solvated, top_s = run / "solvated.gro", run / "solvated.top"
         shutil.copy(top, top_s)
-        if "SOL" not in parse_itp_atoms(expanded_topology(top_s, search)[0]) and forcefield:
+        solvent_read = parse_itp_atoms(expanded_topology(top_s, search)[0])
+        findings += solvent_read.findings(str(top_s))
+        if "SOL" not in solvent_read.value and forcefield:
             top_s.write_text(with_water_model(top_s.read_text(), forcefield, p.water))
         proc = run_gmx(ctx, ["solvate", "-cp", str(gro), "-cs", solvent_template(p.water),
                              "-o", str(solvated), "-p", str(top_s)], cwd=run)
@@ -359,7 +372,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
     charged = charge is None or abs(charge) > 1e-3
     # water to replace: this call's, or a box brought solvated; crystal waters kept in a
     # vacuum build are solute, never counter-ions
-    density = water_density(gro)[2]
+    density_reading = water_density(gro)
+    density = density_reading.value[2]
+    findings += density_reading.findings(str(gro))
     wet = p.solvate or (density is not None and density > SOLVATED_DENSITY)
     ion_passes = list(original_ions.items()) if replacement is not None else [(None, None)]
     for ion_name, population in ion_passes:
@@ -368,7 +383,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
             continue
         ions_itp = next((d / f"{forcefield}.ff" / "ions.itp" for d in (run, *search)
                          if forcefield and (d / f"{forcefield}.ff" / "ions.itp").is_file()), None)
-        salt = salt_of(ion_charges(ions_itp)) if ions_itp is not None else (None, None)
+        ions_read = ion_charges(ions_itp) if ions_itp is not None else Reading({})
+        findings += ions_read.findings(str(ions_itp))
+        salt = salt_of(ions_read.value)
         pos, neg = p.positive_ion or salt[0], p.negative_ion or salt[1]
         if population:
             count, valence = population
@@ -453,7 +470,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
         restraint_defines=[d for d in defines.value.split() if d],
         tc_grps=system.coupling_groups(final_top, list(search), ndx, residuetypes).value,
         **decisions)
-    net = _net_charge(final_top, search)
+    net_read = _net_charge(final_top, search)
+    net = net_read.value
+    findings += net_read.findings(str(final_top))
     net = net if net is not None else charge
     final = [(final_gro, "structure"), (final_top, "topology"), (ndx, "index")]
     manifest = system_manifest(ctx, {"topology": final_top, "structure": final_gro,
@@ -480,6 +499,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
             write_atomically(manifest_location(ws, final_top), manifest)
         mapping_input = [mapping]
         written.append((mapping_path, "atom_mapping"))
+    box_read = system.box_geometry(final_gro)
+    findings += box_read.findings(str(final_gro))
     return Observation(
         ok=True,
         summary=f"Built {ws.relpath(final_gro)}: " + "; ".join(said)
@@ -491,14 +512,20 @@ def build_system(ctx: ToolContext, p) -> Observation:
         net_charge=net,
         manifest=manifest.view() if manifest is not None else None,
         system_profile=profile.model_dump(exclude_defaults=True),
-        **{**facts, "box_nm": box, "box": system.box_geometry(final_gro).model_dump()})
+        **{**facts, "box_nm": box, "box": box_read.value.model_dump()})
 
 
-def _net_charge(top: Path, search: tuple[Path, ...]) -> float | None:
-    """The system's net charge summed over its topology; None when a molecule is not read."""
-    text, _ = expanded_topology(top, search)
-    charges = {m: sum(a["charge"] for a in atoms) for m, atoms in parse_itp_atoms(text).items()}
+def _net_charge(top: Path, search: tuple[Path, ...]) -> Reading[float | None]:
+    """The complete system charge, or unknown with the rows that could not be read."""
+    text, missing = expanded_topology(top, search)
+    read = parse_itp_atoms(text)
+    charges = {m: sum(a["charge"] for a in atoms) for m, atoms in read.value.items()}
     layout = molecule_layout(text)
-    if not layout or not all(m in charges for m, _, _ in layout):
-        return None
-    return round(sum(n * charges[m] for m, n, _ in layout), 4) + 0.0
+    # Explicit charges for every molecule do not depend on force-field parameters.
+    if any(m not in charges for m, _, _ in layout):
+        for name in missing:
+            read.skip("include", name, "topology include not found")
+    value = None
+    if not read.unread and layout and all(m in charges for m, _, _ in layout):
+        value = round(sum(n * charges[m] for m, n, _ in layout), 4) + 0.0
+    return Reading(value, read.unread)

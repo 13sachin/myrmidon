@@ -9,6 +9,7 @@ from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import dipole_values, engine_log, is_run_log, run_values
+from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.orchestration.summary import summarize
@@ -183,21 +184,22 @@ def collection_outputs(events, job_id: str) -> list:
     return []
 
 
-def run_values_of(ws, label: str, rec, event_id: str) -> list:
+def run_values_of(ws, label: str, rec, event_id: str) -> Reading[list]:
     """What one completed run's engine log states, as report values: its facts, and the QM
     dipole beside a coupled run's log."""
     from myrmidon.core.observation import ReportValue
 
     out = engine_log(rec)
     if not is_run_log(out):
-        return []
+        return Reading([])
     rel = ws.relpath(out)
-    found = [(name, value, unit, rel)
-             for name, value, unit in run_values(out.read_text(errors="replace"))]
+    log_read = run_values(out.read_text(errors="replace"), source=str(out))
+    found = [(name, value, unit, rel) for name, value, unit in log_read.value]
     beside, read = dipole_values(out)
-    found += [(name, value, unit, ws.relpath(read)) for name, value, unit in beside]
-    return [ReportValue(step=label, label=name, value=value, unit=unit, event=event_id,
-                        file=file) for name, value, unit, file in found]
+    found += [(name, value, unit, ws.relpath(read)) for name, value, unit in beside.value]
+    return Reading([ReportValue(step=label, label=name, value=value, unit=unit, event=event_id,
+                                file=file) for name, value, unit, file in found],
+                   [*log_read.unread, *beside.unread])
 
 
 def mandate_report(ctx, mandate, data_file: str = "report.json"
@@ -241,9 +243,11 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     segments = {stage.name: [by_event[sub.event_id] for sub, _, _ in
                              stage_segments(ws, stage.name) if sub.event_id in by_event]
                 for stage in mandate.method.stages}
-    values = [v for _, rec in staged if rec.state is JobState.COMPLETED
-              for v in run_values_of(ws, rec.label or rec.job_id, rec,
-                                     rec.meta.get("event_id", ""))]
+    run_readings = [run_values_of(ws, rec.label or rec.job_id, rec,
+                                  rec.meta.get("event_id", ""))
+                    for _, rec in staged if rec.state is JobState.COMPLETED]
+    values = [v for reading in run_readings for v in reading.value]
+    reader_findings = [f for reading in run_readings for f in reading.findings("run log")]
 
     table, found, delivered = deliverable_rows(mandate, events, digests, since)
     s["results"] = table if mandate.deliverables else ["(the mandate names no deliverables)"]
@@ -271,8 +275,10 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
           for stage, files in key_outputs(events, staged).items()),
         f"- every call, its command, inputs and outputs by hash: "
         f"`{ws.root}/myrmidon.ledger.jsonl`",
-        f"- this report's data: `{data_file}`"]
+        f"- this report's data: `{data_file}`",
+        *(f"- {f.message}" for f in reader_findings)]
     record = {"question": mandate.question, "mandate_digest": mandate.digest,
+              "reader_findings": [f.model_dump(mode="json") for f in reader_findings],
               "revision": mandate.revision,
               "approval_event": held.event_id if held is not None else "",
               "core_h_booked": booked, "core_h_used": spent.used,
@@ -314,20 +320,30 @@ def stage_rows(mandate, staged, segments: dict[str, list]) -> tuple[list[str], l
         target = (f"{stage.duration_ps:g} ps" if stage.duration_ps is not None
                   else f"{stage.steps} steps" if stage.steps is not None else "")
         reached, checks = (jobs[-1].state.value.lower() if jobs else "not run"), []
+        reader_findings = []
         if done and segments.get(stage.name):
             logs = dict.fromkeys(engine_log(rec) for rec in segments[stage.name])
-            texts = [log.read_text(errors="replace") for log in logs if is_run_log(log)]
-            got = run_reached(texts, unit)
+            logs = [log for log in logs if is_run_log(log)]
+            texts = [log.read_text(errors="replace") for log in logs]
+            progress_read = run_reached(texts, unit, sources=[str(log) for log in logs])
+            reader_findings += progress_read.findings("run log")
+            got = progress_read.value
             reached = f"{got:g} {unit}" if got is not None else "completed"
-            checks = headline_values(texts[-1], stage.kind, stage.ensemble or "") if texts else []
+            check_read = (headline_values(texts[-1], stage.kind, stage.ensemble or "",
+                                          source=str(logs[-1])) if texts else Reading([]))
+            checks = check_read.value
+            reader_findings += [f for f in check_read.findings("run log")
+                                if f not in reader_findings]
         core_h = sum(rec.meta.get("core_h_estimate") or 0.0 for rec in jobs)
         said = "; ".join(f"{label} {_fmt(v)}{' ' + unit if unit else ''}"
                          for label, v, unit in checks)
+        said = "; ".join([said, *(f.message for f in reader_findings)]).strip("; ")
         lines.append(f"| {stage.name} | {kind} | {target or '—'} → {reached} | {said or '—'} "
                      f"| {_fmt(core_h)} |")
         rows.append({"stage": stage.name, "kind": kind, "target": target, "reached": reached,
                      "checks": [{"label": label, "value": v, "unit": unit}
                                 for label, v, unit in checks],
+                     "reader_findings": [f.model_dump(mode="json") for f in reader_findings],
                      "jobs": len(jobs), "core_h_booked": core_h,
                      # read from runs nothing ran: every number of them is invented
                      "synthetic": any(rec.backend == SIMULATED for rec in done)})

@@ -362,3 +362,30 @@ def test_a_ligand_rmsd_fitted_on_its_pocket_survives_the_box_edge(ws_ctx):
         "unwrap": True}))
     assert obs.ok, obs.summary
     assert obs.largest == pytest.approx(0.0, abs=1e-2)
+
+
+def test_measurement_keeps_unread_bonded_conversion_evidence(ws_ctx):
+    stage = ws_ctx.workspace.stage("run")
+    (stage / "run.tpr").write_text("unreadable run input\n")
+    (stage / "conf.gro").write_text("structure\ninvalid\n")
+    result = _measured(ws_ctx)
+    assert [(f.id, f.details["section"]) for f in result.notes] == [
+        ("READER_DATA_UNREAD", "atom_count")]
+
+
+def test_contacts_preserve_unread_deposit_map(ws_ctx):
+    from myrmidon.engines.structure import RESIDUE_MAP_FILE
+
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "pair.pdb").write_text(PAIR_PDB)
+    _write_frames(stage / "pair.trr", stage / "pair.pdb",
+                  [np.array([[1., 1., 1.], [2., 1., 1.]])])
+    source = ws_ctx.workspace.root / RESIDUE_MAP_FILE
+    source.parent.mkdir(exist_ok=True)
+    source.write_text("[]")
+    obs = measure_trajectory(ws_ctx, TrajParams(
+        structure="01_input/pair.pdb", trajectory="01_input/pair.trr", metric="contacts",
+        selection="name C1", selection2="name C2"))
+    assert obs.ok
+    assert obs.contacts
+    assert obs.notes[0].details["file"] == str(source)

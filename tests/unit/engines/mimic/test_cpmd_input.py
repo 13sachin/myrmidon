@@ -91,7 +91,7 @@ CHARGE
 
 
 def test_a_relative_qm_cell_is_read_against_its_first_edge():
-    geom = qm_geometry(parse_cpmd(TIGHT_CELL_INPUT))
+    geom = qm_geometry(parse_cpmd(TIGHT_CELL_INPUT)).value
     assert (geom["n_atoms"], geom["cell_bohr"], geom["min_vacuum_bohr"] < 0.1) == (
         2, [5.3, 7.95, 4.24], True)
 
@@ -104,7 +104,7 @@ ABSOLUTE = TIGHT_CELL_INPUT.replace("CELL\n 5.3 1.5 0.8", "CELL ABSOLUTE\n 20.0 
                                        (ABSOLUTE.replace("&SYSTEM\n", "&SYSTEM\nANGSTROM\n"),
                                         37.79)])
 def test_an_absolute_qm_cell_is_read_in_its_unit(text, edge):
-    assert qm_geometry(parse_cpmd(text))["cell_bohr"][0] == pytest.approx(edge, abs=0.01)
+    assert qm_geometry(parse_cpmd(text)).value["cell_bohr"][0] == pytest.approx(edge, abs=0.01)
 
 
 #: a real staged MiMiC run: the system input the QM selection made, each stage's method and
@@ -157,3 +157,86 @@ def test_a_coupled_input_is_pointed_at_its_run_directory():
 
     moved = render_cpmd(set_paths(parse_cpmd(CPMD_FM_BASE), "/scratch/window1"))
     assert ("/scratch/window1" in moved, "/tmp/original" in moved) == (True, False)
+
+
+@pytest.mark.parametrize("value", ["bad", "", "nan", "inf"])
+def test_unread_first_number_retains_the_maxstep_row(value):
+    from myrmidon.engines.mimic.cpmd_input import _first_number
+
+    reading = _first_number(value)
+    assert reading.value is None
+    assert reading.unread[0].first_row == value
+    assert reading.unread[0].section == "&CPMD/MAXSTEP"
+
+
+@pytest.mark.parametrize("value", ["bad", ""])
+def test_unread_scf_limit_is_visible_in_input_findings(value):
+    from myrmidon.core.observation import Observation, model_view
+    from myrmidon.engines.mimic.cpmd_input import cpmd_findings
+    from myrmidon.knowledge.catalog import load
+
+    sections = parse_cpmd(f"&CPMD\n WAVEFUNCTION OPTIMIZATION\n MAXSTEP\n {value}\n&END\n")
+    findings = cpmd_findings(sections, load("cpmd"), source="run.inp")
+    shown = model_view(Observation(ok=True, summary="checked", findings=findings))
+    unread = next(f for f in shown["findings"] if f["id"] == "READER_DATA_UNREAD")
+    assert unread["details"]["file"] == "run.inp"
+    assert unread["details"].get("first_row", "") == value
+    assert unread["details"]["reason"] == "expected a finite number"
+    assert unread["details"]["count"] == 1
+    assert "CPMD_SCF_LIMIT_TOO_LOW" not in {f.id for f in findings}
+
+
+@pytest.mark.parametrize("cell", ["bad 20 20", "20 20", "nan 20 20"])
+def test_unread_qm_cell_is_distinct_from_absent_geometry(cell):
+    sections = parse_cpmd("&SYSTEM\n CELL ABSOLUTE\n " + cell + "\n&END\n"
+                          "&ATOMS\n*C_MT.psp\n LMAX=P\n 1\n 0.0 0.0 0.0\n&END\n")
+    reading = qm_geometry(sections, source="run.inp")
+    assert reading.value is None
+    assert reading.unread[0].section == "&SYSTEM/CELL"
+    assert reading.findings("system")[0].details["file"] == "run.inp"
+    assert not qm_geometry({}).unread
+
+
+@pytest.mark.parametrize("rows,count", [
+    (["1 2 3", "bad 4 5"], 2),
+    (["1 2 3"], 2),
+    (["1 2 3", "4 5 6"], 1),
+    (["1 2 nan"], 1),
+])
+def test_incomplete_coordinates_cannot_understate_qm_extent(rows, count):
+    sections = {"SYSTEM": ["CELL ABSOLUTE", "20 20 20"],
+                "ATOMS": ["*C.psp", " LMAX=P", str(count), *rows]}
+    read = qm_geometry(sections, source="run.inp")
+    assert read.value is None
+    assert read.unread
+    assert all(f.details["file"] == "run.inp" for f in read.findings("inputs"))
+
+
+def test_coordinate_numbers_are_read_by_declared_atom_count():
+    sections = {"SYSTEM": ["CELL ABSOLUTE", "20 20 20"],
+                "ATOMS": ["*C.psp", " LMAX=P", "2 # atoms", "# coordinates",
+                          "1 +2 3e0", "4 5 6 # final"]}
+    read = qm_geometry(sections)
+    assert not read.unread
+    assert read.value["n_atoms"] == 2
+    assert read.value["extent_bohr"] == [3, 3, 3]
+
+
+@pytest.mark.parametrize("block", [
+    ["*C.psp", "LMAX=P", "bad", "0 0 0"],
+    ["*C.psp", "LMAX=P", "-1"],
+    ["*C.psp", "unknown option", "1", "0 0 0"],
+])
+def test_unread_species_header_is_not_checked_empty_geometry(block):
+    read = qm_geometry({"SYSTEM": ["CELL ABSOLUTE", "20 20 20"], "ATOMS": block})
+    assert read.value is None
+    assert read.unread
+
+
+def test_coordinates_are_counted_separately_for_each_species():
+    read = qm_geometry({"SYSTEM": ["CELL ABSOLUTE", "20 20 20"],
+                        "ATOMS": ["*C.psp", "LMAX=P", "1", "0 0 0", "",
+                                  "*H.psp", "LMAX=S", "1", "2 3 4"]})
+    assert not read.unread
+    assert read.value["n_atoms"] == 2
+    assert read.value["extent_bohr"] == [2, 3, 4]

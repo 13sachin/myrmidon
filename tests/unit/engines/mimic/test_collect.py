@@ -102,3 +102,89 @@ def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_
                     Layout(ntasks=1, partner_ntasks=1),
                     NS(resources=Resources, continue_run=False, snapshot=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
+
+
+def test_unread_partition_charge_keeps_its_source(ws_ctx):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.mimic.collect import _sidecar_charge
+
+    path = ws_ctx.workspace.root / "region.json"
+    path.write_text("{")
+    partition = SimpleNamespace(outputs=[SimpleNamespace(role="provenance", path="region.json")])
+    charge, findings = _sidecar_charge(ws_ctx.workspace, partition)
+    assert charge is None
+    assert findings[0].details["file"] == "region.json"
+    assert findings[0].details["first_row"] == "{"
+    path.write_text('{"charge": 0}')
+    assert _sidecar_charge(ws_ctx.workspace, partition) == (0, [])
+    path.write_text('{"charge": null}')
+    assert _sidecar_charge(ws_ctx.workspace, partition) == (None, [])
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+def test_unread_spin_review_is_visible_in_coupled_prechecks(ws_ctx, engine, text):
+    from myrmidon.core.observation import Observation, model_view
+    from myrmidon.engines.mimic.collect import _reviewed
+
+    stage = ws_ctx.workspace.stage("qmmm")
+    (stage / "cpmd.inp").write_text((PREPQM / "prepqm_sel_act.inp").read_text())
+    (stage / "mimic.tpr").write_text("run input\n")
+    side = stage / "cpmd.inp.myrmidon.json"
+    side.write_text(text)
+    reading = _reviewed(side)
+    assert reading.value is False
+    assert reading.unread[0].first_row == text
+    found, _ = coupled_findings(replace(ws_ctx, process=engine), "01_qmmm/cpmd.inp",
+                                "01_qmmm/mimic.tpr", None, None)
+    view = model_view(Observation(ok=False, summary="checked", findings=found))
+    unread = [f for f in view["findings"] if f["id"] == "READER_DATA_UNREAD"]
+    assert unread[0]["details"]["file"] == "01_qmmm/cpmd.inp.myrmidon.json"
+
+
+def test_absent_spin_review_is_unconfirmed_without_parse_failure(tmp_path):
+    from myrmidon.engines.mimic.collect import _reviewed
+
+    reading = _reviewed(tmp_path / "absent.json")
+    assert reading.value is False and not reading.unread
+
+
+def test_scan_input_selection_retains_failed_trajectory_reads(ws_ctx, monkeypatch):
+    from types import SimpleNamespace
+
+    from tests.unit.tools.test_snapshot import MINI_GRO, _write_trr
+
+    from myrmidon.core import lineage
+    from myrmidon.engines.mimic.collect import stage_inputs
+
+    root = ws_ctx.workspace.root
+    (root / "system.gro").write_text(MINI_GRO)
+    _write_trr(root / "valid.trr", root / "system.gro", n_frames=2)
+    # An absent preferred trajectory must not hide why the next one was chosen.
+    outputs = [SimpleNamespace(path=p, role="trajectory") for p in ("missing.xtc", "valid.trr")]
+    monkeypatch.setattr(lineage, "stage_run", lambda *args: (outputs, None))
+    monkeypatch.setattr(lineage, "stage_parameters", lambda *args: (None, None))
+    monkeypatch.setattr(lineage, "system_file", lambda *args: None)
+    mandate = SimpleNamespace(
+        system=SimpleNamespace(files=[SimpleNamespace(path="system.gro", kind="structure")]),
+        method=SimpleNamespace(starts_from=lambda stage: SimpleNamespace(name="prior")))
+    stage = SimpleNamespace(name="scan", kind="single_point",
+                            scan=SimpleNamespace(parameter="frames"))
+    chosen, findings = stage_inputs(ws_ctx, mandate, stage, {}, False)
+    assert chosen["trajectory"] == "valid.trr"
+    assert findings[0].details["file"] == "missing.xtc"
+    assert findings[0].details["section"] == "trajectory frames"
+
+
+def test_scan_prechecks_expose_unread_frame_count(ws_ctx):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.mimic.collect import job_findings
+
+    stage = SimpleNamespace(name="scan", kind="single_point",
+                            scan=SimpleNamespace(parameter="frames", values=[0]))
+    inputs = {kind: ws_ctx.workspace.root / kind for kind in (
+        "cpmd_input", "mdp", "trajectory", "topology", "qm_selection", "structure")}
+    findings = job_findings(ws_ctx, stage, inputs, 10)
+    assert findings[0].details["file"] == "trajectory"
+    assert findings[0].details["section"] == "trajectory frames"

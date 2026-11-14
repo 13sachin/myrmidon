@@ -25,6 +25,7 @@ from myrmidon.engines.gromacs.common import (
     extract_energy_terms,
     join_trajectories,
 )
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import EngineAdapter, InputCheck, ObservableReader
 from myrmidon.execution.collect import collector, progress
 
@@ -35,9 +36,9 @@ collector(ligand.CHARGES_JOB)(ligand.collect_charges)
 
 
 def _system_facts(files: Mapping[str, Path], data_dir: Path | None,
-                  rules: set[str] | None) -> dict:
-    return system.system_facts(files.get("topology"), files.get("index"), files.get("structure"),
-                               data_dir, rules)
+                  rules: set[str] | None) -> Reading[dict]:
+    return system.system_facts(
+        files.get("topology"), files.get("index"), files.get("structure"), data_dir, rules)
 
 
 def _input_findings(ctx, _named: str, path: Path, _tpr: str | None) -> InputCheck | None:

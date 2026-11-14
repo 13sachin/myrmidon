@@ -449,9 +449,26 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
                              {"path": top, "kind": "topology"}],
             "selections": {"solute": {"of": "ligand"}},
             "stages": [{"name": "run", "kind": "dynamics", "regime": "qmmm",
-                        "ensemble": "NVE", "steps": 5, "qm_region": region}]}).status
+                        "ensemble": "NVE", "steps": 5, "qm_region": region}]})
 
-    assert (written(REGION), written({**REGION, "multiplicity": 1})) == ("needs_input", "ready")
+    assert (written(REGION).status, written({**REGION, "multiplicity": 1}).status) == (
+        "needs_input", "ready")
+    from myrmidon.core.lineage import latest_outputs
+    from myrmidon.core.observation import model_view
+
+    side = latest_outputs(ws_ctx.workspace, "qm_region").get("provenance")
+    ws_ctx.workspace.resolve(side).write_text("{")
+    obs = written({**REGION, "multiplicity": 1})
+    unread = [f for f in model_view(obs)["findings"] if f["id"] == "READER_DATA_UNREAD"]
+    assert unread[0]["details"]["file"] == side
+    assert unread[0]["details"]["section"] == "region chemistry"
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.engines.mimic.collect import prepare_findings
+
+    mandate = read_mandate(ws_ctx.workspace)
+    findings = prepare_findings(ws_ctx, mandate, mandate.method.stages[0], gro)
+    assert any(f.id == "READER_DATA_UNREAD" and f.details["file"] == side for f in findings)
+
 
 
 def _qmmm(name, **over):

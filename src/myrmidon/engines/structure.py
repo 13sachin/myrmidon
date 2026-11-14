@@ -12,6 +12,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.reading import Reading
 from myrmidon.errors import MyrmidonError
 
 
@@ -52,18 +53,26 @@ class PdbAtom(BaseModel):
                              bfactor=self.bfactor, stated=self.element_stated)
 
 
-def _number(text: str, default: float) -> float:
+def _number(text: str, default: float | None, *, required: bool = False) -> Reading:
+    reading = Reading(default)
+    if not text.strip() and not required:
+        return reading
     try:
-        return float(text)
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("nonfinite number")
+        reading.value = value
     except ValueError:
-        return default
+        reading.skip("numeric field", text, "expected a finite number")
+    return reading
 
 
-def parse_pdb_atoms(text: str) -> tuple[list[PdbAtom], int, list[str]]:
+def parse_pdb_atoms(text: str) -> Reading[tuple[list[PdbAtom], int, list[str]]]:
     """(ATOM/HETATM records of the first model, the number of models, CONECT lines)."""
     atoms: list[PdbAtom] = []
     conect: list[str] = []
     models = 0
+    reading = Reading((atoms, 1, conect))
     in_first = True
     for line in text.splitlines():
         record = line[:6].strip()
@@ -75,11 +84,23 @@ def parse_pdb_atoms(text: str) -> tuple[list[PdbAtom], int, list[str]]:
         elif record == "CONECT":
             conect.append(line)
         elif record in ("ATOM", "HETATM") and in_first:
+            original = line
             line = line.ljust(80)
             try:
                 serial = int(line[6:11])
                 resseq = int(line[22:26])
             except ValueError:
+                reading.skip(record, original, "invalid atom serial or residue identifier")
+                continue
+            fields = {"x": _number(line[30:38], 0.0, required=True),
+                      "y": _number(line[38:46], 0.0, required=True),
+                      "z": _number(line[46:54], 0.0, required=True),
+                      "occupancy": _number(line[54:60], 1.0),
+                      "bfactor": _number(line[60:66], 0.0)}
+            invalid = [key for key, value in fields.items() if value.unread]
+            if invalid:
+                reading.skip(record, original, "invalid coordinate or numeric field: "
+                             + ", ".join(invalid))
                 continue
             name = line[12:16].strip()
             element = line[76:78].strip() or name.lstrip("0123456789")[:1]
@@ -87,12 +108,10 @@ def parse_pdb_atoms(text: str) -> tuple[list[PdbAtom], int, list[str]]:
                                  altloc=line[16].strip(), resname=line[17:21].strip(),
                                  chain=line[21].strip(), resseq=resseq,
                                  icode=line[26].strip(), element=element.upper(),
-                                 x=_number(line[30:38], 0.0), y=_number(line[38:46], 0.0),
-                                 z=_number(line[46:54], 0.0),
-                                 occupancy=_number(line[54:60], 1.0),
-                                 bfactor=_number(line[60:66], 0.0),
+                                 **{key: value.value for key, value in fields.items()},
                                  element_stated=bool(line[76:78].strip())))
-    return atoms, max(models, 1), conect
+    reading.value = (atoms, max(models, 1), conect)
+    return reading
 
 
 class Deposit(BaseModel):
@@ -106,28 +125,32 @@ class Deposit(BaseModel):
     resolution_a: float | None = None
 
 
-def read_structure_atoms(path: Path) -> tuple[list[PdbAtom], Deposit]:
+def read_structure_atoms(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
     """A deposited structure's first model as atom records, and what its header states: a
     .pdb's own records, an mmCIF's (.cif) through gemmi, any chain id and serial kept as
     deposited. Raises ImportError for an mmCIF file when gemmi is not installed."""
     if path.suffix.lower() in (".cif", ".mmcif"):
         return _read_mmcif(path)
     text = path.read_text(errors="replace")
-    atoms, models, conect = parse_pdb_atoms(text)
+    atom_read = parse_pdb_atoms(text)
+    atoms, models, conect = atom_read.value
     ph = resolution = None
+    reading = Reading((atoms, Deposit()), atom_read.unread)
     try:
         import gemmi
 
         st = gemmi.read_structure(str(path))
         ph = next((c.ph for c in st.meta.crystals if not math.isnan(c.ph)), None)
         resolution = st.resolution or None
-    except (ImportError, RuntimeError, ValueError):
-        pass
-    return atoms, Deposit(models=models, conect=conect, missing=remark_missing_atoms(text),
-                          experimental_ph=ph, resolution_a=resolution)
+    except (ImportError, RuntimeError, ValueError) as exc:
+        reading.skip("structure metadata", str(path), str(exc), file=str(path))
+    reading.value = (atoms, Deposit(models=models, conect=conect,
+                                    missing=remark_missing_atoms(text),
+                                    experimental_ph=ph, resolution_a=resolution))
+    return reading
 
 
-def _read_mmcif(path: Path) -> tuple[list[PdbAtom], Deposit]:
+def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
     import gemmi
 
     st = gemmi.read_structure(str(path))
@@ -143,7 +166,9 @@ def _read_mmcif(path: Path) -> tuple[list[PdbAtom], Deposit]:
                     x=a.pos.x, y=a.pos.y, z=a.pos.z, occupancy=a.occ, bfactor=a.b_iso))
     block = gemmi.cif.read(str(path)).sole_block()
     ph = block.find_value("_exptl_crystal_grow.pH")
-    resolution = st.resolution or _number(block.find_value("_refine.ls_d_res_high") or "", 0)
+    resolution = (Reading(st.resolution) if st.resolution else
+                  _number(block.find_value("_refine.ls_d_res_high") or "", 0))
+    ph_read = _number(ph, None) if ph not in (None, "?", ".") else Reading(None)
     missing: dict[str, list[str]] = {}
     for row in block.find("_pdbx_unobs_or_zero_occ_atoms.", [
             "auth_asym_id", "auth_comp_id", "auth_seq_id", "?PDB_ins_code", "auth_atom_id",
@@ -153,9 +178,13 @@ def _read_mmcif(path: Path) -> tuple[list[PdbAtom], Deposit]:
         icode = row[3] if row.has(3) and row[3] not in "?." else ""
         missing.setdefault(f"{row[0]}:{row[1]}{row[2]}{icode}", []).append(
             gemmi.cif.as_string(row[4]))
-    return atoms, Deposit(models=max(len(st), 1), missing=missing,
-                          experimental_ph=_number(ph, None) if ph not in (None, "?", ".")
-                          else None, resolution_a=resolution or None)
+    reading = Reading((atoms, Deposit(models=max(len(st), 1), missing=missing,
+                                      experimental_ph=ph_read.value,
+                                      resolution_a=resolution.value or None)))
+    for section, result in [("experimental pH", ph_read), ("resolution", resolution)]:
+        for unread in result.unread:
+            reading.skip(section, unread.first_row, unread.reason, file=str(path))
+    return reading
 
 
 CHAIN_IDS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -345,7 +374,8 @@ def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
 def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
                     facts: dict[str, dict], source: str,
                     chain_ids: dict[str, str] | None = None,
-                    valence: Callable[[Path, dict], dict | None] | None = None) -> list[dict]:
+                    valence: Callable[[Path, dict], Reading[dict | None]] | None = None
+                    ) -> list[dict]:
     """Each ligand copy as ``<resname>_<chain><resid>.pdb`` (its deposited labels) with the
     CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
     maps it, and a sidecar beside it holding the dictionary's facts of its residue code;
@@ -384,7 +414,11 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             "ccd_heavy_atoms": sum(n for el, n in dictionary.items() if el not in ("H", "D")),
             "ccd": ccd}
         reference = reference_form(ccd)
-        filled = (valence(stage / name, ccd) if valence else None) or {
+        reading = valence(stage / name, ccd) if valence else Reading(None)
+        if valence is None:
+            reading.skip("valence_form", name, "no engine supports valence-form calculation")
+        record["findings"] = [f.model_dump(mode="json") for f in reading.findings(name)]
+        filled = reading.value or {
             "hydrogens": None, "charge": None, "by": "not computed"}
         record["state"] = {
             "deposited": {"heavy_atoms": record["heavy_atoms"], "hydrogens": record["hydrogens"],
@@ -574,7 +608,7 @@ def metal_shells(atoms: list[PdbAtom], cutoff: float = 3.0) -> list[str]:
     return out
 
 
-def atom_count(path) -> int | None:
+def atom_count(path) -> Reading[int | None]:
     """How many atoms a structure file holds: a .gro's count line, a PDB's ATOM and HETATM
     records of the first model; None for a file it cannot read so."""
     from pathlib import Path
@@ -582,16 +616,28 @@ def atom_count(path) -> int | None:
     path = Path(path)
     try:
         text = path.read_text(errors="replace")
-    except OSError:
-        return None
+    except OSError as exc:
+        reading = Reading(None)
+        reading.skip("structure", str(path), str(exc), file=str(path))
+        return reading
     if path.suffix.lower() == ".gro":
+        reading = Reading(None)
         lines = text.splitlines()
-        return int(lines[1].split()[0]) if len(lines) > 1 and lines[1].split() and \
-            lines[1].split()[0].isdigit() else None
+        row = lines[1] if len(lines) > 1 else ""
+        try:
+            count = int(row)
+            if count < 0:
+                raise ValueError("negative count")
+            reading.value = count
+        except ValueError:
+            reading.skip("GRO atom count", row, "expected nonnegative integer", file=str(path))
+        return reading
     if path.suffix.lower() in (".pdb", ".ent"):
-        atoms, _, _ = parse_pdb_atoms(text)
-        return len(atoms) or None
-    return None
+        read = parse_pdb_atoms(text)
+        return Reading(len(read.value[0]) if not read.unread else None, read.unread)
+    reading = Reading(None)
+    reading.skip("structure", str(path), "unsupported atom-count format", file=str(path))
+    return reading
 
 
 METAL_RESNAMES = frozenset({
@@ -769,14 +815,32 @@ def save_residue_map(workspace_root: Path, res_map: dict[int, str]) -> None:
     target.write_text(json.dumps({str(k): v for k, v in res_map.items()}, indent=1) + "\n")
 
 
-def load_residue_map(workspace_root: Path | None) -> dict[int, str]:
+def load_residue_map(workspace_root: Path | None) -> Reading[dict[int, str]]:
+    """Read deposited residue labels and preserve corrupt metadata separately from absence."""
+    reading = Reading({})
     if workspace_root is None:
-        return {}
+        return reading
     target = workspace_root / RESIDUE_MAP_FILE
     if not target.is_file():
-        return {}
+        return reading
+    raw = ""
     try:
-        data = json.loads(target.read_text())
-        return {int(k): str(v) for k, v in data.items()}
-    except (OSError, ValueError):
-        return {}
+        raw = target.read_text()
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("residue map must be an object")
+    except (OSError, ValueError) as exc:
+        reading.skip("residue map", raw, str(exc), file=str(target))
+        return reading
+    for key, label in data.items():
+        try:
+            index = int(key)
+            if index <= 0 or str(index) != key:
+                raise ValueError("expected a positive canonical residue index")
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError("expected a nonempty deposited residue label")
+        except ValueError as exc:
+            reading.skip("residue map", f"{key}: {label!r}", str(exc), file=str(target))
+            continue
+        reading.value[index] = label
+    return reading

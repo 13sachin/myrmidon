@@ -3,20 +3,29 @@ rest as OpenMP threads, a rank count its domain decomposition can factor."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import Layout
 from myrmidon.knowledge.catalog import load
 
 
-def fact_number(facts: Mapping, key: str) -> float | None:
-    """A numeric system fact, by key; None when it is not there or not a number."""
+def fact_number(facts: Mapping, key: str) -> Reading[float | None]:
+    """A finite numeric fact, preserving unread values separately from absent facts."""
     found = facts.get(key)
     value = getattr(found, "value", found)
+    read = Reading(None)
+    if value is None:
+        return read
     try:
-        return float(str(value).split()[0]) if value is not None else None
+        number = float(str(value).split()[0])
+        if not math.isfinite(number):
+            raise ValueError("non-finite number")
+        read.value = number
     except (ValueError, IndexError):
-        return None
+        read.skip(key, str(value), "invalid numeric fact")
+    return read
 
 
 def smooth_at_most(n: int, primes: list[int]) -> int:
@@ -31,7 +40,7 @@ def smooth_at_most(n: int, primes: list[int]) -> int:
     return 1
 
 
-def layout_facts(inputs: Mapping, stage=None) -> dict:
+def layout_facts(inputs: Mapping, stage=None) -> Reading[dict]:
     """What a classical run's layout reads from its inputs: its atoms, and its integrator; a
     batch minimising frames is one driver process, however many atoms it holds."""
     from myrmidon.core.contracts import lookup
@@ -39,13 +48,17 @@ def layout_facts(inputs: Mapping, stage=None) -> dict:
     from myrmidon.engines.gromacs.system import atom_count
 
     if stage is not None and stage.kind == "minimize" and frame_batch(stage):
-        return {"integrator": "l-bfgs"}
+        return Reading({"integrator": "l-bfgs"})
     facts: dict = {}
-    if inputs.get("structure") is not None and (found := atom_count(inputs["structure"])):
-        facts["atoms"] = found
+    reading = Reading(facts)
+    if inputs.get("structure") is not None:
+        found = atom_count(inputs["structure"])
+        reading.unread.extend(found.unread)
+        if found.value is not None:
+            facts["atoms"] = found.value
     if inputs.get("mdp") is not None:
         facts["integrator"] = lookup("mdp", inputs["mdp"], "integrator")
-    return facts
+    return reading
 
 
 def resolve_layout(cores: int, facts: Mapping) -> Layout:
@@ -55,7 +68,10 @@ def resolve_layout(cores: int, facts: Mapping) -> Layout:
     if str(getattr(facts.get("integrator"), "value", facts.get("integrator"))) in (
             rules.get("single_rank_integrators") or []):
         return Layout(1, cores, why=f"one rank of {cores} threads: the integrator runs on one")
-    atoms = fact_number(facts, "atoms")
+    reading = fact_number(facts, "atoms")
+    atoms = reading.value
+    source = ", ".join(getattr(facts.get("atoms"), "read", []) or []) or "layout facts"
+    findings = tuple(reading.findings(source))
     floor = rules.get("atoms_per_rank", 500)
     most = max(1, int(atoms // floor)) if atoms else cores
     allowed = [t for t in rules.get("thread_counts", [1]) if t <= cores] or [1]
@@ -63,4 +79,4 @@ def resolve_layout(cores: int, facts: Mapping) -> Layout:
     ranks = smooth_at_most(cores // threads, rules.get("dd_primes", [2, 3, 5, 7]))
     why = (f"{ranks} ranks of {threads} thread(s) on {cores} cores"
            + (f": {int(atoms)} atoms use about one rank per {floor}" if atoms else ""))
-    return Layout(ranks, threads, why=why)
+    return Layout(ranks, threads, why=why, findings=findings)

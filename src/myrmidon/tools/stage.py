@@ -182,7 +182,8 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     later = later or waits
     if structure:
         facts = system_facts({"structure": resolve_in_ws(ctx, structure)})
-        precheck(ctx, system_requirements(stage.regime, facts))
+        precheck(ctx, [*facts.findings("system"),
+                       *system_requirements(stage.regime, facts.value)])
     partitioned = _partition(ctx, mandate, stage, structure, topology)
     if partitioned is not None and not partitioned.ok:
         return _refused(f"stage {stage.name}'s QM region could not be partitioned: "
@@ -236,6 +237,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                         broken[0].id, [Precondition(id=r.id, message=f"{r.message} ({r.detail})")
                                        for r in broken], files=prepared)
     held, compiled_on, refusal = _held_system(ctx, mandate, stage, params, stage_dir, topology)
+    findings += held.get("findings", []) if held else []
     if refusal is not None:
         return refusal
     obs = _with_run_input(ctx, params, stage, stage_dir, templates, prepared, findings,
@@ -302,9 +304,10 @@ def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, s
     plan = stage_restraints(ctx, mandate, stage.restraints, manifest)
     why = plan.message if isinstance(plan, SelectionFinding) else plan.why
     if why:
+        findings = [] if isinstance(plan, SelectionFinding) else plan.findings
         return None, topology, _refused(f"stage {stage.name}'s restraints cannot be met: {why}",
-                                        "RESTRAINT_COVERAGE", [Finding(id="RESTRAINT_COVERAGE",
-                                                                       message=why)])
+                                        "RESTRAINT_COVERAGE", [*findings, Finding(
+                                            id="RESTRAINT_COVERAGE", message=why)])
     if plan.generate:
         engine = adapter_with("write_restraints")
         search = [*(Path(p) for p in manifest.context.include_paths),
@@ -315,9 +318,11 @@ def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, s
             return None, topology, _refused(
                 f"stage {stage.name}'s restraints cannot be met: {why}", "RESTRAINT_COVERAGE",
                 [Finding(id="RESTRAINT_COVERAGE", message=why)])
-        return {"manifest": manifest, "restrained": plan.atoms, "generated": written,
+        return {"manifest": manifest, "restrained": plan.atoms, "findings": plan.findings,
+                "generated": written,
                 "source": resolve_in_ws(ctx, topology)}, ctx.workspace.relpath(written[0]), None
-    return {"manifest": manifest, "restrained": plan.atoms}, topology, None
+    return {"manifest": manifest, "restrained": plan.atoms,
+            "findings": plan.findings}, topology, None
 
 
 def _with_run_input(ctx: ToolContext, params: StagePrepareParams, stage, stage_dir: Path,
@@ -434,7 +439,8 @@ class StageRunParams(BaseModel):
             begins is not None and begins.name == stage.name
             and _left_a_restart(ctx, stage.name))
         inputs = {**stage_files(ctx.workspace, stage.name), **self.inputs}
-        inputs |= {**engine.stage_inputs(ctx, mandate, stage, inputs, continuing), **self.inputs}
+        supplied, input_findings = engine.stage_inputs(ctx, mandate, stage, inputs, continuing)
+        inputs |= {**supplied, **self.inputs}
         snapshot = self.snapshot or self.inputs.get("geometry")
         if snapshot:
             inputs["geometry"] = snapshot
@@ -442,7 +448,8 @@ class StageRunParams(BaseModel):
         files = {k: ctx.workspace.resolve(v) for k, v in inputs.items()}
         _, node = ctx.config.compute.billing(self.partition)
         cores = self.cores or node.cores_per_node
-        found = engine.resolve_layout(cores, engine.layout_facts(files, stage))
+        layout_reading = engine.layout_facts(files, stage)
+        found = engine.resolve_layout(cores, layout_reading.value)
         minutes, why = self.walltime_min, ""
         if minutes is None:
             minutes, why = engine.size_walltime(ctx, stage, files, found, found.cores,
@@ -452,8 +459,8 @@ class StageRunParams(BaseModel):
                 minutes = node.max_walltime_min
                 why += f"; capped at the {minutes} min the partition grants: continue the stage"
         # a scan's run names the frames it computes, so a run beside it computes others
-        frames = (engine.scan_frames(ctx, stage, self.frames) if engine.scan_frames
-                  else None)
+        frames, frame_findings = (engine.scan_frames(ctx, stage, self.frames)
+                                  if engine.scan_frames else (None, []))
         return self.model_copy(update={
             # what the stage states the fit moves, unless the call says otherwise, which is
             # refused
@@ -464,7 +471,10 @@ class StageRunParams(BaseModel):
             "continue_run": continuing, "snapshot": snapshot,
             "layout": {"ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
                        "partner_ntasks": found.partner_ntasks, "why": found.why,
-                       "walltime_why": why}})
+                       "walltime_why": why,
+                       "findings": [f.model_dump(mode="json")
+                                    for f in [*found.findings, *frame_findings, *input_findings,
+                                              *layout_reading.findings("layout inputs")]]}})
 
 
 def _left_a_restart(ctx: ToolContext, stage: str) -> bool:
@@ -482,6 +492,16 @@ def _engine_of(stage):
 
 
 def _run_findings(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
+    """Run checks plus the evidence sizing read, including on early refusals."""
+    found = _run_checks(ctx, params)
+    for value in params.layout.get("findings", []):
+        finding = Finding.read(value)
+        if finding not in found:
+            found.append(finding)
+    return found
+
+
+def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
     """What stops the stage's run: no such stage, or what its engine says of its inputs."""
     mandate = read_mandate(ctx.workspace)
     stage = mandate.method.stage(params.stage) if mandate is not None else None
@@ -515,14 +535,16 @@ def _run_findings(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
                              message=f"frames {outside} are none of stage {stage.name}'s scan",
                              suggestion="name frames the stage's scan holds, or revise the "
                              "mandate's scan", needs=["frames"])]
-    if scanned and engine.scan_frames and not params.frames \
-            and engine.scan_frames(ctx, stage, []) == []:
+    remaining, frame_findings = (engine.scan_frames(ctx, stage, [])
+                                 if scanned and engine.scan_frames and not params.frames
+                                 else (None, []))
+    if remaining == []:
         return [Precondition(
             id="STAGE_NOTHING_TO_RUN",
             message=f"every frame of stage {stage.name}'s scan has been computed, or is in a "
             "job not yet collected", needs=["frames"],
             suggestion=f"job_status on a running one; dataset_collect stage={stage.name}; or "
-            "name frames to compute again")]
+            "name frames to compute again"), *frame_findings]
     if stage.fit_mode and params.fit_mode != stage.fit_mode:
         return [Precondition(
             id="STAGE_FIT_MODE",
@@ -585,5 +607,6 @@ def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
         summary=f"stage {stage.name} submitted as {job_id}: {job.summary} ({layout.why}; booked "
         f"{est} core-h for {params.walltime_min} min"
         + (f": {walltime_why}" if walltime_why else "") + "). Poll with job_status.",
-        command=job.spec.argv, artifacts=job.artifacts, job_id=job_id, state="QUEUED",
+        command=job.spec.argv, artifacts=job.artifacts, findings=job.findings,
+        job_id=job_id, state="QUEUED",
         core_h_estimate=est, refs=[f"stage:{stage.name}"])

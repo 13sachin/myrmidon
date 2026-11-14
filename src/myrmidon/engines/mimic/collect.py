@@ -34,6 +34,7 @@ from myrmidon.engines.mimic.launch import (
     stage_restart,
 )
 from myrmidon.engines.mimic.system import pp_findings
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import StageJob
 from myrmidon.execution.backend import CoupledCmd, JobSpec
 from myrmidon.execution.collect import collector, progress
@@ -68,7 +69,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
 
     sections = parse_cpmd(inp.read_text())
     warnings.extend(cpmd_findings(sections, for_engine(ctx.engines, "cpmd"),
-                                  restart_from))
+                                  restart_from, source=cpmd_input))
     uncovered, ran = pp_findings(sections, inp.parent)
     if ran:
         checked.append("pseudopotentials")
@@ -100,7 +101,9 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
         )
     multiplicity = get_keyword(system, "MULTIPLICITY")
     sidecar = inp.with_name(inp.name + ".myrmidon.json")
-    if multiplicity is None and not _reviewed(sidecar):
+    review = _reviewed(sidecar) if multiplicity is None else Reading(True)
+    warnings.extend(review.findings(ctx.workspace.relpath(sidecar)))
+    if not review.value:
         warnings.append(
             Precondition(
                 id="QM_MULTIPLICITY_UNCONFIRMED",
@@ -158,17 +161,25 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
     return warnings, checked
 
 
-def _reviewed(sidecar) -> bool:
-    """Whether this input's spin was settled for a stage: a sidecar beside it that the QM
-    selection did not write (it states what the selection leaves, for a render to settle)."""
+def _reviewed(sidecar: Path) -> Reading[bool]:
+    """Whether a sidecar records a spin review, with failures distinct from no record."""
     import json
 
-    try:
-        from myrmidon.engines.mimic.partition import PARTITION_TOOL
+    from myrmidon.engines.mimic.partition import PARTITION_TOOL
 
-        return json.loads(sidecar.read_text()).get("written_by") != PARTITION_TOOL
-    except (OSError, ValueError):
-        return False
+    reading = Reading(False)
+    if not sidecar.exists():
+        return reading
+    text = ""
+    try:
+        text = sidecar.read_text()
+        record = json.loads(text)
+        if not isinstance(record, dict):
+            raise ValueError("expected a spin review object")
+        reading.value = record.get("written_by") != PARTITION_TOOL
+    except (OSError, ValueError) as exc:
+        reading.skip("spin review", text.splitlines()[0] if text else str(sidecar), str(exc))
+    return reading
 
 
 def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -> list[Finding]:
@@ -190,19 +201,21 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
             suggestion="mandate_write reads it from the topology, or asks the researcher: "
             "write the mandate again and answer what it asks")]
     ws = ctx.workspace
+    questions, unread = open_chemistry(ws, [stage], mandate.decisions.yours, stage.name)
     found: list[Finding] = [
         Precondition(id="QM_REGION_OPEN", message=question,
                      suggestion="ask the researcher, then revise the mandate: a stated "
                      "multiplicity goes in the stage's qm_region, a charge in a decision locking "
                      "qm_region.charge")
-        for question in open_chemistry(ws, [stage], mandate.decisions.yours, stage.name)]
+        for question in questions] + unread
     merged = system_file(ws, mandate, "cpmd_input", stage.name)
     selected = next((ev for ev in reversed(list(ws.ledger.events()))
                      if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"
                      and any(a.path == merged for a in ev.outputs)), None)
     if selected is None:
         return found
-    declared = _sidecar_charge(ws, selected)
+    declared, charge_findings = _sidecar_charge(ws, selected)
+    found.extend(f for f in charge_findings if f not in found)
     # a charge the researcher decided is theirs to differ from the topology's (an oxidised
     # state, a radical cation of a neutral ligand); any other is the atoms' own
     from myrmidon.core.mandate import charge_lock
@@ -246,16 +259,15 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
     return found
 
 
-def _sidecar_charge(ws, partition) -> int | None:
-    """The integer charge a partition's atoms carry, as its sidecar states it; None when they
-    sum to no integer or it states none."""
-    import json
+def _sidecar_charge(ws, partition) -> tuple[int | None, list[Finding]]:
+    """The recorded partition charge, distinguishing absent charge from unread chemistry."""
+    from myrmidon.engines.mimic.partition import _read_chemistry
 
     side = next((a.path for a in partition.outputs if a.role == "provenance"), None)
-    try:
-        return json.loads(ws.resolve(side).read_text()).get("charge") if side else None
-    except (OSError, ValueError):
-        return None
+    if side is None:
+        return None, []
+    reading = _read_chemistry(ws.resolve(side))
+    return reading.value.get("charge"), reading.findings(side)
 
 
 def restart_as_recorded(ctx: ToolContext, restart, given: str) -> list[Finding]:
@@ -303,7 +315,8 @@ def coupled_geometry(ctx: ToolContext, geometry_from: str | None, restart_from: 
 
 
 
-def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool) -> dict:
+def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool
+                 ) -> tuple[dict, list[Finding]]:
     """What a coupled stage's run reads besides what was prepared: the restart and the geometry
     the run it starts from left, when its input asks to restart, and the structure its layout
     divides. An input with no RESTART line starts fresh and reads neither."""
@@ -312,6 +325,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     from myrmidon.engines.mimic.cpmd_input import has_keyword
 
     out: dict[str, str] = {}
+    findings: list[Finding] = []
     named = next((f.path for f in mandate.system.files if f.kind == "structure"), None)
     if named and "structure" not in prepared:
         out["structure"] = named
@@ -322,17 +336,21 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
         # the compressed trajectory carries the stride the stage states, unless it holds fewer
         # atoms than the structure: the one the structure reads, the compressed first
         written.sort(key=lambda p: not p.endswith(".xtc"))
-        found = next((p for p in written if named and frames_in(
-            ctx.workspace.resolve(named), ctx.workspace.resolve(p)) is not None),
-            written[0] if written else None)
+        found = written[0] if written else None
+        for path in written if named else []:
+            reading = frames_in(ctx.workspace.resolve(named), ctx.workspace.resolve(path))
+            findings.extend(reading.findings(path))
+            if reading.value is not None:
+                found = path
+                break
         out |= {k: v for k, v in (
             ("trajectory", found),
             ("topology", stage_parameters(ctx.workspace, mandate, stage)[0]),
             ("qm_selection", system_file(ctx.workspace, mandate, "qm_selection", stage.name)))
             if v and k not in prepared}
-        return out
+        return out, findings
     if "cpmd_input" not in prepared:
-        return out
+        return out, findings
     sections = parse_cpmd(ctx.workspace.resolve(prepared["cpmd_input"]).read_text())
     restarts = has_keyword(sections.get("CPMD", []), "RESTART")
     if continuing:
@@ -340,14 +358,14 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     else:
         begins = mandate.method.starts_from(stage)
         if begins is None or not restarts:
-            return out
+            return out, findings
         run = stage_run(ctx.workspace, begins.name)
         outputs = run[0] if run else []
     left = {a.role: a.path for a in outputs}
     for kind in ("restart", "geometry") if restarts else ("restart",):
         if kind in left and kind not in prepared:
             out[kind] = left[kind]
-    return out
+    return out, findings
 
 
 def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min: int,
@@ -367,13 +385,15 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
                 suggestion=f"stage_prepare stage={stage.name}, and name the trajectory the "
                 "frames are in (inputs {trajectory: <path>}) unless a stage it starts from "
                 "wrote one")]
-        total = (frames_in(inputs["structure"], inputs["trajectory"])
-                 if "structure" in inputs else None)
-        past = [f for f in stage.scan.values if total and not 0 <= int(f) < total]
-        return [Precondition(
+        reading = (frames_in(inputs["structure"], inputs["trajectory"])
+                   if "structure" in inputs else Reading(None))
+        total = reading.value
+        findings = reading.findings(ctx.workspace.relpath(inputs["trajectory"]))
+        past = [f for f in stage.scan.values if total is not None and not 0 <= int(f) < total]
+        return ([Precondition(
             id="STAGE_FRAMES_OUT_OF_RANGE",
             message=f"frame index out of range {past}: the trajectory has {total} frames")
-        ] if past else []
+        ] if past else []) + findings
     missing = [k for k in ("cpmd_input", "tpr") if k not in inputs]
     if missing:
         return [Precondition(
@@ -438,12 +458,19 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     cutoff = keyword_value(sections, "&SYSTEM/CUTOFF")
     from myrmidon.engines.mimic.batch import frames_to_run, is_scan
 
-    points = len(frames_to_run(ctx, stage, frames or [])) if is_scan(stage) else 1
+    chosen, frame_findings = (frames_to_run(ctx, stage, frames or [])
+                              if is_scan(stage) else ([0], []))
+    points = len(chosen)
+    geometry = qm_geometry(sections, source=str(inputs["cpmd_input"]))
+    frame_findings.extend(geometry.findings(str(inputs["cpmd_input"])))
+    paces, pace_findings = study_paces(ctx.workspace)
     minutes, why = qm_walltime(
-        steps=length * max(points, 1), qm_atoms=(qm_geometry(sections) or {}).get("n_atoms"),
+        steps=length * max(points, 1), qm_atoms=(geometry.value or {}).get("n_atoms"),
         cutoff_ry=float(cutoff.split()[0]) if cutoff else None, cores=cores,
-        paces=[*study_paces(ctx.workspace), *read_paces(ctx.config.studies_root)],
+        paces=[*paces, *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute)
+    if frame_findings or pace_findings:
+        why += "; " + "; ".join(f.message for f in [*frame_findings, *pace_findings])
     if minutes is None:
         return None, why
     least = ctx.config.compute.unmeasured_walltime_min
@@ -634,8 +661,9 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
         if state.value == "COMPLETED":
             from myrmidon.execution.pace import cpmd_pace, cpmd_run_input, record_pace
 
-            pace = cpmd_pace(cpmd_out, cpmd_run_input(record), record.spec.resources,
+            pace, pace_findings = cpmd_pace(cpmd_out, cpmd_run_input(record), record.spec.resources,
                              f"{root.name} {record.label or record.job_id}")
+            obs.findings.extend(pace_findings)
             if pace is not None:
                 record_pace(ctx.config.studies_root, pace)
         if obs.ok and not run_completed(facts):
@@ -725,8 +753,10 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     elif facts.get("ion_temperature_control"):
         bits.append(f"ions under {facts['ion_temperature_control']}: ECLASSIC not conserved")
     dipole_path = path.parent / "DIPOLE"
-    dipole = (dipole_facts(text, dipole_path.read_text(errors="replace"))
-              if dipole_path.is_file() else {})
+    dipole_read = (dipole_facts(text, dipole_path.read_text(errors="replace"),
+                                source=str(dipole_path), log_source=str(path))
+                   if dipole_path.is_file() else Reading({}))
+    dipole = dipole_read.value
     if dipole:
         bits.append(f"QM dipole over {dipole['dipole_steps']} steps: "
                     f"{dipole['dipole_debye_mean']:.3g} ± {dipole['dipole_debye_sd']:.2g} D")
@@ -764,6 +794,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         ok=ok,
         summary=summary,
         error=error,
+        findings=dipole_read.findings(str(dipole_path)),
         final_temperature_k=ionic.get("final_temperature_k"),
         tail_mean_temperature_k=ionic.get("tail_mean_temperature_k"),
         mean_temperature_k=ionic.get("mean_temperature_k"),

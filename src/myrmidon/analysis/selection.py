@@ -278,7 +278,8 @@ def resolve(manifest: Manifest, ref: str | SelectionDefinition,
     ledger records as that structure's (core/lineage.atom_descent)."""
     if manifest.status != "resolved":
         return SelectionFinding("SELECTION_MANIFEST_UNRESOLVED", "the system's manifest is "
-                                "unresolved: " + "; ".join(manifest.findings))
+                                "unresolved: " + "; ".join(f if isinstance(f, str) else f.message
+                                                         for f in manifest.findings))
     selections = selections or {}
     if isinstance(ref, SelectionDefinition):
         return _definition(manifest, ref, selections, ws, frozenset())

@@ -5,11 +5,13 @@ a run's log, each read by the adapter of the engine that wrote them
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import Field
 
 from myrmidon.core.observable import Extracted, Quantity
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     ObservableReader,
     adapter_of_file,
@@ -27,67 +29,79 @@ def data_dir_of(engines) -> Path | None:
     return Path(found) if found else None
 
 
-def run_facts(text: str) -> dict:
+def run_facts(text: str, *, source: str | None = None) -> Reading[dict]:
     """What a run's log states, by fact key, parsed by the parser of the engine that wrote
     it (told apart by the log itself), never typed. A log no engine claims states nothing."""
     engine = adapter_of_log(text)
-    return engine.run_facts(text) if engine is not None else {}
+    reading = engine.run_facts(text) if engine is not None else Reading({})
+    if source is not None:
+        reading.unread = [replace(u, file=u.file or source) for u in reading.unread]
+    return reading
 
 
-def run_values(text: str) -> list[tuple[str, object, str]]:
+def run_values(text: str, *, source: str | None = None) -> Reading[list]:
     """The run's facts as a report states them: (label, value, unit), in the engine's
     fact order."""
     engine = adapter_of_log(text)
     if engine is None:
-        return []
-    facts = engine.run_facts(text)
-    return [(label, facts[key], unit) for key, (label, unit) in (engine.fact_labels or {}).items()
-            if key in facts]
+        return Reading([])
+    reading = run_facts(text, source=source)
+    return Reading([(label, reading.value[key], unit)
+                    for key, (label, unit) in (engine.fact_labels or {}).items()
+                    if key in reading.value], reading.unread)
 
 
-def headline_values(text: str, kind: str, ensemble: str = "") -> list[tuple[str, object, str]]:
+def headline_values(text: str, kind: str, ensemble: str = "", *,
+                    source: str | None = None) -> Reading[list]:
     """What a report states first of a run of a stage of this kind and ensemble, as
     (label, value, unit): the facts the engine that wrote the log names for it."""
     engine = adapter_of_log(text)
     if engine is None or not engine.headline:
-        return []
+        return Reading([])
     keys = engine.headline.get(f"{kind} {ensemble}".strip()) or engine.headline.get(kind, ())
-    facts = engine.run_facts(text)
+    reading = run_facts(text, source=source)
+    facts = reading.value
     out = []
     for key in keys:
         if key in facts:
             label, unit = (engine.fact_labels or {}).get(key, (key, ""))
             out.append((label, facts[key], unit))
-    return out
+    return Reading(out, reading.unread)
 
 
-def run_reached(texts: list[str], unit: str) -> float | None:
+def run_reached(texts: list[str], unit: str, *, sources: list[str] | None = None
+                ) -> Reading[float | None]:
     """How far a run got over the logs of its segments, in ``unit`` ("ps" or "steps"), as
     the engines that wrote them state it: each log's progress, summed. None when no log
     states it."""
     found = []
-    for text in texts:
+    unread = []
+    for i, text in enumerate(texts):
         engine = adapter_of_log(text)
         if engine is None or not engine.progress:
             continue
-        facts = engine.run_facts(text)
+        reading = run_facts(text, source=sources[i] if sources else None)
+        unread.extend(reading.unread)
+        facts = reading.value
         found += [next((facts[k] for k in engine.progress.get(unit, ()) if facts.get(k)
                         is not None), None)]
     found = [v for v in found if v is not None]
-    return sum(found) if found else None
+    return Reading(sum(found) if found else None, unread)
 
 
-def dipole_values(log: Path) -> tuple[list[tuple[str, object, str]], Path | None]:
-    """(the QM dipole as a report states it, the file it was read from): from the DIPOLE
-    file beside a CPMD log; ([], None) when there is no such file."""
+def dipole_values(log: Path) -> tuple[Reading[list[tuple[str, object, str]]], Path | None]:
+    """The dipole report values and unread evidence, with their source beside the log.
+    An absent DIPOLE file yields an empty reading and no source."""
     from myrmidon.engines.mimic.diagnostics import DIPOLE_FACTS, dipole_facts
 
     dipole = log.parent / "DIPOLE"
     if not dipole.is_file():
-        return [], None
-    facts = dipole_facts(log.read_text(errors="replace"), dipole.read_text(errors="replace"))
-    return [(label, facts[key], unit) for key, (label, unit) in DIPOLE_FACTS.items()
-            if key in facts], dipole
+        return Reading([]), None
+    reading = dipole_facts(log.read_text(errors="replace"), dipole.read_text(errors="replace"),
+                           source=str(dipole), log_source=str(log))
+    facts = reading.value
+    return Reading([(label, facts[key], unit) for key, (label, unit) in DIPOLE_FACTS.items()
+                    if key in facts], reading.unread), dipole
 
 
 class LogStatement(Extracted):
@@ -110,9 +124,13 @@ def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None
     out = LogStatement(ok=diagnosed.ok, summary=diagnosed.summary, notes=diagnosed.findings,
                        log_tail=diagnosed.log_tail, series_file=rel)
     if reader is not None and reader.facts is not None:
-        facts = reader.facts(log)
+        reading = reader.facts(log)
+        facts = reading.value
+        out.notes += [f for f in reading.findings(str(log)) if f not in out.notes]
     else:
-        facts = engine.run_facts(log.read_text(errors="replace")) if engine.run_facts else {}
+        reading = run_facts(log.read_text(errors="replace"))
+        facts = reading.value
+        out.notes += [f for f in reading.findings(str(log)) if f not in out.notes]
     if reader is None or not reader.fields:
         out.facts = {k: v for k, v in facts.items() if v is not None}
         return out
@@ -148,14 +166,16 @@ def is_run_log(path: Path) -> bool:
 
 
 def system_facts(files: dict, data_dir: Path | None = None,
-                 rules: set[str] | None = None) -> dict:
+                 rules: set[str] | None = None) -> Reading[dict]:
     """The facts a system's files hold (``files``: kind -> path), by the engine key each
     decides: the union of what the reader of each engine whose files are among them reads.
     ``rules`` keeps only the ones named."""
-    facts: dict = {}
+    facts: Reading[dict] = Reading({})
     for engine in adapters_reading(files):
         if engine.system_facts is not None:
-            facts.update(engine.system_facts(files, data_dir, rules))
+            reading = engine.system_facts(files, data_dir, rules)
+            facts.value.update(reading.value)
+            facts.unread.extend(reading.unread)
     return facts
 
 
@@ -170,6 +190,7 @@ def manifest_location(ws, top: Path) -> Path:
         top.resolve().relative_to(Path(ws.root).resolve())
         inside = True
     except ValueError:
+        # No data lost: Path containment fallback; no file data is parsed or discarded.
         inside = False
     if inside and os.access(top.parent, os.W_OK):
         return top.with_name(name)

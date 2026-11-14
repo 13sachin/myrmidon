@@ -5,8 +5,11 @@ error message CPMD leaves in its LocalError file."""
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
+
+from myrmidon.engines.reading import Reading
 
 #: what a coupled run's CPMD log states, by its key, and how a report labels it
 RUN_FACTS = {
@@ -144,20 +147,24 @@ def parse_wavefunction_optimisation(text: str) -> dict:
     return facts
 
 
-def seconds_per_step(text: str) -> float | None:
-    """The median of the seconds each Born-Oppenheimer MD step took (the step line's last
-    column, TCPU); None for a log with no MD step."""
+def seconds_per_step(text: str) -> Reading[float | None]:
+    """Median MD step TCPU, retaining unread timing rows beside readable samples."""
+    reading: Reading[float | None] = Reading(None)
     times = []
-    for m in _MD_STEP_RE.finditer(text):
-        line = text[m.start():text.find("\n", m.start())]
-        try:
-            times.append(float(line.split()[-1]))
-        except ValueError:
+    for line in text.splitlines():
+        if not _MD_STEP_RE.match(line):
             continue
-    if not times:
-        return None
-    times.sort()
-    return times[len(times) // 2]
+        try:
+            value = float(line.split()[-1])
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError("nonpositive or nonfinite duration")
+            times.append(value)
+        except ValueError:
+            reading.skip("MD step timing", line, "expected positive finite seconds")
+    if times:
+        times.sort()
+        reading.value = times[len(times) // 2]
+    return reading
 
 
 def parse_cpmd_series(text: str) -> list[dict]:
@@ -252,38 +259,57 @@ def nve_drift(text: str) -> dict:
     return facts
 
 
-_OMEGA_RE = re.compile(r"VOLUME\(OMEGA IN BOHR\^3\):\s*([\d.]+)")
+_OMEGA_RE = re.compile(r"VOLUME\(OMEGA IN BOHR\^3\):[^\S\n]*([^\n]*)")
 #: one atomic unit of dipole moment (e bohr) in debye
 _AU_DEBYE = 2.541746
 
 
-def dipole_facts(text: str, dipole: str) -> dict:
+def dipole_facts(text: str, dipole: str, *, source: str | None = None,
+                 log_source: str | None = None) -> Reading[dict]:
     """The QM region's dipole moment from the DIPOLE file DIPOLE DYNAMICS writes beside the
     log. Each row is the step, the electronic and the total dipole per cell volume (a.u.);
     the total, measured about the centre of ionic charge, times the volume the log states is
     the moment. Its magnitude in debye per step, as mean, standard deviation and last. CPMD
     takes each Berry phase in (-pi/2, pi/2), so a component of the moment wraps at half its
     cell vector: a QM region polar enough to reach it shows as a jump in the series. A row
-    that does not read as seven numbers (a line a killed run left half written) is skipped."""
+    that does not read as seven finite numbers is retained as unread evidence."""
+    reading = Reading({})
     omega = _OMEGA_RE.search(text)
     rows = []
     for ln in dipole.splitlines():
+        if not ln.strip():
+            continue
         try:
             row = [float(x) for x in ln.split()]
+            if len(row) != 7 or not all(map(math.isfinite, row)):
+                raise ValueError("expected seven finite numbers")
         except ValueError:
+            reading.skip("dipole rows", ln, "expected seven finite numbers", file=source)
             continue
-        if len(row) == 7:
-            rows.append(row[4:7])
-    if not omega or not rows:
-        return {}
+        rows.append(row[4:7])
+    if not omega:
+        if rows:
+            reading.skip("cell volume", "", "volume absent from log", file=log_source)
+        return reading
+    try:
+        volume = float(omega.group(1))
+        if not math.isfinite(volume) or volume <= 0:
+            raise ValueError("invalid volume")
+    except ValueError:
+        reading.skip("cell volume", omega.group(0), "expected positive finite volume",
+                     file=log_source)
+        return reading
+    if not rows:
+        return reading
     import numpy as np
 
-    total = np.array(rows) * float(omega.group(1))
+    total = np.array(rows) * volume
     debye = np.linalg.norm(total, axis=1) * _AU_DEBYE
-    return {"dipole_steps": len(rows), "dipole_debye_mean": float(debye.mean()),
+    reading.value = {"dipole_steps": len(rows), "dipole_debye_mean": float(debye.mean()),
             "dipole_debye_sd": float(debye.std(ddof=1)) if len(rows) > 1 else 0.0,
             "dipole_debye_last": float(debye[-1]),
             "dipole_au_mean": [float(v) for v in total.mean(axis=0)]}
+    return reading
 
 
 def parse_cpmd_output(text: str) -> dict:

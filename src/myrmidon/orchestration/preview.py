@@ -141,7 +141,8 @@ def _prepared(trial, name: str, common: dict, overrides: dict, stage: Stage) -> 
     the stage's own steps before any override), each None when unknown."""
     def length(obs) -> tuple:
         for kind, values in (getattr(obs, "values", None) or {}).items():
-            ps, steps = run_length(kind, values)
+            (ps, steps), findings = run_length(kind, values)
+            stage.said += [f.message for f in findings if f.message not in stage.said]
             if ps or steps:
                 return ps, steps
         return None, None

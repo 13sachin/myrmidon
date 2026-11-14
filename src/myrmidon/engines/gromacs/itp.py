@@ -11,6 +11,8 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+from myrmidon.engines.reading import Reading
+
 _SECTION_RE = re.compile(r"^\s*\[\s*(\w+)\s*\]")
 #: atoms per row of a bonded section
 BONDED_N_ATOMS = {"bonds": 2, "angles": 3, "dihedrals": 4}
@@ -22,7 +24,7 @@ def itp_rows(text: str) -> Iterator[tuple[str | None, str | None, list[str]]]:
     mol = None
     for line in text.splitlines():
         body = line.split(";")[0].strip()
-        if not body:
+        if not body or body.startswith("#"):
             continue
         m = _SECTION_RE.match(body)
         if m:
@@ -35,53 +37,62 @@ def itp_rows(text: str) -> Iterator[tuple[str | None, str | None, list[str]]]:
         yield mol, section, fields
 
 
-def parse_itp_atoms(text: str) -> dict[str, list[dict]]:
+def parse_itp_atoms(text: str) -> Reading[dict[str, list[dict]]]:
     """moleculetype -> [{nr, type, name, charge}] from the [ atoms ] sections."""
-    out: dict[str, list[dict]] = {}
+    read = Reading({})
     for mol, section, f in itp_rows(text):
-        if section != "atoms" or len(f) < 7:
+        if section != "atoms":
+            continue
+        if len(f) < 7:
+            read.skip("atoms", " ".join(f), "missing atom fields")
             continue
         try:
-            out.setdefault(mol or "?", []).append(
+            read.value.setdefault(mol or "?", []).append(
                 {"nr": int(f[0]), "type": f[1], "name": f[4], "charge": float(f[6])}
             )
         except ValueError:
-            continue
-    return out
+            read.skip("atoms", " ".join(f), "invalid atom number or partial charge")
+    return read
 
 
-def atom_charges(text: str) -> list[tuple[str, float]]:
-    """(atom name, charge) for every [ atoms ] row, in file order."""
-    return [(a["name"], a["charge"]) for atoms in parse_itp_atoms(text).values() for a in atoms]
+def atom_charges(text: str) -> Reading[list[tuple[str, float]]]:
+    """(atom name, charge) for every readable atom, with any unread rows retained."""
+    read = parse_itp_atoms(text)
+    return Reading([(a["name"], a["charge"]) for atoms in read.value.values() for a in atoms],
+                   read.unread)
 
 
-def parse_itp_bonded(text: str) -> dict[str, dict[str, dict[tuple, list[float]]]]:
+def parse_itp_bonded(text: str) -> Reading[dict[str, dict[str, dict[tuple, list[float]]]]]:
     """moleculetype -> section -> (atom indices..., funct, occurrence) -> parameters.
 
     Occurrence disambiguates repeated rows for the same atoms (funct 9 dihedrals
     carry one row per multiplicity)."""
-    out: dict[str, dict[str, dict[tuple, list[float]]]] = {}
+    read = Reading({})
     seen: dict[tuple, int] = {}
     for mol, section, f in itp_rows(text):
         n = BONDED_N_ATOMS.get(section or "")
-        if n is None or len(f) <= n:
+        if n is None:
+            continue
+        if len(f) <= n:
+            read.skip(section, " ".join(f), "missing bonded atom indices or function")
             continue
         try:
             atoms = tuple(int(x) for x in f[:n])
             funct = int(f[n])
             params = [float(x) for x in f[n + 1:]]
         except ValueError:
+            read.skip(section, " ".join(f), "invalid bonded index, function or parameter")
             continue
         if not params:
             continue  # parameters come from the force field, nothing was fitted here
         base = (mol, section, atoms, funct)
         k = seen.get(base, 0)
         seen[base] = k + 1
-        out.setdefault(mol or "?", {}).setdefault(section, {})[atoms + (funct, k)] = params
-    return out
+        read.value.setdefault(mol or "?", {}).setdefault(section, {})[atoms + (funct, k)] = params
+    return read
 
 
-def bond_angle_rows(text: str) -> Iterator[tuple[str, tuple[str, ...], float, float]]:
+def bond_angle_rows(text: str) -> Reading[list[tuple[str, tuple[str, ...], float, float]]]:
     """(section, indices, equilibrium, force constant) for every bond and angle row.
 
     **Assumes GROMACS function type 1 column layout** — `b0 kb` for a bond, `th0 cth` for
@@ -90,15 +101,19 @@ def bond_angle_rows(text: str) -> Iterator[tuple[str, tuple[str, ...], float, fl
     force constant. Nucleic acids and lipids bring other conventions, and on those the
     implausibility findings built on this would be reading the wrong column.
     """
+    read = Reading([])
     for _mol, section, fields in itp_rows(text):
         if section not in ("bonds", "angles"):
             continue
         n_idx = BONDED_N_ATOMS[section]
+        if len(fields) == n_idx + 1:
+            continue  # no explicit parameters: the force field supplies them
         try:
-            yield section, tuple(fields[:n_idx]), float(fields[n_idx + 1]), \
-                float(fields[n_idx + 2])
+            read.value.append((section, tuple(fields[:n_idx]), float(fields[n_idx + 1]),
+                               float(fields[n_idx + 2])))
         except (IndexError, ValueError):
-            continue
+            read.skip(section, " ".join(fields), "missing or invalid equilibrium or force constant")
+    return read
 
 
 _INCLUDE_RE = re.compile(r'^\s*#include\s+"([^"]+)"', re.MULTILINE)

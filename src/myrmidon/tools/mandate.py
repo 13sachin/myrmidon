@@ -8,6 +8,7 @@ stages and their cost in core-hours and ends its turn; the researcher approves w
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from difflib import get_close_matches
 
 from pydantic import BaseModel, Field, ValidationError
@@ -18,6 +19,7 @@ from myrmidon.core.manifest import SelectionDefinition
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
+from myrmidon.engines.reading import Reading
 from myrmidon.execution.jobs import spent_under_mandates
 from myrmidon.observables.registry import OBSERVABLES, property_named
 
@@ -214,13 +216,13 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
 
 
 def open_chemistry(ws, stages: list, decisions: list, selected_for: str | None = None
-                   ) -> list[str]:
+                   ) -> tuple[list[str], list[Finding]]:
     """What the latest QM partition (for a stage, if named) left open of the region's chemistry
     and no stage or decision settles, as the engine that partitions a region asks it."""
     from myrmidon.engines.registry import adapter_with
 
     engine = adapter_with("region_questions")
-    return engine.region_questions(ws, stages, decisions, selected_for) if engine else []
+    return engine.region_questions(ws, stages, decisions, selected_for) if engine else ([], [])
 
 
 def _selection_files(ws, stated: set[str]) -> list[mandates.SystemFile]:
@@ -259,20 +261,27 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     from myrmidon.analysis.selection import mandate_manifest, mandate_selection
 
     ws = ctx.workspace
-    facts = mandate_facts(ctx, mandate) if facts is None else facts
+    reading = mandate_facts(ctx, mandate) if facts is None else Reading(facts)
+    facts = reading.value
     ff = facts.get("forcefield")
     structure = next((f for f in mandate.system.files if f.kind == "structure"), None)
     manifest = mandate_manifest(ctx, mandate)
     named = {n for d in mandate.deliverables
              for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n}
     sides = {n: mandate_selection(ctx, mandate, n, manifest) for n in named}
-    return compile_mandate(
+    paces, pace_findings = study_paces(ws)
+    count_read = atom_count(ws.resolve(structure.path)) if structure else Reading(None)
+    result = compile_mandate(
         mandate, templates=TemplateStore.default(),
         methods=methods_for(mandate, MethodStore.default(), ff.value if ff else None),
-        facts=facts, atoms=atom_count(ws.resolve(structure.path)) if structure else None,
-        paces=[*study_paces(ws), *read_paces(ctx.config.studies_root)],
+        facts=facts, atoms=count_read.value,
+        paces=[*paces, *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute, invariants=_protocol_invariants(ctx, mandate),
         sides=sides, manifest=manifest, ws=ws)
+    result.notes.extend(f.message for f in [*pace_findings, *reading.findings("system"),
+                                          *count_read.findings(structure.path if structure
+                                                               else "structure")])
+    return result
 
 
 def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
@@ -457,11 +466,11 @@ def _read_system(mandate: mandates.Mandate, facts: dict) -> str:
             "as they are.") if said else ""
 
 
-def _unbound(said: list[str]) -> Observation:
+def _unbound(said: list[str], findings: Sequence[Finding] = ()) -> Observation:
     """The refusal of a mandate whose parts do not hold together: each reason a finding."""
     return Observation(
         ok=False, summary="the mandate does not hold together as written: " + " ".join(said),
-        findings=[Finding(id="MANDATE_STAGE", message=m) for m in said],
+        findings=[Finding(id="MANDATE_STAGE", message=m) for m in said] + list(findings),
         error=ToolError(code="MANDATE_STAGE", message=said[0],
                         hint="make the stages, the references and the locks agree: name "
                         "the components, groups or selections the manifest shows"))
@@ -659,7 +668,9 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         questions.append("How many core-hours may this study book at most?")
     if not params.system_files:
         questions.append("Which files are the system to simulate?")
-    questions += open_chemistry(ws, params.stages, params.decisions_yours)
+    chemistry_questions, chemistry_findings = open_chemistry(
+        ws, params.stages, params.decisions_yours)
+    questions += chemistry_questions
     questions += params.questions
     from myrmidon.core.contracts import includes_of
 
@@ -685,13 +696,15 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
                 if e["type"] == "value_error"]
         if not said:
             raise
-        return _unbound(said)
+        return _unbound(said, chemistry_findings)
     from myrmidon.execution.gate import mandate_facts
 
     unresolved, manifest_view = _bind(ctx, mandate)
     if unresolved:  # every stage and measurement reads these atoms: nothing binds without them
-        return _unbound([*mandates.lock_findings(mandate), *unresolved])
-    facts = mandate_facts(ctx, mandate)
+        return _unbound([*mandates.lock_findings(mandate), *unresolved], chemistry_findings)
+    reading = mandate_facts(ctx, mandate)
+    facts = reading.value
+    chemistry_findings.extend(reading.findings("system"))
     read = _read_system(mandate, facts)
     _derived_choices(ctx, mandate)
     asked = _region_charges(ctx, mandate)
@@ -705,7 +718,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     comp = compiled(ctx, mandate, facts)
     precheck(ctx, comp.requirements)
     if unbound or comp.problems:  # what the researcher would approve cannot bind as written
-        return _unbound([*unbound, *comp.problems])
+        return _unbound([*unbound, *comp.problems], chemistry_findings)
     comp.notes += dropped
     mandate.cost.estimate_core_h = comp.estimate_core_h
     mandate.cost.unpriced = list(comp.unpriced)
@@ -727,7 +740,8 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     if comp.notes:
         summary += " Note: " + " ".join(comp.notes)
     obs = _observe(ctx, mandate, summary)
-    obs.findings = [Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
+    obs.findings = chemistry_findings + [
+        Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
     obs.facts = [read] if read else []  # what was read from the system, to confirm
     obs.manifest = manifest_view
     # the model wrote it; the researcher reads it rendered, and the approval's receipt, the

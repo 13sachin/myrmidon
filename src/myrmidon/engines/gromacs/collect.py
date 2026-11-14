@@ -14,6 +14,7 @@ from myrmidon.engines.gromacs.parse import (
     TIME_LIMIT,
     parse_nsteps,
     parse_progress,
+    run_facts,
     walltime_diagnosis,
 )
 from myrmidon.execution.backend import JobState
@@ -43,20 +44,21 @@ def spec_deffnm(record: JobRecord) -> str:
 
 def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     """An mdrun log's own account: how far it got and whether it finished."""
-    from myrmidon.engines.gromacs.parse import run_facts
     from myrmidon.engines.gromacs.run import grompp_errors
 
     text = path.read_text(errors="replace")
-    facts = run_facts(text)
+    reading = run_facts(text)
+    facts = reading.value
+    findings = reading.findings(str(path))
     ok = bool(facts.get("finished_normally"))
     summary = (("Run finished normally: " if ok else "Run NOT clean: ")
                + ", ".join(f"{k} {v}" for k, v in facts.items() if k != "finished_normally"))
     if ok:
-        return Observation(ok=True, summary=summary, **facts)
+        return Observation(ok=True, summary=summary, findings=findings, **facts)
     # mdrun's own words when it stopped on a fatal error; the log's tail holds the rest
     said = grompp_errors(text)
     return failed("GMX_MDRUN_NOT_FINISHED", said[0].message if said else summary,
-                  summary=summary, log_tail=tail(text, LOG_TAIL_LINES), **facts)
+                  summary=summary, log_tail=tail(text, LOG_TAIL_LINES), findings=findings, **facts)
 
 
 def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:
@@ -102,7 +104,7 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
         progress = parse_progress(log_path)
         from myrmidon.execution.pace import gromacs_pace, record_pace
 
-        pace = gromacs_pace(log_path, record.spec.resources,
+        pace, findings = gromacs_pace(log_path, record.spec.resources,
                             f"{ctx.workspace.root.name} {record.label or job_id}")
         if pace is not None:
             record_pace(ctx.config.studies_root, pace)
@@ -115,14 +117,17 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
             state=state.value,
             exit_code=exit_code,
             progress=progress,
+            findings=findings,
             artifacts=artifacts,
         )
 
+    findings = run_facts(log_path.read_text(errors="replace")).findings(str(log_path)) \
+        if log_path.is_file() else []
     diagnosis = None
     if state is JobState.TIMEOUT:
         from myrmidon.execution.pace import record_pace, stopped_pace
 
-        pace = stopped_pace(log_path, record.spec.resources,
+        pace, findings = stopped_pace(log_path, record.spec.resources,
                             f"{ctx.workspace.root.name} {record.label or job_id}")
         if pace is not None:
             record_pace(ctx.config.studies_root, pace)
@@ -147,6 +152,7 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
         state=state.value,
         exit_code=exit_code,
         diagnosis=diagnosis,
+        findings=findings,
         artifacts=artifacts,
         log_tail=tail_lines,
     )

@@ -124,3 +124,43 @@ def test_the_gate_reports_the_edit_before_the_run(ws_ctx, edit, finding):
     assert finding in [w.id for w in obs.findings], obs.summary
     event = [ev for ev in ws.ledger.events() if ev.tool == "stage_run"][-1]
     assert finding in event.knowledge_refs
+
+
+@pytest.mark.parametrize("text", [
+    "invalid json", "[]",
+    '{"written_by":"inputset_apply","inputset":"gromacs.nvt","values":[]}'])
+def test_sidecar_reader_retains_invalid_provenance(tmp_path, text):
+    from myrmidon.engines.file_origin import read_sidecar
+
+    (tmp_path / "run.mdp.myrmidon.json").write_text(text)
+    result = read_sidecar(tmp_path, "run.mdp")
+    assert (result.value, result.unread[0].section) == (None, "provenance")
+
+
+def test_missing_sidecar_is_distinct_from_unread_sidecar(tmp_path):
+    from myrmidon.engines.file_origin import read_sidecar
+
+    result = read_sidecar(tmp_path, "run.mdp")
+    assert (result.value, result.unread) == (None, [])
+
+
+@pytest.mark.parametrize("text", ["invalid json", "[]", '{"written_by":"inputset_apply"}'])
+def test_edit_findings_keep_unread_provenance(ws_ctx, text):
+    from myrmidon.engines.file_origin import edit_findings
+
+    path = ws_ctx.workspace.stage("input") / "run.mdp"
+    path.write_text("nsteps = 100\n")
+    path.with_name(path.name + ".myrmidon.json").write_text(text)
+    findings = edit_findings(ws_ctx, ws_ctx.workspace.relpath(path))
+    assert [(f.id, f.details["section"]) for f in findings] == [
+        ("READER_DATA_UNREAD", "provenance")]
+
+
+def test_origin_render_keeps_findings_without_parameter_rows():
+    from myrmidon.core.validation import Finding
+    from myrmidon.engines.file_origin import FileOrigin, render
+
+    origin = FileOrigin(path="run.mdp", provenance="unknown", sourced=False,
+                        detail="unknown", findings=[
+                            Finding(id="READER_DATA_UNREAD", message="row")])
+    assert render(origin).splitlines()[-1].split() == ["info", "READER_DATA_UNREAD:", "row"]

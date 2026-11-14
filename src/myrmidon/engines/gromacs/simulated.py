@@ -167,7 +167,11 @@ def simulate(spec, outcome) -> int | None:
         _mark(log, outcome="failed")
         return 1
     tpr = cwd / _after(argv, "-s")  # a path the job names relative to where it runs
-    facts = run_input_held(tpr) if tpr.is_file() else {}
+    cached = run_input_held(tpr) if tpr.is_file() else None
+    if cached is not None and cached.unread:
+        (cwd / spec.stderr).write_text("\n".join(f.message for f in cached.findings(str(tpr))))
+        return 1
+    facts = cached.value if cached is not None else {}
     nsteps = int(float(facts.get("nsteps", 5000)))
     dt = float(facts.get("dt", 0.002))
     n_atoms = int(facts["natoms"]) if facts.get("natoms") else None
@@ -289,6 +293,7 @@ def _rerun(cwd: Path, argv: list[str], u, deffnm: str) -> int:
     try:
         n = len(mda.Universe(u.filename, str(frames)).trajectory) if u.filename else 1
     except Exception:  # noqa: BLE001 — a trajectory the reader cannot open has one frame
+        # No data lost: Synthetic fixture writer fallback, not a production engine reader.
         n = 1
     _trajectory(cwd / _after(argv, "-o", f"{deffnm}.trr"), u, list(range(n)), 1.0, forces=True)
     _energy(cwd / _after(argv, "-e", f"{deffnm}.edr"), float(max(n - 1, 1)))

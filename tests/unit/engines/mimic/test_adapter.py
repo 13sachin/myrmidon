@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
 
-from myrmidon.engines.mimic.adapter import ADAPTER
+from myrmidon.core.observation import Observation, model_view
+from myrmidon.engines.mimic.adapter import ADAPTER, _boundary_atoms, _stage_text
 from myrmidon.engines.mimic.diagnostics import DIPOLE_FACTS, RUN_FACTS
+from myrmidon.engines.registry import StageRender
 
 # (an observable's property, the unit a coupled run's QM log states it in, its statistics)
 READ_FROM_THE_LOG = [
@@ -32,3 +36,34 @@ def test_a_property_no_log_states_has_no_reader():
                                          ("energy_drift", False)])
 def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
     assert ADAPTER.observable_reader(name).over_segments is joined
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+def test_unread_boundary_metadata_does_not_assert_an_electron_count(tmp_path, text):
+    source = tmp_path / "qm.inp"
+    source.write_text("&CPMD\n&END\n&SYSTEM\n CHARGE\n 0\n&END\n"
+                      "&ATOMS\n*C_MT_BLYP.psp\n LMAX=P\n 1\n 0.0 0.0 0.0\n&END\n")
+    side = source.with_name(source.name + ".myrmidon.json")
+    side.write_text(text)
+    reading = _boundary_atoms(source)
+    assert reading.value is None
+    assert reading.unread[0].section == "boundary atoms"
+    stage = SimpleNamespace(qm_region=SimpleNamespace(charge=0, multiplicity=1))
+    rendered = _stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": source}))
+    assert rendered.sidecar["electrons"] is None
+    view = model_view(Observation(ok=True, summary="rendered", findings=rendered.findings))
+    unread = [f for f in view["findings"] if f["id"] == "READER_DATA_UNREAD"]
+    assert unread[0]["details"]["file"] == str(side)
+    assert unread[0]["details"]["first_row"] == text
+    side.write_text('{"boundary_atoms": []}')
+    known = _stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": source}))
+    assert known.sidecar["electrons"] == 6
+
+
+def test_absent_boundary_metadata_and_explicit_empty_selection_are_readable(tmp_path):
+    source = tmp_path / "qm.inp"
+    reading = _boundary_atoms(source)
+    assert reading.value is False and not reading.unread
+    source.with_name(source.name + ".myrmidon.json").write_text('{"boundary_atoms": []}')
+    reading = _boundary_atoms(source)
+    assert reading.value is False and not reading.unread

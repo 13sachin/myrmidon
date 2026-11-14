@@ -18,6 +18,7 @@ from myrmidon.engines.mimic import (
     system,
     trajectory,
 )
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     EngineAdapter,
     InputCheck,
@@ -31,7 +32,7 @@ collector("mimic_scan")(batch.collect_scan)
 
 
 def _system_facts(files: Mapping[str, Path], _data_dir: Path | None,
-                  rules: set[str] | None) -> dict:
+                  rules: set[str] | None) -> Reading[dict]:
     return system.system_facts(files.get("cpmd_input"), rules)
 
 
@@ -49,14 +50,23 @@ def _run_log(record) -> Path | None:
     return stdout if stdout.is_file() and diagnostics.is_cpmd_output(stdout) else None
 
 
-def _boundary_atoms(system_input: Path) -> bool:
-    """Whether the selection behind this input marked boundary atoms, as its sidecar says."""
+def _boundary_atoms(system_input: Path) -> Reading[bool | None]:
+    """Whether the selection marked boundary atoms; unknown when its record is unread."""
+    path = system_input.with_name(system_input.name + ".myrmidon.json")
+    reading: Reading[bool | None] = Reading(False)
+    if not path.exists():
+        return reading
+    text = ""
     try:
-        sidecar = json.loads(system_input.with_name(system_input.name + ".myrmidon.json")
-                             .read_text())
-    except (OSError, ValueError):
-        return False
-    return bool(sidecar.get("boundary_atoms"))
+        text = path.read_text()
+        sidecar = json.loads(text)
+        if not isinstance(sidecar, dict):
+            raise ValueError("expected a selection object")
+        reading.value = bool(sidecar.get("boundary_atoms"))
+    except (OSError, ValueError) as exc:
+        reading.value = None
+        reading.skip("boundary atoms", text.splitlines()[0] if text else str(path), str(exc))
+    return reading
 
 
 def _stage_text(request: StageRender) -> StageText:
@@ -74,8 +84,9 @@ def _stage_text(request: StageRender) -> StageText:
                                        cpmd_input.parse_cpmd(stated))
     sections = cpmd_input.set_spin(sections, charge, multiplicity)
     bound = _boundary_atoms(system_input)
-    electrons = None if bound else system.electron_count(sections, charge)
-    findings = qm_region.region_findings(electrons, multiplicity)
+    electrons = (system.electron_count(sections, charge) if bound.value is False else None)
+    findings = bound.findings(str(system_input.with_name(
+        system_input.name + ".myrmidon.json"))) + qm_region.region_findings(electrons, multiplicity)
     text = cpmd_input.render_cpmd(sections)
     held = {" ".join(k.upper().split()) for k in request.values}
     return StageText(text, findings=findings, sidecar={
@@ -85,17 +96,18 @@ def _stage_text(request: StageRender) -> StageText:
                               if " ".join(k.upper().split()) not in held)})
 
 
-def _log_facts(log: Path) -> dict:
-    return diagnostics.cpmd_facts(log.read_text(errors="replace"))
+def _log_facts(log: Path) -> Reading[dict]:
+    return Reading(diagnostics.cpmd_facts(log.read_text(errors="replace")))
 
 
-def _dipole_facts(log: Path) -> dict:
+def _dipole_facts(log: Path) -> Reading[dict]:
     """The QM dipole from the file DIPOLE DYNAMICS writes beside the log; none without it."""
     beside = log.parent / "DIPOLE"
     if not beside.is_file():
-        return {}
+        return Reading({})
     return diagnostics.dipole_facts(log.read_text(errors="replace"),
-                                    beside.read_text(errors="replace"))
+                                    beside.read_text(errors="replace"), source=str(beside),
+                                    log_source=str(log))
 
 
 #: what a coupled run's QM log states of an observable: each statistic's fact
@@ -132,7 +144,7 @@ ADAPTER = EngineAdapter(
     reads_key=lambda key: key.startswith("&"),
     is_log_text=diagnostics.is_cpmd_text,
     is_log=diagnostics.is_cpmd_output,
-    run_facts=diagnostics.cpmd_facts,
+    run_facts=lambda text: Reading(diagnostics.cpmd_facts(text)),
     fact_labels=diagnostics.RUN_FACTS,
     headline=diagnostics.HEADLINE,
     progress=diagnostics.PROGRESS,

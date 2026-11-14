@@ -87,7 +87,7 @@ def test_the_parts_of_a_system_are_read_from_its_topology(tmp_path):
         "[ moleculetype ]\nPOPC 3\n[ atoms ]\n1 c3 1 POPC C1 1 0 12\n2 c3 1 POPC C2 1 0 12\n"
         '#include "heme.itp"\n#include "ions.itp"\n'
         "[ system ]\nx\n[ molecules ]\n"
-        "Protein_chain_A 1\nLIG 2\nPOPC 64\nHEM 1\nSOL 100\nNA 3\nCL 2\n")), [])
+        "Protein_chain_A 1\nLIG 2\nPOPC 64\nHEM 1\nSOL 100\nNA 3\nCL 2\n")), []).value
     assert ({k: v["kind"] for k, v in parts.items()}, parts["ligand"]["charge"],
             parts["cofactor"]["charge"], parts["ions"]["molecules"]) == (
         {"protein": "protein", "ligand": "ligand", "membrane": "membrane",
@@ -145,7 +145,7 @@ def test_box_geometry_reads_all_vectors(tmp_path, line, shape, lengths):
 
     structure = tmp_path / "system.gro"
     structure.write_text(f"system\n0\n{line}\n")
-    box = box_geometry(structure)
+    box = box_geometry(structure).value
     assert (box.shape, box.lengths_nm) == (shape, pytest.approx(lengths))
 
 
@@ -155,7 +155,10 @@ def test_an_unreadable_box_has_unknown_geometry(tmp_path, line):
 
     structure = tmp_path / "system.gro"
     structure.write_text(f"system\n0\n{line}\n")
-    assert box_geometry(structure).shape == "unknown"
+    read = box_geometry(structure)
+    assert read.value.shape == "unknown"
+    assert read.unread[0].first_row == line
+    assert read.findings(str(structure))[0].details["file"] == str(structure)
 
 
 @pytest.mark.parametrize("name,existing", [
@@ -169,7 +172,7 @@ def test_a_derived_index_identifies_the_partition_group_without_guessing(tmp_pat
     region = tmp_path / "region.ndx"
     region.write_text(f"[ {name} ]\n1\n")
     made = stage_index(system, region, tmp_path / "stage.ndx")
-    assert qm_group(made).value == name
+    assert qm_group(made).value.value == name
 
 
 def test_a_changed_stage_index_cannot_reuse_its_recorded_group_identity(tmp_path):
@@ -179,4 +182,83 @@ def test_a_changed_stage_index_cannot_reuse_its_recorded_group_identity(tmp_path
     region.write_text("[ ActiveSite ]\n1\n")
     made = stage_index(None, region, tmp_path / "stage.ndx")
     made.write_text("[ QM_other ]\n2\n")
-    assert qm_group(made) is None
+    read = qm_group(made)
+    assert read.value is None
+    assert "stale" in read.unread[0].reason
+
+
+@pytest.mark.parametrize("count", ["bad", "", "-1", "2 extra"])
+def test_invalid_atom_counts_remain_visible_in_layout(tmp_path, count):
+    from myrmidon.engines.gromacs.layout import layout_facts
+    from myrmidon.engines.gromacs.system import atom_count
+
+    structure = tmp_path / "system.gro"
+    structure.write_text(f"system\n{count}\n3 3 3\n")
+    read = atom_count(structure)
+    assert read.value is None
+    assert read.unread[0].first_row == count
+    layout = layout_facts({"structure": structure})
+    assert "atoms" not in layout.value
+    assert layout.unread == read.unread
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"qm_group": "QM"}'])
+def test_unread_group_identity_reaches_system_facts(tmp_path, content):
+    from myrmidon.engines.file_origin import sidecar_path
+    from myrmidon.engines.gromacs.system import system_facts
+
+    ndx = tmp_path / "system.ndx"
+    ndx.write_text("[ QM ]\n1\n")
+    side = sidecar_path(ndx.parent, ndx.name)
+    side.write_text(content)
+    read = system_facts(ndx=ndx)
+    assert "QMMM-grps" not in read.value
+    assert read.findings("system")[0].details["file"] == str(side)
+
+
+def test_absent_group_identity_and_empty_structure_are_readable(tmp_path):
+    from myrmidon.engines.gromacs.system import atom_count, qm_group
+
+    ndx = tmp_path / "system.ndx"
+    ndx.write_text("[ System ]\n1\n")
+    assert qm_group(ndx).value is None
+    assert not qm_group(ndx).unread
+    structure = tmp_path / "system.gro"
+    structure.write_text("empty\n0\n3 3 3\n")
+    assert atom_count(structure).value.value == "0"
+    assert not atom_count(structure).unread
+
+
+def test_unread_box_does_not_publish_geometry_facts(tmp_path):
+    from myrmidon.engines.gromacs.system import system_facts
+
+    structure = tmp_path / "system.gro"
+    structure.write_text("system\n0\nbad box\n")
+    read = system_facts(structure=structure, rules={"box", "atoms"})
+    assert set(read.value) == {"atoms"}
+    assert read.unread[0].first_row == "bad box"
+    assert not system_facts(structure=structure, rules={"atoms"}).unread
+
+
+@pytest.mark.parametrize("reader", ["atom_count", "box_geometry", "qm_group"])
+def test_missing_system_input_preserves_read_failure(tmp_path, reader):
+    from myrmidon.engines.gromacs import system
+
+    source = tmp_path / "missing"
+    read = getattr(system, reader)(source)
+    assert len(read.unread) == 1
+    assert read.findings("inputs")[0].details["file"] == str(source)
+
+
+@pytest.mark.parametrize("charge", ["bad", "nan", "inf", ""])
+def test_subsystem_charge_is_unknown_if_any_atom_charge_is_unread(charge):
+    from myrmidon.engines.gromacs.system import parts_of_text
+
+    text = ("[ moleculetype ]\nMOL 3\n[ atoms ]\n"
+            "1 CT 1 LIG C1 1 0.5 12\n"
+            f"2 CT 1 LIG C2 2 {charge}\n"
+            "[ molecules ]\nMOL 2\n")
+    read = parts_of_text(text)
+    assert read.value["ligand"]["charge"] is None
+    assert read.unread[0].section == "atoms"
+    assert "2 CT 1 LIG C2" in read.unread[0].first_row

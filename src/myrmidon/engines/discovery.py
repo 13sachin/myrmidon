@@ -60,6 +60,7 @@ def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
     try:
         out = process.run(None, "gromacs", [path, "--version"], timeout=30)
     except (OSError, process.TimeoutExpired) as exc:
+        # No data lost: Failure is retained in EngineInfo.hint.
         return EngineInfo(name="gromacs", path=path, hint=f"found but not runnable: {exc}")
     if out.returncode != 0:
         # on PATH but unable to run: typically a module-provided shared library missing
@@ -121,6 +122,7 @@ def find_chimerax(config: MyrmidonConfig) -> EngineInfo:
     try:
         out = process.run(None, "chimerax", [path, "--version"], timeout=120)
     except (OSError, process.TimeoutExpired) as exc:
+        # No data lost: Failure is retained in EngineInfo.hint.
         return EngineInfo(name="chimerax", path=path, hint=f"found but not runnable: {exc}")
     if out.returncode != 0:
         return EngineInfo(name="chimerax", path=path,
@@ -161,6 +163,7 @@ def find_acpype(config: MyrmidonConfig) -> EngineInfo:
     try:
         out = process.run(None, "acpype", [path, "-v"], timeout=60)
     except (OSError, process.TimeoutExpired) as exc:
+        # No data lost: Failure is retained in EngineInfo.hint.
         return EngineInfo(name="acpype", path=path, hint=f"found but not runnable: {exc}")
     if out.returncode != 0:
         return EngineInfo(name="acpype", path=path, hint=_not_runnable_hint(config, path, out))

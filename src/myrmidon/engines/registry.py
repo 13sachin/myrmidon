@@ -16,6 +16,8 @@ from functools import cache
 from pathlib import Path
 
 from myrmidon.core.stage_run import declare_role
+from myrmidon.core.validation import Finding
+from myrmidon.engines.reading import Reading
 
 # the roles of a run every tool asks for, by how the engines' collectors record them: the
 # compressed trajectory to measure on, the one that carries forces, a coupled run's main
@@ -46,6 +48,7 @@ class Layout:
     cpus_per_task: int = 1
     partner_ntasks: int = 0
     why: str = ""
+    findings: tuple[Finding, ...] = ()
 
     @property
     def cores(self) -> int:
@@ -63,6 +66,7 @@ class StageJob:
     summary: str = ""
     meta: dict = field(default_factory=dict)
     artifacts: list = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
 
 
 @dataclass
@@ -119,7 +123,7 @@ class ObservableReader:
     quantity: str = ""
     unit: str = ""
     fields: Mapping[str, str] = field(default_factory=dict)
-    facts: Callable[[Path], dict] | None = None
+    facts: Callable[[Path], Reading[dict]] | None = None
     #: the fact that states how many steps of the log the statistics are over
     count: str = ""
     #: whether the logs of a run's segments, one after another, state it as one log does: a
@@ -172,7 +176,8 @@ class EngineAdapter:
     #: a file's suffix -> the kind a tool reads such a file of this engine's as
     input_suffixes: Mapping[str, str] = field(default_factory=dict)
     #: (files by kind, the engine's data directory, the rules to keep) -> facts by engine key
-    system_facts: Callable[[Mapping[str, Path], Path | None, set[str] | None], dict] | None = None
+    system_facts: Callable[
+        [Mapping[str, Path], Path | None, set[str] | None], Reading[dict]] | None = None
     #: (ctx, files by kind, the engine's data directory, the interpretation context or None
     #: to adopt the recorded one, where the manifest lives, (the deposit's residue map, its
     #: labels) or None) -> the system's manifest (core/manifest.py), reused while it holds
@@ -199,7 +204,7 @@ class EngineAdapter:
     #: a file -> whether it is this engine's log, read from its head
     is_log: Callable[[Path], bool] | None = None
     #: a log's text -> what it states, by fact key
-    run_facts: Callable[[str], dict] | None = None
+    run_facts: Callable[[str], Reading[dict]] | None = None
     #: fact key -> (how a report labels it, its unit), in the order a report states them
     fact_labels: Mapping[str, tuple[str, str]] | None = None
     #: "<stage kind> <ensemble>" or "<stage kind>" -> the fact keys a report states first of
@@ -216,10 +221,10 @@ class EngineAdapter:
     #: (ctx, topology, structure, forces, dataset, selection, frames, label) -> a force comparison
     force_comparison: Callable[..., object] | None = None
     #: (a stage's inputs by kind, the stage) -> the facts its layout is resolved from
-    layout_facts: Callable[..., dict] | None = None
+    layout_facts: Callable[..., Reading[dict]] | None = None
     #: (ctx, mandate, stage, the inputs prepared for it, a run asked to continue?) -> what else
     #: its run reads, by kind, from the run it starts from and the system
-    stage_inputs: Callable[..., dict] | None = None
+    stage_inputs: Callable[..., tuple[dict, list[Finding]]] | None = None
     #: (ctx, stage, inputs by kind, walltime) -> what stops or is worth saying of the run
     job_findings: Callable[..., list] | None = None
     #: (ctx, stage, inputs, layout, cores, extend_ps, continuing, frames) -> (minutes, why)
@@ -235,7 +240,7 @@ class EngineAdapter:
     join_trajectories: Callable[..., object] | None = None
     #: (ctx, a run input, a structure of its atoms, the .pdb to write) -> that structure with
     #: the run input's bonds, for a reader that cannot take the run input; None when not written
-    bonded_structure: Callable[..., Path | None] | None = None
+    bonded_structure: Callable[..., Reading[Path | None]] | None = None
     #: (ctx, an energy file, its terms by label, the directory to write in) -> (the series
     #: file, the finished process that wrote it)
     energy_series: Callable[..., tuple] | None = None
@@ -262,13 +267,13 @@ class EngineAdapter:
     select_atoms: Callable[..., list] | None = None
     #: (ctx, stage, frames asked) -> the frames a run of a scan stage computes; None for a
     #: stage that is no scan
-    scan_frames: Callable[..., list | None] | None = None
+    scan_frames: Callable[..., tuple[list | None, list[Finding]]] | None = None
     #: (mandate, stage) -> (the padding in nm, the pseudopotential table, "" when the method
     #: names none) the stage's QM region is partitioned with
     region_settings: Callable[..., tuple] | None = None
     #: (ws, stages, decisions, the stage selected for) -> what the latest partition left open
     #: of the region's chemistry, as questions for the researcher
-    region_questions: Callable[..., list] | None = None
+    region_questions: Callable[..., tuple[list[str], list[Finding]]] | None = None
     #: (a manifest, the restraint requests: (label, atoms asked or None, target's atoms, the
     #: force constant stated or None)) -> the switches and generated rows that hold exactly them
     restraint_plan: Callable[..., object] | None = None
@@ -283,7 +288,7 @@ class EngineAdapter:
     #: (ctx, a deposited small molecule's file, its dictionary entry or {}) -> its heavy
     #: atoms with every valence filled, as this engine's ligand preparation fills them:
     #: {"hydrogens", "charge", "by"}; None where it cannot be computed here
-    valence_form: Callable[..., dict | None] | None = None
+    valence_form: Callable[..., Reading[dict | None]] | None = None
     #: (ctx, system_build's parameters) -> a system built from a structure and its
     #: components: topology, box, solvent, ions and index, every completed step's files
     #: returned when a later one fails

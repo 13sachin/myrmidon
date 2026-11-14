@@ -20,6 +20,7 @@ from myrmidon.core.observation import (
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import materialize_symlink, symlink_component
+from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import canonical
 from myrmidon.knowledge.inputsets import RENDERED_FILES
 
@@ -369,17 +370,17 @@ def _method_for(ctx: ToolContext, params: InputSetApplyParams, inputset, store
         suggestion="method = the method set the study uses", needs=["method", "topology"])]
 
 
-def _facts(ctx: ToolContext, params: InputSetApplyParams, inputset, method) -> dict:
+def _facts(ctx: ToolContext, params: InputSetApplyParams, inputset, method) -> Reading[dict]:
     """The keys the purpose reads from the system, read from the files the call names."""
     rules = {spec.from_system for layer in (inputset, method) if layer is not None
              for spec in layer.parameters.values() if spec.from_system}
     if not rules:
-        return {}
+        return Reading({})
     return read_facts(ctx, params.topology, params.index, params.structure, rules)
 
 
 def read_facts(ctx: ToolContext, topology: str | None, index: str | None,
-               structure: str | None, rules: set[str] | None = None) -> dict:
+               structure: str | None, rules: set[str] | None = None) -> Reading[dict]:
     """The facts the named system files hold, each naming the files it read as the study
     names them, so the record holds no machine path."""
     from myrmidon.engines.facts import data_dir_of, system_facts
@@ -389,8 +390,8 @@ def read_facts(ctx: ToolContext, topology: str | None, index: str | None,
              "structure": _file(ctx, structure)}
     facts = system_facts({k: v for k, v in files.items() if v is not None}, data, rules)
     rel = ctx.workspace.relpath
-    return {k: f.model_copy(update={"read": [rel(Path(x)) for x in f.read]})
-            for k, f in facts.items()}
+    return Reading({k: f.model_copy(update={"read": [rel(Path(x)) for x in f.read]})
+                    for k, f in facts.value.items()}, facts.unread)
 
 
 def _resolve_protocol(ctx: ToolContext, params: InputSetApplyParams):
@@ -429,8 +430,9 @@ def _resolve_protocol(ctx: ToolContext, params: InputSetApplyParams):
     method, findings = _method_for(ctx, params, inputset, store)
     if any(f.severity == "block" for f in findings):
         return inputset, None, None, findings
-    resolution = resolve(inputset, params.overrides, method=method,
-                         facts=_facts(ctx, params, inputset, method))
+    reading = _facts(ctx, params, inputset, method)
+    findings.extend(reading.findings("system"))
+    resolution = resolve(inputset, params.overrides, method=method, facts=reading.value)
     return inputset, method, resolution, findings
 
 
@@ -480,8 +482,9 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     def system(kind: str, given: str | None) -> str | None:
         return given or system_file(ctx, mandate, kind)
 
-    facts = read_facts(ctx, system("topology", params.topology), system("index", params.index),
+    reading = read_facts(ctx, system("topology", params.topology), system("index", params.index),
                        params.structure)
+    facts = reading.value
     facts |= _starting_facts(ctx, mandate, stage, template)
     facts |= manifest_facts(ctx, mandate)
     ff = facts.get("forcefield")
@@ -490,7 +493,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
         return template, None, None, [Precondition(
             id="INPUTSET_METHOD_MISSING", message="; ".join(methods.missing),
             suggestion="a method for it goes in the site layer, ~/.config/myrmidon/methods/",
-            needs=["topology"])]
+            needs=["topology"]), *reading.findings("system")]
     begins = mandate.method.starts_from(stage)
     stage, read, started = _ramp_from_run(ctx, stage, begins.name if begins else None, methods,
                                           template.ramp_hold_au)
@@ -502,6 +505,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
                 resolution.read[key] = read
     findings: list[Finding] = [Finding(id="STAGE_RAMP_FROM_RUN", message=started)] \
         if started else []
+    findings.extend(reading.findings("system"))
     if params.overrides:
         from myrmidon.core.lineage import same_words, satisfies
 
@@ -595,7 +599,10 @@ def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, methods,
         return stage, None, (f"{exc}: the final ionic temperature the ramp starts from is "
                              "not read; state the ramp's start_k")
     path = ctx.workspace.root / log.path
-    start = run_facts(path.read_text(errors="replace")).get("final_temperature_k")
+    reading = run_facts(path.read_text(errors="replace"))
+    if reading.unread:
+        return stage, None, "; ".join(f.message for f in reading.findings(str(path)))
+    start = reading.value.get("final_temperature_k")
     if start is None:
         return stage, None, f"{log.path} states no final ionic temperature to ramp from"
     started = ramp_started(stage, start, step, hold_au)

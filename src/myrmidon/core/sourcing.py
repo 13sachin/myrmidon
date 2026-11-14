@@ -65,7 +65,13 @@ def _sidecar_protocol(root: Path, relpath: str) -> dict | None:
         data = json.loads(sidecar.read_text())
     except (OSError, ValueError):
         return None
-    return data if data.get("written_by") == "inputset_apply" else None
+    if not isinstance(data, dict) or data.get("written_by") != "inputset_apply":
+        return None
+    if not isinstance(data.get("inputset"), str) or not data["inputset"]:
+        return None
+    if "origin" in data and not isinstance(data["origin"], dict):
+        return None
+    return data
 
 
 def parameter_source(workspace, relpath: str, _depth: int = 0) -> ParameterSource:

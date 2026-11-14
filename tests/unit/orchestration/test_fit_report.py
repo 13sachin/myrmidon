@@ -45,10 +45,10 @@ FITTED = ORIG.replace("-0.2000  12.010 ; qtot -0.2", "-0.246791  12.010") \
 
 
 def test_parse_itp_atoms_and_bonded_real_layout():
-    atoms = parse_itp_atoms(ORIG)
+    atoms = parse_itp_atoms(ORIG).value
     assert list(atoms) == ["NDP", "AKG"]
     assert atoms["NDP"][0] == {"nr": 1, "type": "NDP_CA", "name": "C6N", "charge": -0.2}
-    bonded = parse_itp_bonded(ORIG)
+    bonded = parse_itp_bonded(ORIG).value
     assert bonded["NDP"]["bonds"][(1, 3, 1, 0)] == [0.1398, 385850.0]
     assert bonded["NDP"]["angles"][(1, 3, 2, 1, 0)] == [119.88, 403.34]
     # both multiplicities kept, disambiguated by occurrence
@@ -59,12 +59,13 @@ def test_parse_itp_atoms_and_bonded_real_layout():
 
 
 def test_charge_and_bonded_diff():
-    c = charge_diff(parse_itp_atoms(ORIG), parse_itp_atoms(FITTED))
+    c = charge_diff(parse_itp_atoms(ORIG).value, parse_itp_atoms(FITTED).value)
     assert c["n_atoms_compared"] == 4 and c["n_changed"] == 2
     assert c["rows"][0]["atom"] == "C1" and c["rows"][0]["dq"] == pytest.approx(-0.05)
     assert c["max_abs_dq"] == pytest.approx(0.05)
     assert {t["type"] for t in c["by_type"]} == {"AKG_c", "NDP_CA"}
-    b = bonded_diff(parse_itp_bonded(ORIG), parse_itp_bonded(FITTED), parse_itp_atoms(FITTED),
+    b = bonded_diff(parse_itp_bonded(ORIG).value, parse_itp_bonded(FITTED).value,
+                    parse_itp_atoms(FITTED).value,
                     floor_fraction=0.25)
     assert b["n_terms_compared"] == 5 and b["n_changed"] == 2
     kb = next(r for r in b["rows"] if r["section"] == "bonds")
@@ -118,3 +119,17 @@ def test_a_topology_measured_as_another_observable_is_left_out_and_named(ws_ctx)
     block = _comparison_block(ws_ctx.workspace.root, events)
     assert (set(block["forces"]), [r["topology"] for r in block["not_compared"]]) == (
         {"stock"}, ["fitted"])
+
+
+def test_report_renders_unread_parameters_without_a_complete_comparison(ws_ctx):
+    from myrmidon.orchestration.fit_report import build_fit_report, render_fit_report
+
+    data = build_fit_report(ws_ctx.workspace)
+    data["rounds"] = [{
+        "stage": "fit", "timestamp": "", "clean": True, "notes": [],
+        "dataset": {}, "plan": {}, "fit": {},
+        "parameters": [{"fitted": {"path": "fitted.itp", "sha256": "a" * 64},
+                        "original": {"path": "original.itp", "sha256": "b" * 64},
+                        "unread": [{"message": "Unread atom evidence"}]}],
+    }]
+    assert "> Unread atom evidence" in render_fit_report(data)

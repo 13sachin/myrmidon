@@ -114,7 +114,7 @@ def _placed(entry):
     from myrmidon.engines.structure import parse_pdb_atoms
 
     text = with_dictionary_hydrogens((CCD / "ibp_2bxg_A2001.pdb").read_text(), entry)
-    return parse_pdb_atoms(text)[0]
+    return parse_pdb_atoms(text).value[0]
 
 
 def test_the_dictionary_form_carries_the_dictionarys_hydrogens(entry):
@@ -124,7 +124,7 @@ def test_the_dictionary_form_carries_the_dictionarys_hydrogens(entry):
 def test_the_dictionary_forms_heavy_atoms_keep_their_deposited_coordinates(entry):
     from myrmidon.engines.structure import parse_pdb_atoms
 
-    deposited = parse_pdb_atoms((CCD / "ibp_2bxg_A2001.pdb").read_text())[0]
+    deposited = parse_pdb_atoms((CCD / "ibp_2bxg_A2001.pdb").read_text()).value[0]
     assert [a.xyz for a in _placed(entry) if a.element != "H"] == [a.xyz for a in deposited]
 
 
@@ -327,3 +327,112 @@ def test_no_basis_where_two_forms_are_possible_is_an_advisory_finding(ligand):
 def test_collected_charges_state_the_basis_they_were_submitted_with(ws_ctx):
     """The basis recorded with a booked charge calculation is the collected result's."""
     assert _collected(ws_ctx, basis=BASIS).result.basis.model_dump() == BASIS
+
+
+@pytest.mark.parametrize("row", ["1 c 1 LIG C 1 0 invalid", "bad c 1 LIG C 1 0 12"])
+def test_heavy_atom_reader_reports_unread_mass_or_number(row):
+    from myrmidon.engines.gromacs.ligand import heavy_atoms
+
+    result = heavy_atoms("[ atoms ]\n" + row + "\n")
+    assert (result.value, [(u.section, u.count, u.first_row) for u in result.unread]) == (
+        [], [("atoms", 1, row)])
+
+
+def test_heavy_atom_reader_uses_type_when_mass_is_absent():
+    from myrmidon.engines.gromacs.ligand import heavy_atoms
+
+    result = heavy_atoms("[ atoms ]\n1 c 1 LIG C 1 0\n2 h 1 LIG H 2 0\n")
+    assert (result.value, result.unread) == ([1], [])
+
+
+def test_restraint_atom_reader_retains_invalid_atom_numbers():
+    from myrmidon.engines.gromacs.ligand import restrained_atoms
+
+    result = restrained_atoms("[ position_restraints ]\ninvalid 1 1000 1000 1000\n")
+    assert (result.value, result.unread[0].first_row) == (
+        [], "invalid 1 1000 1000 1000")
+
+
+def test_valence_form_reports_unavailable_engine(ws_ctx, tmp_path):
+    from dataclasses import replace
+
+    from myrmidon.engines.gromacs.ligand import valence_form
+
+    result = valence_form(replace(ws_ctx, engines={}), tmp_path / "ligand.pdb", {})
+    assert (result.value, result.unread[0].reason) == (None, "acpype environment unavailable")
+
+
+def test_valence_form_retains_conversion_failure(ligand, monkeypatch):
+    from myrmidon.engines.gromacs import ligand as reader
+
+    ctx, path = ligand
+
+    def cannot_read(*args):
+        raise OSError("conversion unavailable")
+
+    monkeypatch.setattr(reader, "open_babel_hydrogens", cannot_read)
+    result = reader.valence_form(ctx, path, {})
+    assert (result.value, result.unread[0].section) == (None, "valence_form")
+
+
+@pytest.mark.parametrize("text", ["invalid json", "[]", '{"ccd":[]}'])
+def test_dictionary_reader_retains_unread_selection_metadata(tmp_path, text):
+    from myrmidon.engines.gromacs.ligand import dictionary_entry
+
+    source = tmp_path / "ligand.pdb"
+    source.with_name(source.name + ".myrmidon.json").write_text(text)
+    result = dictionary_entry(source)
+    assert (result.value, result.unread[0].section) == ({}, "ccd")
+
+
+def test_selection_state_absence_is_not_an_unread_record(tmp_path):
+    from myrmidon.engines.gromacs.ligand import selection_state
+
+    result = selection_state(tmp_path / "ligand.pdb")
+    assert (result.value, result.unread) == ({}, [])
+
+
+def test_ligand_precheck_surfaces_unread_optional_dictionary(ligand):
+    from myrmidon.engines.gromacs.ligand import ligand_findings
+
+    ctx, source = ligand
+    source.with_name(source.name + ".myrmidon.json").write_text("invalid json")
+    params = LigandParams(structure=ctx.workspace.relpath(source), net_charge=0,
+                          hydrogens="present", charge_method="gas", atom_types="gaff2")
+    findings = ligand_findings(ctx, params)
+    assert [(f.id, f.details["section"]) for f in findings
+            if f.id == "READER_DATA_UNREAD"] == [("READER_DATA_UNREAD", "ccd")]
+
+
+def test_formula_comparison_retains_unread_dictionary(ligand):
+    from myrmidon.engines.gromacs.ligand import formula_finding
+
+    _, source = ligand
+    source.with_name(source.name + ".myrmidon.json").write_text("invalid json")
+    finding = formula_finding(source, source, 0)
+    assert (finding.id, finding.details["section"]) == ("READER_DATA_UNREAD", "ccd")
+
+
+def test_ligand_precheck_refuses_unread_atom_records(ws_ctx):
+    from myrmidon.engines.gromacs.ligand import ligand_findings
+
+    source = ws_ctx.workspace.stage("input") / "ligand.pdb"
+    bad = "HETATM  bad  C1  LIG A   1       1.000   2.000   3.000"
+    source.write_text(bad)
+    params = LigandParams(structure="01_input/ligand.pdb", net_charge=0, hydrogens="present",
+                          atom_types="gaff2", charge_method="bcc")
+    findings = ligand_findings(ws_ctx, params)
+    assert findings[0].id == "LIGAND_STRUCTURE_UNREAD"
+    assert findings[1].details["first_row"] == bad
+    assert findings[1].details["file"] == str(source)
+
+
+def test_ligand_count_refuses_partial_molecule_with_source(tmp_path):
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.gromacs.ligand import hydrogen_count
+
+    source = tmp_path / "partial.pdb"
+    source.write_text("HETATM  bad  C1  LIG A   1       1.000   2.000   3.000")
+    with pytest.raises(Refused) as stopped:
+        hydrogen_count(source)
+    assert stopped.value.findings[0].details["file"] == str(source)

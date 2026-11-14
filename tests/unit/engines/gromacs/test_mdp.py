@@ -58,3 +58,42 @@ def test_an_mdp_is_checked_against_the_rules_that_apply_to_it(mdp, raised, absen
     found = {w.id: w.severity for w in warnings}
     assert {k: found.get(k) for k in raised} == raised
     assert not (absent & set(found))
+
+
+def test_invalid_output_interval_is_unknown_with_evidence():
+    from myrmidon.core.contracts import props_of_values
+
+    props, findings = props_of_values("mdp", {"nstenergy": "bad"})
+    assert props["energies"] is None
+    assert findings[0].details["first_row"] == "bad"
+    defaults, clean = props_of_values("mdp", {})
+    assert defaults["energies"] is True
+    assert not clean
+
+
+def test_unread_run_length_preserves_valid_step_count():
+    from myrmidon.core.contracts import run_length
+
+    length, findings = run_length("mdp", {"nsteps": "100", "dt": "nan"})
+    assert length == (None, 100)
+    assert findings[0].details["first_row"] == "nan"
+
+
+def test_integer_reader_does_not_truncate_or_overflow():
+    from myrmidon.engines.gromacs.mdp import _int_of
+
+    for value in ["1.5", "nan", "inf", ""]:
+        read = _int_of({"nstenergy": value}, "nstenergy", 1000)
+        assert read.value is None
+        assert read.unread[0].first_row == value
+    assert _int_of({}, "nstenergy", 1000).value == 1000
+
+
+def test_property_file_read_failure_is_not_an_empty_result(tmp_path):
+    from myrmidon.core.contracts import props_of_file
+
+    source = tmp_path / "missing.mdp"
+    props, findings = props_of_file("mdp", source)
+    assert props is None
+    assert findings[0].details["file"] == str(source)
+    assert findings[0].details["reason"]

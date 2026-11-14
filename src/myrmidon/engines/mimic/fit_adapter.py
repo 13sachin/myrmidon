@@ -6,6 +6,7 @@ from __future__ import annotations
 from myrmidon.core.validation import Check
 from myrmidon.engines.gromacs.itp import BONDED_N_ATOMS, parse_itp_atoms, parse_itp_bonded
 from myrmidon.engines.mimic import fit_collect, fm, fm_dataset, simulated
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import EngineAdapter, FitReaders, StageRender, StageText
 
 FEW_SNAPSHOTS = Check(id="FM_FEW_SNAPSHOTS", sources=(
@@ -14,14 +15,15 @@ FEW_SNAPSHOTS = Check(id="FM_FEW_SNAPSHOTS", sources=(
 
 def _stage_text(request: StageRender) -> StageText:
     """A fit's input, and whether its stride leaves it too few snapshots to fit."""
-    n = fm.stride_count(request.values)
+    reading = fm.stride_count(request.values)
+    n = reading.value
     findings = [FEW_SNAPSHOTS.finding(
         f"the fit's stride selects only {n} snapshot(s)",
         means="a parameter fit on fewer than 100 snapshots overfits them and validates poorly",
         suggestion="widen the stride, or collect more reference frames")] if (
         n is not None and n < 100) else []
     return StageText(fm.render_fminput(request.values, request.origin, request.header),
-                     findings=findings)
+                     findings=reading.findings("fminput.dat") + findings)
 
 
 ADAPTER = EngineAdapter(
@@ -42,7 +44,7 @@ ADAPTER = EngineAdapter(
     log_names=("fm.log",),
     is_log_text=lambda text: "Running Force matching in MiMiCPy" in text[:16384],
     is_log=lambda path: path.name == "fm.log" and path.is_file(),
-    run_facts=fm.parse_fm_log,
+    run_facts=lambda text: Reading(fm.parse_fm_log(text)),
     diagnose=fit_collect.diagnose_log,
     force_comparison=fit_collect.force_comparison,
     run_reads=fit_collect.FIT_INPUTS,

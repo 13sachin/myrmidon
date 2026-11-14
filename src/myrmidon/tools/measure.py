@@ -205,7 +205,11 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     out._selections = {n: {"sha256": s.digest, "manifest": s.manifest}
                        for n, s in sides.items()}
     if out._selections and not out._refusal:
-        held = _held_to(ctx, out.structure, manifest)
+        held, unread = _held_to(ctx, out.structure, manifest)
+        out._said += unread
+        if unread:
+            return _refused(out, "MEASURE_STRUCTURE_UNREAD",
+                            f"{what}: the structure atom count could not be verified")
         if held:
             return _refused(out, "MEASURE_STRUCTURE_NOT_THE_SYSTEMS", f"{what}: {held}")
     return out
@@ -223,14 +227,14 @@ def _manifest(ctx: ToolContext, mandate, params: MeasureParams):
     return system_manifest(ctx, files)
 
 
-def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> str:
+def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, list[Finding]]:
     """Why the atoms of a run input are not the manifest's a deliverable's sides resolved
     in; "" when the record its compile wrote beside it says they are, or none was written
     and the counts agree."""
     import json
 
     if not run_input or manifest is None:
-        return ""
+        return "", []
     path = ctx.workspace.resolve(run_input)
     record = path.with_name(path.name + ".myrmidon.json")
     try:
@@ -240,14 +244,17 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> str:
     if held is not None and "layout" in held:
         if held.get("layout") != "verified" or held.get("manifest") != manifest.digest:
             return (f"{run_input} was not compiled on the system the mandate's selections "
-                    "were resolved in: its atoms are not known to be theirs")
-        return ""
+                    "were resolved in: its atoms are not known to be theirs"), []
+        return "", []
     from myrmidon.engines.structure import atom_count
 
-    n = atom_count(path)
+    reading = atom_count(path)
+    if reading.unread:
+        return "", reading.findings(str(path))
+    n = reading.value
     if n is not None and n != manifest.n_atoms:
-        return f"{run_input} holds {n} atoms, the system {manifest.n_atoms}"
-    return ""
+        return f"{run_input} holds {n} atoms, the system {manifest.n_atoms}", []
+    return "", []
 
 
 def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what: str
@@ -307,6 +314,8 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
                 started = _prepared_on(ctx, over)
                 if started:
                     bonded = _with_bonds(ctx, tpr.path, started, over)
+                    said += bonded.findings(started)
+                    bonded = bonded.value
                     update["structure"] = bonded or started
                     said.append(Finding(id="DELIVERABLE_STRUCTURE_FOR_TPR", message=(
                         f"{tpr.path} cannot be read as a topology here (a run input newer than "
@@ -375,16 +384,20 @@ def _reads_as_topology(path) -> bool:
     return True
 
 
-def _with_bonds(ctx: ToolContext, run_input: str, structure: str, stage: str) -> str | None:
+def _with_bonds(ctx: ToolContext, run_input: str, structure: str, stage: str):
     """The structure with the bonds its run input holds, written by the engine that reads
-    that input; None where none can."""
+    that input, with unread evidence when none can."""
+    from myrmidon.engines.reading import Reading
+
     engine = adapter_with("bonded_structure")
     if engine is None:
-        return None
+        read = Reading(None)
+        read.skip("bonded_structure", run_input, "no engine supports bonded structures")
+        return read
     out = fresh_path(ctx.workspace.stage("analysis") / f"{stage}_bonded.pdb")
     written = engine.bonded_structure(ctx, ctx.workspace.resolve(run_input),
                                       ctx.workspace.resolve(structure), out)
-    return ctx.workspace.relpath(written) if written else None
+    return Reading(ctx.workspace.relpath(written.value) if written.value else None, written.unread)
 
 
 def _prepared_on(ctx: ToolContext, stage: str) -> str | None:
@@ -466,7 +479,7 @@ _FAILED = {
 def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
     if params._refusal:
         why = params._refusal
-        return failed(why.code, why.message, why.hint)
+        return failed(why.code, why.message, why.hint, findings=params._said)
     if params.property not in OBSERVABLES:
         return failed("MEASURE_PROPERTY_UNKNOWN", "name the deliverable, or the property and "
                       "the stage or files it is measured over; properties: "

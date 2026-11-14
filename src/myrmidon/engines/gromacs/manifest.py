@@ -27,6 +27,8 @@ import re
 import tempfile
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from myrmidon.core.artifacts import sha256_file
@@ -46,9 +48,10 @@ from myrmidon.core.manifest import (
 )
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
+from myrmidon.engines.reading import Reading, Unread
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/4"
+EXTRACTOR = "gromacs-manifest/5"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
 
@@ -68,6 +71,7 @@ def _rel(path: Path, base: Path) -> str:
     try:
         return str(path.resolve().relative_to(base.resolve()))
     except ValueError:
+        # No data lost: Path rendering fallback retains the absolute path.
         return str(path.resolve())
 
 
@@ -184,19 +188,28 @@ def _index_groups(text: str, comps: list[Component], n_atoms: int
     return whole, kept
 
 
-def read_templates(text: str) -> dict[str, list[TemplateAtom]]:
-    out: dict[str, list[TemplateAtom]] = {}
+def read_templates(text: str) -> Reading[dict[str, list[TemplateAtom]]]:
+    read = Reading({})
     for mol, section, f in itp_rows(text):
-        if section != "atoms" or mol is None or len(f) < 5:
+        if section != "atoms":
+            continue
+        row = " ".join(f)
+        if mol is None or len(f) < 5:
+            read.skip("atoms", row, "missing molecule or atom fields")
+            continue
+        try:
+            resnr = f[2] if re.fullmatch(r"-?\d+[A-Za-z]+", f[2]) else int(f[2])
+        except ValueError:
+            read.skip("atoms", row, "invalid residue number")
             continue
         try:
             charge = float(f[6]) if len(f) > 6 else None
-            resnr = f[2] if re.fullmatch(r"-?\d+[A-Za-z]+", f[2]) else int(f[2])
-            out.setdefault(mol, []).append(
-                TemplateAtom(name=f[4], resname=f[3], resnr=resnr, charge=charge))
         except ValueError:
+            read.skip("atoms", row, "invalid partial charge")
             continue
-    return out
+        read.value.setdefault(mol, []).append(
+            TemplateAtom(name=f[4], resname=f[3], resnr=resnr, charge=charge))
+    return read
 
 
 def _restraints(text: str) -> dict[str, list[tuple[int, list[str]]]]:
@@ -209,22 +222,44 @@ def _restraints(text: str) -> dict[str, list[tuple[int, list[str]]]]:
     return out
 
 
-def _structure_atoms(path: Path) -> list[tuple[int, str, str]] | None:
-    """(residue number, residue name, atom name) of every atom of a .gro or .pdb, in
-    order; None for a file this cannot read."""
+def _structure_atoms(path: Path) -> Reading[list[tuple[int, str, str]] | None]:
+    """Read ordered residue and atom identities, retaining failed rows as evidence."""
+    read = Reading(None)
+    suffix = path.suffix.lower()
+    if suffix not in (".gro", ".pdb"):
+        read.skip("structure", str(path), "unsupported structure format")
+        return read
     try:
-        if path.suffix.lower() == ".gro":
-            lines = path.read_text(errors="replace").splitlines()
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError as exc:
+        read.skip("structure", str(path), str(exc))
+        return read
+    if suffix == ".gro":
+        try:
             n = int(lines[1].split()[0])
-            return [(int(ln[0:5]), ln[5:10].strip(), ln[10:15].strip())
-                    for ln in lines[2:2 + n]]
-        if path.suffix.lower() == ".pdb":
-            return [(int(ln[22:26]), ln[17:21].strip(), ln[12:16].strip())
-                    for ln in path.read_text(errors="replace").splitlines()
-                    if ln.startswith(("ATOM", "HETATM"))]
-    except (OSError, ValueError, IndexError):
-        return None
-    return None
+            if n < 0:
+                raise ValueError("negative atom count")
+        except (ValueError, IndexError):
+            read.skip("atom_count", lines[1] if len(lines) > 1 else "", "invalid atom count")
+            return read
+        rows = lines[2:2 + n]
+        if len(rows) < n:
+            read.unread.append(Unread("atoms", n - len(rows), "", "missing atom row"))
+    else:
+        rows = [ln for ln in lines if ln.startswith(("ATOM", "HETATM"))]
+    read.value = []
+    for row in rows:
+        try:
+            if suffix == ".gro":
+                number, residue, name = int(row[:5]), row[5:10].strip(), row[10:15].strip()
+            else:
+                number, residue, name = int(row[22:26]), row[17:21].strip(), row[12:16].strip()
+            if not residue or not name:
+                raise ValueError("missing atom identity")
+            read.value.append((number, residue, name))
+        except ValueError:
+            read.skip("atoms", row, "invalid residue number or missing atom identity")
+    return read
 
 
 def _preprocess(ctx, top: Path, structure: Path, context: Context, scratch: Path,
@@ -299,37 +334,97 @@ def _structure_match(atoms, comps, templates) -> Correspondence:
     expected = [(a.resname, a.name) for c in comps for _ in range(c.copies)
                 for a in templates.get(c.molecule, [])]
     if len(expected) != len(atoms):
-        return Correspondence(status="unresolved", finding=f"the structure holds "
-                              f"{len(atoms)} atoms, the topology lays out {len(expected)}")
+        observed = Counter((resname, name) for _, resname, name in atoms)
+        required = Counter(expected)
+        extra, missing = observed - required, required - observed
+        details = {"structure_atoms": len(atoms), "topology_atoms": len(expected),
+                   "structure_unpaired_count": sum(extra.values()),
+                   "topology_unpaired_count": sum(missing.values()),
+                   "structure_unpaired": [{"resname": r, "atom": a, "count": n}
+                                          for (r, a), n in list(extra.items())[:5]],
+                   "topology_unpaired": [{"resname": r, "atom": a, "count": n}
+                                         for (r, a), n in list(missing.items())[:5]]}
+        return Correspondence(status="unresolved", details=details,
+            finding=f"the structure holds {len(atoms)} atoms, the topology lays out "
+                    f"{len(expected)}; unpaired structure atom types: "
+                    f"{details['structure_unpaired']}; unpaired topology atom types: "
+                    f"{details['topology_unpaired']}")
     differ = [i for i, (want, got) in enumerate(zip(expected, atoms, strict=True))
               if want[1] != got[2]]
     if differ:
         i = differ[0]
         return Correspondence(
             status="unresolved",
+            details={"mismatch_count": len(differ), "mismatches": [
+                {"ordinal": k + 1,
+                 "topology": {"resname": expected[k][0], "atom": expected[k][1]},
+                 "structure": {"residue": atoms[k][0], "resname": atoms[k][1],
+                               "atom": atoms[k][2]}} for k in differ[:5]]},
             finding=f"{len(differ)} atom name(s) differ between topology and structure, "
             f"first at atom {i + 1}: {expected[i][0]} {expected[i][1]} in the topology, "
             f"{atoms[i][1]} {atoms[i][2]} in the structure")
     return Correspondence(status="verified")
 
 
-def _deposit_labels(comps: list[Component], residue_map: dict[int, str]) -> Correspondence:
+def _deposit_labels(comps: list[Component], residue_map: dict[int, str],
+                    templates: dict[str, list[TemplateAtom]] | None = None) -> Correspondence:
     """Label every polymer residue with the deposit's, when the map holds as many residues
     as the polymer components do and each name agrees (a protonation state renamed)."""
     from myrmidon.knowledge.residues import protonation_variant
 
     polymer = [r for c in comps if c.kind in ("protein", "nucleic") for r in c.residues]
-    if not residue_map or not polymer:
+    if not residue_map:
         return Correspondence(status="absent")
     labels = [residue_map[k] for k in sorted(residue_map)]
-    if len(polymer) != len(labels):
-        return Correspondence(status="unresolved", finding=f"the deposit's residue map holds "
-                              f"{len(labels)} polymer residues, the system {len(polymer)}")
-    for res, label in zip(polymer, labels, strict=True):
-        deposited = re.sub(r"-?\d+[A-Za-z]?$", "", label.split(":", 1)[-1])
-        if deposited != res.resname and not protonation_variant(deposited, res.resname):
-            return Correspondence(status="unresolved", finding=f"residue {res.number} is "
-                                  f"{res.resname} in the system and {label} in the deposit")
+    deposited = [re.sub(r"-?\d+[A-Za-z]*$", "", label.split(":", 1)[-1]) for label in labels]
+    agrees = len(polymer) == len(labels) and all(
+        name == res.resname or protonation_variant(name, res.resname)
+        for res, name in zip(polymer, deposited, strict=False))
+    if not agrees:
+        # Alignment describes candidate unmatched identities; it never assigns deposit labels.
+        names = sorted({*deposited, *(res.resname for res in polymer)})
+        canonical = {name: next(other for other in names
+                               if other == name or protonation_variant(name, other))
+                     for name in names}
+        alignment = SequenceMatcher(None, [canonical[r.resname] for r in polymer],
+                                    [canonical[n] for n in deposited], autojunk=False)
+        system_unpaired, deposit_unpaired = [], []
+        for tag, i, j, a, b in alignment.get_opcodes():
+            if tag != "equal":
+                system_unpaired.extend({"residue": r.number, "resname": r.resname}
+                                       for r in polymer[i:j])
+                deposit_unpaired.extend(labels[a:b])
+        comparison = "residue_name_alignment"
+        if templates is not None:
+            identities = [(canonical[r.resname], str(templates[c.molecule][r.offset].resnr))
+                          for c in comps if c.kind in ("protein", "nucleic")
+                          for r in c.residues]
+            tokens = [re.search(r"(-?\d+[A-Za-z]*)$", label) for label in labels]
+            if all(tokens):
+                deposited_ids = [(canonical[name], token.group(1))
+                                 for name, token in zip(deposited, tokens, strict=True)]
+                remaining = Counter(identities)
+                # Retained template identities can locate omissions even among repeated
+                # residue names. This comparison does not assign deposited labels.
+                if not (remaining - Counter(deposited_ids)):
+                    deposit_unpaired = []
+                    for label, identity in zip(labels, deposited_ids, strict=True):
+                        if remaining[identity]:
+                            remaining[identity] -= 1
+                        else:
+                            deposit_unpaired.append(label)
+                    system_unpaired = []
+                    comparison = "template_residue_identity"
+        details = {"comparison": comparison, "system_residues": len(polymer),
+                   "deposit_residues": len(labels),
+                   "system_unpaired_count": len(system_unpaired),
+                   "deposit_unpaired_count": len(deposit_unpaired),
+                   "system_unpaired": system_unpaired[:5], "deposit_unpaired": deposit_unpaired[:5]}
+        return Correspondence(status="unresolved", details=details,
+            finding=f"the deposit's residue map holds {len(labels)} polymer residues, "
+                    f"the system {len(polymer)}; {comparison.replace('_', ' ')} leaves "
+                    f"{len(system_unpaired)} system residues {system_unpaired[:5]} and "
+                    f"{len(deposit_unpaired)} deposit residues {deposit_unpaired[:5]} unpaired")
     for res, label in zip(polymer, labels, strict=True):
         res.label = label
     return Correspondence(status="verified")
@@ -361,10 +456,11 @@ def _coverage(text: str, comps: list[Component], without: str = "") -> list[Cove
 
 def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str,
                   comps, scratch: Path, data_dir: Path | None, ndx: Path | None
-                  ) -> dict[str, Capability]:
+                  ) -> Reading[dict[str, Capability]]:
     from myrmidon.engines.gromacs.system import coupling_groups, forcefield, guarded_restraints
 
-    caps: dict[str, Capability] = {}
+    reading = Reading({})
+    caps = reading.value
     if (ff := forcefield(top)) is not None:
         caps["gromacs:forcefield"] = Capability(context=context, value=ff.value)
     if ndx is not None and ndx.is_file():
@@ -372,7 +468,8 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
         residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
         caps["gromacs:tc-grps"] = Capability(
             context=context, value=coupling_groups(top, search, ndx, residuetypes).value)
-    base_layout = (molecule_layout(base_text), read_templates(base_text))
+    base_reading = read_templates(base_text)
+    base_layout = (molecule_layout(base_text), base_reading.value)
     switches = list(dict.fromkeys(name for name, _ in guarded_restraints(closure.raw)))
     for i, name in enumerate(switches):
         flag = f"-D{name}"
@@ -385,7 +482,16 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
         if text is None:
             caps[f"gromacs:define:{name}"] = Capability(context=under, status="unresolved",
                                                         finding="; ".join(stopped))
-        elif (molecule_layout(text), read_templates(text)) != base_layout:
+            continue
+        other_reading = read_templates(text)
+        reading.unread.extend(replace(u, section=f"{u.section} (defines: "
+                                      f"{' '.join(other.defines) or 'none'})")
+                              for u in other_reading.unread)
+        if base_reading.unread or other_reading.unread:
+            caps[f"gromacs:define:{name}"] = Capability(
+                context=under, status="unresolved",
+                finding="the atom layout cannot be compared because topology rows are unread")
+        elif (molecule_layout(text), other_reading.value) != base_layout:
             caps[f"gromacs:define:{name}"] = Capability(
                 context=under, status="unresolved",
                 finding=f"switching {flag} changes the system's atoms or their charges")
@@ -393,7 +499,7 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
             with_it, without_it = (base_text, text) if on else (text, base_text)
             caps[f"gromacs:define:{name}"] = Capability(
                 context=under, coverage=_coverage(with_it, comps, without_it))
-    return caps
+    return reading
 
 
 def _files(top: Path, closure: Closure, structure: Path, extra: Mapping[str, Path | None]
@@ -415,7 +521,7 @@ def _producer(ctx) -> dict[str, str]:
 
 
 def _read_under(files: Mapping[str, Path], data_dir: Path | None, context: Context,
-                residue_map: tuple[Path, dict[int, str]] | None
+                residue_map: tuple[Path, Reading[dict[int, str]]] | None
                 ) -> tuple[Context, Closure, list[FileRead]]:
     """(the context with its include paths absolute, the include walk under it, every file a
     manifest of ``files`` is read from with its hash)."""
@@ -433,7 +539,7 @@ def _read_under(files: Mapping[str, Path], data_dir: Path | None, context: Conte
 
 def stamped(ctx, made: Manifest, files: Mapping[str, Path], data_dir: Path | None,
             context: Context | None = None,
-            residue_map: tuple[Path, dict[int, str]] | None = None) -> Manifest:
+            residue_map: tuple[Path, Reading[dict[int, str]]] | None = None) -> Manifest:
     """``made``, sealed with what :func:`system_manifest` holds a manifest of ``files`` to
     before it reuses one: the producer, the context, and every file read with its hash."""
     context, closure, expected = _read_under(files, data_dir, context or Context(),
@@ -445,7 +551,8 @@ def stamped(ctx, made: Manifest, files: Mapping[str, Path], data_dir: Path | Non
 
 def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
                     context: Context | None, out: Path,
-                    residue_map: tuple[Path, dict[int, str]] | None = None) -> Manifest | None:
+                    residue_map: tuple[Path, Reading[dict[int, str]]] | None = None
+                    ) -> Manifest | None:
     """The manifest of the system ``files`` holds (a topology and its structure), read under
     ``context`` — None adopts the one the manifest at ``out`` was read under, else the empty
     one — reused from ``out`` while every file it was derived from still hashes the same,
@@ -473,8 +580,9 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
         text, stopped, notes = _preprocess(ctx, top, structure, context, scratch, "system")
         from myrmidon.engines.gromacs.system import box_geometry
 
+        box_read = box_geometry(structure)
         made = Manifest(producer=_producer(ctx), context=context, files=expected,
-                        box=box_geometry(structure))
+                        box=box_read.value)
         if held is not None and [f for f in held.files if f.role != "index"] == [
                 f for f in expected if f.role != "index"]:
             made.solvent_replacement = held.solvent_replacement
@@ -482,7 +590,18 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
             made.status, made.findings = "unresolved", stopped
         else:
             made = _read(ctx, made, text, notes, top, structure, closure, scratch,
-                         data_dir, ndx, residue_map[1] if residue_map else {})
+                         data_dir, ndx, residue_map[1].value
+                         if residue_map and not residue_map[1].unread else {})
+    if residue_map is not None:
+        made.findings += residue_map[1].findings(str(residue_map[0]))
+        if residue_map[1].unread:
+            made.status = "unresolved"
+            made.correspondence["deposit"] = Correspondence(
+                status="unresolved", finding="deposited residue map contains unread data",
+                details={"file": str(residue_map[0])})
+    made.findings += box_read.findings(str(structure))
+    if box_read.unread:
+        made.status = "unresolved"
     made = made.sealed()
     write_atomically(out, made)
     return made
@@ -494,16 +613,20 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
     from myrmidon.engines.gromacs.system import molecule_kinds, parts_of_text
 
     residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
-    templates = read_templates(text)
+    reading = read_templates(text)
+    templates = reading.value
     comps, n_atoms = _components(text, templates, molecule_kinds(text, residuetypes))
-    atoms = _structure_atoms(structure)
+    structure_reading = _structure_atoms(structure)
+    # Missing rows break the ordinal correspondence needed for residue labels.
+    atoms = structure_reading.value if not structure_reading.unread else None
     _residues(comps, templates, atoms)
     made.closure_verified = closure.verifiable and closure.molecules == _defined_molecules(text)
     made.n_atoms = n_atoms
     made.templates = templates
     made.components = comps
+    parts_read = parts_of_text(text, residuetypes)
     made.groups = {name: [c.id for c in comps if c.molecule in part["molecules"]]
-                   for name, part in parts_of_text(text, residuetypes).items()}
+                   for name, part in parts_read.value.items()}
     names = set(made.groups) | {c.id for c in comps}
     made.groups.update(_stem_groups(closure, comps, names))
     shadowed: list[str] = []
@@ -514,16 +637,23 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
         made.groups.update({k: v for k, v in whole.items() if k not in made.groups})
         made.index_groups = {k: v for k, v in kept.items() if k not in made.groups}
     made.correspondence = {"structure": _structure_match(atoms, comps, templates),
-                           "deposit": _deposit_labels(comps, residue_map)}
-    made.capabilities = _capabilities(ctx, top, structure, made.context, closure, text, comps,
-                                      scratch, data_dir, ndx)
+                           "deposit": _deposit_labels(comps, residue_map, templates)}
+    capability_reading = _capabilities(ctx, top, structure, made.context, closure, text, comps,
+                                       scratch, data_dir, ndx)
+    made.capabilities = capability_reading.value
     unknown = [c.molecule for c in comps if c.charge is None]
     # grompp's warnings on the system as given; its notes are on this reader's own mdp
     made.findings = [n.message for n in notes if n.id != "GROMPP_NOTE"]
+    made.findings += reading.findings(str(top))
+    made.findings += parts_read.findings(str(top))
+    made.findings += structure_reading.findings(str(structure))
+    made.findings += capability_reading.findings(str(top))
     made.findings += [f"the index group {name} has another group's name and other atoms: "
                       f"{name} names the system's group" for name in shadowed]
     if unknown:
         made.findings.append(f"no partial charges read for {', '.join(dict.fromkeys(unknown))}")
+    if reading.unread or parts_read.unread:
+        made.status = "unresolved"
     if made.correspondence["structure"].status != "verified":
         made.status = "unresolved"
         made.findings.append(made.correspondence["structure"].finding)

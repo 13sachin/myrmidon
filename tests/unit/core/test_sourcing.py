@@ -165,3 +165,13 @@ def test_the_gate_states_the_source_and_does_not_refuse(ws_ctx, call, advisory):
     assert advisory in ids and ({"PARAM_SOURCED", "PARAM_UNSOURCED"} - {advisory}).isdisjoint(ids)
 
 
+
+
+@pytest.mark.parametrize("text", ["[]", '{"written_by":"inputset_apply"}',
+    '{"written_by":"inputset_apply","inputset":"gromacs.nvt","origin":[1]}'])
+def test_malformed_provenance_does_not_claim_an_inputset_source(ws_ctx, text):
+    path = ws_ctx.workspace.stage("input") / "run.mdp"
+    path.write_text("nsteps = 100\n")
+    path.with_name(path.name + ".myrmidon.json").write_text(text)
+    source = parameter_source(ws_ctx.workspace, ws_ctx.workspace.relpath(path))
+    assert source.provenance != "inputset"

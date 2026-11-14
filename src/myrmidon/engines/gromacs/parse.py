@@ -3,10 +3,13 @@ into how far the run got."""
 
 from __future__ import annotations
 
+import math
 import re
+from itertools import zip_longest
 from pathlib import Path
 
 from myrmidon.core.observation import RunProgress
+from myrmidon.engines.reading import Reading
 
 ROLE_BY_SUFFIX = {
     ".log": "log",
@@ -100,6 +103,8 @@ def is_gromacs_log(path: Path) -> bool:
     try:
         stat = path.stat()
     except OSError:
+        # No data lost: File-type probe rejects missing paths before opening a parser; no parsed
+        # content is discarded.
         return False
     if stat.st_size == 0 or stat.st_mode & 0o111:  # an output is never a program
         return False
@@ -112,36 +117,45 @@ def _columns(line: str) -> list[str]:
     return [line[k:k + _COLUMN].strip() for k in range(0, len(line), _COLUMN)]
 
 
-def parse_averages(text: str) -> dict[str, float]:
-    """label -> mean over the run, from the ``A V E R A G E S`` block mdrun writes when a
-    run completes: label lines and value lines alternate in fixed columns until a blank
-    line. Empty while the run is going or when it died."""
+def parse_averages(text: str) -> Reading[dict[str, float]]:
+    """Read fixed-column run averages, retaining malformed or truncated columns."""
+    reading = Reading({})
     marker = text.rfind("A V E R A G E S")
     if marker < 0:
-        return {}
+        return reading
     block = text[marker:]
     start = block.find("Energies (kJ/mol)")
     if start < 0:
-        return {}
+        reading.skip("averages", block.splitlines()[0], "energy table missing")
+        return reading
     lines = block[start:].splitlines()[1:]
-    out: dict[str, float] = {}
     i = 0
-    while i + 1 < len(lines) and lines[i].strip():
-        for label, value in zip(_columns(lines[i]), _columns(lines[i + 1]), strict=False):
-            try:
-                out[label] = float(value)
-            except ValueError:
+    while i < len(lines) and lines[i].strip():
+        labels = lines[i]
+        values = lines[i + 1] if i + 1 < len(lines) else ""
+        for label, value in zip_longest(_columns(labels), _columns(values), fillvalue=""):
+            if not label and not value:
                 continue
+            try:
+                number = float(value)
+                if not label or not math.isfinite(number):
+                    raise ValueError("invalid column")
+            except ValueError:
+                reading.skip("averages", f"{label}: {value}" if values else labels,
+                             "expected a label and finite average")
+                continue
+            reading.value[label] = number
         i += 2
-    return out
+    return reading
 
 
-def run_facts(text: str) -> dict:
+def run_facts(text: str) -> Reading[dict]:
     """What an mdrun log states: how far the dynamics got, whether mdrun finished, its
     performance, and — for a completed run — the means mdrun itself averaged over the run.
     Parsed from the log, never typed; the keys are the report's (GROMACS_FACTS).
     """
     facts: dict = {}
+    reading = Reading(facts)
     integrator = re.search(r"^\s*integrator\s*=\s*(\S+)", text, re.MULTILINE)
     minimiser = integrator is not None and integrator.group(1).lower() in _MINIMISERS
     steps = re.findall(r"^\s+Step\s+Time\s*\n\s*(\d+)\s+([\d.eE+-]+)", text, re.MULTILINE)
@@ -171,7 +185,9 @@ def run_facts(text: str) -> dict:
     if perf and not minimiser:
         facts["performance_ns_per_day"] = float(perf[-1])
     if not minimiser:
-        averages = parse_averages(text)
+        average_read = parse_averages(text)
+        reading.unread.extend(average_read.unread)
+        averages = average_read.value
         for label, (key, _unit) in _AVERAGE_FACTS.items():
             if label in averages:
                 facts[key] = averages[label]
@@ -179,7 +195,7 @@ def run_facts(text: str) -> dict:
         if found:
             facts["averaged_over_frames"] = int(found.group(2))
     facts["finished_normally"] = bool(re.search(r"^Finished mdrun on rank", text, re.MULTILINE))
-    return facts
+    return reading
 
 
 def parse_nsteps(text: str) -> int | None:

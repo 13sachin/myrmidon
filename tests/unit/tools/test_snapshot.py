@@ -132,7 +132,8 @@ def _run_stage(ws_ctx, name, **call):
     return obs, collected
 
 
-def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx):
+@pytest.mark.parametrize("unread_energy", [False, True])
+def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx, unread_energy):
     """The frame nearest a target in the settled part, written as GEOMETRY for CPMD and .gro for
     GROMACS from a step both stored, and the run's own numbering of it respected."""
     from MDAnalysis.lib.formats.libmdaxdr import TRRFile
@@ -151,6 +152,9 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx):
     roles["trajectory"] = next(ws.resolve(a.path) for a in wrote if a.path.endswith(".trr"))
     roles["qm_trajectory"].write_text((cpmd / "acetone_coupled.TRAJECTORY_4atoms").read_text())
     roles["energies"].write_text((cpmd / "acetone_coupled.ENERGIES").read_text())
+    if unread_energy:
+        with roles["energies"].open("a") as fh:
+            fh.write("\n21 0 unread\n")
     positions = np.arange(12.0).reshape(4, 3)
     with TRRFile(str(roles["trajectory"]), "w") as fh:
         for step in (0, 10):
@@ -164,6 +168,7 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx):
     obs = REGISTRY.call("snapshot_select", ws_ctx, {
         "stage": "hot", "structure": ws.relpath(gro), "target_temperature_k": 0.0})
     assert obs.ok, obs.summary
+    assert ("READER_DATA_UNREAD" in {f.id for f in obs.findings}) == unread_energy
     (frame,) = obs.frames
     assert frame["step"] == 1
     written = [[float(v) for v in line.split()]
@@ -180,6 +185,7 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx):
     apart = REGISTRY.call("snapshot_select", ws_ctx, {
         "stage": "hot", "structure": ws.relpath(gro), "target_temperature_k": 0.0})
     assert not apart.ok
+    assert ("READER_DATA_UNREAD" in {f.id for f in apart.findings}) == unread_energy
     # a stage with no RESTART line would never read it; and what is cut from a structure outside
     # the system descends from nothing the mandate approved
     run = REGISTRY.call("stage_run", ws_ctx, {"stage": "hot", "snapshot": frame["geometry"],

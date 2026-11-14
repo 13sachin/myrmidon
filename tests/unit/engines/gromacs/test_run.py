@@ -15,6 +15,7 @@ from myrmidon.engines.gromacs.run import (
     tpr_facts,
     write_sidecar,
 )
+from myrmidon.engines.reading import Reading
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 GMX = FIXTURES / "gromacs"
@@ -93,7 +94,7 @@ def test_a_compiles_facts_are_the_mdp_then_grompps_record(tmp_path, processed, s
 
 def test_a_compiled_run_input_is_read_from_its_sidecar_without_the_engine(tmp_path, engine):
     facts = tpr_facts(_gmx(engine), _compiled(tmp_path))
-    assert (facts, engine.calls) == ({"nsteps": "500", "dt": "0.002", "init-step": "0",
+    assert (facts.value, engine.calls) == ({"nsteps": "500", "dt": "0.002", "init-step": "0",
                                       "integrator": "md", "natoms": "1528"}, [])
 
 
@@ -101,7 +102,8 @@ def test_a_run_input_changed_since_its_compile_is_read_with_gmx_dump(tmp_path, e
     tpr = _compiled(tmp_path)
     tpr.write_bytes(b"compiled again elsewhere")
     engine.answer("gromacs", "dump", stdout=(GMX / "dump_s_acetone.out").read_text())
-    assert tpr_facts(_gmx(engine), tpr) == {"integrator": "md", "dt": "0.002", "nsteps": "500",
+    assert tpr_facts(_gmx(engine), tpr).value == {
+        "integrator": "md", "dt": "0.002", "nsteps": "500",
                                             "init-step": "0", "natoms": "10"}
 
 
@@ -199,3 +201,176 @@ def test_a_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp
                     {"tpr": _outside(tmp_path, "md.tpr")}, Layout(ntasks=1),
                     NS(resources=Resources, extend_ps=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
+
+
+def test_unread_frame_count_reaches_classical_scan_findings(ws_ctx):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import Observation, model_view
+    from myrmidon.engines.gromacs.run import _frames_in, job_findings
+
+    structure = ws_ctx.workspace.root / "missing.gro"
+    trajectory = ws_ctx.workspace.root / "missing.trr"
+    reading = _frames_in(structure, trajectory)
+    assert reading.value is None
+    assert reading.unread[0].section == "trajectory frames"
+    stage = SimpleNamespace(name="scan", kind="minimize",
+                            scan=SimpleNamespace(parameter="frames", values=[0]))
+    findings = job_findings(ws_ctx, stage, {"structure": structure, "trajectory": trajectory}, 10)
+    view = model_view(Observation(ok=True, summary="checked", findings=findings))
+    assert view["findings"][0]["details"]["file"] == "missing.trr"
+    assert str(structure) in view["findings"][0]["details"]["first_row"]
+
+
+def test_classical_frame_count_reads_valid_trajectory(tmp_path):
+    from tests.unit.tools.test_snapshot import MINI_GRO, _write_trr
+
+    from myrmidon.engines.gromacs.run import _frames_in
+
+    structure, trajectory = tmp_path / "system.gro", tmp_path / "frames.trr"
+    structure.write_text(MINI_GRO)
+    _write_trr(trajectory, structure, n_frames=2)
+    reading = _frames_in(structure, trajectory)
+    assert reading.value == 2 and not reading.unread
+
+
+def test_unread_minimisation_size_is_not_a_zero_sized_run(ws_ctx, monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.gromacs import run
+
+    fields = {"integrator": "steep", "nsteps": "bad", "natoms": "12"}
+    reading = run._minimisation_size(fields)
+    assert reading.value is None
+    assert reading.unread[0].first_row == "nsteps = bad"
+    monkeypatch.setattr(run, "tpr_facts", lambda *args: Reading(fields))
+    stage = SimpleNamespace(name="min", kind="minimize", scan=None)
+    found = run.job_findings(ws_ctx, stage, {"tpr": ws_ctx.workspace.root / "run.tpr"}, 10)
+    assert found[0].details["section"] == "minimisation size"
+    assert found[0].details["file"] == "run.tpr"
+
+
+def test_minimisation_size_retains_valid_zero_and_positive_counts():
+    from myrmidon.engines.gromacs.run import _minimisation_size
+
+    for steps in (0, 10):
+        reading = _minimisation_size({"nsteps": str(steps), "natoms": "12"})
+        assert reading.value == (steps, 12) and not reading.unread
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+def test_sidecar_update_preserves_unread_existing_bytes(tmp_path, text):
+    tpr = tmp_path / "run.tpr"
+    side = tpr.with_name(tpr.name + ".myrmidon.json")
+    side.write_text(text)
+    with pytest.raises(ValueError, match="run.tpr.myrmidon.json") as error:
+        write_sidecar(tpr, run_input={"nsteps": "10"})
+    assert text in str(error.value)
+    assert side.read_text() == text
+
+
+def test_sidecar_update_creates_missing_and_merges_readable_records(tmp_path):
+    tpr = tmp_path / "run.tpr"
+    side = write_sidecar(tpr, first="held")
+    assert json.loads(side.read_text()) == {"first": "held"}
+    assert write_sidecar(tpr, second="new") == side
+    assert json.loads(side.read_text()) == {"first": "held", "second": "new"}
+
+
+@pytest.mark.parametrize("key,value", [("nsteps", "bad"), ("dt", "bad"),
+                                       ("dt", "nan"), ("init-step", "bad")])
+def test_unread_run_length_reaches_checks_and_price_explanation(ws_ctx, monkeypatch, key, value):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.gromacs import run
+
+    fields = {"integrator": "md", "nsteps": "100", "dt": "0.002", "natoms": "10"}
+    fields[key] = value
+    monkeypatch.setattr(run, "tpr_facts", lambda *args: Reading(fields))
+    tpr = ws_ctx.workspace.root / "run.tpr"
+    reading = run.tpr_run_length_ns(ws_ctx, tpr)
+    assert reading.value is None
+    assert reading.unread[0].section == "run length"
+    assert f"{key} = {value}" in reading.unread[0].first_row
+    stage = SimpleNamespace(name="run", kind="dynamics", scan=None)
+    findings = run.job_findings(ws_ctx, stage, {"tpr": tpr}, 10)
+    assert any(f.details.get("section") == "run length" for f in findings)
+    minutes, why = run.mdrun_walltime(ws_ctx, tpr, 1)
+    assert minutes is None and f"{key} = {value}" in why
+
+
+@pytest.mark.parametrize("steps,expected", [(0, 0.0), (-1, None), (100, 0.0002)])
+def test_readable_run_length_distinguishes_zero_and_unlimited(ws_ctx, monkeypatch, steps, expected):
+    from myrmidon.engines.gromacs import run
+
+    monkeypatch.setattr(run, "tpr_facts",
+                        lambda *args: Reading({"nsteps": str(steps), "dt": "0.002"}))
+    reading = run.tpr_run_length_ns(ws_ctx, ws_ctx.workspace.root / "run.tpr")
+    assert reading.value == expected and not reading.unread
+
+
+def test_unread_run_atoms_reach_price_and_job_findings(ws_ctx, monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.gromacs import run
+
+    fields = {"integrator": "md", "nsteps": "100", "dt": "0.002", "natoms": "bad"}
+    reading = run._run_atoms(fields)
+    assert reading.value is None
+    assert reading.unread[0].first_row == "natoms = bad"
+    monkeypatch.setattr(run, "tpr_facts", lambda *args: Reading(fields))
+    tpr = ws_ctx.workspace.root / "run.tpr"
+    _, why = run.mdrun_walltime(ws_ctx, tpr, 1)
+    assert "natoms = bad" in why
+    stage = SimpleNamespace(name="run", kind="dynamics", scan=None)
+    findings = run.job_findings(ws_ctx, stage, {"tpr": tpr}, 10)
+    assert any(f.details.get("section") == "run atoms" for f in findings)
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"run_input": []}'])
+def test_unread_cached_run_input_survives_engine_fallback(tmp_path, engine, text):
+    from myrmidon.engines.gromacs.run import run_input_held
+
+    tpr = _compiled(tmp_path)
+    side = tpr.with_name(tpr.name + ".myrmidon.json")
+    side.write_text(text)
+    reading = run_input_held(tpr)
+    assert reading.value == {}
+    assert reading.findings(str(tpr))[0].details["file"] == str(side)
+    engine.answer("gromacs", "dump", stdout=(GMX / "dump_s_acetone.out").read_text())
+    facts = tpr_facts(_gmx(engine), tpr)
+    assert facts.value["nsteps"] == "500"
+    assert facts.unread == reading.unread
+
+
+def test_cached_run_input_distinguishes_absent_from_stale(tmp_path):
+    from myrmidon.engines.gromacs.run import run_input_held
+
+    tpr = tmp_path / "run.tpr"
+    tpr.write_bytes(b"first")
+    reading = run_input_held(tpr)
+    assert reading.value == {} and not reading.unread
+    write_sidecar(tpr, run_input={"sha256": "old", "nsteps": "10"})
+    reading = run_input_held(tpr)
+    assert reading.value == {} and "changed" in reading.unread[0].reason
+
+
+def test_cache_failure_keeps_replacement_length_and_source_in_model_findings(ws_ctx, engine):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import Observation, model_view
+    from myrmidon.engines.gromacs import run
+
+    tpr = _compiled(ws_ctx.workspace.stage("run"))
+    side = tpr.with_name(tpr.name + ".myrmidon.json")
+    side.write_text("{")
+    engine.answer("gromacs", "dump", stdout=(GMX / "dump_s_acetone.out").read_text())
+    ctx = replace(ws_ctx, process=engine)
+    length = run.tpr_run_length_ns(ctx, tpr)
+    assert length.value == 0.001 and length.unread
+    _, why = run.mdrun_walltime(ctx, tpr, 1)
+    assert str(side) in why
+    stage = SimpleNamespace(name="run", kind="single_point", scan=None)
+    findings = run.job_findings(ctx, stage, {"tpr": tpr, "trajectory": tpr}, 10)
+    view = model_view(Observation(ok=True, summary="checked", findings=findings))
+    assert view["findings"][0]["details"]["file"] == str(side)

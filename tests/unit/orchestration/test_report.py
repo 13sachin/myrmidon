@@ -58,7 +58,7 @@ LOGS = [
 
 
 def _read(log: str) -> dict:
-    return {label: value for label, value, _ in run_values((FIXTURES / log).read_text())}
+    return {label: value for label, value, _ in run_values((FIXTURES / log).read_text()).value}
 
 
 @pytest.mark.parametrize("log,expected", LOGS)
@@ -383,3 +383,19 @@ def test_the_report_keeps_the_preparation_under_the_researcher_decision():
         Decision(said="use this form", preparations=[prepared])]))
     assert {line.strip() for line in proposal_lines(prepared)} <= {
         line.strip() for line in method_lines(mandate)}
+
+
+def test_report_preserves_unread_dipole_rows_in_text_and_data(ran):
+    import json
+
+    dipoles = list(ran.workspace.root.rglob("DIPOLE"))
+    assert dipoles
+    for dipole in dipoles:
+        with dipole.open("a") as stream:
+            stream.write("\nunread dipole row\n")
+    obs, written = _reported(ran, {})
+    assert "unread dipole row" in written
+    record = json.loads((ran.workspace.root / "report.json").read_text())
+    assert any(f["details"]["first_row"] == "unread dipole row"
+               for f in record["reader_findings"])
+    assert any(v.label == "mean magnitude of the QM dipole" for v in obs.values)

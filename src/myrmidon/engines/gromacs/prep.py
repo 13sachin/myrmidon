@@ -5,11 +5,13 @@ artifact of the study."""
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.tool import ToolContext
+from myrmidon.engines.reading import Reading
 
 
 def artifact(ctx: ToolContext, path: Path, role: str) -> ArtifactRef:
@@ -42,16 +44,30 @@ def count_solvent_residues(structure: Path) -> tuple[int, str]:
     return len(seen), name
 
 
-def water_density(structure: Path) -> tuple[int, str, float | None]:
-    """(water molecules, their name, molecules per nm³ of the box) of a .gro; the density is
-    None when the box has no volume. A triclinic box's volume is its diagonal's product."""
-    count, name = count_solvent_residues(structure)
+def water_density(structure: Path) -> Reading[tuple[int, str, float | None]]:
+    """Water count and density, with evidence when the box cannot be read."""
+    read = Reading((0, "", None))
     try:
-        box = [float(x) for x in structure.read_text().splitlines()[-1].split()[:3]]
-    except (OSError, ValueError, IndexError):
-        return count, name, None
-    volume = box[0] * box[1] * box[2] if len(box) == 3 else 0.0
-    return count, name, (count / volume if volume > 0 else None)
+        count, name = count_solvent_residues(structure)
+        lines = structure.read_text().splitlines()
+    except OSError as exc:
+        read.skip("structure", str(structure), str(exc))
+        return read
+    read.value = count, name, None
+    row = lines[-1] if lines else ""
+    try:
+        box = [float(x) for x in row.split()]
+        if len(box) not in (3, 9) or not all(map(math.isfinite, box)):
+            raise ValueError("box requires three or nine fields")
+    except ValueError:
+        read.skip("box", row, "missing or invalid box vectors")
+        return read
+    volume = box[0] * box[1] * box[2]
+    if volume <= 0:
+        read.skip("box", row, "box has no positive volume")
+    else:
+        read.value = count, name, count / volume
+    return read
 
 
 _CHAIN = re.compile(r"Processing chain \d+ '(\S*)'")

@@ -62,10 +62,12 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
         try:
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
+            # No data lost: Cleanup then rethrow; exception and output remain observable.
             _end_group(proc)
             out, err = proc.communicate()
             raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from exc
         except BaseException:  # an interrupt leaves nothing it started running
+            # No data lost: Cleanup then rethrow; exception and output remain observable.
             _end_group(proc)
             raise
     return Completed(argv, proc.returncode, out, err)
@@ -79,4 +81,5 @@ def _end_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
+        # No data lost: Cleanup fallback kills the process; no parsed data.
         proc.kill()

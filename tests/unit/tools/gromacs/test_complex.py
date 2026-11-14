@@ -23,7 +23,8 @@ def files(ws_ctx):
     (stage / "protein.top").write_text(PROTEIN_TOP)
     (stage / "protein.gro").write_text(PROTEIN_GRO)
     (stage / "lig.itp").write_text((LIGAND / "jz4_gaff2_bcc.itp").read_text())
-    names = [a["name"] for a in parse_itp_atoms((LIGAND / "jz4_gaff2_bcc.itp").read_text())["JZ4"]]
+    atoms = parse_itp_atoms((LIGAND / "jz4_gaff2_bcc.itp").read_text()).value
+    names = [a["name"] for a in atoms["JZ4"]]
     (stage / "lig.gro").write_text("JZ4\n   22\n" + "".join(
         f"    1  JZ4{name:>5}{i:5d}   2.000   2.000   2.000\n"
         for i, name in enumerate(names, start=1)) + "   3.0 3.0 3.0\n")

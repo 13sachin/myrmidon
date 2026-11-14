@@ -203,8 +203,11 @@ def solvate_gate(ctx: ToolContext, params: SolvateParams):
     structure, missing = require_input(ctx, "structure", params.structure)
     if missing:
         return [missing], checked
-    checked.append("already_solvated")
-    count, residue, density = water_density(structure)
+    reading = water_density(structure)
+    count, residue, density = reading.value
+    warnings += reading.findings(str(structure))
+    if not reading.unread:
+        checked.append("already_solvated")
     if density is not None and density > SOLVATED_DENSITY:
         warnings.append(Finding(
             id="SOLVATE_ALREADY_SOLVATED",

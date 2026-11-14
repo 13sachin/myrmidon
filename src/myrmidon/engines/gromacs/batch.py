@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from myrmidon.engines.reading import Reading
+
 RESULTS_FILENAME = "minimize.json"
 LOG_FILENAME = "minimize.log"
 
@@ -53,6 +55,7 @@ def collect_minimized(ctx, record, state, exit_code):
     frame's mdrun log says."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation, ToolError, failed
+    from myrmidon.core.validation import Finding
     from myrmidon.engines.gromacs.run import first_error
     from myrmidon.text import tail
 
@@ -85,6 +88,7 @@ def collect_minimized(ctx, record, state, exit_code):
         ok=ok, summary=summary,
         error=None if ok else ToolError(code="MINIMISATION_NO_FRAME_MINIMISED", message=first_error(
             log.read_text(errors="replace") if log.is_file() else "", summary)),
+        findings=[Finding.read(v) for frame in frames for v in frame.get("findings", [])],
         artifacts=artifacts, frames=frames, n_requested=data["n_requested"],
         n_minimised=data["n_minimised"], n_converged=converged,
     )
@@ -130,8 +134,11 @@ def main(params_path: str) -> int:
             [p["gmx"], "mdrun", "-s", tpr, "-deffnm", work / "em", "-ntomp", p["ntomp"],
              "-quiet"], work, log, env)
         em_gro, em_log = work / "em.gro", work / "em.log"
-        facts = run_facts(em_log.read_text(errors="replace")) if em_log.is_file() else {}
-        entry = {"index": f, "ok": bool(ok and em_gro.is_file()),
+        reading = run_facts(em_log.read_text(errors="replace")) if em_log.is_file() else Reading({})
+        facts = reading.value
+        entry = {"findings": [v.model_dump(mode="json")
+                              for v in reading.findings(str(em_log))],
+                 "index": f, "ok": bool(ok and em_gro.is_file()),
                  "converged": facts.get("minimisation_converged"),
                  "steps": facts.get("minimisation_steps"),
                  "final_potential_kj_mol": facts.get("final_potential_kj_mol"),

@@ -424,3 +424,24 @@ def test_a_failure_that_states_no_code_is_reported_as_uncoded(ctx):
                           needs_workspace=False),
                  lambda ctx, params: Observation(ok=False, summary="nothing found"))
     assert reg.call("uncoded", ctx, {}).error.code == "FAILURE_UNCODED"
+
+
+def test_output_contract_preserves_unread_input_properties(ws_ctx):
+    from myrmidon.core.contracts import Contract, Produces
+
+    registry = ToolRegistry()
+
+    @tool("inspect_outputs", description="inspect", registry=registry,
+          contract=Contract(consumes={"source": "mdp"},
+                            produces=(Produces("energy", when="source.energies"),)))
+    def inspect_outputs(ctx, params: _Copy) -> Observation:
+        return Observation(ok=True, summary="inspected")
+
+    source = ws_ctx.workspace.stage("input") / "run.mdp"
+    source.write_text("nstenergy = bad\n")
+    obs = registry.call("inspect_outputs", ws_ctx,
+                        {"source": "01_input/run.mdp", "target": "unused"})
+    assert obs.ok
+    assert [f.id for f in obs.findings] == ["READER_DATA_UNREAD"]
+    assert obs.model_dump()["findings"][0]["details"]["file"] == str(source)
+    assert obs.findings[0].details["first_row"] == "bad"

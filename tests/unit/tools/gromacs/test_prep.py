@@ -45,3 +45,14 @@ def test_given_a_structure_genions_run_input_is_rendered_from_its_input_set(solv
 def test_genion_given_neither_a_structure_nor_a_run_input_is_refused(solvated):
     neither = _genion(solvated)
     assert (neither.ok, neither.failure) == (False, "invalid_params")
+
+
+def test_unread_density_is_not_reported_as_a_completed_solvation_check(ws_ctx):
+    from myrmidon.tools.gromacs.prep import SolvateParams, solvate_gate
+
+    path = ws_ctx.workspace.stage("input") / "box.gro"
+    path.write_text("empty\n0\ninvalid\n")
+    findings, checked = solvate_gate(ws_ctx, SolvateParams(
+        structure=ws_ctx.workspace.relpath(path), topology="unused.top"))
+    assert (checked, [(f.id, f.details.get("section")) for f in findings]) == (
+        ["input_files"], [("READER_DATA_UNREAD", "box")])

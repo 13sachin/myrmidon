@@ -9,12 +9,14 @@ import hashlib
 import io
 import math
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from myrmidon.core.contracts import declare_alias, define_kind
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.itp import atom_charges, bond_angle_rows
+from myrmidon.engines.reading import Reading
 
 # -- pure parsers (unit-tested against real MiMiCPy output fixtures) ----------
 
@@ -162,7 +164,7 @@ def _rms(sq_sum: float, n: int) -> float | None:
     return math.sqrt(sq_sum / n) if n else None
 
 
-def parse_validation_force_residuals(text: str, n_atoms_listed: int = 10) -> dict:
+def parse_validation_force_residuals(text: str, n_atoms_listed: int = 10) -> Reading[dict]:
     """Per-atom-type and per-atom force RMSE from a residual table in mimicpy's
     validation_force_residuals.csv layout (one row per frame × QM atom: the residual
     and the reference force it is measured against, atomic units — Hartree/Bohr —
@@ -173,6 +175,7 @@ def parse_validation_force_residuals(text: str, n_atoms_listed: int = 10) -> dic
     per-type analogue of the validation SDF. Atoms whose RMSE exceeds
     FORCE_OUTLIER_FACTOR × the median atom RMSE are the outliers (the median, not the
     overall RMSE, because one bad atom dominates the overall in a small QM region)."""
+    read = Reading({})
     reader = csv.DictReader(io.StringIO(text))
     atoms: dict[str, dict] = {}
     frames: set[str] = set()
@@ -182,11 +185,13 @@ def parse_validation_force_residuals(text: str, n_atoms_listed: int = 10) -> dic
         try:
             sq = sum(float(row[k]) ** 2 for k in ("res_x", "res_y", "res_z"))
             rq = sum(float(row[k]) ** 2 for k in ("ref_x", "ref_y", "ref_z"))
-        except (KeyError, ValueError):
+            atom_id = int(row["gmx_id"])
+        except (KeyError, ValueError, TypeError):
+            read.skip("force_residuals", str(row), "missing or invalid force component or atom ID")
             continue
         frames.add(row.get("frame_index", ""))
         a = atoms.setdefault(row["gmx_id"], {
-            "gmx_id": int(row["gmx_id"]), "name": row.get("name", ""),
+            "gmx_id": atom_id, "name": row.get("name", ""),
             "type": row.get("type", ""), "resname": row.get("resname", ""),
             "resid": row.get("resid", ""), "element": row.get("element", ""),
             "is_bound": row.get("is_bound", "0") == "1", "sq": 0.0, "ref": 0.0, "n": 0})
@@ -197,7 +202,7 @@ def parse_validation_force_residuals(text: str, n_atoms_listed: int = 10) -> dic
         tot_ref += rq
         n += 1
     if not n:
-        return {}
+        return read
     rmse = _rms(tot_sq, n)
     ref_rms = _rms(tot_ref, n)
     types: dict[str, dict] = {}
@@ -230,7 +235,7 @@ def parse_validation_force_residuals(text: str, n_atoms_listed: int = 10) -> dic
     median = ranked[len(ranked) // 2]
     for a in per_atom:
         a["outlier"] = a["rmse"] > FORCE_OUTLIER_FACTOR * median
-    return {
+    read.value = {
         "n_frames": len(frames), "n_atoms": len(atoms), "n_samples": n,
         "rmse": round(rmse, 6), "ref_rms": round(ref_rms, 6),
         "rel_rmse": round(rmse / ref_rms, 6) if ref_rms else None,
@@ -240,6 +245,8 @@ def parse_validation_force_residuals(text: str, n_atoms_listed: int = 10) -> dic
         "outliers": [a for a in per_atom if a["outlier"]],
         "worst_atoms": per_atom[:n_atoms_listed],
     }
+
+    return read
 
 
 def parse_fminput(path: Path) -> dict[str, str]:
@@ -260,13 +267,18 @@ define_kind("fm_input", parse_fminput,
             lookup=lambda values, key: values.get(key))
 
 
-def stride_count(values: dict) -> int | None:
-    """How many snapshots a fit's ``stride`` selects; None when it states none readably."""
+def stride_count(values: dict) -> Reading[int | None]:
+    """How many snapshots a fit's stride selects, with any unread selection retained."""
+    reading: Reading[int | None] = Reading(None)
+    if "stride" not in values:
+        return reading
+    row = str(values["stride"])
     try:
-        first, last, step = (int(v) for v in str(values.get("stride")).strip("[] ").split(","))
-    except ValueError:
-        return None
-    return len(range(first, last, step))
+        first, last, step = (int(v) for v in row.strip("[] ").split(","))
+        reading.value = len(range(first, last, step))
+    except (ValueError, OverflowError):
+        reading.skip("stride", row, "expected three integers and a nonzero, countable stride")
+    return reading
 
 
 def dataset_facts(ctx: ToolContext, dataset: Path) -> dict:
@@ -370,12 +382,13 @@ def itp_atomtypes_warnings(topology: Path) -> list[Finding]:
 # -- fm_results ---------------------------------------------------------------
 
 
-def unphysical_force_constants(itp_text: str) -> list[str]:
+def unphysical_force_constants(itp_text: str) -> Reading[list[str]]:
     """Bond/angle rows whose force constant is not positive — what an under-determined
     fit produces (a fit on a handful of snapshots can return k of order -1e6).
     A minimizer on such a topology walks the molecule apart."""
-    return [f"{section} {' '.join(idx)}: k = {k:g}"
-            for section, idx, _eq, k in bond_angle_rows(itp_text) if k <= 0]
+    read = bond_angle_rows(itp_text)
+    return Reading([f"{section} {' '.join(idx)}: k = {k:g}"
+                    for section, idx, _eq, k in read.value if k <= 0], read.unread)
 
 
 #: A fitted parameter this far from physical sense is a fit artefact, not chemistry.
@@ -411,7 +424,7 @@ PARAMETER_FINDINGS = {
 }
 
 
-def implausible_parameters(itp_text: str, original_text: str | None = None) -> dict:
+def implausible_parameters(itp_text: str, original_text: str | None = None) -> Reading[dict]:
     """Fitted parameters that are not chemistry, grouped by the finding they raise.
 
     ``unphysical_force_constants`` reads the force-constant column alone, so an
@@ -424,11 +437,18 @@ def implausible_parameters(itp_text: str, original_text: str | None = None) -> d
     that need a baseline are skipped rather than guessed.
     """
     found: dict[str, list[str]] = {}
+    bonded = bond_angle_rows(itp_text)
+    charges = atom_charges(itp_text)
+    old_bonded = bond_angle_rows(original_text) if original_text is not None else Reading([])
+    old_charges = atom_charges(original_text) if original_text is not None else Reading([])
+    unread = [*bonded.unread, *charges.unread,
+              *(replace(u, section="original " + u.section)
+                for u in [*old_bonded.unread, *old_charges.unread])]
 
     def note(finding: str, detail: str) -> None:
         found.setdefault(finding, []).append(detail)
 
-    for section, idx, equilibrium, constant in bond_angle_rows(itp_text):
+    for section, idx, equilibrium, constant in bonded.value:
         where = f"{section} {' '.join(idx)}"
         if constant <= 0:
             note("FM_UNPHYSICAL_PARAMS", f"{where}: k = {constant:g}")
@@ -437,8 +457,8 @@ def implausible_parameters(itp_text: str, original_text: str | None = None) -> d
         if section == "bonds" and not BOND_MIN_NM <= equilibrium <= BOND_MAX_NM:
             note("FM_BOND_LENGTH_IMPLAUSIBLE", f"{where}: b0 = {equilibrium:g} nm")
 
-    was_charge = dict(atom_charges(original_text)) if original_text is not None else {}
-    for name, charge in atom_charges(itp_text):
+    was_charge = dict(old_charges.value)
+    for name, charge in charges.value:
         if abs(charge) <= CHARGE_ABS_MAX:
             continue
         before = was_charge.get(name)
@@ -448,8 +468,8 @@ def implausible_parameters(itp_text: str, original_text: str | None = None) -> d
         note("FM_CHARGE_IMPLAUSIBLE", f"{name}: q = {charge:g} e{moved}")
 
     if original_text is not None:
-        before = {(sec, idx): k for sec, idx, _eq, k in bond_angle_rows(original_text)}
-        for section, idx, _equilibrium, constant in bond_angle_rows(itp_text):
+        before = {(sec, idx): k for sec, idx, _eq, k in old_bonded.value}
+        for section, idx, _equilibrium, constant in bonded.value:
             was = before.get((section, idx))
             if not was or was <= 0 or constant <= 0:
                 continue
@@ -457,12 +477,12 @@ def implausible_parameters(itp_text: str, original_text: str | None = None) -> d
             if factor > FORCE_CONSTANT_FACTOR:
                 note("FM_FORCE_CONSTANT_IMPLAUSIBLE",
                      f"{section} {' '.join(idx)}: k {was:g} -> {constant:g} ({factor:.0f}x)")
-        net_before = sum(q for _, q in atom_charges(original_text))
-        net_after = sum(q for _, q in atom_charges(itp_text))
-        if abs(net_after - net_before) > 0.01:
+        net_before = sum(q for _, q in old_charges.value)
+        net_after = sum(q for _, q in charges.value)
+        if not charges.unread and not old_charges.unread and abs(net_after - net_before) > 0.01:
             note("FM_NET_CHARGE_DRIFTED",
                  f"net charge {net_before:+.3f} -> {net_after:+.3f} e")
-    return found
+    return Reading(found, unread)
 
 
 def includes_of(top: Path) -> list[str]:

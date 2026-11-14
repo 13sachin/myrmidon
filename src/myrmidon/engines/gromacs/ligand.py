@@ -22,11 +22,13 @@ from pathlib import Path
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
+from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.gromacs.itp import itp_rows, parse_itp_atoms
 from myrmidon.engines.inputs import require_input, resolve_in_ws
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.execution.placement import place
@@ -44,19 +46,27 @@ ATOMIC_NUMBER = {"H": 1, "D": 1, "B": 5, "C": 6, "N": 7, "O": 8, "F": 9, "SI": 1
                  "S": 16, "CL": 17, "SE": 34, "BR": 35, "I": 53}
 
 
+def _complete_pdb(text: str, source: str = "PDB structure"):
+    """A complete molecule for geometry/charge work, or an explicit read refusal."""
+    reading = parse_pdb_atoms(text)
+    if reading.unread:
+        raise Refused(reading.findings(source))
+    return reading.value
+
+
 def residue_name(path: Path) -> str | None:
     if path.suffix.lower() == ".mol2":
         rows = path.read_text(errors="replace").split("@<TRIPOS>ATOM", 1)
         fields = rows[1].split("@<TRIPOS>", 1)[0].split() if len(rows) > 1 else []
         return fields[7] if len(fields) > 7 else None
-    atoms, _, _ = parse_pdb_atoms(path.read_text(errors="replace"))
+    atoms, _, _ = _complete_pdb(path.read_text(errors="replace"), str(path))
     return atoms[0].resname if atoms else None
 
 
 def hydrogen_count(path: Path) -> int | None:
     if path.suffix.lower() != ".pdb":
         return None
-    atoms, _, _ = parse_pdb_atoms(path.read_text(errors="replace"))
+    atoms, _, _ = _complete_pdb(path.read_text(errors="replace"), str(path))
     return sum(a.element in ("H", "D") for a in atoms)
 
 
@@ -66,7 +76,7 @@ def _stated_elements(path: Path) -> list[str] | None:
     it is chlorine)."""
     if path.suffix.lower() != ".pdb":
         return None
-    atoms, _, _ = parse_pdb_atoms(path.read_text(errors="replace"))
+    atoms, _, _ = _complete_pdb(path.read_text(errors="replace"), str(path))
     elements = [a.element if a.element_stated else None for a in atoms]
     return elements if atoms and None not in elements else None
 
@@ -80,26 +90,37 @@ def nuclear_charge(path: Path) -> int | None:
     return sum(ATOMIC_NUMBER[e] for e in elements)
 
 
-def heavy_atoms(itp_text: str) -> list[int]:
-    """The numbers of a molecule's atoms heavier than hydrogen, read from the mass column of
-    its ``[ atoms ]`` (the type's mass where the column is absent: a GAFF hydrogen type
-    starts with h)."""
-    out = []
+def heavy_atoms(itp_text: str) -> Reading[list[int]]:
+    """Heavy atom numbers from explicit masses, or GAFF types where mass is absent."""
+    read = Reading([])
     for _, section, f in itp_rows(itp_text):
-        if section != "atoms" or len(f) < 7 or not f[0].isdigit():
+        if section != "atoms":
+            continue
+        if len(f) < 7:
+            read.skip("atoms", " ".join(f), "missing atom fields")
             continue
         try:
+            number = int(f[0])
             light = float(f[7]) < 1.5 if len(f) > 7 else f[1].lower().startswith("h")
         except ValueError:
-            light = f[1].lower().startswith("h")
+            read.skip("atoms", " ".join(f), "invalid atom number or mass")
+            continue
         if not light:
-            out.append(int(f[0]))
-    return out
+            read.value.append(number)
+    return read
 
 
-def restrained_atoms(text: str) -> list[int]:
-    return [int(f[0]) for _, s, f in itp_rows(text)
-            if s == "position_restraints" and f[0].isdigit()]
+def restrained_atoms(text: str) -> Reading[list[int]]:
+    """Atom numbers a position-restraint table holds, with unread identity rows."""
+    read = Reading([])
+    for _, section, fields in itp_rows(text):
+        if section != "position_restraints":
+            continue
+        try:
+            read.value.append(int(fields[0]))
+        except ValueError:
+            read.skip(section, " ".join(fields), "invalid atom number")
+    return read
 
 
 def with_force_constant(text: str, fc: float) -> str:
@@ -133,23 +154,34 @@ def closed_shell(h: int, z: int, net_charge: int) -> str:
             f"electrons; a closed shell has net charge {net_charge - 1} or {net_charge + 1}")
 
 
-def _selection_record(source: Path, key: str) -> dict:
-    """One part of what a selection wrote beside a ligand (its sidecar); empty when none
-    was written."""
+def _selection_record(source: Path, key: str) -> Reading[dict]:
+    """One selection metadata section, with unread data separate from absent metadata."""
+    path = sidecar_path(source.parent, source.name)
+    read = Reading({})
+    if not path.is_file():
+        return read
+    text = ""
     try:
-        found = json.loads(source.with_name(source.name + ".myrmidon.json").read_text())[key]
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
-    return found if isinstance(found, dict) else {}
+        text = path.read_text()
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("selection metadata must be an object")
+        found = data.get(key, {})
+        if not isinstance(found, dict):
+            raise ValueError(f"{key} must be an object")
+        read.value = found
+    except (OSError, ValueError) as exc:
+        read.skip(key, text.splitlines()[0] if text else str(path), str(exc))
+    return read
 
 
-def dictionary_entry(source: Path) -> dict:
+def dictionary_entry(source: Path) -> Reading[dict]:
     """The residue code's dictionary entry its selection wrote beside a ligand (formula,
     reference charge, atoms and bonds); empty when none was written."""
     return _selection_record(source, "ccd")
 
 
-def selection_state(source: Path) -> dict:
+def selection_state(source: Path) -> Reading[dict]:
     """The facts of a ligand's state its selection wrote beside it (``state``: as deposited,
     the dictionary's reference form, every valence filled, how they differ); empty when none
     was written."""
@@ -163,7 +195,10 @@ def basis_finding(source: Path, basis) -> Finding | None:
     none."""
     if basis is not None:
         return None
-    state = selection_state(source)
+    reading = selection_state(source)
+    if reading.unread:
+        return reading.findings(str(sidecar_path(source.parent, source.name)))[0]
+    state = reading.value
     difference = state.get("difference") or {}
     if not difference.get("hydrogens") and not difference.get("charge"):
         return None
@@ -185,15 +220,16 @@ def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
     return sorted(deposited - named), sorted(named - deposited)
 
 
-def dictionary_findings(source: Path, params) -> list[Precondition]:
+def dictionary_findings(source: Path, params) -> list[Finding]:
     """What stops the dictionary's hydrogens being given to a ligand: no entry with its
     atoms beside it, a net charge other than the entry's reference charge (the form asked
     for is the entry's), or heavy atoms the deposit and the entry do not share by name."""
     if params.hydrogens != "from_dictionary":
         return []
-    entry = dictionary_entry(source)
+    reading = dictionary_entry(source)
+    entry = reading.value
     if not entry.get("atoms") or entry.get("reference_charge") is None:
-        return [Precondition(
+        return [*reading.findings(str(sidecar_path(source.parent, source.name))), Precondition(
             id="LIGAND_DICTIONARY_ABSENT",
             message=f"{params.structure} has no dictionary entry with its atoms beside it",
             suggestion="give one of structure_select's ligand files, or hydrogens "
@@ -207,7 +243,7 @@ def dictionary_findings(source: Path, params) -> list[Precondition]:
             suggestion=f"set net_charge to {reference} for the reference form, or hydrogens "
             "'add_by_valence' or 'add_at_ph' with the charge of the form meant",
             needs=["net_charge", "hydrogens"])]
-    atoms, _, _ = parse_pdb_atoms(source.read_text(errors="replace"))
+    atoms, _, _ = _complete_pdb(source.read_text(errors="replace"), str(source))
     extra, missing = atoms_differ(atoms, entry)
     if extra or missing:
         return [Precondition(
@@ -230,14 +266,14 @@ def _kabsch(moving, fixed):
     return rot, fc - rot @ mc
 
 
-def with_dictionary_hydrogens(text: str, entry: dict) -> str:
+def with_dictionary_hydrogens(text: str, entry: dict, *, source: str = "PDB structure") -> str:
     """A deposited molecule's heavy atoms, unmoved, and the dictionary's hydrogens: each turned
     as the superposition of the entry's ideal coordinates of its parent atom and the parent's
     heavy neighbours (and theirs, until three points) onto the deposited ones turns them, at
     the dictionary's distance from its deposited parent."""
     import numpy as np
 
-    atoms, _, _ = parse_pdb_atoms(text)
+    atoms, _, _ = _complete_pdb(text, source)
     heavy = [a for a in atoms if a.element not in ("H", "D")]
     where = {a.name.strip(): np.array(a.xyz) for a in heavy}
     ideal = {a[0]: np.array(a[3:6], dtype=float) for a in entry["atoms"]}
@@ -282,12 +318,12 @@ def bonds_without_protonation(entry: dict) -> bool:
     return atom_charges_account(entry) == "yes" and not protonation_charges(entry)
 
 
-def bonded_sdf(text: str, entry: dict) -> str:
+def bonded_sdf(text: str, entry: dict, *, source: str = "PDB structure") -> str:
     """A deposited molecule's heavy atoms in an SDF that states the dictionary's bond orders
     and its atoms' formal charges, in the deposit's atom order: what Open Babel completes by
     valence or for a pH, for an entry whose charges set no protonation
     (``bonds_without_protonation``)."""
-    atoms, _, _ = parse_pdb_atoms(text)
+    atoms, _, _ = _complete_pdb(text, source)
     heavy = [a for a in atoms if a.element not in ("H", "D")]
     index = {a.name.strip(): i for i, a in enumerate(heavy, start=1)}
     bonds = [(index[x], index[y], order) for x, y, order in entry["bonds"]
@@ -303,13 +339,14 @@ def bonded_sdf(text: str, entry: dict) -> str:
                        *charges, "M  END", "$$$$"]) + "\n"
 
 
-def named_as_deposited(text: str, deposited: str) -> str:
+def named_as_deposited(text: str, deposited: str, *, source: str = "PDB structure",
+                       deposited_source: str = "deposited PDB structure") -> str:
     """Open Babel's output from a bonded SDF, its heavy atoms (first, in the deposit's order)
     given back the deposit's names and residue; as written when its heavy atoms are not the
     deposit's elements in order."""
-    atoms, _, _ = parse_pdb_atoms(deposited)
+    atoms, _, _ = _complete_pdb(deposited, deposited_source)
     heavy = [a for a in atoms if a.element not in ("H", "D")]
-    made, _, _ = parse_pdb_atoms(text)
+    made, _, _ = _complete_pdb(text, source)
     if [a.element for a in made[:len(heavy)]] != [a.element for a in heavy]:
         return text  # not the deposit's order: its own names, rather than another atom's
     first = heavy[0]
@@ -348,11 +385,14 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     establish. None when they agree or there is nothing to compare with."""
     from myrmidon.knowledge.structures import formula_counts
 
-    ccd = dictionary_entry(source)
+    reading = dictionary_entry(source)
+    if reading.unread:
+        return reading.findings(str(sidecar_path(source.parent, source.name)))[0]
+    ccd = reading.value
     counts = formula_counts(ccd.get("formula") or "")
     if not counts or structure.suffix.lower() != ".pdb" or ccd.get("reference_charge") is None:
         return None
-    atoms, _, _ = parse_pdb_atoms(structure.read_text(errors="replace"))
+    atoms, _, _ = _complete_pdb(structure.read_text(errors="replace"), str(structure))
     h = sum(a.element in ("H", "D") for a in atoms)
     heavy = len(atoms) - h
     reference = int(ccd["reference_charge"])
@@ -395,6 +435,12 @@ def ligand_findings(ctx: ToolContext, params) -> list:
     structure, missing = require_input(ctx, "structure", params.structure)
     if missing:
         return [missing]
+    if structure.suffix.lower() == ".pdb":
+        read = parse_pdb_atoms(structure.read_text(errors="replace"))
+        if read.unread:
+            return [Precondition(id="LIGAND_STRUCTURE_UNREAD",
+                                 message="ligand atom records could not all be read",
+                                 needs=["structure"]), *read.findings(str(structure))]
     elements = _stated_elements(structure) or []
     outside = sorted({e for e in elements if e not in ATOMIC_NUMBER})
     if outside:
@@ -414,8 +460,11 @@ def ligand_findings(ctx: ToolContext, params) -> list:
             "'from_dictionary', or give a structure that carries them",
             needs=["hydrogens"])]
     found = dictionary_findings(structure, params)
+    if params.hydrogens != "from_dictionary":
+        found += dictionary_entry(structure).findings(
+            str(sidecar_path(structure.parent, structure.name)))
     placement = place(params.resources(), ctx.config.session)
-    if not found and not placement.in_session:
+    if not any(f.severity == "block" for f in found) and not placement.in_session:
         minutes, why = charge_walltime(ctx, params)
         booked = params.resources().walltime_min
         found.append(Finding(
@@ -447,20 +496,21 @@ def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
     read, charge = given, 0
     if (given.suffix.lower() == ".pdb" and entry.get("atoms")
             and bonds_without_protonation(entry)
-            and not any(atoms_differ(parse_pdb_atoms(deposited)[0], entry))):
+            and not any(atoms_differ(_complete_pdb(deposited, str(given))[0], entry))):
         read = out.with_name(f"{out.stem}_bonds.sdf")
-        read.write_text(bonded_sdf(deposited, entry))
+        read.write_text(bonded_sdf(deposited, entry, source=str(given)))
         charge = sum(a[2] for a in entry["atoms"] if a[1] not in ("H", "D"))
     obabel = shutil.which("obabel", path=env["PATH"]) or "obabel"
     argv = [obabel, str(read), "-O", str(out)]
     argv += ["-p", f"{ph:g}"] if ph is not None else ["-h"]
     proc = process.run(ctx, "obabel", argv, out.parent, env=env, timeout=timeout)
     if proc.returncode == 0 and out.is_file() and read != given:
-        out.write_text(named_as_deposited(out.read_text(errors="replace"), deposited))
+        out.write_text(named_as_deposited(out.read_text(errors="replace"), deposited,
+                                           source=str(out), deposited_source=str(given)))
     return proc, argv, read, charge
 
 
-def valence_form(ctx: ToolContext, path: Path, entry: dict) -> dict | None:
+def valence_form(ctx: ToolContext, path: Path, entry: dict) -> Reading[dict | None]:
     """The deposited heavy atoms of a molecule with every valence filled, as hydrogens
     'add_by_valence' fills them: ``hydrogens`` and ``charge`` (the formal charges Open Babel
     was given, 0 when it read none) and ``by``, the command. None where it cannot be computed
@@ -468,23 +518,32 @@ def valence_form(ctx: ToolContext, path: Path, entry: dict) -> dict | None:
     ``by`` says which bond orders it read."""
     import tempfile
 
+    reading = Reading(None)
     info = ctx.engines.get("acpype")
-    if info is None or not info.available or path.suffix.lower() != ".pdb":
-        return None
+    if info is None or not info.available:
+        reading.skip("valence_form", str(path), "acpype environment unavailable")
+        return reading
+    if path.suffix.lower() != ".pdb":
+        reading.skip("valence_form", str(path), "unsupported structure format")
+        return reading
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         out = Path(tmp) / path.name
         try:
             proc, _, read, charge = open_babel_hydrogens(
                 ctx, path, entry, out, None, _session_env(ctx, info),
                 ctx.config.session.max_minutes * 60)
-        except (OSError, process.TimeoutExpired):
-            return None
+        except (OSError, process.TimeoutExpired) as exc:
+            reading.skip("valence_form", str(path), str(exc))
+            return reading
         if proc.returncode != 0 or not out.is_file():
-            return None
-        return {"hydrogens": hydrogen_count(out), "charge": charge,
-                "by": "Open Babel -h on the dictionary's bond orders and charges"
-                if read != path else
-                "Open Babel -h on bond orders it perceives from the deposited geometry"}
+            reading.skip("valence_form", tail(proc.stderr, 3),
+                         f"conversion produced no readable structure (exit {proc.returncode})")
+            return reading
+        reading.value = {"hydrogens": hydrogen_count(out), "charge": charge,
+                         "by": "Open Babel -h on the dictionary's bond orders and charges"
+                         if read != path else
+                         "Open Babel -h on bond orders it perceives from the deposited geometry"}
+        return reading
 
 
 def parametrize_ligand(ctx: ToolContext, params):
@@ -505,11 +564,12 @@ def parametrize_ligand(ctx: ToolContext, params):
     env, timeout = _session_env(ctx, info), envelope.max_minutes * 60
 
     structure, added = given, None
-    entry = dictionary_entry(source)
+    entry_reading = dictionary_entry(source)
+    entry = entry_reading.value
     deposited = given.read_text(errors="replace")
     if params.hydrogens == "from_dictionary":
         structure = run / f"{name}_h.pdb"
-        structure.write_text(with_dictionary_hydrogens(deposited, entry))
+        structure.write_text(with_dictionary_hydrogens(deposited, entry, source=str(given)))
         added = (hydrogen_count(structure) or 0) - (hydrogen_count(given) or 0)
     elif params.hydrogens != "present":
         structure = run / f"{name}_h{source.suffix.lower()}"
@@ -521,7 +581,9 @@ def parametrize_ligand(ctx: ToolContext, params):
                           said.group(1).strip() if said else f"exit {proc.returncode}",
                           summary=f"Open Babel could not add hydrogens to "
                           f"{params.structure} (exit {proc.returncode})", molecule=name,
-                          command=argv, log_tail=tail(proc.stderr + proc.stdout))
+                          command=argv, log_tail=tail(proc.stderr + proc.stdout),
+                          findings=entry_reading.findings(
+                              str(sidecar_path(source.parent, source.name))))
         before, after = hydrogen_count(given), hydrogen_count(structure)
         added = after - before if before is not None and after is not None else None
 
@@ -561,6 +623,7 @@ def parametrize_ligand(ctx: ToolContext, params):
     try:
         proc = process.run(ctx, "acpype", argv, run, env=env, timeout=timeout)
     except process.TimeoutExpired:
+        # No data lost: Timeout becomes a coded failure with limits.
         return failed(
             "LIGAND_CHARGES_TIMEOUT",
             f"{CHARGE_METHODS[params.charge_method]} charges for {name} did not finish in the "
@@ -639,15 +702,19 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             molecule=name, command=argv, log_tail=tail(log, 30))
 
     text = itp.read_text()
-    atoms = [a for mol in parse_itp_atoms(text).values() for a in mol]
+    atoms_read = parse_itp_atoms(text)
+    if atoms_read.unread:
+        return refused(atoms_read.findings(str(itp)), summary="ligand topology has unread atoms")
+    atoms = [a for mol in atoms_read.value.values() for a in mol]
     total = round(sum(a["charge"] for a in atoms), 4)
     atomtypes = [f[0] for _, section, f in itp_rows(text) if section == "atomtypes"]
     n_gro = int(gro.read_text().splitlines()[1].strip())
     sqm = out_dir / "sqm.out"
     completed = ("Calculation Completed" in sqm.read_text(errors="replace")
                  if method_key == "bcc" and sqm.is_file() else None)
-    heavy = heavy_atoms(text)
-    restrained = restrained_atoms(posre.read_text()) if posre.is_file() else []
+    heavy_reading = heavy_atoms(text)
+    restraint_reading = restrained_atoms(posre.read_text()) if posre.is_file() else Reading([])
+    heavy, restrained = heavy_reading.value, restraint_reading.value
     method = CHARGE_METHODS[method_key]
     define = f"POSRES_{name.upper()}"
     fc = facts["restraint_fc"]
@@ -656,7 +723,7 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
                 charge_method=method, atom_types=facts["atom_types"], atomtypes=atomtypes,
                 sqm_completed=completed, restrained_atoms=len(restrained),
                 restraint_fc=fc, command=argv)
-    findings: list[Finding] = []
+    findings = [*heavy_reading.findings(str(itp)), *restraint_reading.findings(str(posre))]
     if abs(total - facts["net_charge"]) > 1e-3:
         findings.append(Precondition(
             id="LIGAND_CHARGE_SUM",
@@ -671,7 +738,7 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             id="LIGAND_SQM_INCOMPLETE",
             message="sqm did not report a completed AM1 calculation; the AM1-BCC charges "
             "are not from a converged one"))
-    if sorted(restrained) != heavy:
+    if not heavy_reading.unread and not restraint_reading.unread and sorted(restrained) != heavy:
         findings.append(Precondition(
             id="LIGAND_RESTRAINTS_MISNUMBERED",
             message=f"{posre.name} restrains atoms {_ranges(restrained) or 'none'}, and the "
@@ -742,11 +809,12 @@ def charge_walltime(ctx: ToolContext, params) -> tuple[int, str]:
     if params.charge_method != "bcc":
         return 1, "Gasteiger charges take no quantum calculation"
     source = ctx.workspace.resolve(params.structure)
-    entry = dictionary_entry(source)
+    entry_reading = dictionary_entry(source)
+    entry = entry_reading.value
     if entry.get("atoms"):
         n = len(entry["atoms"])
     else:
-        atoms = parse_pdb_atoms(source.read_text(errors="replace"))[0] \
+        atoms = _complete_pdb(source.read_text(errors="replace"), str(source))[0] \
             if source.suffix.lower() == ".pdb" and source.is_file() else []
         heavy = sum(a.element not in ("H", "D") for a in atoms)
         n = len(atoms) if params.hydrogens == "present" else 2 * heavy
@@ -761,6 +829,9 @@ def charge_walltime(ctx: ToolContext, params) -> tuple[int, str]:
         seconds = ctx.config.compute.plausible_charge_s * (n / 50) ** 3
         why = (f"unmeasured here: {ctx.config.compute.plausible_charge_s:g} s for 50 atoms "
                f"(compute.plausible_charge_s), scaled to {n}")
+    if entry_reading.unread:
+        why += "; " + "; ".join(f.message for f in entry_reading.findings(
+            str(sidecar_path(source.parent, source.name))))
     return math.ceil(seconds * MARGIN / 60) + 1, why
 
 

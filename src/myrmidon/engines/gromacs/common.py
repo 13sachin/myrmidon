@@ -9,6 +9,7 @@ from myrmidon.core.artifacts import fresh_path
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines import process
 from myrmidon.engines.process import Completed
+from myrmidon.engines.reading import Reading
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail  # noqa: F401  (engines import it from here)
 
@@ -113,27 +114,42 @@ def join_trajectories(ctx: ToolContext, paths: list[Path], out: Path, continuous
 
 
 def bonded_structure(ctx: ToolContext, run_input: Path, structure: Path, out: Path
-                     ) -> Path | None:
-    """``gmx trjconv -conect``: ``structure``'s atoms (a structure, or a trajectory's first
-    frame) as a .pdb with the bonds ``run_input`` holds, as CONECT records, for a reader that
-    cannot take the run input itself; None when it could not be written."""
-    if _atoms_in(structure) > 99_999:  # a PDB's serials wrap, and CONECT names wrong atoms
-        return None
+                     ) -> Reading[Path | None]:
+    """Atoms and bonds as a PDB, with evidence when the conversion cannot be read."""
+    atoms = _atoms_in(structure)
+    read = Reading(None, atoms.unread)
+    if atoms.value is None:
+        return read
+    if atoms.value > 99_999:  # PDB serials wrap and CONECT would name wrong atoms.
+        read.skip("bonded_structure", str(atoms.value), "atom count exceeds PDB serial capacity")
+        return read
     frame = ["-dump", "0"] if structure.suffix in (".xtc", ".trr") else []
     proc = run_gmx(ctx, ["trjconv", "-s", str(run_input), "-f", str(structure), "-o", str(out),
                          "-conect", *frame], cwd=out.parent, stdin="0\n")
-    return out if proc.returncode == 0 and out.is_file() else None
+    if proc.returncode == 0 and out.is_file():
+        read.value = out
+    else:
+        read.skip("bonded_structure", tail(proc.stderr, 3),
+                  f"structure conversion did not produce a file (exit {proc.returncode})")
+    return read
 
 
-def _atoms_in(path: Path) -> int:
-    """How many atoms a structure or a trajectory's frames hold; 0 when it cannot be read."""
+def _atoms_in(path: Path) -> Reading[int | None]:
+    """Atom count of a structure or trajectory, with unread/unsupported evidence."""
+    read = Reading(None)
+    if path.suffix not in (".gro", ".xtc", ".trr"):
+        read.skip("atom_count", str(path), "unsupported atom-count format")
+        return read
     try:
         if path.suffix == ".gro":
-            return read_gro_info(path)[0]
-        import MDAnalysis as mda
+            read.value = read_gro_info(path)[0]
+        else:
+            import MDAnalysis as mda
 
-        reader = {".xtc": mda.coordinates.XTC.XTCReader,
-                  ".trr": mda.coordinates.TRR.TRRReader}.get(path.suffix)
-        return reader(str(path)).n_atoms if reader else 0
-    except Exception:  # noqa: BLE001 — a file no reader takes counts as none
-        return 0
+            reader = {".xtc": mda.coordinates.XTC.XTCReader,
+                      ".trr": mda.coordinates.TRR.TRRReader}[path.suffix]
+            with reader(str(path)) as trajectory:
+                read.value = trajectory.n_atoms
+    except Exception as exc:  # Reader failures must reach callers as unread evidence.
+        read.skip("atom_count", str(path), str(exc))
+    return read

@@ -59,14 +59,14 @@ def test_a_completed_run_is_collected_with_every_output_by_its_role(ws_ctx, stag
 
 def test_a_completed_runs_log_says_it_finished_its_steps(stage):
     simulate(_job(stage), Completed())
-    facts = run_facts((stage / "nvt.log").read_text())
+    facts = run_facts((stage / "nvt.log").read_text()).value
     assert (facts["finished_normally"], facts.get("atoms")) == (True, 1528)
 
 
 def test_a_simulated_run_records_no_pace(stage):
     """A run that took no time has no pace to size a booking from."""
     simulate(_job(stage), Completed())
-    assert run_facts((stage / "nvt.log").read_text()).get("performance_ns_per_day") is None
+    assert run_facts((stage / "nvt.log").read_text()).value.get("performance_ns_per_day") is None
 
 
 def test_a_simulated_runs_trajectory_is_read_with_the_run_inputs_atoms(stage):
@@ -108,7 +108,7 @@ def test_a_minimisation_leaves_its_structure_and_a_converged_log(ws_ctx):
     stage = ws_ctx.workspace.stage("em")
     _run_input(stage, integrator="steep", nsteps=500)
     simulate(_job(stage), Completed())
-    assert (run_facts((stage / "nvt.log").read_text())["finished_normally"],
+    assert (run_facts((stage / "nvt.log").read_text()).value["finished_normally"],
             (stage / "nvt.gro").is_file(), (stage / "nvt.cpt").exists()) == (True, True, False)
 
 
@@ -119,14 +119,14 @@ def test_a_job_that_is_no_mdrun_is_not_this_writers(stage):
 def test_a_run_input_named_relative_to_where_the_job_runs_is_read(stage):
     simulate(JobSpec(argv=["gmx", "mdrun", "-s", "nvt.tpr", "-deffnm", "nvt"], cwd=stage),
              Completed())
-    assert run_facts((stage / "nvt.log").read_text()).get("atoms") == 1528
+    assert run_facts((stage / "nvt.log").read_text()).value.get("atoms") == 1528
 
 
 def test_a_minimisation_stopped_at_its_walltime_is_not_converged(ws_ctx):
     stage = ws_ctx.workspace.stage("em")
     _run_input(stage, integrator="steep", nsteps=500)
     code = simulate(_job(stage), TimedOut(0.5))
-    assert (code, run_facts((stage / "nvt.log").read_text()).get("minimisation_converged")) \
+    assert (code, run_facts((stage / "nvt.log").read_text()).value.get("minimisation_converged")) \
         == (1, None)
 
 

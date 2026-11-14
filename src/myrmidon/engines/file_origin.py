@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.sourcing import ParameterSource, parameter_source
 from myrmidon.core.validation import Finding
+from myrmidon.engines.reading import Reading
 
 UNCHANGED, CHANGED, ADDED, REMOVED = (
     "unchanged", "changed", "added", "removed"
@@ -72,15 +73,29 @@ def sidecar_path(root: Path, relpath: str) -> Path:
     return root / (relpath + ".myrmidon.json")
 
 
-def read_sidecar(root: Path, relpath: str) -> dict | None:
+def read_sidecar(root: Path, relpath: str) -> Reading[dict | None]:
+    """Input-set provenance, with unread evidence distinct from an absent sidecar."""
     path = sidecar_path(root, relpath)
+    read = Reading(None)
     if not path.is_file():
-        return None
+        return read
+    text = ""
     try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-    return data if data.get("written_by") == "inputset_apply" else None
+        text = path.read_text()
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("provenance must be an object")
+        if data.get("written_by") != "inputset_apply":
+            return read  # Another writer's sidecar is not input-set provenance.
+        if not isinstance(data.get("inputset"), str) or not data["inputset"]:
+            raise ValueError("inputset must be a nonempty name")
+        for key in ("values", "origin"):
+            if key in data and not isinstance(data[key], dict):
+                raise ValueError(f"{key} must be an object")
+        read.value = data
+    except (OSError, ValueError) as exc:
+        read.skip("provenance", text.splitlines()[0] if text else str(path), str(exc))
+    return read
 
 
 def _same(a, b) -> bool:
@@ -91,6 +106,7 @@ def _same(a, b) -> bool:
     try:
         return float(left.split()[0]) == float(right.split()[0])
     except (ValueError, IndexError):
+        # No data lost: Non-numeric comparison result, not a skipped scientific row.
         return False
 
 
@@ -185,11 +201,15 @@ def _spec_of(ctx, protocol_id: str, key: str):
     try:
         return flattened(templates.get(protocol_id), templates)[0].get(key)
     except (KeyError, ValueError):
+        # No data lost: Optional template lookup falls back to inputset lookup; absent rationale
+        # remains absent.
         pass
     store = getattr(ctx, "inputsets", None)
     try:
         return store.get(protocol_id).parameters.get(key) if store is not None else None
     except (KeyError, AttributeError):
+        # No data lost: Optional template lookup falls back to inputset lookup; absent rationale
+        # remains absent.
         return None
 
 
@@ -198,10 +218,12 @@ def file_origin(ctx, relpath: str) -> FileOrigin:
     workspace = ctx.workspace
     root = Path(workspace.root)
     source: ParameterSource = parameter_source(workspace, relpath)
-    data = read_sidecar(root, relpath)
+    reading = read_sidecar(root, relpath)
+    data = reading.value
     origin = FileOrigin(
         path=relpath, provenance=source.provenance, sourced=source.sourced,
         detail=source.detail, inputset=source.inputset,
+        findings=reading.findings(str(sidecar_path(root, relpath))),
     )
     if data is None:
         return origin  # no inputset rendered it: parameter_source already said what it is
@@ -292,20 +314,17 @@ def edit_findings(ctx, relpath: str) -> list[Finding]:
     Empty when no inputset rendered the file: then there is nothing to diff against,
     and ``parameter_source`` has already said so.
     """
-    if read_sidecar(Path(ctx.workspace.root), relpath) is None:
-        return []
     return file_origin(ctx, relpath).findings
 
 
 def render(origin: FileOrigin) -> str:
     lines = [f"{origin.path} — {origin.detail}"]
-    if not origin.keys:
-        return lines[0]
     counts: dict[str, int] = {}
     for key in origin.keys:
         counts[key.status] = counts.get(key.status, 0) + 1
-    lines.append(", ".join(f"{n} {status}" for status, n in sorted(counts.items())))
-    lines.append("")
+    if counts:
+        lines.append(", ".join(f"{n} {status}" for status, n in sorted(counts.items())))
+        lines.append("")
     for key in origin.keys:
         mark = " " if key.status == UNCHANGED else "*"
         lines.append(f" {mark} {key.line}")

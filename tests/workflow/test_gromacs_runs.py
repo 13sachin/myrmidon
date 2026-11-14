@@ -46,7 +46,7 @@ def _steps_of(ws_ctx, submitted) -> int:
     from myrmidon.engines.gromacs.run import run_input_held
 
     tpr = ws_ctx.workspace.resolve(submitted.command[submitted.command.index("-s") + 1])
-    return int(run_input_held(Path(tpr))["nsteps"])
+    return int(run_input_held(Path(tpr)).value["nsteps"])
 
 
 
