@@ -38,6 +38,7 @@ from myrmidon.engines.structure import (
     resolve_altlocs,
     save_residue_map,
     selection_finding,
+    write_component,
     write_instances,
 )
 from myrmidon.knowledge.structures import ccd_facts
@@ -46,17 +47,57 @@ _NO_GEMMI = "reading mmCIF needs gemmi (pip install 'myrmidon[structure]')"
 
 
 class FetchPdbParams(BaseModel):
-    pdb_id: str = Field(description="4-character RCSB PDB id, e.g. 1ABC")
+    pdb_id: str | None = Field(default=None, description="4-character RCSB PDB id, e.g. 1ABC")
+    component: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{1,5}$",
+        description="chemical component code; writes the dictionary's ideal reference "
+        "coordinates with bonds and a ligand sidecar. Give component or pdb_id")
+
+    @model_validator(mode="after")
+    def _one_source(self) -> FetchPdbParams:
+        if (self.pdb_id is None) == (self.component is None):
+            raise ValueError("give exactly one of pdb_id or component")
+        return self
 
 
 @tool(
     "fetch_pdb",
-    description="Download an entry from RCSB PDB as mmCIF, the format every entry has, into the "
-    "workspace; reports its chains, heteroatom residues, resolution and crystallisation pH.",
+    description="Fetch a PDB entry as mmCIF with its chains and experimental conditions, "
+    "or a component's ideal coordinates with bonds and ligand sidecar. The dictionary's "
+    "reference form is not its protonation at the study's pH.",
     tags={"knowledge", "structures"},
     contract=Contract(produces=(Produces("structure", layout_of=new_atoms),)),
 )
 def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
+    if params.component is not None:
+        code = params.component.upper()
+        entry = ccd_facts(code)
+        if not entry:
+            return failed("CCD_COMPONENT_UNAVAILABLE", f"could not read component {code}",
+                          "check the component code and dictionary availability")
+        stage = ctx.workspace.stage("fetch")
+        filler = adapter_with("valence_form")
+        try:
+            lig = write_component(stage, code, entry,
+                                  (lambda path, facts: filler.valence_form(ctx, path, facts))
+                                  if filler else None)
+        except ValueError as exc:
+            return refused([selection_finding("STRUCTURE_EXCEEDS_PDB_FORMAT", str(exc),
+                                               "supply a supported structure file", ["component"])])
+        if lig is None:
+            return refused([selection_finding(
+                "COMPONENT_COORDINATES_ABSENT",
+                f"no complete ideal coordinate table was available for component {code}",
+                "supply the component's structure file", ["component"])])
+        artifact = ArtifactRef.from_path(stage / lig["file"], "structure", root=ctx.workspace.root)
+        return Observation(
+            ok=True, summary=f"Fetched component {code}: {lig['atoms']} atoms at dictionary "
+            "ideal coordinates, with bonds and ligand sidecar; the reference form is not "
+            "a protonation assignment at the study's pH",
+            source=f"ccd:{code}:ideal", artifacts=[artifact], ligands=[lig],
+            n_atoms=lig["atoms"], findings=_ligand_findings([lig]),
+            result=StructurePreparation(phase="fetched", chains=["A"], n_atoms=lig["atoms"],
+                ligands=[SelectedLigand(label=lig["label"], path=artifact.path,
+                                        sha256=artifact.sha256)]))
     pdb_id = params.pdb_id.strip().lower()
     if len(pdb_id) != 4 or not pdb_id.isalnum():
         return failed("PDB_ID_INVALID", f"'{params.pdb_id}' is not a valid 4-character PDB id",

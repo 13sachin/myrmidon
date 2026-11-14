@@ -446,10 +446,41 @@ def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
     return out, None
 
 
+def write_component(stage: Path, code: str, entry: dict,
+                    valence: Callable[[Path, dict], Reading[dict | None]] | None = None
+                    ) -> dict | None:
+    """Write one complete dictionary reference form through the ligand sidecar writer."""
+    rows = entry.get("atoms") or []
+    if not rows or not entry.get("ideal_coordinates_complete", True):
+        return None
+    if any(len(a) != 6 or any(v is None or not math.isfinite(v) for v in a[3:]) for a in rows):
+        return None
+    names = {a[0]: i for i, a in enumerate(rows, 1)}
+    if len(names) != len(rows) or any(x not in names or y not in names
+                                    for x, y, _ in entry.get("bonds", [])):
+        return None
+    if len(code) > 4 or len(rows) > 99999 or any(len(a[0]) > 4 for a in rows):
+        raise ValueError("the component's atom or residue identifiers exceed the PDB format")
+    atoms = [PdbAtom(record="HETATM", serial=i, name=name, altloc="", resname=code,
+                     chain="A", resseq=1, icode="", element=element, x=x, y=y, z=z)
+             for i, (name, element, charge, x, y, z) in enumerate(rows, 1)]
+    adjacency: dict[int, list[int]] = {}
+    for first, second, order in entry.get("bonds", []):
+        # CONECT carries connectivity; aromatic/unknown order stays in the CCD sidecar.
+        count = order if order in (1, 2, 3) else 1
+        adjacency.setdefault(names[first], []).extend([names[second]] * count)
+        adjacency.setdefault(names[second], []).extend([names[first]] * count)
+    conect = ["CONECT" + "".join(f"{i:5d}" for i in [first, *neighbours])
+              for first, neighbours in adjacency.items()]
+    return write_instances(stage, [atoms], conect, {code: entry}, f"ccd:{code}:ideal",
+                           valence=valence, written_by="fetch_pdb")[0]
+
+
 def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
                     facts: dict[str, dict], source: str,
                     chain_ids: dict[str, str] | None = None,
-                    valence: Callable[[Path, dict], Reading[dict | None]] | None = None
+                    valence: Callable[[Path, dict], Reading[dict | None]] | None = None,
+                    *, written_by: str = "structure_select"
                     ) -> list[dict]:
     """Each ligand copy as ``<resname>_<chain><resid>.pdb`` (its deposited labels) with the
     CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
@@ -501,7 +532,7 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             "dictionary": reference, "by_valence": filled,
             "difference": compare_forms(reference, filled, record["heavy_atoms"])}
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
-            {**record, "source": source, "written_by": "structure_select"}, indent=1))
+            {**record, "source": source, "written_by": written_by}, indent=1))
         out.append(record)
     return out
 

@@ -3,6 +3,7 @@ tools/structure.py; this finds entries, and says what a deposited ligand's code 
 
 from __future__ import annotations
 
+import math
 import re
 
 import httpx
@@ -153,12 +154,14 @@ def ccd_table(text: str) -> dict:
         "atom_id", "type_symbol", "charge", "pdbx_model_Cartn_x_ideal",
         "pdbx_model_Cartn_y_ideal", "pdbx_model_Cartn_z_ideal"])]
     atoms = [[r[0], r[1].upper(), int(r[2]) if stated(r[2]) else None,
-              *(float(v) for v in r[3:6])] for r in rows if "?" not in r[3:6]]
+              *(float(v) for v in r[3:6])] for r in rows
+             if all(stated(v) and math.isfinite(float(v)) for v in r[3:6])]
     bonds = [[gemmi.cif.as_string(r[0]), gemmi.cif.as_string(r[1]),
               BOND_ORDERS.get(r[2].upper())]
              for r in block.find("_chem_comp_bond.", ["atom_id_1", "atom_id_2",
                                                       "value_order"])]
-    return {"atoms": atoms, "bonds": bonds} if atoms else {}
+    return {"atoms": atoms, "bonds": bonds,
+            "ideal_coordinates_complete": len(atoms) == len(rows)} if atoms else {}
 
 
 def protonation_charges(entry: dict) -> list[str]:

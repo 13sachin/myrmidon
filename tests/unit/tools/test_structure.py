@@ -180,6 +180,53 @@ def test_a_fetched_entry_states_its_chains_ligands_and_conditions(fetched):
             fetched.system_profile["resolution_a"]) == (["AB"], ["BME", "JZ4", "PO4"], 6.5, 1.81)
 
 
+def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, monkeypatch):
+    import json
+
+    from myrmidon.engines.reading import Reading
+    from myrmidon.knowledge.structures import ccd_table
+
+    entry = {**ccd_table((FIXTURES / 'ccd' / 'IBP.cif').read_text()),
+             'formula': 'C13 H18 O2', 'reference_charge': 0,
+             'source': {'url': 'https://example.test/component.cif', 'sha256': 'abc'}}
+    monkeypatch.setattr('myrmidon.tools.structure.ccd_facts', lambda code: entry)
+    # Isolate the writer/sidecar contract from the independent valence calculation.
+    from types import SimpleNamespace
+    monkeypatch.setattr('myrmidon.tools.structure.adapter_with', lambda *args, **kw:
+                        SimpleNamespace(valence_form=lambda *args: Reading(None)))
+    fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'ibp'})
+    assert fetched.ok
+    path = ws_ctx.workspace.resolve(fetched.artifacts[0].path)
+    sidecar = json.loads(path.with_name(path.name + '.myrmidon.json').read_text())
+    assert sidecar['ccd'] == entry
+    assert sidecar['written_by'] == 'fetch_pdb'
+    assert sidecar['state']['dictionary']['reference_charge'] == 0
+    assert sidecar['hydrogens'] == 18
+    assert sidecar['source'] == 'ccd:IBP:ideal'
+    assert fetched.result.ligands[0].sha256 == fetched.artifacts[0].sha256
+    from myrmidon.engines.gromacs.ligand import dictionary_entry, dictionary_findings
+
+    assert dictionary_entry(path).value == entry
+    assert dictionary_findings(path, SimpleNamespace(
+        hydrogens='from_dictionary', net_charge=0, structure=str(path))) == []
+
+
+def test_a_component_with_no_ideal_coordinates_is_refused(ws_ctx, monkeypatch):
+    monkeypatch.setattr('myrmidon.tools.structure.ccd_facts', lambda code: {'formula': 'C H4'})
+    fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'LIG'})
+    assert not fetched.ok
+    assert [f.id for f in fetched.findings] == ['COMPONENT_COORDINATES_ABSENT']
+    assert not fetched.artifacts
+
+
+@pytest.mark.parametrize('params', [{}, {'pdb_id': '1ABC', 'component': 'LIG'}])
+def test_fetch_requires_exactly_one_source(params):
+    from myrmidon.tools.structure import FetchPdbParams
+
+    with pytest.raises(ValueError, match='exactly one'):
+        FetchPdbParams(**params)
+
+
 def test_an_entry_fetched_as_mmcif_selects_to_the_atoms_its_pdb_file_holds(ws_ctx, fetched):
     """Its chain written one character wide, its deposited label kept."""
     written = []
