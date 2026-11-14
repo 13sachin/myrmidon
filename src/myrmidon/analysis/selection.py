@@ -365,8 +365,8 @@ def keeps(name: str, atoms: str) -> bool:
     if atoms == "ca":
         return name == "CA"
     if atoms == "sidechain":
-        return name not in (*BACKBONE, "OXT", "OT1", "OT2") and not re.fullmatch(
-            r"[123]?H(?:A)?[123]?", name)
+        return (name not in (*BACKBONE, "OXT", "OT1", "OT2", "HN", "HT1", "HT2", "HT3")
+                and not re.fullmatch(r"[123]?H(?:A)?[123]?", name))
     return True
 
 

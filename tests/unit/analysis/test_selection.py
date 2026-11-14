@@ -89,6 +89,7 @@ POCKET = {"pocket": SelectionDefinition(of="protein", residues=["A:57"], numberi
     ("CB", True), ("HB2", True), ("OG", True), ("N", False), ("CA", False),
     ("C", False), ("O", False), ("H", False), ("HA", False), ("HA2", False),
     ("1HA", False), ("H1", False), ("OXT", False),
+    ("HN", False), ("HT1", False), ("HT2", False), ("HT3", False),
 ])
 def test_sidechain_filter_keeps_atoms_beyond_the_alpha_carbon(name, expected):
     from myrmidon.analysis.selection import keeps
