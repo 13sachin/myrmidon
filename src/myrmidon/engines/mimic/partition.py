@@ -12,7 +12,7 @@ import json
 import re
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.contracts import declare_identity
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
@@ -39,6 +39,51 @@ PARTITION_TOOL = "qm_region"
 #: which atoms are quantum is a system's identity; a partition writes the system's CPMD input
 #: and index anew for the stage it was made for
 declare_identity("qm_selection", replaced_by=PARTITION_TOOL)
+
+
+def prepare_partition(ctx, mandate, stage, structure: str | None, topology: str | None,
+                      resolve_components) -> dict | None:
+    """The partition call a stage needs, or None when its existing selection still holds.
+
+    resolve_components reads names against the study's pinned selections and manifest;
+    the engine compares their commands and the input hashes to its previous partition.
+    """
+    region = stage.qm_region
+    if region is None or region.charge is None or stage.regime == "mm" or not structure:
+        return None  # a region with no charge is refused before anything is partitioned
+    begins = mandate.method.starts_from(stage)
+    if begins is not None and begins.regime != "mm" and begins.name != stage.name:
+        return None
+    ws = ctx.workspace
+    if not topology or not ws.resolve(structure).is_file():
+        return None
+    made = [ev for ev in ws.ledger.events()
+            if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
+    if not made and any(f.kind == "qm_selection" for f in mandate.system.files):
+        return None
+    padding, table = region_settings(mandate, stage)
+    wanted = resolve_components(list(region.components))
+    latest = next((ev for ev in reversed(made) if ev.params.get("stage") == stage.name),
+                  made[-1] if made else None)
+    if latest is not None:
+        given = latest.params.get("selections")
+        if given != resolve_components(latest.params.get("components") or []):
+            return None  # commands of the researcher's own: read as they are
+        read = {i.role: i for i in latest.inputs}
+        stated = region.padding_nm
+        if (given == wanted and (not stated or latest.params.get("padding_nm") == stated)
+                and read.get("coords") and read["coords"].sha256
+                == sha256_file(ws.resolve(structure))
+                and read.get("topology") and read["topology"].sha256
+                == sha256_file(ws.resolve(topology))):
+            return None
+    call = {"topology": topology, "coords": structure, "components": list(region.components),
+            "stage": stage.name, **({"padding_nm": padding} if padding else {})}
+    if table:
+        path = fresh_path(ws.stage(stage.name) / "pp_info.dat")
+        path.write_text(table)
+        call["pp_info"] = ws.relpath(path)
+    return call
 
 
 def region_settings(mandate, stage) -> tuple[float | None, str]:

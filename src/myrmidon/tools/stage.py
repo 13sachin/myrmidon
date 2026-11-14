@@ -8,7 +8,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
+from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract, includes_of
 from myrmidon.core.evidence import StagePreparation
 from myrmidon.core.lineage import latest_outputs, stage_files, stage_parameters
@@ -96,56 +96,15 @@ def _prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -
 
 def _partition(ctx: ToolContext, mandate, stage, structure: str | None,
                topology: str | None) -> Observation | None:
-    """The stage's QM region partitioned by the harness from what the stage states (its
-    components; the padding and pseudopotentials its engine resolves from the stage and its QM
-    method), as a ``qm_region`` call of its own in the ledger: on the first coupled stage of a
-    topology, and again on a fresh coupled start from other coordinates, another topology or
-    another padding than the stage states. None when the stage reads a partition already: the
-    researcher's own selection (``qm_region`` called with selections of their own, or a
-    selection file the mandate holds), the restart of the coupled stage it continues, which
-    holds both halves, or one made from the same components on this structure and topology at
-    the padding the stage states, if it states one."""
-    region = stage.qm_region
-    engine = adapter_with("partition_qm")
-    if (region is None or region.charge is None or stage.regime == "mm" or not structure
-            or engine is None):
-        return None  # a region with no charge is refused before anything is partitioned
-    begins = mandate.method.starts_from(stage)
-    if begins is not None and begins.regime != "mm" and begins.name != stage.name:
+    """Call the partitioning tool when its adapter says this stage needs a new partition."""
+    engine = adapter_with("prepare_partition")
+    if engine is None:
         return None
-    ws = ctx.workspace
     topology = topology or system_file(ctx, mandate, "topology", stage.name)
-    if not topology or not ws.resolve(structure).is_file():
-        return None
-    made = [ev for ev in ws.ledger.events()
-            if ev.tool == "qm_region" and ev.ok and ev.kind == "call"]
-    if not made and any(f.kind == "qm_selection" for f in mandate.system.files):
-        return None
-    padding, table = (engine.region_settings(mandate, stage) if engine.region_settings
-                      else (region.padding_nm, ""))
-    wanted = region_selections(ctx, topology, structure, list(region.components))[0]
-    latest = next((ev for ev in reversed(made) if ev.params.get("stage") == stage.name),
-                  made[-1] if made else None)
-    if latest is not None:
-        given = latest.params.get("selections")
-        if given != region_selections(ctx, topology, structure,
-                                      latest.params.get("components") or [])[0]:
-            return None  # commands of the researcher's own: read as they are
-        read = {i.role: i for i in latest.inputs}
-        stated = region.padding_nm
-        if (given == wanted and (not stated or latest.params.get("padding_nm") == stated)
-                and read.get("coords") and read["coords"].sha256
-                == sha256_file(ws.resolve(structure))
-                and read.get("topology") and read["topology"].sha256
-                == sha256_file(ws.resolve(topology))):
-            return None
-    call = {"topology": topology, "coords": structure, "components": list(region.components),
-            "stage": stage.name, **({"padding_nm": padding} if padding else {})}
-    if table:
-        path = fresh_path(ws.stage(stage.name) / "pp_info.dat")
-        path.write_text(table)
-        call["pp_info"] = ws.relpath(path)
-    return REGISTRY.call("qm_region", ctx, call)
+    call = engine.prepare_partition(
+        ctx, mandate, stage, structure, topology,
+        lambda names: region_selections(ctx, topology, structure, names)[0])
+    return REGISTRY.call(engine.partition_tool, ctx, call) if call is not None else None
 
 
 def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) -> Observation:
@@ -201,7 +160,9 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     derived_index = None
     index_sources = []
     index_engine = adapter_with("stage_index")
-    region_index = latest_outputs(ctx.workspace, "qm_region", stage.name).get("index")
+    partition_engine = adapter_with("prepare_partition")
+    region_index = (latest_outputs(ctx.workspace, partition_engine.partition_tool,
+                                   stage.name).get("index") if partition_engine else None)
     if stage.regime != "mm" and region_index and index_engine is not None:
         sources = [resolve_in_ws(ctx, p) for p in (index, region_index) if p]
         try:

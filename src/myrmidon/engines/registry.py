@@ -260,6 +260,12 @@ class EngineAdapter:
     #: (ctx, the partition call's parameters) -> the system split into its QM region and the
     #: rest, with what the selection leaves of the region's chemistry
     partition_qm: Callable[..., object] | None = None
+    #: the registered tool that writes a partition, and the system file kinds it adds
+    partition_tool: str = ""
+    partition_kinds: tuple[str, ...] = ()
+    #: (ctx, mandate, stage, structure, topology, component resolver) -> call parameters;
+    #: None when an earlier partition still holds or the stage needs none
+    prepare_partition: Callable[..., dict | None] | None = None
     #: (system index or None, partition index, output path) -> the derived stage index
     stage_index: Callable[..., Path] | None = None
     #: (regime, system facts) -> requirements this engine cannot execute without

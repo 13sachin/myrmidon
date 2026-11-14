@@ -864,7 +864,7 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
     mandate = read_mandate(ctx.workspace) if rendered_stage else None
     extra: dict = {}
     if mandate is not None and engine.stage_text is not None:
-        files = {k: ctx.workspace.resolve(path) for k in ("cpmd_input",)
+        files = {k: ctx.workspace.resolve(path) for k in engine.partition_kinds
                  if (path := system_file(ctx, mandate, k, params.stage))}
         text = engine.stage_text(StageRender(
             mandate.method.stage(params.stage), resolution.values, resolution.origin, header,

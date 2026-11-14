@@ -226,11 +226,12 @@ def _selection_files(ws, stated: set[str]) -> list[mandates.SystemFile]:
     """What the QM selection wrote is the system too, for a stage with a QM region: the kinds
     the call does not state, as the selection left them."""
     from myrmidon.core.lineage import latest_outputs
+    from myrmidon.engines.registry import adapters
 
-    wrote = latest_outputs(ws, "qm_region")
     return [mandates.SystemFile(path=wrote[kind], kind=kind)
-            for kind in ("cpmd_input", "index", "qm_selection")
-            if kind in wrote and kind not in stated]
+            for engine in adapters() if engine.partition_tool
+            for wrote in [latest_outputs(ws, engine.partition_tool)]
+            for kind in engine.partition_kinds if kind in wrote and kind not in stated]
 
 
 def _spent(ctx: ToolContext) -> mandates.Spend:

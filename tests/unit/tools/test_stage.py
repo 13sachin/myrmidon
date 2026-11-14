@@ -1057,3 +1057,44 @@ def test_stage_preparation_records_the_mandate_identity_it_compiled(ws_ctx, comp
     assert event.result.stage == 'production'
     assert event.result.mandate_digest == mandates.compute_digest(
         ws_ctx.workspace, read_mandate(ws_ctx.workspace))
+
+
+def test_a_coupled_stage_is_partitioned_by_the_tool_its_adapter_names(ws_ctx, monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import Observation
+    from myrmidon.engines.registry import EngineAdapter
+    from myrmidon.tools import stage as preparation
+
+    stage = SimpleNamespace(name="run")
+    mandate = object()
+    expected = Observation(ok=True, summary="partitioned")
+    requests, calls = [], []
+
+    def prepare(ctx, held, at, structure, topology, resolve_components):
+        requests.append((ctx, held, at, structure, topology))
+        return {"stage": at.name, "input": structure}
+
+    owner = EngineAdapter(name="another", partition_tool="other_partition",
+                          prepare_partition=prepare)
+    monkeypatch.setattr(preparation, "adapter_with", lambda capability: owner)
+    def call(name, ctx, params):
+        calls.append((name, ctx, params))
+        return expected
+    monkeypatch.setattr(REGISTRY, "call", call)
+    assert preparation._partition(ws_ctx, mandate, stage, "coords", "top") is expected
+    assert requests == [(ws_ctx, mandate, stage, "coords", "top")]
+    assert calls == [("other_partition", ws_ctx, {"stage": "run", "input": "coords"})]
+
+
+def test_a_stage_with_no_partitioning_engine_is_prepared_without_one(
+        ws_ctx, complex_system, monkeypatch):
+    from myrmidon.tools import stage as preparation
+
+    _approved(ws_ctx, complex_system)
+    original = preparation.adapter_with
+    monkeypatch.setattr(preparation, "adapter_with", lambda capability: (
+        None if capability == "prepare_partition" else original(capability)))
+    prepared = _prepared(ws_ctx, complex_system, "none", stage="production")
+    assert prepared.ok
+    assert not [event for event in ws_ctx.workspace.ledger.events() if event.tool == "qm_region"]
