@@ -74,6 +74,8 @@ class TemplateAtom(_Model):
     resname: str
     resnr: int | str  # as the molecule's own definition numbers its residues
     charge: float | None = None
+    element: str | None = None
+    atom_type: str | None = None
 
 
 class ResidueLabel(_Model):
@@ -101,6 +103,8 @@ class Component(_Model):
     atoms_per_copy: int
     #: per copy, from the topology's partial charges; None when unresolved
     charge: float | None = None
+    #: element counts per copy; None when any atom is unknown
+    elements: dict[str, int] | None = None
     residues: list[ResidueLabel] = Field(default_factory=list)
 
     @property

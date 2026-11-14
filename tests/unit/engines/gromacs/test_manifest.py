@@ -446,3 +446,41 @@ def test_repeated_residue_names_do_not_shift_unmatched_insertion_labels():
     _residues(comps, templates, None)
     read = _deposit_labels(comps, {i: f"A:GLY{n}" for i, n in enumerate(numbers, 1)}, templates)
     assert read.details["deposit_unpaired"] == ["A:GLY184A", "A:GLY188A", "A:GLY221A"]
+
+
+def _mass_topology(mass="1.008"):
+    return ("[ moleculetype ]\nMOL 3\n[ atoms ]\n"
+            f"1 x 1 MOL H1 1 0 {mass}\n"
+            "2 y 1 MOL C1 1 0 12.011\n3 z 1 MOL N1 1 0 14.007\n"
+            "[ molecules ]\nMOL 1\n")
+
+
+def test_a_component_states_its_elements_from_the_topology_masses():
+    from myrmidon.engines.gromacs.manifest import _components
+
+    text = _mass_topology()
+    components, _ = _components(text, read_templates(text).value, {})
+    assert components[0].elements == {"H": 1, "C": 1, "N": 1}
+
+
+@pytest.mark.parametrize("mass", ["0", "3.024", "bad"])
+def test_a_mass_matching_no_element_leaves_the_elements_unknown(mass):
+    from myrmidon.engines.gromacs.manifest import _components
+
+    text = _mass_topology(mass)
+    reading = read_templates(text)
+    components, _ = _components(text, reading.value, {})
+    assert components[0].elements is None
+    assert "MOL atom 1 (H1)" in reading.unread[0].first_row
+    assert len(reading.value["MOL"]) == 3
+
+
+def test_reading_only_a_cached_manifest_does_not_preprocess_missing_evidence(planted, engine):
+    from myrmidon.core.manifest import manifest_location
+    from myrmidon.engines.gromacs.manifest import system_manifest as read_system
+
+    ctx, files = planted
+    path = manifest_location(ctx.workspace, files["topology"])
+    path.unlink()
+    assert read_system(ctx, files, None, None, path, cached_only=True) is None
+    assert engine.calls == []

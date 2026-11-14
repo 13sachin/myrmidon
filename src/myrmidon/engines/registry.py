@@ -260,6 +260,8 @@ class EngineAdapter:
     #: (ctx, the partition call's parameters) -> the system split into its QM region and the
     #: rest, with what the selection leaves of the region's chemistry
     partition_qm: Callable[..., object] | None = None
+    #: a method family -> installed species, or explicit unavailability
+    library_species: Callable[..., object] | None = None
     #: the registered tool that writes a partition, and the system file kinds it adds
     partition_tool: str = ""
     partition_requires: frozenset[str] = frozenset()

@@ -49,3 +49,32 @@ def test_a_heavy_atom_left_at_lmax_s_is_said():
     assert "PP_LMAX_ALL_S_ON_HEAVY_ATOMS" in {f.id for f in findings}
 
 
+
+
+def test_preparer_element_guesses_are_compared_on_the_same_atoms():
+    from myrmidon.core.manifest import Component, Manifest, TemplateAtom
+    from myrmidon.engines.mimic.qm_region import element_guess_findings
+
+    manifest = Manifest(templates={"M": [
+        TemplateAtom(name="A", resname="M", resnr=1, atom_type="x", element="N"),
+        TemplateAtom(name="B", resname="M", resnr=1, atom_type="y", element="O")]},
+        components=[Component(id="M#1", molecule="M", kind="ligand", index=1,
+                              start=1, atoms_per_copy=2)], n_atoms=2)
+    findings = element_guess_findings(manifest, [1], {"x": "C", "y": "H"})
+    assert findings[0].id == "QM_ELEMENT_GUESS_DIFFERS"
+    assert findings[0].details["mismatches"] == [
+        {"atom": 1, "component": "M#1", "name": "A", "type": "x",
+         "manifest": "N", "guessed": "C"}]
+
+
+def test_an_unknown_manifest_element_cannot_verify_a_preparer_guess():
+    from myrmidon.core.manifest import Component, Manifest, TemplateAtom
+    from myrmidon.engines.mimic.qm_region import element_guess_findings
+
+    manifest = Manifest(templates={"M": [
+        TemplateAtom(name="A", resname="M", resnr=1, atom_type="x")]},
+        components=[Component(id="M#1", molecule="M", kind="ligand", index=1,
+                              start=1, atoms_per_copy=1)], n_atoms=1)
+    findings = element_guess_findings(manifest, [1], {"x": "C"})
+    assert findings[0].id == "QM_ELEMENT_GUESS_UNVERIFIED"
+    assert findings[0].details["atoms"] == [1]

@@ -49,9 +49,10 @@ from myrmidon.core.manifest import (
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
 from myrmidon.engines.reading import Reading, Unread
+from myrmidon.knowledge.elements import element_from_mass
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/5"
+EXTRACTOR = "gromacs-manifest/6"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
 
@@ -207,8 +208,18 @@ def read_templates(text: str) -> Reading[dict[str, list[TemplateAtom]]]:
         except ValueError:
             read.skip("atoms", row, "invalid partial charge")
             continue
+        mass_row = f"{mol} atom {f[0]} ({f[4]}): " + row
+        try:
+            mass = float(f[7]) if len(f) > 7 else None
+        except ValueError:
+            read.skip("atomic mass", mass_row, "invalid atomic mass")
+            mass = None
+        element = element_from_mass(mass)
+        if element is None and (mass is not None or len(f) <= 7):
+            read.skip("atomic mass", mass_row, "mass has no unique element match")
         read.value.setdefault(mol, []).append(
-            TemplateAtom(name=f[4], resname=f[3], resnr=resnr, charge=charge))
+            TemplateAtom(name=f[4], resname=f[3], resnr=resnr, charge=charge, element=element,
+                         atom_type=f[1]))
     return read
 
 
@@ -298,17 +309,19 @@ def _components(text: str, templates, kinds: dict[str, str]) -> tuple[list[Compo
         size = len(atoms) or (size or 0)
         charges = [a.charge for a in atoms]
         charge = (round(sum(charges), 4) + 0.0) if atoms and None not in charges else None
+        elements = (dict(Counter(a.element for a in atoms))
+                    if atoms and all(a.element is not None for a in atoms) else None)
         kind = kinds.get(mol, "ligand")
         first = seen.get(mol, 0) + 1
         seen[mol] = first + copies - 1
         if kind in POPULATIONS and copies > 1:
             comps.append(Component(id=f"{mol}#{first}-{first + copies - 1}", molecule=mol,
                                    kind=kind, index=first, copies=copies, start=start,
-                                   atoms_per_copy=size, charge=charge))
+                                   atoms_per_copy=size, charge=charge, elements=elements))
         else:
             comps += [Component(id=f"{mol}#{first + k}", molecule=mol, kind=kind,
                                 index=first + k, start=start + k * size, atoms_per_copy=size,
-                                charge=charge) for k in range(copies)]
+                                charge=charge, elements=elements) for k in range(copies)]
         start += copies * size
     return comps, start - 1
 
@@ -551,12 +564,14 @@ def stamped(ctx, made: Manifest, files: Mapping[str, Path], data_dir: Path | Non
 
 def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
                     context: Context | None, out: Path,
-                    residue_map: tuple[Path, Reading[dict[int, str]]] | None = None
+                    residue_map: tuple[Path, Reading[dict[int, str]]] | None = None,
+                    *, cached_only: bool = False
                     ) -> Manifest | None:
     """The manifest of the system ``files`` holds (a topology and its structure), read under
     ``context`` — None adopts the one the manifest at ``out`` was read under, else the empty
     one — reused from ``out`` while every file it was derived from still hashes the same,
-    else produced and written there. None without a topology."""
+    else produced and written there. cached_only returns None when a refresh is needed.
+    None without a topology."""
     top, structure = files.get("topology"), files.get("structure")
     if top is None or not top.is_file():
         return None
@@ -574,6 +589,8 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
     if (held is not None and held.closure_verified and held.context == context
             and held.producer == _producer(ctx) and held.files == expected):
         return held
+    if cached_only:
+        return None
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".manifest-") as tmp:
         scratch = Path(tmp)

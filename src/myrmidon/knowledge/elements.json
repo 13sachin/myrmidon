@@ -1,0 +1,350 @@
+{
+  "source": "https://docs.mdanalysis.org/stable/_modules/MDAnalysis/guesser/tables.html",
+  "mass_tolerance_u": 0.02,
+  "elements": {
+    "H": {
+      "atomic_number": 1,
+      "mass_u": 1.008
+    },
+    "He": {
+      "atomic_number": 2,
+      "mass_u": 4.0026
+    },
+    "Li": {
+      "atomic_number": 3,
+      "mass_u": 6.941
+    },
+    "Be": {
+      "atomic_number": 4,
+      "mass_u": 9.012182
+    },
+    "B": {
+      "atomic_number": 5,
+      "mass_u": 10.811
+    },
+    "C": {
+      "atomic_number": 6,
+      "mass_u": 12.011
+    },
+    "N": {
+      "atomic_number": 7,
+      "mass_u": 14.007
+    },
+    "O": {
+      "atomic_number": 8,
+      "mass_u": 15.999
+    },
+    "F": {
+      "atomic_number": 9,
+      "mass_u": 18.998
+    },
+    "Ne": {
+      "atomic_number": 10,
+      "mass_u": 20.1797
+    },
+    "Na": {
+      "atomic_number": 11,
+      "mass_u": 22.989768
+    },
+    "Mg": {
+      "atomic_number": 12,
+      "mass_u": 24.305
+    },
+    "Al": {
+      "atomic_number": 13,
+      "mass_u": 26.981539
+    },
+    "Si": {
+      "atomic_number": 14,
+      "mass_u": 28.0855
+    },
+    "P": {
+      "atomic_number": 15,
+      "mass_u": 30.974
+    },
+    "S": {
+      "atomic_number": 16,
+      "mass_u": 32.06
+    },
+    "Cl": {
+      "atomic_number": 17,
+      "mass_u": 35.45
+    },
+    "Ar": {
+      "atomic_number": 18,
+      "mass_u": 39.948
+    },
+    "K": {
+      "atomic_number": 19,
+      "mass_u": 39.102
+    },
+    "Ca": {
+      "atomic_number": 20,
+      "mass_u": 40.08
+    },
+    "Sc": {
+      "atomic_number": 21,
+      "mass_u": 44.95591
+    },
+    "Ti": {
+      "atomic_number": 22,
+      "mass_u": 47.88
+    },
+    "V": {
+      "atomic_number": 23,
+      "mass_u": 50.9415
+    },
+    "Cr": {
+      "atomic_number": 24,
+      "mass_u": 51.9961
+    },
+    "Mn": {
+      "atomic_number": 25,
+      "mass_u": 54.93805
+    },
+    "Fe": {
+      "atomic_number": 26,
+      "mass_u": 55.847
+    },
+    "Co": {
+      "atomic_number": 27,
+      "mass_u": 58.9332
+    },
+    "Ni": {
+      "atomic_number": 28,
+      "mass_u": 58.6934
+    },
+    "Cu": {
+      "atomic_number": 29,
+      "mass_u": 63.546
+    },
+    "Zn": {
+      "atomic_number": 30,
+      "mass_u": 65.37
+    },
+    "Ga": {
+      "atomic_number": 31,
+      "mass_u": 69.723
+    },
+    "Ge": {
+      "atomic_number": 32,
+      "mass_u": 72.61
+    },
+    "As": {
+      "atomic_number": 33,
+      "mass_u": 74.92159
+    },
+    "Se": {
+      "atomic_number": 34,
+      "mass_u": 78.96
+    },
+    "Br": {
+      "atomic_number": 35,
+      "mass_u": 79.904
+    },
+    "Kr": {
+      "atomic_number": 36,
+      "mass_u": 83.8
+    },
+    "Rb": {
+      "atomic_number": 37,
+      "mass_u": 85.4678
+    },
+    "Sr": {
+      "atomic_number": 38,
+      "mass_u": 87.62
+    },
+    "Y": {
+      "atomic_number": 39,
+      "mass_u": 88.90585
+    },
+    "Zr": {
+      "atomic_number": 40,
+      "mass_u": 91.224
+    },
+    "Nb": {
+      "atomic_number": 41,
+      "mass_u": 92.90638
+    },
+    "Mo": {
+      "atomic_number": 42,
+      "mass_u": 95.94
+    },
+    "Tc": {
+      "atomic_number": 43,
+      "mass_u": 98.0
+    },
+    "Ru": {
+      "atomic_number": 44,
+      "mass_u": 101.07
+    },
+    "Rh": {
+      "atomic_number": 45,
+      "mass_u": 102.9055
+    },
+    "Pd": {
+      "atomic_number": 46,
+      "mass_u": 106.42
+    },
+    "Ag": {
+      "atomic_number": 47,
+      "mass_u": 107.8682
+    },
+    "Cd": {
+      "atomic_number": 48,
+      "mass_u": 112.411
+    },
+    "In": {
+      "atomic_number": 49,
+      "mass_u": 114.82
+    },
+    "Sn": {
+      "atomic_number": 50,
+      "mass_u": 118.71
+    },
+    "Sb": {
+      "atomic_number": 51,
+      "mass_u": 121.757
+    },
+    "Te": {
+      "atomic_number": 52,
+      "mass_u": 127.6
+    },
+    "I": {
+      "atomic_number": 53,
+      "mass_u": 126.9045
+    },
+    "Xe": {
+      "atomic_number": 54,
+      "mass_u": 131.29
+    },
+    "Cs": {
+      "atomic_number": 55,
+      "mass_u": 132.9
+    },
+    "Ba": {
+      "atomic_number": 56,
+      "mass_u": 137.327
+    },
+    "La": {
+      "atomic_number": 57,
+      "mass_u": 138.9055
+    },
+    "Ce": {
+      "atomic_number": 58,
+      "mass_u": 140.116
+    },
+    "Pr": {
+      "atomic_number": 59,
+      "mass_u": 140.90765
+    },
+    "Nd": {
+      "atomic_number": 60,
+      "mass_u": 144.24
+    },
+    "Pm": {
+      "atomic_number": 61,
+      "mass_u": 145.0
+    },
+    "Sm": {
+      "atomic_number": 62,
+      "mass_u": 150.36
+    },
+    "Eu": {
+      "atomic_number": 63,
+      "mass_u": 151.965
+    },
+    "Gd": {
+      "atomic_number": 64,
+      "mass_u": 157.25
+    },
+    "Tb": {
+      "atomic_number": 65,
+      "mass_u": 158.92534
+    },
+    "Dy": {
+      "atomic_number": 66,
+      "mass_u": 162.5
+    },
+    "Ho": {
+      "atomic_number": 67,
+      "mass_u": 164.93032
+    },
+    "Er": {
+      "atomic_number": 68,
+      "mass_u": 167.26
+    },
+    "Tm": {
+      "atomic_number": 69,
+      "mass_u": 168.93421
+    },
+    "Yb": {
+      "atomic_number": 70,
+      "mass_u": 173.04
+    },
+    "Lu": {
+      "atomic_number": 71,
+      "mass_u": 174.967
+    },
+    "Hf": {
+      "atomic_number": 72,
+      "mass_u": 178.49
+    },
+    "Ta": {
+      "atomic_number": 73,
+      "mass_u": 180.9479
+    },
+    "W": {
+      "atomic_number": 74,
+      "mass_u": 183.85
+    },
+    "Re": {
+      "atomic_number": 75,
+      "mass_u": 186.207
+    },
+    "Os": {
+      "atomic_number": 76,
+      "mass_u": 190.2
+    },
+    "Ir": {
+      "atomic_number": 77,
+      "mass_u": 192.22
+    },
+    "Pt": {
+      "atomic_number": 78,
+      "mass_u": 195.08
+    },
+    "Au": {
+      "atomic_number": 79,
+      "mass_u": 196.96654
+    },
+    "Hg": {
+      "atomic_number": 80,
+      "mass_u": 200.59
+    },
+    "Tl": {
+      "atomic_number": 81,
+      "mass_u": 204.3833
+    },
+    "Pb": {
+      "atomic_number": 82,
+      "mass_u": 207.2
+    },
+    "Bi": {
+      "atomic_number": 83,
+      "mass_u": 208.98037
+    },
+    "Po": {
+      "atomic_number": 84,
+      "mass_u": 209.0
+    },
+    "At": {
+      "atomic_number": 85,
+      "mass_u": 210.0
+    },
+    "Rn": {
+      "atomic_number": 86,
+      "mass_u": 222.0
+    }
+  }
+}

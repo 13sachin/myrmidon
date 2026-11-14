@@ -34,3 +34,26 @@ def test_partition_chemistry_empty_record_is_readable(tmp_path):
     path.write_text("{}")
     reading = _read_chemistry(path)
     assert reading.value == {} and not reading.unread
+
+
+def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monkeypatch):
+    from dataclasses import replace
+
+    from tests.conftest import prepqm_answers
+
+    from myrmidon.core.manifest import Component, Manifest, TemplateAtom
+    from myrmidon.engines.mimic import partition
+    from myrmidon.tools.qm_region import QMRegionParams
+
+    manifest = Manifest(templates={"M": [
+        TemplateAtom(name="A", resname="M", resnr=1, atom_type="c", element="N")]},
+        components=[Component(id="M#1", molecule="M", kind="ligand", index=1,
+                              start=1, atoms_per_copy=1)], n_atoms=1)
+    monkeypatch.setattr(partition, "system_manifest", lambda *args, **kwargs: manifest)
+    prepqm_answers(engine, "act")
+    (ws_ctx.workspace.root / "topol.top").write_text("topology input")
+    (ws_ctx.workspace.root / "conf.gro").write_text("structure input")
+    params = QMRegionParams(topology="topol.top", coords="conf.gro",
+                            selections=["add id is 1"], padding_nm=0.4)
+    result = partition.partition_qm(replace(ws_ctx, process=engine), params)
+    assert "QM_ELEMENT_GUESS_DIFFERS" in {f.id for f in result.findings}

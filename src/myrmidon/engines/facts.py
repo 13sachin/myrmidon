@@ -203,7 +203,7 @@ def system_facts(files: dict, data_dir: Path | None = None,
     return facts
 
 
-def system_manifest(ctx, files: dict, context=None):
+def system_manifest(ctx, files: dict, context=None, *, cached_only: bool = False):
     """The manifest of the system ``files`` (kind -> path) holds, published by the engine
     that reads them, under ``context`` (core/manifest.Context; None adopts the recorded
     one); None when no engine here publishes one for these files."""
@@ -219,7 +219,8 @@ def system_manifest(ctx, files: dict, context=None):
     for engine in adapters_reading(files):
         if engine.system_manifest is not None:
             return engine.system_manifest(ctx, files, data_dir_of(ctx.engines), context,
-                                          manifest_location(ws, top), residue_map)
+                                          manifest_location(ws, top), residue_map,
+                                          **({"cached_only": True} if cached_only else {}))
     return None
 
 

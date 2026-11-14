@@ -139,7 +139,9 @@ PP_LMAX_ALL_S = Check(id="PP_LMAX_ALL_S_ON_HEAVY_ATOMS",
 MULTIPLICITY_PARITY = Check(id="QM_MULTIPLICITY_PARITY", sources=(
     "https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/doc/manual/manual.tex"
     "#system-multiplicity",))
-CHECKS = (PP_LMAX_ALL_S, MULTIPLICITY_PARITY)
+ELEMENT_GUESS = Check(id="QM_ELEMENT_GUESS_DIFFERS", sources=(
+    "tests/fixtures/mimicpy/prepqm_acetone.err", "src/myrmidon/knowledge/elements.json"))
+CHECKS = (PP_LMAX_ALL_S, MULTIPLICITY_PARITY, ELEMENT_GUESS)
 
 
 def region_findings(electrons: int | None, multiplicity: int | None,
@@ -166,3 +168,37 @@ def region_findings(electrons: int | None, multiplicity: int | None,
             suggestion="check the QM region's charge and the multiplicity against its "
             "electrons"))
     return out
+
+
+def element_guess_findings(manifest, selected: list[int], guessed: dict[str, str]) -> list[Finding]:
+    """Compare prepqm's guessed types with mass-derived elements on the selected atom identities."""
+    if not guessed:
+        return []
+    mismatches, unknown = [], []
+    for ordinal in selected:
+        found = manifest.atom(ordinal) if manifest is not None else None
+        if found is None:
+            unknown.append(ordinal)
+            continue
+        component, atom = found
+        if atom.atom_type is None:
+            unknown.append(ordinal)
+            continue
+        if atom.atom_type not in guessed:
+            continue
+        if atom.element is None:
+            unknown.append(ordinal)
+        elif atom.element != guessed[atom.atom_type]:
+            mismatches.append({"atom": ordinal, "component": component, "name": atom.name,
+                               "type": atom.atom_type, "manifest": atom.element,
+                               "guessed": guessed[atom.atom_type]})
+    findings = []
+    if mismatches:
+        findings.append(ELEMENT_GUESS.finding(
+            "Preparer element guesses differ from topology masses.").model_copy(
+                update={"details": {"mismatches": mismatches}}))
+    if unknown:
+        findings.append(Finding(id="QM_ELEMENT_GUESS_UNVERIFIED",
+                                message="Manifest elements cannot verify these guesses.",
+                                details={"atoms": unknown}))
+    return findings

@@ -18,10 +18,13 @@ from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
+from myrmidon.engines.facts import system_manifest
+from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.qm_region import (
     SELECTION_FILE,
+    element_guess_findings,
     guessed_elements,
     mimicpy_bin,
     prepqm_argv,
@@ -256,6 +259,17 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     chemistry, findings = region_chemistry(
         sections, None if rounded_from is not None else declared_charge,
         params.selections, guessed)
+    if guessed:
+        manifest = system_manifest(ctx, {
+            "topology": resolve_in_ws(ctx, params.topology),
+            "structure": resolve_in_ws(ctx, params.coords)}, cached_only=True)
+        selected = dict(ndx_groups(ndx.read_text())).get(params.qm_group)
+        if selected is None:
+            findings.append(Finding(id="QM_ELEMENT_GUESS_UNVERIFIED",
+                                    message="The written index has no named QM group.",
+                                    details={"group": params.qm_group}))
+        else:
+            findings.extend(element_guess_findings(manifest, selected, guessed))
     sidecar = inp.with_name(inp.name + ".myrmidon.json")
     # what the components named resolved to, apart from the commands the call added itself
     named = {"components": list(params.components),

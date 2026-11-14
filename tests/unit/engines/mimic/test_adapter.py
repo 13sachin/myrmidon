@@ -89,3 +89,9 @@ def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
     rendered = ADAPTER.stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": inp}))
     assert rendered.sidecar["electrons"] == valence
     assert rendered.sidecar["electrons_all"] == total
+
+
+def test_the_element_guess_check_is_declared_with_its_sources():
+    check = next(check for check in ADAPTER.checks if check.id == "QM_ELEMENT_GUESS_DIFFERS")
+    assert check.sources
+    assert not check.stops

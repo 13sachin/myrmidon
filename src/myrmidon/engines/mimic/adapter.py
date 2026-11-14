@@ -133,6 +133,7 @@ OBSERVABLE_READERS = {
 }
 
 ADAPTER = EngineAdapter(
+    library_species=system.library_species,
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,

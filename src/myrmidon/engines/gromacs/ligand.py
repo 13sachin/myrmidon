@@ -32,6 +32,7 @@ from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.execution.placement import place
+from myrmidon.knowledge.elements import ATOMIC_NUMBERS
 from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
@@ -49,8 +50,9 @@ _ACPYPE_ERROR = re.compile(r"^\s*(?:ERROR|Error)\b.*$", re.MULTILINE)
 _OBABEL_ERROR = re.compile(r"\*\*\* Open Babel Error.*\n\s*(.+)")
 
 #: atomic numbers of the elements GAFF and GAFF2 type: a small organic molecule's
-ATOMIC_NUMBER = {"H": 1, "D": 1, "B": 5, "C": 6, "N": 7, "O": 8, "F": 9, "SI": 14, "P": 15,
-                 "S": 16, "CL": 17, "SE": 34, "BR": 35, "I": 53}
+ATOMIC_NUMBER = {e.upper(): ATOMIC_NUMBERS[e] for e in
+                 ("H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Se", "Br", "I")}
+ATOMIC_NUMBER["D"] = ATOMIC_NUMBERS["H"]
 
 
 def _complete_pdb(text: str, source: str = "PDB structure"):

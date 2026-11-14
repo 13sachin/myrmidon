@@ -40,3 +40,29 @@ def test_an_unknown_box_is_disclosed_without_asserting_its_shape():
     findings = system_requirements("qmmm", {"box_shape": SystemFact(
         key="box_shape", value="unknown", rule="box", read=[], sha256="")})
     assert [(f.id, f.severity) for f in findings] == [("QMMM_BOX_UNKNOWN", "info")]
+
+
+def test_library_species_are_read_for_the_requested_family(tmp_path):
+    from myrmidon.engines.mimic.system import library_species
+
+    (tmp_path / "H_family.psp").write_text("species")
+    (tmp_path / "C_other.psp").write_text("another family")
+    (tmp_path / "N_family.psp").mkdir()
+    reading = library_species("family", {"CPMD_PP_LIBRARY_PATH": str(tmp_path)})
+    assert reading.elements == {"H"}
+
+
+def test_unconfigured_library_species_are_unknown():
+    from myrmidon.engines.mimic.system import library_species
+
+    assert library_species("family", {}).elements is None
+
+
+def test_unread_library_directory_retains_its_failure(tmp_path):
+    from myrmidon.engines.mimic.system import library_species
+
+    path = tmp_path / "missing"
+    reading = library_species("family", {"CPMD_PP_LIBRARY_PATH": str(path)})
+    assert reading.elements is None
+    assert reading.findings[0].id == "READER_DATA_UNREAD"
+    assert reading.findings[0].details["file"] == str(path)

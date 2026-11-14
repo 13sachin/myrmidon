@@ -23,6 +23,7 @@ from myrmidon.engines.mimic.cpmd_input import (
 )
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
+from myrmidon.knowledge.elements import ATOMIC_NUMBERS, ELEMENTS
 
 _ELEMENT = re.compile(r"[A-Z][a-z]?")
 _COORD = re.compile(r"^[-+]?\d*\.\d+([eE][-+]?\d+)?\s+[-+]?\d*\.\d+")
@@ -71,16 +72,6 @@ def qm_pseudopotentials(sections: dict[str, list[str]]) -> dict[str, str]:
     return out
 
 
-#: the elements by atomic number, to 86: an electron count's parity is the atoms'
-ELEMENTS = (
-    "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P",
-    "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu",
-    "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc",
-    "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La",
-    "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu",
-    "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At",
-    "Rn",
-)
 #: the transition metals and lanthanides with open d or f shells (group 12, d10, is closed):
 #: a region holding one has no spin state its electron count decides
 OPEN_SHELL = ({*ELEMENTS[20:29], *ELEMENTS[38:47], *ELEMENTS[56:79]}
@@ -124,7 +115,7 @@ def electron_count(sections: dict[str, list[str]], charge: int) -> int | None:
     counts = qm_elements(sections)
     if counts is None:
         return None
-    return sum((ELEMENTS.index(e) + 1) * n for e, n in counts.items()) - charge
+    return sum(ATOMIC_NUMBERS[e] * n for e, n in counts.items()) - charge
 
 
 def spin_state(sections: dict[str, list[str]], charge: int) -> tuple[int | None, str]:
@@ -162,7 +153,7 @@ def valence_electrons(sections: dict[str, list[str]], charge: int) -> int | None
         return None
     total = 0
     for element, n in counts.items():
-        z = ELEMENTS.index(element) + 1
+        z = ATOMIC_NUMBERS[element]
         total += (z - next(core for last, core in _MAIN_GROUP_CORES if z <= last)) * n
     return total - charge
 
@@ -238,3 +229,25 @@ def system_requirements(regime: str, facts: dict) -> list[Finding]:
                  "doc/manual/manual.tex#mimic-box"],
         needs=["structure"],
     )]
+
+
+def library_species(family: str, environ: Mapping[str, str] = os.environ):
+    """Installed species of a family; an unavailable directory is unknown."""
+    from myrmidon.engines.reading import Reading
+    from myrmidon.knowledge.applicability import LibrarySpecies
+
+    library = pp_library(environ)
+    if library is None:
+        return LibrarySpecies(elements=None, reason="No pseudopotential library is configured.")
+    if not family:
+        return LibrarySpecies(elements=None, path=str(library),
+                              reason="The method states no pseudopotential family.")
+    try:
+        files = {path.name for path in library.iterdir() if path.is_file()}
+    except OSError as exc:
+        reading = Reading(None)
+        reading.skip("pseudopotential library", str(library), str(exc))
+        return LibrarySpecies(elements=None, path=str(library), reason=str(exc),
+                              findings=reading.findings(str(library)))
+    return LibrarySpecies(elements={element for element in ELEMENTS
+                                    if f"{element}_{family}.psp" in files}, path=str(library))
