@@ -127,3 +127,23 @@ def test_unread_unused_switch_does_not_prevent_a_valid_restraint_plan():
         ["1", "invalid", "invalid", "invalid"]]
     result = restraint_plan(manifest, [("protein", {1, 2, 3}, {1, 2, 3, 4}, 1000)])
     assert (result.defines, result.why) == (["POSRES"], "")
+
+
+@pytest.fixture
+def unused_mass_check():
+    manifest = Manifest(n_atoms=1, templates={"LIG": [
+        TemplateAtom(name="C1", resname="LIG", resnr=1, charge=0)]}, components=[
+        Component(id="ligand", molecule="LIG", kind="ligand", index=1, start=1,
+                  atoms_per_copy=1)]).sealed()
+    text = ("[ moleculetype ]\nLIG 3\n[ atoms ]\n1 C 1 LIG C1 1 0 12.01\n"
+            "[ moleculetype ]\nDUMMY 1\n[ atoms ]\n1 X 1 DUM X 1 0 0\n"
+            "[ system ]\nx\n[ molecules ]\nLIG 1\n")
+    return preprocessed_check(text, manifest, set())
+
+
+def test_unknown_mass_of_an_unused_type_does_not_refuse_restraint_identity(unused_mass_check):
+    assert unused_mass_check[1] == []
+
+
+def test_unknown_mass_of_an_unused_type_remains_in_preprocessing_evidence(unused_mass_check):
+    assert [f["details"]["section"] for f in unused_mass_check[0]["unread"]] == ["atomic mass"]

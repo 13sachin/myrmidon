@@ -371,7 +371,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
             placed = placed_read.value
             charge = None if placed_read.unread else charge + sum(
                 sum(a["charge"] for a in placed.get(c.molecule, [])) for c in made.placed)
-        written += [(gro, "structure"), (top, "topology")]
+        written += [(gro, "structure"), (top, "topology"),
+                    *((path, "itp") for path in made.includes)]
         done.append("components")
         facts["components"] = [vars(c) for c in made.placed]
         facts["convention_unchecked"] = [c.molecule for c in made.placed

@@ -179,3 +179,9 @@ def test_a_component_whose_topology_states_the_force_fields_convention_is_checke
     (host / "lig" / "JZ4.top").write_text(JZ4_TOP.read_text())
     made = _assemble(host, _jz4(host, itp=host / "lig" / "JZ4.itp"))
     assert made.placed[0].convention_checked is True
+
+
+def test_assembly_names_every_generated_include(host):
+    made = _assemble(host, _jz4(host))
+    assert {p.name for p in made.includes} == {
+        "complex_atomtypes.itp", "JZ4.itp", "posre_JZ4.itp"}

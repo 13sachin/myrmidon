@@ -44,3 +44,11 @@ def test_a_ligand_named_in_the_list_of_components_is_assembled(ws_ctx, files):
         "structure": files["protein.gro"], "topology": files["protein.top"],
         "ligands": [{"structure": files["lig.gro"], "itp": files["lig.itp"]}]})
     assert (made.ok, made.system_profile["ligand_atoms"]) == (True, 22)
+
+
+def test_assembly_reports_generated_includes_as_artifacts(ws_ctx, files):
+    made = REGISTRY.call("complex_assemble", ws_ctx, {
+        "structure": files["protein.gro"], "topology": files["protein.top"],
+        "ligands": [{"structure": files["lig.gro"], "itp": files["lig.itp"]}]})
+    assert {Path(a.path).name for a in made.artifacts if a.role == "itp"} == {
+        "complex_atomtypes.itp", "JZ4.itp"}

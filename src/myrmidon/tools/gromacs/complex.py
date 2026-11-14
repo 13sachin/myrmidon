@@ -59,7 +59,7 @@ class ComplexParams(BaseModel):
                                 "ligand_structure": "structure", "ligand_itp": "itp",
                                 "ligand_restraints": "position_restraints"},
                       produces=(Produces("structure", layout_of=new_atoms),
-                                Produces("topology"))),
+                                Produces("topology"), Produces("itp"))),
 )
 def complex_assemble(ctx: ToolContext, params: ComplexParams) -> Observation:
     protein_gro = resolve_in_ws(ctx, params.structure)
@@ -107,7 +107,8 @@ def complex_assemble(ctx: ToolContext, params: ComplexParams) -> Observation:
         + "".join(f"; {c.restrained} {c.molecule} atoms restrained under -D{c.define}"
                   if c.define else f"; {c.molecule} unrestrained" for c in made.placed),
         artifacts=[ArtifactRef.from_path(made.gro, "structure", root=root),
-                   ArtifactRef.from_path(made.top, "topology", root=root)],
+                   ArtifactRef.from_path(made.top, "topology", root=root),
+                   *(ArtifactRef.from_path(path, "itp", root=root) for path in made.includes)],
         n_atoms=n_atoms,
         box_nm=box_nm,
         net_charge=made.net_charge,

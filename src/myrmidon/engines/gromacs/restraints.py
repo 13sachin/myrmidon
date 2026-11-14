@@ -328,7 +328,9 @@ def preprocessed_check(text: str, manifest: Manifest, restrained: set[int] | Non
     reading = read_templates(text)
     templates = reading.value
     record["unread"] = [f.model_dump(mode="json") for f in reading.findings("preprocessed")]
-    refused += [f.message for f in reading.findings("preprocessed")]
+    # Mass-to-element uncertainty does not invalidate atom names, charges or restraint rows.
+    refused += [u.finding("preprocessed").message for u in reading.unread
+                if u.section != "atomic mass"]
     names = {m: [a.name for a in t] for m, t in templates.items()}
     if seq != want or any(names.get(m) != [a.name for a in manifest.templates.get(m, [])]
                           for m in set(want)):

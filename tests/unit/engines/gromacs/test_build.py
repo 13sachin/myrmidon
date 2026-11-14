@@ -380,3 +380,14 @@ def test_a_solute_alone_is_built_in_the_force_field(ws_ctx, engine, build_inputs
     assert engine.argv('gromacs', 'pdb2gmx') == []
     assert result.components[0]['molecule'] == 'ACT'
     assert result.forcefield == 'amber03'
+
+
+def test_component_build_reports_generated_includes(ws_ctx, engine, build_inputs, monkeypatch):
+    from myrmidon.engines.gromacs import build
+    from myrmidon.tools.system import BuildParams, ComponentIn
+
+    monkeypatch.setattr(build, 'system_manifest', lambda *a, **kw: None)
+    component = ComponentIn(structure=build_inputs['structure'], itp='01_input/acetone.itp')
+    result = build.build_system(ws_ctx, BuildParams(
+        ligands=[component], forcefield='amber03', water=None, solvate=False, neutralize=False))
+    assert {Path(a.path).name for a in result.artifacts if a.role == "itp"} == {"ACT.itp"}

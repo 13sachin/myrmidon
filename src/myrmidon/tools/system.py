@@ -159,7 +159,9 @@ class BuildParams(BaseModel):
                       reads={"atom_mapping": "data"},
                       produces=(Produces("structure", layout_of=lambda p: (
                           ("mapped", "atom_mapping") if p.get("rebox_from") else "new")),
-                                Produces("topology"), Produces("index"))),
+                                Produces("topology"), Produces("index"),
+                                Produces(kind_of=lambda ctx, p: "itp" if p.get("ligands")
+                                         else None))),
 )
 def system_build(ctx: ToolContext, params: BuildParams) -> Observation:
     if params.rebox_from and params.topology is None:

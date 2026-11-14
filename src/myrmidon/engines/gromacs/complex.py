@@ -62,6 +62,7 @@ class Assembly:
     n_atoms: int
     net_charge: float | None
     unresolved: list[str] = field(default_factory=list)
+    includes: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -334,4 +335,8 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     layout = molecule_layout(written)
     net = (round(sum(n * charges[m] for m, n, _ in layout), 4)
            if all(m in charges for m, _, _ in layout) else None)
-    return Assembly(gro, top, placed, host_atoms, len(merged), net, unresolved)
+    includes = [stage / path for _, molecule, restraints, _ in blocks
+                for path in (molecule, restraints) if path]
+    if types_itp:
+        includes.append(stage / types_itp)
+    return Assembly(gro, top, placed, host_atoms, len(merged), net, unresolved, includes)
