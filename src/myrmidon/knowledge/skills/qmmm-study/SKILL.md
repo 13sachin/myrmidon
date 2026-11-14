@@ -51,11 +51,12 @@ different system.
    validation limits and estimate against the ceiling. Approval is the researcher's:
    `/approve` in Hermes, the dialog in Pi, or `myrmidon approve` at a terminal. Explain
    what will run and end the turn.
-5. After approval, `stage_prepare` and `stage_run` carry out each stage. Preparation
-   generates the partition and pseudopotential table from the stage's region and method,
-   derives the stage index, and compiles the inputs on the predecessor's collected
-   coordinates. Review the returned partition and findings. Use `job_status` and
-   `run_diagnose` to inspect completion, wavefunction convergence and run findings.
+5. After approval, `stage_prepare` and `stage_run` carry out each stage. For a
+   component-defined region needing partitioning, preparation generates the partition
+   and pseudopotential table from the stage's method. It preserves expert partitions,
+   derives the stage index, and resolves coordinates or restart inputs from the system
+   and preceding stages. Review the returned partition and findings. Use `job_status`
+   and `run_diagnose` to inspect completion, wavefunction convergence and run findings.
 6. `observable_measure` reads the mandate's deliverables. Use the NVE diagnostic and
    heating measurements to judge whether proceeding is supported. Changed stage lengths
    or methods require a revised mandate and approval.
