@@ -389,6 +389,11 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
     return out
 
 
+def spin_multiplicity(stated: int | None) -> int:
+    """The stated spin multiplicity, or the closed-shell default for rendering."""
+    return stated if stated is not None else 1
+
+
 def derived(stage: dict, mandate: Mandate, step_ps: float | None,
             facts: dict[str, SystemFact] | None = None) -> dict[str, Any]:
     """The quantities a template reads that the stage implies rather than states; the
@@ -425,7 +430,7 @@ def derived(stage: dict, mandate: Mandate, step_ps: float | None,
     out["geometry"] = "membrane" if membrane else "bulk"
     out["pressure_axes"] = 2 if membrane else 1  # in the plane, along the normal
     region = stage.get("qm_region") or {}
-    out["open_shell"] = bool(region) and (region.get("multiplicity") or 1) > 1
+    out["open_shell"] = bool(region) and spin_multiplicity(region.get("multiplicity")) > 1
     out["temperature_k"] = ramp.get("to_k") if ramp is not None else temp
     out["ramp_start_k"] = ramp.get("start_k") if ramp is not None else None
     out["temperature_ramp"] = (

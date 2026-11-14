@@ -16,6 +16,8 @@ sources:
 - kind: engine_manual
   text: GROMACS force-field ions.itp molecule names (amber*, charmm*, oplsaa).
   locator: https://manual.gromacs.org/2021.6/reference-manual/topologies/force-field-organization.html
+# Common deposited-water residue names (wwPDB) and GROMACS water molecule names.
+water: [HOH, WAT, SOL, DOD, TIP3, TIP3P, TIP4P, TIP4PEW, TIP5P, SPC, SPCE, T3P]
 membrane: [POPC, POPE, POPG, POPS, POPA, DPPC, DPPE, DMPC, DMPE, DOPC, DOPE, DOPS, DLPC,
   DSPC, DSPE, SDPC, PSM, SSM, CHL1, CHOL, CHL, PLPC, SOPC, DYPC, DYPE, POP2, PIP2, LPPC,
   # Amber Lipid21 builds a lipid from a head and two tails, each its own residue

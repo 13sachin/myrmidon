@@ -51,13 +51,15 @@ def test_unread_boundary_metadata_does_not_assert_an_electron_count(tmp_path, te
     stage = SimpleNamespace(qm_region=SimpleNamespace(charge=0, multiplicity=1))
     rendered = _stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": source}))
     assert rendered.sidecar["electrons"] is None
+    assert rendered.sidecar["electrons_all"] is None
     view = model_view(Observation(ok=True, summary="rendered", findings=rendered.findings))
     unread = [f for f in view["findings"] if f["id"] == "READER_DATA_UNREAD"]
     assert unread[0]["details"]["file"] == str(side)
     assert unread[0]["details"]["first_row"] == text
     side.write_text('{"boundary_atoms": []}')
     known = _stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": source}))
-    assert known.sidecar["electrons"] == 6
+    assert known.sidecar["electrons"] == 4
+    assert known.sidecar["electrons_all"] == 6
 
 
 def test_absent_boundary_metadata_and_explicit_empty_selection_are_readable(tmp_path):

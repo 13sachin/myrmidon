@@ -13,16 +13,13 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.structure import WATER_RESNAMES, PdbAtom
+from myrmidon.engines.structure import PdbAtom
+from myrmidon.knowledge.residues import water_names
 
 
 def artifact(ctx: ToolContext, path: Path, role: str) -> ArtifactRef:
     return ArtifactRef.from_path(path, role, root=ctx.workspace.root)
 
-
-#: residue names that mean "this is already solvent". GROMACS' own water models plus the
-#: two spellings the PDB uses.
-SOLVENT_RESIDUES = frozenset({"SOL", "WAT", "HOH", "TIP3", "TIP3P", "SPC", "SPCE", "T3P"})
 
 #: water molecules per nm³ above which a box is solvated: bulk water holds about 33, and a
 #: handful of crystal waters kept in a fresh box well under 1
@@ -40,7 +37,7 @@ def count_solvent_residues(structure: Path) -> tuple[int, str]:
         if len(line) < 10:
             continue
         residue = line[5:10].strip().upper()
-        if residue in SOLVENT_RESIDUES:
+        if residue in water_names():
             name = residue
             seen.add(line[:10])
     return len(seen), name
@@ -230,14 +227,14 @@ class Pdb2gmxAnswers:
         self.atom_segments = []
         previous = None
         for atom in self.atoms:
-            identity = (atom.chain, atom.segment, atom.resname in WATER_RESNAMES)
+            identity = (atom.chain, atom.segment, atom.resname in water_names())
             if identity != previous:
                 self.segments.append([])
                 previous = identity
             self.segments[-1].append(atom)
             self.atom_segments.append(len(self.segments) - 1)
         self.chemical_segments = [i for i, atoms in enumerate(self.segments)
-                                  if any(a.resname not in WATER_RESNAMES for a in atoms)]
+                                  if any(a.resname not in water_names() for a in atoms)]
         self.groups = [[i] for i in range(len(self.segments))]
         self.merge_all_count = max(0, len(self.chemical_segments) - 1)
         self.group = self.groups[0] if self.groups else []
@@ -268,7 +265,7 @@ class Pdb2gmxAnswers:
                 for residue, chain, number, name in endpoints:
                     matches = [i for i, a in enumerate(self.atoms) if a.serial == int(number)
                                and (a.chain == chain.strip()
-                                    or (not chain.strip() and a.resname in WATER_RESNAMES))
+                                    or (not chain.strip() and a.resname in water_names()))
                                and a.name == name
                                and f"{a.resname}{a.resseq}" == residue]
                     if len(matches) != 1:

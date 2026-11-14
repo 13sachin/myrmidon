@@ -20,6 +20,7 @@ from pathlib import Path
 
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
+from myrmidon.knowledge.stage import spin_multiplicity
 
 PREPARED_FILENAME = "prepared.json"
 #: what a scan's collection says of each frame, beside the frames' directories
@@ -239,7 +240,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
         "atomtypes_map": selection.params.get("atomtypes_map", {}) if selection else {},
         "qm_group": selection.params.get("qm_group", "QMatoms") if selection else "QMatoms",
         "quit_cmd": ctx.config.mimicpy_quit_cmd,
-        "charge": region.charge, "multiplicity": region.multiplicity or 1}
+        "charge": region.charge, "multiplicity": spin_multiplicity(region.multiplicity)}
     driver["selections"] = [c for c in driver["selections"] if c.strip()]
     params_file = run_dir / "frames_params.json"
     params_file.write_text(json.dumps(driver, indent=1) + "\n")

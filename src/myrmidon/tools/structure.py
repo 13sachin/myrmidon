@@ -21,7 +21,6 @@ from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.registry import adapter_with
 from myrmidon.engines.structure import (
-    WATER_RESNAMES,
     apply_mutations,
     beyond_pdb_format,
     build_missing_atoms,
@@ -41,6 +40,7 @@ from myrmidon.engines.structure import (
     write_component,
     write_instances,
 )
+from myrmidon.knowledge.residues import water_names
 from myrmidon.knowledge.structures import ccd_facts
 
 _NO_GEMMI = "reading mmCIF needs gemmi (pip install 'myrmidon[structure]')"
@@ -130,7 +130,7 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
                        source=f"rcsb:{pdb_id}", artifacts=fetched)
     profile, _ = inspect_pdb_atoms(atoms, deposit=deposit)
     chains = sorted({a.chain for a in atoms})
-    hets = sorted({a.resname for a in atoms if a.record == "HETATM"} - WATER_RESNAMES)
+    hets = sorted({a.resname for a in atoms if a.record == "HETATM"} - water_names())
     return Observation(
         ok=True,
         summary=f"Fetched {pdb_id.upper()}: {len(atoms)} atoms, chains {chains}, non-water "

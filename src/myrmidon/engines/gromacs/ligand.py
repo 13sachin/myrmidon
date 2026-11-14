@@ -760,8 +760,10 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     define = f"POSRES_{name.upper()}"
     fc = facts["restraint_fc"]
     basis = facts.get("basis")
+    from myrmidon.knowledge.stage import spin_multiplicity
+
     base = dict(molecule=name, n_atoms=len(atoms), hydrogens_added=added, net_charge=total,
-                multiplicity=facts.get("multiplicity", 1),
+                multiplicity=spin_multiplicity(facts.get("multiplicity")),
                 charge_keywords=facts.get("charge_keywords"),
                 charge_method=method, atom_types=facts["atom_types"], atomtypes=atomtypes,
                 sqm_completed=completed, restrained_atoms=len(restrained),

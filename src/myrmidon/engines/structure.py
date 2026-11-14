@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import MyrmidonError
+from myrmidon.knowledge.residues import water_names
 
 
 class PdbAtom(BaseModel):
@@ -432,7 +433,7 @@ def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
     """Each ligand copy's atoms: the one copy ``one`` names (residue name, chain, number),
     then every copy of each of ``names`` in the kept chains; or (summary, finding) when one
     is not there or ``one`` names several."""
-    hets = sorted({a.resname for a in atoms if a.record == "HETATM"} - WATER_RESNAMES)
+    hets = sorted({a.resname for a in atoms if a.record == "HETATM"} - water_names())
 
     def absent(name: str, param: str) -> tuple[str, Finding]:
         return (f"no residue {name}", selection_finding(
@@ -634,7 +635,7 @@ def discarded_chain_findings(atoms: list[PdbAtom], kept: list[PdbAtom]) -> list[
     for atom in atoms:
         key = (atom.residue, atom.resname)
         if (atom.record == "HETATM" and key not in retained
-                and atom.resname not in WATER_RESNAMES | METAL_RESNAMES):
+                and atom.resname not in water_names() | METAL_RESNAMES):
             discarded.setdefault(key, []).append(atom)
     findings = []
     for group in discarded.values():
@@ -871,7 +872,6 @@ def atom_count(path) -> Reading[int | None]:
 METAL_RESNAMES = frozenset({
     "ZN", "MG", "FE", "FE2", "CA", "MN", "CU", "CU1", "CO", "NI", "NA", "K", "CD", "HG",
 })
-WATER_RESNAMES = frozenset({"HOH", "WAT", "SOL", "DOD", "TIP3", "T3P"})
 
 
 class SystemProfile(BaseModel):
@@ -986,7 +986,7 @@ def inspect_pdb_atoms(
             if is_metal and a.residue not in seen_metals:
                 seen_metals.add(a.residue)
                 metals.append(f"{a.chain}:{a.resname}{a.resseq}{a.icode}")
-            elif a.resname in WATER_RESNAMES:
+            elif a.resname in water_names():
                 water_coords.append(a.xyz)
 
     lig_list = ligand_atoms or (

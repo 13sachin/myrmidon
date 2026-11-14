@@ -46,3 +46,9 @@ def solvent_template(water: str) -> str:
     """The solvent coordinate file a box is filled with for this water model."""
     table = yaml.safe_load(FILE.read_text()).get("solvent_templates", {})
     return table.get(water.lower(), table.get("three_site", "spc216.gro"))
+
+
+@cache
+def water_names() -> frozenset[str]:
+    """Water residue and molecule names used by deposited structures and force fields."""
+    return frozenset(name.upper() for name in yaml.safe_load(FILE.read_text()).get("water", []))

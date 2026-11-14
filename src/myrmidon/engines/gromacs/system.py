@@ -22,6 +22,7 @@ from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, itp_rows, molecule_layout
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
+from myrmidon.knowledge.residues import water_names
 
 #: what a GROMACS system is: its coordinates, its topology and the molecule files it
 #: includes, its atom groups; and where a run continues from, its checkpoint
@@ -30,9 +31,6 @@ declare_identity("structure", "topology", "itp", "index", "checkpoint")
 _FF_INCLUDE = re.compile(r'^\s*#include\s+"([^"/]+)\.ff/forcefield\.itp"', re.M)
 _DIRECTIVE = re.compile(r"^\s*#\s*(ifdef|ifndef|else|endif)\b\s*(\S*)")
 _SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
-#: moleculetype names GROMACS's water models use
-WATER = {"SOL", "WAT", "HOH", "TIP3", "TIP3P", "TIP4P", "TIP4PEW", "TIP5P", "SPC", "SPCE",
-         "T3P"}
 
 
 def _hash(*paths: Path) -> str:
@@ -151,7 +149,7 @@ def restraint_defines(top: Path, search_dirs: list[Path]) -> SystemFact:
 def _solvent(molecule: str | None, sizes: dict[str, int]) -> bool:
     """Water, or an ion: a one-atom molecule, or a force field's ion file."""
     name = (molecule or "").upper()
-    return name in WATER or name == "IONS" or sizes.get(molecule or "", 2) <= 1
+    return name in water_names() or name == "IONS" or sizes.get(molecule or "", 2) <= 1
 
 
 def _protein_residues(residuetypes: Path | None) -> set[str]:
@@ -374,7 +372,7 @@ def molecule_kinds(text: str, residuetypes: Path | None = None) -> dict[str, str
         elif (residues and residues <= {"DNA", "RNA"}) or mol.upper().startswith(
                 ("DNA", "RNA")):
             kinds[mol] = "nucleic"
-        elif mol.upper() in WATER or residues == {"Water"}:
+        elif mol.upper() in water_names() or residues == {"Water"}:
             kinds[mol] = "solvent"
         elif named == {"ions"} or residues == {"Ion"} or (size == 1):
             kinds[mol] = "ions"

@@ -74,24 +74,27 @@ def _stage_text(request: StageRender) -> StageText:
     """A stage's run input: its purpose and method on the system the QM selection made once,
     with the stage's charge and spin; the template alone while no selection has run."""
     from myrmidon.engines.file_origin import cpmd_values
+    from myrmidon.knowledge.stage import spin_multiplicity
 
     stated = cpmd_input.render_cpmd_from_values(request.values, request.header)
     region = request.stage.qm_region
     system_input = request.system.get("cpmd_input")
     if system_input is None or region is None:
         return StageText(stated)
-    charge, multiplicity = region.charge, region.multiplicity or 1
+    charge, multiplicity = region.charge, spin_multiplicity(region.multiplicity)
     sections = cpmd_input.apply_method(cpmd_input.parse_cpmd(system_input.read_text()),
                                        cpmd_input.parse_cpmd(stated))
     sections = cpmd_input.set_spin(sections, charge, multiplicity)
     bound = _boundary_atoms(system_input)
-    electrons = (system.electron_count(sections, charge) if bound.value is False else None)
+    electrons = (system.valence_electrons(sections, charge) if bound.value is False else None)
+    total = (system.electron_count(sections, charge) if bound.value is False else None)
     findings = bound.findings(str(system_input.with_name(
-        system_input.name + ".myrmidon.json"))) + qm_region.region_findings(electrons, multiplicity)
+        system_input.name + ".myrmidon.json"))) + qm_region.region_findings(total, multiplicity)
     text = cpmd_input.render_cpmd(sections)
     held = {" ".join(k.upper().split()) for k in request.values}
     return StageText(text, findings=findings, sidecar={
         "charge": charge, "multiplicity": multiplicity, "electrons": electrons,
+        "electrons_all": total,
         "system_input": system_input.name,
         "system_keys": sorted(k for k in cpmd_values(text)
                               if " ".join(k.upper().split()) not in held)})
