@@ -164,8 +164,8 @@ def _answers(**overrides):
     return Pdb2gmxAnswers(atoms, **(choices | overrides))
 
 
-@pytest.mark.parametrize('chain', ['A', ''])
-def test_each_segment_of_a_repeated_chain_id_has_its_own_termini(chain):
+@pytest.mark.parametrize(('chain', 'header'), [('A', " 'A'"), ('', '')])
+def test_each_segment_of_a_repeated_chain_id_has_its_own_termini(chain, header):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
     from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
 
@@ -179,7 +179,7 @@ def test_each_segment_of_a_repeated_chain_id_has_its_own_termini(chain):
     reader = Pdb2gmxAnswers(atoms, termini={chain: {'start': 'NH3+', 'end': 'COO-'}})
     answers = []
     for group, start, end in [(1, 'LYS-1', 'GLY-2'), (2, 'ALA-5', 'TYR-6')]:
-        reader(f"Processing chain {group} '{chain or ' '}' (2 atoms, 2 residues)\n")
+        reader(f"Processing chain {group}{header} (2 atoms, 2 residues)\n")
         answers.append(reader(f'Select start terminus type for {start}\n 0: NH3+\n 1: None\n'))
         reader(f'Start terminus {start}: NH3+\n')
         answers.append(reader(f'Select end terminus type for {end}\n 0: COO-\n 1: None\n'))
@@ -203,6 +203,68 @@ def test_adjacent_segments_with_the_same_chain_id_can_be_merged(chain):
     assert reader(prompt) == 'y\n'
     reader('Merged chains into joint molecule definitions at 1 places.\n')
     assert reader.unapplied() == []
+
+
+@pytest.mark.parametrize('ignore_hydrogens', [False, True])
+def test_merge_endpoints_use_deposited_serials_after_hydrogen_filtering(ignore_hydrogens):
+    from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
+    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+
+    lines = [pdb_atom_line(9, 'H', 'GLY', 'A', 2, '', (0, 0, 0), 'H'),
+             pdb_atom_line(10, 'CA', 'GLY', 'A', 2, '', (0, 0, 0), 'C'), 'TER',
+             pdb_atom_line(20, 'CA', 'ALA', 'B', 5, '', (1, 0, 0), 'C'), 'TER']
+    atoms, _, _ = parse_pdb_atoms('\n'.join(lines)).value
+    reader = Pdb2gmxAnswers(atoms, merge_chains='all', ignore_hydrogens=ignore_hydrogens)
+    assert reader("Merge chain ending with residue GLY2 (chain id 'A', atom 10 CA) "
+                  "and chain starting with residue ALA5 (chain id 'B', atom 20 CA) "
+                  "into a single moleculetype (keeping termini)? [n/y]") == 'y\n'
+
+
+def test_blank_processing_headers_attribute_profile_reports_to_the_current_segment():
+    from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
+    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+
+    lines = [pdb_atom_line(1, 'CA', 'HIS', '', 4, '', (0, 0, 0), 'C'), 'TER',
+             pdb_atom_line(2, 'CA', 'HIS', '', 15, '', (1, 0, 0), 'C'), 'TER']
+    atoms, _, _ = parse_pdb_atoms('\n'.join(lines)).value
+    reader = Pdb2gmxAnswers(atoms)
+    text = 'Processing chain 2 (1 atoms, 1 residues)\nWill use HISD for residue 15\n'
+    reader(text)
+    read = reader.decisions(text)
+    assert read.value['tautomers'] == [':HIS15 [segment 2]: HISD']
+    assert read.unread == []
+
+
+@pytest.mark.parametrize('water_chain', ['W', 'A', ''])
+def test_water_blocks_are_processed_after_polymer_without_terminus_expectations(water_chain):
+    from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
+    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+
+    lines = [pdb_atom_line(1, 'CA', 'GLY', 'A', 1, '', (0, 0, 0), 'C'),
+             pdb_atom_line(2, 'OW', 'HOH', water_chain, 2, '', (1, 0, 0), 'O'),
+             pdb_atom_line(3, 'CA', 'GLY', 'B', 3, '', (2, 0, 0), 'C')]
+    atoms, _, _ = parse_pdb_atoms('\n'.join(lines)).value
+    reader = Pdb2gmxAnswers(atoms)
+    text = ("Processing chain 1 'A' (1 atoms, 1 residues)\n"
+            "Processing chain 2 'B' (1 atoms, 1 residues)\n"
+            "Processing chain 3 (1 atoms, 1 residues)\n")
+    assert reader(text) is None
+    assert [a.serial for i in reader.group for a in reader.segments[i]] == [2]
+    assert reader.unapplied() == []
+
+
+@pytest.mark.parametrize('printed_chain', ['W', ' '])
+def test_merge_all_does_not_merge_a_water_block_into_a_polymer(printed_chain):
+    from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
+    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+
+    lines = [pdb_atom_line(1, 'OW', 'HOH', 'W', 2, '', (0, 0, 0), 'O'),
+             pdb_atom_line(2, 'CA', 'GLY', 'B', 3, '', (1, 0, 0), 'C')]
+    atoms, _, _ = parse_pdb_atoms('\n'.join(lines)).value
+    reader = Pdb2gmxAnswers(atoms, merge_chains='all')
+    assert reader(f"Merge chain ending with residue HOH2 (chain id '{printed_chain}', atom 1 OW) "
+                  "and chain starting with residue GLY3 (chain id 'B', atom 2 CA) "
+                  "into a single moleculetype (keeping termini)? [n/y]") == 'n\n'
 
 
 @pytest.mark.parametrize('chunk_size', [1, 19, 65536])

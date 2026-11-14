@@ -72,7 +72,7 @@ def water_density(structure: Path) -> Reading[tuple[int, str, float | None]]:
     return read
 
 
-_CHAIN = re.compile(r"Processing chain \d+ '(\S*)'")
+_PROCESSING = re.compile(r"Processing chain (\d+)(?: '([^']*)')? \(")
 _HIS = re.compile(r"Will use (\S+) for residue (\d+)")
 _SS = re.compile(r"Linking (\w+)-(\d+) \S+ and (\w+)-(\d+) \S+")
 _TERMINUS = re.compile(r"Identified residue (\S+) as a (starting|ending) terminus")
@@ -97,8 +97,8 @@ def pdb2gmx_decisions(text: str) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {"tautomers": [], "disulfides": [], "termini": []}
     chain = ""
     for line in text.splitlines():
-        if m := _CHAIN.search(line):
-            chain = f"{m.group(1)}:" if m.group(1) else ""
+        if m := _PROCESSING.search(line):
+            chain = f"{m[2].strip()}:" if m[2] and m[2].strip() else ""
         elif m := _HIS.search(line):
             out["tautomers"].append(f"{chain}HIS{m.group(2)}: {m.group(1)}")
         elif m := _TERMINUS.search(line):
@@ -198,7 +198,7 @@ def disulfide_evidence(pairs: list[tuple[PdbAtom, PdbAtom]], gro: Path, top: Pat
 
 _CHOICE_EVENT = re.compile(
     r"(?P<merge>Merge chain ending[^\n]+\[n/y\])"
-    r"|(?P<processing>Processing chain \d+ '[^']*'[^\n]*\n)"
+    r"|(?P<processing>Processing chain \d+(?: '[^']*')? \([^\n]*\n)"
     r"|(?P<link>Link \S+-\d+ \S+-\d+ and \S+-\d+ \S+-\d+ \(y/n\) \?)"
     r"|(?P<automatic>Linking \S+-\d+ \S+-\d+ and \S+-\d+ \S+-\d+\.\.\.\r?\n)"
     r"|(?P<menu>Select (?:start|end) terminus type for [^\n]+\n"
@@ -230,7 +230,7 @@ class Pdb2gmxAnswers:
         self.atom_segments = []
         previous = None
         for atom in self.atoms:
-            identity = (atom.chain, atom.segment)
+            identity = (atom.chain, atom.segment, atom.resname in WATER_RESNAMES)
             if identity != previous:
                 self.segments.append([])
                 previous = identity
@@ -238,8 +238,8 @@ class Pdb2gmxAnswers:
             self.atom_segments.append(len(self.segments) - 1)
         self.chemical_segments = [i for i, atoms in enumerate(self.segments)
                                   if any(a.resname not in WATER_RESNAMES for a in atoms)]
-        self.groups = [[i] for i in self.chemical_segments]
-        self.merge_all_count = max(0, len(self.groups) - 1)
+        self.groups = [[i] for i in range(len(self.segments))]
+        self.merge_all_count = max(0, len(self.chemical_segments) - 1)
         self.group = self.groups[0] if self.groups else []
         self.buffer = ""
         self.prompted: set[tuple[int, str]] = set()
@@ -260,25 +260,26 @@ class Pdb2gmxAnswers:
             event = match.lastgroup
             text = match.group()
             if event == "processing":
-                number, chain = re.search(r"Processing chain (\d+) '([^']*)'", text).groups()
-                index = int(number) - 1
-                self.group = self.groups[index] if 0 <= index < len(self.groups) else []
-                if not self.group or self.segments[self.group[0]][0].chain != chain.strip():
-                    raise Pdb2gmxPromptError(f"cannot resolve {text.strip()} in the input")
+                self.group = self._processing_group(text)
             elif event == "merge":
-                endpoints = re.findall(r"chain id '([^']*)', atom (\d+) ([^)]+)\)", text)
+                endpoints = re.findall(
+                    r"residue (\S+) \(chain id '([^']*)', atom (\d+) ([^)]+)\)", text)
                 indices = []
-                for chain, number, name in endpoints:
-                    index = int(number) - 1
-                    atom = self.atoms[index] if 0 <= index < len(self.atoms) else None
-                    if atom is None or atom.chain != chain.strip() or atom.name != name:
+                for residue, chain, number, name in endpoints:
+                    matches = [i for i, a in enumerate(self.atoms) if a.serial == int(number)
+                               and (a.chain == chain.strip()
+                                    or (not chain.strip() and a.resname in WATER_RESNAMES))
+                               and a.name == name
+                               and f"{a.resname}{a.resseq}" == residue]
+                    if len(matches) != 1:
                         raise Pdb2gmxPromptError(f"cannot resolve merge endpoint: {text}")
-                    indices.append(self.atom_segments[index])
+                    indices.append(self.atom_segments[matches[0]])
                 if len(indices) != 2 or indices[0] == indices[1]:
                     raise Pdb2gmxPromptError(f"cannot resolve distinct chemical segments: {text}")
                 left, right = indices
                 pair = frozenset(self.segments[i][0].chain for i in indices)
-                requested = (self.merge_chains == "all" or
+                requested = ((self.merge_chains == "all"
+                              and all(i in self.chemical_segments for i in indices)) or
                              (isinstance(self.merge_chains, list) and
                               pair in map(frozenset, self.merge_chains)))
                 answers.append("y\n" if requested else "n\n")
@@ -308,6 +309,19 @@ class Pdb2gmxAnswers:
             elif event == "unknown":
                 raise Pdb2gmxPromptError(f"no answer for {text.splitlines()[0]}")
         return "".join(answers) or None
+
+    def _processing_group(self, text: str) -> list[int]:
+        number, chain = _PROCESSING.search(text).groups()
+        # pdb2gmx puts all water blocks last and clears their printed chain identifiers.
+        ordered = sorted(self.groups, key=lambda g: g[0] not in self.chemical_segments)
+        index = int(number) - 1
+        group = ordered[index] if 0 <= index < len(ordered) else []
+        labels = {self.segments[group[0]][0].chain} if group else set()
+        if group and group[0] not in self.chemical_segments:
+            labels.add('')
+        if not group or (chain or '').strip() not in labels:
+            raise Pdb2gmxPromptError(f"cannot resolve {text.strip()} in the input")
+        return group
 
     def _terminus(self, text: str) -> str:
         side, residue = re.match(r"Select (start|end) terminus type for (\S+)", text).groups()
@@ -380,9 +394,8 @@ class Pdb2gmxAnswers:
                 read.value['disulfides'].append(' / '.join(self._label(a) for a in pair))
         group = []
         for line in text.splitlines():
-            if processing := re.search(r"Processing chain (\d+) '[^']*'", line):
-                index = int(processing[1]) - 1
-                group = self.groups[index] if 0 <= index < len(self.groups) else []
+            if _PROCESSING.search(line):
+                group = self._processing_group(line)
             elif his := _HIS.search(line):
                 candidates = {(i, a.residue): a for i in group for a in self.segments[i]
                               if a.resseq == int(his[2]) and a.resname.startswith('HIS')}
