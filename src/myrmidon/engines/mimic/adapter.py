@@ -39,11 +39,23 @@ def _system_facts(files: Mapping[str, Path], _data_dir: Path | None,
 
 def _input_findings(ctx, named: str, path: Path, tpr: str | None) -> InputCheck | None:
     """A CPMD input's checks as a coupled run would read it, with the run input it pairs with."""
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import lineage
+    from myrmidon.core.mandate import read_mandate
+
     head = path.read_text(errors="replace")[:4000]
     if path.suffix.lower() != ".inp" and "&CPMD" not in head and "&MIMIC" not in head:
         return None
-    findings, checked = collect.coupled_findings(ctx, named, tpr or named, None, None)
-    return InputCheck("cpmd", "MiMiC", findings, checked)
+    mandate = read_mandate(ctx.workspace)
+    stage_name = lineage(ctx.workspace).stage_of(ctx.workspace.relpath(path), sha256_file(path))
+    stage = mandate.method.stage(stage_name) if mandate and stage_name else None
+    inputs, input_findings = {}, []
+    if stage is not None:
+        inputs, input_findings = collect.stage_inputs(
+            ctx, mandate, stage, {"cpmd_input": named}, False)
+    findings, checked = collect.coupled_findings(
+        ctx, named, tpr or named, inputs.get("restart"), inputs.get("geometry"))
+    return InputCheck("cpmd", "MiMiC", [*input_findings, *findings], checked)
 
 
 def _run_log(record) -> Path | None:

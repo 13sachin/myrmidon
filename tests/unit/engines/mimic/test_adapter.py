@@ -95,3 +95,60 @@ def test_the_element_guess_check_is_declared_with_its_sources():
     check = next(check for check in ADAPTER.checks if check.id == "QM_ELEMENT_GUESS_DIFFERS")
     assert check.sources
     assert not check.stops
+
+
+@pytest.fixture
+def restarting_input(ws_ctx, monkeypatch):
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    inp = ws.root / "next.inp"
+    inp.write_text("&CPMD\n RESTART WAVEFUNCTION\n&END\n&MIMIC\n PATHS\n 1\n .\n"
+                   "&END\n&SYSTEM\n CHARGE\n 0\n MULTIPLICITY\n 1\n&END\n")
+    restart = ws.root / "previous.restart"
+    restart.write_text("recorded wavefunction")
+    tpr = ws.root / "next.tpr"
+    tpr.write_text("compiled input")
+    ws.ledger.append(ProvenanceEvent(tool="inputset_apply",
+        knowledge_refs=["inputset:dynamics@v1", "stage:next"],
+        outputs=[ArtifactRef.from_path(inp, "cpmd_input", root=ws.root)]))
+    submitted = ProvenanceEvent(tool="stage_run", knowledge_refs=["stage:previous"])
+    ws.ledger.append(submitted)
+    ws.ledger.append(ProvenanceEvent(tool="job_status",
+        knowledge_refs=[f"collects:{submitted.event_id}"],
+        outputs=[ArtifactRef.from_path(restart, "restart", root=ws.root)]))
+    stage = SimpleNamespace(name="next", kind="dynamics", scan=None)
+    mandate = SimpleNamespace(system=SimpleNamespace(files=[]), method=SimpleNamespace(
+        stage=lambda name: stage, starts_from=lambda stage: SimpleNamespace(name="previous")))
+    monkeypatch.setattr(mandates, "read_mandate", lambda ws: mandate)
+    return inp, tpr, restart
+
+
+def test_input_check_resolves_the_recorded_predecessors_restart(ws_ctx, restarting_input):
+    inp, tpr, _ = restarting_input
+    checked = ADAPTER.input_findings(ws_ctx, inp.name, inp, tpr.name)
+    assert "CPMD_RESTART_FILE_MISSING" not in {f.id for f in checked.findings}
+
+
+def test_input_check_refuses_a_resolved_restart_missing_on_disk(ws_ctx, restarting_input):
+    inp, tpr, restart = restarting_input
+    restart.unlink()
+    checked = ADAPTER.input_findings(ws_ctx, inp.name, inp, tpr.name)
+    assert "INPUT_MISSING_RESTART" in {f.id for f in checked.findings}
+
+
+def test_input_check_refuses_a_resolved_restart_with_changed_bytes(ws_ctx, restarting_input):
+    inp, tpr, restart = restarting_input
+    restart.write_text("different wavefunction")
+    checked = ADAPTER.input_findings(ws_ctx, inp.name, inp, tpr.name)
+    assert "RESTART_NOT_AS_RECORDED" in {f.id for f in checked.findings}
+
+
+def test_unrecorded_input_does_not_borrow_a_stages_restart(ws_ctx, restarting_input):
+    inp, tpr, _ = restarting_input
+    other = inp.with_name("unrecorded.inp")
+    other.write_text(inp.read_text() + "\n")
+    checked = ADAPTER.input_findings(ws_ctx, other.name, other, tpr.name)
+    assert "CPMD_RESTART_FILE_MISSING" in {f.id for f in checked.findings}
