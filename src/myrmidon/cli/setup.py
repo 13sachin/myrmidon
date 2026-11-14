@@ -31,10 +31,22 @@ def serve(
     unattended: bool = typer.Option(False, "--unattended", help="no human sees the calls: "
                                     "the researcher's findings are refused"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
+    delivery_limit: int | None = typer.Option(
+        None, '--delivery-limit', min=1, help='measured maximum size of a client tool result'),
+    delivery_unit: str = typer.Option(
+        '', '--delivery-unit', help='unit of the measured result limit: bytes or characters'),
 ) -> None:
     """Run the MCP server on stdio: every tool this machine's engines support. Sources
     config.env_script first, so the client that launches it need not have (register it
     with `myrmidon mcp install`)."""
+    from myrmidon.core.observation import DeliveryBudget
+
+    if (delivery_limit is None) != (delivery_unit == ''):
+        raise typer.BadParameter('--delivery-limit and --delivery-unit must be supplied together')
+    if delivery_unit and delivery_unit not in {'bytes', 'characters'}:
+        raise typer.BadParameter('--delivery-unit must be bytes or characters')
+    delivery_budget = (DeliveryBudget(limit=delivery_limit, unit=delivery_unit)
+                       if delivery_limit is not None else None)
     if check:
         from myrmidon.core.envscript import EnvScriptStatus
         from myrmidon.server.mcp_server import build_context
@@ -58,7 +70,8 @@ def serve(
     from myrmidon.server.mcp_server import build_context, build_server
 
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
-    build_server(ctx=ctx, workspace=Path(workspace) if workspace else None).run()
+    build_server(ctx=ctx, workspace=Path(workspace) if workspace else None,
+                 delivery_budget=delivery_budget).run()
 
 
 @app.command(rich_help_panel=PANEL_SETUP)

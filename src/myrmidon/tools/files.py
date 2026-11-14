@@ -84,6 +84,7 @@ class FileReadParams(BaseModel):
         "<study>/<path> in another study of the project; a directory "
         "lists what is in it, and an empty path lists the study")
     max_chars: int = Field(default=8000, ge=1, le=100_000)
+    offset: int = Field(default=0, ge=0, description='character offset for the next page of a file')
 
 
 @tool(
@@ -122,11 +123,15 @@ def file_read(ctx: ToolContext, params: FileReadParams) -> Observation:
                       f"{_searched(ctx)})", "file_read on the directory that should hold it "
                       "lists what is there")
     text = target.read_text(errors="replace")
-    truncated = len(text) > params.max_chars
+    end = min(len(text), params.offset + params.max_chars)
+    page = text[params.offset:end]
+    truncated = params.offset > 0 or end < len(text)
     return Observation(
         ok=True,
         summary=(f"{target}{where}:\n" if where else "")
-        + ("[truncated]\n" if truncated else "") + text[: params.max_chars],
+        + ("[truncated]\n" if truncated else "") + page,
+        read_window={'offset': params.offset, 'returned_chars': len(page),
+                     'total_chars': len(text), 'next_offset': end, 'complete': end == len(text)},
         # a look at a file, like file_check: it consumes nothing and produces nothing,
         # so it is an observation and never a step of the study
         kind="observe",

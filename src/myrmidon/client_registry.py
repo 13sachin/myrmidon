@@ -39,6 +39,7 @@ class ClientDescriptor:
     project_config: Callable[[Path], Path] | None = None  # cwd -> the project-scope config
     entry_extra: Mapping[str, object] = field(default_factory=dict)  # keys the entry needs
     user_entry_extra: Mapping[str, object] = field(default_factory=dict)  # user scope only
+    server_args: tuple[str, ...] = ()  # client-specific server launch options
     guidance_prefix: str = ""     # written once when the guidance file is created
     binary: str | None = None     # None: the launcher cannot start it
     bin_env: str | None = None    # env var naming the binary, ahead of PATH
@@ -157,6 +158,8 @@ register(ClientDescriptor(
     # assume. Its per-request timeout defaults to 60 s, under `job_status`'s longest
     # wait (600 s), which would be cut off mid-wait
     entry_extra={"exposure": "direct", "timeout": 660},
+    # Measured MCP text boundary: 20480 UTF-8 bytes survive intact.
+    server_args=('--delivery-limit', '20480', '--delivery-unit', 'bytes'),
     binary="pi", bin_env="MYRMIDON_PI_BIN",
     install_hint=("Pi is not installed, or not on PATH. Install it "
                   "(https://pi.dev; `npm install -g @earendil-works/pi-coding-agent`), or "

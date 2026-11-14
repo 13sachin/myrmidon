@@ -68,7 +68,9 @@ def client_entry(desc: ClientDescriptor, name: str = SERVER_NAME,
     extra = dict(desc.entry_extra)
     if scope == "user":
         extra.update(desc.user_entry_extra)
-    return {**extra, **server_entry()}
+    entry = server_entry()
+    entry['args'] = [*entry['args'], *desc.server_args]
+    return {**extra, **entry}
 
 
 def config_path(desc: ClientDescriptor, scope: str, cwd: Path,

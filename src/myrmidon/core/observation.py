@@ -9,6 +9,7 @@ composes interpretation around them but is never their source.
 
 from __future__ import annotations
 
+import json
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -242,6 +243,88 @@ def model_view(obs: Observation) -> dict:
     if data:
         dump["data"] = data
     return _strip_empty(dump)
+
+
+class DeliveryBudget(BaseModel):
+    """A measured client limit, in its actual transport units."""
+
+    limit: int = Field(gt=0)
+    unit: Literal['bytes', 'characters']
+
+    def size(self, value: dict) -> int:
+        # MCP's dict-to-text conversion emits indented UTF-8 JSON.
+        text = json.dumps(value, ensure_ascii=False, indent=2)
+        return len(text.encode('utf-8')) if self.unit == 'bytes' else len(text)
+
+
+def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
+                  detail: dict | None = None) -> dict:
+    """Pure structural projection; the caller persists full evidence before shortening.
+
+    Without a measured limit the view is unchanged. An insufficient limit or absent
+    retrieval reference raises rather than claiming evidence can be recovered.
+    """
+    full = model_view(obs)
+    if budget is None:
+        return full
+    if detail is not None and (not detail.get('path') or not detail.get('sha256')):
+        raise ValueError('delivery requires a complete persisted detail reference')
+    candidate = ({**full, 'detail': {**detail, 'omitted_fields': []}} if detail else full)
+    if budget.size(candidate) <= budget.limit:
+        return candidate
+    if not detail or not detail.get('path') or not detail.get('sha256'):
+        raise ValueError('oversized observation requires a persisted detail reference')
+
+    groups: dict[tuple[str, str], dict] = {}
+    for finding in full.get('findings', []):
+        key = (finding['severity'], finding['id'])
+        if key not in groups:
+            groups[key] = {**finding, 'count': 0}
+        groups[key]['count'] += 1
+    ordered = sorted(groups.values(), key=lambda f: (
+        {'block': 0, 'warn': 1, 'info': 2}[f['severity']], f['id']))
+
+    def compact(value, width, items, *, tables=False, depth=0):
+        if isinstance(value, str):
+            return value if len(value) <= width else value[:width] + '… [detail omitted]'
+        if isinstance(value, list):
+            examples = [compact(v, width, items, tables=tables, depth=depth + 1)
+                        for v in value[:items]]
+            if tables and len(value) > items:
+                return {'count': len(value), 'examples': examples,
+                        'omitted_count': len(value) - items}
+            return examples
+        if isinstance(value, dict):
+            if depth > 8:
+                return {'omitted_keys': len(value)}
+            keys = list(value)[:max(16, items * 4)]
+            out = {k: compact(value[k], width, items, tables=tables, depth=depth + 1)
+                   for k in keys}
+            if len(keys) < len(value):
+                out['omitted_keys'] = len(value) - len(keys)
+            return out
+        return value
+
+    for width, items in [(512, 8), (256, 4), (128, 2), (64, 1)]:
+        view = {key: compact(value, width, items, tables=key == 'data')
+                for key, value in full.items() if key != 'findings'}
+        if 'error' in full:
+            view['error']['code'] = full['error']['code']
+        if ordered:
+            view['findings'] = [{**compact(f, width, items, tables=True),
+                                 'id': f['id'], 'severity': f['severity'], 'count': f['count']}
+                                for f in ordered[:items]]
+            view['finding_count'] = len(full['findings'])
+            view['finding_group_count'] = len(ordered)
+            view['omitted_finding_groups'] = max(0, len(ordered) - items)
+        if full.get('freshness', {}).get('jobs'):
+            view['job_count'] = len(full['freshness']['jobs'])
+        omitted = sorted(key for key in full if view.get(key) != full[key])
+        view['detail'] = {**detail, 'omitted_fields': omitted}
+        view['delivery_notice'] = 'Details abbreviated; full evidence is at the detail reference.'
+        if budget.size(view) <= budget.limit:
+            return view
+    raise ValueError('delivery budget cannot hold the critical evidence and detail reference')
 
 
 class RunProgress(BaseModel):

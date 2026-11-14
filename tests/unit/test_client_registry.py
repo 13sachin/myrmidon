@@ -17,6 +17,18 @@ from myrmidon.client_registry import get as client
 from myrmidon.server import install
 
 
+def test_pi_server_entry_supplies_its_measured_transport_limit():
+    from myrmidon.clients.hermes._harness import cli
+
+    entry = install.client_entry(client('pi'))
+    args = entry['args']
+    assert args[args.index('--delivery-limit') + 1] == '20480'
+    assert args[args.index('--delivery-unit') + 1] == 'bytes'
+    view = cli(entry, ['study', 'open'])
+    assert '--delivery-limit' not in view and view[-2:] == ['study', 'open']
+    assert '--delivery-limit' not in install.client_entry(client('hermes'))['args']
+
+
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
     """A Hermes profile of its own, under a home of its own, with no real endpoints."""
@@ -298,3 +310,74 @@ def test_hermes_resume_reference_is_retrievable_through_the_study_reader(
         assert artifact.path in retrieved.summary and artifact.sha256 in retrieved.summary
     assert responses[-1].freshness.generated_at in second
     assert responses[-1].freshness.last_event.event_id in second
+
+
+@pytest.mark.parametrize('reader_state', ['checked_empty', 'unavailable'])
+def test_hermes_captures_request_messages_separately_from_full_observations(
+        hermes_home, monkeypatch, tmp_path, reader_state):
+    install.install_hermes_plugin()
+    module = _load_installed_plugin(hermes_home / 'plugins' / 'myrmidon')
+    study = tmp_path / 'study'
+    study.mkdir()
+    monkeypatch.setattr(module, 'run', lambda *args, **kwargs:
+                        (0, f'study_position: {{}}\nparsed:\n  workspace  {study}', ''))
+    ctx = _Ctx()
+    module.register(ctx)
+    ctx.hooks['pre_llm_call'](session_id='s', turn_id='1')
+    messages = [{'role': 'tool', 'tool_call_id': 'call-1', 'content': json.dumps({
+        'ok': True, 'detail': {'path': 'observations/full.json', 'sha256': 'a' * 64},
+        'data': {'reader': {'state': reader_state, 'count': 0}},
+        'findings': ([{'id': 'UNREAD', 'message': 'last row unavailable'}]
+                     if reader_state == 'unavailable' else [])})}]
+    assert ctx.hooks['pre_api_request'](session_id='s', api_request_id='request-1',
+        request_messages=messages, request={'api_key': 'never-store-this'},
+        system_prompt='not part of tool delivery capture') is None
+    files = list((study / 'observations').glob('delivery-hermes-*.json'))
+    assert len(files) == 1
+    captured = json.loads(files[0].read_text())
+    assert captured['boundary'] == 'hermes.pre_api_request'
+    assert captured['request_messages'] == messages
+    visible = json.loads(captured['request_messages'][0]['content'])
+    assert visible['data']['reader']['state'] == reader_state
+    assert bool(visible['findings']) == (reader_state == 'unavailable')
+    assert captured['api_request_id'] == 'request-1'
+    assert 'never-store-this' not in files[0].read_text()
+    messages[0]['content'] = 'a later in-memory mutation'
+    assert json.loads(files[0].read_text()) == captured
+    # Hermes can rotate the session ID during compaction; the next captured request
+    # must still belong to this study and describe the observed compaction boundary.
+    ctx.hooks['post_compaction'](session_id='s-next', old_session_id='s', kind='summary',
+                               reason='threshold', before_tokens=30000, after_tokens=5000,
+                               messages_removed=20)
+    assert ctx.hooks['pre_api_request'](session_id='s-next', api_request_id='request-2',
+                                      request_messages=messages) is None
+    captures = [json.loads(path.read_text())
+                for path in (study / 'observations').glob('delivery-hermes-*.json')]
+    retry = next(item for item in captures if item['api_request_id'] == 'request-2')
+    assert retry['compaction']['messages_removed'] == 20
+    assert retry['compaction']['old_session_id'] == 's'
+    assert retry['compaction']['reason'] == 'threshold'
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_hermes_capture_follows_study_results_within_the_turn(hermes_home, tmp_path, wrapped):
+    install.install_hermes_plugin()
+    module = _load_installed_plugin(hermes_home / 'plugins' / 'myrmidon')
+    ctx = _Ctx()
+    module.register(ctx)
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    first.mkdir()
+    second.mkdir()
+    for tool, study in [('study_create', first), ('study_open', second)]:
+        result = {'ok': True, 'data': {'workspace': str(study)}}
+        if wrapped:
+            result = json.dumps({'result': json.dumps(result)})
+        ctx.hooks['post_tool_call'](session_id='s', tool_name=f'mcp__myrmidon__{tool}',
+                                    result=result)
+        ctx.hooks['pre_api_request'](session_id='s', request_messages=[{'role': 'tool'}])
+    assert len(list((first / 'observations').glob('delivery-*.json'))) == 1
+    assert len(list((second / 'observations').glob('delivery-*.json'))) == 1
+    ctx.hooks['post_tool_call'](session_id='s', tool_name='mcp__myrmidon__study_open',
+                                result='invalid or shortened response')
+    ctx.hooks['pre_api_request'](session_id='s', request_messages=[{'role': 'tool'}])
+    assert len(list((second / 'observations').glob('delivery-*.json'))) == 1

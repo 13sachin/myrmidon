@@ -1,0 +1,169 @@
+"""Shortened model results retain immutable, study-readable evidence."""
+
+import hashlib
+import json
+
+import pytest
+
+from myrmidon.core.observation import DeliveryBudget, Observation, model_view
+
+
+def test_shortened_result_is_retrievable_with_all_extras_in_a_fresh_context(ws_ctx):
+    from dataclasses import replace
+
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.server.delivery import prepare_delivery
+
+    obs = Observation(ok=True, summary='read input', provenance_id='ev-source',
+                      rows=['unique last evidence'] * 2000)
+    payload = prepare_delivery(obs, ws_ctx.workspace, DeliveryBudget(limit=4000, unit='bytes'))
+    ref = payload['detail']
+    path = ws_ctx.workspace.resolve(ref['path'])
+    assert path.is_relative_to(ws_ctx.workspace.root / 'observations')
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == ref['sha256']
+    assert ref['source_event'] == 'ev-source'
+    fresh = replace(ws_ctx, workspace=Workspace.open(ws_ctx.workspace.root))
+    read = REGISTRY.call('file_read', fresh, {'path': ref['path'], 'max_chars': 100_000})
+    assert read.ok and json.loads(read.summary) == model_view(obs)
+
+
+def test_unrecorded_deliveries_get_unique_ids_without_fabricating_events(ws_ctx):
+    from myrmidon.server.delivery import prepare_delivery
+
+    obs = Observation(ok=True, summary='unchanged poll', record=False, rows=['x' * 1000] * 20)
+    before = list(ws_ctx.workspace.ledger.events())
+    budget = DeliveryBudget(limit=4000, unit='bytes')
+    first = prepare_delivery(obs, ws_ctx.workspace, budget)['detail']
+    original = ws_ctx.workspace.resolve(first['path']).read_bytes()
+    second = prepare_delivery(obs, ws_ctx.workspace, budget)['detail']
+    assert first['delivery_id'] != second['delivery_id']
+    assert first['path'] != second['path']
+    assert not first.get('source_event') and not second.get('source_event')
+    assert ws_ctx.workspace.resolve(first['path']).read_bytes() == original
+    assert list(ws_ctx.workspace.ledger.events()) == before
+
+
+def test_detail_write_failure_keeps_result_and_makes_no_retrieval_claim(ws_ctx, monkeypatch):
+    from myrmidon.server import delivery
+
+    def fail(*args, **kwargs):
+        raise OSError('storage unavailable')
+    monkeypatch.setattr(delivery.os, 'link', fail)
+    obs = Observation(ok=False, summary='input unreadable', rows=['x' * 1000] * 20)
+    payload = delivery.prepare_delivery(obs, ws_ctx.workspace,
+                                       DeliveryBudget(limit=4000, unit='bytes'))
+    assert payload['ok'] is False and payload['data']['rows'] == obs.rows
+    assert 'detail' not in payload
+    assert payload['delivery_error']['code'] == 'OBSERVATION_DETAIL_WRITE_FAILED'
+    assert 'storage unavailable' in payload['delivery_error']['message']
+    assert not list((ws_ctx.workspace.root / 'observations').iterdir())
+
+
+def test_unbounded_delivery_writes_nothing_and_quiet_fields_do_not_spill(ws_ctx):
+    from myrmidon.server.delivery import prepare_delivery
+
+    obs = Observation(ok=True, summary='read', rows=['x' * 1000] * 20,
+                      private_value='not for delivery', quiet={'private_value'})
+    assert prepare_delivery(obs, ws_ctx.workspace, None) == model_view(obs)
+    assert not (ws_ctx.workspace.root / 'observations').exists()
+    payload = prepare_delivery(obs, ws_ctx.workspace, DeliveryBudget(limit=4000, unit='bytes'))
+    assert 'not for delivery' not in ws_ctx.workspace.resolve(payload['detail']['path']).read_text()
+
+
+def test_large_detail_can_be_recalled_in_bounded_pages(ws_ctx):
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server.delivery import prepare_delivery
+
+    obs = Observation(ok=True, summary='read', rows=['氧' * 1000] * 150)
+    payload = prepare_delivery(obs, ws_ctx.workspace, DeliveryBudget(limit=4000, unit='bytes'))
+    offset = 0
+    pieces = []
+    while True:
+        page = REGISTRY.call('file_read', ws_ctx, {'path': payload['detail']['path'],
+                                                  'max_chars': 50_000, 'offset': offset})
+        assert page.ok, page.summary
+        window = page.read_window
+        assert window['offset'] == offset and window['returned_chars'] <= 50_000
+        pieces.append(page.summary.removeprefix('[truncated]\n'))
+        if window['complete']:
+            break
+        assert window['next_offset'] > offset
+        offset = window['next_offset']
+    assert len(pieces) > 2
+    assert json.loads(''.join(pieces)) == model_view(obs)
+
+
+def test_mcp_applies_the_supplied_budget_and_delivers_a_readable_reference(ws_ctx):
+    import asyncio
+
+    from myrmidon.server.mcp_server import build_server
+
+    (ws_ctx.workspace.root / 'large.txt').write_text('input evidence ' * 4000)
+    server = build_server(ctx=ws_ctx, delivery_budget=DeliveryBudget(limit=20480, unit='bytes'))
+    result = asyncio.run(server.call_tool('file_read', {'path': 'large.txt', 'max_chars': 80_000}))
+    wire = result.content[0].text
+    assert len(wire.encode('utf-8')) <= 20480
+    payload = json.loads(wire)
+    ref = payload['detail']
+    stored = ws_ctx.workspace.resolve(ref['path']).read_bytes()
+    assert hashlib.sha256(stored).hexdigest() == ref['sha256']
+    assert json.loads(stored)['summary'] == 'input evidence ' * 4000
+    recalled = asyncio.run(server.call_tool('file_read', {'path': ref['path'], 'max_chars': 256}))
+    page = json.loads(recalled.content[0].text)
+    assert page['ok'] and page['data']['read_window']['returned_chars'] == 256
+    assert 'detail' not in page
+
+
+def test_inline_finding_has_a_durable_reference_for_later_compaction(ws_ctx):
+    from myrmidon.core.validation import Finding
+    from myrmidon.server.delivery import prepare_delivery
+
+    obs = Observation(ok=True, summary='read part of input', record=False,
+                      findings=[Finding(id='READER_DATA_UNREAD', message='row unavailable',
+                                        details={'file': 'system.itp', 'first_row': 'bad row'})])
+    payload = prepare_delivery(obs, ws_ctx.workspace, None)
+    assert payload['findings'] == model_view(obs)['findings']
+    reference = payload['detail']
+    assert reference['omitted_fields'] == []
+    assert not reference.get('source_event')
+    stored = ws_ctx.workspace.resolve(reference['path']).read_bytes()
+    assert hashlib.sha256(stored).hexdigest() == reference['sha256']
+    assert json.loads(stored) == model_view(obs)
+
+
+def test_adding_inline_reference_still_respects_a_supplied_budget(ws_ctx):
+    from myrmidon.core.validation import Finding
+    from myrmidon.server.delivery import prepare_delivery
+
+    obs = Observation(ok=True, summary='read', rows=['value'] * 100,
+                      findings=[Finding(id='UNREAD', message='row unavailable')])
+    budget = DeliveryBudget(limit=DeliveryBudget(limit=1, unit='bytes').size(model_view(obs)),
+                            unit='bytes')
+    payload = prepare_delivery(obs, ws_ctx.workspace, budget)
+    assert 'detail' in payload
+    assert budget.size(payload) <= budget.limit
+
+
+@pytest.mark.parametrize('state', ['checked_empty', 'unavailable'])
+def test_mcp_shortening_keeps_reader_availability_distinct(ws_ctx, monkeypatch, state):
+    import asyncio
+
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.core.validation import Finding
+    from myrmidon.server.mcp_server import build_server
+
+    findings = ([Finding(id='READER_UNAVAILABLE', message='reader could not inspect rows')]
+                if state == 'unavailable' else [])
+    obs = Observation(ok=True, summary='read input', findings=findings,
+                      reader={'state': state, 'count': 0}, rows=['large context'] * 8000)
+    monkeypatch.setattr(REGISTRY, 'call', lambda *a, **kw: obs)
+    server = build_server(ctx=ws_ctx, delivery_budget=DeliveryBudget(limit=20480, unit='bytes'))
+    result = asyncio.run(server.call_tool('file_read', {'path': 'input.txt'}))
+    wire = result.content[0].text
+    payload = json.loads(wire)
+    assert len(wire.encode('utf-8')) <= 20480
+    assert payload['data']['reader'] == {'state': state, 'count': 0}
+    assert bool(payload.get('findings')) == (state == 'unavailable')
+    full = json.loads(ws_ctx.workspace.resolve(payload['detail']['path']).read_text())
+    assert full == model_view(obs)

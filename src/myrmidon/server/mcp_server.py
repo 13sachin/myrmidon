@@ -20,7 +20,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
 from myrmidon.config import MyrmidonConfig
-from myrmidon.core.observation import model_view
+from myrmidon.core.observation import DeliveryBudget
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
 from myrmidon.engines.discovery import discover
 from myrmidon.execution.local import LocalBackend
@@ -74,7 +74,7 @@ def _lenient_type(annotation, metadata=()):
     return own
 
 
-def _make_handler(spec: ToolSpec, ctx: ToolContext):
+def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None = None):
     """A handler whose signature is the params model's fields, one keyword argument
     each, carrying the field's type, default and description; the SDK reads the
     signature to build the tool's input schema."""
@@ -87,7 +87,9 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext):
         # default is passed as left out, so a tool can tell what the call stated
         stated = {k: v for k, v in kwargs.items() if k not in defaults or v != defaults[k]}
         obs = REGISTRY.call(spec.name, ctx, stated)
-        return model_view(obs)
+        from myrmidon.server.delivery import prepare_delivery
+
+        return prepare_delivery(obs, ctx.workspace, delivery_budget)
 
     parameters = []
     for name, field in model.model_fields.items():
@@ -120,7 +122,8 @@ def approx_tokens(spec: ToolSpec) -> int:
 
 
 def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None = None,
-                 workspace: Path | None = None) -> MCPServer:
+                 workspace: Path | None = None,
+                 delivery_budget: DeliveryBudget | None = None) -> MCPServer:
     ctx = ctx or build_context(config)
     ctx.model_driven = True  # the server's calls are the client's model's
     if workspace is not None:
@@ -130,6 +133,6 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
     mcp = MCPServer("myrmidon")
     for spec in exposed_tools(ctx):
         mcp.add_tool(
-            _make_handler(spec, ctx), name=spec.name, description=spec.description
+            _make_handler(spec, ctx, delivery_budget), name=spec.name, description=spec.description
         )
     return mcp

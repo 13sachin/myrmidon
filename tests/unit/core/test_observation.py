@@ -10,6 +10,101 @@ MEASUREMENT = Measurement.of(
     frames=101, data={"unit": "Å"})
 
 
+def test_delivery_without_a_measured_budget_preserves_the_model_view():
+    from myrmidon.core.observation import delivery_view
+
+    obs = Observation(ok=True, summary='read', rows=list(range(10000)))
+    assert delivery_view(obs) == model_view(obs)
+
+
+@pytest.mark.parametrize('unit', ['bytes', 'characters'])
+def test_bounded_delivery_keeps_a_late_critical_finding_and_exact_reference(unit):
+    import json
+
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    obs = Observation(ok=False, summary='Could not read all input',
+        findings=[Finding(id='NOTE', message='ordinary information')] * 200 + [Precondition(
+            id='INPUT_IDENTITY_MISSING', message='missing identity at the final row',
+            details={'file': 'system.itp', 'first_row': '17 氧 unknown', 'count': 1})],
+        rows=['氧' * 400] * 200)
+    reference = {'path': 'observations/result.json', 'sha256': 'a' * 64,
+                 'source_event': 'ev-read'}
+    view = delivery_view(obs, budget=DeliveryBudget(limit=20480, unit=unit), detail=reference)
+    serialized = json.dumps(view, ensure_ascii=False, indent=2)
+    assert len(serialized.encode() if unit == 'bytes' else serialized) <= 20480
+    assert json.loads(serialized)['ok'] is False
+    assert 'INPUT_IDENTITY_MISSING' in serialized and 'system.itp' in serialized
+    assert '17 氧 unknown' in serialized
+    assert view['detail']['path'] == reference['path']
+    assert view['detail']['sha256'] == reference['sha256']
+    assert view['detail']['source_event'] == 'ev-read'
+    assert 'data' in view['detail']['omitted_fields']
+    assert view['finding_count'] == 201
+    assert len(obs.findings) == 201 and len(obs.rows) == 200
+
+
+def test_oversized_delivery_requires_a_recoverable_reference():
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    obs = Observation(ok=True, summary='read', table=['x' * 1000] * 100)
+    with pytest.raises(ValueError, match='reference'):
+        delivery_view(obs, budget=DeliveryBudget(limit=4000, unit='bytes'))
+
+
+def test_bounded_delivery_preserves_checked_empty_and_unavailable_states():
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    for state in ['checked_empty', 'unavailable']:
+        obs = Observation(ok=True, summary='read', inventory={'status': state, 'items': []},
+                          table=['x' * 1000] * 100)
+        view = delivery_view(obs, budget=DeliveryBudget(limit=4000, unit='bytes'),
+                             detail={'path': 'observations/result.json', 'sha256': 'a' * 64})
+        assert view['data']['inventory']['status'] == state
+
+
+def test_delivery_budget_counts_the_same_json_as_the_mcp_serializer():
+    import pydantic_core
+
+    from myrmidon.core.observation import DeliveryBudget
+
+    value = {'message': '氧 Å\n"quoted"', 'items': [True, 1.5, None]}
+    wire = pydantic_core.to_json(value, fallback=str, indent=2)
+    assert DeliveryBudget(limit=1000, unit='bytes').size(value) == len(wire)
+    assert DeliveryBudget(limit=1000, unit='characters').size(value) == len(wire.decode())
+    assert len(wire) > len(wire.decode())
+
+
+def test_delivery_abbreviates_a_large_error_without_losing_its_code():
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    obs = failed('INPUT_PARSE_FAILED', 'bad input ' * 2000, 'choose the input file')
+    view = delivery_view(obs, budget=DeliveryBudget(limit=4000, unit='bytes'),
+                         detail={'path': 'observations/error.json', 'sha256': 'b' * 64})
+    assert view['error']['code'] == 'INPUT_PARSE_FAILED'
+    assert 'detail omitted' in view['error']['message']
+    assert 'error' in view['detail']['omitted_fields']
+    assert view['ok'] is False
+
+
+def test_impossible_delivery_budget_does_not_fabricate_a_valid_payload():
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    with pytest.raises(ValueError, match='critical evidence'):
+        delivery_view(Observation(ok=True, summary='read'),
+                      budget=DeliveryBudget(limit=1, unit='bytes'),
+                      detail={'path': 'observations/result.json', 'sha256': 'a' * 64})
+
+
+def test_inline_delivery_cannot_advertise_an_incomplete_reference():
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    with pytest.raises(ValueError, match='reference'):
+        delivery_view(Observation(ok=True, summary='read'),
+                      budget=DeliveryBudget(limit=4000, unit='bytes'),
+                      detail={'path': 'observations/result.json'})
+
+
 def test_a_result_is_read_back_as_the_type_its_name_states():
     assert read_result(MEASUREMENT.model_dump(mode="json")) == MEASUREMENT
 

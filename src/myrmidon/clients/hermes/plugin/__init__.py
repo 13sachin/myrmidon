@@ -19,11 +19,13 @@ the install named in Hermes's `mcp_servers` entry (`_harness`).
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import OrderedDict, deque
+from datetime import UTC, datetime
 from pathlib import Path
 
-from ._harness import SERVER, cli, run, server_entry, session_cwd
+from ._harness import SERVER, cli, run, server_entry, session_cwd, write_delivery
 
 TERMINAL_TOOLS = ("terminal", "execute_code")
 #: A shell spelling of the approval, the person's act: `myrmidon approve` however the
@@ -165,12 +167,34 @@ def _approve(args: str = "", session_id: str = "", **_kwargs) -> str:
     return _approval_text(view) + "\n\n" + _dialog_text(view)
 
 
+def _observation(value, depth=0):
+    """A complete observation in the client's MCP result envelope; never parse fragments."""
+    if depth > 4:
+        return None
+    if isinstance(value, str):
+        try:
+            return _observation(json.loads(value), depth + 1)
+        except ValueError:
+            return None
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get('ok'), bool):
+        return value
+    for key in ('structuredContent', 'result'):
+        found = _observation(value.get(key), depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
 def register(ctx):
     """Wire the gate, the look and the views into this Hermes session."""
     #: A hook retry in one user turn must not poll again. Older clients without turn IDs
     #: retain their first-session look; current clients also reconcile resumed turns.
     looked: deque[tuple[str, str]] = deque(maxlen=64)
     snapshots: OrderedDict[str, tuple[str, str]] = OrderedDict()
+    studies: OrderedDict[str, Path] = OrderedDict()
+    compactions: OrderedDict[str, dict] = OrderedDict()
 
     def gate(tool_name: str = "", args: dict | None = None, **_kwargs):
         """The approval is the person's: no shell line the model writes can stand in for
@@ -200,6 +224,13 @@ def register(ctx):
         detail = next((line for line in text.splitlines()
                        if line.startswith('study_position: ')), '')
         workspace = re.search(r'^  workspace\s+(.+)$', text, re.MULTILINE)
+        if workspace:
+            studies[session_id] = Path(workspace.group(1))
+            studies.move_to_end(session_id)
+            while len(studies) > 64:
+                studies.popitem(last=False)
+        else:
+            studies.pop(session_id, None)
         if detail and workspace and 'STATUS_UPDATE_FAILED' not in text:
             path = str(Path(workspace.group(1)) / 'STATUS.md')
             snapshot = (path, detail)
@@ -219,6 +250,57 @@ def register(ctx):
         return {"context": "Where the study stands, as the harness sees it before this "
                            f"turn:\n{text}"}
 
+    def capture(session_id: str = '', api_request_id: str = '', request_messages=None, **_kwargs):
+        study = studies.get(session_id)
+        if study is None or not isinstance(request_messages, list):
+            return None
+        try:
+            write_delivery(study, {'boundary': 'hermes.pre_api_request',
+                                  'captured_at': datetime.now(UTC).isoformat(),
+                                  'session_id': session_id, 'api_request_id': api_request_id,
+                                  'compaction': compactions.get(session_id),
+                                  'request_messages': request_messages})
+        except (OSError, ValueError, TypeError) as exc:
+            logging.getLogger(__name__).warning('Model delivery capture failed: %s', exc)
+        return None
+
+    def compacted(session_id: str = '', old_session_id: str = '', kind=None, reason=None,
+                  before_tokens=None, after_tokens=None, messages_removed=None, **_kwargs):
+        # This is an observer, not a context replacement hook. Record precisely what
+        # Hermes reports, without claiming that its summary retained any tool evidence.
+        if old_session_id and old_session_id != session_id:
+            study = studies.pop(old_session_id, None)
+            snapshots.pop(old_session_id, None)
+            compactions.pop(old_session_id, None)
+            if study is not None:
+                studies[session_id] = study
+        snapshots.pop(session_id, None)
+        compactions[session_id] = dict(old_session_id=old_session_id, kind=kind, reason=reason,
+                                       before_tokens=before_tokens, after_tokens=after_tokens,
+                                       messages_removed=messages_removed)
+        compactions.move_to_end(session_id)
+        while len(compactions) > 64:
+            compactions.popitem(last=False)
+        return None
+
+    def observed(tool_name: str = '', result=None, session_id: str = '', **_kwargs):
+        if tool_name not in {'mcp__myrmidon__study_create', 'mcp__myrmidon__study_open'}:
+            return None
+        observation = _observation(result)
+        data = observation.get('data', {}) if observation else {}
+        path = data.get('workspace') if isinstance(data, dict) else None
+        studies.pop(session_id, None)
+        snapshots.pop(session_id, None)
+        if (observation and observation.get('ok') and isinstance(path, str)
+                and Path(path).is_absolute() and Path(path).is_dir()):
+            studies[session_id] = Path(path)
+            while len(studies) > 64:
+                studies.popitem(last=False)
+        return None
+
+    ctx.register_hook('post_tool_call', observed)
+    ctx.register_hook('post_compaction', compacted)
+    ctx.register_hook("pre_api_request", capture)
     ctx.register_hook("pre_tool_call", gate)
     ctx.register_hook("pre_llm_call", look)
     ctx.register_command(

@@ -178,9 +178,22 @@ study's `STATUS.md`; current freshness and failures remain inline. Changed detai
 missing status file, or a failed status update keep the full snapshot.
 
 Neither plugin wakes an idle client when a job changes. Observed transitions appear in
-tool results or at the next user turn; the footer alone is not model context. Hook tests
-verify the injected context and tool serialization, but do not establish the final model
-request after a client's later transport or compaction. That boundary remains unverified.
+tool results or at the next user turn; the footer alone is not model context.
+
+Pi's server entry supplies a measured 20,480-byte result limit. Oversized results retain
+valid JSON summaries and a hash-checked recall location under the study's `observations/`.
+Inline findings and errors also get durable references. `file_read` accepts `offset` and
+`max_chars` for paging through full evidence. Pi's context hook retains historical/unresolved
+references across compaction and session reloads. Only a complete successful recheck with
+the same tool, parameters and input hashes supersedes a retained reference.
+
+Both plugins capture request messages under `observations/` at their last inspectable
+request hook, with observed compaction metadata. Hook tests verify those captures, not
+remote model receipt or transformations after the hook. Hermes's compaction hook is
+observational: retention in its compacted prompt remains unverified. Its result limit
+depends on its active context budget, which the plugin cannot currently supply to the
+server. Configure a measured limit with `serve --delivery-limit N --delivery-unit characters`
+when available; no context-dependent limit is guessed automatically.
 
 ## Cluster notes
 

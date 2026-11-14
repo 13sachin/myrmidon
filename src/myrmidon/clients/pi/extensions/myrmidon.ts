@@ -19,9 +19,10 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, mkdirSync, writeFileSync, linkSync, unlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const SERVER = "myrmidon";
@@ -208,10 +209,71 @@ function mandateReady(content: { type: string; text?: string }[], raw?: unknown)
   return false;
 }
 
+interface EvidenceReference {
+  path: string; sha256: string; source_event?: string; delivery_id?: string; omitted_fields?: string[];
+}
+interface ModelObservation {
+  ok: boolean;
+  provenance_id?: string;
+  data?: { workspace?: unknown };
+  inputs?: { path: string; sha256: string }[];
+  findings?: { id: string }[];
+  error?: { code?: string };
+  detail?: EvidenceReference;
+}
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+}
+
+function writeObservation(study: string, prefix: string, payload: unknown): EvidenceReference {
+  const directory = join(study, "observations");
+  mkdirSync(directory, { recursive: true });
+  const within = relative(realpathSync(study), realpathSync(directory));
+  if (within.startsWith("..") || isAbsolute(within)) throw new Error("delivery directory outside study");
+  const id = randomUUID();
+  const temporary = join(directory, `.delivery-${id}`);
+  const path = join(directory, `${prefix}-${id}.json`);
+  const text = JSON.stringify(payload, null, 2);
+  try {
+    writeFileSync(temporary, text, { encoding: "utf8", flag: "wx" });
+    linkSync(temporary, path);
+  } finally {
+    try { if (existsSync(temporary)) unlinkSync(temporary); }
+    catch (error) { console.warn(`Model delivery capture cleanup failed: ${String(error)}`); }
+  }
+  return { path, sha256: createHash("sha256").update(text).digest("hex") };
+}
+
+function observation(value: unknown, depth = 0): ModelObservation | undefined {
+  if (depth > 4) return undefined;
+  if (typeof value === "string") {
+    try { return observation(JSON.parse(value), depth + 1); } catch { return undefined; }
+  }
+  if (!value || typeof value !== "object") return undefined;
+  const shaped = value as { ok?: unknown; structuredContent?: unknown; result?: unknown;
+    content?: { type?: string; text?: string }[] };
+  if (typeof shaped.ok === "boolean") return value as ModelObservation;
+  for (const inner of [shaped.structuredContent, shaped.result,
+    ...(Array.isArray(shaped.content) ? shaped.content.filter((p) => p.type === "text").map((p) => p.text) : [])]) {
+    const found = observation(inner, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 // ---------------------------------------------------------------- the extension
 
 export default function (pi: ExtensionAPI) {
   let snapshot: { path: string; detail: string } | undefined;
+  let activeStudy: string | undefined;
+  type Retained = { tool: string; identity?: string; finding_ids: string[]; detail: EvidenceReference };
+  type EvidenceChange = { study: string; remove: string[]; add?: Retained;
+    recheck?: { tool_call_id: string; source_event?: string; identity: string } };
+  const retained = new Map<string, Map<string, Retained>>();
+  const indexes = new Map<string, { signature: string; reference: EvidenceReference }>();
+  let lastCompaction: { reason: string; willRetry: boolean } | undefined;
   // a ready mandate the researcher has yet to be asked about, once the model's turn ends;
   // and whether the approval dialog is open now, so /approve does not open a second
   let approvalDue = false;
@@ -274,6 +336,23 @@ export default function (pi: ExtensionAPI) {
   // -- the session: the footer at start, reconciliation at each user turn boundary
   pi.on("session_start", async (_event, ctx) => {
     snapshot = undefined;
+    activeStudy = undefined;
+    lastCompaction = undefined;
+    retained.clear();
+    indexes.clear();
+    // Custom session entries survive client compaction without becoming model messages.
+    // Replay only the selected branch, so a fork cannot inherit later resolutions.
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== 'custom' || entry.customType !== 'myrmidon.evidence') continue;
+      const change = entry.data as EvidenceChange | undefined;
+      if (!change || typeof change.study !== 'string' || !Array.isArray(change.remove)) continue;
+      let entries = retained.get(change.study);
+      if (!entries) { entries = new Map(); retained.set(change.study, entries); }
+      for (const key of change.remove) entries.delete(key);
+      if (change.add?.detail?.path && Array.isArray(change.add.finding_ids)) {
+        entries.set(change.add.detail.path, change.add);
+      }
+    }
     approvalDue = false;
     refreshStatus(ctx, true);
   });
@@ -288,6 +367,7 @@ export default function (pi: ExtensionAPI) {
     if (!text) return undefined;
     const detail = text.split("\n").find((line) => line.startsWith("study_position: "));
     const workspace = text.match(/^  workspace\s+(.+)$/m)?.[1];
+    activeStudy = workspace;
     if (out.status === 0 && detail && workspace && !text.includes("STATUS_UPDATE_FAILED")) {
       const path = join(workspace, "STATUS.md");
       if (snapshot?.path === path && snapshot.detail === detail && existsSync(path)) {
@@ -306,6 +386,51 @@ export default function (pi: ExtensionAPI) {
     };
   });
 
+  pi.on("before_provider_request", async (event, ctx) => {
+    if (!activeStudy || !event.payload || typeof event.payload !== "object") return undefined;
+    const payload = event.payload as { messages?: unknown; input?: unknown };
+    const messages = Array.isArray(payload.messages) ? payload.messages : payload.input;
+    if (!Array.isArray(messages)) return undefined;
+    try {
+      writeObservation(activeStudy, 'delivery-pi', { boundary: "pi.before_provider_request",
+        captured_at: new Date().toISOString(), compaction: lastCompaction,
+        request_messages: messages });
+    } catch (error) {
+      console.warn(`Model delivery capture failed: ${String(error)}`);
+      if (ctx.hasUI) ctx.ui.notify(`Model delivery capture failed: ${String(error)}`, "warning");
+    }
+    return undefined;
+  });
+
+  pi.on('session_compact', async (event) => {
+    lastCompaction = { reason: event.reason, willRetry: event.willRetry };
+    snapshot = undefined;
+  });
+
+  pi.on('context', async (event) => {
+    if (!activeStudy) return undefined;
+    const references = [...(retained.get(activeStudy)?.values() ?? [])];
+    if (!references.length) return undefined;
+    const ids = [...new Set(references.flatMap((entry) => entry.finding_ids))];
+    let location: string;
+    try {
+      const signature = stableJson(references);
+      let index = indexes.get(activeStudy);
+      if (index?.signature !== signature) {
+        index = { signature, reference: writeObservation(activeStudy, 'retained-pi', { references }) };
+        indexes.set(activeStudy, index);
+      }
+      location = `Full references: ${JSON.stringify(index.reference)}`;
+    } catch (error) {
+      console.warn(`Evidence reference index failed: ${String(error)}`);
+      location = `Index unavailable; original observations remain in ${JSON.stringify(join(activeStudy, 'observations'))}`;
+    }
+    const text = `Evidence retained as historical/unresolved: ${references.length} observation references, ` +
+      `${ids.length} finding IDs. ${ids.slice(0, 8).map((id) => id.slice(0, 100)).join(', ')}\n` + location;
+    return { messages: [...event.messages, { role: 'user' as const,
+      content: [{ type: 'text' as const, text }], timestamp: Date.now() }] };
+  });
+
   // -- the gate
   pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash") return undefined;
@@ -320,6 +445,48 @@ export default function (pi: ExtensionAPI) {
   // ended its turn; the answer reaches the agent as the researcher's next message
   pi.on("tool_result", async (event, ctx) => {
     if (!event.toolName.startsWith(`mcp__${SERVER}__`)) return undefined;
+    const result = observation(event.structuredContent) ?? observation({ content: event.content });
+    if (event.toolName === TOOL("study_create") || event.toolName === TOOL("study_open")) {
+      const path = result?.data?.workspace;
+      activeStudy = !event.isError && result?.ok && typeof path === "string" && isAbsolute(path) && existsSync(path)
+        ? path : undefined;
+      snapshot = undefined;
+    }
+    if (activeStudy && result) {
+      let entries = retained.get(activeStudy);
+      if (!entries) {
+        entries = new Map();
+        retained.set(activeStudy, entries);
+      }
+      const complete = !result.detail?.omitted_fields?.length;
+      const inputs = result.inputs;
+      const identity = complete && event.input && Array.isArray(inputs) && inputs.length &&
+        inputs.every((a) => typeof a.path === 'string' && /^[a-f0-9]{64}$/.test(a.sha256))
+        ? createHash('sha256').update(stableJson([event.toolName, event.input,
+          inputs.map((a) => [a.path, a.sha256]).sort()])).digest('hex') : undefined;
+      const change: EvidenceChange = { study: activeStudy, remove: [] };
+      if (identity && result.ok && !event.isError && !result.error) {
+        change.recheck = { tool_call_id: event.toolCallId,
+          source_event: result.provenance_id, identity };
+        for (const [key, previous] of entries) {
+          if (previous.identity === identity) {
+            entries.delete(key);
+            change.remove.push(key);
+          }
+        }
+      }
+      const ids = (result.findings ?? []).map((finding) => finding.id).filter(Boolean);
+      if (result.error?.code) ids.push(result.error.code);
+      const detail = result.detail;
+      if (ids.length && detail?.path && detail.sha256) {
+        change.add = { tool: event.toolName, identity, finding_ids: ids, detail };
+        entries.set(detail.path, change.add);
+      }
+      if (change.remove.length || change.add) {
+        try { pi.appendEntry('myrmidon.evidence', change); }
+        catch (error) { console.warn(`Evidence session persistence failed: ${String(error)}`); }
+      }
+    }
     if (event.toolName === MANDATE_TOOL && !event.isError && ctx.hasUI) {
       approvalDue = mandateReady(event.content, event.structuredContent);
     }

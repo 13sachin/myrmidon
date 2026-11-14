@@ -14,9 +14,30 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
+import uuid
 from pathlib import Path
 
 SERVER = "myrmidon"
+
+
+def write_delivery(study: Path, payload: dict) -> None:
+    """Capture only supplied model-message data, atomically in the study artifact area."""
+    directory = study / 'observations'
+    if not directory.resolve().is_relative_to(study.resolve()):
+        raise OSError('delivery directory resolves outside the active study')
+    directory.mkdir(exist_ok=True)
+    path = directory / f'delivery-hermes-{uuid.uuid4().hex}.json'
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
+                                         prefix='.delivery-', delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        os.link(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 #: written beside each plugin by `myrmidon mcp install` / `init-project`, which rewrite it
