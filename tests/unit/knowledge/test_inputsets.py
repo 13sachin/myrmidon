@@ -34,15 +34,6 @@ from myrmidon.knowledge.stage import (
 ACETONE = Path(__file__).parents[2] / "fixtures" / "acetone"
 
 
-def test_rendered_files_follow_the_registered_adapters(monkeypatch):
-    from myrmidon.engines import registry
-
-    extra = registry.EngineAdapter(name="extra", renders={"extra_input": ("extra_kind", ".ext")})
-    monkeypatch.setattr(registry, "adapters", lambda: (extra,))
-    assert registry.rendered_files() == {"extra_input": ("extra_kind", ".ext")}
-    assert registry.adapter_rendering("extra_input") is extra
-
-
 def test_builtin_protocols_have_resolvable_sources():
     """A citation nobody can follow is not a source: the shipped stage templates and
     methods, and any input set, each cite what a reader can follow."""

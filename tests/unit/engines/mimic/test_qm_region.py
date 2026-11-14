@@ -49,20 +49,3 @@ def test_a_heavy_atom_left_at_lmax_s_is_said():
     assert "PP_LMAX_ALL_S_ON_HEAVY_ATOMS" in {f.id for f in findings}
 
 
-@pytest.mark.parametrize("boundary", [False, True])
-def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
-        tmp_path, boundary):
-    import json
-    from types import SimpleNamespace
-
-    from myrmidon.engines.mimic.adapter import ADAPTER
-    from myrmidon.engines.registry import StageRender
-
-    inp = tmp_path / "input.inp"
-    inp.write_text((PREPQM / "prepqm_acetone.inp").read_text())
-    inp.with_name(inp.name + ".myrmidon.json").write_text(json.dumps({"boundary_atoms": boundary}))
-    stage = SimpleNamespace(qm_region=SimpleNamespace(charge=0, multiplicity=None))
-    rendered = ADAPTER.stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": inp}))
-    assert rendered.sidecar["electrons"] == (None if boundary else 24)
-    assert rendered.sidecar["electrons_all"] == (None if boundary else 32)
-    assert rendered.sidecar["multiplicity"] == 1

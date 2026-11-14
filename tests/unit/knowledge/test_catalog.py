@@ -7,45 +7,79 @@ from pydantic import TypeAdapter, ValidationError
 from myrmidon.knowledge import catalog
 
 
-def test_a_sectioned_catalog_names_a_key_by_section_and_keyword():
-    keys = catalog.Catalog(engine="unlisted", version="1", sources=[],
+@pytest.fixture
+def sectioned():
+    return catalog.Catalog(engine="unlisted", version="1", sources=[],
                            key_syntax="sectioned", keys={
         "CONTROL/TEMPERATURE": catalog.EngineKey(
             name="TEMPERATURE", section="CONTROL", aliases=["THERMAL TARGET"]),
         "CONTROL/TIMESTEP IONS": catalog.EngineKey(name="TIMESTEP IONS", section="CONTROL"),
     })
-    assert keys.identity("&control/temperature ramp") == "CONTROL/TEMPERATURE"
-    assert keys.identity("CONTROL/TARGET THERMAL") == "CONTROL/TEMPERATURE"
-    assert keys.parse("&control/ions timestep") is keys.keys["CONTROL/TIMESTEP IONS"]
-    assert keys.parse("&OTHER/TEMPERATURE") is None
-    assert keys.parse("&CONTROL/UNKNOWN") is None
-    assert keys.parse("CONTROL/TEMPERATURE", written=True) is None
-    assert keys.parse("&CONTROL/TEMPERATURE", written=True) is not None
 
 
-def test_a_flat_catalog_names_a_key_in_its_canonical_spelling():
-    keys = catalog.Catalog(engine="unlisted", version="1", sources=[], key_syntax="flat",
+@pytest.mark.parametrize("spelling", ["&control/temperature ramp", "CONTROL/TARGET THERMAL"])
+def test_sectioned_key_identity_is_canonical(sectioned, spelling):
+    assert sectioned.identity(spelling) == "CONTROL/TEMPERATURE"
+
+
+def test_sectioned_parser_recognises_keyword_word_order(sectioned):
+    assert sectioned.parse("&control/ions timestep") is sectioned.keys["CONTROL/TIMESTEP IONS"]
+
+
+@pytest.mark.parametrize("spelling", ["&OTHER/TEMPERATURE", "&CONTROL/UNKNOWN"])
+def test_sectioned_parser_rejects_unknown_keys(sectioned, spelling):
+    assert sectioned.parse(spelling) is None
+
+
+@pytest.mark.parametrize("spelling,valid", [("CONTROL/TEMPERATURE", False),
+                                            ("&CONTROL/TEMPERATURE", True)])
+def test_written_sectioned_key_requires_section_marker(sectioned, spelling, valid):
+    assert (sectioned.parse(spelling, written=True) is not None) is valid
+
+
+@pytest.fixture
+def flat():
+    return catalog.Catalog(engine="unlisted", version="1", sources=[], key_syntax="flat",
                            keys={"time_step": catalog.EngineKey(name="time-step")})
-    assert keys.identity(" TIME-STEP ") == "time_step"
-    assert keys.parse(" TIME-STEP ") is keys.keys["time_step"]
-    assert keys.parse("time_step", written=True) is keys.keys["time_step"]
-    assert keys.parse("unknown") is None
-    assert keys.identity(" Unknown-Key ") == "unknown_key"
 
 
-def test_a_catalog_for_an_engine_no_code_names_loads(tmp_path, monkeypatch):
+@pytest.mark.parametrize("spelling,identity", [(" TIME-STEP ", "time_step"),
+                                               (" Unknown-Key ", "unknown_key")])
+def test_flat_key_identity_normalises_spelling(flat, spelling, identity):
+    assert flat.identity(spelling) == identity
+
+
+@pytest.mark.parametrize("spelling,written", [(" TIME-STEP ", False), ("time_step", True)])
+def test_flat_parser_accepts_key_spellings(flat, spelling, written):
+    assert flat.parse(spelling, written=written) is flat.keys["time_step"]
+
+
+def test_flat_parser_rejects_an_unknown_key(flat):
+    assert flat.parse("unknown") is None
+
+
+@pytest.fixture
+def added_catalog(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "CATALOG_DIR", tmp_path)
     (tmp_path / "new-engine-1.2.yaml").write_text(yaml.safe_dump({
         "engine": "new-engine", "version": "1.2", "key_syntax": "flat", "sources": [],
         "keys": {"steps": {"name": "steps"}},
     }))
     catalog.load.cache_clear()
-    try:
-        loaded = catalog.load("new-engine")
-        assert loaded.version == "1.2"
-        assert loaded.parse("STEPS").name == "steps"
-        assert TypeAdapter(catalog.Engine).validate_python("new-engine") == "new-engine"
-        with pytest.raises(ValidationError):
-            TypeAdapter(catalog.Engine).validate_python("missing")
-    finally:
-        catalog.load.cache_clear()
+    yield
+    catalog.load.cache_clear()
+
+
+def test_a_catalog_for_an_engine_no_code_names_loads(added_catalog):
+    loaded = catalog.load("new-engine")
+    assert loaded.version == "1.2"
+    assert loaded.parse("STEPS").name == "steps"
+
+
+def test_engine_validation_accepts_an_added_catalog(added_catalog):
+    assert TypeAdapter(catalog.Engine).validate_python("new-engine") == "new-engine"
+
+
+def test_engine_validation_rejects_an_absent_catalog(added_catalog):
+    with pytest.raises(ValidationError):
+        TypeAdapter(catalog.Engine).validate_python("missing")

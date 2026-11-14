@@ -133,3 +133,54 @@ def test_report_renders_unread_parameters_without_a_complete_comparison(ws_ctx):
                         "unread": [{"message": "Unread atom evidence"}]}],
     }]
     assert "> Unread atom evidence" in render_fit_report(data)
+
+
+def test_a_script_output_directory_is_not_a_minimisation(tmp_path):
+    from types import SimpleNamespace
+
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.fit_report import _comparison_block
+
+    stage = SimpleNamespace(kind="minimize", scan=SimpleNamespace(parameter="frames", values=[0]))
+    mandate = SimpleNamespace(method=SimpleNamespace(stage=lambda name: stage))
+    event = ProvenanceEvent(tool="script_run", params={"stage": "scan", "inputs": ["coords.gro"]})
+    assert _comparison_block(tmp_path, [event], mandate)["minimisations"] == []
+
+
+def test_a_stage_execution_requires_its_recorded_reference():
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.fit_report import _booked_stage
+
+    event = ProvenanceEvent(tool="script_run", params={"stage": "reference"})
+    assert not _booked_stage(event)
+
+
+def test_an_alternate_stage_booking_is_recognised_by_its_reference(monkeypatch):
+    from dataclasses import replace
+
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.orchestration.fit_report import _booked_stage
+
+    spec, fn = REGISTRY._tools["stage_run"]
+    monkeypatch.setitem(REGISTRY._tools, "other_run", (replace(spec, name="other_run"), fn))
+    event = ProvenanceEvent(tool="other_run", knowledge_refs=["stage:run"])
+    assert _booked_stage(event)
+
+
+def test_a_minimisation_reads_inputs_from_recorded_artifact_kinds(tmp_path):
+    from types import SimpleNamespace
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.fit_report import _comparison_block
+
+    stage = SimpleNamespace(kind="minimize",
+                            scan=SimpleNamespace(parameter="frames", values=[0, 2]))
+    mandate = SimpleNamespace(method=SimpleNamespace(stage=lambda name: stage))
+    event = ProvenanceEvent(tool="stage_run", knowledge_refs=["stage:scan"], inputs=[
+        ArtifactRef(path="system.top", role="inputs.topology", sha256="top", size_bytes=0),
+        ArtifactRef(path="frames.xtc", role="inputs.trajectory", sha256="frames", size_bytes=0)])
+    assert _comparison_block(tmp_path, [event], mandate)["minimisations"] == [{
+        "topology": "system.top", "trajectory": "frames.xtc", "frames": [0, 2],
+        "event": event.event_id}]

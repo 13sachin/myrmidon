@@ -870,3 +870,15 @@ def test_an_event_of_no_registered_tool_shows_its_first_parameters():
     event = ProvenanceEvent(tool="old_unregistered", params={
         "empty": None, "a": 1, "b": 2, "c": 3, "d": 4, "e": 5})
     assert _params_line(event) == "a=1, b=2, c=3, d=4"
+
+
+@pytest.mark.parametrize("counts_as_work,expected", [(False, True), (True, False)])
+def test_bookkeeping_follows_the_tools_work_declaration(monkeypatch, counts_as_work, expected):
+    from dataclasses import replace
+
+    from myrmidon.orchestration.report import bookkeeping
+
+    spec, fn = REGISTRY._tools["file_write"]
+    monkeypatch.setitem(REGISTRY._tools, "other_tool", (
+        replace(spec, name="other_tool", counts_as_work=counts_as_work), fn))
+    assert bookkeeping("other_tool") is expected

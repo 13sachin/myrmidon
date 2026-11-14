@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.lineage import kind_read, named_stage
 from myrmidon.core.observable import Measurement, incomparable
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY, books
@@ -452,19 +453,24 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
             "event": ev.event_id, "file": a.path, "pairs": pairs,
             "mae": float(np.mean([abs(p["mean"] - p["reference_mean"]) for p in pairs.values()])),
         })
-    minimisations = [
-        {"topology": (ev.params.get("inputs") or {}).get("topology"),
-         "trajectory": (ev.params.get("inputs") or {}).get("trajectory"),
-         "frames": _scan_of(ev.params.get("stage"), mandate), "event": ev.event_id}
-        for ev in events if ev.kind == "call" and ev.ok and _booked_stage(ev)
-        and _scan_of(ev.params.get("stage"), mandate)]
+    minimisations = []
+    for ev in events:
+        if ev.kind != "call" or not ev.ok or not _booked_stage(ev):
+            continue
+        frames = _scan_of(named_stage(ev), mandate)
+        if not frames:
+            continue
+        inputs = {kind_read(ev.tool, a.role): a.path for a in ev.inputs}
+        minimisations.append({"topology": inputs.get("topology"),
+                              "trajectory": inputs.get("trajectory"),
+                              "frames": frames, "event": ev.event_id})
     return {"forces": forces, "geometry": geometry, "minimisations": minimisations,
             "not_compared": refused}
 
 
 def _booked_stage(event) -> bool:
-    """Whether this event names a stage and calls a tool that books resources."""
-    return bool(event.params.get("stage")) and any(
+    """Whether a booking explicitly records execution of a mandate stage."""
+    return bool(named_stage(event)) and any(
         spec.name == event.tool and books(spec) for spec in REGISTRY.specs())
 
 
@@ -482,7 +488,7 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
     mandate = read_mandate(ws)
 
     def of_kind(ev, kind: str) -> bool:
-        found = (mandate.method.stage(ev.params.get("stage")) if mandate is not None
+        found = (mandate.method.stage(named_stage(ev)) if mandate is not None
                  and _booked_stage(ev) else None)
         return found is not None and found.kind == kind and found.regime != "mm"
 

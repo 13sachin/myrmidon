@@ -553,3 +553,19 @@ def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
     assert priced.measured
     assert priced.walltime_min == 105
     assert seen
+
+
+def test_a_price_states_the_unread_evidence_of_its_measured_rate():
+    from myrmidon.core.validation import Finding
+
+    pace = Pace(engine="cpmd", atoms=2, cores=1, s_per_step=2, cutoff_ry=80,
+                findings=[Finding(id="READER_DATA_UNREAD", message="bad timing")])
+    _, why = qm_walltime(engine="cpmd", steps=10, qm_atoms=2, cutoff_ry=80, cores=1, paces=[pace])
+    assert "bad timing" in why
+
+
+@pytest.mark.parametrize("stated,expected", [(None, 1), (1, 1), (3, 3)])
+def test_spin_multiplicity_defaults_only_when_unstated(stated, expected):
+    from myrmidon.knowledge.stage import spin_multiplicity
+
+    assert spin_multiplicity(stated) == expected

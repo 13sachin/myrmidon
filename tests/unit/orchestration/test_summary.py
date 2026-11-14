@@ -262,27 +262,28 @@ def test_tick_status_failure_preserves_observed_job_state(ws_ctx, monkeypatch):
     assert 'status filesystem unavailable' in report.render()
 
 
-def test_session_opening_and_input_sets_follow_declarations_and_references(ws_ctx, monkeypatch):
+def test_session_window_starts_at_the_declared_opener(monkeypatch):
     from dataclasses import replace
     from datetime import UTC, datetime, timedelta
 
-    from myrmidon.core.observation import inputset_ref
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.orchestration.report import bookkeeping
-    from myrmidon.orchestration.summary import summarize, window_start
+    from myrmidon.orchestration.summary import window_start
 
     spec, fn = REGISTRY._tools["file_write"]
     monkeypatch.setitem(REGISTRY._tools, "other_opener", (
-        replace(spec, name="other_opener", session_opener=True, counts_as_work=False), fn))
+        replace(spec, name="other_opener", session_opener=True), fn))
     now = datetime.now(UTC)
     events = [ProvenanceEvent(tool="file_write", timestamp=now-timedelta(minutes=1)),
-              ProvenanceEvent(tool="other_opener", timestamp=now),
-              ProvenanceEvent(tool="other_renderer", timestamp=now, params={"stage": "run"},
-                              knowledge_refs=[inputset_ref("method", 3, "abc")])]
-    for event in events:
-        ws_ctx.workspace.ledger.append(event)
+              ProvenanceEvent(tool="other_opener", timestamp=now)]
     assert window_start("session", events) == now
-    assert bookkeeping("other_opener")
-    assert not bookkeeping("file_write")
-    summary = summarize(ws_ctx.workspace, since="all")
-    assert summary.protocols_used == ["method@v3 stage run"]
+
+
+def test_summary_reads_input_set_references_from_any_renderer(ws_ctx):
+    from myrmidon.core.observation import inputset_ref
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.summary import summarize
+
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(
+        tool="other_renderer", params={"stage": "run"},
+        knowledge_refs=[inputset_ref("method", 3, "abc")]))
+    assert summarize(ws_ctx.workspace, since="all").protocols_used == ["method@v3 stage run"]

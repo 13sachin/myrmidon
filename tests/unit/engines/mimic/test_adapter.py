@@ -69,3 +69,23 @@ def test_absent_boundary_metadata_and_explicit_empty_selection_are_readable(tmp_
     source.with_name(source.name + ".myrmidon.json").write_text('{"boundary_atoms": []}')
     reading = _boundary_atoms(source)
     assert reading.value is False and not reading.unread
+
+
+@pytest.mark.parametrize("boundary,valence,total", [(False, 24, 32), (True, None, None)])
+def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
+        tmp_path, boundary, valence, total):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from myrmidon.engines.mimic.adapter import ADAPTER
+    from myrmidon.engines.registry import StageRender
+
+    prepqm = Path(__file__).parents[3] / "fixtures" / "mimicpy"
+    inp = tmp_path / "input.inp"
+    inp.write_text((prepqm / "prepqm_acetone.inp").read_text())
+    inp.with_name(inp.name + ".myrmidon.json").write_text(json.dumps({"boundary_atoms": boundary}))
+    stage = SimpleNamespace(qm_region=SimpleNamespace(charge=0, multiplicity=None))
+    rendered = ADAPTER.stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": inp}))
+    assert rendered.sidecar["electrons"] == valence
+    assert rendered.sidecar["electrons_all"] == total
