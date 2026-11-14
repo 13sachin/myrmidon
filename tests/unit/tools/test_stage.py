@@ -1114,6 +1114,20 @@ def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
     assert table.sha256 in {a.sha256 for a in event.outputs}
 
 
+def test_an_automatically_partitioned_stage_can_run_under_its_approved_system(ws_ctx):
+    from tests.conftest import prepqm_answers
+
+    call, mandates = _study_before_selecting(ws_ctx, [
+        _qmmm("first", qm_region={"components": ["solute"]})])
+    REGISTRY.call("mandate_write", ws_ctx, call)
+    held = mandates.read_mandate(ws_ctx.workspace)
+    mandates.record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
+    prepqm_answers(ws_ctx.process, "ids")
+    REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
+    submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "first"})
+    assert submitted.ok, submitted.model_dump()
+
+
 def test_unpartitioned_stage_waits_for_its_predecessors_coordinates(ws_ctx):
     call, _ = _study_before_selecting(ws_ctx, [
         {"name": "relax", "kind": "minimize", "steps": 100},

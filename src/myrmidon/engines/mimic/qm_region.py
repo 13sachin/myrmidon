@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from myrmidon.core.contracts import define_kind
 from myrmidon.core.manifest import Manifest, spans
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Check, Finding
@@ -28,6 +29,29 @@ SELECTION_COMMANDS = ("add", "add-bound", "delete", "clear")
 _ROUNDED = re.compile(r"Total charge of QM region is (-?[\d.]+(?:e-?\d+)?), Rounding")
 #: a row of the table prepqm prints for atom types it guessed an element for
 _GUESSED_ROW = re.compile(r"^\|\s*(\S+)\s*\|\s*([A-Z][a-z]?)\s*\|\s*$")
+
+
+def parse_pp_info(path: Path) -> dict[str, str]:
+    """Prepqm's table, keyed by element.column, with values as written. The columns and
+    comment syntax are those read by MiMiCPy core/prepare.py; ambiguous rows are unread."""
+    columns = ("pp_name", "pp_bound_name", "labels", "lmax", "loc")
+    values = {}
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        fields = line.split("#", 1)[0].split()
+        if not fields:
+            continue
+        if len(fields) != 6:
+            raise ValueError(f"pseudopotential row {number}: expected six columns")
+        element, *row = fields
+        for column, value in zip(columns, row, strict=True):
+            key = f"{element}.{column}"
+            if key in values and values[key] != value:
+                raise ValueError(f"pseudopotential row {number}: ambiguous {element}")
+            values[key] = value
+    return values
+
+
+define_kind("pp_info", parse_pp_info, lookup=lambda values, key: values.get(key))
 
 
 def mimicpy_bin(ctx: ToolContext) -> str:

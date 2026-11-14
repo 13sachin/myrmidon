@@ -8,6 +8,40 @@ from myrmidon.engines.mimic.qm_region import guessed_elements, region_chemistry,
 PREPQM = Path(__file__).parents[3] / "fixtures" / "mimicpy"
 
 
+@pytest.mark.parametrize("key,value", [
+    ("C.pp_name", "C_MT_BLYP.psp"), ("C.pp_bound_name", "C_GIA_DUM_AN_BLYP"),
+    ("C.labels", "KLEINMAN-BYLANDER"), ("C.lmax", "P"), ("C.loc", "-"),
+    ("H.lmax", "S"), ("N.lmax", None), ("SYSTEM.CHARGE", None),
+])
+def test_pseudopotential_table_values_are_read_by_element_and_column(key, value):
+    from myrmidon.core.contracts import lookup
+
+    assert lookup("pp_info", PREPQM.parent / "mimic_tutorial/pp_info.dat", key) == value
+
+
+@pytest.mark.parametrize("text", [
+    "C C_MT_BLYP - KLEINMAN-BYLANDER P\n",
+    "C C_MT_BLYP - KLEINMAN-BYLANDER P - extra\n",
+    "C C_MT_BLYP - KLEINMAN-BYLANDER P -\nC other - KLEINMAN-BYLANDER S -\n",
+])
+def test_unreadable_pseudopotential_rows_are_not_treated_as_unset(tmp_path, text):
+    from myrmidon.engines.mimic.qm_region import parse_pp_info
+
+    path = tmp_path / "table.dat"
+    path.write_text(text)
+    with pytest.raises(ValueError):
+        parse_pp_info(path)
+
+
+def test_pseudopotential_comments_and_repeated_identical_rows_preserve_values(tmp_path):
+    from myrmidon.engines.mimic.qm_region import parse_pp_info
+
+    path = tmp_path / "table.dat"
+    text = (PREPQM.parent / "acetone/pp_info.dat").read_text()
+    path.write_text("# pseudopotentials\n\n" + text + text.splitlines()[0] + " # repeated\n")
+    assert parse_pp_info(path) == parse_pp_info(PREPQM.parent / "acetone/pp_info.dat")
+
+
 @pytest.fixture
 def labelled_topology():
     from myrmidon.core.manifest import Manifest, ResidueLabel
