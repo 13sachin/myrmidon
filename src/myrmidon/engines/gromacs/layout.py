@@ -80,7 +80,7 @@ def resolve_layout(cores: int, facts: Mapping) -> Layout:
     findings = tuple(reading.findings(source))
     floor = rules.get("atoms_per_rank", 500)
     most = max(1, int(atoms // floor)) if atoms else cores
-    allowed = [t for t in rules.get("thread_counts", [1]) if t <= cores] or [1]
+    allowed = [t for t in rules.get("thread_counts", [1]) if cores % t == 0] or [1]
     threads = next((t for t in allowed if cores // t <= most), allowed[-1])
     ranks = smooth_at_most(cores // threads, rules.get("dd_primes", [2, 3, 5, 7]))
     why = (f"{ranks} ranks of {threads} thread(s) on {cores} cores"

@@ -607,9 +607,9 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
             value = _stage_value(view, quantities, form.from_stage)
             origin = origin_of.get(form.from_stage) or f"stage:{name}.{form.from_stage}"
             why = f"the stage's {form.from_stage}"
-            stated = any(field_value(view, field) is not None for field in form.depends())
             if form.from_stage == "steps" and view.get("duration_ps") is not None and not step:
                 why = "the stated duration needs a time step: name the Hamiltonian's method"
+                stated = True
         elif form.by_stage:
             have = _stage_value(view, quantities, form.by_stage)
             value = form.map.get(str(have))

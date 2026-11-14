@@ -27,6 +27,10 @@ def test_absent_numeric_layout_fact_is_not_a_parse_failure():
     assert (result.value, result.unread) == (None, [])
 
 
+def test_classical_layout_thread_count_divides_the_core_allocation():
+    assert resolve_layout(48, {"atoms": 100}).cores == 48
+
+
 def test_classical_layout_keeps_unread_atom_count():
     result = resolve_layout(8, {"atoms": "invalid"})
     assert [(f.id, f.details["section"]) for f in result.findings] == [
