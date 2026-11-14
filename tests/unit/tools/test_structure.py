@@ -311,3 +311,23 @@ def test_selection_refuses_partial_pdb_with_original_record(ws_ctx):
     obs = _select(ws_ctx, structure=source, chains=["A"])
     assert not obs.ok
     assert any(f.details.get("first_row") == bad for f in obs.findings)
+
+
+def test_selection_records_the_preparation_evidence_for_later_views(ws_ctx):
+    selected = _select(ws_ctx, chains=['A'], ligand='JZ4', keep=['HOH'])
+    assert selected.ok
+    event = ws_ctx.workspace.ledger.get(selected.provenance_id)
+    assert event.result is not None
+    assert event.result.phase == 'selected'
+    assert event.result.chains == ['A']
+    assert event.result.kept == {'HOH': 3}
+    assert len(event.result.ligands) == 1
+    assert event.result.ligands[0].path in {a.path for a in event.outputs}
+    assert event.result.ligands[0].label == selected.ligands[0]['label']
+
+
+def test_fetch_retains_structure_preparation_evidence(fetched):
+    assert fetched.result is not None
+    assert fetched.result.phase == 'fetched'
+    assert fetched.result.chains == fetched.chains
+    assert fetched.result.n_atoms == fetched.n_atoms

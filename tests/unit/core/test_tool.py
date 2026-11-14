@@ -445,3 +445,122 @@ def test_output_contract_preserves_unread_input_properties(ws_ctx):
     assert [f.id for f in obs.findings] == ["READER_DATA_UNREAD"]
     assert obs.model_dump()["findings"][0]["details"]["file"] == str(source)
     assert obs.findings[0].details["first_row"] == "bad"
+
+
+@pytest.mark.parametrize('outcome', ['success', 'invalid', 'preview', 'refused', 'raised'])
+def test_result_finalization_surrounds_every_structured_return(ws_ctx, outcome):
+    trace = []
+    ws_ctx.person = None
+    initial = len(list(ws_ctx.workspace.ledger.events()))
+    reg = _registry(_budget if outcome == 'refused' else lambda *args: ([], []),
+                    _raises if outcome == 'raised' else lambda *args: [])
+
+    def capture(ctx):
+        trace.append(('before', len(list(ctx.workspace.ledger.events()))))
+
+        def finish(obs):
+            trace.append(('after', len(list(ctx.workspace.ledger.events()))))
+            obs.study = 'preparation not recorded'
+        return finish
+
+    reg.result_finalizer = capture
+    params = {'ntasks': 'bad'} if outcome == 'invalid' else {'preview': outcome == 'preview'}
+    obs = reg.call('spend', ws_ctx, params)
+    assert obs.study == 'preparation not recorded'
+    assert trace == [('before', initial),
+                     ('after', initial + (0 if outcome == 'invalid' else 1))]
+    assert obs.ok == (outcome in ('success', 'preview'))
+
+
+@pytest.mark.parametrize('when', ['capture', 'finish'])
+def test_result_view_failure_preserves_action_and_reports_diagnostic(ws_ctx, when):
+    initial = len(list(ws_ctx.workspace.ledger.events()))
+    reg = _registry(lambda *args: ([], []))
+
+    def capture(ctx):
+        if when == 'capture':
+            raise OSError('view unavailable')
+
+        def finish(obs):
+            obs.ok = False
+            obs.summary = 'partial view'
+            raise OSError('view unavailable')
+        return finish
+
+    reg.result_finalizer = capture
+    obs = reg.call('spend', ws_ctx, {})
+    assert obs.ok and obs.summary == 'submitted'
+    assert obs.error is None
+    assert len(list(ws_ctx.workspace.ledger.events())) == initial + 1
+    assert any(f.id == 'STUDY_VIEW_FAILED' and 'view unavailable' in f.message
+               for f in obs.findings)
+
+
+def test_result_finalizer_sees_workspace_opened_during_call(ws_ctx):
+    from myrmidon.core.tool import ToolContext
+
+    reg = ToolRegistry()
+    ctx = ToolContext()
+    seen = []
+
+    class OpenParams(BaseModel):
+        pass
+
+    @tool('open_workspace', description='Open a workspace', registry=reg, needs_workspace=False)
+    def open_workspace(ctx, params: OpenParams):
+        ctx.workspace = ws_ctx.workspace
+        return Observation(ok=True, summary='opened')
+
+    def capture(ctx):
+        seen.append(ctx.workspace)
+
+        def finish(obs):
+            seen.append(ctx.workspace)
+            assert obs.provenance_id
+        return finish
+
+    reg.result_finalizer = capture
+    reg.call('open_workspace', ctx, {})
+    assert seen == [None, ws_ctx.workspace]
+
+
+@pytest.mark.parametrize('outcome', ['exception', 'unchanged', 'no_workspace'])
+def test_result_finalizer_covers_tool_exception_and_unrecorded_returns(ws_ctx, outcome):
+    from myrmidon.core.tool import ToolContext
+
+    class LookParams(BaseModel):
+        pass
+
+    reg = ToolRegistry()
+    seen = []
+
+    @tool('look', description='Look at a running task', registry=reg)
+    def look(ctx, params: LookParams):
+        if outcome == 'exception':
+            raise OSError('result unavailable')
+        return Observation(ok=True, summary='unchanged', record=False)
+
+    def capture(ctx):
+        def finish(obs):
+            seen.append((obs.ok, obs.error.code if obs.error else None, obs.provenance_id))
+        return finish
+
+    reg.result_finalizer = capture
+    ctx = ToolContext() if outcome == 'no_workspace' else ws_ctx
+    count = len(list(ws_ctx.workspace.ledger.events()))
+    obs = reg.call('look', ctx, {})
+    assert seen == [(obs.ok, obs.error.code if obs.error else None, obs.provenance_id)]
+    if outcome == 'exception':
+        assert obs.error.code == 'RAISED'
+        assert len(list(ws_ctx.workspace.ledger.events())) == count + 1
+    else:
+        assert len(list(ws_ctx.workspace.ledger.events())) == count
+        assert obs.provenance_id is None
+        assert obs.ok == (outcome == 'unchanged')
+
+
+def test_recorded_refusal_keeps_its_structured_error(ws_ctx):
+    ws_ctx.person = None
+    obs = _registry(_budget).call('spend', ws_ctx, {})
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert event.error == obs.error

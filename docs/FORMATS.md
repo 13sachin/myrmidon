@@ -115,6 +115,7 @@ saw nothing new), which is not worth a line. A refused call is an event too.
 | `outputs` | artifacts the call wrote (below) |
 | `warnings_acknowledged` | warn-severity finding ids the call ran under, accepted by the person making the call |
 | `ok` | whether the tool reports success; a refused call is false |
+| `error` | optional structured failure: `code`, `message`, and `hint`, preserved from the tool result; absent in older events |
 | `duration_s` | seconds the tool ran; 0 for a refusal |
 | `exit_code` | the binary's exit code, or null |
 | `log_tail` | what the tool kept of the binary's last lines, or null; tools keep them on failure. A call that failed in the session has no job record, so this is where its words are |

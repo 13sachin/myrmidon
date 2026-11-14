@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm  # noqa: F401 — a result type events carry
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
-from myrmidon.core.observation import Result, read_result
+from myrmidon.core.observation import Result, ToolError, read_result
 
 LEDGER_FILENAME = "myrmidon.ledger.jsonl"
 
@@ -55,6 +55,7 @@ class ProvenanceEvent(BaseModel):
     # warn-severity finding ids the call ran under, accepted by the person making it
     warnings_acknowledged: list[str] = Field(default_factory=list)
     ok: bool = True
+    error: ToolError | None = None
     duration_s: float | None = None
     exit_code: int | None = None
     # the last lines of what a failed call's binary wrote, as the observation carried them:

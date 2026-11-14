@@ -184,6 +184,10 @@ class ToolRegistry:
         # (execution/gate.py, installed by register_all); it is told the tool's name
         self.submission_gate: Callable[..., tuple[list[Finding], list[str]]] \
             | None = None
+        # Capture a view before the action; the returned function attaches the view after
+        # recording. Installed by the composition root, with no higher-layer core import.
+        self.result_finalizer: Callable[[ToolContext], Callable[[Observation], None]] \
+            | None = None
 
     def register(self, spec: ToolSpec, fn: ToolFn) -> None:
         if spec.name in self._tools:
@@ -269,7 +273,26 @@ class ToolRegistry:
         event = CALL_EVENT.set(new_event_id())
         mandate = CALL_MANDATE.set("")
         try:
-            return self._call(name, ctx, raw_params)
+            finish = None
+            view_error = None
+            if self.result_finalizer is not None:
+                try:
+                    finish = self.result_finalizer(ctx)
+                except Exception as exc:  # a view failure must not prevent the action
+                    view_error = f"{type(exc).__name__}: {exc}"
+            obs = self._call(name, ctx, raw_params)
+            if finish is not None:
+                try:
+                    shown = obs.model_copy(deep=True)
+                    finish(shown)
+                    obs = shown
+                except Exception as exc:  # preserve the completed action's original result
+                    view_error = f"{type(exc).__name__}: {exc}"
+            if view_error is not None:
+                obs.findings = [*obs.findings, Finding(
+                    id="STUDY_VIEW_FAILED",
+                    message=f"The study view could not be derived: {view_error}")]
+            return obs
         finally:
             CALL_MANDATE.reset(mandate)
             CALL_EVENT.reset(event)
@@ -457,6 +480,7 @@ class ToolRegistry:
             outputs=obs.artifacts,
             warnings_acknowledged=approved,
             ok=obs.ok,
+            error=obs.error,
             duration_s=round(duration_s, 3),
             exit_code=getattr(obs, "exit_code", None),
             log_tail=obs.log_tail,

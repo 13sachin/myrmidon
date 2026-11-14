@@ -389,13 +389,14 @@ def _collected(ws, stage: str) -> list[tuple]:
     return found
 
 
-def stage_segments(ws, stage: str) -> list[tuple]:
-    """(the submission, what its run wrote, what it was submitted on) for each segment of
-    ``stage``'s latest collected run, oldest first: the submission of it that started afresh
-    and each continuation since, up to the latest that succeeded; a segment stopped at its
-    walltime is one of them, as what it wrote is the stage's up to where it stopped. Empty
-    when no run of the stage succeeded."""
-    events = [ev for ev in ws.ledger.events() if ev.kind == "call"]
+def collection_chains(events, stage: str) -> list[dict]:
+    """Recorded segment collections grouped into runs, including failed final segments.
+
+    Shared by stage-run resolution and read-only position views. Receipt identity changes
+    invalidate a collection; a continuation extends the preceding run instead of creating
+    a second independent run.
+    """
+    events = [ev for ev in events if ev.kind == "call"]
     by_id = {ev.event_id: ev for ev in events if ev.ok}
     chains: list[dict] = []
     for ev in events:
@@ -410,6 +411,16 @@ def stage_segments(ws, stage: str) -> list[tuple]:
                 chains.append({})
             held = chains[-1]
         held[submission.event_id] = (submission, ev)  # its latest collection
+    return chains
+
+
+def stage_segments(ws, stage: str) -> list[tuple]:
+    """(the submission, what its run wrote, what it was submitted on) for each segment of
+    ``stage``'s latest collected run, oldest first: the submission of it that started afresh
+    and each continuation since, up to the latest that succeeded; a segment stopped at its
+    walltime is one of them, as what it wrote is the stage's up to where it stopped. Empty
+    when no run of the stage succeeded."""
+    chains = collection_chains(list(ws.ledger.events()), stage)
     for chain in reversed(chains):
         segments = list(chain.values())
         while segments and not segments[-1][1].ok:
@@ -434,16 +445,21 @@ def stage_left(ws, stage: str) -> list:
     return []
 
 
+def stage_preparations(ws, stage: str) -> list:
+    """Successful preparation events, using the same boundary as stage file resolution."""
+    return [ev for ev in ws.ledger.events()
+            if ev.ok and ev.kind == "call" and f"{STAGE}{stage}" in ev.knowledge_refs
+            and not any(ref.startswith((COLLECTS, JOINS)) for ref in ev.knowledge_refs)
+            and not _runs(ev)]
+
+
 def stage_files(ws, stage: str) -> dict[str, str]:
     """What the calls that prepared ``stage`` wrote, by kind, the latest of each."""
     from myrmidon.core.contracts import canonical
 
     out: dict[str, str] = {}
-    for ev in ws.ledger.events():
-        if (ev.ok and ev.kind == "call" and f"{STAGE}{stage}" in ev.knowledge_refs
-                and not any(ref.startswith((COLLECTS, JOINS)) for ref in ev.knowledge_refs)
-                and not _runs(ev)):
-            out |= {canonical(a.role): a.path for a in ev.outputs}
+    for ev in stage_preparations(ws, stage):
+        out |= {canonical(a.role): a.path for a in ev.outputs}
     return out
 
 

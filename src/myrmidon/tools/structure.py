@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces, new_atoms
+from myrmidon.core.evidence import SelectedLigand, StructurePreparation
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
@@ -94,6 +95,7 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
         + (f", crystallised at pH {deposit.experimental_ph:g}"
            if deposit.experimental_ph is not None else ""),
         source=f"rcsb:{pdb_id}", artifacts=fetched, n_atoms=len(atoms), chains=chains,
+        result=StructurePreparation(phase="fetched", chains=chains, n_atoms=len(atoms)),
         findings=reading.findings(str(path)),
         het_residues=hets, system_profile=profile.model_dump(exclude_defaults=True))
 
@@ -324,6 +326,12 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
         + (f"; built {sum(map(len, built.values()))} missing heavy atoms in "
            f"{', '.join(built)}" if built else ""),
         artifacts=artifacts,
+        result=StructurePreparation(
+            phase="selected", chains=params.chains, kept=dict(kept),
+            n_atoms=len(polymer) + len(hetero) + sum(lig["atoms"] for lig in ligands),
+            ligands=[SelectedLigand(label=lig["label"], path=artifact.path,
+                                    sha256=artifact.sha256)
+                     for lig, artifact in zip(ligands, artifacts[1:], strict=True)]),
         findings=[*read_findings, *advisory],
         chains=params.chains,
         chain_ids={k: v for k, v in chain_ids.items() if k != v},

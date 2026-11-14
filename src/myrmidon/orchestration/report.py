@@ -12,6 +12,7 @@ from myrmidon.engines.facts import dipole_values, engine_log, is_run_log, run_va
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution.simulated import SimulatedBackend
+from myrmidon.orchestration.measurement_evidence import deliverable_measurement, measured_of
 from myrmidon.orchestration.summary import summarize
 
 #: the backend of a run nothing ran (``--mock``)
@@ -449,24 +450,6 @@ def key_outputs(events, staged) -> dict[str, dict[str, str]]:
                 files.setdefault(art.role, art.path)
             out[name or rec.label or rec.job_id] = files
     return out
-
-
-def measured_of(ev) -> dict:
-    """What a measuring event states: its typed measurement's view, or the view the event
-    records where it carries no typed result."""
-    return ev.result.measured() if ev.result is not None else ev.measured
-
-
-def deliverable_measurement(d, events, digests, since):
-    """The latest ledger event that measured deliverable ``d`` under an approved revision of
-    the mandate, as it states it; for a deliverable stated as a call of its own, the latest
-    successful call of its tool since the first approval. None when nothing measured it."""
-    found = [ev for ev in events if ev.ok and ev.kind == "call"
-             and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs
-             and (measured_of(ev).get("deliverable") == d.name and ev.mandate in digests
-                  if d.property else ev.tool == d.tool
-                  and since is not None and ev.timestamp >= since)]
-    return found[-1] if found else None
 
 
 def parameter_source(mandate, d) -> str:

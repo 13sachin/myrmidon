@@ -10,8 +10,9 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.contracts import Contract, includes_of
+from myrmidon.core.evidence import StagePreparation
 from myrmidon.core.lineage import latest_outputs, stage_files, stage_parameters
-from myrmidon.core.mandate import read_mandate
+from myrmidon.core.mandate import compute_digest, read_mandate
 from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext, precheck, tool
@@ -171,6 +172,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         return _refused(f"the mandate names no stage {params.stage!r}"
                         + (f"; its stages: {names}" if names else ""),
                         "MANDATE_STAGE_UNKNOWN", [])
+    prepared_under = compute_digest(ctx.workspace, mandate)
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
     if not templates:
         return _refused(f"no template tells an engine stage {stage.name} ({stage.kind}, "
@@ -260,6 +262,8 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
             root=ctx.workspace.root)]
         obs.inputs = [i for i in obs.inputs if i.path != made.path]
         obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
+    if obs.ok:
+        obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
     obs.values = values
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review

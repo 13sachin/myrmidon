@@ -50,3 +50,24 @@ def test_a_refusal_states_its_first_findings_id_and_the_parameters_it_needs():
                     Finding(id="NOTED", message="noted")])
     assert (made.error.code, made.error.hint, [f.id for f in made.findings]) == (
         "X_MISSING", "set x or y", ["X_MISSING", "NOTED"])
+
+
+def test_study_position_is_common_data_and_round_trips():
+    changed = [{'subject': 'equilibrate', 'before': 'prepared', 'after': 'running',
+                'source_event': 'ev-run'}]
+    freshness = {'generated_at': '2026-01-01T00:00:00+00:00',
+                 'last_event': {'event_id': 'ev-run', 'timestamp': '2025-12-31T23:59:00+00:00'},
+                 'jobs': [{'job_id': '42', 'state': 'RUNNING',
+                           'refresh_status': 'legacy_unknown'}]}
+    obs = Observation(ok=True, summary='submitted', study='equilibrate running (job 42)',
+                      changed=changed, freshness=freshness)
+    shown = model_view(Observation.model_validate(obs.model_dump(mode='json')))
+    assert shown['study'] == 'equilibrate running (job 42)'
+    assert shown['changed'] == changed
+    assert shown['freshness'] == freshness
+    assert 'data' not in shown
+
+
+def test_a_result_outside_a_study_has_no_position_fields():
+    shown = model_view(Observation(ok=True, summary='available'))
+    assert not {'study', 'changed', 'freshness'} & shown.keys()

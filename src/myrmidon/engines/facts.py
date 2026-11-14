@@ -4,12 +4,12 @@ a run's log, each read by the adapter of the engine that wrote them
 
 from __future__ import annotations
 
-import os
 from dataclasses import replace
 from pathlib import Path
 
 from pydantic import Field
 
+from myrmidon.core.manifest import manifest_location as manifest_location
 from myrmidon.core.observable import Extracted, Quantity
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
@@ -201,25 +201,6 @@ def system_facts(files: dict, data_dir: Path | None = None,
             facts.value.update(reading.value)
             facts.unread.extend(reading.unread)
     return facts
-
-
-def manifest_location(ws, top: Path) -> Path:
-    """Where a topology's manifest lives: beside it (``<topology>.system.json``) when it is
-    a file of the study, else in the study's ``system/``, named apart by its directory, so
-    a read-only source is never written to."""
-    import hashlib
-
-    name = top.name + ".system.json"
-    try:
-        top.resolve().relative_to(Path(ws.root).resolve())
-        inside = True
-    except ValueError:
-        # No data lost: Path containment fallback; no file data is parsed or discarded.
-        inside = False
-    if inside and os.access(top.parent, os.W_OK):
-        return top.with_name(name)
-    where = hashlib.sha256(str(top.parent.resolve()).encode()).hexdigest()[:8]
-    return Path(ws.root) / "system" / f"{top.stem}-{where}{top.suffix}.system.json"
 
 
 def system_manifest(ctx, files: dict, context=None):

@@ -10,7 +10,7 @@ composes interpretation around them but is never their source.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, field_validator
 
@@ -65,6 +65,37 @@ def read_result(value):
     return RESULT_TYPES[name].model_validate(value)
 
 
+class PositionChange(BaseModel):
+    """A semantic transition, tied to the event that made it visible."""
+
+    subject: str
+    before: str | None = None
+    after: str
+    source_event: str | None = None
+
+
+class EventTime(BaseModel):
+    event_id: str
+    timestamp: str
+
+
+class JobFreshness(BaseModel):
+    """Backend observation time is distinct from submission and rendering time."""
+
+    job_id: str
+    state: str
+    observed_at: str | None = None
+    last_refresh_attempt_at: str | None = None
+    refresh_status: Literal['observed', 'failed', 'not_refreshed', 'legacy_unknown']
+    refresh_error: str | None = None
+
+
+class ViewFreshness(BaseModel):
+    generated_at: str
+    last_event: EventTime | None = None
+    jobs: list[JobFreshness] = Field(default_factory=list)
+
+
 class Observation(BaseModel):
     # a tool's own data rides in ``result``, or as extra fields; an extra field it did not
     # state reads as None
@@ -72,6 +103,9 @@ class Observation(BaseModel):
 
     ok: bool
     summary: str  # 1-3 lines, model-facing
+    study: str | None = None
+    changed: list[PositionChange] = Field(default_factory=list)
+    freshness: ViewFreshness | None = None
     error: ToolError | None = None  # set when the call was refused or could not run
     # what the engines' checks and the harness noticed, each with what it means: read,
     # decide, and record the reason; a refusal carries its stopping finding first

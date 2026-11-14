@@ -1047,3 +1047,13 @@ def test_stage_submission_preserves_job_construction_findings(ws_ctx, nvt_system
     obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
     assert obs.ok, obs.summary
     assert any(f.get("details") == finding.details for f in model_view(obs)["findings"])
+
+
+def test_stage_preparation_records_the_mandate_identity_it_compiled(ws_ctx, complex_system):
+    _approved(ws_ctx, complex_system)
+    prepared = _prepared(ws_ctx, complex_system, 'none', stage='production')
+    event = ws_ctx.workspace.ledger.get(prepared.provenance_id)
+    assert event.result is not None
+    assert event.result.stage == 'production'
+    assert event.result.mandate_digest == mandates.compute_digest(
+        ws_ctx.workspace, read_mandate(ws_ctx.workspace))

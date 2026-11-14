@@ -43,6 +43,40 @@ class Basis(BaseModel):
     references: list[Reference] = Field(default_factory=list)
 
 
+class SelectedLigand(BaseModel):
+    """One selected copy, identified by its recorded structure bytes."""
+
+    label: str
+    path: str
+    sha256: str
+
+
+class StructurePreparation(Result):
+    """Recorded preparation facts, independent of the tool that produced them."""
+
+    result_type: Literal["structure_preparation"] = "structure_preparation"
+    phase: Literal["fetched", "selected"]
+    chains: list[str] = Field(default_factory=list)
+    ligands: list[SelectedLigand] = Field(default_factory=list)
+    kept: dict[str, int] = Field(default_factory=dict)
+    n_atoms: int | None = None
+
+    def shown(self) -> dict:
+        return {"preparation": self.model_dump(mode="json", exclude={"result_type"},
+                                                exclude_none=True)}
+
+
+class StagePreparation(Result):
+    """The mandate identity read when a stage's run files were compiled."""
+
+    result_type: Literal["stage_preparation"] = "stage_preparation"
+    stage: str
+    mandate_digest: str
+
+    def shown(self) -> dict:
+        return {"preparation": self.model_dump(exclude={"result_type"})}
+
+
 class PreparedForm(Result):
     """The form of a molecule a call prepared, and the basis the call was given: what a
     mandate derives its choice from, read back from the ledger."""
