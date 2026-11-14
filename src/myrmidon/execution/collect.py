@@ -15,9 +15,6 @@ from myrmidon.execution.jobstore import JobRecord, open_jobstore
 Collector = Callable[[ToolContext, JobRecord, JobState, "int | None"], Observation]
 Progress = Callable[[JobRecord], "tuple[RunProgress | None, str]"]
 
-#: a job record that names no kind is a GROMACS run
-DEFAULT_KIND = "gromacs"
-
 _COLLECTORS: dict[str, Collector] = {}
 _PROGRESS: dict[str, Progress] = {}
 
@@ -39,7 +36,10 @@ def progress(kind: str):
 
 
 def kind_of(record: JobRecord) -> str:
-    return record.meta.get("kind") or DEFAULT_KIND
+    kind = record.meta.get("kind")
+    if not isinstance(kind, str) or not kind:
+        raise ValueError(f"job {record.job_id} has no kind")
+    return kind
 
 
 def collect_job(ctx: ToolContext, record: JobRecord, state: JobState,

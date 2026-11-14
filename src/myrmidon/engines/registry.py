@@ -167,6 +167,8 @@ class EngineAdapter:
     """One engine as engine-blind code sees it. A capability it does not have stays None."""
 
     name: str
+    #: job kind -> (job record, provenance label) -> measured pace and findings
+    pace_readers: Mapping[str, Callable[..., tuple]] = field(default_factory=dict)
     #: the file kinds of a system this engine reads
     file_kinds: tuple[str, ...] = ()
     #: (ctx, a ligand_parametrize call) -> what stops it before anything runs

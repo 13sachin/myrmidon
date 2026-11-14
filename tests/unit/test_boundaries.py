@@ -11,10 +11,7 @@ SRC = Path(__file__).parents[2] / 'src' / 'myrmidon'
 ENGINE_PLACES = {
     'bootstrap.py': 4,
     'config.py': 1,
-    'execution/collect.py': 1,
-    'execution/pace.py': 6,
     'knowledge/docs.py': 4,
-    'knowledge/stage.py': 4,
     'tools/qm_region.py': 1,
 }
 TOOL_PLACES = {

@@ -147,7 +147,8 @@ def test_resume_shares_one_refresh_budget_and_marks_unvisited_jobs(ws_ctx, monke
 
     store = open_jobstore(ws_ctx.workspace)
     jobs = [store.add(ws_ctx.backend.name, str(i),
-                     JobSpec(argv=['engine'], cwd=ws_ctx.workspace.root)) for i in range(2)]
+                     JobSpec(argv=['engine'], cwd=ws_ctx.workspace.root),
+                     meta={'kind': 'test_job'}) for i in range(2)]
     clock = iter([100.0, 100.0, 121.0])
     monkeypatch.setattr(collect.time, 'monotonic', lambda: next(clock))
     timeouts = []

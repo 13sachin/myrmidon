@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, Literal, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from myrmidon.core.mandate import (
     Mandate,
@@ -45,6 +45,7 @@ from myrmidon.core.mandate import (
     locks_on,
     restraint_key,
 )
+from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
 from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import SystemFact, load
@@ -869,27 +870,6 @@ def unread_locks(mandate: Mandate, templates: TemplateStore
 # --- what a stage costs -----------------------------------------------------------------
 
 
-class Pace(BaseModel):
-    """A measured rate on this machine: a dynamics stage's ns/day or a QM step's seconds,
-    at a system size and a booking."""
-
-    engine: str
-    atoms: int = Field(gt=0)
-    cores: int = Field(default=0, ge=0)
-    partition: str = ""
-    ns_per_day: float | None = None
-    s_per_step: float | None = None
-    cutoff_ry: float | None = None  # a QM step's plane-wave cutoff
-    where: str = ""  # the study and the run it was measured on
-    findings: list[Finding] = Field(default_factory=list)
-
-    @field_validator("findings", mode="before")
-    @classmethod
-    def _read_findings(cls, value):
-        return [Finding.read(f) for f in value] if isinstance(value, list) else value
-
-
-
 #: how much longer than the measured pace a booking allows
 MARGIN = 1.5
 
@@ -937,12 +917,12 @@ def walltime(*, ns: float, atoms: int | None, cores: int, paces: list[Pace], com
     return ns / rate * 24 * 60 * margin, why, measured
 
 
-def plausible_s_per_step(compute, qm_atoms: int | None, cutoff_ry: float | None, cores: int
-                         ) -> tuple[float, str]:
+def plausible_s_per_step(compute, qm_atoms: int | None, cutoff_ry: float | None, cores: int,
+                         *, engine: str) -> tuple[float, str]:
     """(seconds, why) one coupled step plausibly takes before any has been measured here: the
     machine's reference step (``compute.plausible_s_per_step``), scaled to this QM region, this
     cutoff and these cores by the exponents the engine's catalog states."""
-    scaling = load("cpmd").decomposition.get("qm_step_scaling", {})
+    scaling = load(engine).decomposition.get("qm_step_scaling", {})
     ref = compute.plausible_s_per_step
     atoms, cutoff = qm_atoms or ref.qm_atoms, cutoff_ry or ref.cutoff_ry
     seconds = (ref.s_per_step
@@ -956,31 +936,31 @@ def plausible_s_per_step(compute, qm_atoms: int | None, cutoff_ry: float | None,
 
 
 def measured_s_per_step(paces: list[Pace], qm_atoms: int | None, cutoff_ry: float | None,
-                        cores: int) -> tuple[Pace | None, float]:
+                        cores: int, *, engine: str) -> tuple[Pace | None, float]:
     """(the measurement, the seconds per step it means on ``cores``), on the same QM region size
     and cutoff — a step's cost grows steeply with both, so no other measurement stands in — and
     scaled to these cores by the exponent the engine's catalog states."""
-    same = [p for p in paces if p.engine == "cpmd" and p.atoms == qm_atoms
+    same = [p for p in paces if p.engine == engine and p.atoms == qm_atoms
             and p.cutoff_ry == cutoff_ry]
     pace, _ = pace_for(same, "s_per_step", cores)
     if pace is None:
         return None, 0.0
-    exponent = load("cpmd").decomposition.get("qm_step_scaling", {}).get("cores", -0.5)
+    exponent = load(engine).decomposition.get("qm_step_scaling", {}).get("cores", -0.5)
     return pace, pace.s_per_step * (cores / (pace.cores or cores)) ** exponent
 
 
-def qm_walltime(*, steps: int, qm_atoms: int | None, cutoff_ry: float | None, cores: int,
-                paces: list[Pace], compute=None) -> tuple[float | None, str]:
+def qm_walltime(*, engine: str, steps: int, qm_atoms: int | None, cutoff_ry: float | None,
+                cores: int, paces: list[Pace], compute=None) -> tuple[float | None, str]:
     """(minutes, why) a coupled run of ``steps`` needs here, at the seconds per step measured
     on this region (``measured_s_per_step``); with none, at the machine's reference step scaled
     to this region, so the first coupled run survives to measure the real pace. (None, why) when
     given no machine to scale from."""
-    pace, seconds = measured_s_per_step(paces, qm_atoms, cutoff_ry, cores)
+    pace, seconds = measured_s_per_step(paces, qm_atoms, cutoff_ry, cores, engine=engine)
     if pace is None:
         if compute is None:
             return None, (f"no coupled step measured here on {qm_atoms} QM atoms at "
                           f"{cutoff_ry} Ry")
-        seconds, why = plausible_s_per_step(compute, qm_atoms, cutoff_ry, cores)
+        seconds, why = plausible_s_per_step(compute, qm_atoms, cutoff_ry, cores, engine=engine)
         return steps * seconds / 60 * MARGIN, f"{steps} steps; {why}"
     return (steps * seconds / 60 * MARGIN,
             f"{steps} steps at {seconds:.3g} s/step, measured on {qm_atoms} QM atoms at "
@@ -1006,16 +986,19 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
     partition grants."""
     view = stage.model_dump(mode="json")
     chosen = [t for t in templates_for(view, templates) if not t.auxiliary]
-    pricing = next((t.pricing for t in chosen if t.pricing.get("throughput")),
-                   next((t.pricing for t in chosen if t.pricing), {}))
+    priced_by = next((t for t in chosen if t.pricing.get("throughput")),
+                     next((t for t in chosen if t.pricing), None))
+    pricing = priced_by.pricing if priced_by is not None else {}
+    engine = priced_by.engine if priced_by is not None else ""
+    paces = [p for p in paces if p.engine == engine]
     _, billing = compute.billing()
     price = Price(stage=stage.name)
     step_ps = methods.step_ps(stage.regime)
     steps = derived(view, mandate, step_ps)["steps"]
     if steps is None and stage.kind == "single_point":
         # from a cold start, several coupled steps' worth of wavefunction optimisation
-        steps = (load("cpmd").decomposition.get("single_point_steps", 10)
-                 if stage.regime != "mm" else 1)
+        steps = (load(engine).decomposition.get("single_point_steps", 10)
+                 if pricing.get("throughput") == "s_per_step" else 1)
     start = 2.0
     if "walltime_min" in pricing:
         minutes, start = float(pricing["walltime_min"]), 0.0
@@ -1030,13 +1013,14 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
     elif pricing.get("throughput") == "s_per_step":
         cutoff = methods.values.get("qm", {}).get("cutoff_ry")
         cutoff_ry = float(cutoff[0]) if cutoff else None
-        pace, seconds = measured_s_per_step(paces, qm_atoms, cutoff_ry, billing.cores_per_node)
+        pace, seconds = measured_s_per_step(paces, qm_atoms, cutoff_ry, billing.cores_per_node,
+                                            engine=engine)
         if not steps:
             price.basis = "unpriced: no length"
             return price
         if pace is None:
             seconds, why = plausible_s_per_step(compute, qm_atoms, cutoff_ry,
-                                                billing.cores_per_node)
+                                                billing.cores_per_node, engine=engine)
             minutes = max(steps * seconds / 60 * margin, compute.unmeasured_walltime_min)
             price.basis = f"{steps} steps; {why}"
         else:

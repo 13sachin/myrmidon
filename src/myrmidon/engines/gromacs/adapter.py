@@ -11,6 +11,7 @@ from myrmidon.engines.gromacs import (
     ligand,
     manifest,
     mdp,
+    pace,
     parse,
     restraints,
     run,
@@ -68,6 +69,7 @@ OBSERVABLE_READERS = {
 
 ADAPTER = EngineAdapter(
     name="gromacs",
+    pace_readers={"gromacs": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
     simulate=simulated.simulate,
     file_kinds=("topology", "index", "structure"),

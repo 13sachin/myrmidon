@@ -102,7 +102,8 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
 
     if state is JobState.COMPLETED:
         progress = parse_progress(log_path)
-        from myrmidon.execution.pace import gromacs_pace, record_pace
+        from myrmidon.engines.gromacs.pace import gromacs_pace
+        from myrmidon.execution.pace import record_pace
 
         pace, findings = gromacs_pace(log_path, record.spec.resources,
                             f"{ctx.workspace.root.name} {record.label or job_id}")
@@ -125,7 +126,8 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
         if log_path.is_file() else []
     diagnosis = None
     if state is JobState.TIMEOUT:
-        from myrmidon.execution.pace import record_pace, stopped_pace
+        from myrmidon.engines.gromacs.pace import stopped_pace
+        from myrmidon.execution.pace import record_pace
 
         pace, findings = stopped_pace(log_path, record.spec.resources,
                             f"{ctx.workspace.root.name} {record.label or job_id}")

@@ -331,7 +331,8 @@ def test_a_coupled_stage_is_priced_from_the_seconds_a_qmmm_step_took_here(paces,
 
 
 def test_a_coupled_run_is_booked_in_the_schedulers_steps():
-    booked, _ = qm_walltime(steps=1000, qm_atoms=10, cutoff_ry=70.0, cores=48, paces=[
+    booked, _ = qm_walltime(engine="cpmd", steps=1000, qm_atoms=10, cutoff_ry=70.0,
+                             cores=48, paces=[
         Pace(engine="cpmd", atoms=10, cores=12, s_per_step=SECONDS, cutoff_ry=70.0)])
     assert booked_minutes(booked) == 195
 
@@ -502,7 +503,7 @@ def test_a_qm_step_is_not_priced_from_a_charge_calculations_pace():
     from myrmidon.knowledge.stage import Pace, measured_s_per_step
 
     charges = Pace(engine="acpype", atoms=10, cores=1, s_per_step=40.0)
-    assert measured_s_per_step([charges], 10, None, 1) == (None, 0.0)
+    assert measured_s_per_step([charges], 10, None, 1, engine="cpmd") == (None, 0.0)
 
 
 @pytest.mark.parametrize("shape,code", [
@@ -522,3 +523,33 @@ def test_a_coupled_mandate_checks_the_system_box(shape, code):
                                        read=[], sha256="")},
         atoms=None, paces=[], compute=ComputeDefaults())
     assert [f.id for f in compiled.requirements] == ([code] if code else [])
+
+
+def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.knowledge import stage as pricing
+    from myrmidon.knowledge.catalog import Catalog
+
+    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+                                      "method": {"stages": [_qmmm_stage(steps=1000)]}})
+    template = SimpleNamespace(engine="another", auxiliary=False,
+                               pricing={"throughput": "s_per_step"})
+    monkeypatch.setattr(pricing, "templates_for", lambda *args: [template])
+    seen = []
+
+    def cost_model(engine):
+        seen.append(engine)
+        assert engine == "another"
+        return Catalog(engine=engine, version="1", key_syntax="flat", sources=[], keys={},
+                       decomposition={"qm_step_scaling": {"cores": 0.0}})
+
+    monkeypatch.setattr(pricing, "load", cost_model)
+    priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
+                         methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
+                         paces=[Pace(engine="another", atoms=10, cores=12, s_per_step=4,
+                                     cutoff_ry=70.0)], qm_atoms=10,
+                         compute=ComputeDefaults(cores_per_node=48, node_exclusive=True))
+    assert priced.measured
+    assert priced.walltime_min == 105
+    assert seen

@@ -12,6 +12,7 @@ from myrmidon.engines.mimic import (
     cpmd_input,
     diagnostics,
     layout,
+    pace,
     partition,
     qm_region,
     simulated,
@@ -130,6 +131,7 @@ OBSERVABLE_READERS = {
 
 ADAPTER = EngineAdapter(
     name="cpmd",
+    pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),

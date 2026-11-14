@@ -1,7 +1,7 @@
 import pytest
 
+from myrmidon.engines.gromacs.pace import stopped_pace
 from myrmidon.execution.backend import Resources
-from myrmidon.execution.pace import stopped_pace
 
 BLOCK = "           Step           Time\n          {:d}       {:.5f}\n"
 
@@ -40,7 +40,8 @@ def test_a_minimisation_stopped_at_its_walltime_has_no_pace(tmp_path):
 
 @pytest.mark.parametrize("valid", [False, True])
 def test_cpmd_pace_retains_unread_timing_with_or_without_a_rate(tmp_path, valid):
-    from myrmidon.execution.pace import cpmd_pace, read_paces, record_pace
+    from myrmidon.engines.mimic.pace import cpmd_pace
+    from myrmidon.execution.pace import read_paces, record_pace
     from myrmidon.knowledge.stage import qm_walltime
 
     log, inp = tmp_path / "cpmd.out", tmp_path / "run.inp"
@@ -57,12 +58,12 @@ def test_cpmd_pace_retains_unread_timing_with_or_without_a_rate(tmp_path, valid)
     record_pace(tmp_path, pace)
     cached = read_paces(tmp_path)
     assert cached[0].findings[0].details == findings[0].details
-    _, why = qm_walltime(steps=10, qm_atoms=2, cutoff_ry=80, cores=1, paces=cached)
+    _, why = qm_walltime(engine="cpmd", steps=10, qm_atoms=2, cutoff_ry=80, cores=1, paces=cached)
     assert "bad" in why
 
 
 def test_timing_evidence_survives_an_unread_run_input(tmp_path):
-    from myrmidon.execution.pace import cpmd_pace
+    from myrmidon.engines.mimic.pace import cpmd_pace
 
     log = tmp_path / "cpmd.out"
     log.write_text("1 300.0 -10.0 -9.0 0.0 bad\n")
@@ -73,7 +74,7 @@ def test_timing_evidence_survives_an_unread_run_input(tmp_path):
 
 @pytest.mark.parametrize("has_rate", [False, True])
 def test_classical_pace_retains_unread_log_averages(tmp_path, has_rate):
-    from myrmidon.execution.pace import gromacs_pace
+    from myrmidon.engines.gromacs.pace import gromacs_pace
 
     text = ("There are: 1000 Atoms\nA V E R A G E S\nEnergies (kJ/mol)\n"
             f"{'Temperature':>15}\n{'bad':>15}\n\n")
@@ -85,3 +86,38 @@ def test_classical_pace_retains_unread_log_averages(tmp_path, has_rate):
     assert findings[0].details["file"] == str(log)
     if pace is not None:
         assert pace.findings == findings
+
+
+def test_a_jobs_pace_is_read_by_the_adapter_of_its_kind(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.engines import registry
+    from myrmidon.execution import jobs
+    from myrmidon.execution.backend import JobState
+    from myrmidon.execution.pace import study_paces
+    from myrmidon.knowledge.stage import Pace
+
+    expected = Pace(engine="new_engine", atoms=12, s_per_step=2.5)
+    record = SimpleNamespace(meta={"kind": "new_job"}, state=JobState.COMPLETED,
+                             label="run", job_id="job")
+    seen = []
+
+    def read(rec, where):
+        seen.append((rec, where))
+        return expected, []
+
+    owner = registry.EngineAdapter(name="new_engine", pace_readers={"new_job": read})
+    monkeypatch.setattr(registry, "adapters", lambda: (owner,))
+    monkeypatch.setattr(jobs, "existing_jobstore",
+                        lambda ws: SimpleNamespace(list=lambda: [record]))
+    assert study_paces(SimpleNamespace(root=tmp_path)) == ([expected], [])
+    assert seen == [(record, f"{tmp_path.name} run")]
+
+
+def test_a_job_without_a_kind_does_not_guess_its_engine():
+    from types import SimpleNamespace
+
+    from myrmidon.execution.collect import kind_of
+
+    with pytest.raises(ValueError, match="kind"):
+        kind_of(SimpleNamespace(meta={}, job_id="job"))

@@ -465,7 +465,8 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     frame_findings.extend(geometry.findings(str(inputs["cpmd_input"])))
     paces, pace_findings = study_paces(ctx.workspace)
     minutes, why = qm_walltime(
-        steps=length * max(points, 1), qm_atoms=(geometry.value or {}).get("n_atoms"),
+        engine="cpmd", steps=length * max(points, 1),
+        qm_atoms=(geometry.value or {}).get("n_atoms"),
         cutoff_ry=float(cutoff.split()[0]) if cutoff else None, cores=cores,
         paces=[*paces, *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute)
@@ -659,7 +660,8 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
             obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
         facts = parse_cpmd_output(text)
         if state.value == "COMPLETED":
-            from myrmidon.execution.pace import cpmd_pace, cpmd_run_input, record_pace
+            from myrmidon.engines.mimic.pace import cpmd_pace, cpmd_run_input
+            from myrmidon.execution.pace import record_pace
 
             pace, pace_findings = cpmd_pace(cpmd_out, cpmd_run_input(record), record.spec.resources,
                              f"{root.name} {record.label or record.job_id}")
