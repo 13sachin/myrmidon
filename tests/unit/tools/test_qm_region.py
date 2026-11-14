@@ -158,3 +158,16 @@ def test_a_skewed_periodic_box_is_refused_before_partition(selecting):
     lines = path.read_text().splitlines()
     path.write_text("\n".join([*lines[:-1], "3 3 3 0 0 0 0 1 1"]) + "\n")
     assert _select(selecting, ["add id is 1"]).error.code == "QMMM_BOX_NOT_RECTANGULAR"
+
+
+def test_inline_qm_selection_is_sent_as_atom_ordinals(ws_ctx):
+    from tests.conftest import planted_complex
+
+    from myrmidon.core.manifest import SelectionDefinition
+    from myrmidon.tools.qm_region import region_selections
+
+    files = planted_complex(ws_ctx)
+    commands, errors, resolved = region_selections(ws_ctx, files["topology"],
+        files["structure"], [SelectionDefinition(of="ligand", atoms="heavy")])
+    assert errors == []
+    assert commands and all("id" in cmd and "resid" not in cmd for cmd in commands)

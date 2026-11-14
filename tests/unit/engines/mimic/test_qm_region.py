@@ -8,6 +8,58 @@ from myrmidon.engines.mimic.qm_region import guessed_elements, region_chemistry,
 PREPQM = Path(__file__).parents[3] / "fixtures" / "mimicpy"
 
 
+@pytest.fixture
+def labelled_topology():
+    from myrmidon.core.manifest import Manifest, ResidueLabel
+    from myrmidon.engines.gromacs.manifest import _components, read_templates
+
+    fixtures = PREPQM.parent
+    text = (fixtures / "gromacs/grompp_pp_two_acetones.top").read_text()
+    templates = read_templates(text).value
+    components, count = _components(text, templates, {"SOL": "solvent"})
+    components[0].residues = [ResidueLabel(offset=0, resname="ACT", number=1,
+                                          label="A:ACT42A")]
+    return (fixtures / "acetone/two_acetones.top",
+            Manifest(n_atoms=count, components=components, templates=templates).sealed())
+
+
+def test_raw_residue_selection_shows_the_deposited_label(labelled_topology):
+    from myrmidon.engines.mimic.qm_region import raw_selections
+
+    top, manifest = labelled_topology
+    rows, _ = raw_selections(manifest, top, ["add resid is 1"], str(top.parent), {})
+    assert (rows[0]["status"], rows[0]["residues"], rows[0]["spans"]) == (
+        "resolved", ["A:ACT42A"], [(1, 10)])
+
+
+def test_raw_engine_residue_number_differing_from_deposit_is_flagged(labelled_topology):
+    from myrmidon.engines.mimic.qm_region import raw_selections
+
+    top, manifest = labelled_topology
+    _, findings = raw_selections(manifest, top, ["add resid is 1"], str(top.parent), {})
+    assert [f.id for f in findings] == ["QM_SELECTION_NUMBERING"]
+
+
+def test_raw_selection_without_a_manifest_is_explicitly_unverified(labelled_topology):
+    from myrmidon.engines.mimic.qm_region import raw_selections
+
+    top, _ = labelled_topology
+    rows, findings = raw_selections(None, top, ["add resid is 1"], str(top.parent), {})
+    assert (rows[0]["status"], [f.id for f in findings]) == (
+        "unresolved", ["QM_SELECTION_UNVERIFIED"])
+
+
+def test_raw_selection_never_labels_mismatched_atom_identities(labelled_topology):
+    from myrmidon.engines.mimic.qm_region import raw_selections
+
+    top, manifest = labelled_topology
+    manifest.templates["ACT"][0].name = "different"
+    rows, findings = raw_selections(manifest.sealed(), top, ["add resid is 1"],
+                                    str(top.parent), {})
+    assert (rows[0]["status"], [f.id for f in findings]) == (
+        "unresolved", ["QM_SELECTION_UNVERIFIED"])
+
+
 def test_the_commands_prepqm_skipped_are_read_from_its_output():
     """prepqm prints an error for a command it cannot apply, skips it and exits 0."""
     commands = (PREPQM / "prepqm_rejected_commands.in").read_text().splitlines()[:-1]

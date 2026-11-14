@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.mandate import read_mandate
+from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.engines.facts import system_facts, system_requirements
@@ -15,16 +16,16 @@ from myrmidon.engines.registry import adapter_with
 
 
 class QMRegionParams(BaseModel):
+    components: list[str | SelectionDefinition] = Field(default_factory=list, description=(
+        "components, groups, named selections or inline definitions: "
+        "{of: protein, residues: ['A:42A'], atoms: sidechain}; residue labels use the "
+        "deposit's numbering. Each adds exactly its resolved atoms before raw selections"))
     topology: str = Field(description="GROMACS topology (.top)")
     coords: str = Field(description="coordinate file (.gro)")
     selections: list[str] = Field(default_factory=list, description=(
-        "MiMiCPy selection commands, in order: 'add SEL', 'add-bound SEL' (boundary atoms, given "
-        "pp_info's boundary pseudopotential), 'delete SEL', 'clear'. SEL is 'KEYWORD is VALUE' "
-        "(resname, resid, name, id, ...) joined by 'and'/'or': 'add resid is 42 and name is OG'"))
-    components: list[str] = Field(default_factory=list, description=(
-        "components, groups or selections taken in before the selections, as the mandate "
-        "or the system's manifest names them ('ligand', 'LIG#1', a selection): each adds "
-        "exactly its atoms"))
+        "expert MiMiCPy commands: 'add SEL', 'add-bound SEL', 'delete SEL', 'clear'. "
+        "SEL uses 'KEYWORD is VALUE' (resname, resid, name, id) joined by and/or. "
+        "resid is the engine's sequential number, not the deposited residue label"))
     padding_nm: float = Field(gt=0, description=(
         "vacuum between the QM atoms and the QM cell wall, per side (nm); prepqm's default of 0 "
         "crashes CPMD; 0.3-0.5 nm is typical for an isolated-molecule Poisson solver"))
@@ -58,7 +59,8 @@ class QMRegionParams(BaseModel):
         return out
 
 
-def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[str]
+def region_selections(ctx: ToolContext, topology: str, coords: str,
+                      names: list[str | SelectionDefinition]
                       ) -> tuple[list[str], list[str], dict]:
     """(the selection commands the named atoms come to, why a name does not resolve, what
     each name resolved to): the atoms the mandate pinned for each name, else the ones the
@@ -74,6 +76,7 @@ def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[
     )
     from myrmidon.engines.facts import system_manifest
 
+    names = [SelectionDefinition.model_validate(n) if isinstance(n, dict) else n for n in names]
     engine = adapter_with("select_atoms")
     if engine is None:
         return [], [f"{n}: no engine here selects a QM region" for n in names], {}
@@ -94,9 +97,11 @@ def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[
             unresolved.append(f"{name}: {found.message}")
             continue
         found_all.append(found)
-        resolved[name] = {"sha256": found.digest, "manifest": found.manifest}
+        resolved[selection_key(name)] = {"sha256": found.digest, "manifest": found.manifest,
+            "findings": [f.model_dump(mode="json") for f in found.findings]}
     # each atom once: prepqm takes an atom added twice into the region twice
-    spans = union(manifest, found_all, "+".join(names)).spans if found_all else []
+    spans = (union(manifest, found_all, "+".join(selection_key(n) for n in names)).spans
+             if found_all else [])
     return engine.select_atoms(spans), unresolved, resolved
 
 

@@ -28,6 +28,7 @@ from myrmidon.engines.mimic.qm_region import (
     guessed_elements,
     mimicpy_bin,
     prepqm_argv,
+    raw_selections,
     region_chemistry,
     rejected_commands,
     rounded_charge,
@@ -80,7 +81,8 @@ def prepare_partition(ctx, mandate, stage, structure: str | None, topology: str 
                 and read.get("topology") and read["topology"].sha256
                 == sha256_file(ws.resolve(topology))):
             return None
-    call = {"topology": topology, "coords": structure, "components": list(region.components),
+    call = {"topology": topology, "coords": structure,
+            "components": region.model_dump(mode="json")["components"],
             "stage": stage.name, **({"padding_nm": padding} if padding else {})}
     if table:
         path = fresh_path(ws.stage(stage.name) / "pp_info.dat")
@@ -259,10 +261,14 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     chemistry, findings = region_chemistry(
         sections, None if rounded_from is not None else declared_charge,
         params.selections, guessed)
+    manifest = system_manifest(ctx, {
+        "topology": resolve_in_ws(ctx, params.topology),
+        "structure": resolve_in_ws(ctx, params.coords)}, cached_only=True)
+    resolved_commands, command_findings = raw_selections(manifest,
+        resolve_in_ws(ctx, params.topology), params.selections,
+        gmx.data_dir if gmx else None, params.atomtypes_map)
+    findings.extend(command_findings)
     if guessed:
-        manifest = system_manifest(ctx, {
-            "topology": resolve_in_ws(ctx, params.topology),
-            "structure": resolve_in_ws(ctx, params.coords)}, cached_only=True)
         selected = dict(ndx_groups(ndx.read_text())).get(params.qm_group)
         if selected is None:
             findings.append(Finding(id="QM_ELEMENT_GUESS_UNVERIFIED",
@@ -270,11 +276,14 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
                                     details={"group": params.qm_group}))
         else:
             findings.extend(element_guess_findings(manifest, selected, guessed))
+    findings.extend(Finding.model_validate(f) for resolved in
+                    getattr(params, "_resolved", {}).values() for f in resolved.get("findings", []))
     sidecar = inp.with_name(inp.name + ".myrmidon.json")
     # what the components named resolved to, apart from the commands the call added itself
-    named = {"components": list(params.components),
+    named = {"components": params.model_dump(mode="json")["components"],
              "resolved": getattr(params, "_resolved", {})} if params.components else {}
-    sidecar.write_text(json.dumps({"written_by": PARTITION_TOOL, **chemistry, **named},
+    sidecar.write_text(json.dumps({"written_by": PARTITION_TOOL, **chemistry, **named,
+                                  "resolved_commands": resolved_commands},
                                   indent=1))
     artifacts = [ArtifactRef.from_path(inp, "cpmd_input", root=root),
                  ArtifactRef.from_path(ndx, "index", root=root),
@@ -323,6 +332,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
         derived_multiplicity=multiplicity,
         electrons=chemistry["electrons"],
         guessed_elements=guessed,
+        resolved_commands=resolved_commands,
         selections=params.selections,
         qm_cell_bohr=geom.get("cell_bohr"),
         qm_extent_bohr=geom.get("extent_bohr"),

@@ -26,7 +26,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from myrmidon.core.validation import Finding
 
@@ -280,6 +280,24 @@ class SelectionDefinition(_Model):
     residues: list[str] = Field(default_factory=list)
     numbering: Literal["structure", "deposit"] = "structure"
     within: Within | None = None
+    atoms: Literal["all", "heavy", "backbone", "ca", "sidechain"] | None = Field(
+        default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def label_numbering(cls, value):
+        if isinstance(value, dict) and "numbering" not in value and any(
+                ":" in r for r in value.get("residues", [])):
+            return {**value, "numbering": "deposit"}
+        return value
+
+
+def selection_key(reference: str | SelectionDefinition) -> str:
+    """The name of a reference, or a stable key for an inline definition's pinned atoms."""
+    if isinstance(reference, str):
+        return reference
+    body = json.dumps(reference.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return "selection:" + hashlib.sha256(body.encode()).hexdigest()
 
 
 class ResolvedSelection(_Model):
@@ -295,6 +313,7 @@ class ResolvedSelection(_Model):
     derivation: list[dict] = Field(default_factory=list)
     coordinates: dict | None = None
     charge: float | None = None
+    findings: list[Finding] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     def atoms(self) -> list[int]:
         return [i for a, b in self.spans for i in range(a, b + 1)]

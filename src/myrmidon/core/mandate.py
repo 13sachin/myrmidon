@@ -218,8 +218,8 @@ class QMRegion(_Strict):
     """The atoms a stage treats quantum mechanically — components, groups or selections
     (a schema 2 file's ``subsystems``) — with the region's chemistry."""
 
-    components: Words = Field(min_length=1, validation_alias=AliasChoices("components",
-                                                                          "subsystems"))
+    components: Annotated[list[str | SelectionDefinition], BeforeValidator(_as_list)] = Field(
+        min_length=1, validation_alias=AliasChoices("components", "subsystems"))
     #: unset, the sum of its atoms' topology charges, which mandate_write proposes with the
     #: topology as its source; a sum that is no integer is the researcher's to state
     charge: int | None = None
@@ -1111,7 +1111,8 @@ def stage_words(stage: Stage) -> str:
                 if stage.restraints else "unrestrained")
     if stage.qm_region is not None:
         q = stage.qm_region
-        bits.append(f"QM: {', '.join(q.components)}, charge {q.charge}"
+        names = [c if isinstance(c, str) else selection_words(c) for c in q.components]
+        bits.append(f"QM: {', '.join(names)}, charge {q.charge}"
                     + (f", multiplicity {q.multiplicity}" if q.multiplicity is not None else "")
                     + (f", padding {q.padding_nm:g} nm" if q.padding_nm is not None else ""))
     if stage.scan is not None:
@@ -1134,6 +1135,8 @@ def selection_words(d: SelectionDefinition) -> str:
                     f"{w.distance_nm:g} nm of {w.of} on {w.coordinates}"
                     + (f" frame {w.frame}" if w.frame is not None else "")
                     + ("" if w.periodic else ", not periodic"))
+    if d.atoms:
+        bits.append(f"{d.atoms} atoms")
     return ", ".join(bits)
 
 

@@ -53,6 +53,18 @@ def _held(study):
     return mandates.read_mandate(study[0].workspace)
 
 
+def test_mandate_pins_inline_qm_atoms_for_later_stage_selection(study):
+    from myrmidon.core.manifest import SelectionDefinition
+
+    spec = SelectionDefinition(of="ligand", atoms="heavy")
+    params = {**QMMM_WRITE, "stages": [{**QMMM_WRITE["stages"][0], "qm_region": {
+        "components": [spec.model_dump(mode="json")], "charge": 0, "padding_nm": 0.4}}]}
+    obs = _write(study, decisions_yours=[], **params)
+    assert obs.ok, obs.error
+    found = mandate_selection(study[0], _held(study), spec)
+    assert found.definition == spec
+
+
 # (what the call adds to an honest mandate, the code it is refused with, the findings that
 # say why). A mandate whose stages, references and locks do not bind together is never put
 # to the researcher; nor is a compiled engine file, which is the harness's, never the model's.

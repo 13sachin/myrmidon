@@ -156,3 +156,11 @@ def test_approval_shows_the_recorded_method_evidence():
     mandate = Mandate(question="q", system=System(hamiltonian=Hamiltonian(
         qm={"method": "light"}, evidence=[evidence])))
     assert evidence in render(mandate)
+def test_qm_region_accepts_an_inline_residue_selection():
+    from myrmidon.core.mandate import QMRegion
+    from myrmidon.core.manifest import SelectionDefinition
+
+    region = QMRegion.model_validate({"components": ["ligand", {
+        "of": "protein", "residues": ["A:42A"], "atoms": "sidechain"}]})
+    assert region.components[1] == SelectionDefinition(
+        of="protein", residues=["A:42A"], atoms="sidechain")

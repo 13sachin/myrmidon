@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.manifest import SelectionDefinition
+from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
@@ -65,7 +65,8 @@ class MandateWriteParams(BaseModel):
         "steps, restraints: [what is held: a component, group or selection, or {target, "
         "atoms: all|heavy|backbone, k_kj_mol_nm2}; heavy atoms unless stated], sampling_ps "
         "(unset on a stage a deliverable reads frames of: a default the approval shows), "
-        "qm_region {components: [components, groups or selections], charge, "
+        "qm_region {components: [names or {of: protein, residues: [A:42A], atoms: sidechain}], "
+        "charge, "
         "multiplicity, padding_nm}, scan {parameter, values}, converge, fit_mode: "
         "both|charges|bonded (what a parameter_fit moves), parameters_from: <an earlier "
         "parameter_fit stage, or a system topology's path: the parameter set it runs on, "
@@ -266,9 +267,11 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     manifest = mandate_manifest(ctx, mandate)
     named = {n for d in mandate.deliverables
              for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n}
-    named.update(n for s in mandate.method.stages if s.qm_region
-                 for n in s.qm_region.components)
-    sides = {n: mandate_selection(ctx, mandate, n, manifest) for n in named}
+    references = {n: n for n in named}
+    references.update({selection_key(n): n for s in mandate.method.stages if s.qm_region
+                       for n in s.qm_region.components})
+    sides = {key: mandate_selection(ctx, mandate, ref, manifest)
+             for key, ref in references.items()}
     paces, pace_findings = study_paces(ws)
     count_read = atom_count(ws.resolve(structure.path)) if structure else Reading(None)
     result = compile_mandate(
@@ -302,7 +305,7 @@ def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
         found = [mandate_selection(ctx, mandate, n, manifest) for n in names]
         if not all(isinstance(f, ResolvedSelection) for f in found):
             return None  # a name that resolves to no atoms: the question is asked
-        return union(manifest, found, "+".join(names)).charge
+        return union(manifest, found, "+".join(selection_key(n) for n in names)).charge
 
     # a charge this derivation proposed and the researcher has not confirmed is derived again,
     # from the system as it is now: a revision keeps no charge an older topology gave
@@ -333,9 +336,11 @@ def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
                                                 else "are not all read") + ")")
             continue
         region.charge = round(total)
+        names = [n if isinstance(n, str) else mandates.selection_words(n)
+                 for n in region.components]
         mandate.decisions.proposed.append(mandates.Proposal(
             what=f"stage {stage.name}'s QM region carries charge {region.charge}, the sum of "
-            f"the topology charges of {', '.join(region.components)}",
+            f"the topology charges of {', '.join(names)}",
             locks={f"{stage.name}.qm_region.charge": region.charge}, source=source))
     return asked
 
@@ -446,7 +451,8 @@ def _bind(ctx: ToolContext, mandate: mandates.Mandate) -> tuple[list[str], dict 
     refs = references(mandate)
     mandate.system.manifest, mandate.system.resolved = None, {}
     if made is None:
-        return ([f"{', '.join(refs)}: no engine here publishes a manifest of the system's "
+        return ([f"{', '.join(selection_key(r) for r in refs)}: "
+                 "no engine here publishes a manifest of the system's "
                  "files to resolve them against"] if refs else []), None
     mandate.system.manifest = mandates.pin_manifest(ws, made)
     problems = []
@@ -457,8 +463,13 @@ def _bind(ctx: ToolContext, mandate: mandates.Mandate) -> tuple[list[str], dict 
                             + (f" (it has: {', '.join(found.candidates[:12])})"
                                if found.candidates else ""))
             continue
-        mandate.system.resolved[ref] = mandates.pin_selection(ws, found)
-    return problems, made.view()
+        mandate.system.resolved[selection_key(ref)] = mandates.pin_selection(ws, found)
+    view = made.view()
+    view["selection_findings"] = [f.model_dump(mode="json")
+        for ref in refs
+        if (selection := mandates.pinned_selection(ws, mandate, selection_key(ref))) is not None
+        for f in selection.findings]
+    return problems, view
 
 
 def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, preview=False):
@@ -476,10 +487,10 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
         manifest = system_manifest(ctx, files, cached_only=True) if files else None
     else:
         manifest = mandate_manifest(ctx, mandate)
-    names = {n for s in mandate.method.stages if s.qm_region
+    names = {selection_key(n): n for s in mandate.method.stages if s.qm_region
              for n in s.qm_region.components}
-    selections = [mandate_selection(ctx, mandate, n, manifest)
-                  for n in sorted(names)] if manifest else []
+    selections = [mandate_selection(ctx, mandate, names[key], manifest)
+                  for key in sorted(names)] if manifest else []
     library_reader = adapter_with("library_species")
     libraries = {}
     for method in methods.specs.values():
@@ -809,6 +820,8 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     reading = mandate_facts(ctx, mandate)
     facts = reading.value
     chemistry_findings.extend(reading.findings("system"))
+    chemistry_findings.extend(Finding.model_validate(f) for f in
+        (manifest_view or {}).get("selection_findings", []))
     read = _read_system(mandate, facts)
     _derived_choices(ctx, mandate)
     card, method_findings = _method_evidence(ctx, mandate, stated, facts)

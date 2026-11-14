@@ -85,6 +85,45 @@ def system(tmp_path):
 POCKET = {"pocket": SelectionDefinition(of="protein", residues=["A:57"], numbering="deposit")}
 
 
+@pytest.mark.parametrize("name,expected", [
+    ("CB", True), ("HB2", True), ("OG", True), ("N", False), ("CA", False),
+    ("C", False), ("O", False), ("H", False), ("HA", False), ("HA2", False),
+    ("1HA", False), ("H1", False), ("OXT", False),
+])
+def test_sidechain_filter_keeps_atoms_beyond_the_alpha_carbon(name, expected):
+    from myrmidon.analysis.selection import keeps
+
+    assert keeps(name, "sidechain") is expected
+
+
+def _sidechain_system(resname="SER"):
+    names = ["N", "CA", "HA", "CB", "HB1", "OG", "C", "O"]
+    return Manifest(n_atoms=len(names), templates={"P": [
+        TemplateAtom(name=n, resname=resname, resnr=1, charge=0) for n in names]},
+        components=[Component(id="P#1", molecule="P", kind="protein", index=1,
+            start=1, atoms_per_copy=len(names), residues=[
+                ResidueLabel(offset=0, resname=resname, number=1, label=f"A:{resname}42A")])],
+        groups={"protein": ["P#1"]},
+        correspondence={"deposit": Correspondence(status="verified")}).sealed()
+
+
+def test_inline_sidechain_uses_the_deposited_insertion_code():
+    spec = SelectionDefinition.model_validate(
+        {"of": "protein", "residues": ["A:42A"], "atoms": "sidechain"})
+    assert resolve(_sidechain_system(), spec).atoms() == [4, 5, 6]
+
+
+def test_proline_sidechain_carries_its_ring_finding():
+    spec = SelectionDefinition.model_validate({"of": "protein", "atoms": "sidechain"})
+    assert [f.id for f in resolve(_sidechain_system("PRO"), spec).findings] == [
+        "SELECTION_SIDECHAIN_PROLINE"]
+
+
+def test_glycine_sidechain_names_why_it_has_no_atoms():
+    spec = SelectionDefinition.model_validate({"of": "protein", "atoms": "sidechain"})
+    assert resolve(_sidechain_system("GLY"), spec).code == "SELECTION_SIDECHAIN_GLYCINE"
+
+
 def _near(**within):
     return SelectionDefinition.model_validate(
         {"of": "solvent", "within": {"of": "LIG#1", "distance_nm": 0.3,

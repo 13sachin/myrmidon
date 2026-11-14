@@ -45,7 +45,7 @@ from myrmidon.core.mandate import (
     locks_on,
     restraint_key,
 )
-from myrmidon.core.manifest import ResolvedSelection
+from myrmidon.core.manifest import ResolvedSelection, selection_key
 from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
 from myrmidon.engines.registry import adapter_running
@@ -1191,7 +1191,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
         qm_fact = facts.get("qm_atoms")
         qm_atoms = int(qm_fact.value) if qm_fact else None
         references = stage.qm_region.components if stage.qm_region else []
-        selected = [(sides or {}).get(n) for n in references]
+        selected = [(sides or {}).get(selection_key(n)) for n in references]
         if selected and manifest is not None and all(
                 isinstance(s, ResolvedSelection) and s.manifest == manifest.digest
                 for s in selected):

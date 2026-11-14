@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from myrmidon.core.manifest import Manifest, spans
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Check, Finding
 from myrmidon.engines.mimic.system import (
@@ -109,6 +110,74 @@ def guessed_elements(output: str) -> dict[str, str]:
             if (m := _GUESSED_ROW.match(line.strip())) and m.group(1) != "Atom"}
 
 
+def raw_selections(manifest: Manifest | None, topology: Path, commands: list[str],
+                   data_dir: str | None, atomtypes: dict[str, str]
+                   ) -> tuple[list[dict], list[Finding]]:
+    """Report each command through MiMiCPy's selector and the manifest's residue labels.
+
+    The engine supplies ordinals, whose names must match the manifest before any label
+    is attached. Missing evidence is reported per command, never guessed from its text.
+    """
+    from myrmidon.analysis.selection import _residue_rows
+
+    rows, findings = [], []
+
+    def unread(command, reason):
+        rows.append({"command": command, "status": "unresolved", "reason": reason})
+        findings.append(Finding(id="QM_SELECTION_UNVERIFIED", message=reason,
+                                details={"command": command}))
+
+    if manifest is None or manifest.status != "resolved":
+        for command in commands:
+            unread(command, "No resolved manifest is available for the command's atom labels.")
+        return rows, findings
+    try:
+        from mimicpy import Mpt
+        from mimicpy.utils.errors import MiMiCPyError
+    except ImportError as exc:
+        for command in commands:
+            unread(command, str(exc))
+        return rows, findings
+    try:
+        topology_atoms = Mpt.from_file(str(topology), gmxdata=data_dir,
+                                      nonstandard_atomtypes=atomtypes)
+    except (OSError, ValueError, MiMiCPyError) as exc:
+        for command in commands:
+            unread(command, str(exc))
+        return rows, findings
+    for command in commands:
+        verb, _, expression = command.strip().partition(" ")
+        if verb == "clear":
+            rows.append({"command": command, "status": "resolved", "spans": [], "residues": []})
+            continue
+        try:
+            selected = topology_atoms.select(expression)
+            atoms = [int(a) for a in selected.index]
+            if any((held := manifest.atom(int(a))) is None or
+                   (held[1].name, held[1].resname) != (row["name"], row["resname"])
+                   for a, row in selected.iterrows()):
+                raise ValueError("The engine's selected atom identities differ from the manifest.")
+        except (ValueError, KeyError, MiMiCPyError) as exc:
+            unread(command, str(exc))
+            continue
+        residues = list(_residue_rows(manifest, set(atoms)))
+        labels = [r.label or f"{r.resname} {r.number}" for r, _ in residues]
+        rows.append({"command": command, "status": "resolved", "spans": spans(atoms),
+                     "residues": labels})
+        if re.search(r"\bresid\b", expression):
+            mismatches = []
+            for residue, members in residues:
+                deposited = re.search(r"(-?\d+[A-Za-z]?)$", residue.label or "")
+                engine_numbers = sorted({int(selected.loc[a, "resid"]) for a in members})
+                if deposited and any(str(n) != deposited[1] for n in engine_numbers):
+                    mismatches.append({"deposit": residue.label, "engine_resid": engine_numbers})
+            if mismatches:
+                findings.append(Finding(id="QM_SELECTION_NUMBERING",
+                    message="The command uses engine residue numbers that differ from the deposit.",
+                    details={"command": command, "residues": mismatches}))
+    return rows, findings
+
+
 def region_chemistry(sections: dict[str, list[str]], charge: int | None,
                      selections: list[str], guessed: dict[str, str]
                      ) -> tuple[dict, list[Finding]]:
@@ -141,7 +210,9 @@ MULTIPLICITY_PARITY = Check(id="QM_MULTIPLICITY_PARITY", sources=(
     "#system-multiplicity",))
 ELEMENT_GUESS = Check(id="QM_ELEMENT_GUESS_DIFFERS", sources=(
     "tests/fixtures/mimicpy/prepqm_acetone.err", "src/myrmidon/knowledge/elements.json"))
-CHECKS = (PP_LMAX_ALL_S, MULTIPLICITY_PARITY, ELEMENT_GUESS)
+SELECTION_NUMBERING = Check(id="QM_SELECTION_NUMBERING", sources=(
+    "mimicpy/topology/mpt.py::Mpt.select",))
+CHECKS = (PP_LMAX_ALL_S, MULTIPLICITY_PARITY, ELEMENT_GUESS, SELECTION_NUMBERING)
 
 
 def region_findings(electrons: int | None, multiplicity: int | None,

@@ -32,8 +32,10 @@ from myrmidon.core.manifest import (
     Manifest,
     ResolvedSelection,
     SelectionDefinition,
+    selection_key,
     spans,
 )
+from myrmidon.core.validation import Finding
 
 
 @dataclass
@@ -251,10 +253,29 @@ def _definition(manifest: Manifest, spec: SelectionDefinition, selections, ws, s
             return near
         atoms, step, coordinates = near
         derivation = [*derivation, step]
+    findings = []
+    if spec.atoms == "sidechain":
+        for residue, members in _residue_rows(manifest, set(atoms)):
+            if residue.resname == "GLY":
+                atoms = [a for a in atoms if a not in members]
+                findings.append(Finding(id="SELECTION_SIDECHAIN_GLYCINE",
+                    message="Glycine has no atoms beyond the alpha carbon.",
+                    details={"residue": residue.label or str(residue.number)}))
+            elif residue.resname == "PRO":
+                findings.append(Finding(id="SELECTION_SIDECHAIN_PROLINE",
+                    message="Proline's side chain closes a ring to the backbone nitrogen; "
+                    "this atom selection does not define a capped boundary.",
+                    details={"residue": residue.label or str(residue.number)}))
+    if spec.atoms:
+        atoms = filtered(manifest, atoms, spec.atoms)
+        derivation = [*derivation, {"atoms": spec.atoms}]
     if not atoms:
+        if findings:
+            return SelectionFinding(findings[0].id, findings[0].message)
         return SelectionFinding("SELECTION_EMPTY", f"the selection of {spec.of} as defined "
                                 "holds no atom of this system")
-    return _resolved(manifest, atoms, derivation, definition=spec, coordinates=coordinates)
+    return _resolved(manifest, atoms, derivation, definition=spec,
+                     coordinates=coordinates).model_copy(update={"findings": findings})
 
 
 def _resolved(manifest: Manifest, atoms: list[int], derivation: list[dict], *,
@@ -317,6 +338,9 @@ def keeps(name: str, atoms: str) -> bool:
         return name in BACKBONE
     if atoms == "ca":
         return name == "CA"
+    if atoms == "sidechain":
+        return name not in (*BACKBONE, "OXT", "OT1", "OT2") and not re.fullmatch(
+            r"[123]?H(?:A)?[123]?", name)
     return True
 
 
@@ -408,7 +432,7 @@ def legacy(manifest: Manifest, name: str, sub, ws=None) -> ResolvedSelection | S
     return _resolved(manifest, atoms, [*whole.derivation, step], reference=name)
 
 
-def references(mandate) -> list[str]:
+def references(mandate) -> list[str | SelectionDefinition]:
     """Every reference to atoms a mandate makes, once, in order: its stages' restraint
     targets and QM components, its deliverables' sides, and its named selections."""
     out = [r.target for s in mandate.method.stages for r in s.restraints]
@@ -416,7 +440,7 @@ def references(mandate) -> list[str]:
     out += [n for d in mandate.deliverables
             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n]
     out += list(mandate.system.selections)
-    return list(dict.fromkeys(out))
+    return list({selection_key(ref): ref for ref in out}.values())
 
 
 def mandate_manifest(ctx, mandate) -> Manifest | None:
@@ -435,7 +459,8 @@ def mandate_manifest(ctx, mandate) -> Manifest | None:
     return system_manifest(ctx, files)
 
 
-def mandate_selection(ctx, mandate, reference: str, manifest: Manifest | None = None
+def mandate_selection(ctx, mandate, reference: str | SelectionDefinition,
+                      manifest: Manifest | None = None
                       ) -> ResolvedSelection | SelectionFinding:
     """The atoms a reference the mandate makes denotes: the selection it pins, verified
     against its pin; for a schema 1 or 2 mandate, its subsystem read through the manifest
@@ -443,11 +468,12 @@ def mandate_selection(ctx, mandate, reference: str, manifest: Manifest | None = 
     from myrmidon.core.mandate import pinned_selection
 
     ws = ctx.workspace
+    key = selection_key(reference)
     if mandate.system.resolved or mandate.system.manifest is not None:
-        found = pinned_selection(ws, mandate, reference)
+        found = pinned_selection(ws, mandate, key)
         if found is not None:
             return found
-        pin = mandate.system.resolved.get(reference)
+        pin = mandate.system.resolved.get(key)
         return SelectionFinding(
             "SELECTION_NOT_PINNED", f"{reference}: " + (
                 f"its pinned file {pin.path} is gone or changed" if pin is not None
@@ -456,7 +482,7 @@ def mandate_selection(ctx, mandate, reference: str, manifest: Manifest | None = 
     if manifest is None:
         return SelectionFinding("SELECTION_NO_MANIFEST", "no engine here publishes a "
                                 "manifest of the system's files to read it against")
-    sub = mandate.system.subsystems.get(reference)
+    sub = mandate.system.subsystems.get(key)
     if sub is not None:
         return legacy(manifest, reference, sub, ws)
     return resolve(manifest, reference, mandate.system.selections, ws)
