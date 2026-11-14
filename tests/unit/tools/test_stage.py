@@ -1112,3 +1112,14 @@ def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
     table = next(i for i in partition.inputs if i.path.endswith("pp_info.dat"))
     event = ws_ctx.workspace.ledger.get(prepared.provenance_id)
     assert table.sha256 in {a.sha256 for a in event.outputs}
+
+
+def test_unpartitioned_stage_waits_for_its_predecessors_coordinates(ws_ctx):
+    call, _ = _study_before_selecting(ws_ctx, [
+        {"name": "relax", "kind": "minimize", "steps": 100},
+        _qmmm("coupled", qm_region={"components": ["solute"]})])
+    written = REGISTRY.call("mandate_write", ws_ctx, call)
+    assert written.ok
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "coupled"})
+    assert not prepared.ok
+    assert prepared.error.code == "STAGE_RUN_INPUT_LATER"

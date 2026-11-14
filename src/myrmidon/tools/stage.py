@@ -145,6 +145,11 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     topology, waits = ((params.topology, "") if params.topology
                        else stage_parameters(ctx.workspace, mandate, stage))
     later = later or waits
+    if (not structure and later and stage.qm_region is not None
+            and not system_file(ctx, mandate, "qm_selection", stage.name)):
+        pending = _later(stage.name, later)
+        return _refused(pending.message, pending.id, [pending],
+                        "collect the preceding run, then stage_prepare this stage again")
     if structure:
         facts = system_facts({"structure": resolve_in_ws(ctx, structure)})
         precheck(ctx, [*facts.findings("system"),
