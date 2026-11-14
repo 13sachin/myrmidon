@@ -7,10 +7,11 @@ an index, each step writing files of its own.
 
 A step's files are never edited by a later one: each writes its own copy of the topology,
 so every file the ledger hashes is the file on disk. A failure at a step returns the files
-of every step before it, so the step's own tool continues from the last good file."""
+of every step before it, so system_build continues from the last good files."""
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -43,6 +44,21 @@ from myrmidon.text import tail
 
 _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
 _SOLVENT = re.compile(r"Number of solvent molecules:\s*(\d+)")
+
+_FAILURE_HINTS = {
+    "GMX_PDB2GMX_FAILED": "Check the named residue against forcefield; if the error names "
+    "only input hydrogens, system_build accepts ignore_hydrogens=true to regenerate them.",
+    "GMX_EDITCONF_FAILED": "Check the coordinates and the requested box_type and distance_nm "
+    "before retrying system_build.",
+    "GMX_SOLVATE_FAILED": "Check water and the box coordinates; an already solvated system "
+    "can be given to system_build with solvate=false.",
+    "GROMPP_FAILED": "Correct the topology include or coordinate mismatch named by grompp "
+    "before retrying system_build with the completed structure and topology.",
+    "GMX_GENION_FAILED": "Check positive_ion and negative_ion against the force field's "
+    "ions.itp, and concentration_mol_l against the available solvent before retrying system_build.",
+    "GMX_MAKE_NDX_FAILED": "Check that the completed structure is readable; retry system_build "
+    "with that structure and topology, leaving completed box, solvent and ion steps disabled.",
+}
 
 
 def ion_charges(itp: Path) -> Reading[dict[str, int]]:
@@ -215,18 +231,35 @@ def build_system(ctx: ToolContext, p) -> Observation:
     def stop(step: str, why: str, proc=None, found=(), code: str = "") -> Observation:
         """``step`` stopped: refused on its findings, else failed under ``code`` with
         ``why`` in the engine's own words."""
+        retry = None
+        if done:
+            params = p.model_dump(mode="json")
+            # Reboxing carries original-ion populations and atom descent from its source.
+            # A partial rebox cannot be resumed as an ordinary build without losing them.
+            if not p.rebox_from:
+                params.update(structure=ws.relpath(gro), topology=ws.relpath(top), forcefield=None)
+                if "components" in done:
+                    params["ligands"] = []
+                if "editconf" in done:
+                    params.update(box_type=None, distance_nm=None)
+                if "solvate" in done:
+                    params["solvate"] = False
+                if "genion" in done:
+                    params.update(neutralize=False, concentration_mol_l=None)
+            retry = {"tool": "system_build", "parameters": params}
         data = dict(
             summary=f"{step} failed: {why}" + (
-                f"; completed {', '.join(done)}: continue from their files with the step's "
-                "own tool" if done else ""),
+                f"; completed {', '.join(done)}; call system_build with "
+                + json.dumps(retry['parameters']) if retry else ""),
             failed_step=step, completed_steps=list(done), artifacts=refs(written),
+            retry=retry,
             command=list(proc.args) if proc is not None else None,
             # GROMACS writes its progress on stdout and its fatal error on stderr: the error last
             log_tail=tail(proc.stdout + "\n" + proc.stderr, 30) if proc is not None else None,
             **facts)
         if found:
             return refused([*found, *findings], **data)
-        return failed(code, why, findings=findings, **data)
+        return failed(code, why, hint=_FAILURE_HINTS.get(code, ""), findings=findings, **data)
 
     # (a) the topology: pdb2gmx on the structure, the one given, or the force field's alone
     structure = resolve_in_ws(ctx, p.structure) if p.structure else None

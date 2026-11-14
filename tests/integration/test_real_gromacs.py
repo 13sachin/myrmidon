@@ -67,6 +67,29 @@ def art(obs, role):
     return next(a.path for a in obs.artifacts if a.role == role)
 
 
+def test_a_solute_alone_is_built_in_the_force_field(real_ctx):
+    """Component-only assembly produces a resolved system on the installed force field."""
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.engines.gromacs.complex import split_atomtypes
+    from myrmidon.tools.system import BuildParams, ComponentIn
+
+    call(real_ctx, 'study_create', name='solute-only', description='integration test')
+    ws = real_ctx.workspace
+    inputs = ws.stage('input')
+    source = FIXTURE.parent / 'acetone'
+    structure = inputs / 'solute.gro'
+    structure.write_bytes((source / 'acetone_alone.gro').read_bytes())
+    atomtypes, _ = split_atomtypes((source / 'acetone_alone.top').read_text())
+    itp = inputs / 'solute.itp'
+    itp.write_text(atomtypes + '\n' + (source / 'acetone.itp').read_text())
+    result = build_system(real_ctx, BuildParams(
+        ligands=[ComponentIn(structure=ws.relpath(structure), itp=ws.relpath(itp))],
+        forcefield='amber03', water=None, solvate=False, neutralize=False))
+    assert result.ok and result.n_atoms == 10
+    assert result.completed_steps == ['components', 'index']
+    assert result.manifest['status'] == 'resolved'
+
+
 def wait_job(ctx, job_id, timeout=None):
     timeout = timeout or (900 if CONFIG.backend == "slurm" else 420)
     deadline = time.time() + timeout

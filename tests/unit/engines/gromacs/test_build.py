@@ -226,3 +226,90 @@ def test_missing_molecule_charges_retain_missing_include_evidence(tmp_path):
     result = _net_charge(top, ())
     assert (result.value, [(u.section, u.first_row) for u in result.unread]) == (
         None, [("include", "peptide.itp")])
+
+
+@pytest.fixture
+def build_inputs(ws_ctx, engine):
+    """One supplied solute, with recorded outputs for each subsequent engine step."""
+    stage = ws_ctx.workspace.stage('input')
+    for name in ('acetone_alone.gro', 'acetone_alone.top', 'acetone.itp'):
+        (stage / name).write_bytes((ACETONE / name).read_bytes())
+    engine.answer('gromacs', 'editconf', writes={'-o': GMX / 'build_editconf.gro'})
+    engine.answer('gromacs', 'solvate', writes={
+        '-o': GMX / 'build_solvate.gro', '-p': GMX / 'build_solvate.top'})
+    engine.answer('gromacs', 'grompp', writes={'-o': 'recorded run-input placeholder',
+                                                '-pp': GMX / 'build_grompp_pp.top'})
+    engine.answer('gromacs', 'genion', writes={
+        '-o': GMX / 'build_genion.gro', '-p': GMX / 'build_genion.top'})
+    engine.answer('gromacs', 'make_ndx', writes={'-o': GMX / 'build_make_ndx.ndx'})
+    return dict(structure=ws_ctx.workspace.relpath(stage / 'acetone_alone.gro'),
+                topology=ws_ctx.workspace.relpath(stage / 'acetone_alone.top'),
+                box_type='cubic', distance_nm=1.2, water='spc',
+                positive_ion='NA', negative_ion='CL', concentration_mol_l=0.15)
+
+
+@pytest.mark.parametrize('command,overrides,code', [
+    ('pdb2gmx', {'topology': None, 'forcefield': 'amber03'}, 'GMX_PDB2GMX_FAILED'),
+    ('editconf', {}, 'GMX_EDITCONF_FAILED'),
+    ('solvate', {}, 'GMX_SOLVATE_FAILED'),
+    ('grompp', {}, 'GROMPP_FAILED'),
+    ('genion', {}, 'GMX_GENION_FAILED'),
+    ('make_ndx', {}, 'GMX_MAKE_NDX_FAILED'),
+])
+def test_every_engine_step_failure_carries_a_hint(ws_ctx, engine, build_inputs,
+                                                 command, overrides, code):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.system import BuildParams
+
+    engine.answer('gromacs', command, returncode=1, stderr='Fatal error:\ninput rejected\n')
+    result = build_system(ws_ctx, BuildParams(**{**build_inputs, **overrides}))
+    assert not result.ok and result.error.code == code
+    assert result.error.hint
+
+
+def test_a_failed_step_names_the_call_that_continues_from_the_completed_files(
+        ws_ctx, engine, build_inputs):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.system import BuildParams
+
+    engine.answer('gromacs', 'grompp', returncode=1, stderr='Fatal error:\ninput rejected\n')
+    result = build_system(ws_ctx, BuildParams(**build_inputs))
+    assert result.completed_steps == ['editconf', 'solvate']
+    assert result.retry['tool'] == 'system_build'
+    retry = BuildParams(**result.retry['parameters'])
+    assert Path(retry.structure).name == 'solvated.gro'
+    assert Path(retry.topology).name == 'solvated.top'
+    assert (retry.box_type, retry.distance_nm, retry.solvate, retry.ligands) == (
+        None, None, False, [])
+    assert retry.concentration_mol_l == 0.15
+    engine.answer('gromacs', 'grompp', writes={'-o': 'recorded run-input placeholder',
+                                                '-pp': GMX / 'build_grompp_pp.top'})
+    resumed = build_system(ws_ctx, retry)
+    assert resumed.ok
+    assert resumed.completed_steps == ['genion', 'index']
+
+
+def test_a_concentration_of_zero_adds_no_salt(ws_ctx, engine, build_inputs):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.system import BuildParams
+
+    result = build_system(ws_ctx, BuildParams(**{**build_inputs, 'concentration_mol_l': 0}))
+    assert result.ok
+    assert result.completed_steps == ['editconf', 'solvate', 'index']
+    assert engine.argv('gromacs', 'genion') == []
+
+
+def test_a_solute_alone_is_built_in_the_force_field(ws_ctx, engine, build_inputs, monkeypatch):
+    from myrmidon.engines.gromacs import build
+    from myrmidon.tools.system import BuildParams, ComponentIn
+
+    # Manifest compilation has its own reader tests; this claim is component-only assembly.
+    monkeypatch.setattr(build, 'system_manifest', lambda *a, **kw: None)
+    component = ComponentIn(structure=build_inputs['structure'], itp='01_input/acetone.itp')
+    result = build.build_system(ws_ctx, BuildParams(
+        ligands=[component], forcefield='amber03', water=None, solvate=False, neutralize=False))
+    assert result.ok and result.n_atoms == 10
+    assert result.completed_steps == ['components', 'index']
+    assert engine.argv('gromacs', 'pdb2gmx') == []
+    assert result.components[0]['molecule'] == 'ACT'
+    assert result.forcefield == 'amber03'

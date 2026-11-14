@@ -69,6 +69,30 @@ class Refusal:
     summary: str
     findings: list[Finding]
 
+    def __post_init__(self):
+        hints = {
+            "COMPLEX_LIGAND_DEFAULTS": "Give the component's molecule .itp, not its whole "
+            "topology; the host force field supplies [ defaults ].",
+            "COMPLEX_LIGAND_NOT_ONE_MOLECULE": "Give a component .itp defining exactly one "
+            "moleculetype and its matching coordinates.",
+            "COMPLEX_MOLECULE_NAME_TAKEN": "Choose a distinct name in ligand_parametrize "
+            "and use its matching structure and itp outputs.",
+            "COMPLEX_ATOMTYPE_CONFLICT": "Use component parameters compatible with the "
+            "host atom types; do not overwrite a type with different parameters.",
+            "COMPLEX_DEFAULTS_MISMATCH": "Parametrize the component under the host force "
+            "field's nonbonded convention before assembling it.",
+            "COMPLEX_LIGAND_ATOM_ORDER": "Give coordinates and itp from the same "
+            "parametrization, with atoms in matching order.",
+            "COMPLEX_RESTRAINTS_OUT_OF_RANGE": "Give restraints numbered within the "
+            "component's own atoms, or omit restraints if none are intended.",
+            "COMPLEX_NO_FORCEFIELD_INCLUDE": "Give a host topology including the "
+            "forcefield.itp for these component parameters.",
+            "READER_DATA_UNREAD": "Correct the file, section and rows named by the "
+            "reader before retrying assembly with complete component data.",
+        }
+        self.findings = [f.model_copy(update={"suggestion": hints[f.id]})
+                         if not f.suggestion and f.id in hints else f for f in self.findings]
+
 
 def split_atomtypes(text: str) -> tuple[str, str]:
     """(the ``[ atomtypes ]`` sections, everything else) of an .itp."""

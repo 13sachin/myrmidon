@@ -46,6 +46,22 @@ PROTEIN_GRO = ("protein\n    3\n    1MET      N    1   2.000   2.000   2.000\n"
 FORCEFIELD = "[ defaults ]\n1 2 yes 0.5 0.8333\n"
 
 
+@pytest.mark.parametrize('code', [
+    'COMPLEX_LIGAND_DEFAULTS', 'COMPLEX_LIGAND_NOT_ONE_MOLECULE',
+    'COMPLEX_MOLECULE_NAME_TAKEN', 'COMPLEX_ATOMTYPE_CONFLICT',
+    'COMPLEX_DEFAULTS_MISMATCH', 'COMPLEX_LIGAND_ATOM_ORDER',
+    'COMPLEX_RESTRAINTS_OUT_OF_RANGE', 'COMPLEX_NO_FORCEFIELD_INCLUDE',
+    'READER_DATA_UNREAD',
+])
+def test_every_component_refusal_carries_a_suggestion(code):
+    from myrmidon.core.validation import Finding
+
+    original = Finding(id=code, message='input cannot be assembled', sources=['component.itp'])
+    refused = Refusal('assembly stopped', [original])
+    assert refused.findings[0].suggestion
+    assert (refused.findings[0].id, refused.findings[0].sources) == (code, ['component.itp'])
+
+
 @pytest.fixture
 def host(tmp_path):
     """The protein's files, and the force field directory the topology includes from."""

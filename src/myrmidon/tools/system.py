@@ -3,7 +3,7 @@ box, water, ions and index.
 
 The force field, the water model, the box and the ions are the researcher's; the engine's
 adapter runs each step on files of its own and returns every completed step's files when a
-later one fails, so the step's own tool continues from there."""
+later one fails, so system_build can continue from those files."""
 
 from __future__ import annotations
 
