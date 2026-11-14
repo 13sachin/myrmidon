@@ -26,7 +26,7 @@ def run_gmx(
     ctx: ToolContext,
     args: list[str],
     cwd: Path,
-    stdin: str | None = None,
+    stdin: process.Input = None,
     timeout: int = 600,
 ) -> Completed:
     """Run a quick, synchronous gmx subcommand (prep/analysis — never mdrun)."""

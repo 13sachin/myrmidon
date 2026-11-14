@@ -267,6 +267,53 @@ def test_every_engine_step_failure_carries_a_hint(ws_ctx, engine, build_inputs,
     assert result.error.hint
 
 
+@pytest.mark.parametrize('unavailable', [False, True])
+def test_a_terminus_the_engine_did_not_apply_is_stated(ws_ctx, engine, unavailable):
+    from dataclasses import replace
+
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.system import BuildParams
+
+    recorded = GMX / 'pdb2gmx_choices'
+    stage = ws_ctx.workspace.stage('input')
+    structure = stage / 'protein.pdb'
+    structure.write_bytes((recorded / 'two_chains.pdb').read_bytes())
+    text = (recorded / 'session.txt').read_text().replace(
+        'Start terminus LYS-1: NH2', 'Start terminus LYS-1: NH3+')
+    engine.answer('gromacs', 'pdb2gmx', stdout=text, writes={
+        '-o': recorded / 'processed.gro', '-p': recorded / 'processed.top',
+        '-i': recorded / 'posre.itp'})
+    # Stop after preparation so the test inspects its finding, independent of compilation.
+    engine.answer('gromacs', 'make_ndx', returncode=1, stderr='index unavailable')
+    replies = []
+
+    def port(name, argv, cwd, stdin, env, timeout):
+        if argv[1] == 'pdb2gmx':
+            assert all(flag in argv for flag in ('-ter', '-ss', '-ignh'))
+            assert argv[argv.index('-merge') + 1] == 'interactive'
+            assert callable(stdin)
+            replies.append(stdin(text))
+            stdin = None
+        return engine(name, argv, cwd, stdin, env, timeout)
+
+    result = build_system(replace(ws_ctx, process=port), BuildParams(
+        structure=ws_ctx.workspace.relpath(structure), forcefield='charmm27', water='tip3p',
+        solvate=False, neutralize=False, ignore_hydrogens=True,
+        termini={'A': {'start': 'NH3+', 'end': 'COO-'},
+                  'B': {'start': 'absent' if unavailable else 'NH2', 'end': 'COOH'}},
+        disulfides=[('A:CYS6', 'B:CYS6')], merge_chains=[('A', 'B')]))
+    if unavailable:
+        assert not result.ok and result.failed_step == 'pdb2gmx'
+        assert any(f.id == 'BUILD_CHOICE_UNANSWERED' and 'Select start terminus' in f.message
+                   for f in result.findings)
+        assert not engine.calls
+        return
+    assert replies == [(recorded / 'answers.txt').read_text()]
+    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and 'chain B start' in f.message
+               for f in result.findings)
+    assert result.failed_step == 'index'
+
+
 def test_a_failed_step_names_the_call_that_continues_from_the_completed_files(
         ws_ctx, engine, build_inputs):
     from myrmidon.engines.gromacs.build import build_system

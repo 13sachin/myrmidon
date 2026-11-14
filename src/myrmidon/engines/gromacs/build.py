@@ -30,6 +30,8 @@ from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, parse_itp_atoms
 from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
+    Pdb2gmxAnswers,
+    Pdb2gmxPromptError,
     genion_run_input,
     pdb2gmx_charge,
     pdb2gmx_decisions,
@@ -38,7 +40,7 @@ from myrmidon.engines.gromacs.prep import (
 from myrmidon.engines.gromacs.run import first_error
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.structure import SystemProfile
+from myrmidon.engines.structure import SystemProfile, read_structure_atoms
 from myrmidon.knowledge.residues import solvent_template
 from myrmidon.text import tail
 
@@ -238,6 +240,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
             # A partial rebox cannot be resumed as an ordinary build without losing them.
             if not p.rebox_from:
                 params.update(structure=ws.relpath(gro), topology=ws.relpath(top), forcefield=None)
+                params.update(termini={}, disulfides="as_found", merge_chains="no")
                 if "components" in done:
                     params["ligands"] = []
                 if "editconf" in done:
@@ -273,9 +276,35 @@ def build_system(ctx: ToolContext, p) -> Observation:
         gro, top = run / "processed.gro", run / "processed.top"
         args = ["pdb2gmx", "-f", str(structure), "-o", str(gro), "-p", str(top),
                 "-i", str(run / "posre.itp"), "-ff", p.forcefield, "-water", p.water or "none"]
-        proc = run_gmx(ctx, [*args, *(["-ignh"] if p.ignore_hydrogens else [])], cwd=run)
+        if p.ignore_hydrogens:
+            args.append("-ignh")
+        answers = None
+        try:
+            if p.termini or p.disulfides != "as_found" or p.merge_chains != "no":
+                read = read_structure_atoms(structure)
+                atoms, _ = read.value
+                if read.unread or not atoms:
+                    raise Pdb2gmxPromptError("interactive preparation choices require a readable "
+                                           "PDB or mmCIF with deposited chain and atom identities")
+                answers = Pdb2gmxAnswers(atoms, termini=p.termini, disulfides=p.disulfides,
+                                        merge_chains=p.merge_chains,
+                                        ignore_hydrogens=p.ignore_hydrogens)
+                if p.termini:
+                    args.append("-ter")
+                if p.disulfides != "as_found":
+                    args.append("-ss")
+                if p.merge_chains != "no":
+                    args += ["-merge", "interactive"]
+            proc = run_gmx(ctx, args, cwd=run, stdin=answers)
+        except Pdb2gmxPromptError as exc:
+            return stop("pdb2gmx", str(exc), found=[Precondition(
+                id="BUILD_CHOICE_UNANSWERED", message=str(exc),
+                suggestion="supply the named choice using the engine's listed options",
+                needs=["termini", "disulfides", "merge_chains"])])
         if proc.returncode != 0 or not gro.exists():
             return stop("pdb2gmx", gmx_error(proc), proc, code="GMX_PDB2GMX_FAILED")
+        if answers is not None:
+            findings += answers.unapplied()
         out = proc.stdout + proc.stderr
         decisions = pdb2gmx_decisions(out)
         charge = pdb2gmx_charge(out)

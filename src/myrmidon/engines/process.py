@@ -14,12 +14,14 @@ was given and returns real engine output kept in tests/fixtures/.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 #: raised when a call runs past its timeout
 TimeoutExpired = subprocess.TimeoutExpired
+Input = str | Callable[[str], str | None] | None
 
 
 @dataclass(frozen=True)
@@ -35,11 +37,11 @@ class Completed:
 class Port(Protocol):
     """Answers a quick engine call in place of running it."""
 
-    def __call__(self, engine: str, argv: list[str], cwd: Path, stdin: str | None,
+    def __call__(self, engine: str, argv: list[str], cwd: Path, stdin: Input,
                  env: dict[str, str] | None, timeout: float) -> Completed: ...
 
 
-def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None = None,
+def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: Input = None,
         env: dict[str, str] | None = None, timeout: float = 600) -> Completed:
     """Run ``argv`` (its first word the engine's binary) in ``cwd`` (the current directory
     when None) and wait for it.
@@ -52,6 +54,8 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
     port = getattr(ctx, "process", None)
     if port is not None:
         return port(engine, argv, Path(cwd or Path.cwd()), stdin, env, timeout)
+    if callable(stdin):
+        return _interactive(argv, cwd, stdin, env, timeout)
     # a byte that is not UTF-8 (an engine's log, a script's output) is read as a stand-in
     # character, never a failure of the call. The call runs as a process group of its own,
     # so a timeout ends whatever it started too (acpype's sqm, a script's children)
@@ -71,6 +75,63 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: str | None
             _end_group(proc)
             raise
     return Completed(argv, proc.returncode, out, err)
+
+
+def _interactive(argv: list[str], cwd: Path | None, answer: Callable[[str], str | None],
+                 env: dict[str, str] | None, timeout: float) -> Completed:
+    """One process with output-driven input; combined output preserves prompt order.
+
+    A terminal output descriptor makes C stdio flush menu lines before waiting for
+    input. Input stays a pipe, so replies are not echoed back into the prompt reader.
+    """
+    import codecs
+    import errno
+    import os
+    import pty
+    import selectors
+    import time
+
+    master, slave = pty.openpty()
+    output = []
+    deadline = time.monotonic() + timeout
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    try:
+        with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,  # noqa: S603
+                              stdin=subprocess.PIPE, stdout=slave, stderr=slave) as proc:
+            os.close(slave)
+            slave = -1
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(master, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            raise TimeoutExpired(argv, timeout, output="".join(output), stderr="")
+                        try:
+                            raw = os.read(master, 65536)
+                        except OSError as exc:
+                            if exc.errno != errno.EIO:  # PTY closes with EIO on Linux.
+                                raise
+                            raw = b""
+                        chunk = decoder.decode(raw, final=not raw).replace("\r", "")
+                        if chunk:
+                            output.append(chunk)
+                            reply = answer(chunk)
+                            if reply:
+                                proc.stdin.write(reply.encode("utf-8"))
+                                proc.stdin.flush()
+                        if not raw:
+                            break
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except BaseException:
+                _end_group(proc)
+                proc.wait()
+                raise
+        return Completed(argv, proc.returncode, "".join(output), "")
+    finally:
+        os.close(master)
+        if slave >= 0:
+            os.close(slave)
 
 
 def _end_group(proc: subprocess.Popen) -> None:

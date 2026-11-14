@@ -7,6 +7,79 @@ from myrmidon.engines.gromacs.prep import pdb2gmx_charge, pdb2gmx_decisions
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
 
+def _answers(**overrides):
+    from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
+    from myrmidon.engines.structure import read_structure_atoms
+
+    atoms, _ = read_structure_atoms(GMX / 'pdb2gmx_choices' / 'two_chains.pdb').value
+    choices = dict(termini={'A': {'start': 'NH3+', 'end': 'COO-'},
+                            'B': {'start': 'NH2', 'end': 'COOH'}},
+                   disulfides=[('A:CYS6', 'B:CYS6')], merge_chains=[('A', 'B')])
+    return Pdb2gmxAnswers(atoms, **(choices | overrides))
+
+
+@pytest.mark.parametrize('chunk_size', [1, 19, 65536])
+def test_each_prompt_of_the_recorded_output_is_answered_with_the_choice_asked(chunk_size):
+    reader = _answers()
+    text = (GMX / 'pdb2gmx_choices' / 'session.txt').read_text()
+    answers = []
+    for offset in range(0, len(text), chunk_size):
+        answer = reader(text[offset:offset + chunk_size])
+        if answer:
+            answers.append(answer)
+    assert ''.join(answers) == (GMX / 'pdb2gmx_choices' / 'answers.txt').read_text()
+    assert reader.unapplied() == []
+
+
+def test_a_prompt_with_no_answer_stops_the_step_naming_it():
+    from myrmidon.engines.gromacs.prep import Pdb2gmxPromptError
+
+    reader = _answers(termini={'A': {'start': 'not-in-menu'}})
+    text = (GMX / 'pdb2gmx_choices' / 'session.txt').read_text()
+    with pytest.raises(Pdb2gmxPromptError, match='Select start terminus type for LYS-1'):
+        reader(text)
+
+
+def test_a_partial_terminus_menu_is_not_answered():
+    reader = _answers()
+    assert reader('Select start terminus type for LYS-1\n 0: NH3+\n') is None
+    assert reader(' 1: NH2\n 2: 5\'\n 3: None\n') == '0\n'
+
+
+def test_a_reported_terminus_different_from_the_request_is_not_applied():
+    reader = _answers()
+    text = (GMX / 'pdb2gmx_choices' / 'session.txt').read_text()
+    reader(text.replace('Start terminus LYS-1: NH2', 'Start terminus LYS-1: NH3+'))
+    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and 'B' in f.message
+               and 'NH2' in f.message and 'NH3+' in f.message for f in reader.unapplied())
+
+
+def test_an_unrecognized_complete_selection_prompt_stops_without_a_guess():
+    from myrmidon.engines.gromacs.prep import Pdb2gmxPromptError
+
+    reader = _answers()
+    with pytest.raises(Pdb2gmxPromptError, match='Select unknown state'):
+        reader('Select unknown state\n 0: first\n 1: None\n')
+
+
+def test_merge_all_without_the_expected_merges_is_not_applied():
+    reader = _answers(termini={}, disulfides='as_found', merge_chains='all')
+    reader('Merged chains into joint molecule definitions at 0 places.\n')
+    assert any('merge' in f.message for f in reader.unapplied())
+
+
+def test_an_explicit_pair_the_engine_did_not_offer_is_not_applied():
+    reader = _answers(termini={}, merge_chains='no')
+    assert any('disulfide' in f.message for f in reader.unapplied())
+
+
+def test_rejecting_disulfides_answers_no_to_the_recorded_pair():
+    reader = _answers(disulfides='none')
+    answer = reader((GMX / 'pdb2gmx_choices' / 'session.txt').read_text())
+    assert answer.splitlines() == ['y', 'n', '0', '0', '1', '1']
+    assert reader.linked == set()
+
+
 @pytest.mark.parametrize(("output", "charge"), [("pdb2gmx_1l2y.out", 1.0),
                                                 ("pdb2gmx_1hel.out", 8.0)])
 def test_the_charge_pdb2gmx_gives_a_chain_is_read_from_its_output(output, charge):

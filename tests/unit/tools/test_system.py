@@ -176,6 +176,27 @@ def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(building):
     assert built.system_profile["termini"] == ["A:MET1: start", "A:THR21: end"]
 
 
+def test_a_build_with_no_choice_given_runs_the_command_unchanged(building, engine):
+    stage = building.workspace.stage('input')
+    (stage / 'protein.pdb').write_text('protein\n')
+    REGISTRY.call('system_build', building, {
+        'structure': '01_input/protein.pdb', 'forcefield': 'amber99sb-ildn', 'water': 'tip3p',
+        'box_type': 'cubic', 'distance_nm': 1.0})
+    _, argv, stdin = next(c for c in engine.calls if c[1][1] == 'pdb2gmx')
+    assert argv[1::2] == ['pdb2gmx', str(building.workspace.resolve('01_input/protein.pdb')),
+                          argv[5], argv[7], argv[9], 'amber99sb-ildn', 'tip3p']
+    assert argv[2::2] == ['-f', '-o', '-p', '-i', '-ff', '-water']
+    assert stdin is None
+
+
+@pytest.mark.parametrize('choice', [
+    {'termini': {'A': {'start': 'NH3+'}}}, {'disulfides': 'none'}, {'merge_chains': 'all'},
+])
+def test_preparation_choices_cannot_be_silently_ignored_with_a_supplied_topology(choice):
+    with pytest.raises(ValueError, match='existing topology'):
+        BuildParams(structure='system.gro', topology='system.top', solvate=False, **choice)
+
+
 def test_a_step_that_stopped_returns_the_engines_fatal_error(building, engine):
     """pdb2gmx writes its progress on stdout and its fatal error on stderr: the tail handed
     back ends with the error, not with the progress."""

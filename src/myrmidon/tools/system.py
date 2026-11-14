@@ -7,6 +7,8 @@ later one fails, so system_build can continue from those files."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from myrmidon.core.contracts import Contract, Produces
@@ -54,6 +56,17 @@ class BuildParams(BaseModel):
     water: str | None = Field(default=None, description="water model, e.g. 'tip3p'; required "
                               "to solvate, null in vacuum")
     ignore_hydrogens: bool = Field(default=False, description="pdb2gmx -ignh")
+    termini: dict[str, dict[Literal['start', 'end'], str]] = Field(
+        default_factory=dict, description="per input chain, start and end terminus names "
+        "from the force field's terminus database, e.g. {'A': {'start': 'NH3+', 'end': 'COO-'}}; "
+        "when set, give every terminus the engine asks for; unavailable choices stop preparation")
+    disulfides: Literal['as_found', 'none'] | list[tuple[str, str]] = Field(
+        default='as_found', description="as_found keeps the engine's automatic selection; "
+        "none rejects disulfide links; otherwise pairs of deposited residue labels, "
+        "e.g. [['A:CYS6', 'B:CYS12']]. Pairs the engine does not offer are reported")
+    merge_chains: Literal['no', 'all'] | list[tuple[str, str]] = Field(
+        default='no', description="merge chemical chains into molecule types while retaining "
+        "termini: no, all, or pairs of adjacent input chain ids to merge")
     box_type: str | None = Field(default=None, description="cubic | triclinic | dodecahedron "
                                  "| octahedron; null keeps the structure's box")
     distance_nm: float | None = Field(default=None, description="solute-box distance, nm")
@@ -73,6 +86,10 @@ class BuildParams(BaseModel):
 
     @model_validator(mode="after")
     def _complete(self) -> BuildParams:
+        if (self.termini or self.disulfides != 'as_found' or self.merge_chains != 'no') and (
+                self.topology is not None or self.rebox_from or self.structure is None):
+            raise ValueError("termini, disulfides and merge_chains apply when parametrising "
+                             "a structure; leave them unset with an existing topology")
         if self.rebox_from:
             if self.structure and self.structure != self.rebox_from:
                 raise ValueError("rebox_from is the structure; give only one source")

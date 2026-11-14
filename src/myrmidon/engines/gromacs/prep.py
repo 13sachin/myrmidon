@@ -11,7 +11,9 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure import WATER_RESNAMES, PdbAtom
 
 
 def artifact(ctx: ToolContext, path: Path, role: str) -> ArtifactRef:
@@ -105,6 +107,161 @@ def pdb2gmx_decisions(text: str) -> dict[str, list[str]]:
         elif m := _SS.search(line):
             out["disulfides"].append(f"{m.group(1)}{m.group(2)}-{m.group(3)}{m.group(4)}")
     return out
+
+
+class Pdb2gmxPromptError(ValueError):
+    """An engine prompt cannot be answered by the choices supplied."""
+
+
+_CHOICE_EVENT = re.compile(
+    r"(?P<merge>Merge chain ending[^\n]+\[n/y\])"
+    r"|(?P<processing>Processing chain \d+ '[^']*'[^\n]*\n)"
+    r"|(?P<link>Link \S+-\d+ \S+-\d+ and \S+-\d+ \S+-\d+ \(y/n\) \?)"
+    r"|(?P<menu>Select (?:start|end) terminus type for [^\n]+\n"
+    r"(?:[ \t]*\d+: [^\n]+\n)*?[ \t]*\d+: None\r?\n)"
+    r"|(?P<unknown>Select [^\n]+\n"
+    r"(?:[ \t]*\d+: [^\n]+\n)*?[ \t]*\d+: None\r?\n)"
+    r"|(?P<applied>(?:Start|End) terminus [^\n]+\n)"
+    r"|(?P<merged>Merged chains into joint molecule definitions at \d+ places\.\r?\n)")
+
+
+class Pdb2gmxAnswers:
+    """Answer recorded pdb2gmx prompts from explicit choices, keeping deposited identities.
+
+    The callable consumes output chunks, not lines: the link prompt has no newline.
+    GROMACS' filter_ter places None last, so a menu is complete only at that option.
+    Input atom positions (not PDB serials) identify special-bond partners within the
+    molecule being processed. A merge retains the constituent chemical chains' termini.
+    """
+
+    def __init__(self, atoms: list[PdbAtom], *, termini: dict[str, dict[str, str]] | None = None,
+                 disulfides: str | list[tuple[str, str]] = "as_found",
+                 merge_chains: str | list[tuple[str, str]] = "no",
+                 ignore_hydrogens: bool = False):
+        self.atoms = [a for a in atoms if not ignore_hydrogens or a.element not in ("H", "D")]
+        self.termini = termini or {}
+        self.disulfides = disulfides
+        self.merge_chains = merge_chains
+        self.groups = [[c] for c in dict.fromkeys(a.chain for a in self.atoms)]
+        self.merge_all_count = max(0, len({a.chain for a in self.atoms
+                                          if a.resname not in WATER_RESNAMES}) - 1)
+        self.group = self.groups[0] if self.groups else []
+        self.buffer = ""
+        self.prompted: set[tuple[str, str]] = set()
+        self.pending: list[tuple[str, str, str, str]] = []
+        self.reported: dict[tuple[str, str], str] = {}
+        self.linked: set[frozenset[str]] = set()
+        self.merged: set[frozenset[str]] = set()
+        self.merge_count: int | None = None
+
+    def __call__(self, chunk: str) -> str | None:
+        self.buffer += chunk
+        answers = []
+        while match := _CHOICE_EVENT.search(self.buffer):
+            self.buffer = self.buffer[match.end():]
+            event = match.lastgroup
+            text = match.group()
+            if event == "processing":
+                chain = re.search(r"'([^']*)'", text)[1]
+                self.group = next((g for g in self.groups if chain in g), [])
+                if not self.group:
+                    raise Pdb2gmxPromptError(f"cannot resolve {text.strip()} in the input")
+            elif event == "merge":
+                left, right = re.findall(r"chain id '([^']*)'", text)
+                pair = frozenset((left, right))
+                requested = (self.merge_chains == "all" or
+                             (isinstance(self.merge_chains, list) and
+                              pair in map(frozenset, self.merge_chains)))
+                answers.append("y\n" if requested else "n\n")
+                if requested:
+                    groups = [g for g in self.groups if left in g or right in g]
+                    if len(groups) != 2:
+                        raise Pdb2gmxPromptError(f"cannot resolve distinct input chains: {text}")
+                    groups[0].extend(groups[1])
+                    self.groups.remove(groups[1])
+                    self.merged.add(pair)
+            elif event == "link":
+                answers.append(self._link(text))
+            elif event == "menu":
+                answers.append(self._terminus(text))
+            elif event == "applied":
+                side, residue, name = re.fullmatch(
+                    r"(Start|End) terminus (\S+): ([^\r\n]+)\r?\n", text).groups()
+                candidates = [p for p in self.pending if p[1] == side.lower() and p[2] == residue]
+                if candidates:
+                    chain, side, _, _ = candidates[0]
+                    self.pending.remove(candidates[0])
+                    self.reported[chain, side] = name
+            elif event == "merged":
+                self.merge_count = int(re.search(r"at (\d+) places", text)[1])
+            elif event == "unknown":
+                raise Pdb2gmxPromptError(f"no answer for {text.splitlines()[0]}")
+        return "".join(answers) or None
+
+    def _terminus(self, text: str) -> str:
+        side, residue = re.match(r"Select (start|end) terminus type for (\S+)", text).groups()
+        candidates = []
+        for chain in self.group:
+            atoms = [a for a in self.atoms if a.chain == chain]
+            atom = atoms[0] if side == "start" else atoms[-1]
+            if f"{atom.resname}-{atom.resseq}" == residue and (chain, side) not in self.prompted:
+                candidates.append(chain)
+        if not candidates:
+            raise Pdb2gmxPromptError(f"cannot resolve input terminus: {text.splitlines()[0]}")
+        chain = candidates[0]
+        wanted = self.termini.get(chain, {}).get(side)
+        options = {name.strip(): number for number, name in
+                   re.findall(r"^[ \t]*(\d+): ([^\n]+)", text, re.MULTILINE)}
+        if wanted not in options:
+            raise Pdb2gmxPromptError(f"{text.splitlines()[0]} (chain {chain}): requested "
+                                   f"{wanted!r}; choices are {', '.join(options)}")
+        self.prompted.add((chain, side))
+        self.pending.append((chain, side, residue, wanted))
+        return options[wanted] + "\n"
+
+    def _link(self, text: str) -> str:
+        endpoints = re.findall(r"(\S+)-(\d+) (\S+)-(\d+)", text)
+        atoms = [a for a in self.atoms if a.chain in self.group]
+        labels = []
+        for residue, number, name, index in endpoints:
+            position = int(index) - 1
+            atom = atoms[position] if 0 <= position < len(atoms) else None
+            if (atom is None or atom.resname != residue or atom.resseq != int(number)
+                    or atom.name != name or name != "SG" or atom.element != "S"):
+                raise Pdb2gmxPromptError(f"cannot resolve a disulfide choice: {text}")
+            labels.append(f"{atom.chain}:{atom.resname}{atom.resseq}{atom.icode}")
+        pair = frozenset(labels)
+        requested = (self.disulfides == "as_found" or
+                     (isinstance(self.disulfides, list)
+                      and pair in map(frozenset, self.disulfides)))
+        if requested:
+            self.linked.add(pair)
+        return "y\n" if requested else "n\n"
+
+    def unapplied(self) -> list[Finding]:
+        """Differences from the engine's reports, including choices it never offered."""
+        differences = []
+        for chain, ends in self.termini.items():
+            for side, wanted in ends.items():
+                actual = self.reported.get((chain, side))
+                if actual != wanted:
+                    differences.append(f"chain {chain} {side} terminus requested {wanted}; "
+                                       f"engine reported {actual or 'no applied terminus'}")
+        for choices, accepted, name in ((self.disulfides, self.linked, "disulfide"),
+                                         (self.merge_chains, self.merged, "chain merge")):
+            if isinstance(choices, list):
+                for pair in choices:
+                    if frozenset(pair) not in accepted:
+                        differences.append(f"requested {name} {' / '.join(pair)} was not offered")
+        if self.merged and self.merge_count != len(self.merged):
+            differences.append(f"requested {len(self.merged)} chain merges; engine reported "
+                               f"{self.merge_count}")
+        if self.merge_chains == "all" and len(self.merged) != self.merge_all_count:
+            differences.append(f"requested all {self.merge_all_count} chain merges; "
+                               f"engine offered {len(self.merged)}")
+        return [Finding(id="BUILD_CHOICE_NOT_APPLIED", message=text,
+                        suggestion="inspect the engine output and adjust the requested choices")
+                for text in differences]
 
 
 def genion_run_input(ctx: ToolContext, stage: Path, coords: Path, topology: Path):

@@ -1,0 +1,184 @@
+            :-) GROMACS - gmx pdb2gmx, 2021.6 (double precision) (-:
+
+                            GROMACS is written by:
+     Andrey Alekseenko              Emile Apol              Rossen Apostolov     
+         Paul Bauer           Herman J.C. Berendsen           Par Bjelkmar       
+       Christian Blau           Viacheslav Bolnykh             Kevin Boyd        
+     Aldert van Buuren           Rudi van Drunen             Anton Feenstra      
+    Gilles Gouaillardet             Alan Gray               Gerrit Groenhof      
+       Anca Hamuraru            Vincent Hindriksen          M. Eric Irrgang      
+      Aleksei Iupinov           Christoph Junghans             Joe Jordan        
+    Dimitrios Karkoulis            Peter Kasson                Jiri Kraus        
+      Carsten Kutzner              Per Larsson              Justin A. Lemkul     
+       Viveca Lindahl            Magnus Lundborg             Erik Marklund       
+        Pascal Merz             Pieter Meulenhoff            Teemu Murtola       
+        Szilard Pall               Sander Pronk              Roland Schulz       
+       Michael Shirts            Alexey Shvetsov             Alfons Sijbers      
+       Peter Tieleman              Jon Vincent              Teemu Virolainen     
+     Christian Wennberg            Maarten Wolf              Artem Zhmurov       
+                           and the project leaders:
+        Mark Abraham, Berk Hess, Erik Lindahl, and David van der Spoel
+
+Copyright (c) 1991-2000, University of Groningen, The Netherlands.
+Copyright (c) 2001-2022, The GROMACS development team at
+Uppsala University, Stockholm University and
+the Royal Institute of Technology, Sweden.
+check out http://www.gromacs.org for more information.
+
+GROMACS is free software; you can redistribute it and/or modify it
+under the terms of the GNU Lesser General Public License
+as published by the Free Software Foundation; either version 2.1
+of the License, or (at your option) any later version.
+
+GROMACS:      gmx pdb2gmx, version 2021.6 (double precision)
+Executable:   /opt/gromacs/bin/gmx_mpi_d
+Data prefix:  /opt/gromacs
+Working dir:  /work
+Command line:
+  gmx_mpi_d pdb2gmx -f two_chains.pdb -o processed.gro -p processed.top -i posre.itp -ff charmm27 -water tip3p -ignh -ter -ss -merge interactive
+
+Using the Charmm27 force field in directory charmm27.ff
+
+going to rename charmm27.ff/aminoacids.r2b
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/aminoacids.r2b
+
+going to rename charmm27.ff/rna.r2b
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/rna.r2b
+Reading two_chains.pdb...
+Read '', 316 atoms
+
+Analyzing pdb file
+Splitting chemical chains based on TER records or chain id changing.
+
+Merge chain ending with residue TYR20 (chain id 'A', atom 158 OH) and chain starting with residue LYS1 (chain id 'B', atom 159 N) into a single moleculetype (keeping termini)? [n/y]
+y
+
+Merged chains into joint molecule definitions at 1 places.
+
+There are 1 chains and 0 blocks of water and 40 residues with 316 atoms
+
+  chain  #res #atoms
+
+  1 'A'    40    316  
+
+All occupancies are one
+All occupancies are one
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/atomtypes.atp
+
+Reading residue database... (Charmm27)
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/aminoacids.rtp
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/dna.rtp
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/lipids.rtp
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/rna.rtp
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/aminoacids.hdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/dna.hdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/lipids.hdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/rna.hdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/aminoacids.n.tdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/dna.n.tdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/rna.n.tdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/aminoacids.c.tdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/dna.c.tdb
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/rna.c.tdb
+
+Processing chain 1 'A' (316 atoms, 40 residues)
+Analysing hydrogen-bonding network for automated assignment of histidine
+ protonation. 64 donors and 52 acceptors were found.
+There are 62 hydrogen bonds
+Will use HISD for residue 15
+Will use HISD for residue 15
+
+Identified residue LYS1 as a starting terminus.
+
+Identified residue TYR20 as a ending terminus.
+
+Identified residue LYS1 as a starting terminus.
+
+Identified residue TYR20 as a ending terminus.
+8 out of 8 lines of specbond.dat converted successfully
+Special Atom Distance matrix:
+                    CYS6   MET12   HIS15    CYS6   MET12
+                    SG48    SD87  NE2118   SG206   SD245
+   MET12    SD87   1.161
+   HIS15  NE2118   1.768   1.024
+    CYS6   SG206   0.205   1.131   1.789
+   MET12   SD245   1.131   0.388   1.152   1.161
+   HIS15  NE2276   1.789   1.152   2.043   1.768   1.024
+Link CYS-6 SG-48 and CYS-6 SG-206 (y/n) ?y
+Select start terminus type for LYS-1
+ 0: NH3+
+ 1: NH2
+ 2: 5'
+ 3: None
+0
+Start terminus LYS-1: NH3+
+Select end terminus type for TYR-20
+ 0: COO-
+ 1: COOH
+ 2: CT2
+ 3: CT3
+ 4: 3'
+ 5: None
+0
+End terminus TYR-20: COO-
+Select start terminus type for LYS-1
+ 0: NH3+
+ 1: NH2
+ 2: 5'
+ 3: None
+1
+Start terminus LYS-1: NH2
+Select end terminus type for TYR-20
+ 0: COO-
+ 1: COOH
+ 2: CT2
+ 3: CT3
+ 4: 3'
+ 5: None
+1
+End terminus TYR-20: COOH
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/aminoacids.arn
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/dna.arn
+Opening force field file /opt/gromacs/share/gromacs/top/charmm27.ff/rna.arn
+
+Checking for duplicate atoms....
+
+Generating any missing hydrogen atoms and/or adding termini.
+
+Now there are 40 residues with 638 atoms
+
+Making bonds...
+
+Number of bonds was 643, now 643
+
+Generating angles, dihedrals and pairs...
+Before cleaning: 1650 pairs
+Before cleaning: 1660 dihedrals
+Keeping all generated dihedrals
+
+Making cmap torsions...
+
+There are   36 cmap torsion pairs
+
+There are 1660 dihedrals,  106 impropers, 1152 angles
+          1638 pairs,      643 bonds and     0 virtual sites
+
+Total mass 4561.360 a.m.u.
+
+Total charge 4.000 e
+
+Writing topology
+
+Writing coordinate file...
+
+		--------- PLEASE NOTE ------------
+
+You have successfully generated a topology from: two_chains.pdb.
+
+The Charmm27 force field and the tip3p water model are used.
+
+		--------- ETON ESAELP ------------
+
+GROMACS reminds you: "A computer once beat me at chess, but it was no match for me at kick boxing." (Emo Philips)
+
+
