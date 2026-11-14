@@ -1,0 +1,115 @@
+"""Source boundaries with exact, shrinking inventories of existing exceptions."""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+SRC = Path(__file__).parents[2] / 'src' / 'myrmidon'
+
+# Each count is exact: a removed violation must remove its exception as well.
+ENGINE_PLACES = {
+    'bootstrap.py': 4,
+    'config.py': 1,
+    'execution/collect.py': 1,
+    'execution/pace.py': 6,
+    'knowledge/catalog.py': 3,
+    'knowledge/docs.py': 4,
+    'knowledge/inputsets.py': 7,
+    'knowledge/stage.py': 5,
+    'tools/inputsets.py': 1,
+    'tools/mandate.py': 3,
+    'tools/qm_region.py': 1,
+}
+TOOL_PLACES = {
+    'orchestration/continuation.py': 4,
+    'orchestration/fit_report.py': 2,
+    'orchestration/report.py': 25,
+    'orchestration/summary.py': 3,
+}
+
+
+def _strings(text, *, registry_calls=False):
+    tree = ast.parse(text)
+    excluded = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)):
+            excluded.add(id(node.body[0].value))
+        if isinstance(node, ast.keyword) and node.arg == 'description':
+            excluded.update(id(n) for n in ast.walk(node.value))
+        if (registry_calls and isinstance(node, ast.Call) and node.args
+                and isinstance(node.func, ast.Attribute) and node.func.attr == 'call'
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in ('REGISTRY', 'registry')):
+            excluded.add(id(node.args[0]))
+    return [node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and id(node) not in excluded]
+
+
+def _engine_names():
+    tree = ast.parse((SRC / 'engines/registry.py').read_text())
+    return set(next(ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == '_ADAPTERS' for t in node.targets)))
+
+
+def _tool_names():
+    names = set()
+    for path in (SRC / 'tools').rglob('*.py'):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == 'tool' and node.args
+                    and isinstance(node.args[0], ast.Constant)):
+                names.add(node.args[0].value)
+    return names
+
+
+def _engine_places():
+    names = _engine_names()
+    found = {}
+    for path in sorted(SRC.rglob('*.py')):
+        relative = path.relative_to(SRC)
+        if relative.parts[0] == 'engines' or (relative.parts[0] == 'tools'
+                                             and relative.parts[1] in names):
+            continue
+        count = sum(value in names for value in _strings(path.read_text()))
+        if count:
+            found[str(relative)] = count
+    return found
+
+
+def _tool_places():
+    names = _tool_names()
+    return {str(path.relative_to(SRC)): count
+            for path in sorted((SRC / 'orchestration').rglob('*.py'))
+            if (count := sum(value in names for value in
+                             _strings(path.read_text(), registry_calls=True)))}
+
+
+def _assert_listed(actual, listed):
+    assert actual == listed
+
+
+def test_no_engine_is_named_outside_its_owners_beyond_the_listed_places():
+    _assert_listed(_engine_places(), ENGINE_PLACES)
+
+
+def test_orchestration_branches_on_no_tool_name_beyond_the_listed_places():
+    _assert_listed(_tool_places(), TOOL_PLACES)
+
+
+def test_a_listed_place_that_is_clean_fails_until_its_row_is_removed():
+    with pytest.raises(AssertionError):
+        _assert_listed({}, {'module.py': 1})
+
+
+@pytest.mark.parametrize(('source', 'expected'), [
+    ('"engine_x"\nx = "engine_x"', ['engine_x']),
+    ('declare(description="engine_x", requires={"engine_x"})', ['engine_x']),
+    ('registry.call("operate", ctx, {"value": "operate"})', ['operate', 'value']),
+    ('other.call("operate")', ['operate']),
+])
+def test_source_literals_exclude_only_documentation_and_registry_dispatch(source, expected):
+    assert sorted(_strings(source, registry_calls=True)) == sorted(expected)

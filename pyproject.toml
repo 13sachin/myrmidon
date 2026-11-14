@@ -129,3 +129,16 @@ forbidden_modules = ["myrmidon.engines.mimic", "myrmidon.engines.gromacs"]
 ignore_imports = ["myrmidon.tools.gromacs -> myrmidon.engines.gromacs.**",
                   "myrmidon.tools.gromacs.** -> myrmidon.engines.gromacs.**"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Engine-blind libraries reach engines through capabilities"
+type = "forbidden"
+source_modules = ["myrmidon.core", "myrmidon.orchestration", "myrmidon.execution",
+                  "myrmidon.knowledge", "myrmidon.analysis", "myrmidon.observables"]
+forbidden_modules = ["myrmidon.engines.gromacs", "myrmidon.engines.mimic"]
+ignore_imports = ["myrmidon.execution.pace -> myrmidon.engines.gromacs.collect",
+                  "myrmidon.execution.pace -> myrmidon.engines.gromacs.parse",
+                  "myrmidon.execution.pace -> myrmidon.engines.mimic.cpmd_input",
+                  "myrmidon.execution.pace -> myrmidon.engines.mimic.diagnostics"]
+unmatched_ignore_imports_alerting = "error"
+allow_indirect_imports = true
