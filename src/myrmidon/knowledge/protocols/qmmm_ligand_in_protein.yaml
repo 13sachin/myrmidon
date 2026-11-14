@@ -1,0 +1,154 @@
+id: qmmm_ligand_in_protein
+system_class: a protein-ligand complex in water, with the ligand and explicitly selected neighbours
+  treated quantum mechanically
+aliases: []
+title: QM/MM dynamics of a ligand in a protein
+scope: engine
+applicability: A starting sequence for a protein-ligand complex in water, with the ligand and explicitly
+  selected neighbours treated quantum mechanically. Bring a rectangular classical box. If the equilibrated
+  box is not rectangular, system_build rebox_from replaces its solvent; run classical minimisation
+  and re-equilibration on that new system before the coupled stages. Stage lengths are tutorial starting
+  values, not validation for this system class. Choose the QM method and region from their evidence
+  and the scientific question.
+given:
+- structure
+- topology
+hamiltonian:
+  qm:
+    method: blyp_mt
+  coupling:
+    scheme: mimic
+stages:
+- name: minimise
+  kind: minimize
+- name: equilibrate
+  kind: dynamics
+  ensemble: NPT
+  temperature_k: 300
+  pressure_bar: 1
+  duration_ps: 200
+- name: anneal
+  kind: minimize
+  regime: qmmm
+  steps: 300
+  temperature_k: 300
+  qm_region:
+    components:
+    - ligand
+    multiplicity: 1
+- name: nve_check
+  kind: dynamics
+  regime: qmmm
+  starts_from: anneal
+  ensemble: NVE
+  steps: 1000
+  qm_region:
+    components:
+    - ligand
+    multiplicity: 1
+- name: heat
+  kind: dynamics
+  regime: qmmm
+  ensemble: NVT
+  steps: 1500
+  starts_from: anneal
+  temperature_k:
+    to_k: 300
+  qm_region:
+    components:
+    - ligand
+    multiplicity: 1
+- name: production
+  kind: dynamics
+  regime: qmmm
+  ensemble: NVT
+  steps: 1000
+  temperature_k: 300
+  qm_region:
+    components:
+    - ligand
+    multiplicity: 1
+stage_basis:
+  minimise:
+    rationale: 'Adapted starting sequence: Relax the starting classical coordinates before equilibration.'
+    source: 0
+    validated_on: not stated for this system class
+  equilibrate:
+    rationale: 'Adapted starting sequence: The tutorial input specifies 200 ps of classical equilibration.'
+    source: 0
+    validated_on: not stated for this system class
+  anneal:
+    rationale: 'Adapted starting sequence: The tutorial anneals the coupled coordinates for 300 steps.'
+    source: 1
+    validated_on: not stated for this system class
+  nve_check:
+    rationale: 'Adapted starting sequence: The tutorial uses 1000 steps to inspect energy conservation.'
+    source: 1
+    validated_on: not stated for this system class
+  heat:
+    rationale: 'Adapted starting sequence: The tutorial input starts with 1500 heating steps; its
+      temperature plot required a longer run, so this length does not establish equilibration.'
+    source: 1
+    validated_on: not stated for this system class
+  production:
+    rationale: 'Adapted starting sequence: The tutorial input lists 1000 steps, while its prose describes
+      10000; the protocol follows the input, without asserting statistical convergence.'
+    source: 1
+    validated_on: not stated for this system class
+deliverables:
+- name: nve_drift
+  property: energy_drift
+  over: nve_check
+- name: heating_temperature
+  property: thermodynamics
+  over: heat
+  statistics:
+  - final
+- name: production_temperature
+  property: thermodynamics
+  over: production
+  statistics:
+  - mean
+  - sd
+- name: production_dipole
+  property: dipole
+  over: production
+  statistics:
+  - mean
+invariants:
+- id: DYNAMICS_TIMESTEP_IS_THE_CPMD_ONE
+  not_equal:
+  - $anneal.dt
+  - $production.&CPMD/TIMESTEP
+  message: the GROMACS dt and the CPMD TIMESTEP are in different units and are not the same number;
+    the mdp dt is inert in a MiMiC run and the CPMD one is what advances time
+sources:
+- kind: tutorial
+  text: 'MiMiC acetone-in-water tutorial, the input archive published by the MiMiC project. Downloaded
+    with the command the tutorial gives; template.inp, mini.mdp, heat.mdp, mimic.mdp, sele.dat and
+    pp_info.dat are copied verbatim into tests/fixtures/mimic_tutorial/. sha256 is of template.inp.
+
+    '
+  locator: https://gitlab.com/mimic-project/mimic-docs/-/tree/main/docs/tutorials/AcetoneTutorial
+  sha256: 51e3952370e541dac4f2da20dd526cceba4aa016117daa62878bb73dbe425440
+- kind: url
+  text: 'The tutorial page itself, which prints the per-stage &CPMD blocks the reader edits the template
+    into. The archive ships the template only, so the four dynamics stages cite the page.
+
+    '
+  locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
+- kind: url
+  text: 'Antalik et al., MiMiC: A High-Performance Framework for Multiscale Molecular Dynamics Simulations,
+    sections III.1 and V. Biomolecular QM/MM context; this does not validate the stage lengths or
+    the selected method for this system.'
+  locator: https://arxiv.org/html/2403.19035v1
+pitfalls: []
+validated_by:
+- src/myrmidon/knowledge/protocols.py (a protocol whose stages do not hold together as a mandate's
+  method is refused at load)
+notes: Classical preparation and any solvent replacement precede this sequence. The annealing, NVE
+  diagnostic, heating and production stages are adapted from the project tutorial. The framework
+  paper supports biomolecular application, not transfer of the tutorial convergence evidence. Use
+  energy drift and temperature measurements to assess each run; select production length for the
+  requested observable. Region boundaries and unresolved electronic states require explicit evidence.
+version: 1

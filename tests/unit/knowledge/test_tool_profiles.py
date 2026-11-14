@@ -58,6 +58,10 @@ def test_the_study_profile_shows_the_study_surface():
     assert shown("study") == STUDY
 
 
+def test_qmmm_profile_keeps_the_study_tools_without_dataset_fitting_tools():
+    assert shown("qmmm") == STUDY - {"dataset_collect"}
+
+
 @pytest.mark.parametrize("name", NOT_SHOWN)
 def test_the_study_profile_does_not_show_a_step_or_the_harness_plumbing(name):
     assert name not in shown("study")

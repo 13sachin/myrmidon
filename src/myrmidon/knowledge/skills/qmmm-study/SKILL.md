@@ -1,0 +1,71 @@
+---
+name: qmmm-study
+description: >-
+  Turn a QM/MM question into a study: choose the quantum region and observables, prepare
+  the classical system, price a sourced sequence, run coupled dynamics after approval,
+  and report what the measurements support. Use for a solvated solute, a ligand in a
+  protein, or an explicitly prepared covalent region. Parameter fitting belongs to
+  fm-reference and fm-fit-and-validate.
+license: Apache-2.0
+compatibility: myrmidon MCP server
+metadata:
+  myrmidon-question: "Study this system with QM/MM and report the observables."
+  myrmidon-tools: "study_open protocol_lookup protocol_preview mandate_write mandate_show inputset_lookup knowledge_search system_build qm_region stage_prepare stage_run run_diagnose observable_measure job_status study_report"
+  myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
+  myrmidon-stages: "cpmd.minimize cpmd.dynamics gromacs.mimic"
+---
+
+## Scope
+
+A physical question and a prepared classical system become a QM/MM study with measured
+observables. Start with `setup-and-equilibrate` when the classical system is missing;
+use `qmmm-preflight` to review the partition. Select a protocol by system class and adapt
+it to the question. A covalent region needs an established boundary treatment; selecting
+a side chain alone does not supply its boundary pseudopotentials or physical charge.
+
+## The researcher decides
+
+Record their question, requested observables, stated region and method, and compute
+ceiling in the mandate. Propose unstated choices with their sources. Read the method
+evidence from `inputset_lookup` and `protocol_preview`: supported elements, available
+pseudopotentials, value sources and the systems on which values were validated. Unknown
+evidence stays unknown; a short tutorial sequence does not establish convergence for a
+different system.
+
+## Drive
+
+1. `study_open`; `protocol_lookup` for the system class. State what the selected quantum
+   region is intended to explain and what observable will test the question.
+2. Inspect the system's manifest. When its cell is incompatible with the coupled engine,
+   use `system_build` with `rebox_from` and a rectangular box. The replacement solvent
+   requires classical equilibration before any coupled stage.
+3. Name the region through `qm_region.components`: components, named selections, or
+   inline definitions with `of`, deposited `residues` and an `atoms` filter. Inspect
+   raw-command resolutions and numbering findings when using expert selections. Resolve
+   boundary treatment and electronic-state uncertainty explicitly.
+4. `mandate_write` names the Hamiltonian, stages, region, deliverables and ceiling.
+   Use named atom pairs for a particular interatomic distance. Review the stage sources,
+   validation limits and estimate against the ceiling. Approval is the researcher's:
+   `/approve` in Hermes, the dialog in Pi, or `myrmidon approve` at a terminal. Explain
+   what will run and end the turn.
+5. After approval, `stage_prepare` and `stage_run` carry out each stage. The harness
+   derives the stage index and compiles its inputs. Use `job_status` and `run_diagnose`
+   to inspect completion, wavefunction convergence and run findings.
+6. `observable_measure` reads the mandate's deliverables. Use the NVE diagnostic and
+   heating measurements to judge whether proceeding is supported. Changed stage lengths
+   or methods require a revised mandate and approval.
+
+## Stop
+
+- Missing boundary or electronic-state evidence: state what is unresolved.
+- A refused method or engine requirement: address the named precondition.
+- A failed or unconverged run: diagnose it before spending again.
+- After submission: report the job and booked core-hours, then stop.
+- No measurement of the requested property: state the gap; do not invent a result.
+
+## Report
+
+`study_report` records the region, Hamiltonian, sources and validation limits, completed
+stages and measured observables. Interpret the reported numbers in terms of the original
+question. Distinguish numerical completion from sampling or scientific convergence and
+state unresolved limitations alongside the estimate and actual spend.

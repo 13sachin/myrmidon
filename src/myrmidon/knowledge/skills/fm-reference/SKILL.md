@@ -19,6 +19,9 @@ metadata:
 
 ## Scope
 
+An existing QM/MM system is the starting point. Use `qmmm-study` to establish it before
+constructing a reference dataset; this skill consumes its region and Hamiltonian.
+
 Frames in, a registered reference dataset out: the expensive, reusable half of force
 matching, cited later by its hash. The sequence is `fm_reference_singlepoint`. Not here: the
 fit (`fm-fit-and-validate`), the classical box (`setup-and-equilibrate`), a dynamics

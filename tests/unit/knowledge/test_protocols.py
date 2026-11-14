@@ -21,6 +21,24 @@ from myrmidon.knowledge.protocols import ProtocolStore
 SHIPPED = ("mimic_qmmm_solvated_solute", "fm_reference_singlepoint")
 
 
+def test_solute_protocol_keeps_its_published_id_as_an_alias():
+    store = ProtocolStore.builtin()
+    assert store.get("mimic_qmmm_solvated_solute").id == "qmmm_solvated_solute"
+
+
+@pytest.mark.parametrize("name", ["qmmm_solvated_solute", "qmmm_ligand_in_protein",
+                                 "qmmm_covalent_region"])
+def test_qmmm_protocols_have_coupled_stages_without_parameter_fitting(name):
+    stages = ProtocolStore.builtin().get(name).stages
+    assert any(s.regime == "qmmm" for s in stages)
+    assert {s.kind for s in stages} <= {"minimize", "dynamics"}
+
+
+def test_ligand_in_protein_lookup_returns_a_qmmm_protocol():
+    assert ProtocolStore.builtin().search("QM/MM ligand in protein")[0].id == (
+        "qmmm_ligand_in_protein")
+
+
 def _wf(tmp_path, **over):
     body = {
         "id": "toy",

@@ -617,7 +617,7 @@ def _mimic_progress(record) -> tuple[None, str]:
 @collector("mimic")
 def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observation:
     """A MiMiC run that has ended: the MM engine's outputs by role, plus the CPMD log,
-    the force-matching reference it wrote, and — for a run that failed — CPMD's own error
+    the reference outputs it wrote, and — for a run that failed — CPMD's own error
     message and the tail of its log, for the reader."""
     from pathlib import Path
 
@@ -639,7 +639,7 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
             message=(f"the run completed but no MM outputs were found under "
                      f"'{spec_deffnm(record)}.*' in {record.spec.cwd} — the QM side is "
                      "collected below, the GROMACS trajectory and energies are not. "
-                     "Anything fitted from them would have no recorded provenance."),
+                     "Measurements from them would have no recorded provenance."),
         ))
     cwd = Path(record.spec.cwd)
     root = ctx.workspace.root
@@ -765,8 +765,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     if converged is False:
         bits.append("wavefunction NOT converged")
     # A log nothing could be read from is not a log that says the run was fine: a
-    # "finished normally, no step data parsed" would let unconverged forces into a fit
-    # unremarked.
+    # "finished normally, no step data parsed" would hide unverified convergence.
     head = (
         "Run finished normally: " if ok
         else ("Nothing could be read from this log: " if not read_something

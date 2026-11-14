@@ -18,7 +18,7 @@ from myrmidon.engines.mimic.system import (
 )
 from myrmidon.errors import EngineNotFoundError
 
-#: the selection commands a run and a parameter fit read back, written beside the input
+#: the selection commands a coupled run reads back, written beside the input
 SELECTION_FILE = "sele.dat"
 #: the commands prepqm's prompt dispatches (mimicpy/cli/prepqm.py). 'view' and 'help' only
 #: print, and 'q'/'quit' end the input, which the tool appends itself

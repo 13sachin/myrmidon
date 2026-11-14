@@ -20,6 +20,9 @@ metadata:
 
 ## Scope
 
+An existing QM/MM system and its reference dataset are the starting point. Use
+`qmmm-study` to establish the system and `fm-reference` to collect the reference first.
+
 A registered reference dataset in, fitted parameters and a verdict out, including that no
 candidate is usable. Fits of your own and topologies the user brought compare the same way:
 one metric, the same held-out frames, one table, the starting topology as an arm. No

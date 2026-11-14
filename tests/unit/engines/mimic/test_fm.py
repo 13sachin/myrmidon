@@ -13,6 +13,13 @@ from myrmidon.engines.mimic.fm import (
 )
 
 FIXTURES = Path(__file__).parents[3] / "fixtures" / "fm"
+
+
+@pytest.mark.parametrize("lines,expected", [([], False), (["FORCE_MATCHING"], True)])
+def test_reference_output_property_requires_the_engine_keyword(lines, expected):
+    from myrmidon.engines.mimic.fm import REFERENCE_OUTPUT
+
+    assert REFERENCE_OUTPUT.holds({"CPMD": lines}) == (expected, [])
 FM_CANDIDATES = Path(__file__).parents[3] / "fixtures" / "fm_candidates"
 
 

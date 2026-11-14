@@ -8,8 +8,9 @@ from __future__ import annotations
 import math
 import re
 
-from myrmidon.core.contracts import Property, declare_alias, declare_identity, define_kind
+from myrmidon.core.contracts import declare_alias, declare_identity, define_kind
 from myrmidon.core.validation import Check, Finding
+from myrmidon.engines.mimic.fm import REFERENCE_OUTPUT
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import Catalog, catalog_findings
 
@@ -128,13 +129,12 @@ def has_keyword(lines: list[str], keyword: str) -> bool:
     return any(line.strip().upper().startswith(keyword.upper()) for line in lines)
 
 
-# What a CPMD input decides about a coupled run's outputs: force-matching reference data
-# is written only with FORCE_MATCHING in &CPMD. An input set's flat values are read as
-# the sections they render.
+# An input set's flat values are read as the sections they render. Consumers declare
+# the properties of those sections they require.
 declare_alias("cpmd_inp", "cpmd_input")
 define_kind(
     "cpmd_input", lambda path: parse_cpmd(path.read_text()),
-    Property("fm_reference", lambda s: (has_keyword(s.get("CPMD", []), "FORCE_MATCHING"), [])),
+    REFERENCE_OUTPUT,
     normalize=lambda d: d if all(isinstance(v, list) for v in d.values())
     else sections_from_values(d),
     lookup=keyword_value,

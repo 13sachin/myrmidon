@@ -1,6 +1,6 @@
 """A system partitioned into its QM region and the rest, in one call: prepqm writes the
-system's CPMD input and the QM atoms' index group, the selection commands a parameter fit
-reads back are written beside them, and a sidecar states what the selection decides: the
+system's CPMD input and the QM atoms' index group, with the selection commands beside
+them, and a sidecar states what the selection decides: the
 charge the selected atoms' topology charges sum to, the spin multiplicity and electron count
 that charge leaves, and the elements the engine guessed for atom types the topology gives no
 atomic number for. Which atoms are quantum is the researcher's; everything else is read and

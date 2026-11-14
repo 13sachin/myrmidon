@@ -12,13 +12,23 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from myrmidon.core.contracts import declare_alias, define_kind
+from myrmidon.core.contracts import Property, declare_alias, define_kind
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.itp import atom_charges, bond_angle_rows
 from myrmidon.engines.reading import Reading
 
 # -- pure parsers (unit-tested against real MiMiCPy output fixtures) ----------
+
+
+def reference_output(sections: dict) -> tuple[bool, list[Finding]]:
+    """Whether the CPMD input requests reference data for force matching."""
+    from myrmidon.engines.mimic.cpmd_input import has_keyword
+
+    return has_keyword(sections.get("CPMD", []), "FORCE_MATCHING"), []
+
+
+REFERENCE_OUTPUT = Property("fm_reference", reference_output)
 
 
 def parse_h5info(text: str) -> dict:
