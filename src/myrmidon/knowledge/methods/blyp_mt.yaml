@@ -1,5 +1,6 @@
 id: blyp_mt
 kind: qm
+elements: [H, C, N, O]
 title: BLYP with Troullier-Martins pseudopotentials, plane waves, an isolated QM cell
 applicability: A closed-shell QM region of light elements (H, C, N, O), a few tens of atoms,
   computed with plane-wave DFT. An open-shell region needs a multiplicity, a metal or heavier
@@ -22,15 +23,18 @@ parameters:
     rationale: vacuum per side between the QM atoms and the QM cell wall, 7.6 bohr; the
       isolated-cell Poisson solver needs several bohr, and none at all segfaults the run
     source: 2
+    validated_on: Not stated; this padding is a harness choice, not a convergence bound.
   cutoff_ry:
     value: 70.0
-    rationale: plane-wave cutoff at which Troullier-Martins BLYP forces converge for first-row
-      elements; converge it for the region in hand with a scan
-    source: 1
+    rationale: tutorial plane-wave cutoff for Troullier-Martins BLYP; convergence for the
+      region in hand requires a scan
+    source: 4
+    validated_on: Tutorial with a 10-atom light-element solute in water; broader validation is not stated.
   timestep_au:
     value: 10.0
     rationale: Born-Oppenheimer dynamics with hydrogens, ~0.24 fs
-    source: 3
+    source: 4
+    validated_on: Tutorial with a 10-atom light-element solute in water; broader validation is not stated.
   poisson_solver:
     value: TUCKERMAN
     rationale: isolated-cell electrostatics for the QM region
@@ -51,4 +55,7 @@ sources:
   text: Olsen et al., J. Chem. Theory Comput. 15, 3810 (2019) — MiMiC; Born-Oppenheimer QM/MM
     dynamics at a 10 a.u. step.
   locator: doi:10.1021/acs.jctc.9b00093
-version: 2
+- kind: tutorial
+  text: MiMiC tutorial input and dynamics examples for a small solvated QM region.
+  locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
+version: 3

@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field, model_validator
 from myrmidon.core.invariants import Invariant, InvariantResult, evaluate_invariants
 from myrmidon.core.mandate import Deliverable, Hamiltonian, Method, Stage
 from myrmidon.knowledge.layered import LayeredStore, Scope
-from myrmidon.knowledge.sources import Source
+from myrmidon.knowledge.sources import Source, ValueBasis
 
 
 class Protocol(BaseModel):
@@ -46,6 +46,7 @@ class Protocol(BaseModel):
     # coupling, for a protocol whose stages are QM/MM
     hamiltonian: Hamiltonian | None = None
     stages: list[Stage] = Field(min_length=1)
+    stage_basis: dict[str, ValueBasis] = Field(default_factory=dict)
     deliverables: list[Deliverable] = Field(default_factory=list)
     # rules across its stages, each value as ``$<stage>.<key>`` of what the stage renders
     invariants: list[Invariant] = Field(default_factory=list)
@@ -97,6 +98,11 @@ class Protocol(BaseModel):
         except ValueError as exc:
             raise ValueError(f"{self.id}: {exc}") from exc
         names = {s.name for s in self.stages}
+        for name, basis in self.stage_basis.items():
+            if name not in names:
+                raise ValueError(f"{self.id}: basis names absent stage {name!r}")
+            if basis.source is not None and basis.source >= len(self.sources):
+                raise ValueError(f"{self.id}: stage {name} points at an absent source")
         for d in self.deliverables:
             if d.over and d.over not in names:
                 raise ValueError(f"{self.id}: deliverable {d.name} is measured over "

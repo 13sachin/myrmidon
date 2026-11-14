@@ -22,15 +22,17 @@ parameters:
     rationale: how often a coupled stage of each kind writes its frames when it states no
       sampling_ps; both engines read this one stride, so CPMD's and GROMACS's frames fall on the
       same steps and a snapshot can be cut from both at once
+    validated_on: Not stated; output sampling is a harness choice.
   default_frames_per_deliverable_stage:
     value: 100
     rationale: a dynamics stage a trajectory or energy deliverable is measured over and that
       states no sampling_ps is divided into this many intervals, a frame written at the start
       and at the end of each, unless it writes more frames without the deliverable; enough
       frames that a mean and a spread come from the run, not its two ends
+    validated_on: Not stated; the interval count is a harness choice.
 sources:
 - kind: doi
   text: Olsen et al., J. Chem. Theory Comput. 15, 3810 (2019) — MiMiC, the multiscale coupling
     framework, and its multipole long-range coupling.
   locator: doi:10.1021/acs.jctc.9b00093
-version: 1
+version: 2

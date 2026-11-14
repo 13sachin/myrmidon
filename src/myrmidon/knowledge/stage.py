@@ -60,7 +60,7 @@ from myrmidon.knowledge.inputsets import (
     owner_of,
 )
 from myrmidon.knowledge.layered import LayeredStore, Scope
-from myrmidon.knowledge.sources import Source
+from myrmidon.knowledge.sources import Source, ValueBasis
 from myrmidon.observables.registry import OBSERVABLES
 from myrmidon.observables.resolve import reads_over, resolve_deliverable
 
@@ -97,8 +97,8 @@ SAMPLED = ("trajectory", "energy")
 DEFAULT_FRAMES = "default_frames_per_deliverable_stage"
 
 
-class Form(BaseModel):
-    """Where one engine key's value comes from."""
+class Form(ValueBasis):
+    """Where one engine key's value comes from, with its source and validated_on scope."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -117,8 +117,6 @@ class Form(BaseModel):
     in_key: bool = False
     default: Any = None
     required: bool = False
-    rationale: str | None = None
-    source: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -164,6 +162,7 @@ class Template(BaseModel):
     #: relaxation times, so the ions reach the target before the stage ends; none, the
     #: ramp ends at the stage's last step
     ramp_hold_au: float | None = None
+    ramp_hold_basis: ValueBasis | None = None
     #: a file another engine's command reads, rendered with the stage and never run or
     #: compiled on its own: a fit's classical rerun input, which the fit runs itself
     auxiliary: bool = False
@@ -188,6 +187,9 @@ class Template(BaseModel):
             catalog = load(self.engine)
         except Exception:  # noqa: BLE001 — an engine with no catalog is checked by its runs
             catalog = None
+        if (self.ramp_hold_basis and self.ramp_hold_basis.source is not None
+                and self.ramp_hold_basis.source >= len(self.sources)):
+            raise ValueError(f"{self.id}: ramp hold points at an absent source")
         for key, form in self.parameters.items():
             if catalog is not None and engine_key(catalog, key) is None:
                 raise ValueError(f"{self.id}: {key!r} is not a key {self.engine} reads")
@@ -201,12 +203,10 @@ class Template(BaseModel):
         return f"{self.id}@v{self.version}"
 
 
-class MethodValue(BaseModel):
+class MethodValue(ValueBasis):
     model_config = ConfigDict(extra="forbid")
 
     value: Any
-    rationale: str | None = None
-    source: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -221,6 +221,7 @@ class MethodSpec(BaseModel):
     id: str
     title: str
     kind: Literal["mm", "qm", "coupling"]
+    elements: list[str] | None = None
     forcefields: list[str] = Field(default_factory=list)  # force-field directory prefixes
     applicability: str = ""
     parameters: dict[str, MethodValue] = Field(default_factory=dict)
@@ -230,6 +231,16 @@ class MethodSpec(BaseModel):
     scope: Scope = "project"
     layer: Scope | None = Field(default=None, exclude=True)
     sha256: str = Field(default="", exclude=True)
+
+    @model_validator(mode="after")
+    def _coverage_and_sources(self) -> MethodSpec:
+        if self.kind == "qm" and not self.elements:
+            raise ValueError(f"{self.id}: a QM method must state its elements")
+        for name, value in self.parameters.items():
+            if value.source is not None and value.source >= len(self.sources):
+                raise ValueError(f"{self.id}: {name} points at source {value.source} of "
+                                 f"{len(self.sources)}")
+        return self
 
     @property
     def ref(self) -> str:

@@ -214,3 +214,22 @@ def test_a_protocols_stages_are_built_on_the_system_and_priced_for_its_length(
     assert obs.estimate_core_h < heat.estimate_core_h  # a shorter heating run costs less
     assert len(list(ws_ctx.workspace.ledger.events())) - before == 2  # the two previews
     assert not list((ws_ctx.workspace.state_dir / "preview").iterdir())
+
+
+def test_a_stage_basis_naming_no_stage_fails_to_load(tmp_path):
+    with pytest.raises(ValueError, match="stage"):
+        _wf(tmp_path, stage_basis={"absent": {"rationale": "test"}}).get("toy")
+
+
+def test_a_stage_basis_preserves_its_source_and_validation(tmp_path):
+    protocol = _wf(tmp_path, stage_basis={"a": {
+        "rationale": "relax the starting coordinates", "source": 0,
+        "validated_on": "small solvated solutes"}}).get("toy")
+    basis = protocol.stage_basis["a"]
+    assert basis.model_dump() == {"rationale": "relax the starting coordinates", "source": 0,
+                                  "validated_on": "small solvated solutes"}
+
+
+def test_a_stage_basis_source_must_resolve_in_the_protocol(tmp_path):
+    with pytest.raises(ValueError, match="source"):
+        _wf(tmp_path, stage_basis={"a": {"rationale": "test", "source": 1}}).get("toy")

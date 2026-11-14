@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SourceKind = Literal[
     "doi",  # a published method — the strongest
@@ -58,3 +58,13 @@ class Source(BaseModel):
             f"citation {citation[:60]!r} carries no DOI or URL — give it a locator, "
             "or declare it as a typed source (tutorial / personal_communication / in_house)"
         )
+
+
+class ValueBasis(BaseModel):
+    """A value's stated reason, source index and validation scope."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rationale: str | None = None
+    source: int | None = Field(default=None, ge=0)
+    validated_on: str | None = None

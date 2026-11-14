@@ -11,10 +11,12 @@ applicability: Any coupled dynamics stage continuing an earlier one — an NVE s
   a heating ramp, constant-temperature production — its thermostat chosen by the stage's
   ensemble and temperature.
 pricing: {throughput: s_per_step}
-# a Berendsen thermostat trails a moving target by about rate × τ, and the temperature a log
-# reports relaxes slower still, as part of each kinetic energy injected goes into potential
-# energy (2–3 τ in coupled acetone-in-water runs): held 10 τ, the ions reach the target
 ramp_hold_au: 5000
+ramp_hold_basis:
+  rationale: A thermostat trails a moving target, and potential energy also absorbs the
+    injected energy; holding ten coupling times allows relaxation after the ramp.
+  validated_on: Small solvated organic QM regions; relaxation of two to three coupling
+    times was observed, with no broader validation stated.
 parameters:
   '&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION':
     value: true
@@ -32,6 +34,8 @@ parameters:
       over a sub-ps run of a small solvated QM region; 1e-6 is expected to bring that scatter
       well under a drift check's threshold, at one to three more SCF iterations a step
     source: 1
+    validated_on: Not stated; reduced drift scatter is an expectation for short runs of
+      small solvated QM regions, not a demonstrated error bound.
   '&CPMD/MAXSTEP': {from_stage: steps, required: true}
   '&CPMD/TEMPERATURE RAMP':
     from_stage: temperature_ramp
@@ -47,6 +51,8 @@ parameters:
       harness choice over the tutorial's 5000 a.u. — a thermostat trails a ramp by about rate
       × τ, longer with the potential energy's share, and 5000 a.u. leaves a 1500-step heating
       tens of K short; 500 a.u. (50 steps of 10 a.u.) is well inside Berendsen's stability
+    validated_on: Short heating ramps of small solvated QM regions; broader validation
+      is not stated.
   '&CPMD/NOSE IONS':
     from_stage: temperature_k
     with: [4000]
@@ -64,4 +70,4 @@ sources:
 - kind: url
   text: CPMD 4.3 manual — CONVERGENCE ORBITALS, the wavefunction gradient each step converges to.
   locator: https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/doc/manual/manual.tex#cpmd-convergence
-version: 2
+version: 3

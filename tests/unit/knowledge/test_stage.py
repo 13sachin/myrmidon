@@ -569,3 +569,69 @@ def test_spin_multiplicity_defaults_only_when_unstated(stated, expected):
     from myrmidon.knowledge.stage import spin_multiplicity
 
     assert spin_multiplicity(stated) == expected
+
+
+def _qm_method(**fields):
+    return {"id": "qm", "title": "test method", "kind": "qm", "elements": ["H", "C"],
+            "sources": [{"kind": "in_house", "text": "test", "evidence": ["ev-1"]}], **fields}
+
+
+def test_a_qm_method_states_the_elements_it_covers():
+    from myrmidon.knowledge.stage import MethodSpec
+
+    assert MethodSpec.model_validate(_qm_method()).elements == ["H", "C"]
+
+
+@pytest.mark.parametrize("elements", [None, []])
+def test_a_qm_method_without_element_coverage_does_not_load(elements):
+    from pydantic import ValidationError
+
+    from myrmidon.knowledge.stage import MethodSpec
+
+    with pytest.raises(ValidationError, match="elements"):
+        MethodSpec.model_validate(_qm_method(elements=elements))
+
+
+def test_a_method_value_naming_a_source_out_of_range_fails_to_load():
+    from pydantic import ValidationError
+
+    from myrmidon.knowledge.stage import MethodSpec
+
+    with pytest.raises(ValidationError, match="source"):
+        MethodSpec.model_validate(_qm_method(parameters={"cutoff": {"value": 70, "source": 1}}))
+
+
+def test_every_shipped_method_value_an_engine_key_reads_states_a_source():
+    templates = TemplateStore.builtin().all()
+    names = {form.from_method for template in templates for form in template.parameters.values()
+             if form.from_method and (form.of or template.reads) == "qm"}
+    for method in MethodStore.builtin().all():
+        if method.kind == "qm":
+            assert all(method.parameters[name].source is not None for name in names)
+
+
+def test_method_value_preserves_its_stated_validation():
+    from myrmidon.knowledge.stage import MethodValue
+
+    value = MethodValue(value=70, validated_on="Small closed-shell light-element regions.")
+    assert value.validated_on == "Small closed-shell light-element regions."
+
+
+def test_template_form_preserves_its_stated_validation():
+    from myrmidon.knowledge.stage import Form
+
+    form = Form(value=500, validated_on="A short heating ramp of a small QM region.")
+    assert form.validated_on == "A short heating ramp of a small QM region."
+
+
+def test_the_poisson_solver_is_read_from_the_qm_method():
+    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+                                      "method": {"stages": [_qmmm_stage()]}})
+    templates = TemplateStore.builtin()
+    methods = methods_for(mandate, MethodStore.builtin())
+    _, origin = methods.values["qm"]["poisson_solver"]
+    methods.values["qm"]["poisson_solver"] = ("HOCKNEY", origin)
+    compiled = compile_stage(mandate, "prod", templates.get("cpmd.dynamics"),
+                             templates=templates, methods=methods)
+    assert compiled.values["&SYSTEM/POISSON SOLVER HOCKNEY"] is True
+    assert "&SYSTEM/POISSON SOLVER TUCKERMAN" not in compiled.values

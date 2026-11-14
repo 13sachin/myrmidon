@@ -69,6 +69,28 @@ stages:
     components:
     - ligand
     multiplicity: 1
+stage_basis:
+  minimise:
+    rationale: Relax the starting classical coordinates before equilibration.
+    source: 0
+  equilibrate:
+    rationale: The tutorial input specifies 200 ps of classical equilibration.
+    source: 0
+  anneal:
+    rationale: The tutorial anneals the coupled coordinates for 300 steps.
+    source: 1
+  nve_check:
+    rationale: The tutorial uses 1000 steps to inspect energy conservation.
+    source: 1
+  heat:
+    rationale: The tutorial input starts with 1500 heating steps; its temperature plot
+      required a longer run, so this length does not establish equilibration.
+    source: 1
+  production:
+    rationale: The tutorial input lists 1000 steps, while its prose describes 10000;
+      the protocol follows the input, without asserting statistical convergence.
+    source: 1
+    validated_on: A 10-atom light-element solute in a water box of about 1500 atoms.
 deliverables:
 - name: nve_drift
   property: energy_drift
@@ -123,4 +145,4 @@ notes: >-
   produce. Which atoms are quantum is each coupled stage's qm_region and the researcher's; every value
   a stage's files hold is compiled from its physical terms, its template and the methods the hamiltonian
   names.
-version: 10
+version: 11

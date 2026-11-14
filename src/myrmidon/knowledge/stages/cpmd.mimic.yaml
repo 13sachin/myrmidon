@@ -15,7 +15,7 @@ parameters:
   '&MIMIC/CUTOFF DISTANCE': {from_method: cutoff_bohr, of: coupling}
   '&MIMIC/FRAGMENT SORTING ATOM-WISE UPDATE': {from_method: sorting_update_steps, of: coupling}
   '&SYSTEM/SYMMETRY': {value: 0, source: 0}
-  '&SYSTEM/POISSON SOLVER TUCKERMAN': {value: true, source: 0}
+  '&SYSTEM/POISSON SOLVER': {from_method: poisson_solver, in_key: true}
   '&SYSTEM/CUTOFF': {from_method: cutoff_ry}
   '&SYSTEM/CHARGE': {from_stage: qm_region.charge, required: true}
   '&SYSTEM/MULTIPLICITY': {from_stage: qm_region.multiplicity, when: {open_shell: true}}
@@ -31,4 +31,4 @@ sources:
   text: MiMiC documentation, the CPMD input of a coupled run.
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
 pitfalls: [QM_ELEMENT_NOT_COVERED]
-version: 1
+version: 2
