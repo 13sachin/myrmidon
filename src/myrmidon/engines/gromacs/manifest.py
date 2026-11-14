@@ -52,7 +52,7 @@ from myrmidon.engines.reading import Reading, Unread
 from myrmidon.knowledge.elements import element_from_mass
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/6"
+EXTRACTOR = "gromacs-manifest/7"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
 
@@ -189,8 +189,32 @@ def _index_groups(text: str, comps: list[Component], n_atoms: int
     return whole, kept
 
 
-def read_templates(text: str) -> Reading[dict[str, list[TemplateAtom]]]:
+def _type_masses(text: str) -> Reading[dict[str, float | None]]:
+    """Declared masses, with optional bonded type and atomic number columns.
+
+    GROMACS push_at locates these columns by the particle-type field; nonbonded
+    parameters can have two or three columns, so their distance from the end is variable.
+    """
     read = Reading({})
+    for _mol, section, fields in itp_rows(text):
+        if section != "atomtypes":
+            continue
+        particle = next((i for i in (5, 3, 4) if len(fields) > i
+                         and len(fields[i]) == 1 and fields[i].upper() in "ANSBVD"), None)
+        try:
+            if particle is None or len(fields) < particle + 3:
+                raise ValueError("missing atom-type fields")
+            mass = float(fields[particle - 2])
+        except ValueError:
+            mass = None
+            read.skip("atomic mass", " ".join(fields), "unread atom-type mass")
+        read.value[fields[0]] = mass
+    return read
+
+
+def read_templates(text: str) -> Reading[dict[str, list[TemplateAtom]]]:
+    masses = _type_masses(text)
+    read = Reading({}, masses.unread)
     for mol, section, f in itp_rows(text):
         if section != "atoms":
             continue
@@ -210,7 +234,7 @@ def read_templates(text: str) -> Reading[dict[str, list[TemplateAtom]]]:
             continue
         mass_row = f"{mol} atom {f[0]} ({f[4]}): " + row
         try:
-            mass = float(f[7]) if len(f) > 7 else None
+            mass = float(f[7]) if len(f) > 7 else masses.value.get(f[1])
         except ValueError:
             read.skip("atomic mass", mass_row, "invalid atomic mass")
             mass = None
@@ -669,7 +693,8 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
                       f"{name} names the system's group" for name in shadowed]
     if unknown:
         made.findings.append(f"no partial charges read for {', '.join(dict.fromkeys(unknown))}")
-    if reading.unread or parts_read.unread:
+    # Element metadata may be unknown while atom identities and ordinals remain readable.
+    if any(u.section != "atomic mass" for u in reading.unread) or parts_read.unread:
         made.status = "unresolved"
     if made.correspondence["structure"].status != "verified":
         made.status = "unresolved"

@@ -32,7 +32,9 @@ class Reference(BaseModel):
         "of the study, by its path; 'source': a paper, database entry or URL, as cited; "
         "'researcher': what the person said, in their words; 'knowledge': a versioned "
         "method, protocol or template, optionally naming its parameter")
-    ref: str = Field(description="the event id, the study path, or the citation as stated")
+    ref: str = Field(description="the event id, the study path, or the citation as stated; "
+        "for knowledge: method:<id>@v<version>, protocol:<id>@v<version>, or "
+        "template:<id>@v<version>, optionally followed by #<parameter> from that loaded item")
     claim: str = Field(description="what this supports, one sentence")
 
 
@@ -130,7 +132,9 @@ def unresolved(basis: Basis | None, workspace: Workspace, *,
     return [Precondition(
         id="BASIS_REFERENCE_UNRESOLVED",
         message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
-        suggestion=("cite a loaded knowledge id at its exact version and parameter"
+        suggestion=("cite method:<id>@v<version>, protocol:<id>@v<version>, or "
+                    "template:<id>@v<version>; append #<parameter> only for a parameter "
+                    "of that exact loaded version"
                     if r.kind == "knowledge" else
                     "cite an event id of this study's ledger or a path of one of its files, "
                     "or give it as kind 'source' when it is outside the study"), needs=["basis"])

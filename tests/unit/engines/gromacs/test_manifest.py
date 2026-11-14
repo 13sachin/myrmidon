@@ -484,3 +484,49 @@ def test_reading_only_a_cached_manifest_does_not_preprocess_missing_evidence(pla
     path.unlink()
     assert read_system(ctx, files, None, None, path, cached_only=True) is None
     assert engine.calls == []
+
+
+@pytest.mark.parametrize("declaration", [
+    "x 12.011 0 A 0.3 0.2", "x bonded 12.011 0 A 0.3 0.2",
+    "x 6 12.011 0 A 0.3 0.2", "x bonded 6 12.011 0 A 0.3 0.2",
+    "x bonded 6 12.011 0 A 1000 20 0.2",
+])
+def test_omitted_atom_mass_inherits_the_declared_type_mass(declaration):
+    text = "[ atomtypes ]\n" + declaration + "\n" + _mass_topology().replace(
+        "H1 1 0 1.008", "H1 1 0")
+    assert read_templates(text).value["MOL"][0].element == "C"
+
+
+@pytest.mark.parametrize("mass,element", [("1.008", "H"), ("bad", None), ("3.024", None)])
+def test_explicit_atom_mass_takes_precedence_over_type_mass(mass, element):
+    text = "[ atomtypes ]\nx 12.011 0 A 0.3 0.2\n" + _mass_topology(mass)
+    assert read_templates(text).value["MOL"][0].element == element
+
+
+@pytest.mark.parametrize("declaration", ["x bad 0 A 0.3 0.2", "x", "y 12.011 0 A 0.3 0.2"])
+def test_unread_inherited_mass_retains_atom_evidence(declaration):
+    text = "[ atomtypes ]\n" + declaration + "\n" + _mass_topology().replace(
+        "H1 1 0 1.008", "H1 1 0")
+    reading = read_templates(text)
+    assert reading.value["MOL"][0].element is None
+    assert any(u.section == "atomic mass" and "MOL atom 1 (H1)" in u.first_row
+               for u in reading.unread)
+
+
+def test_unknown_element_does_not_invalidate_structural_identity(ws_ctx, engine, tmp_path):
+    text = _mass_topology("3.024")
+    top = tmp_path / "system.top"
+    top.write_text(text)
+    structure = tmp_path / "system.gro"
+    structure.write_text("system\n3\n" + "".join(
+        f"{1:5d}{'MOL':<5}{name:>5}{i:5d}{0.1:8.3f}{0.2:8.3f}{0.3:8.3f}\n"
+        for i, name in enumerate(["H1", "C1", "N1"], 1)) + "1 1 1\n")
+    engine.answer("gromacs", "grompp", writes={"-pp": top})
+    from myrmidon.engines.gromacs.manifest import system_manifest as read_system
+
+    made = read_system(replace(ws_ctx, process=engine),
+        {"topology": top, "structure": structure}, None, None, tmp_path / "manifest.json")
+    assert made.status == "resolved"
+    assert made.components[0].elements is None
+    assert any(getattr(f, "details", {}).get("section") == "atomic mass"
+               for f in made.findings)
