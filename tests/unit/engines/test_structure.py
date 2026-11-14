@@ -1,7 +1,153 @@
 import json
 
+import pytest
+
 from myrmidon.engines.reading import Reading, Unread
 from myrmidon.engines.structure import PdbAtom, write_instances
+
+
+def _chain_atom(number, residue, record='ATOM', chain='A', icode='', serial=None):
+    return PdbAtom(record=record, serial=serial or number, name='CA', altloc='',
+                   resname=residue, chain=chain, resseq=number, icode=icode, element='C')
+
+
+def test_a_hetero_residue_discarded_inside_a_chain_is_named_with_its_neighbours():
+    from myrmidon.engines.structure import discarded_chain_findings
+
+    left = _chain_atom(10, 'ALA')
+    discarded = _chain_atom(10, 'MSE', 'HETATM', icode='A')
+    right = _chain_atom(11, 'GLY')
+    atoms = [left, discarded, discarded.model_copy(update={'name': 'CB', 'serial': 20}), right]
+    findings = discarded_chain_findings(atoms, [left, right])
+    assert len(findings) == 1
+    assert findings[0].id == 'STRUCTURE_CHAIN_RESIDUE_DISCARDED'
+    assert findings[0].details == {'residue': 'A:MSE10A', 'before': 'A:ALA10',
+                                   'after': 'A:GLY11', 'atoms': 2}
+
+
+@pytest.mark.parametrize('middle', [
+    _chain_atom(10, 'MSE', 'HETATM', chain='B'),
+    _chain_atom(9, 'MSE', 'HETATM'),
+    _chain_atom(13, 'MSE', 'HETATM'),
+    _chain_atom(11, 'HOH', 'HETATM'),
+    _chain_atom(11, 'ZN', 'HETATM'),
+])
+def test_discarded_residues_outside_the_polymer_interval_are_not_chain_breaks(middle):
+    from myrmidon.engines.structure import discarded_chain_findings
+
+    polymer = [_chain_atom(10, 'ALA'), _chain_atom(12, 'GLY')]
+    assert discarded_chain_findings([*polymer, middle], polymer) == []
+
+
+def test_a_kept_hetero_residue_is_not_reported_as_discarded():
+    from myrmidon.engines.structure import discarded_chain_findings
+
+    atoms = [_chain_atom(10, 'ALA'), _chain_atom(11, 'MSE', 'HETATM'),
+             _chain_atom(12, 'GLY')]
+    assert discarded_chain_findings(atoms, atoms) == []
+
+
+def test_a_chain_gap_is_a_finding():
+    from myrmidon.engines.structure import Deposit, chain_gap_findings
+
+    polymer = [_chain_atom(10, 'ALA'), _chain_atom(13, 'GLY')]
+    deposit = Deposit(missing_residues=[('A', 11, '', 'SER'), ('A', 12, '', 'THR')])
+    findings = chain_gap_findings(polymer, deposit)
+    assert len(findings) == 1
+    assert findings[0].id == 'STRUCTURE_CHAIN_GAP'
+    assert findings[0].details == {'before': 'A:ALA10', 'after': 'A:GLY13',
+                                   'missing': ['A:SER11', 'A:THR12']}
+    assert chain_gap_findings(polymer, Deposit()) == []
+    assert chain_gap_findings(polymer, Deposit(missing_residues=[('B', 11, '', 'SER')])) == []
+
+
+def test_a_chain_is_ended_at_each_gap_on_request():
+    from myrmidon.engines.structure import pdb_records
+
+    polymer = [_chain_atom(10, 'ALA'), _chain_atom(13, 'GLY'), _chain_atom(17, 'SER')]
+    text = pdb_records(polymer, [], {}, 'REMARK', end_after={('A', 10, ''), ('A', 13, '')})
+    lines = text.splitlines()
+    assert [line[:6].strip() for line in lines] == [
+        'REMARK', 'ATOM', 'TER', 'ATOM', 'TER', 'ATOM', 'TER', 'END']
+    assert pdb_records(polymer, [], {}, 'REMARK').splitlines().count('TER') == 1
+
+
+@pytest.mark.parametrize('suffix', ['.pdb', '.cif'])
+def test_recorded_missing_residues_are_read(tmp_path, suffix):
+    import gemmi
+
+    from myrmidon.engines.structure import read_structure_atoms
+
+    pdb = 'REMARK 465     SER A  11\n' + _chain_atom(10, 'ALA').line + '\nEND\n'
+    path = tmp_path / ('deposit' + suffix)
+    if suffix == '.pdb':
+        path.write_text(pdb)
+    else:
+        block = gemmi.read_pdb_string(pdb).make_mmcif_document().sole_block()
+        loop = block.init_loop('_pdbx_unobs_or_zero_occ_residues.', [
+            'PDB_model_num', 'polymer_flag', 'occupancy_flag', 'auth_asym_id',
+            'auth_comp_id', 'auth_seq_id', 'PDB_ins_code'])
+        loop.add_row(['1', 'Y', '1', 'A', 'SER', '11', '?'])
+        path.write_text(block.as_string())
+    atoms, deposit = read_structure_atoms(path).value
+    assert atoms
+    assert deposit.missing_residues == [('A', 11, '', 'SER')]
+
+
+@pytest.mark.parametrize('suffix', ['.pdb', '.cif'])
+def test_a_ligand_bonded_to_the_polymer_is_stated_with_both_atoms(tmp_path, suffix):
+    import gemmi
+
+    from myrmidon.engines.structure import ligand_bond_findings, read_structure_atoms
+
+    polymer = _chain_atom(10, 'CYS', icode='A')
+    ligand = _chain_atom(20, 'LIG', 'HETATM', serial=20)
+    st = gemmi.read_pdb_string(polymer.line + '\n' + ligand.line + '\nEND\n')
+    connection = gemmi.Connection()
+    connection.name = 'bond1'
+    connection.type = gemmi.ConnectionType.Covale
+    connection.partner1 = gemmi.AtomAddress('A', gemmi.SeqId(10, 'A'), 'CYS', 'CA')
+    connection.partner2 = gemmi.AtomAddress('A', gemmi.SeqId(20, ' '), 'LIG', 'CA')
+    st.connections.append(connection)
+    path = tmp_path / ('linked' + suffix)
+    if suffix == '.pdb':
+        st.write_pdb(str(path))
+    else:
+        st.make_mmcif_document().write_file(str(path))
+    atoms, deposit = read_structure_atoms(path).value
+    assert len(deposit.links) == 1
+    findings = ligand_bond_findings([a for a in atoms if a.record == 'ATOM'],
+                                    [a for a in atoms if a.record == 'HETATM'], deposit)
+    assert len(findings) == 1
+    assert findings[0].id == 'STRUCTURE_LIGAND_BONDED'
+    assert findings[0].details['polymer_atom'] == 'A:CYS10A:CA'
+    assert findings[0].details['ligand_atom'] == 'A:LIG20:CA'
+    assert ligand_bond_findings(atoms, [], deposit) == []
+
+
+def test_a_conect_only_polymer_ligand_bond_is_reported_once(tmp_path):
+    from myrmidon.engines.structure import ligand_bond_findings, read_structure_atoms
+
+    polymer = _chain_atom(10, 'CYS')
+    ligand = _chain_atom(20, 'LIG', 'HETATM')
+    path = tmp_path / 'bond.pdb'
+    path.write_text(polymer.line + '\n' + ligand.line +
+                    '\nCONECT   10   20\nCONECT   20   10\nEND\n')
+    atoms, deposit = read_structure_atoms(path).value
+    findings = ligand_bond_findings(atoms[:1], atoms[1:], deposit)
+    assert len(findings) == 1
+    assert findings[0].details['polymer_atom'] == 'A:CYS10:CA'
+
+
+def test_a_link_to_an_unselected_alternate_is_not_reported():
+    from myrmidon.engines.structure import Deposit, DepositLink, LinkedAtom, ligand_bond_findings
+
+    polymer = _chain_atom(10, 'CYS')
+    ligand = _chain_atom(20, 'LIG', 'HETATM').model_copy(update={'altloc': 'A'})
+    first = LinkedAtom.model_validate(polymer.model_dump())
+    second = LinkedAtom.model_validate(ligand.model_dump()).model_copy(update={'altloc': 'B'})
+    deposit = Deposit(links=[DepositLink(first=first, second=second, kind='Covale')])
+    assert ligand_bond_findings([polymer], [ligand], deposit) == []
 
 
 def test_ligand_sidecar_keeps_unread_valence_evidence(tmp_path):

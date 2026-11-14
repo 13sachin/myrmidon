@@ -25,8 +25,11 @@ from myrmidon.engines.structure import (
     apply_mutations,
     beyond_pdb_format,
     build_missing_atoms,
+    chain_gap_findings,
+    discarded_chain_findings,
     hetero_chain_ids,
     inspect_pdb_atoms,
+    ligand_bond_findings,
     ligand_instances,
     one_letter_chains,
     partition,
@@ -143,6 +146,9 @@ class StructureSelectParams(BaseModel):
     altloc: str = Field(
         default="A", min_length=1, max_length=1,
         description="the alternate location kept where atoms have more than one")
+    split_at_gaps: bool = Field(
+        default=False, description="write a chain end at each gap supported by deposited "
+        "missing-residue records; no missing residues or terminal caps are added")
     protein_output: str = Field(default="protein.pdb", description="bare file name")
 
     @model_validator(mode="after")
@@ -209,6 +215,9 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     ligand_atoms = [a for inst in instances for a in inst]
     polymer, hetero, kept, discarded, other_chains = partition(
         atoms, params.chains, params.keep, {id(a) for a in ligand_atoms})
+    gaps = chain_gap_findings(polymer, deposit)
+    advisory = [*discarded_chain_findings(atoms, polymer + hetero + ligand_atoms),
+                *ligand_bond_findings(polymer, ligand_atoms, deposit), *gaps]
 
     # the selected subset as the PDB format holds it: one-character chains, its own serials
     chain_ids = one_letter_chains([a.chain for a in polymer + hetero + ligand_atoms])
@@ -220,8 +229,10 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
                 beyond or ["more chains than a PDB file has one-character ids"]),
             "select fewer chains; pdb2gmx reads no larger file", ["chains"]))
     deposited = {v: k for k, v in chain_ids.items()}
+    gap_labels = {f.details["before"] for f in gaps} if params.split_at_gaps else set()
+    end_after = {(chain_ids[a.chain], a.resseq, a.icode) for a in polymer
+                 if f"{a.chain}:{a.resname}{a.resseq}{a.icode}" in gap_labels}
     polymer = [a.model_copy(update={"chain": chain_ids[a.chain]}) for a in polymer]
-    advisory: list[Finding] = []
     try:
         polymer, mutated, refusal = apply_mutations(
             polymer, [_relabel(m, chain_ids) for m in params.mutations])
@@ -279,7 +290,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
         + "".join(f"\nREMARK   chain {k} written as {v}" for k, v in chain_ids.items()
                   if k != v)
         + (f"\nREMARK   built by PDBFixer: {_listed(built)}" if built else "")
-        + "".join(f"\nREMARK   mutated: {m}" for m in mutated)))
+        + "".join(f"\nREMARK   mutated: {m}" for m in mutated), end_after=end_after))
     artifacts = [ArtifactRef.from_path(protein_path, "structure", root=ctx.workspace.root)]
     # one file per copy, each with its dictionary facts beside it: advisory, so an offline
     # selection still succeeds, and checked against the copy's own heavy atoms

@@ -114,13 +114,38 @@ def parse_pdb_atoms(text: str) -> Reading[tuple[list[PdbAtom], int, list[str]]]:
     return reading
 
 
+class LinkedAtom(BaseModel):
+    """A link endpoint in deposited author identifiers, before selection or renumbering."""
+
+    chain: str
+    resseq: int
+    icode: str = ""
+    resname: str
+    name: str
+    altloc: str = ""
+
+    def matches(self, atom: PdbAtom) -> bool:
+        return (self.chain == atom.chain and self.resseq == atom.resseq
+                and self.icode == atom.icode and self.resname == atom.resname
+                and self.name == atom.name and (not self.altloc or self.altloc == atom.altloc))
+
+
+class DepositLink(BaseModel):
+    first: LinkedAtom
+    second: LinkedAtom
+    kind: str
+
+
 class Deposit(BaseModel):
     """What a deposited file states besides its first model's atoms."""
 
     models: int = 1
     conect: list[str] = Field(default_factory=list)
+    links: list[DepositLink] = Field(default_factory=list)
     #: residue label ("A:LYS141") -> the atoms the deposit says it did not observe
     missing: dict[str, list[str]] = Field(default_factory=dict)
+    #: chain, author residue number, insertion code, residue name, for the first model
+    missing_residues: list[tuple[str, int, str, str]] = Field(default_factory=list)
     experimental_ph: float | None = None
     resolution_a: float | None = None
 
@@ -135,19 +160,48 @@ def read_structure_atoms(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
     atom_read = parse_pdb_atoms(text)
     atoms, models, conect = atom_read.value
     ph = resolution = None
+    links = []
     reading = Reading((atoms, Deposit()), atom_read.unread)
     try:
         import gemmi
 
         st = gemmi.read_structure(str(path))
+        links = _deposit_links(st)
         ph = next((c.ph for c in st.meta.crystals if not math.isnan(c.ph)), None)
         resolution = st.resolution or None
     except (ImportError, RuntimeError, ValueError) as exc:
         reading.skip("structure metadata", str(path), str(exc), file=str(path))
-    reading.value = (atoms, Deposit(models=models, conect=conect,
+    serials = {a.serial: a for a in atoms}
+    for line in conect:
+        try:
+            ids = [int(line[i:i + 5]) for i in range(6, len(line), 5)
+                   if line[i:i + 5].strip()]
+        except ValueError:
+            reading.skip("CONECT", line, "invalid atom serial", file=str(path))
+            continue
+        if len(ids) < 2:
+            continue
+        for other in ids[1:]:
+            if ids[0] in serials and other in serials:
+                links.append(DepositLink(
+                    first=LinkedAtom.model_validate(serials[ids[0]].model_dump()),
+                    second=LinkedAtom.model_validate(serials[other].model_dump()), kind="CONECT"))
+    reading.value = (atoms, Deposit(models=models, conect=conect, links=links,
                                     missing=remark_missing_atoms(text),
+                                    missing_residues=remark_missing_residues(text),
                                     experimental_ph=ph, resolution_a=resolution))
     return reading
+
+
+def _deposit_links(structure) -> list[DepositLink]:
+    def endpoint(address) -> LinkedAtom:
+        return LinkedAtom(chain=address.chain_name, resseq=address.res_id.seqid.num,
+                          icode=address.res_id.seqid.icode.strip(),
+                          resname=address.res_id.name, name=address.atom_name,
+                          altloc=address.altloc.strip("\x00 "))
+
+    return [DepositLink(first=endpoint(c.partner1), second=endpoint(c.partner2),
+                        kind=c.type.name) for c in structure.connections]
 
 
 def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
@@ -178,9 +232,28 @@ def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
         icode = row[3] if row.has(3) and row[3] not in "?." else ""
         missing.setdefault(f"{row[0]}:{row[1]}{row[2]}{icode}", []).append(
             gemmi.cif.as_string(row[4]))
+    missing_residues = []
+    residue_read = Reading(missing_residues)
+    for row in block.find("_pdbx_unobs_or_zero_occ_residues.", [
+            "auth_asym_id", "auth_comp_id", "auth_seq_id", "?PDB_ins_code",
+            "?PDB_model_num", "?occupancy_flag", "?polymer_flag"]):
+        if ((row.has(4) and row[4] not in ("1", "?", "."))
+                or (row.has(5) and row[5] != "1")
+                or (row.has(6) and row[6] != "Y")):
+            continue
+        try:
+            number = int(row[2])
+        except ValueError:
+            residue_read.skip("missing residues", " ".join(row), "invalid residue number")
+            continue
+        icode = row[3] if row.has(3) and row[3] not in ("?", ".") else ""
+        missing_residues.append((gemmi.cif.as_string(row[0]), number, icode,
+                                 gemmi.cif.as_string(row[1])))
     reading = Reading((atoms, Deposit(models=max(len(st), 1), missing=missing,
+                                      links=_deposit_links(st),
+                                      missing_residues=missing_residues,
                                       experimental_ph=ph_read.value,
-                                      resolution_a=resolution.value or None)))
+                                      resolution_a=resolution.value or None)), residue_read.unread)
     for section, result in [("experimental pH", ph_read), ("resolution", resolution)]:
         for unread in result.unread:
             reading.skip(section, unread.first_row, unread.reason, file=str(path))
@@ -202,7 +275,7 @@ def hetero_chain_ids(names: list[str], used: set[str]) -> dict[str, str]:
 
 
 def pdb_records(polymer: list[PdbAtom], hetero: list[PdbAtom], chains: dict[str, str],
-                header: str) -> str:
+                header: str, *, end_after: set[tuple[str, int, str]] | None = None) -> str:
     """The macromolecule file: each polymer chain closed by TER, then each kept heteroatom
     residue name as a chain of its own, its residues numbered from 1, closed by TER. The
     numbering is the new chain's: two kept residues of one name from two selected chains
@@ -218,7 +291,9 @@ def pdb_records(polymer: list[PdbAtom], hetero: list[PdbAtom], chains: dict[str,
 
     for i, a in enumerate(polymer):
         lines.append(record(a))
-        if i + 1 == len(polymer) or polymer[i + 1].chain != a.chain:
+        if (i + 1 == len(polymer) or polymer[i + 1].chain != a.chain
+                or (a.residue in (end_after or set())
+                    and polymer[i + 1].residue != a.residue)):
             lines.append("TER")
     for name, chain in chains.items():
         numbers: dict[tuple, int] = {}
@@ -429,6 +504,106 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             {**record, "source": source, "written_by": "structure_select"}, indent=1))
         out.append(record)
     return out
+
+
+def ligand_bond_findings(polymer: list[PdbAtom], ligands: list[PdbAtom],
+                         deposit: Deposit) -> list[Finding]:
+    """Report deposited connections that cross the selected ligand/polymer boundary."""
+    findings = []
+    seen = set()
+    for link in deposit.links:
+        if link.kind == "Hydrog":
+            continue
+        for first, second in ((link.first, link.second), (link.second, link.first)):
+            left = next((a for a in polymer if first.matches(a)), None)
+            right = next((a for a in ligands if second.matches(a)), None)
+            if left is None or right is None:
+                continue
+            labels = tuple(_residue_label(a) + f":{a.name}" +
+                           (f"@{a.altloc}" if a.altloc else "") for a in (left, right))
+            if labels in seen:
+                continue
+            seen.add(labels)
+            findings.append(Finding(
+                id="STRUCTURE_LIGAND_BONDED",
+                message=f"deposit records a {link.kind} connection between polymer atom "
+                        f"{labels[0]} and ligand atom {labels[1]}",
+                means="separate ligand parameters do not describe this connection",
+                suggestion="supply parameters that respect the deposited connection",
+                details={"polymer_atom": labels[0], "ligand_atom": labels[1],
+                         "connection_type": link.kind}))
+    return findings
+
+
+def remark_missing_residues(text: str) -> list[tuple[str, int, str, str]]:
+    """REMARK 465 residue rows for the first model; headings are not residue rows."""
+    residues = []
+    for line in text.splitlines():
+        if not line.startswith("REMARK 465"):
+            continue
+        match = re.fullmatch(r"\s*(?:(\d+)\s+)?([A-Za-z0-9]{3})\s+(\S?)\s+(-?\d+)([A-Za-z]?)\s*",
+                             line[10:])
+        if match:
+            model, name, chain, number, icode = match.groups()
+            if model in (None, "1"):
+                residues.append((chain, int(number), icode, name))
+    return residues
+
+
+def chain_gap_findings(polymer: list[PdbAtom], deposit: Deposit) -> list[Finding]:
+    """Only deposited missing residues establish a gap; numbering alone does not."""
+    residues = {a.residue: a for a in polymer}
+    ordered = sorted(residues)
+    findings = []
+    for left, right in zip(ordered, ordered[1:], strict=False):
+        if left[0] != right[0]:
+            continue
+        missing = [f"{chain}:{name}{number}{icode}"
+                   for chain, number, icode, name in deposit.missing_residues
+                   if chain == left[0] and left[1:] < (number, icode) < right[1:]]
+        if not missing:
+            continue
+        before, after = (_residue_label(residues[key]) for key in (left, right))
+        findings.append(Finding(
+            id="STRUCTURE_CHAIN_GAP", message=f"chain gap between {before} and {after}: "
+            + ", ".join(missing) + " recorded as missing",
+            suggestion="set split_at_gaps to write chain ends at the gaps; no caps are added",
+            details={"before": before, "after": after, "missing": missing}))
+    return findings
+
+
+def _residue_label(atom: PdbAtom) -> str:
+    return f"{atom.chain}:{atom.resname}{atom.resseq}{atom.icode}"
+
+
+def discarded_chain_findings(atoms: list[PdbAtom], kept: list[PdbAtom]) -> list[Finding]:
+    """Name discarded hetero residues between retained polymer residues, once per residue."""
+    retained = {(a.residue, a.resname) for a in kept}
+    polymer = {a.residue: a for a in kept if a.record == "ATOM"}
+    discarded: dict[tuple, list[PdbAtom]] = {}
+    for atom in atoms:
+        key = (atom.residue, atom.resname)
+        if (atom.record == "HETATM" and key not in retained
+                and atom.resname not in WATER_RESNAMES | METAL_RESNAMES):
+            discarded.setdefault(key, []).append(atom)
+    findings = []
+    for group in discarded.values():
+        atom = group[0]
+        neighbours = sorted((a for a in polymer.values() if a.chain == atom.chain),
+                            key=lambda a: (a.resseq, a.icode))
+        before = [a for a in neighbours if a.residue[1:] < atom.residue[1:]]
+        after = [a for a in neighbours if a.residue[1:] > atom.residue[1:]]
+        if not before or not after:
+            continue
+        residue, left, right = map(_residue_label, (atom, before[-1], after[0]))
+        findings.append(Finding(
+            id="STRUCTURE_CHAIN_RESIDUE_DISCARDED",
+            message=f"discarded {residue} between {left} and {right}; the chain loses "
+                    "this residue and is broken there",
+            suggestion="keep the residue and supply its parameters, or accept the break",
+            details={"residue": residue, "before": left, "after": right,
+                     "atoms": len(group)}))
+    return findings
 
 
 def partition(atoms: list[PdbAtom], chains: list[str], keep: list[str], taken: set[int]):

@@ -49,6 +49,48 @@ SELECTED = [
 ]
 
 
+@pytest.mark.parametrize('split', [False, True])
+def test_selection_reports_recorded_gaps_and_splits_only_on_request(ws_ctx, split):
+    text = 'REMARK 465     SER A   3\n' + EXCERPT
+    sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=['A'],
+                  build_missing_atoms=False, split_at_gaps=split)
+    assert sel.ok
+    gaps = [f for f in sel.findings if f.id == 'STRUCTURE_CHAIN_GAP']
+    assert len(gaps) == 1
+    assert gaps[0].details['before'] == 'A:ASN2'
+    assert gaps[0].details['after'] == 'A:THR21'
+    lines = ws_ctx.workspace.resolve(sel.artifacts[0].path).read_text().splitlines()
+    assert lines.count('TER') == (2 if split else 1)
+
+
+def test_selection_names_a_discarded_internal_hetero_residue(ws_ctx):
+    from myrmidon.engines.structure import PdbAtom
+
+    hetero = PdbAtom(record='HETATM', serial=999, name='CA', altloc='', resname='MSE',
+                     chain='A', resseq=3, icode='', element='C')
+    sel = _select(ws_ctx, structure=_deposit(ws_ctx, EXCERPT + '\n' + hetero.line + '\n'),
+                  chains=['A'], build_missing_atoms=False)
+    assert sel.ok
+    findings = [f for f in sel.findings if f.id == 'STRUCTURE_CHAIN_RESIDUE_DISCARDED']
+    assert any(f.details['residue'] == 'A:MSE3' for f in findings)
+
+
+def test_selection_reports_a_bond_before_writing_separate_ligand_files(ws_ctx):
+    from myrmidon.engines.structure import parse_pdb_atoms
+
+    atoms, _, _ = parse_pdb_atoms(EXCERPT).value
+    protein = next(a for a in atoms if a.record == 'ATOM')
+    ligand = next(a for a in atoms if a.resname == 'JZ4')
+    text = EXCERPT + f'\nCONECT{protein.serial:5d}{ligand.serial:5d}\n'
+    sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=['A'], ligand='JZ4',
+                  build_missing_atoms=False)
+    assert sel.ok
+    bonds = [f for f in sel.findings if f.id == 'STRUCTURE_LIGAND_BONDED']
+    assert len(bonds) == 1
+    assert bonds[0].details['polymer_atom'].endswith(':' + protein.name)
+    assert bonds[0].details['ligand_atom'].endswith(':' + ligand.name)
+
+
 @pytest.mark.parametrize("params,fields", SELECTED)
 def test_a_deposit_splits_into_protein_ligand_and_discard(ws_ctx, params, fields):
     sel = _select(ws_ctx, **params)
