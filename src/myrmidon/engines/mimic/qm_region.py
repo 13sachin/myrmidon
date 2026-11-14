@@ -135,6 +135,7 @@ def raw_selections(manifest: Manifest | None, topology: Path, commands: list[str
         from mimicpy import Mpt
         from mimicpy.utils.errors import MiMiCPyError
     except ImportError as exc:
+        # No data lost: each command retains its unresolved status and failure finding.
         for command in commands:
             unread(command, str(exc))
         return rows, findings
@@ -142,6 +143,7 @@ def raw_selections(manifest: Manifest | None, topology: Path, commands: list[str
         topology_atoms = Mpt.from_file(str(topology), gmxdata=data_dir,
                                       nonstandard_atomtypes=atomtypes)
     except (OSError, ValueError, MiMiCPyError) as exc:
+        # No data lost: each command retains the topology reader's failure finding.
         for command in commands:
             unread(command, str(exc))
         return rows, findings
@@ -158,6 +160,7 @@ def raw_selections(manifest: Manifest | None, topology: Path, commands: list[str
                    for a, row in selected.iterrows()):
                 raise ValueError("The engine's selected atom identities differ from the manifest.")
         except (ValueError, KeyError, MiMiCPyError) as exc:
+            # No data lost: the command's failed selection is returned as a finding.
             unread(command, str(exc))
             continue
         residues = list(_residue_rows(manifest, set(atoms)))

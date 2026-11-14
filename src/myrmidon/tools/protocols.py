@@ -31,7 +31,7 @@ def _protocol_hit(ctx: ToolContext, w, *, full: bool = False) -> ProtocolHit:
         layer=w.layer,
         version=w.version,
         given=w.given,
-        stages=[{**s.model_dump(mode="json", exclude_none=True),
+        stages=[{**s.model_dump(mode="json", exclude_none=True, exclude_defaults=not full),
                  **({"core_h": prices[s.name].core_h} if prices[s.name].core_h else {})}
                 for s in w.stages],
         deliverables=[d.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
