@@ -106,6 +106,18 @@ def _system(tmp_path, gro):
                          "structure": tmp_path / "conf.gro"}).value
 
 
+def test_a_duration_without_a_method_time_step_cannot_wait_for_rendering():
+    from myrmidon.knowledge.stage import Methods
+
+    mandate = Mandate.model_validate({"question": "q", "method": {"stages": [
+        {"name": "sample", "kind": "dynamics", "duration_ps": 10,
+         "ensemble": "NVE"}]}})
+    templates = TemplateStore.builtin()
+    compiled = compile_stage(mandate, "sample", templates.get("gromacs.dynamics"),
+                             templates=templates, methods=Methods(), facts={})
+    assert "nsteps" in compiled.unbuildable
+
+
 # (the structure the stage starts from, the stage, what its file holds): production continues
 # the moving box under Parrinello-Rahman; from rest it relaxes first; a temperature is set for
 # each coupling group

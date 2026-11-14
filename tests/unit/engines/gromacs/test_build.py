@@ -355,6 +355,17 @@ def test_a_concentration_of_zero_adds_no_salt(ws_ctx, engine, build_inputs):
     assert engine.argv('gromacs', 'genion') == []
 
 
+def test_solvation_without_a_water_definition_or_force_field_is_refused(
+        ws_ctx, engine, build_inputs):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.system import BuildParams
+
+    top = ws_ctx.workspace.resolve(build_inputs['topology'])
+    top.write_text(_moltype("LIG", 10) + "[ system ]\nx\n[ molecules ]\nLIG 1\n")
+    result = build_system(ws_ctx, BuildParams(**build_inputs))
+    assert result.error.code == "SOLVATE_WATER_UNDEFINED"
+
+
 def test_a_solute_alone_is_built_in_the_force_field(ws_ctx, engine, build_inputs, monkeypatch):
     from myrmidon.engines.gromacs import build
     from myrmidon.tools.system import BuildParams, ComponentIn

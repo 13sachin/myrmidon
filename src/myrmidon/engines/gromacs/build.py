@@ -424,6 +424,16 @@ def build_system(ctx: ToolContext, p) -> Observation:
         shutil.copy(top, top_s)
         solvent_read = parse_itp_atoms(expanded_topology(top_s, search)[0])
         findings += solvent_read.findings(str(top_s))
+        if "SOL" not in solvent_read.value and not forcefield:
+            return stop("solvate", "the topology defines no water and names no force field",
+                        found=[Precondition(id="SOLVATE_WATER_UNDEFINED",
+                            message="The supplied topology has no SOL molecule definition or "
+                                    "parent force field from which to include the water model.",
+                            suggestion="For standalone components, pass their structure and itp "
+                                       "in ligands with forcefield and water, leaving structure "
+                                       "and topology unset; for an existing system, supply its "
+                                       "complete topology including the water model.",
+                            needs=["topology", "ligands", "forcefield", "water"])])
         if "SOL" not in solvent_read.value and forcefield:
             top_s.write_text(with_water_model(top_s.read_text(), forcefield, p.water))
         proc = run_gmx(ctx, ["solvate", "-cp", str(gro), "-cs", solvent_template(p.water),
