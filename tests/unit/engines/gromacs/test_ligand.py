@@ -87,6 +87,24 @@ def test_a_failed_charge_program_without_products_names_its_controls(ligand, eng
     assert 'multiplicity' in made.error.hint
 
 
+def test_custom_keywords_do_not_certify_the_default_charge_method(ligand):
+    ctx, source = ligand
+    keywords = "qm_theory='PM3', maxcyc=500"
+    made = parametrize_ligand(ctx, _params(ctx, source, charge_keywords=keywords))
+    assert made.ok
+    assert made.charge_method == 'BCC (sqm; custom method unverified)'
+    finding = next(f for f in made.findings if f.id == 'LIGAND_CHARGE_METHOD_UNVERIFIED')
+    assert finding.details == {'charge_method': 'bcc', 'charge_keywords': keywords}
+
+
+def test_a_booked_custom_charge_method_is_not_called_am1(ligand):
+    ctx, source = ligand
+    made = parametrize_ligand(ctx, _params(ctx, source, charge_keywords="qm_theory='PM3'",
+                                          walltime_min=ctx.config.session.max_minutes + 1))
+    assert 'BCC (sqm; custom method unverified)' in made.summary
+    assert 'AM1-BCC' not in made.summary
+
+
 def test_an_input_the_checks_cannot_read_says_which_did_not_run(ligand):
     from myrmidon.engines.gromacs.ligand import ligand_findings
 

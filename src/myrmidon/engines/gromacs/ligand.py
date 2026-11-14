@@ -38,6 +38,11 @@ CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
 _CHARGE_RETRY = ("Set charge_keywords to adjust sqm convergence or optimisation controls; "
                  "check multiplicity against the intended electronic state")
 
+
+def _charge_label(method: str, keywords: str | None) -> str:
+    return ("BCC (sqm; custom method unverified)" if method == "bcc" and keywords
+            else CHARGE_METHODS[method])
+
 #: what acpype writes when a run fails without a non-zero exit
 _ACPYPE_ERROR = re.compile(r"^\s*(?:ERROR|Error)\b.*$", re.MULTILINE)
 #: Open Babel's error: a header naming the routine, then the error's own line
@@ -651,7 +656,8 @@ def parametrize_ligand(ctx: ToolContext, params):
         # No data lost: Timeout becomes a coded failure with limits.
         return failed(
             "LIGAND_CHARGES_TIMEOUT",
-            f"{CHARGE_METHODS[params.charge_method]} charges for {name} did not finish in the "
+            f"{_charge_label(params.charge_method, params.charge_keywords)} charges for {name} "
+            "did not finish in the "
             f"session's {envelope.max_minutes} min; nothing it started is left running",
             "book it: walltime_min above the session's minutes (preview=true shows the "
             "price); or charge_method='gas', which costs nothing", molecule=name,
@@ -677,7 +683,8 @@ def _booked(run: Path, argv: list[str], resources, facts: dict, why: str,
                    resources=resources)
     return StageJob(spec=spec, kind=CHARGES_JOB, label=f"ligand:{facts['molecule']}",
                     meta=facts, summary=f"{facts['molecule']}'s "
-                    f"{CHARGE_METHODS[facts['charge_method']]} charges ({why}); job_status "
+                    f"{_charge_label(facts['charge_method'], facts.get('charge_keywords'))} "
+                    f"charges ({why}); job_status "
                     "collects the parameters, checked as in the session")
 
 
@@ -741,7 +748,15 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     heavy_reading = heavy_atoms(text)
     restraint_reading = restrained_atoms(posre.read_text()) if posre.is_file() else Reading([])
     heavy, restrained = heavy_reading.value, restraint_reading.value
-    method = CHARGE_METHODS[method_key]
+    method = _charge_label(method_key, facts.get("charge_keywords"))
+    if method_key == "bcc" and facts.get("charge_keywords"):
+        differs.append(Finding(
+            id="LIGAND_CHARGE_METHOD_UNVERIFIED",
+            message="custom charge_keywords replace sqm settings; a completion marker "
+                    "does not establish that these charges use the AM1-BCC method",
+            suggestion="verify the charge method from the sqm input/output before using "
+                       "the parameters",
+            details={"charge_method": method_key, "charge_keywords": facts["charge_keywords"]}))
     define = f"POSRES_{name.upper()}"
     fc = facts["restraint_fc"]
     basis = facts.get("basis")
@@ -764,7 +779,7 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     if method_key == "bcc" and not completed:
         findings.append(Precondition(
             id="LIGAND_SQM_INCOMPLETE",
-            message="sqm did not report a completed AM1 calculation; the AM1-BCC charges "
+            message="sqm did not report a completed calculation; the requested charges "
             "are not from a converged one",
             suggestion=_CHARGE_RETRY))
     if not heavy_reading.unread and not restraint_reading.unread and sorted(restrained) != heavy:
