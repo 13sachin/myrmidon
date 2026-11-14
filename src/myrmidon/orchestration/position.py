@@ -608,7 +608,7 @@ def position_details(view: StudyPosition) -> dict:
                              for m in view.measurements]}
 
 
-def finalize_result(ctx):
+def finalize_result(ctx, *, environment_reader=None):
     """Capture before the call and attach the recorded after-state without another action."""
     before = position(ctx.workspace) if ctx.workspace is not None else None
 
@@ -624,5 +624,19 @@ def finalize_result(ctx):
         obs.changed = changes
         obs.freshness = after.freshness
         obs.study_position = details
+        from myrmidon.core.validation import Finding
+        from myrmidon.orchestration.summary import write_status
+
+        try:
+            environment = environment_reader(ctx.engines) if environment_reader else None
+            write_status(ctx.workspace, view=after, compute=getattr(ctx.config, 'compute', None),
+                         environment=environment.value if environment is not None else None,
+                         environment_findings=environment.findings('engine environment')
+                         if environment is not None else ())
+        except Exception as exc:
+            obs.findings.append(Finding(
+                id='STATUS_UPDATE_FAILED',
+                message=f'Could not update STATUS.md: {exc}',
+                suggestion='The recorded action remains available in the study ledger.'))
 
     return finish

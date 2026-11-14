@@ -8,9 +8,13 @@ so, because that absence is the point.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import tempfile
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from myrmidon.core.contracts import parameter_kinds
 from myrmidon.core.observation import JobTally, Observation, ToolTally
@@ -260,3 +264,103 @@ def statusline(ws: Workspace) -> str:
         last = events[-1]
         parts.append(f"last: {last.tool}{'' if last.ok else ' ✗'}")
     return " · ".join(parts)
+
+
+def render_status(ws: Workspace, *, view=None, environment=None, environment_findings=(),
+                  compute=None) -> str:
+    """Render the study's recorded evidence without polling jobs or reading this view."""
+    from myrmidon.core.mandate import approvals, read_mandate
+    from myrmidon.execution.jobs import spent_under_mandates
+    from myrmidon.orchestration.position import position, position_details
+
+    view = view if view is not None else position(ws)
+    details = position_details(view)
+    events = list(ws.ledger.events())
+    mandate = read_mandate(ws)
+    freshness = view.freshness
+    last = freshness.last_event
+    lines = [f"# {ws.meta.get('name', ws.root.name)}", "", view.study, "",
+             f"Generated: {freshness.generated_at}",
+             f"Last ledger event: {last.event_id} at {last.timestamp}" if last
+             else "Last ledger event: none", "",
+             "This file is a derived view of recorded evidence.", "",
+             "## Request and ceiling", "",
+             mandate.question if mandate else ws.meta.get('description', 'Request not recorded.')]
+    if mandate is not None:
+        spent = spent_under_mandates(ws, {a.digest for a in approvals(ws)}, None, compute)
+        ceiling = mandate.cost.ceiling_core_h
+        lines += [f"Ceiling: {ceiling:g} core-h", f"Used: {spent.used:g} core-h",
+                  f"In flight: {spent.in_flight:g} core-h",
+                  f"Left: {ceiling - spent.total:g} core-h",
+                  "Used includes bookings for ended jobs whose billing is unknown."]
+    else:
+        lines.append("Ceiling: unavailable; mandate absent or unreadable.")
+
+    def evidence(value):
+        return ['```json', json.dumps(value, indent=2, ensure_ascii=False, default=str), '```']
+
+    lines += ['', '## Engine environment', '']
+    lines += (evidence(environment) if environment is not None
+              else ['Environment has not been supplied to this view.'])
+    for finding in environment_findings:
+        lines += evidence(finding.model_dump(mode='json'))
+    lines += ['', '## Preparation and stages', '']
+    for subject in view.subjects:
+        lines.append(f"- {subject.subject}: {subject.state}")
+    system = view.preparation.system
+    if system.n_atoms is not None:
+        lines.append(f"System: {system.n_atoms} atoms")
+    lines += evidence({'preparation': details['preparation'], 'stages': details['stages']})
+    lines += ['', '## Jobs', '']
+    if not freshness.jobs:
+        lines.append('No recorded jobs.')
+    for job in freshness.jobs:
+        lines += [f"- {job.job_id}: {job.state}",
+                  f"  Observed: {job.observed_at or 'unknown'}",
+                  f"  Last refresh attempt: {job.last_refresh_attempt_at or 'unknown'}",
+                  f"  Refresh: {job.refresh_status}"]
+        if job.refresh_error:
+            lines.append(f"  Refresh error: {job.refresh_error}")
+    lines += ['', '## Deliverables', '']
+    if mandate is None or not mandate.deliverables:
+        lines.append('No deliverables specified in a readable mandate.')
+    else:
+        for deliverable in mandate.deliverables:
+            measured = any(m.deliverable == deliverable.name and m.status == 'measured'
+                           for m in view.measurements)
+            lines.append(f"- {deliverable.name}: {'measured' if measured else 'missing'}")
+    if details['measurements']:
+        lines += evidence(details['measurements'])
+    lines += ['', '## Recent failed calls', '']
+    failures = [ev for ev in events if not ev.ok][-3:]
+    if not failures:
+        lines.append('None recorded.')
+    for ev in failures:
+        error = (f"{ev.error.code}: {ev.error.message}" if ev.error
+                 else 'Error detail not recorded.')
+        lines.append(f"- {ev.event_id} {ev.tool}: {error}")
+    lines += ['', '## Reader findings', '']
+    findings = [(ev, f) for ev in events for f in ev.findings if f.id == 'READER_DATA_UNREAD']
+    if not findings:
+        lines.append('None recorded; older events may not retain structured findings.')
+    for ev, finding in findings:
+        lines.append(f"- {ev.event_id} {ev.tool}: {finding.message}")
+        lines += evidence(finding.model_dump(mode='json'))
+    lines += ['', '## Session summary', '', render(summarize(
+        ws, since='all', compute=compute, poll_usage=False)), '']
+    return '\n'.join(lines)
+
+
+def write_status(ws: Workspace, **kwargs) -> None:
+    """Replace the derived view atomically, leaving the old view intact on failure."""
+    text = render_status(ws, **kwargs)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=ws.root,
+                                         prefix='.STATUS-', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(text)
+        os.replace(temporary, ws.root / 'STATUS.md')
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

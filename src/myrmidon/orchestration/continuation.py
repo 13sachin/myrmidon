@@ -30,7 +30,7 @@ from pathlib import Path
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import COLLECTS
-from myrmidon.core.observation import JobState
+from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.jobstore import open_jobstore
@@ -64,6 +64,7 @@ class Report:
     running: list[str] = field(default_factory=list)
     woke: str = ""
     parked: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     done: bool = False
 
     def render(self) -> str:
@@ -77,6 +78,7 @@ class Report:
             lines.append(f"  woke      {self.woke}")
         if self.done:
             lines.append("the study's report is written after its last job: nothing to do")
+        lines += [f"  warning   {warning}" for warning in self.warnings]
         return "\n".join(lines)
 
 
@@ -356,9 +358,18 @@ def _collect(ctx, state: State, report: Report, registry) -> None:
     for rec in store.list():
         if rec.meta.get("collected"):
             continue
-        _, job_state, _, _ = refresh(ctx, rec.job_id)
+        _, job_state, _, changed = refresh(ctx, rec.job_id)
         if not job_state.terminal:
             report.running.append(rec.job_id)
+            if changed and registry.result_finalizer is not None:
+                # This observation does not return through a tool call. Use the same
+                # derived-view finalizer, after the job store has kept the observation.
+                try:
+                    observation = Observation(ok=True, summary='Job state observed.')
+                    registry.result_finalizer(ctx)(observation)
+                    report.warnings += [f'{f.id}: {f.message}' for f in observation.findings]
+                except Exception as exc:
+                    report.warnings.append(f'STATUS_UPDATE_FAILED: {exc}')
             continue
         state.collected.append(rec.job_id)
         state.save()  # recorded as the tick's before the collection, which may not return

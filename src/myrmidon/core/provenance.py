@@ -21,6 +21,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm  # noqa: F401 — a result type events carry
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
 from myrmidon.core.observation import Result, ToolError, read_result
+from myrmidon.core.validation import Finding
 
 LEDGER_FILENAME = "myrmidon.ledger.jsonl"
 
@@ -56,6 +57,7 @@ class ProvenanceEvent(BaseModel):
     warnings_acknowledged: list[str] = Field(default_factory=list)
     ok: bool = True
     error: ToolError | None = None
+    findings: list[Finding] = Field(default_factory=list)
     duration_s: float | None = None
     exit_code: int | None = None
     # the last lines of what a failed call's binary wrote, as the observation carried them:
@@ -84,6 +86,11 @@ class ProvenanceEvent(BaseModel):
     # the call read or wrote a file a simulated run wrote, or one made from such a file: its
     # numbers are invented, whatever it computed from them
     synthetic: bool = False
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def _findings(cls, value):
+        return [Finding.read(f) for f in value] if isinstance(value, list) else value
 
     @field_validator("result", mode="before")
     @classmethod

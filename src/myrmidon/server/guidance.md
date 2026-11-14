@@ -6,8 +6,9 @@
    engine it needs; name it and stop rather than scripting around it.
 2. Files are cheap. Read inputs, logs and outputs with any file tool you have, or
    `file_read`, which also lists a directory. Engine data is where `doctor` says; read it
-   with any file tool. When you write or change an engine input, use
-   `file_write`: the ledger records the file as yours.
+   with any file tool. Write or change every study file, including scripts for
+   `script_run`, through `file_write`: the ledger records the file as yours.
+   The study's `STATUS.md` shows its recorded position, files, jobs and missing evidence.
 3. Numbers come from observations. Never state a value no tool returned, nor estimate one
    an engine computes. Sources come from tools too: `knowledge_search` is the engines' own
    documentation for the installed version, `inputset_lookup` the stage templates and

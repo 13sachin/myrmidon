@@ -564,3 +564,24 @@ def test_recorded_refusal_keeps_its_structured_error(ws_ctx):
     obs = _registry(_budget).call('spend', ws_ctx, {})
     event = ws_ctx.workspace.ledger.get(obs.provenance_id)
     assert event.error == obs.error
+
+
+def test_recorded_findings_keep_reader_evidence_for_derived_views(ws_ctx):
+    finding = Finding(id='READER_DATA_UNREAD', message='one atom row could not be read',
+                      sources=['system.itp'], details={
+                          'file': 'system.itp', 'section': 'atoms', 'count': 1,
+                          'first_row': 'bad atom row', 'reason': 'missing identity'})
+    reg = _registry(lambda *args: ([finding], []))
+    obs = reg.call('spend', ws_ctx, {})
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert event.findings == [finding]
+    assert event.findings[0].details['first_row'] == 'bad atom row'
+
+
+def test_recorded_blocking_findings_keep_their_kind_and_parameters(ws_ctx):
+    finding = Precondition(id='INPUT_MISSING', message='input absent', needs=['source'])
+    reg = _registry(lambda *args: ([finding], []))
+    obs = reg.call('spend', ws_ctx, {})
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert isinstance(event.findings[0], Precondition)
+    assert event.findings[0].needs == ['source']

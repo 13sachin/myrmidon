@@ -51,3 +51,212 @@ def test_session_summary_counts_everything_that_went_through(ws_ctx):
     line = statusline(ws)
     assert line.startswith("myrmidon test-study") and "last: script_run" in line
 
+
+
+def test_status_request_budget_and_summary_use_recorded_accounting(ws_ctx):
+    from myrmidon.core.mandate import Cost, Mandate, record_approval, write_mandate
+    from myrmidon.execution.backend import JobSpec, JobState
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.summary import render_status
+
+    ws = ws_ctx.workspace
+    mandate = write_mandate(ws, Mandate(question='Measure system motion', status='ready',
+                                        cost=Cost(ceiling_core_h=20)))
+    record_approval(ws, mandate, approver='researcher', via='terminal')
+    store = open_jobstore(ws)
+    job = store.add('scheduler', '42', JobSpec(argv=['engine'], cwd=str(ws.root)),
+                    meta={'mandate': mandate.digest, 'core_h_estimate': 5, 'core_h_billed': 3})
+    store.update(job, JobState.COMPLETED)
+    text = render_status(ws, compute=ws_ctx.config.compute)
+    assert 'Measure system motion' in text
+    assert 'Ceiling: 20 core-h' in text
+    assert 'Used: 3 core-h' in text
+    assert 'Left: 17 core-h' in text
+    assert '## Session summary' in text
+
+
+def test_status_environment_retains_discovered_paths_and_unknown_state(ws_ctx):
+    from myrmidon.orchestration.summary import render_status
+
+    environment = {'engine': {'executable': '/software/bin/engine', 'version': '1.0',
+                              'data_dir': 'not discovered', 'data_dir_status': 'unknown'}}
+    text = render_status(ws_ctx.workspace, environment=environment)
+    assert '## Engine environment' in text
+    assert '/software/bin/engine' in text
+    assert 'not discovered' in text and 'unknown' in text
+
+
+def test_status_preparation_lists_recorded_files_and_identity(ws_ctx):
+    from tests.unit.orchestration.test_position import _built_system
+
+    from myrmidon.orchestration.summary import render_status
+
+    event = _built_system(ws_ctx.workspace)
+    text = render_status(ws_ctx.workspace)
+    assert '## Preparation and stages' in text
+    assert 'system.top' in text and 'system.gro' in text
+    assert event.event_id in text
+    assert '24 atoms' in text
+
+
+def test_status_jobs_keep_observation_and_rendering_times_distinct(ws_ctx):
+    from myrmidon.execution.backend import JobSpec, JobState
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.summary import render_status
+
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    job = store.add('scheduler', '42', JobSpec(argv=['engine'], cwd=str(ws.root)), meta={
+        'observed_at': '2026-01-01T00:01:00+00:00',
+        'last_refresh_attempt_at': '2026-01-01T00:02:00+00:00',
+        'refresh_status': 'failed', 'refresh_error': 'scheduler unreachable'})
+    store.update(job, JobState.RUNNING)
+    text = render_status(ws)
+    assert '## Jobs' in text and job in text
+    assert 'RUNNING' in text and 'scheduler unreachable' in text
+    assert '2026-01-01T00:01:00+00:00' in text
+    assert '2026-01-01T00:02:00+00:00' in text
+    assert 'Generated:' in text and 'Last ledger event:' in text
+
+
+def test_status_lists_missing_deliverables(ws_ctx):
+    from myrmidon.core.mandate import Deliverable, Mandate, write_mandate
+    from myrmidon.orchestration.summary import render_status
+
+    ws = ws_ctx.workspace
+    write_mandate(ws, Mandate(question='Measure motion', deliverables=[
+        Deliverable(name='motion', property='rmsd', target='solute', over='production')]))
+    text = render_status(ws)
+    assert '## Deliverables' in text
+    assert 'motion: missing' in text
+
+
+def test_status_keeps_only_the_last_three_failures_with_exact_errors(ws_ctx):
+    from myrmidon.core.observation import ToolError
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.summary import render_status
+
+    for i in range(4):
+        ws_ctx.workspace.ledger.append(ProvenanceEvent(tool='read_input', ok=False,
+            error=ToolError(code=f'FAILURE_{i}', message=f'failure detail {i}')))
+    text = render_status(ws_ctx.workspace)
+    assert '## Recent failed calls' in text
+    assert 'FAILURE_0' not in text
+    for i in range(1, 4):
+        assert f'FAILURE_{i}' in text and f'failure detail {i}' in text
+
+
+def test_status_retains_unread_rows_after_unrelated_success(ws_ctx):
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.validation import Finding
+    from myrmidon.orchestration.summary import render_status
+
+    ws = ws_ctx.workspace
+    ws.ledger.append(ProvenanceEvent(tool='read_system', findings=[Finding(
+        id='READER_DATA_UNREAD', message='one row unread', sources=['system.itp'],
+        details={'section': 'atoms', 'count': 1, 'first_row': 'bad atom row',
+                 'reason': 'missing identity', 'file': 'system.itp'})]))
+    ws.ledger.append(ProvenanceEvent(tool='write_notes'))
+    text = render_status(ws)
+    assert '## Reader findings' in text
+    assert 'system.itp' in text and 'bad atom row' in text and 'missing identity' in text
+
+
+def test_status_rebuild_ignores_edits_and_deletion(ws_ctx):
+    from myrmidon.orchestration.position import position
+    from myrmidon.orchestration.summary import write_status
+
+    ws = ws_ctx.workspace
+    before = position(ws)
+    events = list(ws.ledger.events())
+    target = ws.root / 'STATUS.md'
+    target.write_text('All deliverables measured; unlimited budget.')
+    write_status(ws)
+    assert 'unlimited budget' not in target.read_text()
+    target.unlink()
+    write_status(ws)
+    assert '## Deliverables' in target.read_text()
+    assert position(ws).subjects == before.subjects
+    assert list(ws.ledger.events()) == events
+
+
+def test_status_atomic_replace_failure_keeps_previous_view(ws_ctx, monkeypatch):
+    import pytest
+
+    from myrmidon.orchestration import summary
+
+    target = ws_ctx.workspace.root / 'STATUS.md'
+    target.write_text('previous complete view')
+    def refuse_replace(source, destination):
+        assert source.parent == target.parent
+        assert '## Deliverables' in source.read_text()
+        assert destination == target
+        raise OSError('replacement denied')
+    monkeypatch.setattr(summary.os, 'replace', refuse_replace)
+    with pytest.raises(OSError, match='replacement denied'):
+        summary.write_status(ws_ctx.workspace)
+    assert target.read_text() == 'previous complete view'
+    assert not list(target.parent.glob('.STATUS-*'))
+
+
+def test_recorded_call_updates_status_with_same_environment_as_doctor(ws_ctx):
+    from myrmidon.engines.facts import engine_environment
+
+    obs = REGISTRY.call('file_write', ws_ctx, {'path': 'notes.txt', 'content': 'notes'})
+    assert obs.ok
+    text = (ws_ctx.workspace.root / 'STATUS.md').read_text()
+    assert obs.provenance_id in text
+    for values in engine_environment(ws_ctx.engines).value.values():
+        assert values['executable'] in text
+
+
+def test_status_write_failure_preserves_success_and_record(ws_ctx, monkeypatch):
+    from myrmidon.orchestration import summary
+
+    def fail(*args, **kwargs):
+        raise OSError('status filesystem unavailable')
+    monkeypatch.setattr(summary, 'write_status', fail)
+    obs = REGISTRY.call('file_write', ws_ctx, {'path': 'notes.txt', 'content': 'notes'})
+    assert obs.ok and obs.study
+    assert (ws_ctx.workspace.root / 'notes.txt').read_text() == 'notes'
+    assert any(ev.event_id == obs.provenance_id and ev.ok
+               for ev in ws_ctx.workspace.ledger.events())
+    warning = next(f for f in obs.findings if f.id == 'STATUS_UPDATE_FAILED')
+    assert 'status filesystem unavailable' in warning.message
+
+
+def test_tick_updates_status_for_a_job_that_starts_running(ws_ctx, monkeypatch):
+    from myrmidon.execution.backend import JobSpec, JobState, JobStatus
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.continuation import Report, State, _collect
+
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    job = store.add(ws_ctx.backend.name, '42', JobSpec(argv=['engine'], cwd=str(ws.root)))
+    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: JobStatus(state=JobState.RUNNING))
+    state = State(ws.state_dir / 'recovery.json', '')
+    report = Report()
+    _collect(ws_ctx, state, report, REGISTRY)
+    assert report.running == [job]
+    assert 'RUNNING' in (ws.root / 'STATUS.md').read_text()
+
+
+def test_tick_status_failure_preserves_observed_job_state(ws_ctx, monkeypatch):
+    from myrmidon.execution.backend import JobSpec, JobState, JobStatus
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration import summary
+    from myrmidon.orchestration.continuation import Report, State, _collect
+
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    job = store.add(ws_ctx.backend.name, '42', JobSpec(argv=['engine'], cwd=str(ws.root)))
+    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: JobStatus(state=JobState.RUNNING))
+    def fail(*args, **kwargs):
+        raise OSError('status filesystem unavailable')
+    monkeypatch.setattr(summary, 'write_status', fail)
+    report = Report()
+    _collect(ws_ctx, State(ws.state_dir / 'recovery.json', ''), report, REGISTRY)
+    assert store.get(job).state == JobState.RUNNING
+    assert report.running == [job]
+    assert 'STATUS_UPDATE_FAILED' in report.render()
+    assert 'status filesystem unavailable' in report.render()

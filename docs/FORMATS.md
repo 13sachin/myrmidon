@@ -26,6 +26,7 @@ A study is a directory:
 | `NN_name/` | stages, numbered in the order they were made (`01_input`, `02_em`, ...) |
 | `NN_name/NN_deffnm/` | one coupled run each: `stage_run` allocates a numbered directory under its stage per submission and never reuses one, since CPMD's output names are fixed |
 | `mandate.yaml` | the study's mandate, written by `mandate_write` (below) |
+| `STATUS.md` | derived view of the recorded study position, accounting, engine environment, files, jobs, deliverables and unread source evidence; replaced atomically after calls and observed job changes, never read as authority; generation time is separate from each job's observation time |
 | `<file>.myrmidon.json` | beside an engine input `inputset_apply` rendered: where each of its values came from (below) |
 | `<topology>.system.json` | beside a system's topology (in `system/` for one outside the study): the system's manifest, read by its engine (below); a discovery cache, produced again whenever its inputs change |
 | `system/<digest>.system.json` | a manifest a mandate pins, kept by its payload digest and never overwritten (below) |
@@ -115,6 +116,7 @@ saw nothing new), which is not worth a line. A refused call is an event too.
 | `outputs` | artifacts the call wrote (below) |
 | `warnings_acknowledged` | warn-severity finding ids the call ran under, accepted by the person making the call |
 | `ok` | whether the tool reports success; a refused call is false |
+| `findings` | structured findings, retaining severity, source paths, unread rows and comparison details; empty for older events |
 | `error` | optional structured failure: `code`, `message`, and `hint`, preserved from the tool result; absent in older events |
 | `duration_s` | seconds the tool ran; 0 for a refusal |
 | `exit_code` | the binary's exit code, or null |

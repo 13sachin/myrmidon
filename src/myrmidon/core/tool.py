@@ -481,6 +481,7 @@ class ToolRegistry:
             warnings_acknowledged=approved,
             ok=obs.ok,
             error=obs.error,
+            findings=obs.findings,
             duration_s=round(duration_s, 3),
             exit_code=getattr(obs, "exit_code", None),
             log_tail=obs.log_tail,
