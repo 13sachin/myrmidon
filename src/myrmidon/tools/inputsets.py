@@ -187,7 +187,22 @@ def _template_hit(template, store, *, full: bool = False, values: bool = False) 
     needs_workspace=False,
 )
 def inputset_lookup(ctx: ToolContext, params: ProtocolLookupParams):
-    from myrmidon.knowledge.stage import Template, TemplateStore
+    from myrmidon.knowledge.context import method_context
+    from myrmidon.knowledge.stage import MethodStore, Template, TemplateStore
+
+    query = params.query.strip().removeprefix("method:")
+    methods = MethodStore.default()
+    try:
+        method, wanted = methods.get_versioned(query)
+    except KeyError:
+        method = None
+    if method is not None:
+        if wanted is not None and str(method.version) != wanted:
+            return failed("METHOD_OTHER_VERSION", f"{method.id} is loaded at v{method.version}",
+                          f"query: method:{method.ref}")
+        card = method_context([method])
+        return Observation(ok=True, summary=card.compact(),
+                           method_context=card.model_dump(mode="json"))
 
     store = get_protocol_store(ctx)
     templates = TemplateStore.default()

@@ -597,7 +597,10 @@ def test_a_linked_comment_is_part_of_one_prepared_choice(included, link):
         {"kind": "event", "ref": made, "claim": "the preparation"}]}}
     _write(included, decisions_proposed=[{"what": "a comment on this form", **links[link]}])
     assert [(p.event, p.comments) for p in _held(included).decisions.proposed] == [
-        (made, ["a comment on this form"])]
+        (made, ["a comment on this form"]), ("", [])]
+    method = _held(included).decisions.proposed[1]
+    assert method.target == "hamiltonian.mm"
+    assert [(r.kind, r.ref) for r in method.references] == [("knowledge", "method:amber@v1")]
 
 
 def test_a_rewritten_choice_keeps_one_copy_of_its_comment(included):
@@ -605,7 +608,10 @@ def test_a_rewritten_choice_keeps_one_copy_of_its_comment(included):
     _write(included, decisions_proposed=[{"what": "a comment on this form", "event": made}])
     _write(included, revise=True)
     assert [(p.event, p.comments) for p in _held(included).decisions.proposed] == [
-        (made, ["a comment on this form"])]
+        (made, ["a comment on this form"]), ("", [])]
+    method = _held(included).decisions.proposed[1]
+    assert method.target == "hamiltonian.mm"
+    assert [(r.kind, r.ref) for r in method.references] == [("knowledge", "method:amber@v1")]
 
 
 def test_a_locked_charge_retains_the_recorded_preparation(included):
@@ -635,3 +641,111 @@ def test_a_coupled_mandate_refuses_a_skewed_system_before_approval(ws_ctx):
                            structure=structure)
     obs = _write((ws_ctx, files), decisions_yours=[], **QMMM_WRITE)
     assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR", obs.summary
+
+
+def test_an_unknown_qm_method_refuses_the_mandate_naming_the_known_ones(study):
+    obs = _write(study, **{**QMMM_WRITE, "hamiltonian": {
+        "qm": {"method": "absent"}, "coupling": {"scheme": "mimic"}}},
+        decisions_yours=[])
+    assert not obs.ok
+    assert obs.error.code == "MANDATE_METHOD_UNKNOWN"
+    assert "blyp_mt" in obs.error.message
+    assert _held(study) is None
+
+
+def test_an_element_the_method_lacks_refuses_the_mandate_naming_it(ws_ctx):
+    planted_complex(ws_ctx)
+    manifest = complex_manifest()
+    for atom in manifest.templates[manifest.components[1].molecule]:
+        atom.element = "Cl"
+    system = planted_system(ws_ctx, manifest, topology=COMPLEX_TOP, structure=COMPLEX_GRO)
+    obs = _write((ws_ctx, system), **QMMM_WRITE, decisions_yours=[])
+    assert not obs.ok
+    assert obs.error.code == "QM_ELEMENT_NOT_COVERED"
+    assert "Cl" in obs.error.message
+    assert mandates.read_mandate(ws_ctx.workspace) is None
+
+
+def test_unknown_region_elements_allow_a_mandate_with_a_finding(study):
+    obs = _write(study, **QMMM_WRITE, decisions_yours=[])
+    assert obs.ok, obs.summary
+    assert "QM_METHOD_FIT_UNKNOWN" in {f.id for f in obs.findings}
+    assert "unknown" in obs.method_context
+
+
+def test_a_method_taken_from_the_protocol_is_recorded_as_a_proposal_with_references(study):
+    import yaml
+
+    from myrmidon.knowledge.protocols import Protocol, ProtocolStore
+
+    ctx, system = study
+    protocol = Protocol(id="local", title="Local protocol", applicability="A small region",
+                        sources=[{"kind": "in_house", "text": "local check",
+                                  "evidence": ["ev-check"]}], stages=QMMM_WRITE["stages"],
+                        hamiltonian=QMMM_WRITE["hamiltonian"])
+    folder = ctx.workspace.root / "protocols"
+    folder.mkdir()
+    (folder / "local.yaml").write_text(yaml.safe_dump(protocol.model_dump(mode="json")))
+    ctx = replace(ctx, protocols=ProtocolStore(path=folder))
+    study = ctx, system
+    obs = _write(study, protocol="local", stages=[], decisions_yours=[])
+    assert obs.ok, obs.summary
+    proposals = _held(study).decisions.proposed
+    for role in ("mm", "qm", "coupling"):
+        matching = [p for p in proposals if p.target == f"hamiltonian.{role}"]
+        assert len(matching) == 1
+        assert any(r.kind == "knowledge" and r.ref.startswith("method:")
+                   for r in matching[0].references)
+    rendered = mandates.render(_held(study))
+    assert "covers H,C,N,O" in rendered
+    assert "cutoff 70 Ry" in rendered
+    assert "tutorial" in rendered
+
+
+def test_an_explicit_method_keeps_its_proposed_basis(study):
+    proposal = {"what": "The selected functional", "target": "hamiltonian.qm",
+                "source": "the researcher's comparison", "references": [
+                    {"kind": "source", "ref": "doi:10.example/comparison",
+                 "claim": "functional choice"}]}
+    obs = _write(study, **QMMM_WRITE, decisions_yours=[], decisions_proposed=[proposal])
+    assert obs.ok, obs.summary
+    assert [p.model_dump(exclude_defaults=True) for p in _held(study).decisions.proposed
+            if p.target == "hamiltonian.qm"] == [proposal]
+
+
+def test_protocol_preview_pushes_method_evidence_without_a_system(ws_ctx):
+    obs = REGISTRY.call("protocol_preview", ws_ctx, {"protocol": "mimic_qmmm_solvated_solute"})
+    assert obs.ok, obs.summary
+    assert "covers H,C,N,O" in obs.method_context
+    assert "broader validation is not stated" in obs.method_context
+    assert mandates.read_mandate(ws_ctx.workspace) is None
+
+
+def test_a_method_proposal_cannot_cite_an_unloaded_version(study):
+    obs = _write(study, **QMMM_WRITE, decisions_yours=[], decisions_proposed=[{
+        "what": "functional", "references": [{"kind": "knowledge",
+        "ref": "method:blyp_mt@v999", "claim": "functional"}]}])
+    assert not obs.ok
+    assert obs.error.code == "BASIS_REFERENCE_UNRESOLVED"
+    assert _held(study) is None
+
+
+def test_a_stated_cutoff_is_not_presented_as_a_validated_method_default(study):
+    obs = _write(study, **{**QMMM_WRITE, "hamiltonian": {
+        **QMMM_WRITE["hamiltonian"], "qm": {"method": "blyp_mt", "cutoff_ry": 85}}},
+        decisions_yours=[])
+    assert obs.ok, obs.summary
+    assert "cutoff 85 Ry" in obs.method_context
+    assert "cutoff 70 Ry" not in obs.method_context
+    assert "mandate choice" in obs.method_context
+
+
+def test_a_preparation_comment_can_also_cite_loaded_knowledge(included):
+    made = _parametrised(included[0], molecule="LIG")
+    obs = _write(included, decisions_proposed=[{
+        "what": "preparation and method", "event": made, "references": [
+            {"kind": "knowledge", "ref": "method:amber@v1", "claim": "force field"}]}])
+    assert obs.ok, obs.summary
+    prepared = _derived(included)
+    assert len(prepared) == 1
+    assert any(r.ref == "method:amber@v1" for r in prepared[0].references)

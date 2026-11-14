@@ -338,6 +338,19 @@ def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
     return asked
 
 
+def _knowledge_resolver(ctx: ToolContext):
+    """The loaded stores' exact versions, supplied to the kernel's reference check."""
+    from functools import partial
+
+    from myrmidon.knowledge.context import knowledge_exists
+    from myrmidon.knowledge.protocols import ProtocolStore
+    from myrmidon.knowledge.stage import MethodStore, TemplateStore
+
+    return partial(knowledge_exists, methods=MethodStore.default(),
+                   protocols=ctx.protocols or ProtocolStore.default(),
+                   templates=TemplateStore.default())
+
+
 def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
     """One choice per molecule a recorded call prepared for the system, derived from that
     call (``core/lineage.py::prepared_forms``, ``core/mandate.py::derived_choice``) in place
@@ -354,7 +367,8 @@ def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
     for p in comments_from:
         origins = {p.event, *(r.ref for r in p.references if r.kind == "event")} & derived.keys()
         if len(origins) == 1:
-            precheck(ctx, unresolved(Basis(says=p.what, references=p.references), ctx.workspace))
+            precheck(ctx, unresolved(Basis(says=p.what, references=p.references), ctx.workspace,
+                                    knowledge_exists=_knowledge_resolver(ctx)))
             choice = derived[next(iter(origins))]
             # Recorded facts stay authoritative; supplied words are labelled commentary.
             comments = [*p.comments, *([p.what] if p.what != choice.what else []),
@@ -443,6 +457,91 @@ def _bind(ctx: ToolContext, mandate: mandates.Mandate) -> tuple[list[str], dict 
             continue
         mandate.system.resolved[ref] = mandates.pin_selection(ws, found)
     return problems, made.view()
+
+
+def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, preview=False):
+    """Read the selected atoms and installed species for the shared knowledge card."""
+    from myrmidon.analysis.selection import mandate_manifest, mandate_selection
+    from myrmidon.core.manifest import ResolvedSelection
+    from myrmidon.engines.registry import adapter_with
+    from myrmidon.knowledge.context import method_context
+    from myrmidon.tools.inputsets import protocol_of
+
+    if preview:
+        from myrmidon.engines.facts import system_manifest
+
+        files = {f.kind: ctx.workspace.resolve(f.path) for f in mandate.system.files}
+        manifest = system_manifest(ctx, files, cached_only=True) if files else None
+    else:
+        manifest = mandate_manifest(ctx, mandate)
+    names = {n for s in mandate.method.stages if s.qm_region
+             for n in s.qm_region.components}
+    selections = [mandate_selection(ctx, mandate, n, manifest)
+                  for n in sorted(names)] if manifest else []
+    library_reader = adapter_with("library_species")
+    libraries = {}
+    for method in methods.specs.values():
+        family = method.parameters.get("pseudopotentials")
+        if method.kind == "qm" and family and library_reader:
+            libraries[method.id] = library_reader.library_species(family.value)
+    return method_context(methods.specs.values(), protocol_of(ctx, mandate), manifest,
+                          selections=selections if all(isinstance(s, ResolvedSelection)
+                                                       for s in selections) else None,
+                          libraries=libraries,
+                          choices={m.id: methods.values[role]
+                                   for role, m in methods.specs.items()})
+
+
+def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
+                     stated: MandateWriteParams, facts: dict):
+    """Bind method evidence and defaulted choices before the researcher approves them."""
+    from myrmidon.core.evidence import Basis, Reference, unresolved
+    from myrmidon.core.validation import Precondition
+    from myrmidon.knowledge.stage import MethodStore, methods_for
+
+    store = MethodStore.default()
+    ff = facts.get("forcefield")
+    methods = methods_for(mandate, store, ff.value if ff else None)
+    precheck(ctx, [Precondition(id="MANDATE_METHOD_UNKNOWN", message=message,
+                               suggestion="name a loaded method for this role",
+                               needs=["hamiltonian"]) for message in methods.missing])
+    card = _method_card(ctx, mandate, methods)
+    findings = []
+    for method in card.methods:
+        if method.library:
+            findings.extend(method.library.findings)
+        fit = method.fit
+        if fit is None:
+            continue
+        message = f"{method.id}: {fit.reason} " + ", ".join(fit.elements)
+        precheck(ctx, [Precondition(id="QM_ELEMENT_NOT_COVERED", message=message,
+                                   suggestion="choose a method and library covering the region",
+                                   needs=["hamiltonian.qm"])]
+                 if fit.verdict == "incompatible" else [])
+        if fit.verdict == "unknown":
+            findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN", message=message))
+    mandate.system.hamiltonian.evidence = card.compact().splitlines()
+    explicit = stated.hamiltonian
+    for role, method in methods.specs.items():
+        if explicit is not None and getattr(explicit, role):
+            continue
+        target = f"hamiltonian.{role}"
+        if any(p.target == target for p in mandate.decisions.proposed):
+            continue
+        references = [Reference(kind="knowledge", ref=f"method:{method.ref}",
+                                claim=f"the {role} method and its stated values")]
+        if card.protocol:
+            references.append(Reference(kind="knowledge", ref=card.protocol.reference,
+                                        claim="the protocol selecting this method"))
+        mandate.decisions.proposed.append(mandates.Proposal(
+            what=f"Compute {role} with {method.id}", target=target,
+            source="the published protocol or the topology's force field",
+            references=references))
+    resolver = _knowledge_resolver(ctx)
+    for proposal in mandate.decisions.proposed:
+        precheck(ctx, unresolved(Basis(says=proposal.what, references=proposal.references),
+                                ctx.workspace, knowledge_exists=resolver))
+    return card, findings
 
 
 def _read_system(mandate: mandates.Mandate, facts: dict) -> str:
@@ -705,6 +804,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     chemistry_findings.extend(reading.findings("system"))
     read = _read_system(mandate, facts)
     _derived_choices(ctx, mandate)
+    card, method_findings = _method_evidence(ctx, mandate, stated, facts)
     asked = _region_charges(ctx, mandate)
     if asked:
         mandate.questions = [*mandate.questions, *asked][:mandates.MAX_QUESTIONS]
@@ -717,6 +817,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     precheck(ctx, comp.requirements)
     if unbound or comp.problems:  # what the researcher would approve cannot bind as written
         return _unbound([*unbound, *comp.problems], chemistry_findings)
+    chemistry_findings.extend(method_findings)
     comp.notes += dropped
     mandate.cost.estimate_core_h = comp.estimate_core_h
     mandate.cost.unpriced = list(comp.unpriced)
@@ -742,6 +843,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
     obs.facts = [read] if read else []  # what was read from the system, to confirm
     obs.manifest = manifest_view
+    obs.method_context = card.compact()
     # the model wrote it; the researcher reads it rendered, and the approval's receipt, the
     # digest, is theirs: it stays on the record, not in what the model is shown to say
     obs.quiet = {"text", "digest"}
@@ -814,13 +916,22 @@ def protocol_preview(ctx: ToolContext, params: ProtocolPreviewParams) -> Observa
     system = {"structure": params.structure, "topology": params.topology,
               "index": params.index}
     tried = stages(ctx, protocol, system, params.overrides)
+    from myrmidon.knowledge.stage import MethodStore, methods_for
+
+    proposed = mandates.Mandate(
+        question="Protocol preview", system=mandates.System(
+            hamiltonian=protocol.hamiltonian or mandates.Hamiltonian(),
+            files=[mandates.SystemFile(path=path, kind=kind)
+                   for kind, path in system.items() if path]),
+        method=mandates.Method(protocol=protocol.ref, stages=protocol.stages))
+    card = _method_card(ctx, proposed, methods_for(proposed, MethodStore.default()), preview=True)
     priced = [s for s in tried if s.core_h]
     unpriced = [s.name for s in tried if s.core_h is None and s.basis.startswith("unpriced")]
     total = round(sum(s.core_h for s in priced), 3)
     broken = [s.name for s in tried if s.rendered is False or s.built is False]
     built = [s for s in tried if s.built]
     return Observation(
-        ok=not broken, estimate_core_h=total, broken=broken,
+        ok=not broken, estimate_core_h=total, broken=broken, method_context=card.compact(),
         error=ToolError(code="PROTOCOL_STAGES_BROKEN", message=", ".join(broken)
                         + " do not render or build on this system: `text` says why")
         if broken else None,

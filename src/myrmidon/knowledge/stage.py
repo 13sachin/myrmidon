@@ -345,7 +345,7 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
 
     def take(role: str, ref: str, overlay: dict[str, Any]) -> None:
         spec = known.get(ref)
-        if spec is None:
+        if spec is None or spec.kind != role:
             out.missing.append(f"no {role} method {ref!r}; known: "
                                + ", ".join(sorted(k for k, m in known.items()
                                                   if m.kind == role)))

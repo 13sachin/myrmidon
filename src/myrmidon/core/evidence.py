@@ -9,6 +9,7 @@ does). References are checked for existence, never for truth."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -26,10 +27,11 @@ class Reference(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["event", "file", "source", "researcher"] = Field(
+    kind: Literal["event", "file", "source", "researcher", "knowledge"] = Field(
         description="'event': a call of this study's ledger, by its event id; 'file': a file "
         "of the study, by its path; 'source': a paper, database entry or URL, as cited; "
-        "'researcher': what the person said, in their words")
+        "'researcher': what the person said, in their words; 'knowledge': a versioned "
+        "method, protocol or template, optionally naming its parameter")
     ref: str = Field(description="the event id, the study path, or the citation as stated")
     claim: str = Field(description="what this supports, one sentence")
 
@@ -98,12 +100,15 @@ class PreparedForm(Result):
                 "basis": self.basis.model_dump() if self.basis else "no basis stated"}
 
 
-def resolves(reference: Reference, workspace: Workspace) -> bool | None:
+def resolves(reference: Reference, workspace: Workspace, *,
+             knowledge_exists: Callable[[str], bool] | None = None) -> bool | None:
     """Whether a reference to the study names something it holds: an event its ledger
     records, a file the path reaches within the study, the directory it was made from or
     the project's other studies (an absolute path elsewhere is no file of the study). None
     for a reference that is not to the study (a source, the researcher's words), which is
     recorded as cited."""
+    if reference.kind == "knowledge":
+        return knowledge_exists(reference.ref) if knowledge_exists is not None else False
     if reference.kind == "event":
         return workspace.ledger.get(reference.ref) is not None
     if reference.kind == "file":
@@ -117,13 +122,17 @@ def resolves(reference: Reference, workspace: Workspace) -> bool | None:
     return None
 
 
-def unresolved(basis: Basis | None, workspace: Workspace) -> list[Precondition]:
+def unresolved(basis: Basis | None, workspace: Workspace, *,
+               knowledge_exists: Callable[[str], bool] | None = None) -> list[Precondition]:
     """A refusal for each reference to the study that names nothing it holds."""
     if basis is None:
         return []
     return [Precondition(
         id="BASIS_REFERENCE_UNRESOLVED",
         message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
-        suggestion="cite an event id of this study's ledger or a path of one of its files, "
-        "or give it as kind 'source' when it is outside the study", needs=["basis"])
-        for r in basis.references if resolves(r, workspace) is False]
+        suggestion=("cite a loaded knowledge id at its exact version and parameter"
+                    if r.kind == "knowledge" else
+                    "cite an event id of this study's ledger or a path of one of its files, "
+                    "or give it as kind 'source' when it is outside the study"), needs=["basis"])
+        for r in basis.references
+        if resolves(r, workspace, knowledge_exists=knowledge_exists) is False]

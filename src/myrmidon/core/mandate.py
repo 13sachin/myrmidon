@@ -165,6 +165,8 @@ class Hamiltonian(_Strict):
     mm: str = ""
     qm: QM | None = None
     coupling: Coupling | None = None
+    #: Evidence read by the tool when it writes this mandate, shown beside the energy.
+    evidence: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -491,7 +493,8 @@ def choices(decisions: Decisions) -> list[str]:
 
 
 #: how a reference of each kind is shown: checked to exist in the study, or as stated
-_AS = {"event": "resolved", "file": "resolved", "source": "as cited",
+_AS = {"event": "resolved", "file": "resolved", "knowledge": "loaded version",
+       "source": "as cited",
        "researcher": "the researcher's words, as the model reports them"}
 
 
@@ -500,7 +503,9 @@ def proposal_lines(p: Proposal, indent: str = "  ") -> list[str]:
     a recorded call with its basis, or the words "no basis stated", and each reference it
     rests on, as resolved in the study or as cited."""
     if not p.event:
-        return [f"{indent}{p.what}" + (f"  ({p.source})" if p.source else "")]
+        return [f"{indent}{p.what}" + (f"  ({p.source})" if p.source else ""),
+                *(f"{indent}  rests on {r.kind} {r.ref} ({_AS[r.kind]}): {r.claim}"
+                  for r in p.references)]
     return [f"{indent}{p.what}",
             f"{indent}  basis: {p.source}" if p.source else f"{indent}  no basis stated",
             *(f"{indent}  rests on {r.kind} {r.ref} ({_AS[r.kind]}): {r.claim}"
@@ -1199,6 +1204,7 @@ def render(mandate: Mandate, spent: Spend | None = None,
             f"QM {ham.qm.method}" + (f" at {ham.qm.cutoff_ry:g} Ry" if ham.qm and
                                     ham.qm.cutoff_ry else "") if ham.qm else "",
             f"coupled by {ham.coupling.scheme}" if ham.coupling else "") if x))
+    lines.extend(pad + line for line in ham.evidence)
     lines.append("")
     method = mandate.method.protocol or "(no published protocol named)"
     lines.append(f"METHOD        {method}")

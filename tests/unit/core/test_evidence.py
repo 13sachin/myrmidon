@@ -32,3 +32,24 @@ def test_a_reference_the_study_does_not_hold_is_a_refusal(study):
     basis = Basis(says="as measured", references=[
         Reference(kind="file", ref="absent.txt", claim="nothing")])
     assert [f.id for f in unresolved(basis, study)] == ["BASIS_REFERENCE_UNRESOLVED"]
+
+
+def test_a_knowledge_reference_to_another_version_is_unresolved(study):
+    basis = Basis(says="the method", references=[Reference(
+        kind="knowledge", ref="method:light@v2#cutoff", claim="the cutoff")])
+    findings = unresolved(basis, study,
+                          knowledge_exists=lambda ref: ref == "method:light@v1#cutoff")
+    assert [f.id for f in findings] == ["BASIS_REFERENCE_UNRESOLVED"]
+
+
+def test_a_knowledge_reference_is_checked_by_the_supplied_resolver(study):
+    basis = Basis(says="the method", references=[Reference(
+        kind="knowledge", ref="method:light@v1#cutoff", claim="the cutoff")])
+    assert unresolved(basis, study,
+                      knowledge_exists=lambda ref: ref == "method:light@v1#cutoff") == []
+
+
+def test_a_knowledge_reference_without_a_resolver_is_unresolved(study):
+    basis = Basis(says="the method", references=[Reference(
+        kind="knowledge", ref="method:light@v1", claim="the method")])
+    assert [f.id for f in unresolved(basis, study)] == ["BASIS_REFERENCE_UNRESOLVED"]

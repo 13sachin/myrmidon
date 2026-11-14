@@ -147,3 +147,12 @@ def test_fresh_solvent_requires_a_classical_first_stage(regimes, blocked):
         mapping=FileRead(role="atom_mapping", path="mapping.json", sha256="abc")))
     assert [f.id for f in solvent_findings(mandate, manifest)] == (
         ["SYSTEM_SOLVENT_NOT_EQUILIBRATED"] if blocked else [])
+
+
+def test_approval_shows_the_recorded_method_evidence():
+    from myrmidon.core.mandate import System, render
+
+    evidence = "light: covers H,C; compatible; cutoff 70 Ry (tutorial)"
+    mandate = Mandate(question="q", system=System(hamiltonian=Hamiltonian(
+        qm={"method": "light"}, evidence=[evidence])))
+    assert evidence in render(mandate)

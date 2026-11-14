@@ -11,8 +11,8 @@
    The study's `STATUS.md` shows its recorded position, files, jobs and missing evidence.
 3. Numbers come from observations. Never state a value no tool returned, nor estimate one
    an engine computes. Sources come from tools too: `knowledge_search` is the engines' own
-   documentation for the installed version, `inputset_lookup` the stage templates and
-   parameter sets with their sources; cite the passage or the template's or set's id and
+   documentation for the installed version, `inputset_lookup` the methods, stage templates and
+   parameter sets with their sources; cite the passage or the method's, template's or set's id and
    version. Reporting a true failure is a correct answer; a fabricated success is the only
    wrong one.
 4. Each session starts with `study_open` and `skill_lookup` for the kind of request; say in

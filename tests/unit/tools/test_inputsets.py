@@ -106,3 +106,16 @@ def test_lookup_listings_fit_within_client_cap_and_single_id_returns_full(ws_ctx
     assert one_proto.protocols[0].citations
 
 
+
+
+def test_a_method_id_returns_its_values_with_sources(ws_ctx):
+    obs = REGISTRY.call("inputset_lookup", ws_ctx, {"query": "blyp_mt"})
+    assert obs.ok, obs.summary
+    card = obs.method_context["methods"][0]
+    assert card["elements"] == ["H", "C", "N", "O"]
+    cutoff = card["values"]["cutoff_ry"]
+    assert cutoff["value"] == 70
+    assert cutoff["source"]["kind"] == "tutorial"
+    assert cutoff["source"]["locator"].startswith("https://")
+    assert "broader validation is not stated" in cutoff["validated_on"]
+    assert cutoff["reference"].endswith("#cutoff_ry")
