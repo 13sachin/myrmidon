@@ -66,6 +66,23 @@ def _parametrise(ctx, structure, **params):
         "atom_types": "gaff2", "charge_method": "bcc", **params})
 
 
+@pytest.mark.parametrize('keyword', ['x="AM1"', 'x=$(id)', 'x=`id`', 'x=1\ny=2', 'x=\\x'])
+def test_charge_keywords_cannot_escape_acpypes_quoted_argument(keyword):
+    from myrmidon.tools.ligand import LigandParams
+
+    with pytest.raises(ValueError, match='charge_keywords'):
+        LigandParams(structure='ligand.pdb', net_charge=0, hydrogens='present',
+                     atom_types='gaff2', charge_method='bcc', charge_keywords=keyword)
+
+
+def test_unread_ligand_checks_are_visible_on_a_preview(parametrising):
+    source = parametrising.workspace.stage('input') / 'ligand.mol2'
+    source.write_text('@<TRIPOS>MOLECULE\nLIG\n')
+    made = _parametrise(parametrising, parametrising.workspace.relpath(source),
+                       hydrogens='present', preview=True, walltime_min=1)
+    assert any(f.id == 'LIGAND_CHECKS_NOT_RUN' for f in made.findings)
+
+
 def test_a_structure_said_to_carry_hydrogens_it_lacks_is_refused_before_anything_runs(
         parametrising, engine):
     refused = _parametrise(parametrising, _jz4(parametrising), hydrogens="present")

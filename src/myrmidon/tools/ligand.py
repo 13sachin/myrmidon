@@ -29,6 +29,11 @@ class LigandParams(BaseModel):
     structure: str = Field(description="the ligand's coordinates (.pdb or .mol2), one "
                            "molecule; one of structure_select's ligand files for a deposited one")
     net_charge: int = Field(description="the ligand's net charge in its protonation state")
+    multiplicity: int = Field(default=1, ge=1, description="spin multiplicity (2S+1), passed "
+                              "to the charge calculation; 1 is a singlet")
+    charge_keywords: str | None = Field(default=None, min_length=1,
+        description="sqm charge-program keywords as one string, passed through ACPYPE -k; "
+        "replaces its default keyword string, so include the settings the calculation needs")
     hydrogens: Literal["present", "add_by_valence", "add_at_ph", "from_dictionary"] = Field(
         description="'present': the structure carries every hydrogen; 'add_by_valence': "
         "Open Babel completes every valence (each group neutral); 'add_at_ph': Open Babel "
@@ -74,6 +79,14 @@ class LigandParams(BaseModel):
     def _ph_with_ph(self) -> LigandParams:
         if (self.hydrogens == "add_at_ph") != (self.ph is not None):
             raise ValueError("give ph exactly when hydrogens is 'add_at_ph'")
+        if self.charge_keywords is not None:
+            # ACPYPE puts these inside double quotes in its Antechamber shell command.
+            if any(c in self.charge_keywords for c in ('"', '$', '`', '\\')) or any(
+                    ord(c) < 32 or ord(c) == 127 for c in self.charge_keywords):
+                raise ValueError("charge_keywords cannot contain double quotes, shell "
+                                 "substitutions, backslashes or control characters")
+            if self.charge_method != "bcc":
+                raise ValueError("charge_keywords apply to the sqm calculation (charge_method=bcc)")
         return self
 
 

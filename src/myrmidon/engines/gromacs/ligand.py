@@ -35,6 +35,8 @@ from myrmidon.execution.placement import place
 from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
+_CHARGE_RETRY = ("Set charge_keywords to adjust sqm convergence or optimisation controls; "
+                 "check multiplicity against the intended electronic state")
 
 #: what acpype writes when a run fails without a non-zero exit
 _ACPYPE_ERROR = re.compile(r"^\s*(?:ERROR|Error)\b.*$", re.MULTILINE)
@@ -460,6 +462,20 @@ def ligand_findings(ctx: ToolContext, params) -> list:
             "'from_dictionary', or give a structure that carries them",
             needs=["hydrogens"])]
     found = dictionary_findings(structure, params)
+    unchecked = []
+    if hydrogen_count(structure) is None:
+        unchecked.append("hydrogens_present")
+    if _stated_elements(structure) is None:
+        unchecked.append("elements_supported")
+    if nuclear_charge(structure) is None:
+        unchecked.append("electron_parity")
+    if unchecked:
+        found.append(Finding(
+            id="LIGAND_CHECKS_NOT_RUN",
+            message=f"{params.structure}: could not run {', '.join(unchecked)}; these checks "
+                    "require readable PDB atoms with stated elements",
+            suggestion="supply a PDB with explicit elements to run these checks",
+            details={"file": params.structure, "checks": unchecked}))
     if params.hydrogens != "from_dictionary":
         found += dictionary_entry(structure).findings(
             str(sidecar_path(structure.parent, structure.name)))
@@ -589,25 +605,34 @@ def parametrize_ligand(ctx: ToolContext, params):
 
     differs = [f for f in [formula_finding(source, structure, params.net_charge)] if f]
     z = nuclear_charge(structure)
-    if params.charge_method == "bcc" and z is not None and (z - params.net_charge) % 2:
+    electrons = z - params.net_charge if z is not None else None
+    unpaired = params.multiplicity - 1
+    if params.charge_method == "bcc" and electrons is not None and (
+            electrons < unpaired or (electrons - unpaired) % 2):
         h = hydrogen_count(structure)
         return refused(
             [Precondition(
-                id="LIGAND_ODD_ELECTRONS",
+                id="LIGAND_ODD_ELECTRONS" if params.multiplicity == 1 else "LIGAND_SPIN_ELECTRONS",
                 message=f"{h} hydrogens and net charge {params.net_charge} leave "
-                f"{z - params.net_charge} electrons, an odd number",
-                means="the hydrogens and the charge describe a radical; "
-                + closed_shell(h, z, params.net_charge),
+                f"{electrons} electrons, incompatible with multiplicity {params.multiplicity}",
+                means="electron count and multiplicity must permit nonnegative integer "
+                "populations of both spin states",
                 suggestion="state the net charge of the protonation the hydrogens give, or "
-                "another protonation", needs=["net_charge", "hydrogens"]), *differs],
+                "another protonation and its multiplicity",
+                needs=["net_charge", "hydrogens", "multiplicity"]), *differs],
             molecule=name, hydrogens=h, hydrogens_added=added,
             electrons=z - params.net_charge,
             summary=f"{name} with {h} hydrogens and net charge {params.net_charge} has "
-            f"{z - params.net_charge} electrons: an open shell, which AM1-BCC cannot charge")
+            f"{electrons} electrons: incompatible with multiplicity {params.multiplicity}")
 
     argv = [info.path, "-i", structure.name, "-b", name, "-c", params.charge_method,
             "-a", params.atom_types, "-n", str(params.net_charge), "-o", "gmx"]
+    if params.multiplicity != 1:  # ACPYPE's documented default is a singlet.
+        argv += ["-m", str(params.multiplicity)]
+    if params.charge_keywords is not None:
+        argv += ["-k", params.charge_keywords]
     facts = {"molecule": name, "run": ctx.workspace.relpath(run),
+             "multiplicity": params.multiplicity, "charge_keywords": params.charge_keywords,
              "net_charge": params.net_charge, "charge_method": params.charge_method,
              "atom_types": params.atom_types, "restraint_fc": params.restraint_fc,
              "hydrogens": params.hydrogens, "ph": params.ph, "hydrogens_added": added,
@@ -697,6 +722,7 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     if returncode != 0 or errors or not (itp.is_file() and gro.is_file()):
         return failed(
             "ACPYPE_FAILED", errors[0].strip() if errors else f"exit {returncode}",
+            hint=_CHARGE_RETRY if method_key == "bcc" else "inspect the reported input error",
             summary=f"acpype failed for {name} (exit {returncode})"
             + (f": {errors[0].strip()}" if errors else ""),
             molecule=name, command=argv, log_tail=tail(log, 30))
@@ -720,6 +746,8 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     fc = facts["restraint_fc"]
     basis = facts.get("basis")
     base = dict(molecule=name, n_atoms=len(atoms), hydrogens_added=added, net_charge=total,
+                multiplicity=facts.get("multiplicity", 1),
+                charge_keywords=facts.get("charge_keywords"),
                 charge_method=method, atom_types=facts["atom_types"], atomtypes=atomtypes,
                 sqm_completed=completed, restrained_atoms=len(restrained),
                 restraint_fc=fc, command=argv)
@@ -737,7 +765,8 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
         findings.append(Precondition(
             id="LIGAND_SQM_INCOMPLETE",
             message="sqm did not report a completed AM1 calculation; the AM1-BCC charges "
-            "are not from a converged one"))
+            "are not from a converged one",
+            suggestion=_CHARGE_RETRY))
     if not heavy_reading.unread and not restraint_reading.unread and sorted(restrained) != heavy:
         findings.append(Precondition(
             id="LIGAND_RESTRAINTS_MISNUMBERED",
