@@ -20,21 +20,37 @@ BONDED_N_ATOMS = {"bonds": 2, "angles": 3, "dihedrals": 4}
 
 def itp_rows(text: str) -> Iterator[tuple[str | None, str | None, list[str]]]:
     """(moleculetype, section, fields) for every data row; comments and blanks skipped."""
+    for mol, section, fields, _ in _rows_with_conditions(text):
+        yield mol, section, fields
+
+
+def _rows_with_conditions(text: str):
     section = None
     mol = None
+    depth = 0
+    mol_guarded = section_guarded = False
     for line in text.splitlines():
         body = line.split(";")[0].strip()
-        if not body or body.startswith("#"):
+        if not body:
+            continue
+        if body.startswith("#"):
+            directive = body[1:].strip().split()
+            if directive and directive[0] in ("if", "ifdef", "ifndef"):
+                depth += 1
+            elif directive and directive[0] == "endif":
+                depth = max(0, depth - 1)
             continue
         m = _SECTION_RE.match(body)
         if m:
             section = m.group(1).lower()
+            section_guarded = bool(depth)
             continue
         fields = body.split()
         if section == "moleculetype":
             mol = fields[0]
+            mol_guarded = bool(depth) or section_guarded
             continue
-        yield mol, section, fields
+        yield mol, section, fields, bool(depth) or section_guarded or mol_guarded
 
 
 def parse_itp_atoms(text: str) -> Reading[dict[str, list[dict]]]:
@@ -60,6 +76,33 @@ def atom_charges(text: str) -> Reading[list[tuple[str, float]]]:
     read = parse_itp_atoms(text)
     return Reading([(a["name"], a["charge"]) for atoms in read.value.values() for a in atoms],
                    read.unread)
+
+
+def bond_connectivity(text: str) -> Reading[dict[str, set[tuple[int, int]]]]:
+    """Explicit bond endpoints by molecule, independent of parameter representation.
+
+    Conditional rows are unread until preprocessing establishes their applicability.
+    Missing parameters are supplied by the force field and do not erase connectivity.
+    Atom numbers are local to each molecule definition.
+    """
+    read = Reading({})
+    for mol, section, fields, guarded in _rows_with_conditions(text):
+        if section not in ("atoms", "molecules", "bonds"):
+            continue
+        if guarded:
+            read.skip(section, " ".join(fields), "conditional connectivity requires preprocessing")
+            continue
+        if section != "bonds":
+            continue
+        try:
+            left, right, function = map(int, fields[:3])
+            if min(left, right, function) <= 0 or left == right or mol is None:
+                raise ValueError("invalid bond endpoints or molecule")
+        except ValueError:
+            read.skip("bonds", " ".join(fields), "missing or invalid bond endpoints or function")
+            continue
+        read.value.setdefault(mol, set()).add(tuple(sorted((left, right))))
+    return read
 
 
 def parse_itp_bonded(text: str) -> Reading[dict[str, dict[str, dict[tuple, list[float]]]]]:

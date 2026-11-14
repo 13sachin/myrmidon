@@ -305,9 +305,15 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if proc.returncode != 0 or not gro.exists():
             return stop("pdb2gmx", gmx_error(proc), proc, code="GMX_PDB2GMX_FAILED")
         if answers is not None:
+            answers.verify(gro, top, search)
             findings += answers.unapplied()
         out = proc.stdout + proc.stderr
-        decisions = pdb2gmx_decisions(out)
+        if answers is not None:
+            decision_read = answers.decisions(out)
+            decisions = decision_read.value
+            findings += decision_read.findings("pdb2gmx output")
+        else:
+            decisions = pdb2gmx_decisions(out)
         charge = pdb2gmx_charge(out)
         forcefield = p.forcefield
         written += [(gro, "structure"), (top, "topology")]

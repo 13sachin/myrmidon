@@ -89,3 +89,43 @@ def test_invalid_atom_numbers_are_counted_together():
 
     result = parse_itp_atoms("[ atoms ]\nbad N 1 GLY N 1 0.1\nwrong C 1 GLY CA 2 0.2\n")
     assert [(u.section, u.count) for u in result.unread] == [("atoms", 2)]
+
+
+@pytest.mark.parametrize('parameters', ['', '0.203 250000', 'gb_27'])
+def test_connectivity_does_not_require_explicit_numeric_bond_parameters(parameters):
+    from myrmidon.engines.gromacs.itp import bond_connectivity
+
+    read = bond_connectivity('[ moleculetype ]\nProtein 3\n[ bonds ]\n'
+                             f'2 1 1 {parameters}\n')
+    assert read.value == {'Protein': {(1, 2)}}
+    assert read.unread == []
+
+
+@pytest.mark.parametrize('row', ['1', '1 invalid 1', '0 2 1', '1 1 1', '1 2 invalid'])
+def test_connectivity_retains_unread_bond_rows(row):
+    from myrmidon.engines.gromacs.itp import bond_connectivity
+
+    read = bond_connectivity(f'[ moleculetype ]\nProtein 3\n[ bonds ]\n{row}\n')
+    assert [(u.section, u.count, u.first_row) for u in read.unread] == [('bonds', 1, row)]
+    assert not any(read.value.values())
+
+
+def test_recorded_special_bond_is_read_from_the_generated_topology():
+    from myrmidon.engines.gromacs.itp import bond_connectivity, parse_itp_atoms
+
+    text = (GMX / 'pdb2gmx_choices' / 'processed.top').read_text()
+    atoms = parse_itp_atoms(text).value
+    read = bond_connectivity(text)
+    linked = [(atoms[mol][a - 1]['name'], atoms[mol][b - 1]['name'])
+              for mol, bonds in read.value.items() for a, b in bonds
+              if atoms[mol][a - 1]['name'] == atoms[mol][b - 1]['name'] == 'SG']
+    assert linked == [('SG', 'SG')]
+
+
+def test_conditional_bonds_are_unverified_without_preprocessing():
+    from myrmidon.engines.gromacs.itp import bond_connectivity
+
+    read = bond_connectivity('[ moleculetype ]\nProtein 3\n[ bonds ]\n'
+                             '#ifdef LINK\n1 2 1\n#else\n1 3 1\n#endif\n2 3 1\n')
+    assert read.value == {'Protein': {(2, 3)}}
+    assert [(u.section, u.count) for u in read.unread] == [('bonds', 2)]

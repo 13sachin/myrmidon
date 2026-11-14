@@ -7,6 +7,152 @@ from myrmidon.engines.gromacs.prep import pdb2gmx_charge, pdb2gmx_decisions
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
 
+@pytest.fixture
+def link_products(tmp_path):
+    from myrmidon.engines.structure import PdbAtom
+
+    pairs = [(PdbAtom(record='ATOM', serial=1, name='SG', altloc='', resname='CYS',
+                      chain='A', resseq=6, icode='', element='S', x=1),
+              PdbAtom(record='ATOM', serial=2, name='SG', altloc='', resname='CYS',
+                      chain='B', resseq=6, icode='', element='S', x=3))]
+    gro, top = tmp_path / 'output.gro', tmp_path / 'output.top'
+    gro.write_text('protein\n2\n'
+                   '    6CYS     SG    1   0.100   0.000   0.000\n'
+                   '    6CYS     SG    2   0.300   0.000   0.000\n1 1 1\n')
+    top.write_text('[ moleculetype ]\nProtein 3\n[ atoms ]\n'
+                   '1 S 6 CYS SG 1 0 32\n2 S 6 CYS SG 2 0 32\n'
+                   '[ bonds ]\n1 2 1\n[ system ]\nprotein\n[ molecules ]\nProtein 1\n')
+    return pairs, gro, top
+
+
+def test_disulfide_verification_distinguishes_repeated_author_residue_numbers(link_products):
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    read = disulfide_evidence(*link_products)
+    assert read.value == [True]
+    assert read.unread == []
+
+
+def test_a_readable_topology_without_the_requested_bond_verifies_absence(link_products):
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    pairs, gro, top = link_products
+    top.write_text(top.read_text().replace('1 2 1\n', ''))
+    assert disulfide_evidence(pairs, gro, top).value == [False]
+
+
+def test_an_out_of_range_bond_does_not_establish_absence(link_products):
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    pairs, gro, top = link_products
+    top.write_text(top.read_text().replace('1 2 1\n', '1 3 1\n'))
+    read = disulfide_evidence(pairs, gro, top)
+    assert read.value == [None]
+    assert read.unread[0].section == 'bonds'
+
+
+def test_duplicate_output_coordinates_make_disulfide_verification_unavailable(link_products):
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    pairs, gro, top = link_products
+    gro.write_text(gro.read_text().replace('0.300', '0.100'))
+    read = disulfide_evidence(pairs, gro, top)
+    assert read.value == [None]
+    assert read.unread[0].section == 'disulfide correspondence'
+
+
+def test_a_missing_include_cannot_establish_bond_absence(link_products):
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    pairs, gro, top = link_products
+    top.write_text(top.read_text().replace('1 2 1\n', '#include "missing.itp"\n'))
+    read = disulfide_evidence(pairs, gro, top)
+    assert read.value == [None]
+    assert read.unread[0].section == 'includes'
+
+
+def test_a_conditional_bond_does_not_establish_disulfide_application(link_products):
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    pairs, gro, top = link_products
+    top.write_text(top.read_text().replace('1 2 1\n', '#ifdef LINK\n1 2 1\n#endif\n'))
+    read = disulfide_evidence(pairs, gro, top)
+    assert read.value == [None]
+    assert read.unread[0].section == 'bonds'
+
+
+def test_conditional_atom_definitions_leave_disulfide_correspondence_unverified(link_products):
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    pairs, gro, top = link_products
+    top.write_text(top.read_text().replace('[ atoms ]\n', '[ atoms ]\n#ifdef ATOMS\n')
+                   .replace('[ bonds ]\n', '#endif\n[ bonds ]\n'))
+    assert disulfide_evidence(pairs, gro, top).value == [None]
+
+
+def test_recorded_output_connectivity_verifies_the_interchain_disulfide():
+    from myrmidon.engines.gromacs.prep import disulfide_evidence
+
+    reader = _answers()
+    sulfurs = [a for a in reader.atoms if a.name == 'SG']
+    recorded = GMX / 'pdb2gmx_choices'
+    read = disulfide_evidence([tuple(sulfurs)], recorded / 'processed.gro',
+                              recorded / 'processed.top')
+    assert read.value == [True]
+
+
+def test_answering_a_link_prompt_does_not_verify_application():
+    reader = _answers()
+    reader((GMX / 'pdb2gmx_choices' / 'session.txt').read_text())
+    assert reader.linked == set()
+    assert any(f.id == 'BUILD_CHOICE_UNVERIFIED' and f.details['kind'] == 'disulfide'
+               for f in reader.unapplied())
+
+
+def test_a_verified_link_retains_both_deposited_endpoint_identities():
+    reader = _answers()
+    recorded = GMX / 'pdb2gmx_choices'
+    reader((recorded / 'session.txt').read_text())
+    reader.verify(recorded / 'processed.gro', recorded / 'processed.top')
+    assert reader.linked == {frozenset(('A:CYS6', 'B:CYS6'))}
+
+
+def test_automatic_link_reports_are_verified_when_other_choices_are_interactive():
+    reader = _answers(disulfides='as_found')
+    recorded = GMX / 'pdb2gmx_choices'
+    text = (recorded / 'session.txt').read_text().replace(
+        'Link CYS-6 SG-48 and CYS-6 SG-206 (y/n) ?y',
+        'Linking CYS-6 SG-48 and CYS-6 SG-206...')
+    reader(text)
+    reader.verify(recorded / 'processed.gro', recorded / 'processed.top')
+    assert reader.decisions(text).value['disulfides'] == ['A:CYS6 / B:CYS6']
+
+
+@pytest.fixture
+def recorded_decisions():
+    reader = _answers()
+    recorded = GMX / 'pdb2gmx_choices'
+    text = (recorded / 'session.txt').read_text()
+    reader(text)
+    reader.verify(recorded / 'processed.gro', recorded / 'processed.top')
+    return reader.decisions(text)
+
+
+def test_the_preparation_profile_keeps_each_applied_terminus_on_its_input_chain(recorded_decisions):
+    assert recorded_decisions.value['termini'] == [
+        'A:LYS1: start (NH3+)', 'A:TYR20: end (COO-)',
+        'B:LYS1: start (NH2)', 'B:TYR20: end (COOH)']
+
+
+def test_the_preparation_profile_reports_verified_disulfide_endpoints(recorded_decisions):
+    assert recorded_decisions.value['disulfides'] == ['A:CYS6 / B:CYS6']
+
+
+def test_ambiguous_tautomer_reports_are_not_assigned_to_the_processing_chain(recorded_decisions):
+    assert recorded_decisions.value['tautomers'] == []
+    assert [(u.section, u.count) for u in recorded_decisions.unread] == [('tautomers', 2)]
+
+
 def _answers(**overrides):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
     from myrmidon.engines.structure import read_structure_atoms
@@ -69,7 +215,7 @@ def test_each_prompt_of_the_recorded_output_is_answered_with_the_choice_asked(ch
         if answer:
             answers.append(answer)
     assert ''.join(answers) == (GMX / 'pdb2gmx_choices' / 'answers.txt').read_text()
-    assert reader.unapplied() == []
+    assert {f.id for f in reader.unapplied()} == {'BUILD_CHOICE_UNVERIFIED'}
 
 
 def test_a_prompt_with_no_answer_stops_the_step_naming_it():

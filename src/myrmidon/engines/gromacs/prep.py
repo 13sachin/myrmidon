@@ -113,10 +113,94 @@ class Pdb2gmxPromptError(ValueError):
     """An engine prompt cannot be answered by the choices supplied."""
 
 
+def disulfide_evidence(pairs: list[tuple[PdbAtom, PdbAtom]], gro: Path, top: Path,
+                       search: tuple[Path, ...] = ()) -> Reading[list[bool | None]]:
+    """Verify links in immediate pdb2gmx products, before coordinates are transformed.
+
+    True requires an explicit unconditional bond and unique input/output SG correspondence.
+    False requires complete readable evidence of absence; None retains the unread evidence.
+    This comparison is transient and does not create a residue-number mapping.
+    """
+    from myrmidon.engines.gromacs.complex import read_gro
+    from myrmidon.engines.gromacs.itp import (
+        bond_connectivity,
+        expanded_topology,
+        molecule_layout,
+        molecule_of,
+        parse_itp_atoms,
+    )
+
+    read = Reading([None] * len(pairs))
+    if not pairs:
+        return read
+    try:
+        _, rows, _ = read_gro(gro)
+        text, missing = expanded_topology(top, search)
+        coordinates = [tuple(float(row[i:i + 8]) * 10 for i in (20, 28, 36)) for row in rows]
+        if not all(math.isfinite(v) for xyz in coordinates for v in xyz):
+            raise ValueError("nonfinite output coordinates")
+    except (OSError, ValueError, IndexError) as exc:
+        read.skip("disulfide products", f"{gro}, {top}", str(exc))
+        return read
+    for include in missing:
+        read.skip("includes", include, "topology include unavailable", file=str(top))
+    atoms = parse_itp_atoms(text)
+    bonds = bond_connectivity(text)
+    read.unread.extend([*atoms.unread, *bonds.unread])
+    layout = molecule_layout(text)
+    names = []
+    for mol, copies, size in layout:
+        template = atoms.value.get(mol, [])
+        if (size is None or copies < 0 or size != len(template)
+                or [a['nr'] for a in template] != list(range(1, len(template) + 1))):
+            read.skip("disulfide layout", mol, "missing or nonsequential atom definition")
+            return read
+        for left, right in bonds.value.get(mol, set()):
+            if max(left, right) > size:
+                read.skip("bonds", f"{mol}: {left} {right}",
+                          "bond endpoint outside atom definition")
+        names.extend([a['name'] for a in template] * copies)
+    if (atoms.unread or any(u.section in ('atoms', 'molecules') for u in bonds.unread)
+            or not names or names != [row[10:15].strip() for row in rows]):
+        read.skip("disulfide layout", str(top),
+                  "topology and output atom order are not established")
+        return read
+    matches = []
+    for pair in pairs:
+        indices = []
+        for atom in pair:
+            # pdb2gmx's default GRO precision is 0.001 nm, half a unit per coordinate.
+            found = [i + 1 for i, (name, xyz) in enumerate(zip(names, coordinates, strict=True))
+                     if name == atom.name == 'SG' and atom.element == 'S'
+                     and all(abs(a - b) <= 0.0051 for a, b in zip(atom.xyz, xyz, strict=True))]
+            indices.append(found[0] if len(found) == 1 else None)
+        matches.append(indices)
+    owners: dict[int, list[PdbAtom]] = {}
+    for pair, indices in zip(pairs, matches, strict=True):
+        for atom, index in zip(pair, indices, strict=True):
+            if index is not None and atom not in owners.setdefault(index, []):
+                owners[index].append(atom)
+    for i, indices in enumerate(matches):
+        if None in indices or len(set(indices)) != 2 or any(len(owners[n]) != 1 for n in indices):
+            read.skip("disulfide correspondence", str(i), "SG coordinates do not match one-to-one")
+            continue
+        placed = molecule_of(layout, indices)
+        if isinstance(placed, tuple):
+            mol, first = placed
+            local = tuple(sorted(n - first + 1 for n in indices))
+            if local in bonds.value.get(mol, set()):
+                read.value[i] = True
+                continue
+        if not read.unread:
+            read.value[i] = False
+    return read
+
+
 _CHOICE_EVENT = re.compile(
     r"(?P<merge>Merge chain ending[^\n]+\[n/y\])"
     r"|(?P<processing>Processing chain \d+ '[^']*'[^\n]*\n)"
     r"|(?P<link>Link \S+-\d+ \S+-\d+ and \S+-\d+ \S+-\d+ \(y/n\) \?)"
+    r"|(?P<automatic>Linking \S+-\d+ \S+-\d+ and \S+-\d+ \S+-\d+\.\.\.\r?\n)"
     r"|(?P<menu>Select (?:start|end) terminus type for [^\n]+\n"
     r"(?:[ \t]*\d+: [^\n]+\n)*?[ \t]*\d+: None\r?\n)"
     r"|(?P<unknown>Select [^\n]+\n"
@@ -162,6 +246,9 @@ class Pdb2gmxAnswers:
         self.pending: list[tuple[int, str, str, str]] = []
         self.reported: dict[tuple[int, str], str] = {}
         self.linked: set[frozenset[str]] = set()
+        self.link_pairs: list[tuple[PdbAtom, PdbAtom]] = []
+        self.link_answers: list[bool] = []
+        self.link_evidence: Reading[list[bool | None]] = Reading([])
         self.merged: set[frozenset[int]] = set()
         self.merge_count: int | None = None
 
@@ -204,6 +291,8 @@ class Pdb2gmxAnswers:
                     self.merged.add(frozenset(indices))
             elif event == "link":
                 answers.append(self._link(text))
+            elif event == "automatic":
+                self._link(text)
             elif event == "menu":
                 answers.append(self._terminus(text))
             elif event == "applied":
@@ -246,6 +335,7 @@ class Pdb2gmxAnswers:
         endpoints = re.findall(r"(\S+)-(\d+) (\S+)-(\d+)", text)
         atoms = [a for segment in self.group for a in self.segments[segment]]
         labels = []
+        partners = []
         for residue, number, name, index in endpoints:
             position = int(index) - 1
             atom = atoms[position] if 0 <= position < len(atoms) else None
@@ -253,13 +343,63 @@ class Pdb2gmxAnswers:
                     or atom.name != name or name != "SG" or atom.element != "S"):
                 raise Pdb2gmxPromptError(f"cannot resolve a disulfide choice: {text}")
             labels.append(f"{atom.chain}:{atom.resname}{atom.resseq}{atom.icode}")
+            partners.append(atom)
         pair = frozenset(labels)
         requested = (self.disulfides == "as_found" or
                      (isinstance(self.disulfides, list)
                       and pair in map(frozenset, self.disulfides)))
-        if requested:
-            self.linked.add(pair)
+        self.link_pairs.append(tuple(partners))
+        self.link_answers.append(requested)
+        self.link_evidence.value.append(None)
         return "y\n" if requested else "n\n"
+
+    def verify(self, gro: Path, top: Path, search: tuple[Path, ...] = ()) -> None:
+        """Read actual connectivity from the immediate preparation products."""
+        self.link_evidence = disulfide_evidence(self.link_pairs, gro, top, search)
+        self.linked = {frozenset(f"{a.chain}:{a.resname}{a.resseq}{a.icode}" for a in pair)
+                       for pair, actual in zip(self.link_pairs, self.link_evidence.value,
+                                               strict=True)
+                       if actual is True}
+
+    def _label(self, atom: PdbAtom) -> str:
+        label = f"{atom.chain}:{atom.resname}{atom.resseq}{atom.icode}"
+        same_chain = [i for i in self.chemical_segments if self.segments[i][0].chain == atom.chain]
+        if len(same_chain) > 1:
+            segment = self.atom_segments[self.atoms.index(atom)]
+            label += f" [segment {segment + 1}]"
+        return label
+
+    def decisions(self, text: str) -> Reading[dict[str, list[str]]]:
+        """Applied choices with input identities; ambiguous heuristic reports remain unread."""
+        read = Reading({"tautomers": [], "disulfides": [], "termini": []})
+        for (segment, side), name in self.reported.items():
+            atom = self.segments[segment][0 if side == 'start' else -1]
+            read.value['termini'].append(f"{self._label(atom)}: {side} ({name})")
+        for pair, actual in zip(self.link_pairs, self.link_evidence.value, strict=True):
+            if actual is True:
+                read.value['disulfides'].append(' / '.join(self._label(a) for a in pair))
+        group = []
+        for line in text.splitlines():
+            if processing := re.search(r"Processing chain (\d+) '[^']*'", line):
+                index = int(processing[1]) - 1
+                group = self.groups[index] if 0 <= index < len(self.groups) else []
+            elif his := _HIS.search(line):
+                candidates = {(i, a.residue): a for i in group for a in self.segments[i]
+                              if a.resseq == int(his[2]) and a.resname.startswith('HIS')}
+                if len(candidates) == 1:
+                    atom = next(iter(candidates.values()))
+                    read.value['tautomers'].append(f"{self._label(atom)}: {his[1]}")
+                else:
+                    read.skip('tautomers', line, 'reported residue has no unique input identity')
+            elif not self.termini and (end := _TERMINUS.search(line)):
+                side = 'start' if end[2] == 'starting' else 'end'
+                candidates = [self.segments[i][0 if side == 'start' else -1] for i in group]
+                candidates = [a for a in candidates if f"{a.resname}{a.resseq}" == end[1]]
+                if len(candidates) == 1:
+                    read.value['termini'].append(f"{self._label(candidates[0])}: {side}")
+                else:
+                    read.skip('termini', line, 'reported terminus has no unique input identity')
+        return read
 
     def unapplied(self) -> list[Finding]:
         """Differences from the engine's reports, including choices it never offered."""
@@ -274,7 +414,10 @@ class Pdb2gmxAnswers:
                                            f"segment {segment}; engine reported "
                                            f"{actual or 'no applied terminus'}")
         merged_labels = {frozenset(self.segments[i][0].chain for i in pair) for pair in self.merged}
-        for choices, accepted, name in ((self.disulfides, self.linked, "disulfide"),
+        answered = {frozenset(f"{a.chain}:{a.resname}{a.resseq}{a.icode}" for a in pair)
+                    for pair, answer in zip(self.link_pairs, self.link_answers, strict=True)
+                    if answer}
+        for choices, accepted, name in ((self.disulfides, answered, "disulfide"),
                                          (self.merge_chains, merged_labels, "chain merge")):
             if isinstance(choices, list):
                 for pair in choices:
@@ -286,9 +429,23 @@ class Pdb2gmxAnswers:
         if self.merge_chains == "all" and len(self.merged) != self.merge_all_count:
             differences.append(f"requested all {self.merge_all_count} chain merges; "
                                f"engine offered {len(self.merged)}")
-        return [Finding(id="BUILD_CHOICE_NOT_APPLIED", message=text,
-                        suggestion="inspect the engine output and adjust the requested choices")
-                for text in differences]
+        findings = [Finding(id="BUILD_CHOICE_NOT_APPLIED", message=text,
+                            suggestion="inspect the engine output and adjust the requested choices")
+                    for text in differences]
+        findings += self.link_evidence.findings("pdb2gmx products")
+        for pair, wanted, actual in zip(self.link_pairs, self.link_answers,
+                                        self.link_evidence.value, strict=True):
+            if actual is wanted:
+                continue
+            labels = [f"{a.chain}:{a.resname}{a.resseq}{a.icode}" for a in pair]
+            findings.append(Finding(
+                id="BUILD_CHOICE_UNVERIFIED" if actual is None else "BUILD_CHOICE_NOT_APPLIED",
+                message=f"disulfide {' / '.join(labels)}: requested {wanted}; verified {actual}",
+                details={"kind": "disulfide", "endpoints": labels,
+                         "requested": wanted, "actual": actual},
+                suggestion="inspect the immediate preparation topology and "
+                           "coordinate correspondence"))
+        return findings
 
 
 def genion_run_input(ctx: ToolContext, stage: Path, coords: Path, topology: Path):
