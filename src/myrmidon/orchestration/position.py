@@ -141,7 +141,7 @@ def preparation_position(ws, stage: str, events: list[ProvenanceEvent],
 
     submitted = {r.submission for r in run_positions(events, jobs)}
     held = {}
-    for event in stage_preparations(ws, stage):
+    for event in stage_preparations(ws, stage, events=events):
         if event.event_id not in submitted:
             for artifact in event.outputs:
                 held[canonical(artifact.role)] = (artifact, event)

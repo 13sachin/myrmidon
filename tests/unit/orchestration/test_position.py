@@ -152,6 +152,17 @@ def test_prepared_stage_carries_current_files_and_source_event(ws_ctx):
     assert not view.stale
 
 
+def test_preparation_uses_the_captured_ledger_when_another_call_finishes(ws_ctx):
+    from myrmidon.orchestration.position import preparation_position
+
+    ws = ws_ctx.workspace
+    event = _prepared(ws)
+    captured = list(ws.ledger.events())
+    ws.ledger.append(event.model_copy(update={'event_id': 'ev-newer'}))
+    view = preparation_position(ws, 'equilibrate', captured, [])
+    assert view.source_event == event.event_id
+
+
 @pytest.mark.parametrize('path,remove', [('coordinates.dat', False), ('run.dat', False),
                                        ('run.dat', True)])
 def test_preparation_retains_history_but_exposes_changed_or_missing_bytes(ws_ctx, path, remove):

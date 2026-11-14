@@ -445,9 +445,9 @@ def stage_left(ws, stage: str) -> list:
     return []
 
 
-def stage_preparations(ws, stage: str) -> list:
-    """Successful preparation events, using the same boundary as stage file resolution."""
-    return [ev for ev in ws.ledger.events()
+def stage_preparations(ws, stage: str, *, events=None) -> list:
+    """Successful preparations from a captured ledger or the workspace's current ledger."""
+    return [ev for ev in (ws.ledger.events() if events is None else events)
             if ev.ok and ev.kind == "call" and f"{STAGE}{stage}" in ev.knowledge_refs
             and not any(ref.startswith((COLLECTS, JOINS)) for ref in ev.knowledge_refs)
             and not _runs(ev)]
