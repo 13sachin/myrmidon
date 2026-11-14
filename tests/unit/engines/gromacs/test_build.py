@@ -267,8 +267,7 @@ def test_every_engine_step_failure_carries_a_hint(ws_ctx, engine, build_inputs,
     assert result.error.hint
 
 
-@pytest.mark.parametrize('unavailable', [False, True])
-def test_a_terminus_the_engine_did_not_apply_is_stated(ws_ctx, engine, unavailable):
+def _build_with_terminus(ws_ctx, engine, start):
     from dataclasses import replace
 
     from myrmidon.engines.gromacs.build import build_system
@@ -300,15 +299,22 @@ def test_a_terminus_the_engine_did_not_apply_is_stated(ws_ctx, engine, unavailab
         structure=ws_ctx.workspace.relpath(structure), forcefield='charmm27', water='tip3p',
         solvate=False, neutralize=False, ignore_hydrogens=True,
         termini={'A': {'start': 'NH3+', 'end': 'COO-'},
-                  'B': {'start': 'absent' if unavailable else 'NH2', 'end': 'COOH'}},
+                  'B': {'start': start, 'end': 'COOH'}},
         disulfides=[('A:CYS6', 'B:CYS6')], merge_chains=[('A', 'B')]))
-    if unavailable:
-        assert not result.ok and result.failed_step == 'pdb2gmx'
-        assert any(f.id == 'BUILD_CHOICE_UNANSWERED' and 'Select start terminus' in f.message
-                   for f in result.findings)
-        assert not engine.calls
-        return
-    assert replies == [(recorded / 'answers.txt').read_text()]
+    return result, replies
+
+
+def test_an_unavailable_terminus_stops_preparation(ws_ctx, engine):
+    result, _ = _build_with_terminus(ws_ctx, engine, 'absent')
+    assert not result.ok and result.failed_step == 'pdb2gmx'
+    assert any(f.id == 'BUILD_CHOICE_UNANSWERED' and 'Select start terminus' in f.message
+               for f in result.findings)
+    assert not engine.calls
+
+
+def test_a_terminus_the_engine_did_not_apply_is_stated(ws_ctx, engine):
+    result, replies = _build_with_terminus(ws_ctx, engine, 'NH2')
+    assert replies == [(GMX / 'pdb2gmx_choices' / 'answers.txt').read_text()]
     assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and 'chain B start' in f.message
                for f in result.findings)
     assert result.failed_step == 'index'

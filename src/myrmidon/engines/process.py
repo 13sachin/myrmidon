@@ -110,6 +110,7 @@ def _interactive(argv: list[str], cwd: Path | None, answer: Callable[[str], str 
                         try:
                             raw = os.read(master, 65536)
                         except OSError as exc:
+                            # No data lost: only terminal EOF is normalized; other errors propagate.
                             if exc.errno != errno.EIO:  # PTY closes with EIO on Linux.
                                 raise
                             raw = b""
@@ -124,6 +125,7 @@ def _interactive(argv: list[str], cwd: Path | None, answer: Callable[[str], str 
                             break
                 proc.wait(timeout=max(0, deadline - time.monotonic()))
             except BaseException:
+                # No data lost: cleanup preserves the original exception and timeout output.
                 _end_group(proc)
                 proc.wait()
                 raise

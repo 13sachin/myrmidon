@@ -40,26 +40,33 @@ def _params(ctx, source, **over) -> LigandParams:
                            "charge_method": "bcc", "name": "LIG", **over})
 
 
-@pytest.mark.parametrize('booked', [False, True])
-def test_multiplicity_and_keywords_reach_the_charge_command(ligand, engine, booked):
+def test_multiplicity_and_keywords_reach_the_charge_command(ligand, engine):
+    ctx, source = ligand
+    keywords = "qm_theory='AM1', maxcyc=500, scfconv=1.d-10"
+    made = parametrize_ligand(ctx, _params(
+        ctx, source, multiplicity=3, charge_keywords=keywords,
+        walltime_min=1))
+    assert made.ok
+    argv = next(argv for engine_name, argv, _ in engine.calls if engine_name == 'acpype')
+    assert argv[argv.index('-m') + 1] == '3'
+    assert argv[argv.index('-k') + 1] == keywords
+
+
+def test_booked_charges_retain_spin_and_keywords_without_running_in_session(ligand, engine):
     from myrmidon.engines.registry import StageJob
 
     ctx, source = ligand
     keywords = "qm_theory='AM1', maxcyc=500, scfconv=1.d-10"
     made = parametrize_ligand(ctx, _params(
         ctx, source, multiplicity=3, charge_keywords=keywords,
-        walltime_min=ctx.config.session.max_minutes + 1 if booked else 1))
-    if booked:
-        assert isinstance(made, StageJob)
-        argv = made.spec.argv
-        assert made.meta['multiplicity'] == 3
-        assert made.meta['charge_keywords'] == keywords
-        assert not any(name == 'acpype' for name, _, _ in engine.calls)
-    else:
-        assert made.ok
-        argv = next(argv for engine_name, argv, _ in engine.calls if engine_name == 'acpype')
+        walltime_min=ctx.config.session.max_minutes + 1))
+    assert isinstance(made, StageJob)
+    argv = made.spec.argv
     assert argv[argv.index('-m') + 1] == '3'
     assert argv[argv.index('-k') + 1] == keywords
+    assert made.meta['multiplicity'] == 3
+    assert made.meta['charge_keywords'] == keywords
+    assert not any(name == 'acpype' for name, _, _ in engine.calls)
 
 
 def test_an_incomplete_charge_calculation_names_the_moves_that_change_it(ligand, engine):
@@ -92,16 +99,19 @@ def test_an_input_the_checks_cannot_read_says_which_did_not_run(ligand):
                                          'electron_parity']
 
 
-@pytest.mark.parametrize('charge,multiplicity,allowed', [(1, 2, True), (0, 2, False),
-                                                        (0, 77, False)])
-def test_electron_parity_respects_the_requested_spin(ligand, engine, charge, multiplicity, allowed):
+def test_an_odd_electron_count_can_be_requested_as_a_doublet(ligand, engine):
     ctx, source = ligand
-    made = parametrize_ligand(ctx, _params(ctx, source, net_charge=charge,
-                                          multiplicity=multiplicity))
-    assert any(name == 'acpype' for name, _, _ in engine.calls) is allowed
-    if not allowed:
-        assert not made.ok
-        assert 'multiplicity' in made.findings[0].message
+    parametrize_ligand(ctx, _params(ctx, source, net_charge=1, multiplicity=2))
+    assert any(name == 'acpype' for name, _, _ in engine.calls)
+
+
+@pytest.mark.parametrize('multiplicity', [2, 77])
+def test_an_incompatible_spin_is_refused_before_charging(ligand, engine, multiplicity):
+    ctx, source = ligand
+    made = parametrize_ligand(ctx, _params(ctx, source, multiplicity=multiplicity))
+    assert not any(name == 'acpype' for name, _, _ in engine.calls)
+    assert not made.ok
+    assert 'multiplicity' in made.findings[0].message
 
 
 def test_a_formula_that_differs_from_the_dictionary_is_a_finding_on_a_completed_call(ligand):

@@ -297,6 +297,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
                     args += ["-merge", "interactive"]
             proc = run_gmx(ctx, args, cwd=run, stdin=answers)
         except Pdb2gmxPromptError as exc:
+            # No data lost: the unanswered prompt and its requested choice become the refusal.
             return stop("pdb2gmx", str(exc), found=[Precondition(
                 id="BUILD_CHOICE_UNANSWERED", message=str(exc),
                 suggestion="supply the named choice using the engine's listed options",
