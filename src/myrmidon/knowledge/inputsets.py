@@ -40,7 +40,7 @@ from myrmidon.core.invariants import (  # re-exported: inputsets are where invar
 )
 from myrmidon.knowledge.catalog import Catalog, Engine, EngineKey, SystemFact, canonical, load
 from myrmidon.knowledge.layered import LayeredStore, Scope
-from myrmidon.knowledge.sources import Source
+from myrmidon.knowledge.sources import Source, ValueBasis
 
 #: whose decision a value is: what the run is for, how interactions are computed, a fact
 #: of the system's files, or the science the researcher states
@@ -274,6 +274,8 @@ class Resolution(BaseModel):
     read: dict[str, dict] = Field(default_factory=dict)  # key -> the files a fact read
     engine_defaults: str | None = None  # the catalog whose defaults the rest of the keys take
     sources: list[Source] = Field(default_factory=list)
+    # Per written key; source indexes this resolution's combined sources.
+    evidence: dict[str, ValueBasis] = Field(default_factory=dict)
 
     @property
     def complete(self) -> bool:

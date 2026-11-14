@@ -903,6 +903,7 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
                 "renders": kind,
                 "values": resolution.values,
                 "origin": resolution.origin,
+                "evidence": {k: v.model_dump() for k, v in resolution.evidence.items()},
                 "owner": resolution.owner,
                 "overridden": resolution.overridden,
                 "read": resolution.read,

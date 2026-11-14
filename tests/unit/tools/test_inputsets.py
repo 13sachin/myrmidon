@@ -119,3 +119,25 @@ def test_a_method_id_returns_its_values_with_sources(ws_ctx):
     assert cutoff["source"]["locator"].startswith("https://")
     assert "broader validation is not stated" in cutoff["validated_on"]
     assert cutoff["reference"].endswith("#cutoff_ry")
+
+
+def test_a_sidecar_row_states_the_source_of_its_value(ws_ctx):
+    import json
+
+    from tests.conftest import REGION, coupled_study
+
+    coupled_study(ws_ctx, [{"name": "prod", "kind": "dynamics", "regime": "qmmm",
+                           "ensemble": "NVE", "steps": 100, "qm_region": REGION}],
+                  hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt"},
+                               "coupling": {"scheme": "mimic"}})
+    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "prod"})
+    assert obs.ok, obs.summary
+    path = ws_ctx.workspace.resolve(obs.files["cpmd_input"] + ".myrmidon.json")
+    sidecar = json.loads(path.read_text())
+    key = "&SYSTEM/CUTOFF"
+    row = sidecar["evidence"][key]
+    assert sidecar["origin"][key].startswith("method:blyp_mt@v")
+    assert sidecar["sources"][row["source"]]["kind"] == "tutorial"
+    assert "broader validation is not stated" in row["validated_on"]
+    constant = sidecar["evidence"]["&CPMD/MIMIC"]
+    assert sidecar["sources"][constant["source"]]["kind"] == "url"

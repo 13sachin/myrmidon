@@ -635,3 +635,59 @@ def test_the_poisson_solver_is_read_from_the_qm_method():
                              templates=templates, methods=methods)
     assert compiled.values["&SYSTEM/POISSON SOLVER HOCKNEY"] is True
     assert "&SYSTEM/POISSON SOLVER TUCKERMAN" not in compiled.values
+
+
+def test_a_key_fed_by_a_method_resolves_with_the_methods_source():
+    templates = TemplateStore.builtin()
+    methods = methods_for(STRIDED, MethodStore.builtin())
+    compiled = compile_stage(STRIDED, "prod", templates.get("cpmd.dynamics"),
+                             templates=templates, methods=methods)
+    basis = compiled.evidence["&SYSTEM/CUTOFF"]
+    method = methods.specs["qm"]
+    cutoff = method.parameters["cutoff_ry"]
+    assert compiled.origin["&SYSTEM/CUTOFF"] == f"method:{method.ref}"
+    assert compiled.sources[basis.source] == method.sources[cutoff.source]
+    assert basis.validated_on == cutoff.validated_on
+    constant = compiled.evidence["&CPMD/MIMIC"]
+    assert compiled.sources[constant.source] == templates.get("cpmd.mimic").sources[0]
+    assert constant.validated_on == "not stated"
+    parent = templates.get("cpmd.mimic")
+    assert compiled.origin["&CPMD/MIMIC"] == f"template:{parent.ref}"
+
+
+def test_an_engine_override_does_not_inherit_the_defaults_validation():
+    templates = TemplateStore.builtin()
+    compiled = compile_stage(STRIDED, "prod", templates.get("cpmd.dynamics"),
+                             templates=templates,
+                             methods=methods_for(STRIDED, MethodStore.builtin()),
+                             overrides={"&SYSTEM/CUTOFF": 85})
+    assert compiled.values["&SYSTEM/CUTOFF"] == 85
+    assert compiled.origin["&SYSTEM/CUTOFF"] == "user"
+    assert compiled.evidence["&SYSTEM/CUTOFF"].source is None
+    assert compiled.evidence["&SYSTEM/CUTOFF"].validated_on == "not stated"
+
+
+def test_template_validation_and_in_key_method_evidence_survive_rendering():
+    templates = TemplateStore.builtin()
+    template = templates.get("cpmd.dynamics")
+    mandate = STRIDED.model_copy(deep=True)
+    mandate.method.stage("prod").ensemble = "NVE"
+    compiled = compile_stage(mandate, "prod", template, templates=templates,
+                             methods=methods_for(mandate, MethodStore.builtin()))
+    key = "&CPMD/CONVERGENCE ORBITALS"
+    assert compiled.evidence[key].validated_on == template.parameters[key].validated_on
+    solver = "&SYSTEM/POISSON SOLVER TUCKERMAN"
+    assert compiled.evidence[solver].source is not None
+    assert compiled.sources[compiled.evidence[solver].source].kind == "doi"
+
+
+def test_a_mandate_cutoff_keeps_no_validation_claim_from_the_default():
+    mandate = STRIDED.model_copy(deep=True)
+    mandate.system.hamiltonian.qm.cutoff_ry = 85
+    templates = TemplateStore.builtin()
+    compiled = compile_stage(mandate, "prod", templates.get("cpmd.dynamics"),
+                             templates=templates,
+                             methods=methods_for(mandate, MethodStore.builtin()))
+    assert compiled.values["&SYSTEM/CUTOFF"] == 85
+    assert compiled.evidence["&SYSTEM/CUTOFF"].source is None
+    assert compiled.evidence["&SYSTEM/CUTOFF"].validated_on == "not stated"

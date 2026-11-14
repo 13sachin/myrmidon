@@ -559,6 +559,13 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         stage = found
     view = stage.model_dump(mode="json") if isinstance(stage, Stage) else dict(stage)
     params, sources = flattened(template, templates)
+    template_origins = {key: f"template:{layer.ref}"
+                        for layer in reversed(extends_chain(template, templates))
+                        for key in layer.parameters}
+    method_offsets = {}
+    for role, method in methods.specs.items():
+        method_offsets[role] = len(sources)
+        sources.extend(method.sources)
     facts = facts or {}
     step = methods.step_ps(view.get("regime", "mm"))
     quantities = derived(view, mandate, step, facts)
@@ -581,7 +588,8 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
                                 for r in view.get("restraints") or []], mandate.schema_version)
     name = view.get("name", "*")
 
-    def place(key: str, value: Any, origin: str) -> None:
+    def place(key: str, value: Any, origin: str, basis: ValueBasis | None = None) -> None:
+        res.evidence[key] = basis or ValueBasis(validated_on="not stated")
         res.values[key] = engine_number(value) if not isinstance(value, bool) else value
         res.origin[key] = origin
         if catalog is not None and engine_key(catalog, key) is not None:
@@ -591,8 +599,9 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         if not _applies(form, quantities):
             continue
         value, origin, why, stated = None, "", "", False
+        basis = None
         if form.value is not None:
-            value, origin = form.value, f"template:{template.ref}"
+            value, origin = form.value, template_origins[key]
         elif form.from_stage:
             value = _stage_value(view, quantities, form.from_stage)
             origin = origin_of.get(form.from_stage) or f"stage:{name}.{form.from_stage}"
@@ -609,6 +618,12 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
             found = methods.values.get(role, {}).get(form.from_method)
             if found is not None:
                 value, origin = found
+                if origin.startswith("method:"):
+                    spec = methods.specs[role].parameters[form.from_method]
+                    basis = ValueBasis(rationale=spec.rationale,
+                                       source=method_offsets[role] + spec.source
+                                       if spec.source is not None else None,
+                                       validated_on=spec.validated_on or "not stated")
                 if form.unit:
                     unit = form.from_method.rsplit("_", 1)[-1]
                     value = float(value) * PS_PER[unit] / PS_PER[form.unit]
@@ -628,7 +643,7 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
                 res.read[key] = {"rule": fact.rule, "files": fact.read,
                                  "sha256": fact.sha256}
         if value is None and form.default is not None:
-            value, origin = form.default, f"template:{template.ref}"
+            value, origin = form.default, template_origins[key]
         if value is None or value == "":
             # a fact the system was not read for is missing; a method silent on a key
             # leaves it to the engine; restraints on nothing are no restraints
@@ -637,13 +652,16 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
                 if stated and value is None:  # the stage itself cannot be told so
                     res.unbuildable[key] = why
             continue
+        if origin.startswith("template:"):
+            basis = ValueBasis(rationale=form.rationale, source=form.source,
+                               validated_on=form.validated_on or "not stated")
         if form.repeat:
             value = " ".join([str(engine_number(value))] * int(quantities.get(form.repeat) or 1))
         if form.with_:
             value = " ".join(str(engine_number(v)) for v in (value, *form.with_))
         if form.in_key:
             key, value = f"{key} {value}", True
-        place(key, value, origin)
+        place(key, value, origin, basis)
 
     # an override by the spelling the template writes its key in: one key, one line
     spelled = {_identity(catalog, k): k for k in [*params, *res.values]}
