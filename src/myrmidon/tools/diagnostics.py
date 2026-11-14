@@ -110,11 +110,15 @@ def tool_lookup(ctx: ToolContext, params: ToolLookupParams) -> Observation:
     "doctor",
     navigation=True,
     description="Report what simulation engines myrmidon finds on this machine, their "
-    "versions, what is unavailable and how to fix it, and the active execution backend.",
+    "versions, executable and data locations, what is unavailable and how to fix it, "
+    "and the active execution backend.",
     tags={"diagnostics"},
     needs_workspace=False,
 )
 def doctor(ctx: ToolContext, params: EmptyParams) -> Observation:
+    from myrmidon.engines.facts import engine_environment
+
+    environment = engine_environment(ctx.engines)
     engines = {}
     missing = {}
     for name, info in ctx.engines.items():
@@ -149,6 +153,8 @@ def doctor(ctx: ToolContext, params: EmptyParams) -> Observation:
             if strays else ""
         ),
         engines=engines,
+        engine_environment=environment.value,
+        findings=environment.findings("engine environment"),
         missing=missing,
         backend=backend,
         workspace_strays=strays,

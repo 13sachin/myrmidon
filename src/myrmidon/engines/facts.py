@@ -21,6 +21,30 @@ from myrmidon.engines.registry import (
 )
 
 
+def engine_environment(engines) -> Reading[dict]:
+    """Discovered engine addresses and the data available at those addresses."""
+    reading = Reading({})
+    for name, info in sorted((engines or {}).items()):
+        data = getattr(info, "data_dir", None)
+        row = {"available": info.available, "executable": info.path or "not found",
+               "version": info.version, "data_dir": data or "not discovered",
+               "data_dir_status": "known" if data else "unknown"}
+        if info.hint:
+            row["hint"] = info.hint
+        if name == "gromacs":
+            row.update(force_fields=[], force_fields_status="not checked: no data directory")
+            if data:
+                try:
+                    row["force_fields"] = sorted(p.name for p in Path(data).iterdir()
+                                                  if p.name.endswith(".ff") and p.is_dir())
+                    row["force_fields_status"] = "checked"
+                except OSError as exc:
+                    row["force_fields_status"] = "unreadable"
+                    reading.skip("force-field directories", str(data), str(exc), file=str(data))
+        reading.value[name] = row
+    return reading
+
+
 def data_dir_of(engines) -> Path | None:
     """The data directory (a force-field library, say) of the engines discovered here: where
     a system's files include their libraries from. None when no engine holds one."""

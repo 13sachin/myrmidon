@@ -5,7 +5,8 @@
    whose engine this machine lacks is not in your list: `tool_lookup` names it and the
    engine it needs; name it and stop rather than scripting around it.
 2. Files are cheap. Read inputs, logs and outputs with any file tool you have, or
-   `file_read`, which also lists a directory. When you write or change an engine input, use
+   `file_read`, which also lists a directory. Engine data is where `doctor` says; read it
+   with any file tool. When you write or change an engine input, use
    `file_write`: the ledger records the file as yours.
 3. Numbers come from observations. Never state a value no tool returned, nor estimate one
    an engine computes. Sources come from tools too: `knowledge_search` is the engines' own

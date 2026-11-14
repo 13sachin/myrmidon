@@ -129,3 +129,27 @@ def test_unread_averages_survive_diagnosis_and_report_extraction(ws_ctx, monkeyp
     assert read.value
     assert read.unread[0].file == str(log)
     assert "bad" in read.unread[0].first_row
+
+
+@pytest.mark.parametrize("state", ["empty", "missing", "unknown"])
+def test_environment_distinguishes_force_field_read_states(tmp_path, state):
+    from myrmidon.core.observation import Observation, model_view
+    from myrmidon.engines.discovery import EngineInfo
+    from myrmidon.engines.facts import engine_environment
+
+    data = tmp_path / "top"
+    if state == "empty":
+        data.mkdir()
+    info = EngineInfo(name="gromacs", path="/opt/gmx", available=True,
+                      data_dir=None if state == "unknown" else str(data))
+    read = engine_environment({"gromacs": info})
+    shown = model_view(Observation(ok=True, summary="environment",
+                                   environment=read.value, findings=read.findings("engines")))
+    found = shown["data"]["environment"]["gromacs"]
+    assert found["force_fields_status"] == {
+        "empty": "checked", "missing": "unreadable",
+        "unknown": "not checked: no data directory"}[state]
+    if state == "missing":
+        assert shown["findings"][0]["details"]["file"] == str(data)
+    else:
+        assert not read.unread

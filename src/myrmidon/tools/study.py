@@ -25,6 +25,7 @@ from myrmidon.core.studies import (
 )
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.workspace import META_FILENAME, Workspace
+from myrmidon.engines.facts import engine_environment
 from myrmidon.errors import WorkspaceError
 from myrmidon.execution.collect import pending_lines
 from myrmidon.execution.jobs import existing_jobstore
@@ -104,10 +105,13 @@ def _ws_observation(ctx: ToolContext, summary: str) -> Observation:
         summary += (f" — nothing running, {done} job(s) done and collected"
                     f"{_since(events)}. Continue here, or study_create a new study?")
     n_artifacts = len({a.sha256 for ev in events for a in ev.outputs})
+    environment = engine_environment(ctx.engines)
     return Observation(
         ok=True,
         summary=summary,
         workspace=str(ws.root),
+        engine_environment=environment.value,
+        findings=environment.findings("engine environment"),
         stages=_stage_names(ws),
         n_artifacts=n_artifacts,
         n_events=len(events),
@@ -294,7 +298,10 @@ def _no_study(ctx: ToolContext) -> Observation:
                     + " (study_open with a name continues one):\n  "
                     + "\n  ".join(study_lines(earlier)))
     # a look at where the session is, never a failure
-    return Observation(ok=True, kind="observe", summary=summary, studies=earlier)
+    environment = engine_environment(ctx.engines)
+    return Observation(ok=True, kind="observe", summary=summary, studies=earlier,
+                       engine_environment=environment.value,
+                       findings=environment.findings("engine environment"))
 
 
 def _whose(ws: Workspace) -> str:
