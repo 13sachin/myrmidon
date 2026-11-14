@@ -282,6 +282,7 @@ class SelectionDefinition(_Model):
     within: Within | None = None
     atoms: Literal["all", "heavy", "backbone", "ca", "sidechain"] | None = Field(
         default=None, exclude_if=lambda v: v is None)
+    names: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     @model_validator(mode="before")
     @classmethod
@@ -292,10 +293,27 @@ class SelectionDefinition(_Model):
         return value
 
 
-def selection_key(reference: str | SelectionDefinition) -> str:
+class NamedAtom(_Model):
+    """An atom named within a component and optionally a deposited residue."""
+
+    of: str = Field(min_length=1)
+    residue: str = ""
+    name: str = Field(min_length=1)
+
+    def selection(self) -> SelectionDefinition:
+        return SelectionDefinition(of=self.of, residues=[self.residue] if self.residue else [],
+                                   names=[self.name])
+
+    def words(self) -> str:
+        return " ".join(v for v in (self.of, self.residue, self.name) if v)
+
+
+def selection_key(reference: str | int | SelectionDefinition) -> str:
     """The name of a reference, or a stable key for an inline definition's pinned atoms."""
     if isinstance(reference, str):
         return reference
+    if isinstance(reference, int):
+        return f"atom:{reference}"
     body = json.dumps(reference.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     return "selection:" + hashlib.sha256(body.encode()).hexdigest()
 

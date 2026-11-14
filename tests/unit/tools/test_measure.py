@@ -161,6 +161,15 @@ def _ad_hoc(ctx, system, **observable):
                          trajectory=system["structure"], **observable).sized(ctx)
 
 
+def test_a_pair_deliverable_reads_pinned_atoms_instead_of_call_overrides(ws_ctx, complex_system):
+    approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
+        COMPLEX_STAGES[-1:], deliverables=[{"name": "contact", "property": "pair_distance",
+            "over": "production", "pairs": {"contact": [
+                {"of": "ligand", "name": "C1"}, {"of": "protein", "name": "CA"}]}}])
+    sized = MeasureParams(deliverable="contact", pairs={"other": (1, 2)}).sized(ws_ctx)
+    assert sized.pairs == {"contact": (3, 1)}
+
+
 def test_an_ad_hoc_target_is_the_atoms_the_mandate_pins_for_it(ws_ctx, complex_system):
     held = approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
                           COMPLEX_STAGES, deliverables=[

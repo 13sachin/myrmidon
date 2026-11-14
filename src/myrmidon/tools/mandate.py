@@ -90,7 +90,9 @@ class MandateWriteParams(BaseModel):
         "every side alike), align_to: {subsystem: <component, group or selection>, atoms}, "
         "reference_frame: stage_start|<an earlier stage, where it ended>|minimised|<structure "
         "file>, over: <stage>, statistics: [mean, max, min, sd, final]}. The harness compiles "
-        "the call that measures it")
+        "the call that measures it. pair_distance uses pairs: {label: [{of: ligand, "
+        "name: N1}, {of: protein, residue: A:42A, name: OG}]}; endpoints may also be "
+        "1-based atom ordinals. Each endpoint is resolved and pinned before approval")
     ceiling_core_h: float | None = Field(default=None, description="the most the researcher "
                                          "lets the study book: theirs to state")
     reruns: int = Field(default=1, ge=0, description="identical reruns of a failed job the "
@@ -257,7 +259,7 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
 
     if not mandate.method.stages and not mandate.deliverables:
         return MandateCompiled()
-    from myrmidon.analysis.selection import mandate_manifest, mandate_selection
+    from myrmidon.analysis.selection import mandate_manifest, mandate_selection, references
 
     ws = ctx.workspace
     reading = mandate_facts(ctx, mandate) if facts is None else Reading(facts)
@@ -265,13 +267,8 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     ff = facts.get("forcefield")
     structure = next((f for f in mandate.system.files if f.kind == "structure"), None)
     manifest = mandate_manifest(ctx, mandate)
-    named = {n for d in mandate.deliverables
-             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n}
-    references = {n: n for n in named}
-    references.update({selection_key(n): n for s in mandate.method.stages if s.qm_region
-                       for n in s.qm_region.components})
-    sides = {key: mandate_selection(ctx, mandate, ref, manifest)
-             for key, ref in references.items()}
+    sides = {selection_key(ref): mandate_selection(ctx, mandate, ref, manifest)
+             for ref in references(mandate)}
     paces, pace_findings = study_paces(ws)
     count_read = atom_count(ws.resolve(structure.path)) if structure else Reading(None)
     result = compile_mandate(

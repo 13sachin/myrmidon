@@ -164,3 +164,13 @@ def test_qm_region_accepts_an_inline_residue_selection():
         "of": "protein", "residues": ["A:42A"], "atoms": "sidechain"}]})
     assert region.components[1] == SelectionDefinition(
         of="protein", residues=["A:42A"], atoms="sidechain")
+
+
+def test_pair_deliverable_line_names_the_property_and_atoms():
+    from myrmidon.core.mandate import Deliverable, deliverable_words
+
+    item = Deliverable(name="contact", property="pair_distance", over="production",
+        pairs={"contact": [{"of": "ligand", "name": "N1"},
+                           {"of": "protein", "residue": "A:42A", "name": "OG"}]})
+    assert deliverable_words(item) == (
+        "pair_distance of contact: ligand N1 to protein A:42A OG, over production")

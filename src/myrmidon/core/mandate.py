@@ -45,7 +45,7 @@ from pydantic import (
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import PreparedForm, Reference
 from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
-from myrmidon.core.observable import Align, AtomFilter, Observable, StateRef, Statistic
+from myrmidon.core.observable import Align, AtomFilter, AtomPair, Observable, StateRef, Statistic
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.text import YAML_LOADER
@@ -533,6 +533,7 @@ class Deliverable(_Strict):
     statistics: list[Statistic] = Field(default_factory=list)
     tool: str = ""
     params: dict[str, Any] = Field(default_factory=dict)
+    pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     def observable(self, mandate: Mandate | None = None) -> Observable:
         """The Observable the deliverable names, its reference state read against
@@ -540,7 +541,7 @@ class Deliverable(_Strict):
         return Observable(
             property=self.property, target=self.target, reference=self.reference,
             atoms=self.atoms, align_to=self.align_to, over=self.over,
-            statistics=list(self.statistics),
+            statistics=list(self.statistics), pairs=self.pairs,
             reference_state=StateRef.parse(self.reference_frame, mandate, self.over))
 
 
@@ -1152,7 +1153,11 @@ def deliverable_words(d: Deliverable, sampled: str = "") -> str:
     """A deliverable in physical words: ``rmsd of ligand (heavy atoms), superposed on
     protein (backbone) from the stage's first frame, over production: mean, max``, and
     what its stage writes for it (``sampled``: ``101 trajectory frames, one every 2 ps``)."""
-    if not d.target:  # a property of the run as a whole
+    if d.pairs:
+        pairs = [f"{label}: " + " to ".join(str(a) if isinstance(a, int) else a.words()
+                                           for a in pair) for label, pair in d.pairs.items()]
+        bits = [f"{d.property} of " + "; ".join(pairs)]
+    elif not d.target:  # a property of the run as a whole
         bits = [d.property]
     else:
         atoms = d.atoms or "heavy"
@@ -1257,7 +1262,7 @@ def render(mandate: Mandate, spent: Spend | None = None,
         if detail and d.params:
             lines.append(f"{pad}  measured as "
                          + ", ".join(f"{k} {json.dumps(v)}" for k, v in d.params.items()))
-        if detail and (measured or {}).get(d.name):
+        if (detail or d.pairs) and (measured or {}).get(d.name):
             lines.append(f"{pad}    → {measured[d.name]}")
     lines.append("")
     lines.append(f"COST          {cost_words(mandate.cost, spent or Spend())}.")

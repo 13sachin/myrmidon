@@ -35,6 +35,7 @@ from myrmidon.core.manifest import (
     selection_key,
     spans,
 )
+from myrmidon.core.observable import pair_references
 from myrmidon.core.validation import Finding
 
 
@@ -142,6 +143,17 @@ def _residue_span(manifest: Manifest, atom: int) -> tuple[int, int]:
         lo = max(b for b in bounds[:-1] if b <= at)
         return start + lo, start + min(b for b in bounds if b > at)
     return atom, atom + 1
+
+
+def atom_words(manifest: Manifest, ordinal: int) -> str:
+    """The manifest's component, residue label and atom name for one ordinal."""
+    held = manifest.atom(ordinal)
+    if held is None:
+        return f"atom {ordinal} (outside the manifest)"
+    component, atom = held
+    residue = next((r.label or f"{r.resname} {r.number}"
+                    for r, _ in _residue_rows(manifest, {ordinal})), str(atom.resnr))
+    return f"{component} {residue} {atom.name} (atom {ordinal})"
 
 
 def _matches(spec: str, res, numbering: str) -> bool:
@@ -269,6 +281,15 @@ def _definition(manifest: Manifest, spec: SelectionDefinition, selections, ws, s
     if spec.atoms:
         atoms = filtered(manifest, atoms, spec.atoms)
         derivation = [*derivation, {"atoms": spec.atoms}]
+    if spec.names:
+        available = sorted({manifest.atom(a)[1].name for a in atoms})
+        missing = sorted(set(spec.names) - set(available))
+        if missing:
+            return SelectionFinding("SELECTION_ATOM_UNKNOWN",
+                f"{spec.of}: no atoms named {', '.join(missing)} in the selected residues",
+                available)
+        atoms = [a for a in atoms if manifest.atom(a)[1].name in spec.names]
+        derivation = [*derivation, {"names": spec.names}]
     if not atoms:
         if findings:
             return SelectionFinding(findings[0].id, findings[0].message)
@@ -289,7 +310,7 @@ def _resolved(manifest: Manifest, atoms: list[int], derivation: list[dict], *,
                              derivation=derivation, coordinates=coordinates, charge=charge)
 
 
-def resolve(manifest: Manifest, ref: str | SelectionDefinition,
+def resolve(manifest: Manifest, ref: str | int | SelectionDefinition,
             selections: dict[str, SelectionDefinition] | None = None,
             ws=None) -> ResolvedSelection | SelectionFinding:
     """The atoms a reference (a component or group id, a selection's name, an alias) or a
@@ -302,6 +323,11 @@ def resolve(manifest: Manifest, ref: str | SelectionDefinition,
                                 "unresolved: " + "; ".join(f if isinstance(f, str) else f.message
                                                          for f in manifest.findings))
     selections = selections or {}
+    if isinstance(ref, int):
+        if manifest.atom(ref) is None:
+            return SelectionFinding("SELECTION_ATOM_UNKNOWN", f"atom ordinal {ref} is outside "
+                                    f"the system's 1..{manifest.n_atoms} atoms")
+        return _resolved(manifest, [ref], [{"ordinal": ref}], reference=selection_key(ref))
     if isinstance(ref, SelectionDefinition):
         return _definition(manifest, ref, selections, ws, frozenset())
     named = (ref in selections and ref not in manifest.groups
@@ -432,7 +458,7 @@ def legacy(manifest: Manifest, name: str, sub, ws=None) -> ResolvedSelection | S
     return _resolved(manifest, atoms, [*whole.derivation, step], reference=name)
 
 
-def references(mandate) -> list[str | SelectionDefinition]:
+def references(mandate) -> list[str | int | SelectionDefinition]:
     """Every reference to atoms a mandate makes, once, in order: its stages' restraint
     targets and QM components, its deliverables' sides, and its named selections."""
     out = [r.target for s in mandate.method.stages for r in s.restraints]
@@ -440,6 +466,7 @@ def references(mandate) -> list[str | SelectionDefinition]:
     out += [n for d in mandate.deliverables
             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n]
     out += list(mandate.system.selections)
+    out += [ref for d in mandate.deliverables for ref in pair_references(d.pairs).values()]
     return list({selection_key(ref): ref for ref in out}.values())
 
 
@@ -459,7 +486,7 @@ def mandate_manifest(ctx, mandate) -> Manifest | None:
     return system_manifest(ctx, files)
 
 
-def mandate_selection(ctx, mandate, reference: str | SelectionDefinition,
+def mandate_selection(ctx, mandate, reference: str | int | SelectionDefinition,
                       manifest: Manifest | None = None
                       ) -> ResolvedSelection | SelectionFinding:
     """The atoms a reference the mandate makes denotes: the selection it pins, verified

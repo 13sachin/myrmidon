@@ -19,9 +19,10 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.manifest import NamedAtom, SelectionDefinition, selection_key
 from myrmidon.core.observation import Result
 from myrmidon.core.validation import Finding
 
@@ -30,6 +31,14 @@ if TYPE_CHECKING:
 
 AtomFilter = Literal["heavy", "backbone", "ca", "all"]
 Statistic = Literal["mean", "max", "min", "sd", "final"]
+AtomPair = tuple[NamedAtom | PositiveInt, NamedAtom | PositiveInt]
+
+
+def pair_references(pairs: dict[str, AtomPair]) -> dict[str, SelectionDefinition | int]:
+    """Every pair endpoint as a selection reference, keyed for the existing pin store."""
+    refs = [atom.selection() if isinstance(atom, NamedAtom) else atom
+            for pair in pairs.values() for atom in pair]
+    return {selection_key(ref): ref for ref in refs}
 
 #: how a mandate spells the end of the latest minimisation before the measured stage
 MINIMISED = ("minimised", "minimized")
@@ -112,6 +121,7 @@ class Observable(_Strict):
     reference_state: StateRef | None = None
     over: str = ""  # the stage whose run is measured
     statistics: list[Statistic] = Field(default_factory=list)
+    pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     def digest(self) -> str:
         """The SHA-256 of what is measured, whatever stage it is measured over: equal for

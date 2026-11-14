@@ -22,14 +22,15 @@ from pydantic import BaseModel, Field
 
 from myrmidon.analysis.selection import (
     SelectionFinding,
+    atom_words,
     index_selection,
     mandate_selection,
     structure_layout,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.core.mandate import Deliverable, Mandate
-from myrmidon.core.manifest import Manifest, ResolvedSelection
-from myrmidon.core.observable import Observable, StateRef
+from myrmidon.core.manifest import Manifest, NamedAtom, ResolvedSelection, selection_key
+from myrmidon.core.observable import Observable, StateRef, pair_references
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.registry import ObservableReader, observable_reader
 from myrmidon.observables.registry import OBSERVABLES, reads_of
@@ -61,11 +62,12 @@ class Resolved(BaseModel):
     statistics: list[str] = Field(default_factory=list)
     problems: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    description: str = ""
 
     def line(self) -> str:
         """The measurement as the researcher reads it beside the deliverable."""
         said = ", ".join(f"{k} {v!r}" for k, v in self.params.items())
-        return f"{self.tool}: {said}" + (
+        return (self.description + "; " if self.description else "") + f"{self.tool}: {said}" + (
             f"; reports {', '.join(self.statistics)}" if self.statistics else "")
 
 
@@ -77,7 +79,8 @@ def side_names(observable: Observable) -> list[str]:
     takes = found.takes if found is not None else frozenset()
     named = (("target", o.target), ("reference", o.reference),
              ("align_to", o.align_to.subsystem if o.align_to else ""))
-    return list(dict.fromkeys(n for field, n in named if n and field in takes))
+    return list(dict.fromkeys([*(n for field, n in named if n and field in takes),
+                               *pair_references(o.pairs)]))
 
 
 def sides_of(ctx: ToolContext, mandate: Mandate | None, manifest: Manifest | None,
@@ -88,18 +91,20 @@ def sides_of(ctx: ToolContext, mandate: Mandate | None, manifest: Manifest | Non
     out: Sides = {}
     pins = mandate is not None and bool(mandate.system.resolved
                                          or mandate.system.manifest is not None)
+    endpoints = pair_references(observable.pairs)
     for name in side_names(observable):
+        ref = endpoints.get(name, name)
         if mandate is not None and (not pins or name in mandate.system.resolved
-                                    or manifest is None):
-            out[name] = mandate_selection(ctx, mandate, name, manifest)
+                                    or name in endpoints or manifest is None):
+            out[name] = mandate_selection(ctx, mandate, ref, manifest)
         elif mandate is not None:
-            out[name] = resolve_reference(manifest, name, mandate.system.selections,
+            out[name] = resolve_reference(manifest, ref, mandate.system.selections,
                                           ctx.workspace)
         elif manifest is None:
             out[name] = SelectionFinding("SELECTION_NO_MANIFEST", "no manifest of the system "
                                          "to read it against: name the topology and structure")
         else:
-            out[name] = resolve_reference(manifest, name, ws=ctx.workspace)
+            out[name] = resolve_reference(manifest, ref, ws=ctx.workspace)
     return out
 
 
@@ -155,11 +160,37 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
         return index_selection(held.spans, atoms), kinds
 
     out.params = {"property": o.property}
+    if o.pairs and found.extractor != "pair_distance":
+        out.problems.append(f"{label}: {o.property} does not measure named atom pairs")
+        return out
     if out.reader is not None and out.reader.terms:
         out.params["terms"] = list(out.reader.terms)
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
+    if o.pairs:
+        pairs = {}
+        for pair_name, pair in o.pairs.items():
+            ordinals = []
+            for atom in pair:
+                ref = atom.selection() if isinstance(atom, NamedAtom) else atom
+                held = sides.get(selection_key(ref))
+                if not isinstance(held, ResolvedSelection):
+                    out.problems.append(f"{label}: {pair_name}: " + (
+                        held.message if isinstance(held, SelectionFinding)
+                        else "pair endpoint has no pinned atoms"))
+                elif len(held.atoms()) != 1:
+                    out.problems.append(f"{label}: {pair_name}: endpoint names "
+                                        f"{len(held.atoms())} atoms; name exactly one")
+                else:
+                    ordinals.append(held.atoms()[0])
+            if len(ordinals) == 2:
+                pairs[pair_name] = tuple(ordinals)
+        out.params["pairs"] = pairs
+        if manifest is not None:
+            out.description = "pair_distance of " + "; ".join(
+                f"{name}: " + " to ".join(atom_words(manifest, a) for a in pair)
+                for name, pair in pairs.items())
     atoms = o.atoms or "heavy"
     if "target" in found.takes and o.target and (
             target := side(o.target, "target", atoms)):
@@ -262,10 +293,10 @@ def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides
     found = OBSERVABLES.get(d.property)
     if found is None or found.reads != "trajectory":
         return out
-    if "target" not in found.takes:
+    if "target" not in found.takes and not d.pairs:
         out.problems.append(f"{d.name}: a {d.property} names its atom pairs, which a "
-                            "deliverable cannot: measure it with its pairs")
-    elif not d.target:
+                            "deliverable must state in pairs")
+    elif "target" in found.takes and not d.target:
         out.problems.append(f"{d.name}: {d.property} is measured on a target subsystem")
     elif "reference" in found.takes and not d.reference:
         out.problems.append(f"{d.name}: {d.property} relates the target to a reference "

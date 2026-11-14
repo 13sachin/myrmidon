@@ -39,6 +39,43 @@ def _compiled(deliverable):
                                SIDES, MANIFEST)
 
 
+def test_named_atom_pair_resolves_to_its_pinned_ordinals(ws_ctx):
+    observable = Observable(property="pair_distance", pairs={"contact": [
+        {"of": "JZ4#1", "name": "C1"}, {"of": "Protein_chain_A#1", "name": "N"}]})
+    sides = sides_of(ws_ctx, None, MANIFEST, observable)
+    result = resolve(observable, None, MANIFEST, sides)
+    assert (result.problems, result.params["pairs"]) == ([], {"contact": (9, 1)})
+
+
+def test_atom_pair_with_a_missing_pin_is_not_resolved_again(ws_ctx):
+    from myrmidon.core.mandate import pin_manifest
+
+    mandate = Mandate(question="q", system=System(
+        manifest=pin_manifest(ws_ctx.workspace, MANIFEST)))
+    observable = Observable(property="pair_distance", pairs={"contact": [
+        {"of": "JZ4#1", "name": "C1"}, {"of": "Protein_chain_A#1", "name": "N"}]})
+    sides = sides_of(ws_ctx, mandate, MANIFEST, observable)
+    assert {s.code for s in sides.values()} == {"SELECTION_NOT_PINNED"}
+
+
+def test_ordinal_pair_is_shown_with_resolved_atom_names(ws_ctx):
+    observable = Observable(property="pair_distance", pairs={"contact": [9, 1]})
+    sides = sides_of(ws_ctx, None, MANIFEST, observable)
+    result = resolve(observable, None, MANIFEST, sides)
+    assert result.description == (
+        "pair_distance of contact: JZ4#1 1 C1 (atom 9) to Protein_chain_A#1 1 N (atom 1)")
+
+
+def test_pair_endpoint_matching_multiple_atoms_is_refused(ws_ctx):
+    manifest = MANIFEST.model_copy(deep=True)
+    manifest.groups["protein"] = ["Protein_chain_A#1", "Protein_chain_B#1"]
+    manifest = manifest.sealed()
+    observable = Observable(property="pair_distance", pairs={"contact": [
+        {"of": "protein", "name": "N"}, 9]})
+    sides = sides_of(ws_ctx, None, manifest, observable)
+    assert len(resolve(observable, None, manifest, sides).problems) == 1
+
+
 # (the deliverable, a parameter it compiles to). Each side is the atoms its reference resolved
 # to, by their ordinals 0-based, held to one atom filter; a superposed ligand by its heavy
 # atoms on the receptor's backbone from the stage's first frame

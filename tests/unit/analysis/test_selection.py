@@ -124,6 +124,14 @@ def test_glycine_sidechain_names_why_it_has_no_atoms():
     assert resolve(_sidechain_system("GLY"), spec).code == "SELECTION_SIDECHAIN_GLYCINE"
 
 
+def test_missing_named_atom_reports_the_residues_atom_names():
+    spec = SelectionDefinition.model_validate(
+        {"of": "protein", "residues": ["A:42A"], "names": ["NZ"]})
+    found = resolve(_sidechain_system(), spec)
+    assert (found.code, found.candidates) == (
+        "SELECTION_ATOM_UNKNOWN", ["C", "CA", "CB", "HA", "HB1", "N", "O", "OG"])
+
+
 def _near(**within):
     return SelectionDefinition.model_validate(
         {"of": "solvent", "within": {"of": "LIG#1", "distance_nm": 0.3,
