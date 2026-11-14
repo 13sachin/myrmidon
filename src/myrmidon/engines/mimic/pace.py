@@ -4,6 +4,7 @@ from pathlib import Path
 
 from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
+from myrmidon.engines.reading import Reading
 from myrmidon.execution.backend import JobState
 
 
@@ -18,13 +19,17 @@ def cpmd_pace(cpmd_out: Path, run_input: Path | None, resources, where: str
         return None, []
     try:
         seconds = seconds_per_step(cpmd_out.read_text(errors="replace"))
-    except OSError:
-        return None, []
+    except OSError as exc:
+        unread = Reading(None)
+        unread.skip("output", str(cpmd_out), str(exc))
+        return None, unread.findings(str(cpmd_out))
     findings = seconds.findings(str(cpmd_out))
     try:
         sections = parse_cpmd(run_input.read_text())
-    except OSError:
-        return None, findings
+    except OSError as exc:
+        unread = Reading(None)
+        unread.skip("run input", str(run_input), str(exc))
+        return None, findings + unread.findings(str(run_input))
     geometry_reading = qm_geometry(sections, source=str(run_input))
     findings.extend(geometry_reading.findings(str(run_input)))
     geometry, cutoff = geometry_reading.value, keyword_value(sections, "&SYSTEM/CUTOFF")
@@ -32,7 +37,10 @@ def cpmd_pace(cpmd_out: Path, run_input: Path | None, resources, where: str
         return None, findings  # a step is priced by the QM region it was measured on
     try:
         cutoff_ry = float(cutoff) if cutoff else None
-    except ValueError:
+    except ValueError as exc:
+        unread = Reading(None)
+        unread.skip("&SYSTEM/CUTOFF", cutoff, str(exc))
+        findings.extend(unread.findings(str(run_input)))
         cutoff_ry = None
     return Pace(engine="cpmd", atoms=geometry["n_atoms"],
                 cores=resources.ntasks * resources.cpus_per_task,

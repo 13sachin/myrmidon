@@ -93,7 +93,7 @@ def test_resume_delivers_last_observation_and_timeout_details(ws_ctx, monkeypatc
     store = open_jobstore(ws)
     observed = '2026-01-01T00:00:00+00:00'
     job = store.add(ws_ctx.backend.name, '42', JobSpec(argv=['engine'], cwd=ws.root),
-                    meta={'observed_at': observed})
+                    meta={'kind': 'test_job', 'observed_at': observed})
     store.update(job, JobState.RUNNING)
     def timeout(*args, **kwargs):
         raise TimeoutError('scheduler deadline expired')

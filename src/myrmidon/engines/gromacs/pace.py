@@ -5,6 +5,7 @@ from pathlib import Path
 
 from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
+from myrmidon.engines.reading import Reading
 from myrmidon.execution.backend import JobState
 
 
@@ -14,8 +15,10 @@ def gromacs_pace(log: Path, resources, where: str) -> tuple[Pace | None, list[Fi
 
     try:
         reading = run_facts(log.read_text(errors="replace"))
-    except OSError:
-        return None, []
+    except OSError as exc:
+        unread = Reading(None)
+        unread.skip("log", str(log), str(exc))
+        return None, unread.findings(str(log))
     facts = reading.value
     findings = reading.findings(str(log))
     if not facts.get("atoms") or not facts.get("performance_ns_per_day"):
@@ -41,8 +44,10 @@ def stopped_pace(log: Path, resources, where: str) -> tuple[Pace | None, list[Fi
 
     try:
         text = log.read_text(errors="replace")
-    except OSError:
-        return None, []
+    except OSError as exc:
+        unread = Reading(None)
+        unread.skip("log", str(log), str(exc))
+        return None, unread.findings(str(log))
     reading = run_facts(text)
     facts = reading.value
     findings = reading.findings(str(log))
