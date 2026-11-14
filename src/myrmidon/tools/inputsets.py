@@ -945,7 +945,7 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
         sidecar=ctx.workspace.relpath(sidecar),
         findings=[f for f in findings if f.severity != "block"],
         artifacts=[
-            ArtifactRef.from_path(target, kind, root=root),
+            ArtifactRef.from_path(target, _rendered_kinds()[kind], root=root),
             ArtifactRef.from_path(sidecar, "provenance", root=root),
         ],
         # the rendered file's parent in the ledger: the input set's bytes it came from

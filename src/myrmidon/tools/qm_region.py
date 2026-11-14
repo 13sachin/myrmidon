@@ -106,7 +106,7 @@ def region_selections(ctx: ToolContext, topology: str, coords: str, names: list[
     description="Select the QM region; writes the system's CPMD input, the QM index group and "
     "the selection file, and says the charge, multiplicity and electrons the selection leaves "
     "and the elements guessed for atom types the topology gives no atomic number for.",
-    tags={"qmmm"}, requires={"mimicpy"},
+    tags={"qmmm"}, requires=adapter_with("partition_qm").partition_requires,
     contract=Contract(consumes={"topology": "topology", "coords": "structure",
                                 "template": "cpmd_input"}, upstream="template",
                       produces=(Produces("cpmd_input"), Produces("index"),

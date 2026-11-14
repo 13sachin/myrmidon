@@ -8,11 +8,7 @@ import pytest
 SRC = Path(__file__).parents[2] / 'src' / 'myrmidon'
 
 # Each count is exact: a removed violation must remove its exception as well.
-ENGINE_PLACES = {
-    'bootstrap.py': 4,
-    'config.py': 1,
-    'tools/qm_region.py': 1,
-}
+ENGINE_PLACES = {}
 TOOL_PLACES = {}
 
 
@@ -79,7 +75,7 @@ def _assert_listed(actual, listed):
     assert actual == listed
 
 
-def test_no_engine_is_named_outside_its_owners_beyond_the_listed_places():
+def test_no_engine_is_named_outside_its_owners():
     _assert_listed(_engine_places(), ENGINE_PLACES)
 
 

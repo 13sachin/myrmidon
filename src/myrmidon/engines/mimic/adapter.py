@@ -166,6 +166,7 @@ ADAPTER = EngineAdapter(
                "topology", "qm_selection"),
     partition_qm=partition.partition_qm,
     partition_tool=partition.PARTITION_TOOL,
+    partition_requires=frozenset({"mimicpy"}),
     partition_kinds=("cpmd_input", "index", "qm_selection"),
     prepare_partition=partition.prepare_partition,
     select_atoms=partition.atom_selections,

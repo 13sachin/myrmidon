@@ -1,0 +1,37 @@
+{
+  "gromacs_bin": {
+    "default": "gmx",
+    "candidates": [
+      "gmx",
+      "gmx_mpi",
+      "gmx_d",
+      "gmx_mpi_d"
+    ]
+  },
+  "cpmd_bin": {
+    "default": "cpmd.x",
+    "candidates": [
+      "cpmd.x",
+      "cpmd"
+    ]
+  },
+  "mimicpy_bin": {
+    "default": "mimicpy",
+    "candidates": [
+      "mimicpy"
+    ]
+  },
+  "chimerax_bin": {
+    "default": "chimerax",
+    "candidates": [
+      "chimerax",
+      "ChimeraX"
+    ]
+  },
+  "acpype_bin": {
+    "default": "acpype",
+    "candidates": [
+      "acpype"
+    ]
+  }
+}

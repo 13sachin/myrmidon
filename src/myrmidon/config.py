@@ -22,12 +22,19 @@ from __future__ import annotations
 import json
 import os
 import tomllib
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from myrmidon.errors import ConfigError
+
+
+@cache
+def executable_defaults() -> dict[str, dict]:
+    """Executable defaults and discovery candidates supplied with the engines."""
+    return json.loads((Path(__file__).parent / "engines" / "executables.json").read_text())
 
 
 class SlurmDefaults(BaseModel):
@@ -164,12 +171,12 @@ class SandboxSettings(BaseModel):
 
 
 class MyrmidonConfig(BaseModel):
-    gromacs_bin: str = "gmx"
-    cpmd_bin: str = "cpmd.x"
-    mimicpy_bin: str = "mimicpy"
-    chimerax_bin: str = "chimerax"
+    gromacs_bin: str = executable_defaults()["gromacs_bin"]["default"]
+    cpmd_bin: str = executable_defaults()["cpmd_bin"]["default"]
+    mimicpy_bin: str = executable_defaults()["mimicpy_bin"]["default"]
+    chimerax_bin: str = executable_defaults()["chimerax_bin"]["default"]
     # ligand parameters (AmberTools: antechamber, sqm, parmchk2; Open Babel beside it)
-    acpype_bin: str = "acpype"
+    acpype_bin: str = executable_defaults()["acpype_bin"]["default"]
     mpirun_bin: str = "mpirun"
     # mimicpy prepqm's interactive prompt: command that ends the session
     mimicpy_quit_cmd: str = "q"

@@ -17,15 +17,11 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from myrmidon.config import executable_defaults
+
 CONFIG_DIR = Path("~/.config/myrmidon")
 CONFIG_NAME = "config.toml"
 SECRETS_NAME = "secrets.env"
-
-_GROMACS_CANDIDATES = ("gmx", "gmx_mpi", "gmx_d", "gmx_mpi_d")
-_CPMD_CANDIDATES = ("cpmd.x", "cpmd")
-_MIMICPY_CANDIDATES = ("mimicpy",)
-_CHIMERAX_CANDIDATES = ("chimerax", "ChimeraX")
-_ACPYPE_CANDIDATES = ("acpype",)
 
 SECRETS_TEMPLATE = """# myrmidon secrets — chmod 600. Source per run
 # (`source ~/.config/myrmidon/secrets.env`); never export from .bashrc: sbatch --export=ALL
@@ -66,11 +62,11 @@ class InitPlan:
     backend: str = "local"
     studies_root: str = ""
     env_script: str | None = None
-    gromacs_bin: str = "gmx"
-    cpmd_bin: str = "cpmd.x"
-    mimicpy_bin: str = "mimicpy"
-    chimerax_bin: str = "chimerax"
-    acpype_bin: str = "acpype"
+    gromacs_bin: str = executable_defaults()["gromacs_bin"]["default"]
+    cpmd_bin: str = executable_defaults()["cpmd_bin"]["default"]
+    mimicpy_bin: str = executable_defaults()["mimicpy_bin"]["default"]
+    chimerax_bin: str = executable_defaults()["chimerax_bin"]["default"]
+    acpype_bin: str = executable_defaults()["acpype_bin"]["default"]
     found: dict[str, bool] = field(default_factory=dict)
     partition: str = ""
     account: str = ""
@@ -86,12 +82,8 @@ def discover_plan(backend: str = "local", studies_root: str | None = None,
     plan = InitPlan(backend=backend, env_script=env_script, partition=partition,
                     account=account)
     plan.studies_root = studies_root or str(Path("~/myrmidon-workspaces").expanduser())
-    for attr, cands, default in (("gromacs_bin", _GROMACS_CANDIDATES, "gmx"),
-                                 ("cpmd_bin", _CPMD_CANDIDATES, "cpmd.x"),
-                                 ("mimicpy_bin", _MIMICPY_CANDIDATES, "mimicpy"),
-                                 ("chimerax_bin", _CHIMERAX_CANDIDATES, "chimerax"),
-                                 ("acpype_bin", _ACPYPE_CANDIDATES, "acpype")):
-        value, ok = _first_on_path(cands, default)
+    for attr, executable in executable_defaults().items():
+        value, ok = _first_on_path(tuple(executable["candidates"]), executable["default"])
         setattr(plan, attr, value)
         plan.found[attr] = ok
     if backend == "slurm":

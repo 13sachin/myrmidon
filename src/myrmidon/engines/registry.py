@@ -262,6 +262,7 @@ class EngineAdapter:
     partition_qm: Callable[..., object] | None = None
     #: the registered tool that writes a partition, and the system file kinds it adds
     partition_tool: str = ""
+    partition_requires: frozenset[str] = frozenset()
     partition_kinds: tuple[str, ...] = ()
     #: (ctx, mandate, stage, structure, topology, component resolver) -> call parameters;
     #: None when an earlier partition still holds or the stage needs none
