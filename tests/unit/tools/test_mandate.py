@@ -174,6 +174,14 @@ def test_every_reference_is_pinned_with_the_atoms_it_holds(study):
                                      True)
 
 
+def test_mandate_records_its_pinned_files_as_produced_artifacts(study):
+    written = _write(study)
+    held = _held(study)
+    outputs = {a.path: a.sha256 for a in written.artifacts}
+    assert {p.path: outputs.get(p.path) for p in held.system.pins()} == {
+        p.path: p.sha256 for p in held.system.pins()}
+
+
 def test_a_restraint_named_by_its_target_alone_holds_its_heavy_atoms(study):
     _write(study)
     assert [r.atoms for r in _held(study).method.stages[1].restraints] == ["heavy", "heavy"]

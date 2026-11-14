@@ -44,13 +44,19 @@ def layout_facts(inputs: Mapping, stage=None) -> Reading[dict]:
     """What a classical run's layout reads from its inputs: its atoms, and its integrator; a
     batch minimising frames is one driver process, however many atoms it holds."""
     from myrmidon.core.contracts import lookup
-    from myrmidon.engines.gromacs.run import frame_batch
+    from myrmidon.engines.gromacs.run import frame_batch, run_input_held
     from myrmidon.engines.gromacs.system import atom_count
 
     if stage is not None and stage.kind == "minimize" and frame_batch(stage):
         return Reading({"integrator": "l-bfgs"})
     facts: dict = {}
     reading = Reading(facts)
+    if inputs.get("tpr") is not None:
+        held = run_input_held(inputs["tpr"])
+        reading.unread.extend(held.unread)
+        for key, field in (("atoms", "natoms"), ("integrator", "integrator")):
+            if field in held.value:
+                facts[key] = held.value[field]
     if inputs.get("structure") is not None:
         found = atom_count(inputs["structure"])
         reading.unread.extend(found.unread)

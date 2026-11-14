@@ -866,7 +866,9 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     # digest, is theirs: it stays on the record, not in what the model is shown to say
     obs.quiet = {"text", "digest"}
     obs.artifacts = [ArtifactRef.from_path(ws.root / mandates.MANDATE_FILE,
-                                           mandates.MANDATE_ROLE, ws.root)]
+                                           mandates.MANDATE_ROLE, ws.root),
+                     *(ArtifactRef.from_path(ws.resolve(pin.path), "data", ws.root)
+                       for pin in mandate.system.pins())]
     return obs
 
 

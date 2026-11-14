@@ -3,6 +3,18 @@ import pytest
 from myrmidon.engines.gromacs.layout import fact_number, resolve_layout
 
 
+def test_layout_reads_atoms_from_the_prepared_run_input(tmp_path):
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.engines.gromacs.layout import layout_facts
+    from myrmidon.engines.gromacs.run import write_sidecar
+
+    tpr = tmp_path / "run.tpr"
+    tpr.write_bytes(b"run input")
+    write_sidecar(tpr, run_input={"sha256": sha256_cached(tpr), "natoms": "2000",
+                                 "integrator": "steep"})
+    assert layout_facts({"tpr": tpr}).value == {"atoms": "2000", "integrator": "steep"}
+
+
 @pytest.mark.parametrize("value", ["invalid", "", "nan", "inf"])
 def test_numeric_layout_facts_retain_unread_values(value):
     result = fact_number({"atoms": value}, "atoms")
