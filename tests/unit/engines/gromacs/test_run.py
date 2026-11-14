@@ -203,6 +203,21 @@ def test_a_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
 
 
+@pytest.mark.parametrize("threads", [1, 64])
+def test_classical_job_sets_thread_environment_from_layout(ws_ctx, tmp_path, threads):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.gromacs.run import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    job = build_job(ws_ctx, NS(kind="dynamics", name="md"),
+                    {"tpr": _outside(tmp_path, "md.tpr")},
+                    Layout(ntasks=2, cpus_per_task=threads),
+                    NS(resources=Resources, extend_ps=None))
+    assert job.spec.env["OMP_NUM_THREADS"] == str(threads)
+
+
 def test_unread_frame_count_reaches_classical_scan_findings(ws_ctx):
     from types import SimpleNamespace
 

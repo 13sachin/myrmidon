@@ -692,7 +692,8 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     if layout.cpus_per_task > 1:
         argv += ["-ntomp", str(layout.cpus_per_task)]
     spec = JobSpec(argv=argv, cwd=run_dir, stdout=f"{name}.stdout", stderr=f"{name}.stderr",
-                   resources=request.resources())
+                   resources=request.resources(),
+                   env={"OMP_NUM_THREADS": str(layout.cpus_per_task)})
     return StageJob(
         spec=spec, kind="gromacs", label=f"stage:{name}", artifacts=artifacts, findings=findings,
         summary=f"outputs {name}.* in {ctx.workspace.relpath(run_dir)}")
