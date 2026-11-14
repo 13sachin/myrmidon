@@ -39,18 +39,23 @@ different system.
 2. Inspect the system's manifest. When its cell is incompatible with the coupled engine,
    use `system_build` with `rebox_from` and a rectangular box. The replacement solvent
    requires classical equilibration before any coupled stage.
-3. Name the region through `qm_region.components`: components, named selections, or
-   inline definitions with `of`, deposited `residues` and an `atoms` filter. Inspect
-   raw-command resolutions and numbering findings when using expert selections. Resolve
-   boundary treatment and electronic-state uncertainty explicitly.
+3. In each coupled mandate stage, name the region in its `qm_region.components` field:
+   components, named selections, or inline definitions with `of`, deposited `residues`
+   and an `atoms` filter. `stage_prepare` resolves this field and partitions the region
+   using the Hamiltonian's method. For an expert selection that these fields cannot
+   express, use the separate `qm_region` tool as described in `qmmm-preflight`; inspect
+   its command resolutions and numbering findings. Resolve boundary treatment and
+   electronic-state uncertainty explicitly.
 4. `mandate_write` names the Hamiltonian, stages, region, deliverables and ceiling.
    Use named atom pairs for a particular interatomic distance. Review the stage sources,
    validation limits and estimate against the ceiling. Approval is the researcher's:
    `/approve` in Hermes, the dialog in Pi, or `myrmidon approve` at a terminal. Explain
    what will run and end the turn.
-5. After approval, `stage_prepare` and `stage_run` carry out each stage. The harness
-   derives the stage index and compiles its inputs. Use `job_status` and `run_diagnose`
-   to inspect completion, wavefunction convergence and run findings.
+5. After approval, `stage_prepare` and `stage_run` carry out each stage. Preparation
+   generates the partition and pseudopotential table from the stage's region and method,
+   derives the stage index, and compiles the inputs on the predecessor's collected
+   coordinates. Review the returned partition and findings. Use `job_status` and
+   `run_diagnose` to inspect completion, wavefunction convergence and run findings.
 6. `observable_measure` reads the mandate's deliverables. Use the NVE diagnostic and
    heating measurements to judge whether proceeding is supported. Changed stage lengths
    or methods require a revised mandate and approval.
