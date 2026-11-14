@@ -237,8 +237,9 @@ def test_a_reported_terminus_different_from_the_request_is_not_applied():
     reader = _answers()
     text = (GMX / 'pdb2gmx_choices' / 'session.txt').read_text()
     reader(text.replace('Start terminus LYS-1: NH2', 'Start terminus LYS-1: NH3+'))
-    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and 'B' in f.message
-               and 'NH2' in f.message and 'NH3+' in f.message for f in reader.unapplied())
+    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and f.details == {
+        'kind': 'terminus', 'chain': 'B', 'segment': 1, 'side': 'start',
+        'requested': 'NH2', 'actual': 'NH3+'} for f in reader.unapplied())
 
 
 def test_an_unrecognized_complete_selection_prompt_stops_without_a_guess():
@@ -252,12 +253,16 @@ def test_an_unrecognized_complete_selection_prompt_stops_without_a_guess():
 def test_merge_all_without_the_expected_merges_is_not_applied():
     reader = _answers(termini={}, disulfides='as_found', merge_chains='all')
     reader('Merged chains into joint molecule definitions at 0 places.\n')
-    assert any('merge' in f.message for f in reader.unapplied())
+    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and f.details == {
+        'kind': 'chain merge', 'requested': 1, 'offered': 0}
+        for f in reader.unapplied())
 
 
 def test_an_explicit_pair_the_engine_did_not_offer_is_not_applied():
     reader = _answers(termini={}, merge_chains='no')
-    assert any('disulfide' in f.message for f in reader.unapplied())
+    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and f.details == {
+        'kind': 'disulfide', 'endpoints': ['A:CYS6', 'B:CYS6'], 'offered': False}
+        for f in reader.unapplied())
 
 
 def test_rejecting_disulfides_answers_no_to_the_recorded_pair():

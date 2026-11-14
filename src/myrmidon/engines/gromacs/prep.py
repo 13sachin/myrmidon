@@ -410,9 +410,11 @@ class Pdb2gmxAnswers:
                 for segment in segments or [None]:
                     actual = self.reported.get((segment, side))
                     if actual != wanted:
-                        differences.append(f"chain {chain} {side} terminus requested {wanted}; "
-                                           f"segment {segment}; engine reported "
-                                           f"{actual or 'no applied terminus'}")
+                        differences.append((
+                            f"chain {chain} {side} terminus requested {wanted}; "
+                            f"segment {segment}; engine reported {actual or 'no applied terminus'}",
+                            {"kind": "terminus", "chain": chain, "segment": segment,
+                             "side": side, "requested": wanted, "actual": actual}))
         merged_labels = {frozenset(self.segments[i][0].chain for i in pair) for pair in self.merged}
         answered = {frozenset(f"{a.chain}:{a.resname}{a.resseq}{a.icode}" for a in pair)
                     for pair, answer in zip(self.link_pairs, self.link_answers, strict=True)
@@ -422,16 +424,20 @@ class Pdb2gmxAnswers:
             if isinstance(choices, list):
                 for pair in choices:
                     if frozenset(pair) not in accepted:
-                        differences.append(f"requested {name} {' / '.join(pair)} was not offered")
+                        differences.append((f"requested {name} {' / '.join(pair)} was not offered",
+                                            {"kind": name, "endpoints": list(pair),
+                                             "offered": False}))
         if self.merged and self.merge_count != len(self.merged):
-            differences.append(f"requested {len(self.merged)} chain merges; engine reported "
-                               f"{self.merge_count}")
+            differences.append((f"requested {len(self.merged)} chain merges; engine reported "
+                                f"{self.merge_count}", {"kind": "chain merge",
+                                "requested": len(self.merged), "actual": self.merge_count}))
         if self.merge_chains == "all" and len(self.merged) != self.merge_all_count:
-            differences.append(f"requested all {self.merge_all_count} chain merges; "
-                               f"engine offered {len(self.merged)}")
-        findings = [Finding(id="BUILD_CHOICE_NOT_APPLIED", message=text,
+            differences.append((f"requested all {self.merge_all_count} chain merges; "
+                                f"engine offered {len(self.merged)}", {"kind": "chain merge",
+                                "requested": self.merge_all_count, "offered": len(self.merged)}))
+        findings = [Finding(id="BUILD_CHOICE_NOT_APPLIED", message=text, details=details,
                             suggestion="inspect the engine output and adjust the requested choices")
-                    for text in differences]
+                    for text, details in differences]
         findings += self.link_evidence.findings("pdb2gmx products")
         for pair, wanted, actual in zip(self.link_pairs, self.link_answers,
                                         self.link_evidence.value, strict=True):

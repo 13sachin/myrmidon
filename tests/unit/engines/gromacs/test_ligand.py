@@ -129,7 +129,8 @@ def test_an_incompatible_spin_is_refused_before_charging(ligand, engine, multipl
     made = parametrize_ligand(ctx, _params(ctx, source, multiplicity=multiplicity))
     assert not any(name == 'acpype' for name, _, _ in engine.calls)
     assert not made.ok
-    assert 'multiplicity' in made.findings[0].message
+    assert made.findings[0].id == 'LIGAND_SPIN_ELECTRONS'
+    assert made.findings[0].needs == ['net_charge', 'hydrogens', 'multiplicity']
 
 
 def test_a_formula_that_differs_from_the_dictionary_is_a_finding_on_a_completed_call(ligand):

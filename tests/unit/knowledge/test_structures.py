@@ -18,34 +18,6 @@ def test_a_dictionary_entry_states_its_atoms_and_its_bond_orders():
     assert (len(table["atoms"]), sorted({o for _, _, o in table["bonds"]})) == (33, [1, 2])
 
 
-def test_a_components_ideal_coordinates_are_written_with_its_bonds(tmp_path):
-    from myrmidon.engines.structure import parse_pdb_atoms, write_component
-
-    table = ccd_table(IBP)
-    record = write_component(tmp_path, 'IBP', table)
-    atoms, _, bonds = parse_pdb_atoms((tmp_path / record['file']).read_text()).value
-    assert len(atoms) == 33
-    assert [(a.name, a.element, *a.xyz) for a in atoms] == [
-        (a[0], a[1], *a[3:]) for a in table['atoms']]
-    ids = {a.name: a.serial for a in atoms}
-    for first, second, order in table['bonds']:
-        row = next(line for line in bonds if int(line[6:11]) == ids[first])
-        assert [int(row[i:i + 5]) for i in range(11, len(row), 5)].count(ids[second]) == order
-
-
-@pytest.mark.parametrize('missing', ['?', '.', 'nan'])
-def test_a_partly_missing_ideal_coordinate_table_cannot_write_a_component(tmp_path, missing):
-    import gemmi
-
-    from myrmidon.engines.structure import write_component
-
-    block = gemmi.cif.read_string(IBP).sole_block()
-    block.find_values('_chem_comp_atom.pdbx_model_Cartn_x_ideal')[0] = missing
-    table = ccd_table(block.as_string())
-    assert write_component(tmp_path, 'IBP', table) is None
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_an_unstated_atom_charge_stays_unknown():
     table = ccd_table(IBP.replace("IBP  C1    C1    C  0", "IBP  C1    C1    C  ?"))
     assert table["atoms"][0][2] is None

@@ -307,7 +307,8 @@ def _build_with_terminus(ws_ctx, engine, start):
 def test_an_unavailable_terminus_stops_preparation(ws_ctx, engine):
     result, _ = _build_with_terminus(ws_ctx, engine, 'absent')
     assert not result.ok and result.failed_step == 'pdb2gmx'
-    assert any(f.id == 'BUILD_CHOICE_UNANSWERED' and 'Select start terminus' in f.message
+    assert any(f.id == 'BUILD_CHOICE_UNANSWERED'
+               and f.needs == ['termini', 'disulfides', 'merge_chains']
                for f in result.findings)
     assert not engine.calls
 
@@ -315,7 +316,9 @@ def test_an_unavailable_terminus_stops_preparation(ws_ctx, engine):
 def test_a_terminus_the_engine_did_not_apply_is_stated(ws_ctx, engine):
     result, replies = _build_with_terminus(ws_ctx, engine, 'NH2')
     assert replies == [(GMX / 'pdb2gmx_choices' / 'answers.txt').read_text()]
-    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and 'chain B start' in f.message
+    assert any(f.id == 'BUILD_CHOICE_NOT_APPLIED' and f.details == {
+        'kind': 'terminus', 'chain': 'B', 'segment': 1, 'side': 'start',
+        'requested': 'NH2', 'actual': 'NH3+'}
                for f in result.findings)
     assert result.failed_step == 'index'
 
