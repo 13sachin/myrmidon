@@ -320,7 +320,8 @@ def pdb_atom_line(serial: int, name: str, resname: str, chain: str, resseq: int,
             f"          {element if stated else '':>2s}")
 
 
-def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0
+def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0, *,
+                        end_after: set[tuple[str, int, str]] | None = None
                         ) -> tuple[list[PdbAtom], dict[str, list[str]]]:
     """The polymer with the heavy atoms its residues lack built in, and what was built per
     residue (``"A:LYS141"``), read from the atoms written. PDBFixer places each from the
@@ -335,7 +336,8 @@ def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0
     def key(res) -> tuple[str, int, str]:
         return (res.chain.id.strip(), int(res.id), res.insertionCode.strip())
 
-    fixer = PDBFixer(pdbfile=io.StringIO(pdb_records(polymer, [], {}, "REMARK")))
+    fixer = PDBFixer(pdbfile=io.StringIO(
+        pdb_records(polymer, [], {}, "REMARK", end_after=end_after)))
     fixer.missingResidues = {}
     fixer.findMissingAtoms()
     wanted = {key(r): {a.name for a in atoms} for r, atoms in fixer.missingAtoms.items()}
@@ -698,7 +700,8 @@ _MUTATION = re.compile(r"^(?P<chain>[^:\s]+):(?P<old>[A-Za-z]{3,4})(?P<num>-?\d+
                        r"(?P<icode>[A-Za-z]?)->(?P<new>[A-Za-z0-9]{3,4})$")
 
 
-def apply_mutations(polymer: list[PdbAtom], mutations: list[str]
+def apply_mutations(polymer: list[PdbAtom], mutations: list[str], *,
+                    end_after: set[tuple[str, int, str]] | None = None
                     ) -> tuple[list[PdbAtom], list[str], tuple[str, Finding] | None]:
     """The polymer with each residue identity change made: a protonation state of the
     residue's family is a rename (``A:HIS64->HIE``), any other residue a side chain PDBFixer
@@ -729,7 +732,7 @@ def apply_mutations(polymer: list[PdbAtom], mutations: list[str]
            else a for a in polymer]
     made = [f"{k[0]}:{names[k]}{k[1]}{k[2]}->{v} (renamed)" for k, v in renames.items()]
     if swaps:
-        out, unbuilt = _swap_side_chains(out, swaps)
+        out, unbuilt = _swap_side_chains(out, swaps, end_after=end_after)
         if unbuilt:
             listed = ", ".join(f"{k[0]}:{swaps[k][0]}{k[1]}{k[2]}->{swaps[k][1]}"
                                for k in unbuilt)
@@ -743,7 +746,8 @@ def apply_mutations(polymer: list[PdbAtom], mutations: list[str]
     return out, made, None
 
 
-def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]]
+def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]], *,
+                      end_after: set[tuple[str, int, str]] | None = None
                       ) -> tuple[list[PdbAtom], list[tuple]]:
     """PDBFixer's mutation of each residue named, its new side chain built and relaxed
     against the rest held fixed, every other residue as given; and the residues named that
@@ -753,7 +757,8 @@ def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]
     from openmm import unit
     from pdbfixer import PDBFixer
 
-    fixer = PDBFixer(pdbfile=io.StringIO(pdb_records(polymer, [], {}, "REMARK")))
+    fixer = PDBFixer(pdbfile=io.StringIO(
+        pdb_records(polymer, [], {}, "REMARK", end_after=end_after)))
     by_chain: dict[str, list[str]] = {}
     for (chain, num, _), (old, new) in swaps.items():
         by_chain.setdefault(chain, []).append(f"{old}-{num}-{new}")

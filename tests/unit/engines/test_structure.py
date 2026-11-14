@@ -1,9 +1,54 @@
 import json
+from pathlib import Path
 
 import pytest
 
 from myrmidon.engines.reading import Reading, Unread
 from myrmidon.engines.structure import PdbAtom, write_instances
+
+
+class _TopologyRead(Exception):
+    pass
+
+
+@pytest.fixture
+def modelling_input(monkeypatch):
+    import pdbfixer
+
+    from myrmidon.engines.structure import parse_pdb_atoms
+
+    path = Path(__file__).parents[2] / 'fixtures' / 'ligand' / '3htb_excerpt.pdb'
+    atoms, _, _ = parse_pdb_atoms(path.read_text()).value
+    polymer = [a for a in atoms if a.record == 'ATOM' and not a.altloc]
+    real = pdbfixer.PDBFixer
+    observed = []
+
+    def inspect(**kwargs):
+        fixer = real(**kwargs)
+        observed.extend((a.residue.id, b.residue.id) for a, b in fixer.topology.bonds()
+                        if a.residue != b.residue)
+        raise _TopologyRead
+
+    monkeypatch.setattr(pdbfixer, 'PDBFixer', inspect)
+    return polymer, observed
+
+
+def test_missing_atom_modelling_has_no_bond_across_a_requested_chain_end(modelling_input):
+    from myrmidon.engines.structure import build_missing_atoms
+
+    polymer, observed = modelling_input
+    with pytest.raises(_TopologyRead):
+        build_missing_atoms(polymer, end_after={('A', 2, '')})
+    assert observed == [('1', '2')]
+
+
+def test_mutation_modelling_has_no_bond_across_a_requested_chain_end(modelling_input):
+    from myrmidon.engines.structure import apply_mutations
+
+    polymer, observed = modelling_input
+    with pytest.raises(_TopologyRead):
+        apply_mutations(polymer, ['A:THR21->ALA'], end_after={('A', 2, '')})
+    assert observed == [('1', '2')]
 
 
 def _chain_atom(number, residue, record='ATOM', chain='A', icode='', serial=None):

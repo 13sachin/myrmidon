@@ -276,7 +276,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     polymer = [a.model_copy(update={"chain": chain_ids[a.chain]}) for a in polymer]
     try:
         polymer, mutated, refusal = apply_mutations(
-            polymer, [_relabel(m, chain_ids) for m in params.mutations])
+            polymer, [_relabel(m, chain_ids) for m in params.mutations], end_after=end_after)
     except ImportError:
         return refuse("PDBFixer is not installed", selection_finding(
             "STRUCTURE_PDBFIXER_MISSING", "building a mutated side chain needs PDBFixer "
@@ -295,7 +295,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     unbuilt = "build_missing_atoms is false"
     if params.build_missing_atoms:
         try:
-            polymer, built = build_missing_atoms(polymer)
+            polymer, built = build_missing_atoms(polymer, end_after=end_after)
             built = {_relabel(k, deposited): v for k, v in built.items()}
             unbuilt = "PDBFixer did not build them (no template, or not in the kept polymer)"
         except ImportError:

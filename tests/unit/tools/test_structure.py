@@ -63,6 +63,25 @@ def test_selection_reports_recorded_gaps_and_splits_only_on_request(ws_ctx, spli
     assert lines.count('TER') == (2 if split else 1)
 
 
+def test_gap_splitting_reaches_both_modelling_steps_with_default_atom_building(ws_ctx, monkeypatch):
+    observed = []
+
+    def mutate(polymer, mutations, *, end_after=None):
+        observed.append(('mutations', end_after))
+        return polymer, [], None
+
+    def build(polymer, *, end_after=None):
+        observed.append(('missing_atoms', end_after))
+        return polymer, {}
+
+    monkeypatch.setattr('myrmidon.tools.structure.apply_mutations', mutate)
+    monkeypatch.setattr('myrmidon.tools.structure.build_missing_atoms', build)
+    sel = _select(ws_ctx, structure=_deposit(ws_ctx, 'REMARK 465     SER A   3\n' + EXCERPT),
+                  chains=['A'], split_at_gaps=True, mutations=['A:THR21->ALA'])
+    assert sel.ok
+    assert observed == [('mutations', {('A', 2, '')}), ('missing_atoms', {('A', 2, '')})]
+
+
 def test_selection_names_a_discarded_internal_hetero_residue(ws_ctx):
     from myrmidon.engines.structure import PdbAtom
 
