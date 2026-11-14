@@ -80,6 +80,8 @@ class Lineage:
                 if renders:
                     self.rendered_at[out.path] = ev
         self._memo: dict[str, Node] = {}
+        self._visiting: set[str] = set()
+        self._cycles = 0
 
     @staticmethod
     def _submission(ev, by_id):
@@ -99,14 +101,29 @@ class Lineage:
             return Node(reached=True)
         if sha in self._memo:
             return self._memo[sha]
-        self._memo[sha] = Node()  # in progress
-        verdicts = [self._made_by(ev, system) for ev in self.writers.get(sha, ())]
+        if sha in self._visiting:
+            self._cycles += 1
+            return Node()
+        cycles = self._cycles
+        self._visiting.add(sha)
+        verdicts = []
+        try:
+            for ev in self.writers.get(sha, ()):
+                verdict = self._made_by(ev, system)
+                verdicts.append(verdict)
+                if verdict.ok and verdict.reached:
+                    break
+        finally:
+            self._visiting.remove(sha)
         good = [v for v in verdicts if v.ok]
         if good or not verdicts:
             found = Node(reached=any(v.reached for v in good))
         else:
             found = Node(ok=False, chain=((path, ""), *verdicts[-1].chain))
-        self._memo[sha] = found
+        # A walk cut short by an active ancestor is context-dependent. Another writer
+        # can ground that ancestor, so its descendants must be free to try it again.
+        if self._cycles == cycles:
+            self._memo[sha] = found
         return found
 
     def _made_by(self, ev, system: set[str]) -> Node:

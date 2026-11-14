@@ -47,6 +47,33 @@ def test_the_walk_is_linear_in_a_chain_of_restarts():
     assert (verdict.ok, verdict.reached, len(lin._memo) <= 120) == (True, True, True)
 
 
+def _rewritten_index(sources):
+    edges = [*(('index', source) for source in sources),
+             ('trajectory', 'index'), ('snapshot', 'trajectory')]
+    events = [NS(event_id=f'e{n}', tool='t', ok=True, kind='call', knowledge_refs=[],
+                 inputs=[NS(path=source, role='identity', sha256=source)],
+                 outputs=[NS(path=target, sha256=target)])
+              for n, (target, source) in enumerate(edges)]
+    return Lineage(NS(ledger=NS(events=lambda: iter(events))),
+                   lambda tool, role: role, identity={'identity'}, parameters=set())
+
+
+@pytest.mark.parametrize('sources', [('system', 'snapshot'), ('snapshot', 'system')])
+@pytest.mark.parametrize('first', ['index', 'trajectory', 'snapshot'])
+def test_a_rewritten_index_keeps_its_grounded_descendants(sources, first):
+    lin = _rewritten_index(sources)
+    lin.fits(first, first, 'identity', {'system'})
+    verdict = lin.fits('snapshot', 'snapshot', 'identity', {'system'})
+    assert (verdict.ok, verdict.reached) == (True, True)
+
+
+@pytest.mark.parametrize('sources', [('snapshot',), ('foreign', 'snapshot')])
+def test_a_cycle_without_a_system_producer_cannot_establish_identity(sources):
+    lin = _rewritten_index(sources)
+    verdict = lin.fits('snapshot', 'snapshot', 'identity', {'system'})
+    assert not verdict.ok
+
+
 def _run(ok: bool, refs: list[str]) -> Lineage:
     def ev(eid, tool, inputs, outputs, ok=True, refs=()):
         return NS(event_id=eid, tool=tool, ok=ok, kind="call", knowledge_refs=list(refs),
