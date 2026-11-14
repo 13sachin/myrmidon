@@ -266,6 +266,8 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     manifest = mandate_manifest(ctx, mandate)
     named = {n for d in mandate.deliverables
              for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n}
+    named.update(n for s in mandate.method.stages if s.qm_region
+                 for n in s.qm_region.components)
     sides = {n: mandate_selection(ctx, mandate, n, manifest) for n in named}
     paces, pace_findings = study_paces(ws)
     count_read = atom_count(ws.resolve(structure.path)) if structure else Reading(None)

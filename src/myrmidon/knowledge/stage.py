@@ -45,6 +45,7 @@ from myrmidon.core.mandate import (
     locks_on,
     restraint_key,
 )
+from myrmidon.core.manifest import ResolvedSelection
 from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
 from myrmidon.engines.registry import adapter_running
@@ -966,7 +967,8 @@ def plausible_s_per_step(compute, qm_atoms: int | None, cutoff_ry: float | None,
     return seconds, (f"unmeasured here: {seconds:.3g} s/step, scaled from {ref.s_per_step:g} "
                      f"s/step on {ref.qm_atoms} QM atoms at {ref.cutoff_ry:g} Ry and "
                      f"{ref.cores} cores (compute.plausible_s_per_step) to {atoms} QM atoms at "
-                     f"{cutoff:g} Ry and {cores} cores; re-priced once a step is measured")
+                     f"{cutoff:g} Ry and {cores} cores; scaling exponents are unmeasured; "
+                     "re-priced once a step is measured")
 
 
 def measured_s_per_step(paces: list[Pace], qm_atoms: int | None, cutoff_ry: float | None,
@@ -1186,10 +1188,17 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                      if k in forms and forms[k].depends()]
             lines.append(f"{template.id}: " + (", ".join(shown) or "nothing of the stage's")
                          + (f"; set at render: {', '.join(later)}" if later else ""))
-        qm_atoms = facts.get("qm_atoms")
+        qm_fact = facts.get("qm_atoms")
+        qm_atoms = int(qm_fact.value) if qm_fact else None
+        references = stage.qm_region.components if stage.qm_region else []
+        selected = [(sides or {}).get(n) for n in references]
+        if selected and manifest is not None and all(
+                isinstance(s, ResolvedSelection) and s.manifest == manifest.digest
+                for s in selected):
+            qm_atoms = len({a for s in selected for a in s.atoms()})
         price = price_stage(mandate, stage, templates=templates, methods=methods, atoms=atoms,
                             paces=paces, compute=compute,
-                            qm_atoms=int(qm_atoms.value) if qm_atoms else None)
+                            qm_atoms=qm_atoms)
         out.prices[stage.name] = price
         out.priced[stage.name] = (f"{price.core_h:g} core-h ({price.walltime_min} min): "
                                   if price.core_h is not None else "") + price.basis

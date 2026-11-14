@@ -749,3 +749,10 @@ def test_a_preparation_comment_can_also_cite_loaded_knowledge(included):
     prepared = _derived(included)
     assert len(prepared) == 1
     assert any(r.ref == "method:amber@v1" for r in prepared[0].references)
+
+
+def test_the_first_mandate_prices_the_selected_region_before_partitioning(study):
+    obs = _write(study, **QMMM_WRITE, decisions_yours=[])
+    assert obs.ok, obs.summary
+    assert "to 2 QM atoms" in obs.stage_prices["hot"]["basis"]
+    assert "exponents are unmeasured" in obs.stage_prices["hot"]["basis"]

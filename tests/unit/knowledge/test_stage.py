@@ -691,3 +691,26 @@ def test_a_mandate_cutoff_keeps_no_validation_claim_from_the_default():
     assert compiled.values["&SYSTEM/CUTOFF"] == 85
     assert compiled.evidence["&SYSTEM/CUTOFF"].source is None
     assert compiled.evidence["&SYSTEM/CUTOFF"].validated_on == "not stated"
+
+
+def test_an_unpartitioned_region_is_priced_on_its_atoms_in_the_manifest():
+    from myrmidon.core.manifest import Component, Manifest
+
+    manifest = Manifest(n_atoms=18, components=[Component(
+        id="region", molecule="solute", kind="ligand", index=1, start=1, atoms_per_copy=18)])
+    selection = ResolvedSelection(manifest=manifest.digest, reference="region", spans=[(1, 18)])
+    mandate = Mandate.model_validate({"question": "q", "system": QMMM, "method": {"stages": [
+        _qmmm_stage(qm_region={"components": ["region", "overlap"], "charge": 0})]}})
+    methods = methods_for(mandate, MethodStore.builtin())
+    templates = TemplateStore.builtin()
+    compute = ComputeDefaults()
+    compiled = compile_mandate(mandate, templates=templates, methods=methods, facts={},
+                               atoms=18, paces=[], compute=compute, manifest=manifest,
+                               sides={"region": selection, "overlap": selection.model_copy(
+                                   update={"reference": "overlap", "spans": [(1, 4)]})})
+    price = compiled.prices["prod"]
+    expected = price_stage(mandate, mandate.method.stage("prod"), templates=templates,
+                           methods=methods, atoms=18, paces=[], compute=compute, qm_atoms=18)
+    assert price == expected
+    assert "to 18 QM atoms" in price.basis
+    assert "exponents are unmeasured" in price.basis
