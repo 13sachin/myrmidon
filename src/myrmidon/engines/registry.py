@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
+from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
@@ -268,7 +269,7 @@ class EngineAdapter:
     partition_kinds: tuple[str, ...] = ()
     #: (ctx, mandate, stage, structure, topology, component resolver) -> call parameters;
     #: None when an earlier partition still holds or the stage needs none
-    prepare_partition: Callable[..., dict | None] | None = None
+    prepare_partition: Callable[..., tuple[dict, list[ArtifactRef]] | None] | None = None
     #: (system index or None, partition index, output path) -> the derived stage index
     stage_index: Callable[..., Path] | None = None
     #: (regime, system facts) -> requirements this engine cannot execute without

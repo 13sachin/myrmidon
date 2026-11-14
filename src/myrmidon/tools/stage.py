@@ -95,16 +95,19 @@ def _prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -
 
 
 def _partition(ctx: ToolContext, mandate, stage, structure: str | None,
-               topology: str | None) -> Observation | None:
+               topology: str | None) -> tuple[Observation | None, list[ArtifactRef]]:
     """Call the partitioning tool when its adapter says this stage needs a new partition."""
     engine = adapter_with("prepare_partition")
     if engine is None:
-        return None
+        return None, []
     topology = topology or system_file(ctx, mandate, "topology", stage.name)
     call = engine.prepare_partition(
         ctx, mandate, stage, structure, topology,
         lambda names: region_selections(ctx, topology, structure, names)[0])
-    return REGISTRY.call(engine.partition_tool, ctx, call) if call is not None else None
+    if call is None:
+        return None, []
+    params, artifacts = call
+    return REGISTRY.call(engine.partition_tool, ctx, params), artifacts
 
 
 def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) -> Observation:
@@ -146,16 +149,16 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         facts = system_facts({"structure": resolve_in_ws(ctx, structure)})
         precheck(ctx, [*facts.findings("system"),
                        *system_requirements(stage.regime, facts.value)])
-    partitioned = _partition(ctx, mandate, stage, structure, topology)
+    partitioned, partition_artifacts = _partition(ctx, mandate, stage, structure, topology)
     if partitioned is not None and not partitioned.ok:
         return _refused(f"stage {stage.name}'s QM region could not be partitioned: "
                         + partitioned.summary,
                         partitioned.error.code if partitioned.error else "QM_PARTITION_FAILED",
-                        partitioned.findings)
+                        partitioned.findings, artifacts=partition_artifacts)
     stopping = _prepare_findings(ctx, mandate, stage, structure)
     if stopping:
         return _refused(stopping[0].message, stopping[0].id, stopping,
-                        stopping[0].suggestion or "")
+                        stopping[0].suggestion or "", artifacts=partition_artifacts)
     index = params.index or system_file(ctx, mandate, "index", stage.name)
     stage_dir = ctx.workspace.stage(stage.name)
     derived_index = None
@@ -171,7 +174,8 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                 resolve_in_ws(ctx, index) if index else None,
                 resolve_in_ws(ctx, region_index), fresh_path(stage_dir / "index.ndx"))
         except ValueError as exc:
-            return _refused(str(exc), "QM_INDEX_GROUP_UNRESOLVED", [])
+            return _refused(str(exc), "QM_INDEX_GROUP_UNRESOLVED", [],
+                            artifacts=partition_artifacts)
         index_sources = [ArtifactRef.from_path(p, "index", root=ctx.workspace.root)
                          for p in dict.fromkeys(sources)]
         index = ctx.workspace.relpath(derived_index)
@@ -190,7 +194,8 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         if not rendered.ok:
             return _refused(rendered.summary, rendered.error.code if rendered.error
                             else "STAGE_RENDER_FAILED", findings,
-                            rendered.error.hint if rendered.error else "", files=prepared)
+                            rendered.error.hint if rendered.error else "", files=prepared,
+                            artifacts=partition_artifacts)
         kind = rendered_files()[template.renders][0]
         prepared[kind] = ctx.workspace.relpath(output)
         values[kind] = rendered.values
@@ -199,14 +204,17 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     if broken:
         return _refused(f"{broken[0].id}: {broken[0].message} ({broken[0].detail})",
                         broken[0].id, [Precondition(id=r.id, message=f"{r.message} ({r.detail})")
-                                       for r in broken], files=prepared)
+                                       for r in broken], files=prepared,
+                        artifacts=partition_artifacts)
     held, compiled_on, refusal = _held_system(ctx, mandate, stage, params, stage_dir, topology)
     findings += held.get("findings", []) if held else []
     if refusal is not None:
+        refusal.artifacts += partition_artifacts
         return refusal
     obs = _with_run_input(ctx, params, stage, stage_dir, templates, prepared, findings,
                           {"structure": structure, "topology": compiled_on, "index": index,
                            "restraint_reference": params.restraint_reference}, later, held)
+    obs.artifacts += partition_artifacts
     if held and held.get("generated") and obs.ok:  # made here, from the system's topology
         root = ctx.workspace.root
         topology, *rows = held["generated"]

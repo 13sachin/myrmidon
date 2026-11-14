@@ -46,8 +46,8 @@ declare_identity("qm_selection", replaced_by=PARTITION_TOOL)
 
 
 def prepare_partition(ctx, mandate, stage, structure: str | None, topology: str | None,
-                      resolve_components) -> dict | None:
-    """The partition call a stage needs, or None when its existing selection still holds.
+                      resolve_components) -> tuple[dict, list[ArtifactRef]] | None:
+    """The partition call and files prepared for it, or None when its selection still holds.
 
     resolve_components reads names against the study's pinned selections and manifest;
     the engine compares their commands and the input hashes to its previous partition.
@@ -84,11 +84,13 @@ def prepare_partition(ctx, mandate, stage, structure: str | None, topology: str 
     call = {"topology": topology, "coords": structure,
             "components": region.model_dump(mode="json")["components"],
             "stage": stage.name, **({"padding_nm": padding} if padding else {})}
+    artifacts = []
     if table:
         path = fresh_path(ws.stage(stage.name) / "pp_info.dat")
         path.write_text(table)
         call["pp_info"] = ws.relpath(path)
-    return call
+        artifacts.append(ArtifactRef.from_path(path, "pp_info", root=ws.root))
+    return call, artifacts
 
 
 def region_settings(mandate, stage) -> tuple[float | None, str]:

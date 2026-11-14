@@ -1073,7 +1073,7 @@ def test_a_coupled_stage_is_partitioned_by_the_tool_its_adapter_names(ws_ctx, mo
 
     def prepare(ctx, held, at, structure, topology, resolve_components):
         requests.append((ctx, held, at, structure, topology))
-        return {"stage": at.name, "input": structure}
+        return {"stage": at.name, "input": structure}, []
 
     owner = EngineAdapter(name="another", partition_tool="other_partition",
                           prepare_partition=prepare)
@@ -1082,7 +1082,7 @@ def test_a_coupled_stage_is_partitioned_by_the_tool_its_adapter_names(ws_ctx, mo
         calls.append((name, ctx, params))
         return expected
     monkeypatch.setattr(REGISTRY, "call", call)
-    assert preparation._partition(ws_ctx, mandate, stage, "coords", "top") is expected
+    assert preparation._partition(ws_ctx, mandate, stage, "coords", "top") == (expected, [])
     assert requests == [(ws_ctx, mandate, stage, "coords", "top")]
     assert calls == [("other_partition", ws_ctx, {"stage": "run", "input": "coords"})]
 
@@ -1098,3 +1098,17 @@ def test_a_stage_with_no_partitioning_engine_is_prepared_without_one(
     prepared = _prepared(ws_ctx, complex_system, "none", stage="production")
     assert prepared.ok
     assert not [event for event in ws_ctx.workspace.ledger.events() if event.tool == "qm_region"]
+
+
+def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
+    from tests.conftest import prepqm_answers
+
+    call, _ = _study_before_selecting(ws_ctx, [
+        _qmmm("first", qm_region={"components": ["solute"]})])
+    REGISTRY.call("mandate_write", ws_ctx, call)
+    prepqm_answers(ws_ctx.process, "ids")
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
+    partition = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region")
+    table = next(i for i in partition.inputs if i.path.endswith("pp_info.dat"))
+    event = ws_ctx.workspace.ledger.get(prepared.provenance_id)
+    assert table.sha256 in {a.sha256 for a in event.outputs}
