@@ -273,6 +273,16 @@ def render_observation(obs: Observation) -> str:
     of the engine, what it was checked for, what it refuses to assume, what it made."""
     lines = [obs.summary.rstrip()]
     values = parsed_values(obs)
+    if obs.study is not None:
+        lines.append(f'study: {obs.study}')
+    if obs.changed:
+        lines.append('changed: ' + json.dumps(
+            [change.model_dump(mode='json') for change in obs.changed], ensure_ascii=False))
+    if obs.freshness is not None:
+        lines.append('freshness: ' + obs.freshness.model_dump_json())
+    position = values.pop('study_position', None)
+    if position is not None:
+        lines.append('study_position: ' + json.dumps(position, ensure_ascii=False))
     if values:
         lines.append("parsed:")
         width = max(len(name) for name in values)

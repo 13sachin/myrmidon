@@ -167,9 +167,10 @@ def _approve(args: str = "", session_id: str = "", **_kwargs) -> str:
 
 def register(ctx):
     """Wire the gate, the look and the views into this Hermes session."""
-    #: the sessions already looked at: a bound, because the plugin lives as long as the
-    #: gateway and a session that comes back after the bound only gets a second look
-    looked: deque[str] = deque(maxlen=64)
+    #: A hook retry in one user turn must not poll again. Older clients without turn IDs
+    #: retain their first-session look; current clients also reconcile resumed turns.
+    looked: deque[tuple[str, str]] = deque(maxlen=64)
+    snapshots: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
     def gate(tool_name: str = "", args: dict | None = None, **_kwargs):
         """The approval is the person's: no shell line the model writes can stand in for
@@ -183,11 +184,12 @@ def register(ctx):
                         "message": f"a shell command is not the researcher's yes. {TERMINAL_VERB}"}
         return None
 
-    def look(session_id: str = "", is_first_turn: bool = False, **_kwargs):
+    def look(session_id: str = "", is_first_turn: bool = False, turn_id: str = "", **_kwargs):
         """`study open`: what ended while nobody watched, what waits, where the study stands."""
-        if not is_first_turn or session_id in looked:
+        key = (session_id, turn_id or 'first')
+        if (not turn_id and not is_first_turn) or key in looked:
             return None
-        looked.append(session_id)
+        looked.append(key)
         entry = server_entry()
         if entry is None:
             return None
@@ -195,6 +197,25 @@ def register(ctx):
         text = stdout.strip()
         if code != 0 or not text:
             return None
+        detail = next((line for line in text.splitlines()
+                       if line.startswith('study_position: ')), '')
+        workspace = re.search(r'^  workspace\s+(.+)$', text, re.MULTILINE)
+        if detail and workspace and 'STATUS_UPDATE_FAILED' not in text:
+            path = str(Path(workspace.group(1)) / 'STATUS.md')
+            snapshot = (path, detail)
+            try:
+                available = Path(path).is_file()
+            except OSError:
+                available = False
+            if available and snapshots.get(session_id) == snapshot:
+                text = text.replace(detail, 'study_position: unchanged; full evidence: '
+                                    + json.dumps(path), 1)
+            snapshots[session_id] = snapshot
+            snapshots.move_to_end(session_id)
+            while len(snapshots) > 64:
+                snapshots.popitem(last=False)
+        else:
+            snapshots.pop(session_id, None)
         return {"context": "Where the study stands, as the harness sees it before this "
                            f"turn:\n{text}"}
 

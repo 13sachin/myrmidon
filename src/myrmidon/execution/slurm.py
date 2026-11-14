@@ -249,12 +249,20 @@ class SlurmBackend(ExecutionBackend):
             raise MyrmidonError(f"could not parse sbatch output: {proc.stdout[:200]!r}")
         return job_id
 
-    def poll(self, handle: str, spec: JobSpec) -> JobStatus:
+    def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
+        deadline = time.monotonic() + timeout
+
+        def remaining():
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise TimeoutError('scheduler refresh deadline expired')
+            return seconds
+
         squeue = subprocess.run(  # noqa: S603
             [self.squeue, "-j", handle, "-h", "-o", "%T"],
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=remaining(),
         )
         queued = squeue_status(squeue.stdout) if squeue.returncode == 0 else None
         if queued is not None:
@@ -264,8 +272,13 @@ class SlurmBackend(ExecutionBackend):
             [self.sacct, "-j", handle, "-n", "-X", "-P", "-o", "State,ExitCode"],
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=remaining(),
         )
+        if sacct.returncode != 0:
+            raise MyrmidonError(
+                f'scheduler refresh failed: sacct exit {sacct.returncode}: '
+                f'{sacct.stderr.strip() or sacct.stdout.strip()}; '
+                f'squeue exit {squeue.returncode}: {squeue.stderr.strip()}')
         ended = sacct_status(sacct.stdout)
         if ended is not None:
             return ended

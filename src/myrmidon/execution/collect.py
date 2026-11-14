@@ -3,6 +3,7 @@ registered by the module whose tool submits that kind."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 
 from myrmidon.core.observation import Observation, RunProgress
@@ -64,10 +65,18 @@ def pending_lines(ctx: ToolContext) -> list[str]:
     artifacts, and never this look.
     """
     lines: list[str] = []
-    for record in open_jobstore(ctx.workspace).list():
+    deadline = time.monotonic() + 20.0
+    store = open_jobstore(ctx.workspace)
+    for record in store.list():
         if record.state.terminal and record.meta.get("collected"):
             continue
-        _, state, _, _ = refresh(ctx, record.job_id)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 and not record.state.terminal:
+            store.set_meta(record.job_id, refresh_status='not_refreshed')
+            lines.append(f'{record.job_id} last known {record.state.value}; '
+                         'not refreshed: session refresh budget exhausted')
+            continue
+        record, state, _, _ = refresh(ctx, record.job_id, timeout=remaining)
         what = f" ({record.label})" if record.label else ""
         if state.terminal:
             lines.append(
@@ -76,6 +85,8 @@ def pending_lines(ctx: ToolContext) -> list[str]:
             )
             continue
         bits = [f"{record.job_id} {state.value}{what}"]
+        if record.meta.get('refresh_status') == 'failed':
+            bits.append(f"last known; refresh failed: {record.meta.get('refresh_error')}")
         _, line = run_progress(record)
         if line:
             bits.append(line)

@@ -143,7 +143,7 @@ class SimulatedBackend(ExecutionBackend):
             return JobState.CANCELLED
         return None
 
-    def poll(self, handle: str, spec: JobSpec) -> JobStatus:
+    def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
         state = self._read(handle, spec)
         if not state:  # a job this backend never booked: no scheduler here holds it
             return JobStatus(state=JobState.UNKNOWN, detail="no simulated job by this handle")

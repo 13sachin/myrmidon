@@ -8,8 +8,8 @@
  *   in the chat, and their yes runs `myrmidon approve` as them; a shell spelling of the
  *   same act is blocked. Without a UI (`pi -p`) it fails closed and names the terminal
  *   verb;
- * - the look at the start of a session: where the study stands, as context for the first
- *   run, and the study's one-line state in the footer;
+ * - the look before each user turn: where the study stands, as model context, and the
+ *   study's one-line state in the footer;
  * - the views: /status, /plan, /inbox, /approve, /answer;
  * - the provider: every endpoint in endpoints.toml, registered at load, the key read from
  *   the secrets file by a command, never written anywhere.
@@ -211,7 +211,7 @@ function mandateReady(content: { type: string; text?: string }[], raw?: unknown)
 // ---------------------------------------------------------------- the extension
 
 export default function (pi: ExtensionAPI) {
-  let looked = false;
+  let snapshot: { path: string; detail: string } | undefined;
   // a ready mandate the researcher has yet to be asked about, once the model's turn ends;
   // and whether the approval dialog is open now, so /approve does not open a second
   let approvalDue = false;
@@ -271,27 +271,36 @@ export default function (pi: ExtensionAPI) {
     pi.sendMessage({ customType: `${SERVER}.${command[0]}`, content: text, display: true });
   };
 
-  // -- the session: the footer at start, the look at the first run
+  // -- the session: the footer at start, reconciliation at each user turn boundary
   pi.on("session_start", async (_event, ctx) => {
-    looked = false;
+    snapshot = undefined;
     approvalDue = false;
     refreshStatus(ctx, true);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.messageType !== "user") return undefined;
-    if (looked) return undefined;
-    looked = true;
     const entry = serverEntry(ctx.cwd);
     if (!entry) return undefined;
     // `study open`: what ended while nobody watched, what waits, where the study stands
     const out = run(cli(entry, ["study", "open"]), ctx.cwd, 60_000);
-    const text = out.stdout.trim();
+    let text = out.stdout.trim();
     if (!text) return undefined;
+    const detail = text.split("\n").find((line) => line.startsWith("study_position: "));
+    const workspace = text.match(/^  workspace\s+(.+)$/m)?.[1];
+    if (out.status === 0 && detail && workspace && !text.includes("STATUS_UPDATE_FAILED")) {
+      const path = join(workspace, "STATUS.md");
+      if (snapshot?.path === path && snapshot.detail === detail && existsSync(path)) {
+        text = text.replace(detail, `study_position: unchanged; full evidence: ${JSON.stringify(path)}`);
+      }
+      snapshot = { path, detail };
+    } else {
+      snapshot = undefined;
+    }
     return {
       message: {
         customType: `${SERVER}.study`,
-        content: `Where the study stands, as the harness sees it before this session:\n${text}`,
+        content: `Where the study stands, as the harness sees it before this turn:\n${text}`,
         display: true,
       },
     };

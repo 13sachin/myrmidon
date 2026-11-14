@@ -125,7 +125,7 @@ class LocalBackend(ExecutionBackend):
         proc.wait()  # outer sh exits as soon as the job is backgrounded
         return handle
 
-    def poll(self, handle: str, spec: JobSpec) -> JobStatus:
+    def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
         run_dir = self._run_dir(spec, handle)
         exit_file = run_dir / ".exit"
         if exit_file.exists():

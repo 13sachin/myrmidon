@@ -19,6 +19,54 @@ from myrmidon.execution.slurm import (
 SLURM = Path(__file__).parents[2] / "fixtures" / "slurm"
 
 
+def test_poll_passes_only_remaining_time_to_accounting(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.execution import slurm
+
+    clock = iter([100.0, 100.0, 103.0])
+    monkeypatch.setattr(slurm.time, 'monotonic', lambda: next(clock))
+    timeouts = []
+    def command(argv, **kwargs):
+        timeouts.append(kwargs['timeout'])
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(slurm.subprocess, 'run', command)
+    backend = SlurmBackend(SlurmDefaults())
+    result = backend.poll('42', JobSpec(argv=['engine'], cwd=tmp_path), timeout=5)
+    assert result.state == JobState.UNKNOWN
+    assert timeouts == [5, 2]
+
+
+def test_poll_does_not_start_accounting_after_deadline(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.execution import slurm
+
+    clock = iter([100.0, 100.0, 106.0])
+    monkeypatch.setattr(slurm.time, 'monotonic', lambda: next(clock))
+    calls = []
+    def command(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(slurm.subprocess, 'run', command)
+    with pytest.raises(TimeoutError):
+        SlurmBackend(SlurmDefaults()).poll(
+            '42', JobSpec(argv=['engine'], cwd=tmp_path), timeout=5)
+    assert len(calls) == 1
+
+
+def test_failed_scheduler_commands_are_not_an_unknown_job_observation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.errors import MyrmidonError
+    from myrmidon.execution import slurm
+
+    monkeypatch.setattr(slurm.subprocess, 'run', lambda *args, **kwargs:
+                        SimpleNamespace(returncode=1, stdout='', stderr='connection refused'))
+    with pytest.raises(MyrmidonError, match='connection refused'):
+        SlurmBackend(SlurmDefaults()).poll('42', JobSpec(argv=['engine'], cwd=tmp_path))
+
+
 def test_the_job_id_is_read_from_what_sbatch_says():
     assert submitted_job_id((SLURM / "sbatch_submitted.txt").read_text()) == "15832962"
 

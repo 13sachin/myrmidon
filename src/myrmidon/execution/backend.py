@@ -104,8 +104,8 @@ class ExecutionBackend(ABC):
         """Start the job and return a backend handle immediately."""
 
     @abstractmethod
-    def poll(self, handle: str, spec: JobSpec) -> JobStatus:
-        """Cheap, idempotent state check."""
+    def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
+        """Cheap state check; external processes must finish within timeout seconds."""
 
     @abstractmethod
     def cancel(self, handle: str, spec: JobSpec) -> None:

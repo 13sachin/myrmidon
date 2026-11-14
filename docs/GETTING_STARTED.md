@@ -167,6 +167,21 @@ by hand. **Hermes support is in testing**: its plugin approves in the chat (`/ap
 then `/approve yes`), but launching it on an open model through `myrmidon --model` is not
 yet verified, so use Pi for open models.
 
+Pi and Hermes reconcile the active study before each user turn, including a resumed
+conversation. This look has a shared 20-second job-refresh budget and does not collect
+outputs or submit jobs. Completed jobs remain uncollected until `job_status` collects them.
+The delivered context includes the recorded position and observation times; a refresh
+failure keeps the last-known state and names the failure. Hermes versions without a
+user-turn identifier support only the initial-session look.
+On later turns, identical position details are replaced by the exact path to the active
+study's `STATUS.md`; current freshness and failures remain inline. Changed details, a
+missing status file, or a failed status update keep the full snapshot.
+
+Neither plugin wakes an idle client when a job changes. Observed transitions appear in
+tool results or at the next user turn; the footer alone is not model context. Hook tests
+verify the injected context and tool serialization, but do not establish the final model
+request after a client's later transport or compaction. That boundary remains unverified.
+
 ## Cluster notes
 
 - `setup` reads each partition's node size and billing from the scheduler, so a job is

@@ -41,6 +41,12 @@ A study is a directory:
 
 The manifest is one JSON object. Fields: `format`, `name`, `description`, `created`, `origin`.
 
+The job store's optional `meta` fields `observed_at` and `last_refresh_attempt_at` are UTC
+ISO-8601 times. `refresh_status` is `observed`, `failed` or `not_refreshed`; an older record
+without this field is displayed as `legacy_unknown`. A failed refresh retains the last
+successful state and observation time, with `refresh_error` describing the failed attempt.
+A successful poll clears that error. Rendering a view never updates an observation time.
+
 - `format`: 2.
 - `created`: ISO 8601, UTC, to the second.
 - `origin`: the project directory that made the study; absent when none did.

@@ -3,7 +3,9 @@ scheduler goes through."""
 
 from __future__ import annotations
 
+import subprocess
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -12,6 +14,7 @@ from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.mandate import Spend
 from myrmidon.core.provenance import CALL_INPUTS
 from myrmidon.core.tool import ToolContext
+from myrmidon.errors import MyrmidonError
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.backend import JobSpec, JobState
 from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobRecord, JobStore, open_jobstore
@@ -80,18 +83,29 @@ def booked_on(backend, record: JobRecord):
     return backend
 
 
-def refresh(ctx: ToolContext, job_id: str) -> tuple[JobRecord, JobState, int | None, bool]:
+def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
+            ) -> tuple[JobRecord, JobState, int | None, bool]:
     """(record, state, exit_code, changed) after one poll; ``changed`` is True when the
     poll moved the stored state, i.e. something actually happened."""
     store = open_jobstore(ctx.workspace)
     record = store.get(job_id)
     if record.state.terminal:
         return record, record.state, record.exit_code, False
-    status = booked_on(ctx.backend, record).poll(record.handle, record.spec)
+    attempted = datetime.now(UTC).isoformat()
+    try:
+        backend = booked_on(ctx.backend, record)
+        status = backend.poll(record.handle, record.spec, **(
+            {'timeout': timeout} if timeout is not None else {}))
+    except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
+        store.set_meta(job_id, last_refresh_attempt_at=attempted,
+                       refresh_status='failed', refresh_error=f'{type(exc).__name__}: {exc}')
+        return store.get(job_id), record.state, record.exit_code, False
     changed = status.state != record.state
     if changed:
         store.update(job_id, status.state, status.exit_code)
-    return record, status.state, status.exit_code, changed
+    store.set_meta(job_id, observed_at=datetime.now(UTC).isoformat(),
+                   last_refresh_attempt_at=attempted, refresh_status='observed', refresh_error=None)
+    return store.get(job_id), status.state, status.exit_code, changed
 
 
 def billed_core_h(store: JobStore, record: JobRecord, backend,

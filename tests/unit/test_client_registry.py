@@ -218,3 +218,83 @@ def test_approve_yes_is_bound_to_the_digest_shown_in_that_session(hermes_home, m
     assert "Read it first" in approve("yes", session_id="s2")  # s1's look is not s2's
     assert "Approved" in approve("yes", session_id="s1")
     assert recorded and "b" * 64 in recorded[0]
+
+
+def test_hermes_refreshes_each_user_turn_once_including_resumed_sessions(hermes_home, monkeypatch):
+    install.install_hermes_plugin()
+    module = _load_installed_plugin(hermes_home / 'plugins' / 'myrmidon')
+    answers = iter(['job RUNNING observed at T1', 'job COMPLETED not collected observed at T2'])
+    calls = []
+    def run(argv, cwd, timeout=120, env=None):
+        calls.append(argv)
+        return 0, next(answers), ''
+    monkeypatch.setattr(module, 'run', run)
+    ctx = _Ctx()
+    module.register(ctx)
+    look = ctx.hooks['pre_llm_call']
+    first = look(session_id='resumed', turn_id='turn-1', is_first_turn=False)
+    assert 'RUNNING observed at T1' in first['context']
+    assert look(session_id='resumed', turn_id='turn-1', is_first_turn=False) is None
+    second = look(session_id='resumed', turn_id='turn-2', is_first_turn=False)
+    assert 'COMPLETED not collected observed at T2' in second['context']
+    assert len(calls) == 2
+
+
+def test_hermes_references_unchanged_details_but_keeps_current_freshness(
+        hermes_home, monkeypatch, tmp_path):
+    install.install_hermes_plugin()
+    module = _load_installed_plugin(hermes_home / 'plugins' / 'myrmidon')
+    study = tmp_path / 'study with spaces'
+    study.mkdir()
+    (study / 'STATUS.md').write_text('full recorded evidence')
+    detail = 'study_position: {"source_event":"ev-build","files":["system.gro"]}'
+    answer = [f'study: built\nfreshness: T1\n{detail}\nparsed:\n  workspace  {study}']
+    monkeypatch.setattr(module, 'run', lambda *args, **kwargs: (0, answer[0], ''))
+    ctx = _Ctx()
+    module.register(ctx)
+    look = ctx.hooks['pre_llm_call']
+    assert detail in look(session_id='s', turn_id='1')['context']
+    answer[0] = answer[0].replace('T1', 'T2 failed refresh')
+    second = look(session_id='s', turn_id='2')['context']
+    assert detail not in second
+    assert 'T2 failed refresh' in second and str(study / 'STATUS.md') in second
+    assert 'unchanged' in second
+    # A failed view write cannot support a replacement reference.
+    answer[0] += '\nfindings:\n  info STATUS_UPDATE_FAILED'
+    assert detail in look(session_id='s', turn_id='3')['context']
+    answer[0] = answer[0].replace('ev-build', 'ev-rebuild')
+    assert 'ev-rebuild' in look(session_id='s', turn_id='4')['context']
+
+
+def test_hermes_resume_reference_is_retrievable_through_the_study_reader(
+        hermes_home, monkeypatch, ws_ctx):
+    from tests.unit.orchestration.test_position import _built_system
+
+    from myrmidon.cli_call import render_observation
+    from myrmidon.core.tool import REGISTRY
+
+    event = _built_system(ws_ctx.workspace)
+    install.install_hermes_plugin()
+    module = _load_installed_plugin(hermes_home / 'plugins' / 'myrmidon')
+    responses = []
+    def run(*args, **kwargs):
+        obs = REGISTRY.call('study_open', ws_ctx, {})
+        responses.append(obs)
+        return 0, render_observation(obs), ''
+    monkeypatch.setattr(module, 'run', run)
+    ctx = _Ctx()
+    module.register(ctx)
+    look = ctx.hooks['pre_llm_call']
+    first = look(session_id='s', turn_id='1')['context']
+    second = look(session_id='s', turn_id='2')['context']
+    assert event.event_id in first
+    prefix = 'study_position: unchanged; full evidence: '
+    reference = next(line[len(prefix):] for line in second.splitlines()
+                     if line.startswith(prefix))
+    retrieved = REGISTRY.call('file_read', ws_ctx, {'path': json.loads(reference),
+                                                   'max_chars': 100_000})
+    assert retrieved.ok and event.event_id in retrieved.summary
+    for artifact in event.outputs:
+        assert artifact.path in retrieved.summary and artifact.sha256 in retrieved.summary
+    assert responses[-1].freshness.generated_at in second
+    assert responses[-1].freshness.last_event.event_id in second
