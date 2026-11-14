@@ -97,3 +97,22 @@ def test_the_combined_shipped_context_fits_the_compact_budget():
         assert method.id in card.compact()
         for name in method.parameters:
             assert name in card.compact()
+
+
+def test_approval_identifies_the_cutoff_source():
+    from myrmidon.knowledge.protocols import ProtocolStore
+
+    method = MethodStore.builtin().get("blyp_mt")
+    protocol = ProtocolStore.builtin().get("mimic_qmmm_solvated_solute")
+    card = method_context([method], protocol)
+    approval = "\n".join(card.approval_lines())
+    source = method.sources[method.parameters["cutoff_ry"].source]
+    assert source.locator in approval
+
+
+def test_approval_exposes_the_protocol_stage_basis():
+    from myrmidon.knowledge.protocols import ProtocolStore
+
+    protocol = ProtocolStore.builtin().get("mimic_qmmm_solvated_solute")
+    approval = "\n".join(method_context([], protocol).approval_lines())
+    assert protocol.stage_basis["production"].rationale in approval

@@ -79,6 +79,25 @@ class MethodContext(BaseModel):
         return "\n".join(lines)
 
 
+    def approval_lines(self) -> list[str]:
+        """The compact account plus identifiable citations and stage-length evidence."""
+        lines = self.compact().splitlines()
+        for method in self.methods:
+            cutoff = method.values.get("cutoff_ry")
+            if cutoff and cutoff.source:
+                source = cutoff.source
+                lines.append(f"{method.reference}#cutoff_ry: {source.text}"
+                             + (f" ({source.locator})" if source.locator else ""))
+        if self.protocol:
+            for stage, basis in self.protocol.stage_basis.items():
+                source = self.protocol.sources[basis.source] if basis.source is not None else None
+                citation = ((source.locator or source.text) if source
+                            else "no source; harness choice")
+                lines.append(f"{stage}: {basis.rationale or 'rationale not stated'}; "
+                             f"validated on: {basis.validated_on or 'not stated'}; {citation}")
+        return lines
+
+
 def region_elements(manifest: Manifest | None,
                     selections: Iterable[ResolvedSelection] | None) -> dict[str, int] | None:
     """The selected atoms' elements from the manifest; any unknown atom leaves the fit unknown."""

@@ -637,21 +637,29 @@ def test_the_poisson_solver_is_read_from_the_qm_method():
     assert "&SYSTEM/POISSON SOLVER TUCKERMAN" not in compiled.values
 
 
-def test_a_key_fed_by_a_method_resolves_with_the_methods_source():
+@pytest.fixture
+def coupled_compilation():
     templates = TemplateStore.builtin()
-    methods = methods_for(STRIDED, MethodStore.builtin())
-    compiled = compile_stage(STRIDED, "prod", templates.get("cpmd.dynamics"),
-                             templates=templates, methods=methods)
+    return compile_stage(STRIDED, "prod", templates.get("cpmd.dynamics"),
+                         templates=templates, methods=methods_for(STRIDED, MethodStore.builtin()))
+
+
+def test_a_key_fed_by_a_method_resolves_with_the_methods_source(coupled_compilation):
+    compiled = coupled_compilation
     basis = compiled.evidence["&SYSTEM/CUTOFF"]
-    method = methods.specs["qm"]
+    method = MethodStore.builtin().get("blyp_mt")
     cutoff = method.parameters["cutoff_ry"]
     assert compiled.origin["&SYSTEM/CUTOFF"] == f"method:{method.ref}"
     assert compiled.sources[basis.source] == method.sources[cutoff.source]
     assert basis.validated_on == cutoff.validated_on
+
+
+def test_an_inherited_constant_keeps_its_templates_evidence(coupled_compilation):
+    compiled = coupled_compilation
+    parent = TemplateStore.builtin().get("cpmd.mimic")
     constant = compiled.evidence["&CPMD/MIMIC"]
-    assert compiled.sources[constant.source] == templates.get("cpmd.mimic").sources[0]
+    assert compiled.sources[constant.source] == parent.sources[0]
     assert constant.validated_on == "not stated"
-    parent = templates.get("cpmd.mimic")
     assert compiled.origin["&CPMD/MIMIC"] == f"template:{parent.ref}"
 
 
@@ -667,7 +675,7 @@ def test_an_engine_override_does_not_inherit_the_defaults_validation():
     assert compiled.evidence["&SYSTEM/CUTOFF"].validated_on == "not stated"
 
 
-def test_template_validation_and_in_key_method_evidence_survive_rendering():
+def test_a_template_constant_keeps_its_validation_statement():
     templates = TemplateStore.builtin()
     template = templates.get("cpmd.dynamics")
     mandate = STRIDED.model_copy(deep=True)
@@ -676,6 +684,10 @@ def test_template_validation_and_in_key_method_evidence_survive_rendering():
                              methods=methods_for(mandate, MethodStore.builtin()))
     key = "&CPMD/CONVERGENCE ORBITALS"
     assert compiled.evidence[key].validated_on == template.parameters[key].validated_on
+
+
+def test_in_key_method_evidence_survives_rendering(coupled_compilation):
+    compiled = coupled_compilation
     solver = "&SYSTEM/POISSON SOLVER TUCKERMAN"
     assert compiled.evidence[solver].source is not None
     assert compiled.sources[compiled.evidence[solver].source].kind == "doi"

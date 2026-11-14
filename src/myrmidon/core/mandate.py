@@ -436,6 +436,7 @@ class Proposal(_Strict):
     its ``source`` is the basis the call was given and ``references`` what it rests on."""
 
     what: str
+    derived: bool | None = None  # the harness recomputes this proposal from the current mandate
     # what the proposal would fix, as a decision would lock it: stage fields by path, or
     # keys on a target
     locks: Locks = Field(default_factory=dict)
@@ -658,7 +659,7 @@ class Mandate(_Strict):
                           "reference_frame", "statistics"):
                 deliverable.pop(later, None)
         for decision in [*body["decisions"]["yours"], *body["decisions"]["proposed"]]:
-            for later in ("locks", "event", "references", "comments", "preparations"):
+            for later in ("locks", "event", "references", "comments", "preparations", "derived"):
                 decision.pop(later, None)
         body["system"].pop("subsystems", None)
         body["system"].pop("hamiltonian", None)

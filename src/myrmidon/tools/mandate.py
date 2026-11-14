@@ -522,12 +522,17 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
                  if fit.verdict == "incompatible" else [])
         if fit.verdict == "unknown":
             findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN", message=message))
-    mandate.system.hamiltonian.evidence = card.compact().splitlines()
+    mandate.system.hamiltonian.evidence = card.approval_lines()
+    derived = {p.target: p for p in mandate.decisions.proposed if p.derived}
+    mandate.decisions.proposed = [p for p in mandate.decisions.proposed if not p.derived]
     explicit = stated.hamiltonian
     for role, method in methods.specs.items():
-        if explicit is not None and getattr(explicit, role):
-            continue
         target = f"hamiltonian.{role}"
+        previous = derived.get(target)
+        same = previous is not None and any(
+            r.ref == f"method:{method.ref}" for r in previous.references if r.kind == "knowledge")
+        if explicit is not None and getattr(explicit, role) and not same:
+            continue
         if any(p.target == target for p in mandate.decisions.proposed):
             continue
         references = [Reference(kind="knowledge", ref=f"method:{method.ref}",
@@ -536,7 +541,7 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
             references.append(Reference(kind="knowledge", ref=card.protocol.reference,
                                         claim="the protocol selecting this method"))
         mandate.decisions.proposed.append(mandates.Proposal(
-            what=f"Compute {role} with {method.id}", target=target,
+            what=f"Compute {role} with {method.id}", target=target, derived=True,
             source="the published protocol or the topology's force field",
             references=references))
     resolver = _knowledge_resolver(ctx)
@@ -846,6 +851,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     obs.facts = [read] if read else []  # what was read from the system, to confirm
     obs.manifest = manifest_view
     obs.method_context = card.compact()
+    obs.method_evidence = card.model_dump(mode="json")
     # the model wrote it; the researcher reads it rendered, and the approval's receipt, the
     # digest, is theirs: it stays on the record, not in what the model is shown to say
     obs.quiet = {"text", "digest"}
@@ -933,7 +939,13 @@ def protocol_preview(ctx: ToolContext, params: ProtocolPreviewParams) -> Observa
     broken = [s.name for s in tried if s.rendered is False or s.built is False]
     built = [s for s in tried if s.built]
     return Observation(
-        ok=not broken, estimate_core_h=total, broken=broken, method_context=card.compact(),
+        ok=not broken, estimate_core_h=total, broken=broken,
+        method_context=("method defaults (stage overrides below):\n" if params.overrides else "")
+        + card.compact(), method_evidence=card.model_dump(mode="json"),
+        stage_overrides={stage: {key: {"value": value, "source": None,
+                                      "validated_on": "not stated"}
+                                 for key, value in overrides.items()}
+                         for stage, overrides in params.overrides.items()},
         error=ToolError(code="PROTOCOL_STAGES_BROKEN", message=", ".join(broken)
                         + " do not render or build on this system: `text` says why")
         if broken else None,

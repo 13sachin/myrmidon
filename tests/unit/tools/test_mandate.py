@@ -596,22 +596,16 @@ def test_a_linked_comment_is_part_of_one_prepared_choice(included, link):
     links = {"event": {"event": made}, "reference": {"references": [
         {"kind": "event", "ref": made, "claim": "the preparation"}]}}
     _write(included, decisions_proposed=[{"what": "a comment on this form", **links[link]}])
-    assert [(p.event, p.comments) for p in _held(included).decisions.proposed] == [
-        (made, ["a comment on this form"]), ("", [])]
-    method = _held(included).decisions.proposed[1]
-    assert method.target == "hamiltonian.mm"
-    assert [(r.kind, r.ref) for r in method.references] == [("knowledge", "method:amber@v1")]
+    assert [(p.event, p.comments) for p in _derived(included)] == [
+        (made, ["a comment on this form"])]
 
 
 def test_a_rewritten_choice_keeps_one_copy_of_its_comment(included):
     made = _parametrised(included[0], molecule="LIG")
     _write(included, decisions_proposed=[{"what": "a comment on this form", "event": made}])
     _write(included, revise=True)
-    assert [(p.event, p.comments) for p in _held(included).decisions.proposed] == [
-        (made, ["a comment on this form"]), ("", [])]
-    method = _held(included).decisions.proposed[1]
-    assert method.target == "hamiltonian.mm"
-    assert [(r.kind, r.ref) for r in method.references] == [("knowledge", "method:amber@v1")]
+    assert [(p.event, p.comments) for p in _derived(included)] == [
+        (made, ["a comment on this form"])]
 
 
 def test_a_locked_charge_retains_the_recorded_preparation(included):
@@ -756,3 +750,67 @@ def test_the_first_mandate_prices_the_selected_region_before_partitioning(study)
     assert obs.ok, obs.summary
     assert "to 2 QM atoms" in obs.stage_prices["hot"]["basis"]
     assert "exponents are unmeasured" in obs.stage_prices["hot"]["basis"]
+
+
+def test_preview_delivers_the_protocols_stage_evidence(ws_ctx):
+    obs = REGISTRY.call("protocol_preview", ws_ctx, {"protocol": "mimic_qmmm_solvated_solute"})
+    assert obs.ok, obs.summary
+    protocol = obs.method_evidence["protocol"]
+    basis = protocol["stage_basis"]["production"]
+    assert "1000" in basis["rationale"] and "10000" in basis["rationale"]
+    assert protocol["sources"][basis["source"]]["locator"]
+
+
+def test_preview_distinguishes_engine_overrides_from_validated_defaults(ws_ctx, monkeypatch):
+    from myrmidon.orchestration import preview
+
+    monkeypatch.setattr(preview, "stages", lambda *args: [])
+    obs = REGISTRY.call("protocol_preview", ws_ctx, {
+        "protocol": "mimic_qmmm_solvated_solute",
+        "overrides": {"production": {"&SYSTEM/CUTOFF": 85}}})
+    assert obs.ok, obs.summary
+    assert "method defaults" in obs.method_context
+    assert obs.stage_overrides["production"]["&SYSTEM/CUTOFF"] == {
+        "value": 85, "source": None, "validated_on": "not stated"}
+
+
+def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp_path, monkeypatch):
+    import yaml
+
+    from myrmidon.knowledge.stage import MethodStore
+    from myrmidon.tools.mandate import MandateWriteParams, _method_evidence
+
+    folder = tmp_path / "methods"
+    folder.mkdir()
+    alternative = MethodStore.builtin().get("blyp_mt").model_copy(update={"id": "alternative"})
+    (folder / "alternative.yaml").write_text(yaml.safe_dump(alternative.model_dump(mode="json")))
+    store = MethodStore(path=folder)
+    monkeypatch.setattr(MethodStore, "default", classmethod(lambda cls: store))
+    mandate = mandates.Mandate(question="q", system=mandates.System(
+        hamiltonian={"qm": {"method": "blyp_mt"}}))
+    _method_evidence(ws_ctx, mandate, MandateWriteParams(), {})
+    assert len(mandate.decisions.proposed) == 1
+    mandate.system.hamiltonian.qm.method = "alternative"
+    _method_evidence(ws_ctx, mandate, MandateWriteParams(
+        hamiltonian=mandate.system.hamiltonian), {})
+    assert not mandate.decisions.proposed
+
+
+def test_an_unchanged_automatic_method_proposal_survives_revision_once(ws_ctx):
+    from myrmidon.tools.mandate import MandateWriteParams, _method_evidence
+
+    mandate = mandates.Mandate(question="q", system=mandates.System(hamiltonian="amber"))
+    _method_evidence(ws_ctx, mandate, MandateWriteParams(), {})
+    _method_evidence(ws_ctx, mandate, MandateWriteParams(
+        hamiltonian=mandate.system.hamiltonian), {})
+    assert len(mandate.decisions.proposed) == 1
+    proposal = mandate.decisions.proposed[0]
+    assert proposal.target == "hamiltonian.mm"
+    assert [(r.kind, r.ref) for r in proposal.references] == [("knowledge", "method:amber@v1")]
+
+
+def test_mandate_delivers_identifiable_method_sources_before_approval(study):
+    obs = _write(study, **QMMM_WRITE, decisions_yours=[])
+    assert obs.ok, obs.summary
+    qm = next(m for m in obs.method_evidence["methods"] if m["kind"] == "qm")
+    assert qm["values"]["cutoff_ry"]["source"]["locator"].startswith("https://")
