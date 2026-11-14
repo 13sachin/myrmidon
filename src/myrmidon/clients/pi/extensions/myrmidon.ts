@@ -478,7 +478,7 @@ export default function (pi: ExtensionAPI) {
       const ids = (result.findings ?? []).map((finding) => finding.id).filter(Boolean);
       if (result.error?.code) ids.push(result.error.code);
       const detail = result.detail;
-      if (ids.length && detail?.path && detail.sha256) {
+      if (detail?.path && detail.sha256) {
         change.add = { tool: event.toolName, identity, finding_ids: ids, detail };
         entries.set(detail.path, change.add);
       }

@@ -3,6 +3,8 @@ run states them beside its file."""
 
 from pathlib import Path
 
+import pytest
+
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.gromacs.common import extract_energy_terms
@@ -56,3 +58,44 @@ def test_bonded_structure_keeps_atom_count_failure_without_running_engine(ws_ctx
     result = bonded_structure(ws_ctx, tmp_path / "run.tpr", path, tmp_path / "bonded.pdb")
     assert (result.value, result.unread[0].section, ws_ctx.process.calls) == (
         None, "atom_count", [])
+
+
+@pytest.mark.parametrize('suffix', ['.pdb', '.ent'])
+def test_bonded_structure_converts_readable_pdb_atoms(tmp_path, engine, suffix):
+    from myrmidon.engines.gromacs.common import bonded_structure
+
+    recorded = GMX / 'trjconv_conect_acetone_alone.pdb'
+    structure = tmp_path / f'input{suffix}'
+    structure.write_bytes(recorded.read_bytes())
+    output = tmp_path / 'bonded.pdb'
+    engine.answer('gromacs', 'trjconv', writes={'-o': recorded})
+    result = bonded_structure(_gmx(engine), tmp_path / 'run.tpr', structure, output)
+    assert result.value == output and result.unread == []
+    assert output.read_bytes() == recorded.read_bytes()
+    argv = engine.argv('gromacs', 'trjconv')[0]
+    assert argv[argv.index('-f') + 1] == str(structure) and '-conect' in argv
+
+
+def test_bonded_structure_preserves_malformed_pdb_evidence(tmp_path, engine):
+    from myrmidon.engines.gromacs.common import bonded_structure
+
+    structure = tmp_path / 'input.pdb'
+    structure.write_text('ATOM  invalid record\n')
+    result = bonded_structure(_gmx(engine), tmp_path / 'run.tpr', structure,
+                              tmp_path / 'bonded.pdb')
+    assert result.value is None and engine.calls == []
+    assert result.unread[0].section == 'ATOM'
+    assert result.unread[0].first_row == 'ATOM  invalid record'
+
+
+def test_bonded_structure_refuses_pdb_serial_overflow(tmp_path, engine):
+    from myrmidon.engines.gromacs.common import bonded_structure
+
+    row = next(line for line in (GMX / 'trjconv_conect_acetone_alone.pdb').read_text().splitlines()
+               if line.startswith('ATOM'))
+    structure = tmp_path / 'input.pdb'
+    structure.write_text((row + '\n') * 100_000)
+    result = bonded_structure(_gmx(engine), tmp_path / 'run.tpr', structure,
+                              tmp_path / 'bonded.pdb')
+    assert result.value is None and engine.calls == []
+    assert result.unread[0].reason == 'atom count exceeds PDB serial capacity'
