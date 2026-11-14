@@ -1,0 +1,12 @@
+# Sources without a required installed release remain available as syntax references.
+# When a release is installed, search still selects its nearest documented series.
+gromacs:
+  follows_installed: true
+cpmd:
+  follows_installed: false
+mimic:
+  follows_installed: false
+mimicpy:
+  follows_installed: false
+tutorial:
+  follows_installed: false

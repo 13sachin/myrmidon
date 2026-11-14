@@ -130,3 +130,18 @@ def test_every_engine_check_carries_a_source():
     for check in (c for c in checks if c.sha256):
         fixture = root / check.sources[0]
         assert hashlib.sha256(fixture.read_bytes()).hexdigest() == check.sha256, check.id
+
+
+def test_the_sources_a_search_accepts_are_the_listed_ones(tmp_path, monkeypatch):
+    from pydantic import ValidationError
+
+    from myrmidon.knowledge import docs
+    from myrmidon.tools.knowledge import KnowledgeSearchParams
+
+    monkeypatch.setattr(docs, "BUILTIN_DOCS", tmp_path)
+    (tmp_path / "sources.yaml").write_text("new_manual:\n  follows_installed: false\n")
+    assert KnowledgeSearchParams(query="q", source="new_manual").source == "new_manual"
+    assert KnowledgeSearchParams(query="q").source is None
+    for source in ("missing", "gromacs"):
+        with pytest.raises(ValidationError, match="source"):
+            KnowledgeSearchParams(query="q", source=source)

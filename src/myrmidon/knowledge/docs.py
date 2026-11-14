@@ -22,7 +22,10 @@ import re
 from functools import cache
 from pathlib import Path
 
+import yaml
 from pydantic import BaseModel
+
+from myrmidon.text import YAML_LOADER
 
 _STOPWORDS = frozenset(
     ["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "is",
@@ -51,10 +54,10 @@ def _tokens(text: str) -> set[str]:
 @cache
 def _catalog_aliases() -> dict[str, set[str]]:
     """Map stripped/aliased option names to their canonical dashed/underscored tokens."""
-    from myrmidon.knowledge.catalog import load, shipped_versions
+    from myrmidon.knowledge.catalog import engines, load, shipped_versions
 
     aliases: dict[str, set[str]] = {}
-    for engine in ("gromacs", "cpmd"):
+    for engine in engines():
         for ver in shipped_versions(engine):
             cat = load(engine, ver)
             for _key, entry in cat.keys.items():
@@ -91,8 +94,20 @@ def _expand_query(tokens: set[str]) -> set[str]:
 BUILTIN_DOCS = Path(__file__).parent / "docs"
 
 
+class DocumentationSource(BaseModel):
+    """Whether a source needs an installed release before an unrestricted search uses it."""
+
+    follows_installed: bool = True
+
+
+def documentation_sources() -> dict[str, DocumentationSource]:
+    """The listed documentation sources and their version-selection policy."""
+    data = yaml.load((BUILTIN_DOCS / "sources.yaml").read_text(), Loader=YAML_LOADER)
+    return {name: DocumentationSource.model_validate(spec) for name, spec in data.items()}
+
+
 class Passage(BaseModel):
-    source: str  # gromacs | cpmd | mimic | mimicpy | tutorial
+    source: str  # the name in sources.yaml
     version: str
     page: str
     section: str
@@ -150,13 +165,12 @@ class DocStore:
         nearest. An engine newer than the corpus gets the newest documentation there is,
         and the caller says so; refusing would leave the agent with nothing."""
         out: dict[str, tuple[str, str]] = {}
+        sources = documentation_sources()
         for source, versions in self.versions().items():
             have = (installed or {}).get(source)
             if have is None:
-                # Reference sources that do not need a separate binary discovery (e.g.
-                # cpmd keywords or mimic/selection grammar when gromacs is present) remain
-                # searchable so the agent can always read documented syntax.
-                if installed and source in ("cpmd", "mimic", "mimicpy", "tutorial"):
+                policy = sources.get(source)
+                if policy is not None and not policy.follows_installed:
                     newest = sorted(versions)[-1]
                     out[source] = (newest, _major(newest))
                 continue

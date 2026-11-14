@@ -14,13 +14,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.knowledge.chemicals import PubchemParams, lookup_pubchem
-from myrmidon.knowledge.docs import DocStore, Passage, excerpt
+from myrmidon.knowledge.docs import DocStore, Passage, documentation_sources, excerpt
 from myrmidon.knowledge.literature import LitSearchParams, search_literature
 from myrmidon.knowledge.lookup import read_skill_properties, skill_hit
 from myrmidon.knowledge.search import params_query, release_series
@@ -166,10 +166,20 @@ class KnowledgeSearchParams(BaseModel):
                       "two or three routes for a decision, assembled from what an input set "
                       "sets and what the documentation offers — to "
                       "put to the user as named, cited alternatives")
-    source: str | None = Field(default=None, pattern="^(gromacs|cpmd|mimic|mimicpy|tutorial)$",
+    source: str | None = Field(default=None,
                                description="restrict to one engine's documentation; default: "
                                "the engines this machine has, at their installed versions")
     max_results: int = Field(default=3, ge=1, le=5)
+
+    @field_validator("source")
+    @classmethod
+    def _listed_source(cls, value: str | None) -> str | None:
+        if value is not None:
+            sources = documentation_sources()
+            if value not in sources:
+                raise ValueError(f"unknown documentation source {value!r}; choose from "
+                                 + ", ".join(sources))
+        return value
 
 
 @tool(

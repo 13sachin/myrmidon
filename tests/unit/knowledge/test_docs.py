@@ -102,3 +102,23 @@ def test_bm25_and_alias_expansion_retrieve_tools_cpmd_and_selection_grammars():
     assert any(p.section == "CPMD &MIMIC/OVERLAPS" for p in overlaps)
 
 
+
+
+def test_a_source_listed_as_version_free_is_searched_without_its_engine(tmp_path, monkeypatch):
+    import json
+
+    from myrmidon.knowledge import docs
+
+    monkeypatch.setattr(docs, "BUILTIN_DOCS", tmp_path)
+    (tmp_path / "sources.yaml").write_text(
+        "reference:\n  follows_installed: false\nversioned:\n  follows_installed: true\n")
+    (tmp_path / "passages.jsonl").write_text("\n".join(json.dumps({
+        "source": source, "version": "1.0", "page": "manual", "section": "integration",
+        "text": "integration algorithm", "locator": "https://example.org/manual",
+    }) for source in ("reference", "versioned")))
+    store = docs.DocStore()
+    for installed in ({}, {"unrelated": "2.0"}):
+        found = store.search("integration", installed=installed)
+        assert [p.source for p in found] == ["reference"]
+    assert {p.source for p in store.search("integration", installed={"versioned": "1.0"})} == {
+        "reference", "versioned"}
