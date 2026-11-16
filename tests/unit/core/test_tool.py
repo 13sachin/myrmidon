@@ -832,6 +832,15 @@ def test_a_state_given_by_hand_for_an_unstated_file_stands_when_the_call_is_made
     assert _last_event(ctx).choices_settled[0].by == "researcher"
 
 
+def test_a_bare_call_on_an_unstated_file_waits_whatever_was_settled_for_it_before(painting):
+    registry, ctx = painting
+    (ctx.workspace.root / "own.txt").write_text("own")
+    registry.call("paint", ctx, {"target": "own.txt", "shade": "red", "by": "researcher",
+                                 "said": "red"})
+    waits = registry.call("paint", ctx, {"target": "own.txt"})
+    assert waits.findings[0].id == "CHOICE_NOT_STATED"
+
+
 def test_a_call_naming_no_file_of_the_study_is_left_to_the_tools_own_check(painting):
     registry, ctx = painting
     assert registry.call("paint", ctx, {"target": "nope.txt"}).failure is None

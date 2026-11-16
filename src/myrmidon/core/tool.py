@@ -620,7 +620,8 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
             candidate = next((c for c in states if _realises(c, explicit)), None)
         only = states[0] if len(states) == 1 and choice.complete else None
         if candidate is None and not explicit:
-            candidate = only or (choice.candidate(prior.chosen) if prior else None)
+            candidate = only or (choice.candidate(prior.chosen) if prior and choice
+                                 else None)
         chosen = candidate.key if candidate else "custom" if explicit or prior else ""
         state = dict(candidate.realised_by) if candidate else explicit or (
             dict(prior.params) if prior else {})
