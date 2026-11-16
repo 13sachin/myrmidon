@@ -845,9 +845,10 @@ def _deliverable_schema() -> str:
 def test_the_deliverable_schema_lists_every_property_under_what_it_takes():
     from myrmidon.observables.registry import GROUPS, offered
 
-    listed = [f"{group}: {', '.join(n for n in names if n in offered())}"
-              for group, names in GROUPS.items()]
-    assert [line for line in listed if line not in _deliverable_schema()] == []
+    text = _deliverable_schema()
+    unlisted = [name for group, names in GROUPS.items() for name in names
+                if name in offered() and name not in text.split(f"{group}: ")[1].split("; ")[0]]
+    assert unlisted == []
 
 
 def test_the_deliverable_schema_states_each_statistic_once():

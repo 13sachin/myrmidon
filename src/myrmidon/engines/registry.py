@@ -310,9 +310,6 @@ class EngineAdapter:
     #: an observable's property -> how a run of this engine states it; None for a property
     #: its runs state nowhere of their own
     observable_reader: Callable[[str], ObservableReader | None] | None = None
-    #: (a partitioned CPMD input, or a stage's rendered from one) -> the quantum region's
-    #: facts its partition recorded: its cut bonds, charge, multiplicity, electrons
-    region_facts: Callable[[Path], Reading[dict]] | None = None
     #: (a job, its outcome: execution/simulated.py) -> the exit code of a run with that
     #: outcome, its files written where the engine's collectors read them, marked
     #: synthetic; None for a job that is not this engine's

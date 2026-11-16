@@ -259,32 +259,51 @@ def _over(stage_fields: dict, **observable) -> list[str]:
 COUPLED = {"regime": "qmmm", "qm_region": {"components": ["ligand"]}, "duration_ps": 1}
 
 
-def test_a_quantity_the_stages_engine_does_not_state_is_a_problem():
-    """A coupled run states no pressure: its cell is fixed."""
-    assert len(_over(COUPLED, property="pressure")) == 1
+# (the stage, the property asked over it, whether it is a problem): a coupled run states no
+# pressure (its cell is fixed), its temperature it does
+@pytest.mark.parametrize("stage,prop,refused", [(COUPLED, "pressure", True),
+                                                (COUPLED, "temperature", False)])
+def test_a_quantity_the_stages_engine_does_not_state_is_a_problem(stage, prop, refused):
+    assert bool(_over(stage, property=prop)) is refused
 
 
-@pytest.mark.parametrize("observable", [
-    {"property": "force_rmse", "statistics": ["mean"]},
-    {"property": "contacts", "target": "ligand", "reference": "receptor",
-     "window": {"last_ps": 0.5}}])
-def test_statistics_or_a_window_asked_of_a_single_number_are_a_problem(observable):
-    assert len(_over({"duration_ps": 1}, **observable)) == 1
+#: two sides of a relation between subsystems
+TWO = {"target": "ligand", "reference": "receptor"}
 
 
-def test_a_time_statistic_of_a_profile_is_a_problem():
-    problems = _over({"duration_ps": 1}, property="rmsf", target="ligand",
-                     statistics=["final"])
-    assert len(problems) == 1
+# (a single number's deliverable, whether it is a problem): with statistics or a window, or
+# with neither
+@pytest.mark.parametrize("observable,refused", [
+    ({"property": "force_rmse", "statistics": ["mean"]}, True),
+    ({"property": "force_rmse"}, False),
+    ({"property": "contacts", **TWO, "window": {"last_ps": 0.5}}, True),
+    ({"property": "contacts", **TWO}, False)])
+def test_statistics_or_a_window_asked_of_a_single_number_are_a_problem(observable, refused):
+    assert bool(_over({"duration_ps": 1}, **observable)) is refused
 
 
-def test_a_dipole_moment_of_a_target_the_engine_does_not_state_is_a_problem():
-    assert len(_over(COUPLED, property="dipole_moment", target="receptor")) == 1
+# (a profile's deliverable, whether it is a problem): a time statistic, or one it states
+@pytest.mark.parametrize("observable,statistic,refused", [
+    ({"property": "rmsf", "target": "ligand"}, "final", True),
+    ({"property": "rmsf", "target": "ligand"}, "max", False),
+    ({"property": "rdf", **TWO}, "mean", True),
+    ({"property": "rdf", **TWO}, "peak_position_a", False)])
+def test_a_time_statistic_of_a_profile_is_a_problem(observable, statistic, refused):
+    assert bool(_over({"duration_ps": 1}, statistics=[statistic], **observable)) is refused
 
 
-@pytest.mark.parametrize("window", [{"last_ps": 2.0}, {"from_ps": 1.5}])
-def test_a_window_outside_the_stage_is_a_problem(window):
-    assert len(_over({"duration_ps": 1}, property="temperature", window=window)) == 1
+# (a dipole moment's target, whether it is a problem): another subsystem than the stage's
+# quantum region, the region, or none
+@pytest.mark.parametrize("target,refused", [("receptor", True), ("ligand", False), ("", False)])
+def test_a_dipole_moment_of_a_target_the_engine_does_not_state_is_a_problem(target, refused):
+    assert bool(_over(COUPLED, property="dipole_moment", target=target)) is refused
+
+
+# (a window over a 1 ps stage, whether it is a problem)
+@pytest.mark.parametrize("window,refused", [({"last_ps": 2.0}, True), ({"from_ps": 1.5}, True),
+                                            ({"last_ps": 0.5}, False), ({"from_ps": 0.5}, False)])
+def test_a_window_outside_the_stage_is_a_problem(window, refused):
+    assert bool(_over({"duration_ps": 1}, property="temperature", window=window)) is refused
 
 
 def test_the_measured_line_states_quantity_unit_statistics_window_and_source():

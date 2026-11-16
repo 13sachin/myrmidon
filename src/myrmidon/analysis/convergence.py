@@ -1,22 +1,20 @@
-"""Whether a time series has settled: the numbers a researcher's criterion is judged on.
+"""Where a time series becomes stationary, and how correlated it is: the numbers the one
+reduction (analysis/reduce.py) states as equilibrated_from_ps, effective_samples and the
+error of the mean.
 
 Equilibration is detected as Chodera does (J. Chem. Theory Comput. 12, 1799 (2016),
 doi:10.1021/acs.jctc.5b00784, the method of pymbar's ``detectEquilibration``): of every start
 time t0, the one that leaves the most effectively uncorrelated samples, (T - t0 + 1) / g,
 where g is the statistical inefficiency of the series from t0 (Chodera et al., J. Chem.
-Theory Comput. 3, 26 (2007); ``statisticalInefficiency`` with mintime 3). After t0 the series
-is described by its mean with a standard error that counts g, its drift, and the difference
-between the means of its two halves in units of their combined standard error.
+Theory Comput. 3, 26 (2007); ``statisticalInefficiency`` with mintime 3).
 
-None of this says the run is equilibrated. That is a criterion, and the criterion is the
-researcher's: given one, the measurement says whether it was met; without one it says nothing
-about it.
+None of this says the run is equilibrated: that judgment is the researcher's and the
+agent's.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from pydantic import BaseModel, Field
 
 #: candidate start times tried at most; the series is sampled evenly between them
 MAX_START_TIMES = 200
@@ -49,78 +47,3 @@ def equilibration_start(a: np.ndarray) -> tuple[int, float, float]:
         if n_eff > best[2]:
             best = (t0, g, n_eff)
     return best
-
-
-def _mean_se(a: np.ndarray) -> tuple[float, float]:
-    g = statistical_inefficiency(a)
-    return float(a.mean()), float(a.std(ddof=1) * np.sqrt(g / len(a))) if len(a) > 1 else 0.0
-
-
-class SeriesConvergence(BaseModel):
-    name: str
-    unit: str | None = None
-    n_points: int
-    span_ps: float
-    equilibrated_from_ps: float  # t0: where the settled part begins
-    discarded_fraction: float
-    statistical_inefficiency: float  # of the settled part
-    effective_samples: float
-    mean: float  # of the settled part
-    standard_error: float  # counts the correlation (g)
-    drift_per_ns: float | None = None  # of the settled part
-    drift_standard_error_per_ns: float | None = None
-    halves_mean_difference: float | None = None  # second half minus first
-    halves_difference_sigma: float | None = None  # in combined standard errors
-    criterion_met: bool | None = None  # only when a criterion was given
-    criterion_detail: list[str] = Field(default_factory=list)
-
-
-def describe(name: str, t_ps: np.ndarray, y: np.ndarray, unit: str | None,
-             max_drift: float | None, max_sigma: float | None,
-             min_settled: float = 0.5) -> SeriesConvergence:
-    t0, g, n_eff = equilibration_start(y)
-    ts, ys = t_ps[t0:], y[t0:]
-    mean, se = _mean_se(ys)
-    drift = drift_se = None
-    if len(ys) > 2 and ts[-1] > ts[0]:
-        slope = float(np.polyfit(ts, ys, 1)[0])
-        drift = slope * 1000.0
-        if len(ys) > 3:  # the slope's standard error from the residuals, counting g
-            resid = ys - np.polyval(np.polyfit(ts, ys, 1), ts)
-            var = float(np.sum(resid**2)) / (len(ys) - 2) / float(np.sum((ts - ts.mean())**2))
-            drift_se = float(np.sqrt(var * g)) * 1000.0
-    diff = sigma = None
-    half = len(ys) // 2
-    if half >= 2:
-        (m1, s1), (m2, s2) = _mean_se(ys[:half]), _mean_se(ys[half:])
-        diff = m2 - m1
-        combined = float(np.hypot(s1, s2))
-        sigma = abs(diff) / combined if combined > 0 else None
-    met = None
-    detail: list[str] = []
-    settled = 1.0 - t0 / len(y)
-    if (max_drift is not None or max_sigma is not None) and settled < min_settled:
-        # a series still drifting is discarded almost whole, and its last stretch looks flat
-        detail.append(f"no verdict: the settled part is the last {settled:.0%} of the series, "
-                      f"less than {min_settled:.0%}")
-    elif max_drift is not None or max_sigma is not None:
-        checks = []
-        if max_drift is not None:
-            ok = drift is not None and abs(drift) <= max_drift
-            checks.append(ok)
-            detail.append(f"|drift| {abs(drift) if drift is not None else 'unmeasured'} "
-                          f"{'<=' if ok else '>'} {max_drift} {unit or ''}/ns")
-        if max_sigma is not None:
-            ok = sigma is not None and sigma <= max_sigma
-            checks.append(ok)
-            detail.append(f"halves differ by {sigma if sigma is not None else 'unmeasured'} "
-                          f"sigma {'<=' if ok else '>'} {max_sigma}")
-        met = all(checks)
-    return SeriesConvergence(
-        name=name, unit=unit, n_points=len(y), span_ps=float(t_ps[-1] - t_ps[0]),
-        equilibrated_from_ps=float(t_ps[t0]), discarded_fraction=t0 / len(y),
-        statistical_inefficiency=g, effective_samples=n_eff, mean=mean, standard_error=se,
-        drift_per_ns=drift, drift_standard_error_per_ns=drift_se,
-        halves_mean_difference=diff, halves_difference_sigma=sigma,
-        criterion_met=met, criterion_detail=detail,
-    )

@@ -103,6 +103,11 @@ def rigid(ws_ctx):
     return ws_ctx
 
 
+def _values(found):
+    """The values of a metric's time series."""
+    return found.series[""].values
+
+
 # (metric, extra parameters, axis, n_points, n_frames, has a final value)
 RIGID = [
     ("rmsf", {}, "atom_index", 4, 10, False),
@@ -119,9 +124,10 @@ def test_rigid_body_motion_is_not_internal_motion(rigid, metric, extra, axis, n_
         "structure": "01_input/rigid.gro", "trajectory": "01_input/rigid.trr",
         "metric": metric, "selection": "all", **extra}))
     assert obs.ok, obs.summary
-    assert obs.largest < 1e-3, f"{metric} sees motion in a rigid body: {obs.largest} Å"
+    largest = max(obs.series[""].values) if obs.series else obs.profile["max"]
+    assert largest < 1e-3, f"{metric} sees motion in a rigid body: {largest} Å"
     assert (obs.axis, obs.n_points, obs.n_frames) == (axis, n_points, n_frames)
-    assert (obs.final is not None) is has_final
+    assert bool(obs.series) is has_final
     assert obs.fit_selection == extra.get("fit_selection", "all")
     assert obs.reference.startswith(f"frame {extra.get('reference_frame', 0)}")
     assert any(t.startswith("superposition") for t in obs.transformations)
@@ -156,7 +162,7 @@ def test_an_rmsd_from_an_external_reference_measures_its_displacement(rigid):
         structure="01_input/rigid.gro", trajectory="01_input/rigid.trr", metric="rmsd",
         selection="name N", fit_selection="name C O H",
         reference_structure="01_input/shifted.gro"))
-    assert (obs.minimum, obs.largest) == (pytest.approx(0.5, abs=1e-3),
+    assert (min(_values(obs)), max(_values(obs))) == (pytest.approx(0.5, abs=1e-3),
                                           pytest.approx(0.5, abs=1e-3))
 
 
@@ -179,8 +185,9 @@ def _periodic(ws_ctx, structure: str, unwrap: bool):
 @pytest.mark.parametrize("unwrap,mean_rg", [(True, 1.0), (False, 5.0)])
 def test_a_molecule_split_by_the_box_is_made_whole_only_when_asked(ws_ctx, unwrap, mean_rg):
     obs = _periodic(ws_ctx, "pair.pdb", unwrap)
-    assert (obs.mean, any(t.startswith("unwrap") for t in obs.transformations)) == (
-        pytest.approx(mean_rg, abs=1e-6), unwrap)
+    unwrapped = any(t.startswith("unwrap") for t in obs.transformations)
+    assert (float(np.mean(_values(obs))), unwrapped) == (pytest.approx(mean_rg, abs=1e-6),
+                                                          unwrap)
 
 
 def test_unwrapping_without_bonds_is_refused_not_guessed(ws_ctx):
@@ -248,9 +255,9 @@ def test_mindist_reports_minimum_and_contacts_maps_deposited_residues(ws_ctx):
         "structure": "01_input/pair.pdb", "trajectory": "01_input/pair.trr",
         "metric": "mindist", "selection": "name C1", "selection2": "name C2"}))
     assert md.ok, md.summary
-    assert md.minimum == pytest.approx(1.8, abs=1e-3)
+    assert min(_values(md)) == pytest.approx(1.8, abs=1e-3)
     assert md.min_time_ps == 1.0
-    assert md.largest == pytest.approx(2.5, abs=1e-3)
+    assert max(_values(md)) == pytest.approx(2.5, abs=1e-3)
     assert "min 1.800" in md.summary
 
     ct = measure_trajectory(ws_ctx, TrajParams(**{
@@ -336,7 +343,7 @@ def test_an_rmsd_fitted_on_part_of_a_molecule_unwraps_the_molecule(ws_ctx):
         "metric": "rmsd", "selection": "name C4", "fit_selection": "name C1 C3",
         "unwrap": True}))
     assert obs.ok, obs.summary
-    assert obs.largest == pytest.approx(0.0, abs=1e-3)  # a rigid shift fits away
+    assert max(_values(obs)) == pytest.approx(0.0, abs=1e-3)  # a rigid shift fits away
 
 
 POCKET_PDB = """\
@@ -368,7 +375,7 @@ def test_a_ligand_rmsd_fitted_on_its_pocket_survives_the_box_edge(ws_ctx):
         "metric": "rmsd", "selection": "resname LIG", "fit_selection": "name C1 C3",
         "unwrap": True}))
     assert obs.ok, obs.summary
-    assert obs.largest == pytest.approx(0.0, abs=1e-2)
+    assert max(_values(obs)) == pytest.approx(0.0, abs=1e-2)
 
 
 def test_measurement_keeps_unread_bonded_conversion_evidence(ws_ctx):

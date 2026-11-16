@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from myrmidon.analysis.convergence import describe, statistical_inefficiency
+from myrmidon.analysis.convergence import equilibration_start, statistical_inefficiency
 
 
 def _ar1(phi, n, seed, transient=0.0, tau_ps=0.0, dt_ps=2.0):
@@ -29,22 +29,4 @@ RELAXING = _ar1(0.5, 5000, seed=0, transient=50.0, tau_ps=400.0)
 
 def test_the_settled_part_starts_once_the_transient_is_inside_the_noise():
     t, y = RELAXING
-    assert 1200 <= describe("T", t, y, "K", None, None).equilibrated_from_ps <= 3600
-
-
-@pytest.mark.parametrize(("drift", "spread", "met"), [(None, None, None), (1.0, 3.0, True)])
-def test_the_verdict_is_the_criterions_and_none_without_one(drift, spread, met):
-    t, y = RELAXING
-    assert describe("T", t, y, "K", drift, spread).criterion_met is met
-
-
-def test_a_ramp_is_mostly_discarded_and_its_flat_looking_end_is_no_verdict():
-    t, y = RELAXING
-    ramp = describe("T", t, y + 1e-3 * t, "K", 0.5, None)
-    assert (ramp.discarded_fraction > 0.5, ramp.criterion_met) == (True, None)
-
-
-def test_a_series_held_whole_has_a_verdict_however_little_of_it_settled():
-    t, y = RELAXING
-    assert describe("T", t, y + 1e-3 * t, "K", 0.5, None, min_settled=0.0).criterion_met \
-        is not None
+    assert 1200 <= t[equilibration_start(y)[0]] <= 3600

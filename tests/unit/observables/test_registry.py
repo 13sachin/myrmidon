@@ -53,3 +53,13 @@ def test_a_measured_quantity_takes_its_name_and_unit_from_its_declaration():
     found = Extracted(series={"": Series(time_ps=[0.0, 1.0, 2.0], values=[1.0, 2.0, 3.0])})
     (quantity,), _ = measured(OBSERVABLES["rmsd"], None, found, ["mean"])
     assert (quantity.name, quantity.unit, quantity.statistics) == ("rmsd", "Å", {"mean": 2.0})
+
+
+def test_a_drift_is_stated_per_its_readers_time_unit():
+    from myrmidon.engines.registry import ObservableReader
+
+    reader = ObservableReader(reads="run_log", term="t", unit="Ha", drift_per="ps",
+                              series=lambda ctx, params: None)
+    found = Extracted(series={"": Series(time_ps=[0.0, 1.0, 2.0], values=[1.0, 2.0, 3.0])})
+    (quantity,), _ = measured(OBSERVABLES["conserved_energy"], reader, found, ["drift"])
+    assert (quantity.unit, quantity.units) == ("Ha", {"drift": "Ha/ps"})

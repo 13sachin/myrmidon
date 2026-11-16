@@ -32,10 +32,20 @@ STATISTICS: dict[str, str] = {
 }
 #: the statistics a deliverable that asks for none reports
 DEFAULT_STATISTICS = ("mean", "sd", "final")
-#: what a reader reduces a series to besides the statistics a call asks for
-SERIES_STATISTICS = ("mean", "sd", "min", "max", "final", "drift")
 #: picoseconds in each time unit a drift may be stated per
 PER = {"ps": 1.0, "ns": 1000.0}
+
+
+def statistic_unit(statistic: str, unit: str, drift_per: str) -> str:
+    """The unit a statistic of a series in ``unit`` is stated in: a drift per its time unit,
+    the equilibration time in ps, a count of samples in none, the rest in the series' own."""
+    if statistic == "drift":
+        return f"{unit}/{drift_per}" if unit else f"1/{drift_per}"
+    if statistic == "equilibrated_from_ps":
+        return "ps"
+    if statistic == "effective_samples":
+        return ""
+    return unit
 #: the fewest values a slope, an error of the mean or an equilibration time is read from
 FEWEST = 3
 

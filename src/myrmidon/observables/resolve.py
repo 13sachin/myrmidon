@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.reduce import DEFAULT_STATISTICS
+from myrmidon.analysis.reduce import DEFAULT_STATISTICS, statistic_unit
 from myrmidon.analysis.selection import (
     SelectionFinding,
     atom_words,
@@ -44,9 +44,6 @@ if TYPE_CHECKING:
 POLYMERS = {"protein", "nucleic"}
 #: the one tool every property is measured with
 MEASURE_TOOL = "observable_measure"
-#: the statistics of a series over time, which a profile over atoms or distance has none of
-TIME_STATISTICS = ("final", "drift", "standard_error", "equilibrated_from_ps",
-                   "effective_samples")
 #: what of a run a quantity is read from, as the researcher reads it
 READS_WORDS = {"energy": "energy file", "run_log": "run log", "forces": "rerun's forces",
                "trajectory": "trajectory"}
@@ -82,10 +79,18 @@ class Resolved(BaseModel):
             said = ", ".join(f"{k} {v!r}" for k, v in self.params.items())
             return f"{self.tool}: {said}"
         unit = self.reader.unit if self.reader is not None else definition.unit
-        stats = ("value" if definition.kind == "scalar" else
-                 ", ".join(self.statistics) or (
-                     "as its extractor reports" if definition.kind == "profile"
-                     else ", ".join(DEFAULT_STATISTICS)))
+        per = (self.reader.drift_per if self.reader is not None else "") or "ns"
+        profile = dict(definition.profile)
+        asked = (["value"] if definition.kind == "scalar" else self.statistics or (
+            definition.statistics() if definition.kind == "profile"
+            else list(DEFAULT_STATISTICS)))
+
+        def own(stat: str) -> str:  # a statistic's unit where it is not the quantity's
+            u = (profile.get(stat) or unit) if definition.kind == "profile" else (
+                statistic_unit(stat, unit, per))
+            return f" ({u})" if u != unit else ""
+
+        stats = ", ".join(f"{s}{own(s)}" for s in asked)
         where = (f" {self.window.words()} of {self.over}" if self.window is not None
                  else f" over {self.over}" if self.over else "")
         head = f"{prop} ({unit})" if unit else prop
@@ -287,12 +292,10 @@ def asked_problems(definition, o: Observable, stage) -> list[str]:
     if definition.kind == "scalar" and (o.statistics or o.window):
         out.append(f"{o.property} is one number: state neither statistics nor a window")
     if definition.kind == "profile":
-        timed = [s for s in o.statistics if s in TIME_STATISTICS]
-        if timed:
+        lacking = [s for s in o.statistics if s not in definition.statistics()]
+        if lacking:
             out.append(f"{o.property} is a profile, not a series over time: it has no "
-                       f"{', '.join(timed)}; it states "
-                       + ", ".join(s for s in DEFAULT_STATISTICS + ("min", "max")
-                                   if s not in TIME_STATISTICS))
+                       f"{', '.join(lacking)}; it states {', '.join(definition.statistics())}")
         if o.window is not None and o.window.from_ps is None:
             out.append(f"{o.property} is a profile over the frames from a time: its window "
                        "states from_ps")

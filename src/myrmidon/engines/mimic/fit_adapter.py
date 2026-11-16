@@ -43,6 +43,9 @@ def _compared(statistic: str):
                    ("topology", "structure", "forces", "fmdata", "qm_selection")),
             list(params.frames), params.label)
         compared.value = getattr(compared, statistic) if compared.ok else None
+        if compared.ok and compared.value is None:
+            compared.ok = False
+            compared.summary = f"the comparison states no {statistic}: {compared.summary}"
         return compared
     return found
 

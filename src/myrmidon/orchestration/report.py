@@ -469,11 +469,13 @@ def deliverable_rows(mandate, events, digests, since) -> tuple[list[str], list, 
             continue
         for q in quantities:
             name = d.name if len(quantities) == 1 else f"{d.name}: {q['name']}"
-            said = ", ".join(f"{k} {_fmt(v)}" for k, v in q["statistics"].items())
+            units = q.get("units") or {}
+            said = ", ".join(f"{k} {_fmt(v)}" + (f" {units[k]}" if k in units else "")
+                             for k, v in q["statistics"].items())
             lines.append(f"| {name} | {over} | {said} | {q['unit']} |")
             values += [ReportValue(step=f"deliverable:{d.name}", label=k, value=v,
-                                   unit=q["unit"], quantity=q["name"], event=ev.event_id,
-                                   file=stated.get("file", ""))
+                                   unit=units.get(k, q["unit"]), quantity=q["name"],
+                                   event=ev.event_id, file=stated.get("file", ""))
                        for k, v in q["statistics"].items()]
     return lines, values, record
 

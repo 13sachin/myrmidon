@@ -46,12 +46,19 @@ def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
 
 
 def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path):
-    """A stage's CPMD input names the partition it was rendered from; that partition's
-    record states one boundary selection."""
-    (tmp_path / "qm.inp.myrmidon.json").write_text(json.dumps(
-        {"written_by": "qm_region", "cut_bonds": 1, "charge": 0}))
-    (tmp_path / "heat.inp.myrmidon.json").write_text(json.dumps({"system_input": "qm.inp"}))
-    assert ADAPTER.region_facts(tmp_path / "heat.inp").value["cut_bonds"] == 1
+    """A stage rendered from a partition (its CPMD input, the record the partition wrote
+    beside it, as qm_region writes them) states the region's cut bonds."""
+    from myrmidon.engines.mimic.qm_region import region_chemistry
+
+    source = tmp_path / "qm.inp"
+    source.write_text("&CPMD\n&END\n&SYSTEM\n CHARGE\n 0\n&END\n"
+                      "&ATOMS\n*C_MT_BLYP.psp\n LMAX=P\n 1\n 0.0 0.0 0.0\n&END\n")
+    chemistry, _ = region_chemistry({}, 0, ["add resname is LIG", "add-bound resid is 5"], {})
+    source.with_name("qm.inp.myrmidon.json").write_text(json.dumps(
+        {"written_by": "qm_region", **chemistry}))
+    stage = SimpleNamespace(qm_region=SimpleNamespace(charge=0, multiplicity=1))
+    rendered = _stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": source}))
+    assert rendered.sidecar["cut_bonds"] == 1
 
 
 @pytest.mark.parametrize("text", ["{", "[]"])

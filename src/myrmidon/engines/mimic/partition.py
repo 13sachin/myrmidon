@@ -346,22 +346,22 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
 
 def region_facts(cpmd_input: Path) -> Reading[dict]:
     """The facts of the quantum region a partition recorded in the sidecar beside its CPMD
-    input, or beside the partition a stage's CPMD input was rendered from (that input's
-    sidecar names it, ``system_input``): its cut bonds (the boundary selections it made),
-    charge, multiplicity and electrons. A fact the record does not state is unread, never
-    zero."""
+    input: its cut bonds (the boundary selections it made), charge, multiplicity and
+    electrons; empty where no partition record is beside it. A fact a record does not
+    state is unread, never zero."""
     reading = Reading({})
     record = cpmd_input.with_name(cpmd_input.name + ".myrmidon.json")
+    if not record.is_file():
+        return reading
     try:
         data = json.loads(record.read_text())
-        if data.get("system_input") and data.get("written_by") != PARTITION_TOOL:
-            record = cpmd_input.with_name(data["system_input"] + ".myrmidon.json")
-            data = json.loads(record.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("a partition record is an object")
     except (OSError, ValueError) as exc:
         reading.skip("region record", str(record), str(exc))
         return reading
-    keys = ("cut_bonds", "charge", "multiplicity", "electrons")
-    reading.value = {k: data[k] for k in keys if k in data}
+    reading.value = {k: data[k] for k in ("cut_bonds", "charge", "multiplicity", "electrons")
+                     if k in data}
     if "cut_bonds" not in data:
         reading.skip("cut_bonds", str(record), "the partition record states no cut bonds")
     return reading

@@ -15,7 +15,6 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.reduce import reduce
 from myrmidon.analysis.trajectory import has_bonds
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observable import Extracted, Series
@@ -29,18 +28,13 @@ _AXIS = {"rmsd": "time_ps", "rmsf": "atom_index", "rg": "time_ps", "rdf": "r_ang
 
 
 class TrajectoryMetric(Extracted):
-    """A metric of a trajectory: its statistics over the frames analysed, and the choices
+    """A metric of a trajectory: its series, profile or number over the frames analysed
+    (named and reduced by the observable registry), when its extremes fell, and the choices
     that define it."""
 
     metric: str = ""
-    unit: str | None = None
     axis: str = ""
-    mean: float | None = None
-    sd: float | None = None
-    minimum: float | None = None
     min_time_ps: float | None = None
-    final: float | None = None
-    largest: float | None = None
     max_time_ps: float | None = None
     n_points: int | None = None
     n_frames: int | None = None
@@ -320,7 +314,6 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
 
     x: np.ndarray
     y: np.ndarray
-    unit = "Å"
     if metric == "rmsd":
         from MDAnalysis.analysis import rms
 
@@ -346,7 +339,6 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
 
         result = InterRDF(atoms, g2).run(start=start, stop=stop)
         x, y = result.results.bins, result.results.rdf
-        unit = "g(r)"
         transformations.append("minimum image: pair distances under the frame's periodic box")
     else:  # mindist
         from MDAnalysis.lib import distances as libdist
@@ -393,18 +385,12 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
         stats += f", final {float(y[-1]):.3f}"
     found: dict = {}
     if axis == "time_ps":  # a time series: reduced as every series is, by its measurement
-        timed = Series(time_ps=[float(v) for v in x], values=[float(v) for v in y])
-        stated, _ = reduce(timed, ("mean", "sd", "final"))
-        series, spread, final = stated["mean"], stated.get("sd"), stated["final"]
-        found["series"] = {"": timed}
+        found["series"] = {"": Series(time_ps=[float(v) for v in x],
+                                      values=[float(v) for v in y])}
     elif axis == "atom_index":  # a profile over atoms: its own summary
-        series, final = float(np.mean(y)), None
-        spread = float(np.std(y, ddof=1)) if len(y) > 1 else None
-        found["profile"] = {k: v for k, v in (("mean", series), ("sd", spread),
-                                              ("min", min_val), ("max", max_val))
-                            if v is not None}
+        found["profile"] = {"mean": float(np.mean(y)), "min": min_val, "max": max_val,
+                            **({"sd": float(np.std(y, ddof=1))} if len(y) > 1 else {})}
     else:  # a profile over distance: where its peak stands, and its height
-        series = spread = final = None
         found["profile"] = {"peak_height": max_val,
                             "peak_position_a": float(x[int(np.argmax(y))])}
     return TrajectoryMetric(
@@ -412,21 +398,15 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
         + (f" with {params.selection2!r}" if g2 is not None else "")
         + (f", fitted on {fit_selection!r}" if metric in ("rmsd", "rmsf") else "")
         + f" over {over} ({n_frames} frames, "
-        f"{window[0]:g}–{window[1]:g} ps): {stats} {unit}"
+        f"{window[0]:g}–{window[1]:g} ps): {stats}"
         + ("; " + "; ".join(transformations) if transformations else "; no preprocessing"),
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(out),
         frames=n_frames,
         **found,
         metric=metric,
-        unit=unit,
         axis=axis,
-        mean=series,
-        sd=spread,
-        minimum=min_val if axis != "r_angstrom" else None,
         min_time_ps=min_t,
-        final=final,
-        largest=max_val,
         max_time_ps=max_t,
         n_points=int(len(y)),
         n_frames=n_frames,
@@ -511,7 +491,6 @@ def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndar
         value=float(len(rows)),
         notes=map_read.findings("residue map"),
         metric="contacts",
-        unit="fraction",
         axis="resid",
         n_points=len(rows),
         n_frames=n_frames,
@@ -593,7 +572,7 @@ def _pair_distance(ctx: ToolContext, params: TrajParams, u, structure, trajector
                               values=[float(v) for v in d[:, k]])
                 for k, label in enumerate(labels)},
         values={"mean absolute difference from the reference": mae} if mae is not None else {},
-        metric="pair_distance", unit="Å", axis="time_ps", n_frames=len(t),
+        metric="pair_distance", axis="time_ps", n_frames=len(t),
         n_points=len(t), time_window_ps=[float(t[0]), float(t[-1])],
         transformations=["minimum image: pair distances under the frame's periodic box"],
         pairs=stats, mae=mae,

@@ -100,13 +100,15 @@ def _stage_text(request: StageRender) -> StageText:
     bound = _boundary_atoms(system_input)
     electrons = (system.valence_electrons(sections, charge) if bound.value is False else None)
     total = (system.electron_count(sections, charge) if bound.value is False else None)
+    region = partition.region_facts(system_input)
     findings = bound.findings(str(system_input.with_name(
-        system_input.name + ".myrmidon.json"))) + qm_region.region_findings(total, multiplicity)
+        system_input.name + ".myrmidon.json"))) + region.findings(str(system_input)) \
+        + qm_region.region_findings(total, multiplicity)
     text = cpmd_input.render_cpmd(sections)
     held = {" ".join(k.upper().split()) for k in request.values}
     return StageText(text, findings=findings, sidecar={
         "charge": charge, "multiplicity": multiplicity, "electrons": electrons,
-        "electrons_all": total,
+        "electrons_all": total, "cut_bonds": region.value.get("cut_bonds"),
         "system_input": system_input.name,
         "system_keys": sorted(k for k in cpmd_values(text)
                               if " ".join(k.upper().split()) not in held)})
@@ -159,7 +161,6 @@ ADAPTER = EngineAdapter(
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
-    region_facts=partition.region_facts,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
     input_suffixes={".inp": "cpmd_input"},

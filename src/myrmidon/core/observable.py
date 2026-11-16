@@ -30,9 +30,11 @@ if TYPE_CHECKING:
     from myrmidon.core.mandate import Mandate
 
 AtomFilter = Literal["heavy", "backbone", "ca", "all"]
-#: how a series is reduced to numbers (analysis/reduce.py states each one's meaning)
+#: how a series is reduced to numbers (analysis/reduce.py states each one's meaning), and
+#: what a profile over distance states (its declaration in observables/registry.py)
 Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
-                    "equilibrated_from_ps", "effective_samples"]
+                    "equilibrated_from_ps", "effective_samples", "peak_position_a",
+                    "peak_height"]
 AtomPair = tuple[NamedAtom | PositiveInt, NamedAtom | PositiveInt]
 
 
@@ -183,6 +185,9 @@ class Quantity(_Strict):
     statistics: dict[str, float | int] = Field(default_factory=dict)
     series: str = ""
     read_as: str = Field(default="", exclude_if=lambda v: not v)
+    #: the unit of each statistic stated in another unit than the quantity's (a drift per a
+    #: time, an equilibration time in ps)
+    units: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     def words(self) -> str:
         """The quantity as a line: its statistics and its unit."""

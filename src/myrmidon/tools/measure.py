@@ -27,7 +27,7 @@ from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.registry import ObservableReader, adapter_with
+from myrmidon.engines.registry import ObservableReader, adapter_with, observable_reader
 from myrmidon.observables.registry import (
     OBSERVABLES,
     measured,
@@ -196,6 +196,12 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
                                         if k in ("property", "metric")
                                         or k not in params.model_fields_set})
     said += [Finding(id="OBSERVABLE_NOTE", message=m) for m in resolved.notes]
+    if not observable.over and resolved.reader is not None:
+        # files named without a stage: the reader of the file named
+        named = next((r for r, f in _NAMED_FILE.items() if getattr(params, f)), None)
+        if named and named != resolved.reader.reads:
+            resolved.reader = observable_reader(params.property, None, named)
+            resolved.reads = named
     if observable.over:
         out._reader = resolved.reader
         out = _on_run(ctx, out, resolved.reads, observable.over, what)
@@ -325,18 +331,16 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
                         f"{started}, the structure stage {over} was prepared on"
                         + (f", written with the run input's bonds as {bonded}" if bonded
                            else ": no bonds, so no molecule is made whole across the box"))))
-    elif reads == "energy":
-        term = (out._reader.term,) if out._reader is not None else ()
-        energy = over_segments("energy", term)
+    elif reads == "energy":  # an engine's quantity: its reader names the term
+        energy = over_segments("energy", (out._reader.term,))
         if energy.joined:  # several segments' term as one series, the file the call states
             out._series, out._wrote = energy.path, []
         else:
             update["energy_file"] = energy.path
     elif reads == "run_log":
-        if out._reader is not None and out._reader.over_segments:
+        if out._reader.over_segments:
             update["log_file"] = over_segments("qm_log").path
-        else:  # what one log states and several joined do not: the last segment's, as is
-            # every fact of a log no reader names a quantity of
+        else:  # what one log states and several joined do not: the last segment's
             try:
                 log = run.artifact("qm_log")
             except StageRunError as exc:
@@ -412,6 +416,8 @@ def _prepared_on(ctx: ToolContext, stage: str) -> str | None:
     return None
 
 
+#: the file a call names for what of a run it reads, where no stage names it
+_NAMED_FILE = {"energy": "energy_file", "run_log": "log_file", "forces": "forces"}
 #: what a property read from each part of a run needs named, where no stage names it
 _NEEDS = {
     "trajectory": (("structure", "trajectory"), "name the deliverable, or the structure and "

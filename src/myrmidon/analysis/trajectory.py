@@ -75,13 +75,11 @@ def evenly_spaced(n_total: int, k: int, start: int = 0) -> list[int]:
 def settled_from(times: list[float], series: list[float]) -> int:
     """The index a series has settled from (Chodera 2016); the start for one too short to
     tell."""
-    from myrmidon.analysis.convergence import describe
+    from myrmidon.analysis.convergence import equilibration_start
 
     if len(series) < 4:
         return 0
-    found = describe("series", np.asarray(times, dtype=float), np.asarray(series, dtype=float),
-                     "", None, None, 0.5)
-    return next((i for i, t in enumerate(times) if t >= found.equilibrated_from_ps), 0)
+    return equilibration_start(np.asarray(series, dtype=float))[0]
 
 
 def closest_settled(times: list[float], series: list[float], target: float) -> int:

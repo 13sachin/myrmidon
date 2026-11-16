@@ -159,7 +159,7 @@ MEASURED = [
 ]
 
 
-def _measured_once(prop, quantity, frames=None):
+def _measured_once(prop, quantity, frames=None, units=None):
     """(the report's values, its record of each deliverable, the measuring event, the
     measurement): a deliverable measured under an approved mandate and once outside any,
     and one never measured."""
@@ -174,7 +174,8 @@ def _measured_once(prop, quantity, frames=None):
         {"name": "never", "property": prop, "over": "production"}]})
     measurement = Measurement.of(
         Observable(property=prop, over="production"), deliverable="it", file="07_analysis/x",
-        quantities=[Quantity(name=name, unit=unit, statistics=statistics)], frames=frames)
+        quantities=[Quantity(name=name, unit=unit, statistics=statistics, units=units or {})],
+        frames=frames)
     event = ProvenanceEvent(tool="observable_measure", mandate="d" * 64,
                             measured=measurement.measured(), result=measurement)
     stale = event.model_copy(update={"mandate": "", "event_id": "ev-unbound"})
@@ -188,6 +189,14 @@ def test_a_deliverable_is_reported_as_its_measurement_states_it(prop, quantity):
     values, _, event, _ = _measured_once(prop, quantity)
     assert {(v.quantity, v.label, v.unit, v.event) for v in values} == {
         (name, k, unit, event.event_id) for k in statistics}
+
+
+def test_a_statistic_stated_in_its_own_unit_is_reported_in_it():
+    """The drift of a conserved energy in Ha is per ps."""
+    values, _, _, _ = _measured_once("conserved_energy", ("conserved_energy", "Ha",
+                                                          {"drift": -3.0e-4}),
+                                     units={"drift": "Ha/ps"})
+    assert [(v.label, v.unit) for v in values] == [("drift", "Ha/ps")]
 
 
 def test_a_deliverable_is_the_measurement_made_under_the_approved_mandate():

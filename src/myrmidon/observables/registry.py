@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from myrmidon.analysis.reduce import DEFAULT_STATISTICS, STATISTICS, reduce
+from myrmidon.analysis.reduce import DEFAULT_STATISTICS, STATISTICS, reduce, statistic_unit
 from myrmidon.core.observable import Extracted, Quantity, Window
 from myrmidon.core.validation import Finding
 
@@ -30,8 +30,9 @@ Kind = Literal["series", "scalar", "profile"]
 class ObservableDef(BaseModel):
     """One property: the physical quantity, the names an extractor also knows it by, how it
     is stated (by a shared extractor or by the engines), the physical fields of an
-    Observable it takes, what it is (a series, one number, a profile), its meaning, and for
-    an extractor's the extractor and its unit."""
+    Observable it takes, what it is (a series, one number, a profile), its meaning, for an
+    extractor's the extractor and its unit, and for a profile the statistics it states,
+    each with its unit ("" the quantity's own)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -43,10 +44,16 @@ class ObservableDef(BaseModel):
     kind: Kind = "series"
     extractor: str = ""
     unit: str = ""
+    profile: tuple[tuple[str, str], ...] = ()
 
     @property
     def superposes(self) -> bool:
         return "align_to" in self.takes
+
+    def statistics(self) -> list[str]:
+        """The statistics a deliverable of this property may ask for."""
+        return ([] if self.kind == "scalar" else [s for s, _ in self.profile]
+                if self.kind == "profile" else list(STATISTICS))
 
 
 _ONE = frozenset({"target"})
@@ -77,7 +84,8 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _extractor("rmsd", "RMSD of the target after superposing align_to", "rmsd", "Å",
                takes=_FIT),
     _extractor("rmsf", "per-atom fluctuation of the target after superposing align_to",
-               "rmsf", "Å", takes=_FIT, kind="profile"),
+               "rmsf", "Å", takes=_FIT, kind="profile",
+               profile=(("mean", ""), ("sd", ""), ("min", ""), ("max", ""))),
     _extractor("radius_of_gyration", "radius of gyration of the target", "rg", "Å",
                aliases=("rg",), takes=_ONE),
     _engine("dipole_moment", "magnitude of the dipole moment of the target", takes=_ONE),
@@ -86,7 +94,8 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _extractor("contacts", "residues of the target in contact with the reference",
                "contacts", "", takes=_TWO, kind="scalar"),
     _extractor("rdf", "radial distribution of the reference about the target", "rdf",
-               "", takes=_TWO, kind="profile"),
+               "", takes=_TWO, kind="profile",
+               profile=(("peak_position_a", "Å"), ("peak_height", ""))),
     # its atom pairs are the call's own: no subsystem names them
     _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å"),
     _engine("force_rmse", "RMS error of the classical forces against the QM/MM reference "
@@ -170,21 +179,25 @@ def measured(definition: ObservableDef, reader: ObservableReader | None, found: 
         name = label or definition.name
         values, absent = reduce(series, asked, drift_per, window)
         if values:
+            units = {k: u for k in values if (u := statistic_unit(k, unit, drift_per)) != unit}
             out.append(Quantity(name=name, unit=unit, statistics=values,
-                                series=found.series_file, read_as=term))
+                                series=found.series_file, read_as=term, units=units))
         notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
                   for stat, why in absent.items()]
-    held = ({"value": found.value} if found.value is not None else {}) | dict(found.profile)
+    stated = ({"value": found.value} if found.value is not None else {}) | found.profile
+    held = {k: v for k, v in stated.items() if not statistics or k in statistics
+            or k == "value"}
     if held:
+        units = {k: u for k, u in definition.profile if u and u != unit and k in held}
         out.append(Quantity(name=definition.name, unit=unit, statistics=held,
-                            series=found.series_file, read_as=term))
-        lacking = [s for s in statistics if s not in held]
-        if lacking:
-            notes.append(Finding(
-                id="STATISTIC_NOT_HELD", message=f"{definition.name} is "
-                + ("one number" if found.value is not None else "a profile")
-                + f": it holds {', '.join(held)}, not {', '.join(lacking)}",
-                details={"holds": list(held), "asked": lacking}))
+                            series=found.series_file, read_as=term, units=units))
+    lacking = [s for s in statistics if s not in stated] if stated else []
+    if lacking:
+        notes.append(Finding(
+            id="STATISTIC_NOT_HELD", message=f"{definition.name} is "
+            + ("one number" if found.value is not None else "a profile")
+            + f": it holds {', '.join(stated)}, not {', '.join(lacking)}",
+            details={"holds": list(stated), "asked": lacking}))
     out += [Quantity(name=label, unit=unit, statistics={"value": v}, read_as=term)
             for label, v in found.values.items()]
     return out, notes
@@ -199,17 +212,21 @@ def observable_contracts(names: list[str] | None = None) -> list[dict]:
     for name, d in offered().items():
         if names and name not in names:
             continue
+        def units(unit: str, drift_per: str, d: ObservableDef = d) -> dict[str, str]:
+            if d.kind == "scalar":
+                return {"value": unit}
+            if d.kind == "profile":
+                return {k: u or unit for k, u in d.profile}
+            return {k: statistic_unit(k, unit, drift_per) for k in STATISTICS}
+
         stated = ([{"engine": "any engine", "reads": "trajectory", "term": d.extractor,
-                    "unit": d.unit}] if d.stated_by == "extractor" else
+                    "unit": d.unit, "statistics": units(d.unit, "ns")}]
+                  if d.stated_by == "extractor" else
                   [{"engine": engine, "reads": r.reads, "term": r.term, "unit": r.unit,
-                    **({"drift_per": r.drift_per} if r.drift_per else {})}
+                    "statistics": units(r.unit, r.drift_per or "ns")}
                    for engine, r in _readers(name)])
         out.append({"name": name, "meaning": d.meaning, "aliases": list(d.aliases),
-                    "takes": sorted(d.takes), "kind": d.kind,
-                    "statistics": (list(STATISTICS) if d.kind == "series" else
-                                   ["value"] if d.kind == "scalar" else ["as its extractor "
-                                                                         "reports"]),
-                    "stated_by": stated})
+                    "takes": sorted(d.takes), "kind": d.kind, "stated_by": stated})
     return out
 
 
@@ -218,7 +235,13 @@ def schema_words() -> str:
     from the declarations: each property offered under what it takes, each statistic once
     with its meaning, and where to read what a stage's engine states."""
     here = offered()
-    groups = "; ".join(f"{group}: {', '.join(n for n in names if n in here)}"
+
+    def said(n: str) -> str:
+        d = here[n]
+        return (f"{n} (one number: no statistics)" if d.kind == "scalar" else
+                f"{n} (a profile: {', '.join(d.statistics())})" if d.kind == "profile" else n)
+
+    groups = "; ".join(f"{group}: {', '.join(said(n) for n in names if n in here)}"
                        for group, names in GROUPS.items() if any(n in here for n in names))
     stats = "; ".join(f"{name} ({meaning})" for name, meaning in STATISTICS.items())
     return (f"property, one physical quantity — {groups}. statistics, how its series is "
