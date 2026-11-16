@@ -216,3 +216,22 @@ def test_a_stage_is_submitted_at_the_step_the_researcher_settled_for_it(ws_ctx, 
                                                        "structure": solvated["structure"]})
     assert prepared.ok, prepared.summary
     assert REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"}).ok
+
+
+def test_a_key_decided_on_a_stage_that_none_of_its_files_sets_is_refused_at_the_gate(
+        ws_ctx, solvated):
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    written = REGISTRY.call("mandate_write", ws_ctx, {
+        "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
+        "system_files": [{"path": solvated["structure"], "kind": "structure"},
+                         {"path": solvated["topology"], "kind": "topology"}],
+        "stages": [{"name": "nvt", "kind": "dynamics", "ensemble": "NVT",
+                    "temperature_k": 300, "steps": 5000}],
+        "decisions_yours": [{"said": "theirs", "target": "nvt",
+                             "keys": {"nstcalcenergy": 50}}]})
+    assert written.status == "ready", written.summary
+    sign(ws_ctx)
+    REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": solvated["structure"]})
+    refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
+    assert refused.error.code == "MANDATE_DECISION"
+

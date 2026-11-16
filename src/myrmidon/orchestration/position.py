@@ -141,8 +141,11 @@ def preparation_position(ws, stage: str, events: list[ProvenanceEvent],
 
     submitted = {r.submission for r in run_positions(events, jobs)}
     held = {}
+    stated = None  # the mandate the latest preparation says it read, whatever it wrote
     for event in stage_preparations(ws, stage, events=events):
         if event.event_id not in submitted:
+            if isinstance(event.result, StagePreparation):
+                stated = event.result
             for artifact in event.outputs:
                 held[canonical(artifact.role)] = (artifact, event)
     if not held:
@@ -159,7 +162,7 @@ def preparation_position(ws, stage: str, events: list[ProvenanceEvent],
                   and isinstance(event.result, StagePreparation)), None)
     state = 'prepared, stale' if stale else 'prepared'
     if mandate_digest is not None:
-        identities = [e.result for _, e in held.values()]
+        identities = [*(e.result for _, e in held.values()), *([stated] if stated else [])]
         if any(isinstance(r, StagePreparation) and (
                 r.mandate_digest != mandate_digest or r.stage != stage) for r in identities):
             state = 'prepared, stale'

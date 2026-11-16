@@ -1309,3 +1309,12 @@ def test_a_coupled_stage_runs_at_the_step_settled_on_it_by_name(ws_ctx):
                                     "keys": {"&CPMD/TIMESTEP": 4}}])
     _, submitted = prepare_and_run(ws_ctx, "md")
     assert submitted.ok
+
+
+def test_a_prepared_stage_that_compiles_no_run_input_is_not_prepared_again(fitting):
+    """A fit stage prepared with its stride: the walk keeps that preparation."""
+    REGISTRY.call("stage_prepare", fitting, {"stage": "fit",
+                                             "overrides": {"stride": "[0,10,1]"}})
+    REGISTRY.call("stage_run", fitting, {"stage": "fit", "wait_seconds": 1})
+    assert _calls(fitting, "stage_prepare") == [("stage_prepare", "fit")]
+

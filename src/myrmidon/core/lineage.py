@@ -662,9 +662,23 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
         findings += _locked(lin, ws, files, expect, revise)
     findings += _unattributed(lin, ws, mandate, tool, backend, files)
     for decision in mandate.decisions.yours:
+        of_stage = mandate.method.stage(decision.target) is not None
         for key, constraint in decision.keys.items():
-            for where, value, problem in _decided(lin, ws, decision.target, key, tool,
-                                                  params, resources, backend, files):
+            read = list(_decided(lin, ws, decision.target, key, tool, params, resources,
+                                 backend, files))
+            # a stage's files are several (a coupled stage's two engines' inputs): the key
+            # is held on those that carry it, and on the stage when none does
+            carried = any(value is not None for _, value, problem in read if not problem)
+            if of_stage and read and not carried and constraint not in ("", None, []) \
+                    and not any(problem for *_, problem in read):
+                findings.append(Precondition(
+                    id="MANDATE_DECISION",
+                    message=f"no file written for stage {decision.target} sets {key}; the "
+                    f"researcher decided {_said(constraint)} (\"{decision.said}\")",
+                    suggestion=f"stage_prepare stage={decision.target} with the key set; to "
+                    "change the decision, " + REVISION))
+                continue
+            for where, value, problem in read:
                 if problem:
                     findings.append(Precondition(
                         id="MANDATE_DECISION",
@@ -677,8 +691,7 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
                     # an empty decision ("no define") is what an unset key already is; of
                     # all the files, or of a stage's, one that does not hold the key is no
                     # reading of it (a coupled stage's other engine's input)
-                    if decision.target == "*" or constraint in ("", None, []) \
-                            or mandate.method.stage(decision.target) is not None:
+                    if decision.target == "*" or constraint in ("", None, []) or of_stage:
                         continue
                     message = f"{where} does not set {key}"
                 elif satisfies(value, constraint):
