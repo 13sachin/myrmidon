@@ -566,7 +566,8 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             if past:
                 findings.append(Precondition(
                     id="STAGE_FRAMES_OUT_OF_RANGE",
-                    message=f"frame index out of range {past}: the trajectory has {total} frames"))
+                    message=f"frame index out of range {past}: the trajectory has {total} frames",
+                    needs=["frames"]))
         return findings
     tpr = inputs.get("tpr")
     if tpr is None:

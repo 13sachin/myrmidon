@@ -16,7 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import ChoiceSettlement, Finding, ModelingChoice
 
 
 class ToolError(BaseModel):
@@ -111,6 +111,10 @@ class Observation(BaseModel):
     # what the engines' checks and the harness noticed, each with what it means: read,
     # decide, and record the reason; a refusal carries its stopping finding first
     findings: list[Finding] = Field(default_factory=list)
+    # the modeling choices this call stated, having read the system, each with its possible
+    # states by label; and the choices it depended on, each with who settled it
+    choices_stated: list[ModelingChoice] = Field(default_factory=list)
+    choices_settled: list[ChoiceSettlement] = Field(default_factory=list)
     # values the harness derived from the system's files instead of asking for them
     facts: list[str] = Field(default_factory=list)
     artifacts: list[ArtifactRef] = Field(default_factory=list)  # produced (outputs)
@@ -146,6 +150,17 @@ class Observation(BaseModel):
     @classmethod
     def _typed(cls, value):
         return read_result(value)
+
+    @field_validator("choices_stated", mode="before")
+    @classmethod
+    def _stated(cls, value):
+        return [ModelingChoice.read(c) for c in value] if isinstance(value, list) else value
+
+    @field_validator("choices_settled", mode="before")
+    @classmethod
+    def _settled(cls, value):
+        return [c if isinstance(c, ChoiceSettlement) else ChoiceSettlement.by_harness(**c)
+                for c in value] if isinstance(value, list) else value
 
     @field_validator("findings", mode="before")
     @classmethod
@@ -243,6 +258,13 @@ def model_view(obs: Observation) -> dict:
         data |= obs.result.shown()
     for k in obs.quiet:
         dump.pop(k, None)
+    for choice in dump.get("choices_stated", []):
+        for candidate in choice["candidates"]:
+            # the parameters that realise a state are the harness's to fill in
+            candidate.pop("realised_by", None)
+    for settled in dump.get("choices_settled", []):
+        for k in ("params", "locks", "target", "keys"):
+            settled.pop(k, None)
     if data:
         dump["data"] = data
     return _strip_empty(dump)

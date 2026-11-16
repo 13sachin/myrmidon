@@ -55,7 +55,7 @@ from myrmidon.core.observable import (
     Window,
 )
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.validation import Finding, Locks, ModelingChoice, Precondition
 from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.text import YAML_LOADER
 
@@ -406,22 +406,6 @@ class Method(_Strict):
         return self.stages[at - 1] if at else None
 
 
-#: the stage fields whose value is a list: a lock of nothing on one is the empty list
-LIST_FIELDS = ("restraints",)
-
-
-def _locks(value: Any) -> Any:
-    """Locks as written, a lock of nothing (None) on a list field read as the empty list."""
-    if not isinstance(value, dict):
-        return value
-    return {path: [] if c is None and lock_path(path)[1] in LIST_FIELDS else c
-            for path, c in value.items()}
-
-
-#: what a decision or proposal locks, by stage-field path
-Locks = Annotated[dict[str, Any], BeforeValidator(_locks)]
-
-
 class Decision(_Strict):
     """What the researcher decided, in their words (``said``), and what it locks: stage
     fields by path in ``locks`` (``production.duration_ps``, ``nvt.restraints``, or
@@ -460,16 +444,31 @@ class Proposal(_Strict):
 Decision.model_rebuild()
 
 
-def derived_choice(event: ProvenanceEvent, form: PreparedForm) -> Proposal:
-    """The prepared form and basis recorded by a call, irrespective of who chose it.
+def derived_choice(event: ProvenanceEvent, form: PreparedForm,
+                   stated: ModelingChoice | None = None) -> Proposal:
+    """The state a recorded call prepared a molecule in, as an approval reads it: the state
+    by its label where the call settled a stated choice (``stated``: that statement), who
+    settled it and in which words, the states not taken, and the basis the call was given.
     The mandate associates this record with a locking decision or a proposal."""
-    how = f"hydrogens {form.mode}" + (f" at pH {form.ph:g}" if form.ph is not None else "")
     keys = {"net_charge": form.net_charge, "hydrogens": form.mode,
             **({"ph": form.ph} if form.ph is not None else {})}
+    settled = next((s for s in event.choices_settled
+                    if stated is None or s.choice_id == stated.id), None)
+    taken = stated.candidate(settled.chosen) if stated and settled else None
+    what = f"{form.molecule}: " + (taken.label if taken else (
+        f"{form.hydrogens} hydrogens at net charge {form.net_charge:+d}"
+        + (", a state not among those computed" if settled else "")))
+    if settled is not None:
+        what += {"researcher": f' (reported from the researcher: "{settled.said}")',
+                 "model": f' (chosen by the agent, as delegated: "{settled.said}")',
+                 "method": ""}[settled.by]
+    others = [c.label for c in (stated.candidates if stated else ()) if c is not taken]
+    if others:
+        what += "; not taken: " + "; ".join(others)
+    basis = (settled.basis if settled else "") or (form.basis.says if form.basis else "") or (
+        "the researcher's own choice" if settled and settled.by == "researcher" else "")
     return Proposal(
-        what=f"{form.molecule} prepared with {form.hydrogens} hydrogens at net charge "
-        f"{form.net_charge:+d} ({how})", target=event.tool, keys=keys,
-        source=form.basis.says if form.basis else "", event=event.event_id,
+        what=what, target=event.tool, keys=keys, source=basis, event=event.event_id,
         references=list(form.basis.references) if form.basis else [])
 
 

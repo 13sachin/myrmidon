@@ -208,8 +208,11 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     broken = [r for r in checked if r.status == "violated"]
     if broken:
         return _refused(f"{broken[0].id}: {broken[0].message} ({broken[0].detail})",
-                        broken[0].id, [Precondition(id=r.id, message=f"{r.message} ({r.detail})")
-                                       for r in broken], files=prepared,
+                        broken[0].id, [Precondition(
+                            id=r.id, message=f"{r.message} ({r.detail})",
+                            suggestion="state the stage so that the rule holds: "
+                            "mandate_write with revise=true and the reason")
+                            for r in broken], files=prepared,
                         artifacts=partition_artifacts)
     held, compiled_on, refusal = _held_system(ctx, mandate, stage, params, stage_dir, topology)
     findings += held.get("findings", []) if held else []
@@ -494,7 +497,9 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
     if engine is None:
         return [Precondition(id="MANDATE_STAGE_TEMPLATE",
                              message=f"no engine here runs stage {stage.name} ({stage.kind}, "
-                             f"{stage.regime})")]
+                             f"{stage.regime})",
+                             suggestion="doctor says which engines this machine has; name "
+                             "the missing one to the researcher")]
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
     unknown = sorted(set(files) - run_kinds())
     if unknown:
@@ -502,7 +507,8 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
                              message=f"a stage's run reads no {', '.join(unknown)}; it reads "
                              + ", ".join(sorted(run_kinds())), needs=["inputs"])]
     missing = [Precondition(id=f"INPUT_MISSING_{kind.upper()}",
-                            message=f"{kind} not found: {params.inputs[kind]}")
+                            message=f"{kind} not found: {params.inputs[kind]}",
+                            needs=["inputs"])
                for kind, path in files.items() if not path.is_file()]
     if missing:
         return missing

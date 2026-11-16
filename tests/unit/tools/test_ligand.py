@@ -25,9 +25,9 @@ def _dictionary(monkeypatch, entries):
         status_code = 200
 
         def __init__(self, code):
-            name, formula = entries[code]
+            name, formula, *charge = entries[code]
             self.data = {"chem_comp": {"id": code, "name": name, "formula": formula,
-                                       "pdbx_formal_charge": 0},
+                                       "pdbx_formal_charge": charge[0] if charge else 0},
                          "rcsb_chem_comp_descriptor": {"SMILES": "C"}}
 
         def raise_for_status(self):
@@ -61,9 +61,16 @@ def parametrising(ws_ctx, engine):
 
 
 def _parametrise(ctx, structure, **params):
+    """The ligand parametrised in the state the call names; with none named, in the one
+    state its selection computed."""
     return REGISTRY.call("ligand_parametrize", ctx, {
-        "structure": structure, "net_charge": 0, "hydrogens": "add_by_valence",
-        "atom_types": "gaff2", "charge_method": "bcc", **params})
+        "structure": structure, "atom_types": "gaff2", "charge_method": "bcc", **params})
+
+
+#: the researcher's words, as a call reports them with a state it names
+SAID = {"by": "researcher", "said": "take it as I state it"}
+#: a state named by its own parameters, with who decided it
+NEUTRAL_BY_VALENCE = {"hydrogens": "add_by_valence", "net_charge": 0, **SAID}
 
 
 @pytest.mark.parametrize('keyword', ['x="AM1"', 'x=$(id)', 'x=`id`', 'x=1\ny=2', 'x=\\x'])
@@ -79,13 +86,15 @@ def test_unread_ligand_checks_are_visible_on_a_preview(parametrising):
     source = parametrising.workspace.stage('input') / 'ligand.mol2'
     source.write_text('@<TRIPOS>MOLECULE\nLIG\n')
     made = _parametrise(parametrising, parametrising.workspace.relpath(source),
-                       hydrogens='present', preview=True, walltime_min=1)
+                       hydrogens='present', net_charge=0, **SAID, preview=True,
+                       walltime_min=1)
     assert any(f.id == 'LIGAND_CHECKS_NOT_RUN' for f in made.findings)
 
 
 def test_a_structure_said_to_carry_hydrogens_it_lacks_is_refused_before_anything_runs(
         parametrising, engine):
-    refused = _parametrise(parametrising, _jz4(parametrising), hydrogens="present")
+    refused = _parametrise(parametrising, _jz4(parametrising), hydrogens="present",
+                           net_charge=0, **SAID)
     assert (refused.error.code, engine.calls) == ("LIGAND_HYDROGENS_ABSENT", [])
 
 
@@ -93,13 +102,14 @@ def test_an_element_gaff_has_no_type_for_is_refused_before_anything_runs(paramet
     zinc = parametrising.workspace.stage("input") / "zinc.pdb"
     zinc.write_text(pdb_atom_line(1, "ZN", "ZNC", "A", 1, "", (15.0, 15.0, 15.0), "ZN")
                     .replace("ATOM  ", "HETATM") + "\nEND\n")
-    refused = _parametrise(parametrising, parametrising.workspace.relpath(zinc))
+    refused = _parametrise(parametrising, parametrising.workspace.relpath(zinc),
+                           **NEUTRAL_BY_VALENCE)
     assert (refused.error.code, engine.calls) == ("LIGAND_OUTSIDE_GAFF", [])
 
 
-@pytest.mark.parametrize("hydrogens,flags", [({"hydrogens": "add_by_valence"}, ["-h"]),
-                                             ({"hydrogens": "add_at_ph", "ph": 7.4},
-                                              ["-p", "7.4"])])
+@pytest.mark.parametrize("hydrogens,flags", [(NEUTRAL_BY_VALENCE, ["-h"]),
+                                             ({**NEUTRAL_BY_VALENCE, "hydrogens": "add_at_ph",
+                                               "ph": 7.4}, ["-p", "7.4"])])
 def test_hydrogens_are_added_by_open_babel_by_valence_or_at_a_ph(parametrising, engine,
                                                                  hydrogens, flags):
     _parametrise(parametrising, _jz4(parametrising), **hydrogens)
@@ -194,3 +204,75 @@ def test_a_reference_to_an_event_the_study_does_not_hold_is_refused(parametrisin
         "references": [{"kind": "event", "ref": "ev-not-in-this-study",
                         "claim": "a measured state"}]})
     assert refused.error.code == "BASIS_REFERENCE_UNRESOLVED"
+
+
+#: the keys of the two states of JZ4 where its dictionary entry is one proton above its
+#: filled valences
+NEUTRAL, PROTONATED = "C9H12O charge 0", "C9H13O charge +1"
+
+
+@pytest.fixture
+def two_states(parametrising, monkeypatch):
+    """The study with JZ4 selected where two states are possible: (the context, its file)."""
+    _dictionary(monkeypatch, {"JZ4": ("2-propylphenol, protonated", "C9 H13 O", 1)})
+    return parametrising, _jz4(parametrising)
+
+
+def _event(ctx, obs):
+    return ctx.workspace.ledger.get(obs.provenance_id)
+
+
+def test_a_state_is_taken_by_its_candidate_and_the_harness_fills_the_parameters(two_states):
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure, state=NEUTRAL, **SAID)
+    params = _event(ctx, made).params
+    assert (made.ok, params["hydrogens"], params["net_charge"]) == (True, "add_by_valence", 0)
+
+
+def test_a_delegated_state_is_settled_with_its_basis_beside_the_states_not_taken(two_states):
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure, state=NEUTRAL, by="model", said="you decide",
+                        basis={"says": "a phenol is neutral in water"})
+    (settled,) = _event(ctx, made).choices_settled
+    (taken,) = [f for f in made.findings if f.id == "LIGAND_FORM_TAKEN"]
+    assert (settled.by, settled.chosen, settled.basis, taken.details["not_taken"]) == (
+        "model", NEUTRAL, "a phenol is neutral in water", [PROTONATED])
+
+
+def test_a_state_outside_the_candidates_is_recorded_as_not_computed(two_states):
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure, hydrogens="add_at_ph", ph=5.0, net_charge=0, **SAID)
+    (settled,) = _event(ctx, made).choices_settled
+    assert (made.ok, settled.chosen, settled.by) == (True, "custom", "researcher")
+
+
+def test_one_possible_state_asks_nothing(parametrising):
+    made = _parametrise(parametrising, _jz4(parametrising))
+    (settled,) = _event(parametrising, made).choices_settled
+    assert (made.ok, settled.by, settled.chosen) == (True, "method", NEUTRAL)
+
+
+def test_a_state_that_is_no_candidates_key_is_refused_and_never_runs_as_given(two_states,
+                                                                               engine):
+    ctx, structure = two_states
+    refused = _parametrise(ctx, structure, state="neutral", **SAID)
+    assert (refused.error.code, refused.findings[0].details["states"], engine.calls) == (
+        "LIGAND_STATE_UNKNOWN", [PROTONATED, NEUTRAL], [])
+
+
+def test_a_structure_no_selection_wrote_waits_until_its_state_and_who_decided_it_are_stated(
+        parametrising, engine):
+    own = parametrising.workspace.stage("input") / "own.pdb"
+    own.write_text((LIGAND / "jz4_obabel_h.pdb").read_text())
+    waits = _parametrise(parametrising, parametrising.workspace.relpath(own),
+                         hydrogens="present", net_charge=0)
+    assert (waits.failure, waits.error, waits.findings[0].id, engine.calls) == (
+        "waiting_on_researcher", None, "CHOICE_NOT_STATED", [])
+
+
+def test_the_candidates_are_read_from_the_statement_and_not_from_the_record_beside_the_file(
+        two_states):
+    ctx, structure = two_states
+    beside = ctx.workspace.resolve(structure)
+    beside.with_name(beside.name + ".myrmidon.json").unlink()
+    assert _parametrise(ctx, structure, state=NEUTRAL, **SAID).ok

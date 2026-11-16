@@ -39,7 +39,7 @@ from myrmidon.core.provenance import (
     ProvenanceEvent,
     new_event_id,
 )
-from myrmidon.core.validation import Finding, decide
+from myrmidon.core.validation import ChoiceSettlement, Finding, Precondition, decide
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
@@ -84,6 +84,15 @@ def precheck(ctx: ToolContext, found: list[Finding]) -> None:
     noticed = CALL_FINDINGS.get()
     if noticed is not None:
         noticed.extend(found)
+
+#: the parameters with which a call that realises a choice names the state it takes
+#: (``state``: a candidate's key), who decided it (``by``), in which words (``said``) and,
+#: where the researcher left it to the model, why (``basis``)
+SETTLING = ("state", "by", "said", "basis")
+#: said of a choice settled in a session where no researcher could be asked
+NOBODY = "no researcher was reachable in this session"
+#: the ledger kinds of a call the harness did not let run
+STOPS = ("gate_refused", "waiting")
 
 _SCHEMA_HASHES: dict[type[BaseModel], str] = {}
 #: the longest description a tool may carry
@@ -241,6 +250,12 @@ class ToolRegistry:
                     f"tool '{spec.name}': its contract conditions an output on parameters "
                     f"it does not consume: {', '.join(sorted(unread))}"
                 )
+            # a call that realises a choice names the state taken and who decided it
+            lacking = set(SETTLING) - set(spec.params_model.model_fields)
+            if spec.contract.realises and lacking:
+                raise MyrmidonError(
+                    f"tool '{spec.name}' realises a choice and must take "
+                    f"{', '.join(sorted(lacking))}")
         self._tools[spec.name] = (spec, fn)
 
     def specs(self) -> list[ToolSpec]:
@@ -327,6 +342,18 @@ class ToolRegistry:
                                 "this project's studies; study_create makes a new one"),
                 failure="no_workspace")
 
+        # the choices of the study this call depends on: an open one makes the call wait
+        # with its question; a settled one is recorded on the call and fills what it states
+        try:
+            params, settled, waits = _settle(name, spec, ctx, params)
+        except Refused as exc:
+            waits, settled = _refusal(name, exc.findings, []), []
+        if waits is not None:
+            self._record(ctx, spec, params.model_dump(mode="json", exclude_none=True), waits,
+                         [], [], duration_s=0.0,
+                         kind="waiting" if waits.failure == WAITING else "gate_refused")
+            return waits
+
         unsized: list[Finding] = []
         sized = getattr(params, "sized", None)
         if callable(sized) and ctx.workspace is not None:
@@ -370,7 +397,7 @@ class ToolRegistry:
                                   f"{exc}; the call was not made",
                                   error=ToolError(code="GATE_RAISED", message=str(exc)))
                 self._record(ctx, spec, dumped, obs, approved_ids, inputs,
-                             duration_s=0.0, kind="gate_refused")
+                             duration_s=0.0, kind="gate_refused", settled=settled)
                 return obs
             decision = decide(found, person=bool(ctx.person))
             approved_ids = decision.approved
@@ -378,13 +405,13 @@ class ToolRegistry:
             if books(spec) and getattr(params, "preview", False):
                 previewed = _preview(name, decision, params)
                 self._record(ctx, spec, dumped, previewed, approved_ids, inputs,
-                             duration_s=0.0, kind="observe")
+                             duration_s=0.0, kind="observe", settled=settled)
                 return previewed
             if not decision.allowed:
                 refused = _refusal(name, [*decision.blocking, *decision.unapproved],
                                    decision.advisory)
                 self._record(ctx, spec, dumped, refused, approved_ids, inputs,
-                             duration_s=0.0, kind="gate_refused")
+                             duration_s=0.0, kind="gate_refused", settled=settled)
                 return refused
 
         start = time.monotonic()
@@ -447,7 +474,7 @@ class ToolRegistry:
         self._record(
             ctx, spec, dumped, obs, approved_ids, inputs,
             duration_s=duration, kind="gate_refused" if obs.failure == "gate_refused"
-            else obs.kind,
+            else obs.kind, settled=settled,
         )
         return obs
 
@@ -461,12 +488,21 @@ class ToolRegistry:
         inputs: list[ArtifactRef],
         duration_s: float,
         kind: str = "call",
+        settled: list[ChoiceSettlement] | None = None,
     ) -> None:
         workspace = ctx.workspace
         if workspace is None:
             return
         if not obs.record and obs.ok:
             return  # e.g. an unchanged job poll: nothing happened worth a ledger line
+        obs.choices_settled = list(settled or [])
+        if kind in STOPS and stop_reason(spec.name, obs) == _last_stop(workspace):
+            obs.findings = [*obs.findings, Finding(
+                id="STOPPED_AGAIN",
+                message=f"{spec.name} was stopped for the same reason twice in a row, with "
+                "nothing recorded between: do not make this call again as it stands; the "
+                "researcher is told what was tried and what stopped it",
+                details={"tool": spec.name, "reason": stop_reason(spec.name, obs)[1]})]
         bound = CALL_MANDATE.get()
         # what a measuring call read, as its typed result states it for the event
         measured = obs.result.measured() if obs.result is not None else {}
@@ -502,8 +538,137 @@ class ToolRegistry:
             layouts=layout_records(spec.contract, ctx, params, event_inputs, obs.artifacts)
             if spec.contract is not None and obs.ok else [],
             synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
+            choices_stated=obs.choices_stated if obs.ok else [],
+            choices_settled=obs.choices_settled,
         )
         obs.provenance_id = workspace.ledger.append(event)
+
+
+#: why the registry did not carry a call out that waits on the researcher's answer
+WAITING = "waiting_on_researcher"
+
+
+def stop_reason(tool: str, stopped) -> tuple[str, str, str]:
+    """What identifies a stop, of an observation or of its ledger event: the tool, the code
+    it was stopped with (a refusal's error, a wait's finding) and the choice it waits on."""
+    first = stopped.findings[0] if stopped.findings else None
+    code = stopped.error.code if stopped.error else (first.id if first else "")
+    return tool, code, str(first.details.get("choice", "")) if first else ""
+
+
+def _last_stop(workspace) -> tuple[str, str, str] | None:
+    """The reason of the last call the harness stopped in this study, while no call recorded
+    since has succeeded; None once one has."""
+    last = None
+    for ev in workspace.ledger.events():
+        if ev.kind in STOPS:
+            last = stop_reason(ev.tool, ev)
+        elif ev.ok:
+            last = None
+    return last
+
+
+def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
+            ) -> tuple[BaseModel, list[ChoiceSettlement], Observation | None]:
+    """The call held to each choice its contract says it realises (``Contract.realises``):
+    (the call with the parameters of the state taken filled in, the settlements to record
+    on it, and, where a choice is open and the call does not settle it, the result that
+    waits with its question in place of running).
+
+    The choice met is the one the study states about the file or subject the call names
+    (``core/lineage.py::choice_met``). One candidate asks nothing and is settled by the
+    method. Several are settled by the researcher's words (``by='researcher'``, ``said``),
+    by the model where they delegated it (``by='model'``, ``said``, ``basis``), by the model
+    with a basis where nobody is reachable, or as an earlier call settled the same state.
+    A file no statement is about takes its state's own parameters with who decided it, and
+    is recorded as not among the states computed. A ``state`` that is no candidate's key
+    is left to the tool's own check, which names the candidates."""
+    contract = spec.contract
+    if contract is None or not contract.realises or ctx.workspace is None:
+        return params, [], None
+    from myrmidon.core.lineage import choice_met
+
+    ws = ctx.workspace
+    settled: list[ChoiceSettlement] = []
+    for kind, param in contract.realises.items():
+        value = getattr(params, param, None)
+        if not value:
+            continue
+        explicit = {f: getattr(params, f) for f in getattr(params, "STATE_FIELDS", ())
+                    if getattr(params, f, None) is not None}
+        choice, prior, event = choice_met(ws, kind, str(value)) or (None, None, "")
+        choice_id = choice.id if choice else f"{kind}:{ws.relpath(ws.resolve(str(value)))}"
+        candidate = choice.candidate(params.state) if choice else None
+        if choice is not None and params.state is not None and candidate is None:
+            continue
+        only = choice.candidates[0] if choice and len(choice.candidates) == 1 else None
+        if candidate is None and not explicit:
+            candidate = only or (choice.candidate(prior.chosen) if prior else None)
+        chosen = candidate.key if candidate else "custom" if explicit or prior else ""
+        state = dict(candidate.realised_by) if candidate else explicit or (
+            dict(prior.params) if prior else {})
+        said, basis = (params.said or "").strip(), params.basis
+        same = prior is not None and (prior.chosen, prior.params) == (chosen, state)
+        who: dict = {}
+        if not chosen or (choice is None and not explicit):
+            pass
+        elif candidate is not None and candidate is only and params.by is None:
+            who = {"by": "method", "basis": "one state is possible for it"}
+        elif params.by == "researcher" and said:
+            who = {"by": "researcher", "said": said}
+        elif params.by == "model" and said and basis is not None:
+            who = {"by": "model", "said": said}
+        elif ctx.unattended and basis is not None:
+            who = {"by": "model", "said": NOBODY}
+        elif same and params.by is None:
+            who = {"by": prior.by, "said": prior.said, "basis": prior.basis,
+                   "references": prior.references}
+        if not who:
+            return params, [], _waits(name, kind, choice, choice_id, str(value), params,
+                                      unattended=ctx.unattended)
+        if basis is not None:
+            who |= {"basis": basis.says,
+                    "references": [r.model_dump() for r in basis.references]}
+        settled.append(ChoiceSettlement.by_harness(
+            choice_id=choice_id, event=event, chosen=chosen, params=state, **who))
+        params = params.model_copy(update={**state, **(
+            {"state": candidate.key} if candidate else {})})
+    return params, settled, None
+
+
+def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: BaseModel,
+           *, unattended: bool) -> Observation:
+    """The result of a call that meets an open choice it does not settle: not an error, the
+    question to put to the researcher and the call that would then be accepted. Where
+    nobody can be asked it is a refusal naming what the model must state itself."""
+    fields = list(getattr(params, "STATE_FIELDS", ()))
+    if choice is not None:
+        question = choice.question()
+        suggestion = ("put this question to the researcher, then make this call with state "
+                      "(the key of the state they name), by='researcher' and said (their "
+                      "words); where they leave it to you: by='model', said (their words), "
+                      "state and basis (why this state)")
+        found = {"id": "CHOICE_OPEN", "needs": ["state", "by", "said"],
+                 "details": {"choice": choice_id, "kind": kind, "states": [
+                     {"key": c.key, "label": c.label} for c in choice.candidates]}}
+    else:
+        question = (f"The possible states of {value} were computed by no step of this "
+                    "study. Which state of it is simulated, and who decided that?")
+        suggestion = ("make the selection that writes this file again, so its possible "
+                      "states are computed and stated; or put the question to the "
+                      f"researcher and make this call with {', '.join(fields)}, by and said")
+        found = {"id": "CHOICE_NOT_STATED", "needs": [*fields, "by", "said"],
+                 "details": {"choice": choice_id, "kind": kind}}
+    if unattended:
+        raise Refused([Precondition(
+            message=question, suggestion="nobody can be asked in this session: name the "
+            "state taken and state why in basis",
+            **(found | {"needs": ["state", *fields, "basis"]}))])
+    return Observation(
+        ok=False, failure=WAITING, waiting_on="researcher",
+        summary=f"{name} waits on the researcher and has not run.\n{question}\nNext: "
+        f"{suggestion}.",
+        findings=[Finding(message=question, suggestion=suggestion, **found)])
 
 
 def _checks_first(fn: ToolFn) -> bool:

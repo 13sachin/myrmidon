@@ -17,9 +17,19 @@ A finding is one of three kinds, by its class:
 
 from __future__ import annotations
 
-from typing import ClassVar, Literal
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    computed_field,
+    model_validator,
+)
 
 Severity = Literal["block", "warn", "info"]
 
@@ -109,3 +119,156 @@ def decide(warnings: list[Finding], person: bool = False) -> GateDecision:
         approved=sorted({w.id for w in warns if w.id in accepted}),
         advisory=advisory,
     )
+
+
+#: the stage fields whose value is a list: a lock of nothing on one is the empty list
+LIST_FIELDS = ("restraints",)
+
+
+def _locks(value: Any) -> Any:
+    """Locks as written, a lock of nothing (None) on a list field read as the empty list."""
+    if not isinstance(value, dict):
+        return value
+    return {path: [] if c is None and path.rpartition(".")[2] in LIST_FIELDS else c
+            for path, c in value.items()}
+
+
+#: what a decision, a proposal or a settlement locks, by stage-field path
+Locks = Annotated[dict[str, Any], BeforeValidator(_locks)]
+
+
+@dataclass(frozen=True)
+class ChoiceKind:
+    """One kind of modeling choice the harness states: the group a list of a study's choices
+    files it under, the question it puts for a subject, and the one builder of its
+    candidates' labels, which states computed facts and no more."""
+
+    name: str
+    group: str
+    asks: Callable[[str], str]
+    label: Callable[..., str]
+
+
+#: the kinds of modeling choice declared, by name; the owner of a kind declares it
+CHOICE_KINDS: dict[str, ChoiceKind] = {}
+
+
+def declare_choice_kind(kind: ChoiceKind) -> None:
+    CHOICE_KINDS[kind.name] = kind
+
+
+class Candidate(BaseModel):
+    """One physical state a choice can take. ``key`` names the outcome from computed facts,
+    unique within its choice; ``label`` is what a researcher reads; ``obtained_by`` says how
+    the harness arrived at it, in plain notes; ``realised_by`` holds the call parameters
+    that produce it, which the harness fills in from the candidate chosen."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: str
+    label: str
+    obtained_by: tuple[str, ...] = ()
+    realised_by: dict[str, Any] = Field(default_factory=dict)
+
+
+class ModelingChoice(BaseModel):
+    """A modeling choice of a study as the harness states it, on the ledger event of the
+    tool that read the system: what it is about, the physical states possible, and the
+    facts read, each with its source and no verdict. One candidate: nothing is open."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    kind: str
+    subject: str
+    #: the study file it is about, by its path as the stating event's outputs record it
+    about: str = ""
+    phase: Literal["system", "protocol", "run", "analysis"] = "system"
+    candidates: tuple[Candidate, ...]
+    facts: tuple[str, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _declared(cls, data, info: ValidationInfo):
+        # judged where a statement is made from its parts; one already made, or read back
+        # from a record, was declared then
+        recorded = bool((info.context or {}).get("recorded"))
+        if isinstance(data, dict) and data.get("kind") not in CHOICE_KINDS and not recorded:
+            raise ValueError(f"'{data.get('kind')}' is no declared kind of choice "
+                             f"({', '.join(sorted(CHOICE_KINDS)) or 'none declared'})")
+        return data
+
+    @model_validator(mode="after")
+    def _distinct(self) -> ModelingChoice:
+        keys = [c.key for c in self.candidates]
+        if len(set(keys)) != len(keys):
+            raise ValueError("two candidates of one choice share a key")
+        return self
+
+    @classmethod
+    def read(cls, data) -> ModelingChoice:
+        """A statement read back from a record: its kind was declared when it was stated."""
+        return data if isinstance(data, cls) else cls.model_validate(
+            data, context={"recorded": True})
+
+    def candidate(self, key: str | None) -> Candidate | None:
+        """The candidate of that key, matched exactly; None for any other words."""
+        return next((c for c in self.candidates if key is not None and c.key == key.strip()),
+                    None)
+
+    def question(self) -> str:
+        """The choice as it is put to a researcher: the question of its kind, each state by
+        its label with how the harness arrived at it beneath, then the facts read."""
+        kind = CHOICE_KINDS.get(self.kind)
+        lines = [kind.asks(self.subject) if kind else f"Which {self.subject}?"]
+        for n, c in enumerate(self.candidates, start=1):
+            lines.append(f"  {n}. {c.label}")
+            lines += [f"       {note}" for note in c.obtained_by]
+        return "\n".join([*lines, *(f"  {fact}" for fact in self.facts)])
+
+
+class ChoiceSettlement(BaseModel):
+    """Who settled a choice, and why, on the ledger event of the call that depends on it.
+    ``chosen`` is a candidate's key, ``custom`` for a state outside the computed candidates,
+    or empty for a requirement that has no statement. ``by`` is the researcher (``said``:
+    their words, as reported), the model where they delegated it (``said``: the delegating
+    words; ``basis``: why this candidate), or the method, which is the harness's alone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    choice_id: str
+    event: str = ""
+    chosen: str = ""
+    by: Literal["researcher", "model", "method"]
+    said: str = ""
+    basis: str = ""
+    references: list[Any] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)
+    locks: Locks = Field(default_factory=dict)
+    target: str = "*"
+    keys: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _harness_alone(cls, data, info: ValidationInfo):
+        # judged where a settlement is made from its parts: what a caller supplies never
+        # says "method"; one the harness made, or read back from its record, stands
+        if isinstance(data, dict) and data.get("by") == "method" \
+                and not (info.context or {}).get("harness"):
+            raise ValueError("a choice is settled by the method by the harness alone")
+        return data
+
+    @model_validator(mode="after")
+    def _whose(self) -> ChoiceSettlement:
+        if self.by == "researcher" and not self.said.strip():
+            raise ValueError("a choice the researcher settled carries their words in said")
+        if self.by == "model" and not (self.said.strip() and self.basis.strip()):
+            raise ValueError("a delegated choice carries the delegating words in said and "
+                             "why this state in basis")
+        return self
+
+    @classmethod
+    def by_harness(cls, **data) -> ChoiceSettlement:
+        """A settlement the harness writes or reads back from its own record: the one way a
+        choice is settled by the method."""
+        return cls.model_validate(data, context={"harness": True})

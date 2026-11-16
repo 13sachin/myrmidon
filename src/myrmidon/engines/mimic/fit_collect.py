@@ -106,13 +106,15 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
         findings.append(Precondition(
             id="FM_STRIDE_BEYOND_DATASET",
             message=f"the fit's stride ends at {stride[1].strip()}, and its dataset holds {held} "
-            "configurations: re-collect, or narrow the stride"))
+            "configurations: re-collect, or narrow the stride",
+            suggestion="dataset_collect again over the frames the stride names, or a "
+            "stride within the dataset"))
     for required in ("stride", "qm_total_charge"):
         if required not in keys:
             findings.append(Precondition(
                 id="FM_INPUT_INCOMPLETE",
                 message=f"fminput has no '{required}': stage_prepare writes it (explicit, never "
-                "assumed)"))
+                "assumed)", suggestion="stage_prepare the stage"))
     return findings
 
 

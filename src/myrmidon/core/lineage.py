@@ -23,6 +23,8 @@ STAGE = "stage:"
 JOINS = "joins:"
 #: a collection whose node read other inputs than were submitted: its files are no one's
 RECEIPT_CHANGED = "RECEIPT_INPUT_CHANGED"
+#: the call that changes what the researcher approved, as a stop at the gate names it
+REVISION = "mandate_write with revise=true and the reason, for the researcher to approve again"
 
 
 @dataclass(frozen=True)
@@ -292,6 +294,40 @@ def prepared_forms(ws, paths) -> list[tuple[object, object]]:
                 continue
             frontier += [inp.sha256 for inp in ev.inputs]
     return list(found.values())
+
+
+def study_choices(ws) -> list[tuple[object, object, str]]:
+    """The study's modeling choices as the ledger states them: each active statement (the
+    latest about its file, or of its id where it is about none), its latest settlement
+    (None while it is open) and the id of the event that stated it, in the order stated. A
+    settlement is of the statement its ``event`` names: a file stated anew is open again."""
+    stated: dict[str, tuple[object, str]] = {}
+    settled: dict[tuple[str, str], object] = {}
+    for ev in ws.ledger.events():
+        for choice in ev.choices_stated if ev.ok else ():
+            stated[choice.about or choice.id] = (choice, ev.event_id)
+        for settlement in ev.choices_settled:
+            settled[settlement.event, settlement.choice_id] = settlement
+    return [(choice, settled.get((event, choice.id)), event) for choice, event in stated.values()]
+
+
+def choice_met(ws, kind: str, value: str) -> tuple[object, object, str] | None:
+    """The choice of ``kind`` a call meets by what it names: where ``value`` names a study
+    file, the one stated about that file at its present bytes (the path and SHA-256 the
+    stating event's outputs record), so the match is by descent and never by a name; where
+    it names none, the one whose subject is ``value``. None where no statement is about it."""
+    from myrmidon.core.artifacts import sha256_cached
+
+    choices = [found for found in study_choices(ws) if found[0].kind == kind]
+    path = ws.resolve(value)
+    if not path.is_file():
+        return next((found for found in choices if found[0].subject == value), None)
+    rel, sha = ws.relpath(path), sha256_cached(path)
+    for choice, settlement, event in choices:
+        if choice.about == rel and any(
+                (out.path, out.sha256) == (rel, sha) for out in ws.ledger.get(event).outputs):
+            return choice, settlement, event
+    return None
 
 
 def lineage(ws) -> Lineage:
@@ -591,13 +627,16 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
             chain = " ← ".join(f"{p} [{k}]" if k else p for p, k in verdict.chain)
             findings.append(Precondition(
                 id="MANDATE_SYSTEM",
-                message=f"{chain}: not built from the approved system ({names}). {revise}"))
+                message=f"{chain}: not built from the approved system ({names}). {revise}",
+                suggestion="build it from the approved system's files with the harness's "
+                "tools; for another system, " + REVISION))
     if followed and not reached and not findings:
         findings.append(Precondition(
             id="MANDATE_SYSTEM",
             message=f"{', '.join(followed)}: no recorded call built it from the approved "
             f"system ({names}); build it with the harness's tools from the system files. "
-            + revise))
+            + revise, suggestion="build it from the approved system's files with the "
+            "harness's tools; for another system, " + REVISION))
 
     files = lin.parameter_files(tool, inputs)
     if expect is not None:
@@ -611,7 +650,9 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
                     findings.append(Precondition(
                         id="MANDATE_DECISION",
                         message=f"{where} {problem}, and the researcher decided {key} "
-                        f"there (\"{decision.said}\")"))
+                        f"there (\"{decision.said}\")",
+                        suggestion=f"state {key} as decided; to change the decision, "
+                        + REVISION))
                     continue
                 if value is None:
                     # an empty decision ("no define") is what an unset key already is
@@ -625,7 +666,8 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
                 findings.append(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{message}; the researcher decided {_said(constraint)} "
-                    f"(\"{decision.said}\"). Set it back, or: {revise}"))
+                    f"(\"{decision.said}\"). Set it back, or: {revise}",
+                    suggestion=f"set {key} back; to change the decision, " + REVISION))
     return findings
 
 
@@ -645,7 +687,9 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect, revise:
         for why in unresolved:
             findings.append(Precondition(
                 id="MANDATE_DECISION",
-                message=f"{what}: the researcher's decision cannot be checked, {why}"))
+                message=f"{what}: the researcher's decision cannot be checked, {why}",
+                suggestion="stage_prepare the stage again, so its files are the mandate's; "
+                "to change the decision, " + REVISION))
         if not keys:
             continue
         file = ws.resolve(path)
@@ -654,7 +698,8 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect, revise:
                 findings.append(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{path} changed since the run input was built from it: build "
-                    "the run input again from the file as it is"))
+                    "the run input again from the file as it is",
+                    suggestion="stage_prepare the stage again"))
                 continue
             for key, (constraint, said, must_set) in keys.items():
                 value = contracts.lookup(kind, file, key)
@@ -675,10 +720,13 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect, revise:
                     id="MANDATE_DECISION",
                     message=f"{message}; the researcher's \"{said}\" compiles to "
                     f"{_said(constraint)} there. Render it again from the mandate "
-                    f"(stage_prepare stage={stage or '<name>'}), or: {revise}"))
+                    f"(stage_prepare stage={stage or '<name>'}), or: {revise}",
+                    suggestion=f"stage_prepare stage={stage or '<name>'}; to change the "
+                    "decision, " + REVISION))
         except (OSError, ValueError):
             findings.append(Precondition(id="MANDATE_DECISION",
-                                         message=f"{path} cannot be read"))
+                                         message=f"{path} cannot be read",
+                                         suggestion="stage_prepare the stage again"))
     return findings
 
 
@@ -745,7 +793,9 @@ def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
                 findings.append(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{path} has {key} = {value}, which none of the researcher's "
-                    f"decisions on it allows: {said}"))
+                    f"decisions on it allows: {said}",
+                    suggestion=f"set {key} to a value decided; to change the decision, "
+                    + REVISION))
         except (OSError, ValueError):
             continue
     return findings

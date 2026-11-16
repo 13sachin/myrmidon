@@ -65,8 +65,8 @@ A system is built in a few calls, each taking the files the one before returned:
   `mutations` the researcher stated. It returns one file per ligand copy with the
   dictionary's formula and reference charge, the histidines, metals and what binds them,
   and the crystallisation pH: name in the report what it built or changed.
-- `ligand_parametrize` once per organic species, with the protonation and net charge stated;
-  it returns the ligand's coordinates, .itp and heavy-atom restraints. A metal centre or a
+- `ligand_parametrize` once per organic species, in a `state` the selection computed (the
+  researcher's to name where several are possible): coordinates, .itp, heavy-atom restraints. A metal centre or a
   heme is refused there; it comes as a component built outside.
 - `system_build`: the polymer's structure, `ligands` (each `structure`, `itp`,
   `restraints`), the force field, the water model, the box type and clearance, salt beyond

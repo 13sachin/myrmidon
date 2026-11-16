@@ -608,6 +608,30 @@ def position_details(view: StudyPosition) -> dict:
                              for m in view.measurements]}
 
 
+def told_researcher(ws, obs) -> None:
+    """What a stopped call leaves in the study's inbox for the researcher: the question of
+    each open choice it waits on, and, for a call stopped twice in a row for one reason,
+    what was tried and what stopped it. A notice: the answer comes back through the
+    conversation, and one already there is not written again."""
+    from myrmidon.core.tool import WAITING
+    from myrmidon.orchestration.spool import Inbox
+
+    notes = []
+    if obs.failure == WAITING:
+        notes += [(str(f.details["choice"]), f.message) for f in obs.findings
+                  if f.details.get("choice")]
+    notes += [(str(f.details.get("tool", "study")),
+               f"{f.message}. It was stopped with: {obs.summary}")
+              for f in obs.findings if f.id == "STOPPED_AGAIN"]
+    if not notes:
+        return
+    inbox = Inbox(ws.root)
+    held = {(e.subject, e.question) for e in inbox.notices()}
+    for subject, text in notes:
+        if (subject, text) not in held:
+            inbox.notify(subject, text, cites=[obs.provenance_id] if obs.provenance_id else [])
+
+
 def finalize_result(ctx, *, environment_reader=None):
     """Capture before the call and attach the recorded after-state without another action."""
     before = position(ctx.workspace) if ctx.workspace is not None else None
@@ -627,6 +651,13 @@ def finalize_result(ctx, *, environment_reader=None):
         from myrmidon.core.validation import Finding
         from myrmidon.orchestration.summary import write_status
 
+        try:
+            told_researcher(ctx.workspace, obs)
+        except Exception as exc:
+            obs.findings.append(Finding(
+                id='INBOX_UPDATE_FAILED',
+                message=f'Could not write to the study inbox: {exc}',
+                suggestion='Put the question to the researcher in the conversation.'))
         try:
             environment = environment_reader(ctx.engines) if environment_reader else None
             write_status(ctx.workspace, view=after, compute=getattr(ctx.config, 'compute', None),

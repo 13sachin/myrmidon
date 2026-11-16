@@ -12,8 +12,10 @@ from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import Basis, unresolved
+from myrmidon.core.lineage import choice_met
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
+from myrmidon.core.validation import Precondition
 from myrmidon.engines.registry import StageJob, adapter_with
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.jobs import submit_job
@@ -24,13 +26,28 @@ class LigandParams(BaseModel):
     RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("walltime_min",)
     #: a charge calculation that fits the session envelope runs there, not as a job
     SESSION_OK: ClassVar[bool] = True
+    #: the parameters a state's candidate fills in; given by hand, they state a state that
+    #: is not among those computed
+    STATE_FIELDS: ClassVar[tuple[str, ...]] = ("hydrogens", "ph", "net_charge")
 
     preview: bool = Field(default=False, description=PREVIEW_HELP)
     structure: str = Field(description="the ligand's coordinates (.pdb or .mol2), one "
                            "molecule; one of structure_select's ligand files for a deposited one")
-    net_charge: int = Field(description="chemical state: the net charge of the form taken; "
-                            "with the hydrogens of one of the candidate forms the selection "
-                            "states (LIGAND_STATE_FACTS), that form's charge")
+    state: str | None = Field(
+        default=None,
+        description="chemical state: the key of the state taken, exactly as the selection "
+        "that wrote the structure states it among the molecule's possible states; the "
+        "harness fills in how its hydrogens are placed and its net charge")
+    by: Literal["researcher", "model"] | None = Field(
+        default=None,
+        description="who decided the state where more than one is possible: 'researcher' "
+        "with their words in said; 'model' where they left it to you, with their words in "
+        "said and why this state in basis")
+    said: str = Field(default="", description="the researcher's deciding or delegating "
+                      "words, as they wrote them")
+    net_charge: int | None = Field(
+        default=None, description="chemical state, only for a state that is not among "
+        "those computed (no state): its net charge, with hydrogens")
     multiplicity: int = Field(default=1, ge=1, description="chemical state: spin "
                               "multiplicity (2S+1), passed to the charge calculation; 1 is a "
                               "singlet")
@@ -38,14 +55,13 @@ class LigandParams(BaseModel):
         description="force field and charges: sqm charge-program keywords as one string, "
         "passed through ACPYPE -k; replaces its default keyword string, so include the "
         "settings the calculation needs")
-    hydrogens: Literal["present", "add_by_valence", "add_at_ph", "from_dictionary"] = Field(
-        description="chemical state: how hydrogens are placed; each mode but 'present' "
-        "gives one of the candidate forms LIGAND_STATE_FACTS states. 'from_dictionary': the "
-        "dictionary's own hydrogens, its reference form at its reference charge; "
-        "'add_by_valence': Open Babel completes every valence (each group neutral); "
-        "'add_at_ph': Open Babel's pH model at the pH given in ph (one rule set; the "
-        "selection states it at a reference pH); both take the dictionary's bond orders when "
-        "its atoms are the deposit's. 'present': the structure carries every hydrogen")
+    hydrogens: Literal["present", "add_by_valence", "add_at_ph", "from_dictionary"] | None = (
+        Field(default=None,
+              description="chemical state, only for a state that is not among those "
+              "computed (no state): how its hydrogens are placed. 'present': the structure "
+              "carries every hydrogen; 'add_at_ph': Open Babel's pH model at the pH given in "
+              "ph; 'add_by_valence': Open Babel completes every valence; 'from_dictionary': "
+              "the dictionary's own hydrogens at its reference charge"))
     ph: float | None = Field(default=None, description="chemical state: the pH, with "
                              "add_at_ph")
     atom_types: Literal["gaff2", "gaff"] = Field(description="force field: the atom-type "
@@ -63,9 +79,9 @@ class LigandParams(BaseModel):
         "kJ/mol/nm²")
     basis: Basis | None = Field(
         default=None,
-        description="chemical state: why this form (hydrogens and net charge): one sentence "
-        "and what it rests on (events or files of this study, sources as cited, the "
-        "researcher's words); recorded with the result and shown at approval")
+        description="chemical state: why this state: one sentence and what it rests on "
+        "(events or files of this study, sources as cited); required where the researcher "
+        "left the choice to you, recorded with the result and shown at approval")
 
     walltime_min: int | None = Field(
         default=None, ge=1,
@@ -87,6 +103,12 @@ class LigandParams(BaseModel):
 
     @model_validator(mode="after")
     def _ph_with_ph(self) -> LigandParams:
+        if self.state is not None and (self.hydrogens, self.net_charge, self.ph) != (
+                None, None, None):
+            raise ValueError("give state, or hydrogens with net_charge for a state that is "
+                             "not among those computed: never both")
+        if (self.hydrogens is None) != (self.net_charge is None):
+            raise ValueError("give hydrogens and net_charge together")
         if (self.hydrogens == "add_at_ph") != (self.ph is not None):
             raise ValueError("give ph exactly when hydrogens is 'add_at_ph'")
         if self.charge_keywords is not None:
@@ -103,6 +125,7 @@ class LigandParams(BaseModel):
 @tool(
     "ligand_parametrize",
     report_params=('structure',
+     'state',
      'net_charge',
      'hydrogens',
      'ph',
@@ -111,17 +134,18 @@ class LigandParams(BaseModel):
      'restraint_fc'),
     description="Parametrise a small organic molecule (acpype: GAFF2/GAFF types, AM1-BCC/"
                 "Gasteiger charges): coordinates, .itp, topology and heavy-atom restraints. "
-                "Types, charge method, protonation and net charge are the researcher's; the "
-                "charges must sum to the net charge.",
+                "Its state is one of those the selection computed, the researcher's to name "
+                "where more than one is possible; the charges sum to its net charge.",
     tags={"prep", "ligand"},
     requires={"acpype"},
     expensive=True,
     contract=Contract(consumes={"structure": "structure"},
                       produces=(Produces("structure", layout_of=new_atoms), Produces("itp"),
-                                Produces("topology"), Produces("position_restraints"))),
+                                Produces("topology"), Produces("position_restraints")),
+                      realises={"ligand_state": "structure"}),
 )
 def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
-    precheck(ctx, [*unresolved(params.basis, ctx.workspace), *_checks(ctx, params)])
+    precheck(ctx, _checks(ctx, params))
     engine = adapter_with("parametrize_ligand")
     if engine is None:
         return failed("LIGAND_ENGINE_UNAVAILABLE", "no engine here parametrises a small "
@@ -136,6 +160,18 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
 
 
 def _checks(ctx: ToolContext, params: LigandParams) -> list:
-    """What stops the call before anything runs, as the engine that parametrises states it."""
+    """What stops the call before anything runs: a state that is none of those the study
+    states for the structure, named with them; else a basis citing what the study does not
+    hold, and what the engine that parametrises states."""
+    if params.hydrogens is None or params.net_charge is None:
+        met = choice_met(ctx.workspace, "ligand_state", params.structure)
+        states = met[0].candidates if met else ()
+        return [Precondition(
+            id="LIGAND_STATE_UNKNOWN",
+            message=f"'{params.state}' is none of the states computed for {params.structure}: "
+            + ("; ".join(f"'{c.key}' ({c.label})" for c in states) or "none are stated"),
+            suggestion="set state to one of these keys, exactly as written",
+            needs=["state"], details={"states": [c.key for c in states]})]
     engine = adapter_with("ligand_findings")
-    return engine.ligand_findings(ctx, params) if engine is not None else []
+    return [*unresolved(params.basis, ctx.workspace),
+            *(engine.ligand_findings(ctx, params) if engine is not None else [])]

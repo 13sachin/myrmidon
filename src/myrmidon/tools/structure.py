@@ -17,7 +17,7 @@ from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import SelectedLigand, StructurePreparation
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import Finding, ModelingChoice
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.registry import adapter_with
 from myrmidon.engines.structure import (
@@ -90,12 +90,14 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
                 f"no complete ideal coordinate table was available for component {code}",
                 "supply the component's structure file", ["component"])])
         artifact = ArtifactRef.from_path(stage / lig["file"], "structure", root=ctx.workspace.root)
+        findings = _ligand_findings([lig])
         return Observation(
             ok=True, summary=f"Fetched component {code}: {lig['atoms']} atoms at dictionary "
             "ideal coordinates, with bonds and ligand sidecar; the reference form is not "
             "a protonation assignment at the study's pH",
-            source=f"ccd:{code}:ideal", artifacts=[artifact], ligands=[lig],
-            n_atoms=lig["atoms"], findings=_ligand_findings([lig]),
+            source=f"ccd:{code}:ideal", artifacts=[artifact],
+            choices_stated=_stated(ctx, [lig], [artifact]), ligands=[lig],
+            n_atoms=lig["atoms"], findings=findings,
             result=StructurePreparation(phase="fetched", chains=["A"], n_atoms=lig["atoms"],
                 ligands=[SelectedLigand(label=lig["label"], path=artifact.path,
                                         sha256=artifact.sha256)]))
@@ -347,6 +349,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
     advisory += _ligand_findings(ligands)
+    stated = _stated(ctx, ligands, artifacts[1:])
     if deposit.models > 1:
         advisory.append(Finding(
             id="STRUCTURE_FIRST_MODEL",
@@ -382,6 +385,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
         + (f"; built {sum(map(len, built.values()))} missing heavy atoms in "
            f"{', '.join(built)}" if built else ""),
         artifacts=artifacts,
+        choices_stated=stated,
         result=StructurePreparation(
             phase="selected", chains=params.chains, kept=dict(kept),
             n_atoms=len(polymer) + len(hetero) + sum(lig["atoms"] for lig in ligands),
@@ -434,67 +438,36 @@ def _ligand_findings(ligands: list[dict]) -> list[Finding]:
             id="LIGAND_HAS_NO_HYDROGENS",
             message=f"{', '.join(bare)} as deposited carr{'ies' if len(bare) == 1 else 'y'} "
             "no hydrogens: the protonation state is not in the file",
-            suggestion="state the protonation and the net charge when each is parametrised"))
+            suggestion="name the state taken when each is parametrised"))
     return out
 
 
 def _state_finding(lig: dict) -> Finding:
-    """The facts of a ligand copy's state, each with where it comes from: as deposited, its
-    contacts in the deposit when it was cut from one, the dictionary's reference form
-    (``from_dictionary``), its heavy atoms with every valence filled (``add_by_valence``)
-    and as Open Babel's pH model gives them at the reference pH (``add_at_ph``), and how
-    the forms differ. Facts only: which form the study takes is the choice of whoever
+    """What a selection read of a ligand copy and the physical states it computed for it,
+    each by its label: facts only. Which state the study takes is settled on the call that
     parametrises it."""
-    state = lig["state"]
-    ref, filled = state["dictionary"], state["by_valence"]
-    at_ph = state.get("at_ph") or {"hydrogens": None, "reason": "not computed"}
-    said = [f"{lig['label']} as deposited: {state['deposited']['heavy_atoms']} heavy atoms, "
-            f"{state['deposited']['hydrogens']} hydrogens"]
-    pocket = state.get("pocket_contacts")
-    if pocket is not None:
-        where = f"in the deposit {state['deposited']['source']}, as bound"
-        if not pocket["looked_for"]:
-            said.append(f"{where}: no contacts looked for, the copy has no atom other than "
-                        "carbon")
-        elif not pocket["contacts"]:
-            said.append(f"{where}: no heteroatom of another residue within "
-                        f"{pocket['cutoff_a']:g} A of the copy's heteroatoms")
-        else:
-            said.append(f"{where}, contacts <= {pocket['cutoff_a']:g} A: " + ", ".join(
-                f"{c['ligand_atom']}-{c['partner']} {c['distance_a']:.2f} A ("
-                + ("kept" if c["kept"] else "not in the selection") + ")"
-                for c in pocket["contacts"]))
-    if ref is None:
-        said.append("the dictionary's reference form (from_dictionary): not looked up")
-    else:
-        charge = ref["reference_charge"]
-        said.append(
-            f"the dictionary's reference form (from_dictionary; not its protonation at the "
-            f"study's pH): {ref['formula'] or 'formula not stated'}, "
-            f"{'hydrogens not stated' if ref['hydrogens'] is None else ref['hydrogens']}"
-            f"{'' if ref['hydrogens'] is None else ' hydrogens'} at reference charge "
-            f"{'not stated' if charge is None else f'{int(charge):+d}'}; its atoms' charges "
-            f"account for it: {ref['atom_charges']}")
-    if filled["hydrogens"] is None:
-        said.append("every valence filled (add_by_valence): not computed")
-    elif filled["charge"] is None:
-        said.append(f"every valence filled (add_by_valence): {filled['hydrogens']} hydrogens, "
-                    f"charge not stated: {filled.get('reason')} ({filled['by']})")
-    else:
-        said.append(f"every valence filled (add_by_valence): {filled['hydrogens']} hydrogens "
-                    f"at charge {filled['charge']:+d} ({filled['by']})")
-    ph = at_ph.get("ph")
-    model = (f"Open Babel's pH model at pH {ph:g} (add_at_ph, ph={ph:g}; a reference pH, "
-             "one rule set)" if ph is not None else "Open Babel's pH model (add_at_ph)")
-    said.append(f"{model}: not computed: {at_ph.get('reason') or 'not computed'}"
-                if at_ph["hydrogens"] is None else
-                f"{model}: {at_ph['hydrogens']} hydrogens at charge {at_ph['charge']:+d} "
-                f"({at_ph['by']})")
-    said.append(state["difference"]["says"])
-    url = ((ref or {}).get("source") or {}).get("url")
-    difference = state["difference"]
-    return Finding(id="LIGAND_STATE_FACTS", message="; ".join(said),
-                   sources=[url] if url else [],
-                   details={"label": lig["label"], "forms": difference.get("forms"),
-                            "not_computed": difference.get("not_computed"),
-                            "pocket_contacts": (pocket or {}).get("contacts")})
+    choice = lig["choice"]
+    states = "; ".join(c.label for c in choice["candidates"]) or "none computed"
+    pocket = lig["state"].get("pocket_contacts")
+    return Finding(
+        id="LIGAND_STATE_FACTS",
+        message=f"{' '.join(choice['facts'])} Possible states computed: {states}.",
+        details={"label": lig["label"], "states": [c.key for c in choice["candidates"]],
+                 "pocket_contacts": (pocket or {}).get("contacts")})
+
+
+def _stated(ctx: ToolContext, ligands: list[dict], artifacts: list[ArtifactRef]
+            ) -> list[ModelingChoice]:
+    """The choice of state of each ligand copy written, about the file written for it, and
+    the copies' records without it: one candidate where one state is possible. A copy is
+    its residue name, or its deposited label where several copies share the name."""
+    names = [lig["resname"] for lig in ligands]
+    out = []
+    for lig, artifact in zip(ligands, artifacts, strict=True):
+        choice = lig.pop("choice")
+        subject = lig["resname"] if names.count(lig["resname"]) == 1 else lig["label"]
+        out.append(ModelingChoice(
+            id=f"ligand_state:{subject}", kind="ligand_state", subject=subject,
+            about=artifact.path, phase="system", candidates=choice["candidates"],
+            facts=choice["facts"]))
+    return out

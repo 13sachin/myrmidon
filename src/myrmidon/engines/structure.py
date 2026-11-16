@@ -545,17 +545,20 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
     CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
     maps it, and a sidecar beside it holding the dictionary's facts of its residue code;
     one record per copy: its label, file, atom and hydrogen counts, its heavy atoms beside
-    the dictionary's, and the facts of its ``state``: as deposited, the dictionary's
-    reference form, its heavy atoms with every valence filled and as Open Babel's pH model
-    gives them at ``PROBE_PH`` (``valence`` of the written file, its entry and the pH: both
-    forms in one reading; not computed without it), how the three forms differ, and, given
-    the deposit's atoms, the copy's ``pocket_contacts`` there (``kept``: the residue keys
-    the selection keeps)."""
+    the dictionary's, and what its ``state`` says of the file itself: its atoms as deposited
+    and, given the deposit's atoms, the copy's ``pocket_contacts`` there (``kept``: the
+    residue keys the selection keeps). The physical states possible for the copy are not
+    written beside it: each record returned carries them as ``choice`` (``candidates``: the
+    dictionary's reference form, its heavy atoms with every valence filled and as Open
+    Babel's pH model gives them at ``PROBE_PH``, collapsed into distinct states by
+    ``knowledge.structures.candidate_states``, from ``valence`` of the written file, its
+    entry and the pH; ``facts``: what was read, each with its source), for the caller to
+    state in the study's ledger."""
     from collections import Counter
 
     from myrmidon.knowledge.structures import (
         PROBE_PH,
-        compare_forms,
+        candidate_states,
         formula_counts,
         reference_form,
     )
@@ -592,27 +595,47 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             reading.skip("valence_form", name, "no engine supports valence-form calculation")
         record["findings"] = [f.model_dump(mode="json") for f in reading.findings(name)]
         forms = reading.value or {}
-        filled = forms.get("by_valence") or {
-            "hydrogens": None, "charge": None, "by": "not computed"}
         why = [u.reason for u in reading.unread if u.section == "ph_form"] or [
             u.reason for u in reading.unread] or ["not computed"]
-        at_ph = forms.get("at_ph") or {
-            "ph": PROBE_PH, "hydrogens": None, "charge": None, "by": "not computed",
-            "reason": why[0]}
+        at_ph = forms.get("at_ph") or {"ph": PROBE_PH, "hydrogens": None, "charge": None,
+                                       "reason": why[0]}
+        stated = candidate_states(
+            {a.name.strip(): a.element for a in inst if a.element not in ("H", "D")},
+            reference, forms.get("by_valence"), at_ph)
         record["state"] = {
             "deposited": {"heavy_atoms": record["heavy_atoms"], "hydrogens": record["hydrogens"],
-                          "source": source},
-            "dictionary": reference, "by_valence": filled, "at_ph": at_ph,
-            "difference": compare_forms(reference, filled, record["heavy_atoms"], at_ph)}
+                          "source": source}}
+        facts_read = [f"{record['label']} as deposited in {source}: {record['heavy_atoms']} "
+                      f"heavy atoms, {record['hydrogens']} hydrogens."]
+        if ccd.get("name"):
+            facts_read.append(f"The PDB's chemical dictionary names {a0.resname}: "
+                              f"{ccd['name']}.")
         if deposit_atoms is not None:
             record["state"]["pocket_contacts"] = {
                 "cutoff_a": POCKET_CUTOFF_A,
                 "looked_for": any(heteroatom(a) for a in inst),
                 "contacts": pocket_contacts(inst, deposit_atoms, kept=kept)}
+            facts_read += contact_facts(record["state"]["pocket_contacts"], source)
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
             {**record, "source": source, "written_by": written_by}, indent=1))
-        out.append(record)
+        out.append({**record, "choice": {
+            "candidates": stated["candidates"],
+            "facts": (*facts_read, *stated["not_computed"])}})
     return out
+
+
+def contact_facts(pocket: dict, source: str) -> list[str]:
+    """A ligand copy's deposited contacts as sentences of fact, each a distance between two
+    named atoms and whether the selection keeps the partner; geometry only, no verdict."""
+    if not pocket["looked_for"]:
+        return [f"In {source} no contacts were looked for: the copy has no atom other than "
+                "carbon."]
+    if not pocket["contacts"]:
+        return [f"In {source} no atom other than carbon of another residue lies within "
+                f"{pocket['cutoff_a']:g} Å of the copy's."]
+    return [f"In {source}, as bound, {c['ligand_atom']} lies {c['distance_a']:.2f} Å from "
+            f"{c['partner']}" + ("." if c["kept"] else ", which the selection does not keep.")
+            for c in pocket["contacts"]]
 
 
 def ligand_bond_findings(polymer: list[PdbAtom], ligands: list[PdbAtom],

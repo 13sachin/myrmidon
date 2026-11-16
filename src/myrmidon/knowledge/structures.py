@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import CHOICE_KINDS, Candidate, ChoiceKind, declare_choice_kind
 
 _RCSB_SEARCH = "https://search.rcsb.org/rcsbsearch/v2/query"
 _RCSB_CHEMCOMP = "https://data.rcsb.org/rest/v1/core/chemcomp/{code}"
@@ -222,7 +223,8 @@ def reference_charge_is_protons(entry: dict) -> bool:
 
 def reference_form(entry: dict) -> dict | None:
     """The dictionary's reference form as facts: its formula, reference charge, hydrogens,
-    whether its atom charges account for that charge (``atom_charges_account``), and the
+    the hydrogens on each heavy atom (``dictionary_attached``), whether its atom charges
+    account for that charge (``atom_charges_account``), and the
     source read; None when the selection holds no entry. A value the entry does not state
     is None."""
     if not entry.get("formula") and entry.get("reference_charge") is None:
@@ -230,6 +232,7 @@ def reference_form(entry: dict) -> dict | None:
     counts = formula_counts(entry.get("formula") or "")
     return {"formula": entry.get("formula"), "reference_charge": entry.get("reference_charge"),
             "hydrogens": (counts.get("H", 0) + counts.get("D", 0)) if counts else None,
+            "attached": dictionary_attached(entry),
             "atom_charges": atom_charges_account(entry), "source": entry.get("source")}
 
 
@@ -238,91 +241,165 @@ def reference_form(entry: dict) -> dict | None:
 #: selected; ``ligand_parametrize`` takes any pH
 PROBE_PH = 7.4
 
-#: the modes of ``ligand_parametrize`` whose forms a selection computes, in the order shown
-FORM_MODES = ("from_dictionary", "add_by_valence", "add_at_ph")
+#: how a way of placing hydrogens is said beside the state it gives, in plain words, in the
+#: order shown; the key is the value of the parametrisation's own parameter that realises it
+FORM_NOTES = {
+    "from_dictionary": "the reference drawing of this molecule in the PDB's chemical "
+                       "dictionary, which says nothing of its state in solution",
+    "add_by_valence": "filling every valence",
+    "add_at_ph": "a pH model at pH {ph:g}"}
+#: which way realises a state several ways give: the ones computed on the file itself first
+_REALISED_FIRST = ("add_by_valence", "add_at_ph", "from_dictionary")
+#: the elements of a small organic molecule, as a label names the atom a hydrogen sits on
+ELEMENT_WORDS = {"B": "boron", "C": "carbon", "N": "nitrogen", "O": "oxygen", "F": "fluorine",
+                 "SI": "silicon", "P": "phosphorus", "S": "sulfur", "CL": "chlorine",
+                 "SE": "selenium", "BR": "bromine", "I": "iodine"}
+_COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four"}
 
 
-def mode_label(mode: str, ph: float | None = None) -> str:
-    """How a mode is named beside its form: ``add_at_ph`` with the pH it was computed at."""
-    return f"add_at_ph at pH {ph:g}" if mode == "add_at_ph" and ph is not None else mode
+def hill_formula(counts: dict[str, int]) -> str:
+    """A formula in Hill order (carbon, hydrogen, then the rest by symbol) from element
+    counts keyed by upper-case symbol: ``C7H9N2``."""
+    order = [el for el in ("C", "H") if counts.get(el)] if counts.get("C") else []
+    order += sorted(el for el in counts if counts[el] and el not in order)
+    return "".join(f"{el.capitalize()}{counts[el] if counts[el] != 1 else ''}" for el in order)
 
 
-def form_said(form: dict, ph: float | None = None) -> str:
-    """One form as it is named beside others: its hydrogens and charge, and the modes that
-    give it (``mode_label``, ``ph`` the pH-model form's)."""
-    hydrogens = ("hydrogens not known" if form.get("hydrogens") is None
-                 else f"{form['hydrogens']} hydrogens")
-    modes = ", ".join(mode_label(m, ph) for m in form.get("modes", []))
-    return f"{hydrogens} at charge {form['charge']:+d}" + (f" ({modes})" if modes else "")
+def signed(charge: int) -> str:
+    """A net charge as it is written: ``0``, ``+1``, ``-2``."""
+    return "0" if charge == 0 else f"{charge:+d}"
 
 
-def compare_forms(reference: dict | None, valence: dict | None, deposited_heavy: int,
-                  at_ph: dict | None = None) -> dict:
-    """How the forms of a molecule its selection computed stand to each other: the
-    dictionary's reference form (``from_dictionary``, compared only when it holds the
-    deposited heavy atoms), every valence filled (``add_by_valence``) and Open Babel's pH
-    model at a reference pH (``add_at_ph``). ``forms``: each distinct (hydrogens, charge)
-    with the modes that give it; ``not_computed``: each mode left out and why;
-    ``hydrogens`` and ``charge``: the spread of the computed forms (largest minus smallest,
-    0 where they agree), None with fewer than two forms; ``says``: one sentence of fact
-    naming the modes compared. Agreement is never stated over a subset of the modes."""
+def _places(atoms: list[str], elements: dict[str, str]) -> str:
+    return " and ".join(f"{ELEMENT_WORDS.get(elements.get(a, '').upper(), 'atom')} {a}"
+                        for a in atoms)
+
+
+def state_key(formula: str, charge: int, changed: dict[str, int]) -> str:
+    """A state's key from computed facts: its formula, its net charge and, where its
+    hydrogens differ from the valence-filled form's, the heavy atoms that carry more
+    (``H on``) or fewer (``H off``): ``C7H9N2 charge +1, H on N2``."""
+    more = sorted(a for a, d in changed.items() if d > 0)
+    fewer = sorted(a for a, d in changed.items() if d < 0)
+    return (f"{formula} charge {signed(charge)}"
+            + (f", H on {', '.join(more)}" if more else "")
+            + (f", H off {', '.join(fewer)}" if fewer else ""))
+
+
+def state_label(formula: str, charge: int, changed: dict[str, int],
+                elements: dict[str, str]) -> str:
+    """A state as a biochemist reads it, from the same facts as its key and no more:
+    ``neutral`` only of net charge 0, the hydrogens it has beyond or short of the
+    valence-filled form with the atom each sits on (its element and its name in the
+    file), then formula and net charge. No compound and no functional group is named."""
+    said = ["neutral"] if charge == 0 else []
+    more = sorted(a for a, d in changed.items() if d > 0)
+    fewer = sorted(a for a, d in changed.items() if d < 0)
+    if more:
+        n = sum(changed[a] for a in more)
+        said.append(f"{_COUNT_WORDS.get(n, n)} more hydrogen{'' if n == 1 else 's'}, on "
+                    + _places(more, elements))
+    if fewer:
+        n = -sum(changed[a] for a in fewer)
+        said.append(f"{_COUNT_WORDS.get(n, n)} hydrogen{'' if n == 1 else 's'} fewer, on "
+                    + _places(fewer, elements))
+    return ("; ".join(said) + ": " if said else "") + f"{formula}, net charge {signed(charge)}"
+
+
+declare_choice_kind(ChoiceKind(
+    name="ligand_state", group="the system's chemistry",
+    asks=lambda subject: f"Which state of {subject} do I simulate?", label=state_label))
+
+
+def dictionary_attached(entry: dict) -> dict[str, int] | None:
+    """The hydrogens bonded to each heavy atom of a dictionary entry, by atom name; None
+    when the entry states no atoms or no bonds."""
+    atoms, bonds = entry.get("atoms") or [], entry.get("bonds") or []
+    if not atoms or not bonds:
+        return None
+    element = {a[0]: a[1] for a in atoms}
+    out = {name: 0 for name, el in element.items() if el not in ("H", "D")}
+    for first, second, _ in bonds:
+        for heavy, other in ((first, second), (second, first)):
+            if heavy in out and element.get(other) in ("H", "D"):
+                out[heavy] += 1
+    return out
+
+
+def candidate_states(heavy: dict[str, str], reference: dict | None, valence: dict | None,
+                     at_ph: dict | None = None) -> dict:
+    """The distinct physical states of a molecule among the ways its selection placed
+    hydrogens on its deposited heavy atoms (``heavy``: atom name -> element): the
+    dictionary's reference form (compared only when it holds those heavy atoms), every
+    valence filled, and a pH model at a reference pH. A form states ``hydrogens``, its
+    charge and, where known, ``attached`` (heavy atom -> hydrogens on it).
+
+    Two ways that give one state (the same hydrogens and net charge, on the same atoms
+    where both say where) are one candidate with both notes. ``candidates``: each state
+    with its key and label (``state_key``, ``state_label``: relative to the valence-filled
+    form, whose attachments decide where hydrogens differ; without them a state is its
+    formula and charge), how it was obtained and the parameters that realise it;
+    ``not_computed``: a sentence for each way left out, with why."""
     ph = (at_ph or {}).get("ph")
-    computed: dict[str, dict] = {}
-    not_computed: dict[str, str] = {}
+    forms: dict[str, dict] = {}
+    not_computed: list[str] = []
     if reference is None or reference.get("hydrogens") is None \
             or reference.get("reference_charge") is None:
-        not_computed["from_dictionary"] = "the dictionary's reference form is not known"
+        not_computed.append("The dictionary's reference form of this molecule is not known.")
     else:
-        heavy = sum(n for el, n in formula_counts(reference["formula"]).items()
-                    if el not in ("H", "D"))
-        if heavy != deposited_heavy:
-            not_computed["from_dictionary"] = (f"the deposit holds {deposited_heavy} heavy "
-                                               f"atoms and the dictionary's molecule {heavy}")
+        n = sum(n for el, n in formula_counts(reference["formula"]).items()
+                if el not in ("H", "D"))
+        if n != len(heavy):
+            not_computed.append(f"The dictionary's molecule has {n} heavy atoms and the "
+                                f"deposit {len(heavy)}: its reference form is not compared.")
         else:
-            computed["from_dictionary"] = {"hydrogens": reference["hydrogens"],
-                                           "charge": int(reference["reference_charge"])}
-    for mode, form, what in (("add_by_valence", valence, "the hydrogens of filled valences"),
-                             ("add_at_ph", at_ph, "the form of Open Babel's pH model")):
+            forms["from_dictionary"] = {"hydrogens": reference["hydrogens"],
+                                        "charge": int(reference["reference_charge"]),
+                                        "attached": reference.get("attached")}
+    for mode, form, what in (("add_by_valence", valence, "The form with every valence filled"),
+                             ("add_at_ph", at_ph, "The form a pH model gives")):
         if form is None or form.get("hydrogens") is None or form.get("charge") is None:
-            not_computed[mode] = (form or {}).get("reason") or f"{what} were not computed"
+            not_computed.append(f"{what} was not computed: "
+                                f"{(form or {}).get('reason') or 'not computed'}.")
         else:
-            computed[mode] = {"hydrogens": form["hydrogens"], "charge": int(form["charge"])}
-    forms: list[dict] = []
-    for mode, form in computed.items():
-        same = next((f for f in forms if (f["hydrogens"], f["charge"])
-                     == (form["hydrogens"], form["charge"])), None)
+            forms[mode] = {"hydrogens": form["hydrogens"], "charge": int(form["charge"]),
+                           "attached": form.get("attached")}
+    def placed(form: dict | None) -> dict[str, int] | None:
+        """Where a form's hydrogens sit, when it says so of exactly the deposited atoms."""
+        attached = (form or {}).get("attached")
+        return attached if attached is not None and set(attached) == set(heavy) else None
+
+    base = placed(forms.get("add_by_valence"))
+    states: list[dict] = []
+    for mode, form in forms.items():
+        where = placed(form) if base is not None else None
+        same = next((s for s in states if (s["hydrogens"], s["charge"])
+                     == (form["hydrogens"], form["charge"])
+                     and (s["attached"] is None or where is None or s["attached"] == where)),
+                    None)
         if same is None:
-            forms.append({**form, "modes": [mode]})
+            states.append({"hydrogens": form["hydrogens"], "charge": form["charge"],
+                           "attached": where, "modes": [mode]})
         else:
             same["modes"].append(mode)
-    missing = "".join(f"; the form of {mode_label(m, ph)} was not computed: {why}"
-                      for m, why in not_computed.items())
-    if len(computed) < 2:
-        return {"hydrogens": None, "charge": None, "forms": forms,
-                "not_computed": not_computed, "distinct_forms": len(forms),
-                "says": "cannot be compared: " + "; ".join(
-                    f"{mode_label(m, ph)}: {why}" for m, why in not_computed.items())}
-    named = ", ".join(mode_label(m, ph) for m in computed)
-    if len(forms) == 1 and not not_computed:
-        says = (f"all three modes ({named}) agree in hydrogens and net charge: "
-                f"{form_said({**forms[0], 'modes': []})}; rule-based modes, not the state "
-                "where the study simulates it")
-    elif len(forms) == 1:
-        says = (f"the modes computed ({named}) give one form: "
-                f"{form_said({**forms[0], 'modes': []})}")
-    else:
-        first = forms[0]
-        parts = [form_said(first, ph)]
-        for f in forms[1:]:
-            dh, dq = f["hydrogens"] - first["hydrogens"], f["charge"] - first["charge"]
-            parts.append(f"{form_said(f, ph)}, {dh:+d} H and {dq:+d} charge from the first"
-                         + ("; more than protons differ" if dh != dq else ""))
-        says = f"{len(forms)} forms across the modes compared: " + " vs ".join(parts)
-    hydrogens = [f["hydrogens"] for f in forms]
-    charges = [f["charge"] for f in forms]
-    return {"hydrogens": max(hydrogens) - min(hydrogens), "charge": max(charges) - min(charges),
-            "forms": forms, "not_computed": not_computed, "distinct_forms": len(forms),
-            "says": says + missing}
+            same["attached"] = same["attached"] if same["attached"] is not None else where
+    counts: dict[str, int] = {}
+    for el in heavy.values():
+        counts[el.upper()] = counts.get(el.upper(), 0) + 1
+    candidates = []
+    for state in states:
+        changed = {a: n - base.get(a, 0) for a, n in (state["attached"] or {}).items()
+                   if base is not None and n != base.get(a, 0)}
+        formula = hill_formula({**counts, "H": state["hydrogens"]})
+        mode = next(m for m in _REALISED_FIRST if m in state["modes"])
+        candidates.append(Candidate(
+            key=state_key(formula, state["charge"], changed),
+            label=CHOICE_KINDS["ligand_state"].label(formula, state["charge"], changed, heavy),
+            obtained_by=tuple(FORM_NOTES[m].format(ph=ph) if m == "add_at_ph" else FORM_NOTES[m]
+                              for m in FORM_NOTES if m in state["modes"]),
+            realised_by={"hydrogens": mode, "net_charge": state["charge"],
+                         **({"ph": ph} if mode == "add_at_ph" else {})}))
+    return {"candidates": tuple(candidates), "not_computed": not_computed}
 
 
 def formula_counts(formula: str) -> dict[str, int]:

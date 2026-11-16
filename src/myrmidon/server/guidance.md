@@ -25,7 +25,13 @@
 4. Each session starts with `study_open` and `skill_lookup` for the kind of request; say in
    a line what both found — a finished study it reports is not by itself the one to carry
    on. Build the system in the session, tool by tool, reading each result; nothing there
-   books a job. Then `mandate_write` states the question; the files that are the system
+   books a job. A result may state a choice of the study with the states possible
+   (`choices_stated`). Where there is more than one, the call that depends on it waits and
+   its result is the question: put it to the researcher as worded, with every state, and
+   end the turn. Then make the same call with `state` (the key of the state they name),
+   `by` and `said` (their words); where they leave it to you, `by='model'`, their words in
+   `said`, and why this state in `basis`. A result that waits is not an error. Then
+   `mandate_write` states the question; the files that are the system
    (what a topology includes joins them), whose manifest names every component and group
    by id — a part it has no id for is a named selection (`selections`); the method's stages
    in physical terms (`kind`, `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps` or

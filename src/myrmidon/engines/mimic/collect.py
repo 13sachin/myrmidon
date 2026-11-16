@@ -55,6 +55,8 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
                 id="CPMD_UNAVAILABLE",
                 message="CPMD is not available on this machine"
                 + (f" — {cpmd_info.hint}" if cpmd_info else ""),
+                suggestion="doctor says which engines this machine has; name the missing "
+                "one to the researcher",
             )
         )
 
@@ -79,6 +81,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
             Precondition(
                 id="CPMD_NO_MIMIC_SECTION",
                 message="input has no &MIMIC section — not a MiMiC run input",
+                suggestion="stage_prepare the coupled stage, which writes its input",
             )
         )
     else:
@@ -88,6 +91,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
                     id="MIMIC_PATHS_MISSING",
                     message="&MIMIC has no PATHS — the coupled programs cannot find "
                     "each other",
+                    suggestion="stage_prepare the coupled stage, which writes its input",
                 )
             )
     system = sections.get("SYSTEM", [])
@@ -97,6 +101,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
                 id="QM_CHARGE_MISSING",
                 message="&SYSTEM has no CHARGE — stage_prepare the stage (charge must be "
                 "explicit, never assumed)",
+                suggestion="stage_prepare the stage",
             )
         )
     multiplicity = get_keyword(system, "MULTIPLICITY")
@@ -109,6 +114,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
                 id="QM_MULTIPLICITY_UNCONFIRMED",
                 message="the input states no multiplicity — stage_prepare the stage (closed-shell "
                 "runs carry it in the .myrmidon.json sidecar, open-shell runs in &SYSTEM)",
+                suggestion="stage_prepare the stage",
             )
         )
     checked.append("restart_available")
@@ -392,7 +398,8 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
         past = [f for f in stage.scan.values if total is not None and not 0 <= int(f) < total]
         return ([Precondition(
             id="STAGE_FRAMES_OUT_OF_RANGE",
-            message=f"frame index out of range {past}: the trajectory has {total} frames")
+            message=f"frame index out of range {past}: the trajectory has {total} frames",
+            needs=["frames"])
         ] if past else []) + findings
     missing = [k for k in ("cpmd_input", "tpr") if k not in inputs]
     if missing:

@@ -406,16 +406,6 @@ def test_a_result_states_the_prepared_form_and_its_basis(ligand):
                           "mode": "add_by_valence"}, "basis": BASIS}
 
 
-def test_no_basis_where_two_forms_are_possible_is_an_advisory_finding(ligand):
-    """A selection that showed the dictionary's form one proton above the filled valences,
-    and the pH form at the filled valences'."""
-    ctx, source = ligand
-    _forms_beside(source, {"ph": 7.4, "hydrogens": 12, "charge": 0},
-                  {"formula": "C9 H13 O", "hydrogens": 13, "reference_charge": 1})
-    made = parametrize_ligand(ctx, _params(ctx, source))
-    assert (made.ok, [f.id for f in made.findings]) == (True, ["LIGAND_BASIS_NOT_STATED"])
-
-
 def test_collected_charges_state_the_basis_they_were_submitted_with(ws_ctx):
     """The basis recorded with a booked charge calculation is the collected result's."""
     assert _collected(ws_ctx, basis=BASIS).result.basis.model_dump() == BASIS
@@ -477,13 +467,6 @@ def test_dictionary_reader_retains_unread_selection_metadata(tmp_path, text):
     assert (result.value, result.unread[0].section) == ({}, "ccd")
 
 
-def test_selection_state_absence_is_not_an_unread_record(tmp_path):
-    from myrmidon.engines.gromacs.ligand import selection_state
-
-    result = selection_state(tmp_path / "ligand.pdb")
-    assert (result.value, result.unread) == ({}, [])
-
-
 def test_ligand_precheck_surfaces_unread_optional_dictionary(ligand):
     from myrmidon.engines.gromacs.ligand import ligand_findings
 
@@ -499,9 +482,9 @@ def test_ligand_precheck_surfaces_unread_optional_dictionary(ligand):
 def test_formula_comparison_retains_unread_dictionary(ligand):
     from myrmidon.engines.gromacs.ligand import formula_finding
 
-    _, source = ligand
+    ctx, source = ligand
     source.with_name(source.name + ".myrmidon.json").write_text("invalid json")
-    finding = formula_finding(source, source, 0)
+    finding = formula_finding(ctx, source, source, 0)
     assert (finding.id, finding.details["section"]) == ("READER_DATA_UNREAD", "ccd")
 
 
@@ -576,80 +559,75 @@ def test_a_ph_form_whose_written_charges_are_not_the_protons_added_is_unread(lig
 
 
 NEUTRAL = {"formula": "C9 H12 O", "hydrogens": 12, "reference_charge": 0}
-
-
-def _forms_beside(source: Path, at_ph: dict, dictionary: dict = NEUTRAL) -> None:
-    """The selection's state beside the recorded ligand: the dictionary's reference form
-    given (by default at the twelve hydrogens and charge 0 of every valence filled), every
-    valence filled, and the pH form given."""
-    from myrmidon.knowledge.structures import compare_forms
-
-    valence = {"hydrogens": 12, "charge": 0, "by": "Open Babel -h"}
-    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"state": {
-        "dictionary": dictionary, "by_valence": valence, "at_ph": at_ph,
-        "difference": compare_forms(dictionary, valence, 10, at_ph)}}))
-
-
+#: the recorded ligand's ten heavy atoms, by a name each
+HEAVY = {**{f"C{i}": "C" for i in range(1, 10)}, "O1": "O"}
 #: a pH form one proton more than the filled valences, at charge +1
-PROTONATED = {"ph": 7.4, "hydrogens": 13, "charge": 1, "by": "Open Babel -p 7.4"}
+PROTONATED = {"ph": 7.4, "hydrogens": 13, "charge": 1}
 
 
-def test_no_basis_where_ph_form_differs_from_valence_is_an_advisory_finding(ligand):
-    from myrmidon.engines.gromacs.ligand import basis_finding
+def _states_stated(ctx, source: Path, at_ph: dict = PROTONATED) -> None:
+    """The statement a selection records about the ligand file: its states among the
+    dictionary's reference form and every valence filled (twelve hydrogens at charge 0)
+    and the pH form given."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.validation import ModelingChoice
+    from myrmidon.knowledge.structures import candidate_states
 
-    _, source = ligand
-    _forms_beside(source, PROTONATED)
-    found = basis_finding(source, None)
-    assert (found.id, found.severity, len(found.details["forms"])) == (
-        "LIGAND_BASIS_NOT_STATED", "info", 2)
+    ws = ctx.workspace
+    found = candidate_states(HEAVY, NEUTRAL, {"hydrogens": 12, "charge": 0}, at_ph)
+    ws.ledger.append(ProvenanceEvent(
+        tool="structure_select",
+        outputs=[ArtifactRef.from_path(source, "structure", root=ws.root)],
+        choices_stated=[ModelingChoice(
+            id="ligand_state:LIG", kind="ligand_state", subject="LIG",
+            about=ws.relpath(source), candidates=found["candidates"])]))
 
 
-def test_odd_electrons_names_the_net_charge_of_the_ph_and_valence_forms(ligand, engine):
-    """Open Babel's pH form, one hydrogen more, parametrised at the filled form's charge."""
+def test_odd_electrons_names_the_states_computed_for_the_file(ligand, engine):
+    """The pH model's state, one hydrogen more, parametrised at the filled form's charge."""
     ctx, source = ligand
-    _forms_beside(source, PROTONATED)
+    _states_stated(ctx, source)
     filled = (LIGAND / "jz4_obabel_h.pdb").read_text()
     extra = ("HETATM   23  H   JZ4 A 167      25.000 -23.000  -4.000  1.00  0.00"
              "           H  \n")
     engine.answer("obabel", writes={"-O": filled.replace("CONECT", extra + "CONECT", 1)})
     made = parametrize_ligand(ctx, _params(ctx, source, hydrogens="add_at_ph", ph=7.4))
     (odd,) = [f for f in made.findings if f.id == "LIGAND_ODD_ELECTRONS"]
-    assert (odd.details["forms_of_these_hydrogens"], odd.details["forms_at_this_charge"]) == (
-        [{"hydrogens": 13, "charge": 1, "modes": ["add_at_ph"]}],
-        [{"hydrogens": 12, "charge": 0, "modes": ["from_dictionary", "add_by_valence"]}])
+    assert odd.details["states"] == ["C9H12O charge 0", "C9H13O charge +1"]
 
 
-def test_the_form_taken_is_stated_beside_the_candidates_not_taken_with_a_basis_given(ligand):
-    from myrmidon.core.evidence import Basis
-    from myrmidon.engines.gromacs.ligand import ligand_findings
-
-    ctx, source = ligand
-    _forms_beside(source, PROTONATED)
-    params = _params(ctx, source, basis=Basis(says="the form the researcher named"))
-    (taken,) = [f for f in ligand_findings(ctx, params) if f.id == "LIGAND_FORM_TAKEN"]
-    assert (taken.details["taken"]["modes"], taken.details["not_taken"]) == (
-        ["from_dictionary", "add_by_valence"],
-        [{"hydrogens": 13, "charge": 1, "modes": ["add_at_ph"]}])
-
-
-def test_a_form_matching_no_computed_candidate_is_stated_as_such(ligand):
+def test_the_state_taken_is_named_beside_the_states_not_taken(ligand):
     from myrmidon.engines.gromacs.ligand import form_taken_finding
 
     ctx, source = ligand
-    _forms_beside(source, PROTONATED)
-    found = form_taken_finding(source, _params(ctx, source, net_charge=1))
-    assert (found.details["matches"], found.details["taken"]) == (
-        False, {"hydrogens": 12, "charge": 1, "modes": []})
+    _states_stated(ctx, source)
+    params = _params(ctx, source).model_copy(update={"state": "C9H12O charge 0"})
+    found = form_taken_finding(ctx, source, params)
+    assert (found.details["taken"], found.details["not_taken"]) == (
+        "C9H12O charge 0", ["C9H13O charge +1"])
 
 
-def test_a_form_whose_hydrogens_are_not_known_beforehand_is_not_compared(ligand):
-    """add_at_ph at a pH the selection did not compute."""
+def test_a_state_that_is_none_of_those_computed_is_named_as_such(ligand):
     from myrmidon.engines.gromacs.ligand import form_taken_finding
 
     ctx, source = ligand
-    _forms_beside(source, PROTONATED)
-    params = _params(ctx, source, hydrogens="add_at_ph", ph=5.0)
-    assert form_taken_finding(source, params).details["matches"] is None
+    _states_stated(ctx, source)
+    found = form_taken_finding(ctx, source, _params(ctx, source, net_charge=1))
+    assert (found.details["taken"], found.details["not_taken"]) == (
+        None, ["C9H12O charge 0", "C9H13O charge +1"])
+
+
+def test_open_babels_forms_state_the_hydrogens_on_each_heavy_atom(deposited_with_entry,
+                                                                  engine, entry):
+    """The recorded pH form of the deposited molecule: one oxygen without its hydrogen."""
+    from myrmidon.engines.gromacs.ligand import valence_form
+
+    ctx, source = deposited_with_entry
+    engine.then("obabel", writes={"-O": CCD / "ibp_obabel_p7.4.pdb"})
+    forms = valence_form(ctx, source, entry, ph=7.4).value
+    filled, at_ph = forms["by_valence"]["attached"], forms["at_ph"]["attached"]
+    assert {a: (filled[a], n) for a, n in at_ph.items() if n != filled[a]} == {"O1": (1, 0)}
 
 
 def test_a_filled_form_with_an_odd_electron_count_states_no_charge(ligand, engine):

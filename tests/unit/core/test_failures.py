@@ -1,4 +1,6 @@
-"""Every failure the source constructs states a code: read from the source, never run."""
+"""Every failure the source constructs states a code: read from the source, never run. A
+call that waits on the researcher is no failure and states its question in place of a code
+(``failure=WAITING``)."""
 
 import ast
 from pathlib import Path
@@ -15,8 +17,9 @@ def _uncoded(path: Path) -> list[int]:
         name = getattr(node.func, "id", getattr(node.func, "attr", None))
         kw = {k.arg: k.value for k in node.keywords}
         ok = kw.get("ok")
+        waits = getattr(kw.get("failure"), "id", None) == "WAITING"
         if (name == "Observation" and isinstance(ok, ast.Constant) and ok.value is False
-                and "error" not in kw):
+                and "error" not in kw and not waits):
             out.append(node.lineno)
     return out
 

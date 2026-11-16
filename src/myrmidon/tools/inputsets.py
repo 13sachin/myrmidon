@@ -755,7 +755,7 @@ def inputset_apply_gate(ctx: ToolContext, params: InputSetApplyParams):
             )
         warnings.append(
             Precondition(
-                id="INPUTSET_RENDERER_UNSUPPORTED", message=message
+                id="INPUTSET_RENDERER_UNSUPPORTED", message=message, needs=["output"]
             )
         )
     checked.append("invariants")
@@ -766,6 +766,7 @@ def inputset_apply_gate(ctx: ToolContext, params: InputSetApplyParams):
                 Precondition(
                     id=result.id,
                     message=f"{result.message} ({result.detail})",
+                    suggestion="set the values the rule names so that it holds",
                 )
             )
         elif result.status == "deferred":

@@ -107,6 +107,8 @@ def budget_warnings(
             id="COMPUTE_BUDGET_EXCEEDED",
             message=f"estimated {est} core-h ({detail}) exceeds the machine's hard limit of "
             f"{compute.block_core_h} core-h — split the job or ask the user to raise the limit",
+            suggestion="book less: a shorter run or fewer ranks; the limit is the "
+            "researcher's to raise in the machine's configuration",
         )
     else:
         w = Finding(

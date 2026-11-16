@@ -219,7 +219,7 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
     sidecar = json.loads(path.with_name(path.name + '.myrmidon.json').read_text())
     assert sidecar['ccd'] == entry
     assert sidecar['written_by'] == 'fetch_pdb'
-    assert sidecar['state']['dictionary']['reference_charge'] == 0
+    assert sidecar['state']['deposited']['hydrogens'] == 18
     assert sidecar['hydrogens'] == 18
     assert sidecar['source'] == 'ccd:IBP:ideal'
     assert fetched.result.ligands[0].sha256 == fetched.artifacts[0].sha256
@@ -351,37 +351,91 @@ def test_a_ligand_the_deposit_resolves_in_part_is_said(ws_ctx, monkeypatch, jz4,
     assert ("STRUCTURE_LIGAND_ATOMS_MISSING" in {f.id for f in sel.findings}) is missing
 
 
-def test_a_selection_states_how_the_reference_form_differs_from_filled_valences(
-        ws_ctx, monkeypatch):
-    """A reference form of one hydrogen more at charge +1 than Open Babel's twelve at 0."""
-    _dictionary(monkeypatch, {"JZ4": ("2-propylphenol, protonated", "C9 H13 O", 1)})
-    (lig,) = _select(ws_ctx, chains=["A"], ligand="JZ4").ligands
-    difference = lig["state"]["difference"]
-    assert (difference["hydrogens"], difference["charge"]) == (1, 1)
-
-
+#: the dictionary's JZ4 one proton above its filled valences
+PROTONATED_JZ4 = {"JZ4": ("2-propylphenol, protonated", "C9 H13 O", 1)}
 #: a serine of the kept chain whose hydroxyl stands 2.84 A from the excerpt's JZ4 oxygen
 SERINE_BY_LIGAND = ("ATOM    999  OG  SER A  99      23.412 -23.536  -1.500  1.00 10.00"
                     "           O  \n")
 
 
-def test_a_selection_states_dictionary_valence_and_ph_forms_with_pocket_contacts(
-        ws_ctx, monkeypatch):
-    _dictionary(monkeypatch, {"JZ4": ("2-propylphenol, protonated", "C9 H13 O", 1)})
+def _stated(sel):
+    """The one choice a selection of one ligand copy states."""
+    (choice,) = sel.choices_stated
+    return choice
+
+
+def test_two_ways_of_adding_hydrogens_that_give_one_state_are_one_candidate(ws_ctx):
+    """Every valence filled and the pH model give the excerpt's JZ4 twelve hydrogens at 0."""
+    (candidate,) = _stated(_select(ws_ctx, chains=["A"], ligand="JZ4")).candidates
+    assert len(candidate.obtained_by) == 2
+
+
+def test_a_ligand_of_one_possible_state_is_stated_with_one_candidate(ws_ctx):
+    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
+    choice = _stated(sel)
+    assert (choice.about, [c.key for c in choice.candidates]) == (
+        sel.artifacts[1].path, ["C9H12O charge 0"])
+
+
+def test_a_ligand_of_two_possible_states_is_stated_with_both(ws_ctx, monkeypatch):
+    _dictionary(monkeypatch, PROTONATED_JZ4)
+    choice = _stated(_select(ws_ctx, chains=["A"], ligand="JZ4"))
+    assert [c.key for c in choice.candidates] == ["C9H13O charge +1", "C9H12O charge 0"]
+
+
+#: an amidine's heavy atoms and the hydrogens on each with every valence filled, and the
+#: states a proton on either nitrogen gives
+AMIDINE = {"C1": "C", "N1": "N", "N2": "N"}
+FILLED = {"hydrogens": 4, "charge": 0, "attached": {"C1": 1, "N1": 1, "N2": 2}}
+
+
+def _states(at_ph: dict, reference: dict | None = None):
+    from myrmidon.knowledge.structures import candidate_states
+
+    return candidate_states(AMIDINE, reference, FILLED, at_ph)["candidates"]
+
+
+def test_a_candidate_is_labelled_by_its_formula_charge_and_protonated_atom():
+    cation = {"ph": 7.4, "hydrogens": 5, "charge": 1,
+              "attached": {"C1": 1, "N1": 2, "N2": 2}}
+    assert [(c.key, c.label) for c in _states(cation)] == [
+        ("CH4N2 charge 0", "neutral: CH4N2, net charge 0"),
+        ("CH5N2 charge +1, H on N1",
+         "one more hydrogen, on nitrogen N1: CH5N2, net charge +1")]
+
+
+def test_two_states_of_one_formula_and_charge_have_different_keys():
+    """A tautomer: the dictionary draws the hydrogens on the other nitrogen."""
+    drawn = {"formula": "C H4 N2", "hydrogens": 4, "reference_charge": 0,
+             "attached": {"C1": 1, "N1": 2, "N2": 1}}
+    unread = {"ph": 7.4, "hydrogens": None, "charge": None}
+    assert [c.key for c in _states(unread, drawn)] == [
+        "CH4N2 charge 0, H on N1, H off N2", "CH4N2 charge 0"]
+
+
+def test_a_selection_states_the_deposited_contacts_as_facts(ws_ctx, monkeypatch):
+    _dictionary(monkeypatch, PROTONATED_JZ4)
     text = EXCERPT.replace("HETATM 1366", SERINE_BY_LIGAND + "HETATM 1366", 1)
     sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=["A"], ligand="JZ4")
     (facts,) = [f.details for f in sel.findings if f.id == "LIGAND_STATE_FACTS"]
-    assert (facts["forms"], [(c["ligand_atom"], c["partner"], c["kept"])
-                             for c in facts["pocket_contacts"]]) == (
-        [{"hydrogens": 13, "charge": 1, "modes": ["from_dictionary"]},
-         {"hydrogens": 12, "charge": 0, "modes": ["add_by_valence", "add_at_ph"]}],
-        [("OAB", "A:SER99:OG", True)])
+    assert (facts["states"], [(c["ligand_atom"], c["partner"], c["kept"])
+                              for c in facts["pocket_contacts"]]) == (
+        ["C9H13O charge +1", "C9H12O charge 0"], [("OAB", "A:SER99:OG", True)])
 
 
-def test_a_selection_without_the_dictionary_leaves_its_reference_form_uncompared(ws_ctx):
-    (lig,) = _select(ws_ctx, chains=["A"], ligand="JZ4").ligands
-    assert (lig["state"]["dictionary"], list(lig["state"]["difference"]["not_computed"])) == (
-        None, ["from_dictionary"])
+def test_a_selection_without_the_dictionary_says_its_reference_form_is_not_known(ws_ctx):
+    choice = _stated(_select(ws_ctx, chains=["A"], ligand="JZ4"))
+    assert [fact for fact in choice.facts if "dictionary" in fact] == [
+        "The dictionary's reference form of this molecule is not known."]
+
+
+def test_the_states_of_a_ligand_are_not_written_beside_its_file(ws_ctx):
+    import json
+
+    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
+    beside = ws_ctx.workspace.resolve(sel.artifacts[1].path)
+    record = json.loads(beside.with_name(beside.name + ".myrmidon.json").read_text())
+    assert sorted(record["state"]) == ["deposited", "pocket_contacts"]
 
 
 def test_ligand_read_findings_reach_the_selection_result():
@@ -389,9 +443,8 @@ def test_ligand_read_findings_reach_the_selection_result():
     from myrmidon.tools.structure import _ligand_findings
 
     lig = {"label": "A:LIG1", "heavy_atoms": 1, "ccd_heavy_atoms": 1, "hydrogens": 1,
-           "state": {"dictionary": None, "by_valence": {"hydrogens": None},
-                     "deposited": {"heavy_atoms": 1, "hydrogens": 1},
-                     "difference": {"says": "not compared"}},
+           "state": {"deposited": {"heavy_atoms": 1, "hydrogens": 1}},
+           "choice": {"candidates": (), "facts": ()},
            "findings": [Unread("valence_form", 1, "row", "unavailable")
                                        .finding("ligand.pdb").model_dump(mode="json")]}
     assert [f.details["section"] for f in _ligand_findings([lig])

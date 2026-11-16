@@ -300,11 +300,13 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
         warnings.append(Precondition(
             id="INTERPRETER_MISSING",
             message=f"interpreter '{interp}' not found anywhere on this machine",
+            needs=["interpreter"],
         ))
     elif interp is None and script.is_file() and not (script.stat().st_mode & 0o111):
         warnings.append(Precondition(
             id="SCRIPT_NOT_EXECUTABLE",
             message=f"{params.script} is not executable and no interpreter was given",
+            needs=["interpreter"],
         ))
     if params.after:
         store = open_jobstore(ctx.workspace)
@@ -315,6 +317,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
                 warnings.append(Precondition(
                     id="AFTER_UNKNOWN_JOB",
                     message=f"dependency job '{job_id}' is not tracked in this workspace",
+                    needs=["after"],
                 ))
 
     if _enforced(ctx):

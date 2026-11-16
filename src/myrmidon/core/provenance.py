@@ -21,7 +21,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm  # noqa: F401 — a result type events carry
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
 from myrmidon.core.observation import Result, ToolError, read_result
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import ChoiceSettlement, Finding, ModelingChoice
 
 LEDGER_FILENAME = "myrmidon.ledger.jsonl"
 
@@ -63,7 +63,8 @@ class ProvenanceEvent(BaseModel):
     # the last lines of what a failed call's binary wrote, as the observation carried them:
     # the ledger is the one record of a call that ran in the session and left no job
     log_tail: str | None = None
-    kind: str = "call"  # "call" | "observe" | "gate_refused" | "session_start" | "session_end"
+    # "call" | "observe" | "gate_refused" | "waiting" | "session_start" | "session_end"
+    kind: str = "call"
     # ids of the findings the call surfaced (gate, advisory, diagnosis): the durable
     # knowledge in play, by the name the code gives it
     knowledge_refs: list[str] = Field(default_factory=list)
@@ -86,6 +87,22 @@ class ProvenanceEvent(BaseModel):
     # the call read or wrote a file a simulated run wrote, or one made from such a file: its
     # numbers are invented, whatever it computed from them
     synthetic: bool = False
+    # the modeling choices this call stated, having read the system: the harness's alone
+    choices_stated: list[ModelingChoice] = Field(default_factory=list)
+    # the choices this call depends on, each with who settled it and why
+    choices_settled: list[ChoiceSettlement] = Field(default_factory=list)
+
+    @field_validator("choices_stated", mode="before")
+    @classmethod
+    def _stated(cls, value):
+        return [ModelingChoice.read(c) for c in value] if isinstance(value, list) else value
+
+    @field_validator("choices_settled", mode="before")
+    @classmethod
+    def _settled(cls, value):
+        # a record is the harness's own: a settlement by the method reads back as written
+        return [c if isinstance(c, ChoiceSettlement) else ChoiceSettlement.by_harness(**c)
+                for c in value] if isinstance(value, list) else value
 
     @field_validator("findings", mode="before")
     @classmethod
