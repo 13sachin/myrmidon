@@ -394,18 +394,17 @@ MEASURED = Mandate.model_validate({
         *(
         {"name": name, "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
          "duration_ps": 10, **({"sampling_ps": 2} if name == "stated" else {})}
-        for name in ("nvt", "energy", "stated", "unread", "logged"))]},
+        for name in ("nvt", "energy", "stated", "unread"))]},
     "deliverables": [
         {"name": "pose", "property": "rmsd", "target": "protein", "over": "nvt"},
-        {"name": "temperature", "property": "thermodynamics", "over": "energy"},
-        {"name": "held", "property": "rmsd", "target": "protein", "over": "stated"},
-        {"name": "pace", "property": "step_timing", "over": "logged"}]})
+        {"name": "temperature", "property": "temperature", "over": "energy"},
+        {"name": "held", "property": "rmsd", "target": "protein", "over": "stated"}]})
 
 
 # (the stage, the steps between its frames, where that interval came from)
 @pytest.mark.parametrize("stage,stride,origin", [
     ("nvt", 50, "default"), ("energy", 50, "default"), ("stated", 1000, "stage"),
-    ("unread", 5000, "template"), ("logged", 5000, "template")])
+    ("unread", 5000, "template")])
 def test_a_stage_whose_frames_a_deliverable_reads_is_sampled_by_default_unless_stated(
         stage, stride, origin):
     res = _compiled(MEASURED, stage, {})

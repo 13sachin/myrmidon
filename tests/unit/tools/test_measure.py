@@ -14,8 +14,9 @@ from tests.conftest import (
 
 from myrmidon.analysis.selection import index_selection
 from myrmidon.core.mandate import pinned_selection
+from myrmidon.core.observable import Extracted
 from myrmidon.core.tool import REGISTRY
-from myrmidon.observables.registry import OBSERVABLES
+from myrmidon.observables.registry import OBSERVABLES, offered
 from myrmidon.tools.measure import MeasureParams
 
 GMX = Path(__file__).parents[2] / "fixtures" / "gromacs"
@@ -32,41 +33,13 @@ def energies(ws_ctx, engine):
 
 
 def _measure(ctx):
-    return REGISTRY.call("observable_measure", ctx, {"edr": "01_run/md.edr",
-                                                     "terms": ["Potential"]})
+    return REGISTRY.call("observable_measure", ctx, {"property": "potential_energy",
+                                                     "energy_file": "01_run/md.edr"})
 
 
-def test_the_terms_asked_are_the_ones_gmx_energy_is_given(energies, engine):
+def test_a_quantitys_own_term_is_what_gmx_energy_is_given(energies, engine):
     _measure(energies)
     assert [stdin for _, a, stdin in engine.calls if a[1] == "energy"] == ["Potential\n\n"]
-
-
-def _ar1(n, seed):
-    rng = np.random.default_rng(seed)
-    x, e = np.zeros(n), rng.normal(size=n)
-    for i in range(1, n):
-        x[i] = 0.5 * x[i - 1] + e[i]
-    return np.arange(n) * 2.0, x
-
-
-def test_a_time_series_in_an_xvg_is_measured_without_a_verdict(ws_ctx):
-    stage = ws_ctx.workspace.stage("analysis")
-    t, y = _ar1(400, 1)
-    (stage / "density.xvg").write_text('@    title "x"\n@ s0 legend "Density"\n' + "".join(
-        f"{a:.1f} {b + 1000:.4f}\n" for a, b in zip(t, y, strict=True)))
-    obs = REGISTRY.call("observable_measure", ws_ctx, {"data": "01_analysis/density.xvg"})
-    series = obs.result.data["series"][0]
-    assert (series.get("criterion_met"), series["effective_samples"] > 10) == (None, True)
-
-
-# (an array file's axis, whether it is a time series the sensor reads)
-@pytest.mark.parametrize("axis,read", [("time_ps", True), ("atom_index", False)])
-def test_an_array_is_measured_only_along_time(ws_ctx, axis, read):
-    stage = ws_ctx.workspace.stage("analysis")
-    t, y = _ar1(400, 1)
-    np.savez(stage / "series.npz", **{axis: t, "series": y})
-    obs = REGISTRY.call("observable_measure", ws_ctx, {"data": "01_analysis/series.npz"})
-    assert obs.ok is read
 
 
 ACETONE = GMX.parent / "acetone"
@@ -78,7 +51,6 @@ def _acetone_case(tmp_path):
     reference plus a known residual on the carbonyl carbon only."""
     import shutil
 
-    import numpy as np
 
     h5py = pytest.importorskip("h5py")
     mda = pytest.importorskip("MDAnalysis")
@@ -219,45 +191,34 @@ def test_a_deliverable_is_measured_from_its_approved_reference_alone(ws_ctx, com
     assert sized.reference_structure is None
 
 
-# (the statistics a quantity states, those a deliverable asks for, those kept): the ones
-# asked for, or every one when it asks for none or for none the quantity states
-ASKED = [
-    ({"mean": 1.5, "max": 2.0, "final": 1.9}, ["mean", "max"], {"mean", "max"}),
-    ({"mean": 1.5, "max": 2.0}, [], {"mean", "max"}),
-    ({"value": 0.012}, ["mean"], {"value"}),
-]
-
-
-@pytest.mark.parametrize("stated,wanted,kept", ASKED)
-def test_a_deliverable_states_the_statistics_it_asks_for(stated, wanted, kept):
-    from myrmidon.core.observable import Quantity
-    from myrmidon.tools.measure import _asked
-
-    held = _asked([Quantity(name="q", statistics=stated)], wanted)
-    assert set(held[0].statistics) == kept
+#: what a stubbed extractor or reader finds: one number
+FOUND_BY_STUB = Extracted(summary="read", value=1.0, frames=3)
 
 
 @pytest.fixture
 def every_extractor_stubbed(monkeypatch):
-    """Each extractor answering with one quantity, so the tool's own part of a measuring
-    observation is what a test reads."""
-    from myrmidon.core.observable import Extracted, Quantity
+    """The trajectory extractor answering with one number, so the tool's own part of a
+    measuring observation is what a test reads; readers are stubbed per call."""
     from myrmidon.tools import measure
 
-    found = Extracted(summary="read", quantities=Quantity.of("q", "u", value=1.0), frames=3)
-    monkeypatch.setattr(measure, "_EXTRACTORS", dict.fromkeys(measure._EXTRACTORS,
-                                                              lambda ctx, params: found))
+    monkeypatch.setattr(measure, "measure_trajectory", lambda ctx, params: FOUND_BY_STUB)
 
 
 def _measured_by_stub(name):
+    from myrmidon.engines.registry import ObservableReader
+    from myrmidon.observables.registry import reads_of
     from myrmidon.tools.measure import observable_measure
 
-    return observable_measure(None, MeasureParams(
-        property=name, structure="s", trajectory="t", edr="e", data="d", log_file="l",
-        topology="p", forces="f", fmdata="m", qm_selection="q"))
+    params = MeasureParams(
+        property=name, structure="s", trajectory="t", energy_file="e", log_file="l",
+        topology="p", forces="f", fmdata="m", qm_selection="q")
+    if OBSERVABLES[name].stated_by == "engine":
+        params._reader = ObservableReader(reads=reads_of(name), term="t", unit="u",
+                                          series=lambda ctx, p: FOUND_BY_STUB)
+    return observable_measure(None, params)
 
 
-@pytest.mark.parametrize("name", list(OBSERVABLES))
+@pytest.mark.parametrize("name", list(offered()))
 def test_a_measuring_observation_states_no_undeclared_field(every_extractor_stubbed, name):
     assert _measured_by_stub(name).model_extra == {}
 
@@ -269,23 +230,12 @@ def test_a_measurement_carries_the_digest_of_the_observable_it_is_of(every_extra
         property="rmsd").digest()
 
 
-def test_the_boundary_selections_of_the_latest_qm_region_are_counted(ws_ctx):
-    from myrmidon.core.provenance import ProvenanceEvent
-
-    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="qm_region", params={
-        "selections": ["add resname is LIG", "add-bound resid is 5 and name is CA"]}))
-    from myrmidon.tools.measure import _measure_region
-
-    found = _measure_region(ws_ctx, MeasureParams(property="boundary_bonds"))
-    assert found.quantities[0].statistics == {"value": 1}
-
-
 def test_a_property_measured_over_no_file_is_told_which_to_name():
     from myrmidon.tools.measure import observable_measure
 
-    obs = observable_measure(None, MeasureParams(property="energy_terms"))
+    obs = observable_measure(None, MeasureParams(property="potential_energy"))
     named = set(re.findall(r"\w+", obs.error.hint)) & set(MeasureParams.model_fields)
-    assert (obs.error.code, named) == ("MEASURE_FILES_UNNAMED", {"edr", "stage"})
+    assert (obs.error.code, named) == ("MEASURE_FILES_UNNAMED", {"energy_file", "stage"})
 
 
 def test_unread_structure_count_is_exposed_on_measurement_refusal(ws_ctx):

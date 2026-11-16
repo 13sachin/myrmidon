@@ -212,7 +212,8 @@ def region_chemistry(sections: dict[str, list[str]], charge: int | None,
     would run silently on it. ``charge`` is the integer the selected atoms' topology charges
     sum to, None when they sum to no integer. A region with boundary atoms has an electron
     count their pseudopotentials' valence decides, so neither count nor spin is derived here."""
-    bound = any(cmd.strip().lower().startswith("add-bound") for cmd in selections)
+    cut = sum(cmd.strip().lower().startswith("add-bound") for cmd in selections)
+    bound = cut > 0
     multiplicity, why, electrons, total = None, "", None, None
     if bound:
         why = "the region has boundary atoms, whose pseudopotentials' valence decides its electrons"
@@ -223,7 +224,7 @@ def region_chemistry(sections: dict[str, list[str]], charge: int | None,
         electrons = valence_electrons(sections, charge)
         total = electron_count(sections, charge)
     chemistry = {"charge": charge, "multiplicity": multiplicity, "spin_why": why,
-                 "boundary_atoms": bound,
+                 "boundary_atoms": bound, "cut_bonds": cut,
                  "electrons": electrons, "electrons_all": total, "guessed_elements": guessed}
     return chemistry, region_findings(total, multiplicity, heavy_species_all_s(sections))
 

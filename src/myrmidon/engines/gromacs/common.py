@@ -82,8 +82,8 @@ def stage_topology(stage: Path, top: Path) -> Path:
     return staged
 
 
-def extract_energy_terms(ctx: ToolContext, edr: Path, terms: list[str], stage: Path
-                         ) -> tuple[Path, Completed]:
+def extract_energy_series(ctx: ToolContext, edr: Path, terms: list[str], stage: Path
+                          ) -> tuple[Path, Completed]:
     """``gmx energy`` for the named terms of an energy file, into an .xvg under ``stage``
     named after the energy file and never overwritten, so a report re-reads the file the
     ledger recorded; (the .xvg, the process). The file exists only when the process

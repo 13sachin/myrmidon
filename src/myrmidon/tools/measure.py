@@ -6,8 +6,6 @@ from __future__ import annotations
 
 from pydantic import Field, PrivateAttr
 
-from myrmidon.analysis.convergence import series_settling
-from myrmidon.analysis.energy import energy_statistics, series_statistics
 from myrmidon.analysis.metrics import TrajParams, measure_trajectory
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import mandate_manifest
@@ -18,10 +16,8 @@ from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observable import (
     Align,
     AtomFilter,
-    Extracted,
     Measurement,
     Observable,
-    Quantity,
     StateRef,
     Window,
 )
@@ -29,10 +25,15 @@ from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
-from myrmidon.engines.facts import log_statement
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.registry import ObservableReader, adapter_with, fit_adapter
-from myrmidon.observables.registry import OBSERVABLES, measured_property, reads_of
+from myrmidon.engines.registry import ObservableReader, adapter_with
+from myrmidon.observables.registry import (
+    OBSERVABLES,
+    measured,
+    measured_property,
+    offered,
+    reads_of,
+)
 from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.tools.inputsets import system_file
 
@@ -62,19 +63,8 @@ class MeasureParams(TrajParams):
     reference_state: str = Field(default="", description="rmsd, rmsf: the state superposed "
                                  "to: stage_start, a stage's name, minimised, or a structure "
                                  "file; instead of `reference_frame`")
-    edr: str | None = Field(default=None, description="energy_terms: an energy file (.edr)")
-    terms: list[str] = Field(default_factory=list, description="energy_terms: terms as GROMACS "
-                             "labels them: 'Potential', 'Total-Energy' (not 'Total Energy')")
-    data: str | None = Field(default=None, description="settling: a time series, an .xvg or an "
-                             ".npz a measurement wrote, or an .edr whose `series` are read")
-    series: list[str] = Field(default_factory=list, description="settling: which series of the "
-                              "file (legend names); empty = all; required for an .edr")
-    max_drift_per_ns: float | None = Field(default=None, gt=0, description="settling: the "
-                                           "researcher's criterion on the drift; unset, no verdict")
-    max_halves_sigma: float | None = Field(default=None, gt=0, description="settling: the "
-                                           "researcher's criterion on its half-means, in errors")
-    min_settled_fraction: float = Field(default=0.5, gt=0, le=1, description="settling: no "
-                                        "verdict when less than this fraction has settled")
+    energy_file: str | None = Field(default=None, description="a quantity a run's energy "
+                                    "file states: that file; a stage's is what its run wrote")
     topology: str | None = Field(default=None, description="force_rmse: the topology whose "
                                  "forces are compared; a stage's is what it ran on")
     forces: str | None = Field(default=None, description="force_rmse: the rerun trajectory "
@@ -86,8 +76,8 @@ class MeasureParams(TrajParams):
     frames: list[int] = Field(default_factory=list, description="force_rmse: the dataset "
                               "configuration each rerun frame is; empty: frame k is k")
     label: str = Field(default="", description="force_rmse: the topology's name in tables")
-    log_file: str | None = Field(default=None, description="dipole, step_timing, a coupled "
-                                 "stage's thermodynamics: the run's QM log")
+    log_file: str | None = Field(default=None, description="a quantity a coupled run's QM "
+                                 "log states: that log; a stage's is what its run wrote")
     #: what was set aside, the statistics asked for, the files found, or why it cannot be
     _said: list = PrivateAttr(default_factory=list)
     _statistics: list = PrivateAttr(default_factory=list)
@@ -95,7 +85,7 @@ class MeasureParams(TrajParams):
     _window: Window | None = PrivateAttr(default=None)
     _read: list = PrivateAttr(default_factory=list)
     #: what the call joined of a stage's segments to read it: the file it wrote, how its
-    #: event names the segments, and an energy file's terms joined as one series
+    #: event names the segments, and an energy file's term joined as one series
     _wrote: list = PrivateAttr(default_factory=list)
     _refs: list = PrivateAttr(default_factory=list)
     _series: str = PrivateAttr(default="")
@@ -117,7 +107,7 @@ class MeasureParams(TrajParams):
         stage's run wrote."""
         named = measured_property(self.model_dump())
         out = self.model_copy(update={"property": named}) if named != self.property else self
-        if out.deliverable or out.property in OBSERVABLES:
+        if out.deliverable or out.property in offered():
             return _resolved(ctx, out)
         return out
 
@@ -266,7 +256,7 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
     """The call with what its property reads of the stage's latest collected run, over every
     segment of it: the trajectory and the .tpr it ran on, its energy file, its QM log, its
     forces. A trajectory it names stands, said when no run of that stage wrote it."""
-    if reads == "region" or not over:
+    if not over:
         return params
     if reads == "trajectory" and params.trajectory:
         given = ArtifactRef.from_path(resolve_in_ws(ctx, params.trajectory), "trajectory",
@@ -328,11 +318,12 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
                         + (f", written with the run input's bonds as {bonded}" if bonded
                            else ": no bonds, so no molecule is made whole across the box"))))
     elif reads == "energy":
-        energy = over_segments("energy", tuple(params.terms))
-        if energy.joined:  # several segments' terms as one series, the file the call states
+        term = (out._reader.term,) if out._reader is not None else ()
+        energy = over_segments("energy", term)
+        if energy.joined:  # several segments' term as one series, the file the call states
             out._series, out._wrote = energy.path, []
         else:
-            update["edr"] = energy.path
+            update["energy_file"] = energy.path
     elif reads == "run_log":
         if out._reader is not None and out._reader.over_segments:
             update["log_file"] = over_segments("qm_log").path
@@ -413,59 +404,24 @@ def _prepared_on(ctx: ToolContext, stage: str) -> str | None:
     return None
 
 
-def _measure_forces(ctx: ToolContext, params: MeasureParams) -> Extracted:
-    return fit_adapter().force_comparison(
-        ctx, resolve_in_ws(ctx, params.topology), resolve_in_ws(ctx, params.structure),
-        resolve_in_ws(ctx, params.forces), resolve_in_ws(ctx, params.fmdata),
-        resolve_in_ws(ctx, params.qm_selection), list(params.frames), params.label)
-
-
-def _measure_region(ctx: ToolContext, params: MeasureParams) -> Extracted:
-    """How many boundary selections the latest QM selection made: what the region cuts."""
-    found = [ev for ev in ctx.workspace.ledger.events() if ev.tool == "qm_region" and ev.ok
-             and ev.kind == "call"]
-    if not found:
-        return Extracted(ok=False, summary="no QM region has been selected in this study")
-    bound = [c for c in found[-1].params.get("selections", [])
-             if c.strip().lower().startswith("add-bound")]
-    return Extracted(summary=f"{len(bound)} boundary selection(s): "
-                     + ("; ".join(bound) or "the region cuts no bond"),
-                     quantities=Quantity.of("boundary selections", "", value=len(bound)))
-
-
-_EXTRACTORS = {
-    "trajectory": measure_trajectory,
-    "energy": lambda ctx, p: (
-        series_statistics(ctx, ctx.workspace.resolve(p._series), p.terms, None,
-                          tuple(p._statistics), p._window)
-        if p._series else energy_statistics(ctx, p.edr, p.terms, tuple(p._statistics),
-                                            p._window)),
-    "series": series_settling,
-    "run_log": lambda ctx, p: log_statement(ctx, resolve_in_ws(ctx, p.log_file), p.property,
-                                            p._reader, tuple(p._statistics), p._window),
-    "forces": _measure_forces,
-    "region": _measure_region,
-}
 #: what a property read from each part of a run needs named, where no stage names it
 _NEEDS = {
     "trajectory": (("structure", "trajectory"), "name the deliverable, or the structure and "
                    "the trajectory, or the stage whose run wrote them"),
-    "energy": (("edr",), "name the energy file, or the stage whose run wrote it"),
-    "series": (("data",), "name the series file settling is read from"),
+    "energy": (("energy_file",), "name the energy file, or the stage whose run wrote it"),
     "run_log": (("log_file",), "name the run's log, or the stage whose run wrote it"),
     "forces": (("topology", "structure", "forces", "fmdata", "qm_selection"),
                "a force comparison needs the topology, structure, forces, reference dataset "
                "and QM selection: name them, or the stage whose rerun wrote the forces"),
 }
-#: an extractor that could read nothing, by the part of a run it reads: the code, and the
-#: one move that changes the outcome where there is one
+#: an extractor or a reader that could read nothing, by the part of a run it reads: the
+#: code, and the one move that changes the outcome where there is one
 _FAILED = {
     "trajectory": ("MEASURE_TRAJECTORY_FAILED", ""),
-    "energy": ("MEASURE_ENERGY_FAILED", "set terms to labels the energy file offers"),
-    "series": ("MEASURE_SERIES_FAILED", "set series to names the file holds"),
+    "energy": ("MEASURE_ENERGY_FAILED", "measure over a stage whose engine states the "
+               "quantity in its energy file"),
     "run_log": ("MEASURE_RUN_LOG_FAILED", ""),
     "forces": ("MEASURE_FORCES_FAILED", ""),
-    "region": ("MEASURE_NO_QM_REGION", "select the QM region with qm_region first"),
 }
 
 
@@ -476,10 +432,7 @@ _FAILED = {
      'stage',
      'selection',
      'pairs',
-     'terms',
-     'topology',
-     'max_drift_per_ns',
-     'max_halves_sigma'),
+     'topology'),
     description="Measure any observable: deliverable=<name> as the mandate states it, or "
     "stage=<name> property=<name> on that stage's latest run, its subsystems named as a "
     "deliverable's (target, ...), or over files you name. Harness-computed statistics, kept on "
@@ -487,8 +440,8 @@ _FAILED = {
     tags={"analysis"},
     contract=Contract(consumes={"structure": ("structure", "tpr"), "trajectory": "trajectory",
                                 "reference_structure": "structure",
-                                "reference": "trajectory", "edr": "energy",
-                                "data": ("data", "energy"), "topology": "topology",
+                                "reference": "trajectory", "energy_file": "energy",
+                                "topology": "topology",
                                 "forces": "trajectory", "fmdata": "reference_dataset",
                                 "qm_selection": "qm_selection", "log_file": "qm_log"}),
 )
@@ -496,18 +449,24 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
     if params._refusal:
         why = params._refusal
         return failed(why.code, why.message, why.hint, findings=params._said)
-    if params.property not in OBSERVABLES:
+    if params.property not in offered():
         return failed("MEASURE_PROPERTY_UNKNOWN", "name the deliverable, or the property and "
                       "the stage or files it is measured over; properties: "
-                      + ", ".join(OBSERVABLES),
+                      + ", ".join(offered()),
                       "set deliverable, or property to one of those listed")
+    definition = OBSERVABLES[params.property]
     reads = params._reads or reads_of(params.property)
     needed, why = _NEEDS.get(reads, ((), ""))
     missing = [k for k in needed if not getattr(params, k)]
     if missing and not (reads == "energy" and params._series):
         return failed("MEASURE_FILES_UNNAMED", why, f"set {' and '.join(missing)}"
                       + ("" if params._over else ", or stage"))
-    found = _EXTRACTORS[reads](ctx, params)
+    reader = params._reader if definition.stated_by == "engine" else None
+    if definition.stated_by == "engine" and reader is None:
+        return failed("MEASURE_NO_READER", f"no engine here states {params.property} of the "
+                      "files named", "measure it over a stage, whose engine states it")
+    found = (measure_trajectory(ctx, params) if reader is None
+             else reader.series(ctx, params))
     code, hint = _FAILED[reads]
     obs = Observation(ok=found.ok, summary=found.summary,
                       error=None if found.ok else ToolError(code=code, message=found.summary,
@@ -519,7 +478,8 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
     if not found.ok:
         return obs
     observable = params._observable or Observable(property=params.property, over=params.stage)
-    quantities = _asked(found.quantities, params._statistics)
+    quantities, notes = measured(definition, reader, found, params._statistics, params._window)
+    obs.findings = [*obs.findings, *notes]
     obs.result = Measurement.of(
         observable, deliverable=params.deliverable or "", quantities=quantities,
         file=found.series_file, inputs=list(params._read), frames=found.frames,
@@ -530,12 +490,3 @@ def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
         obs.summary = (f"{params.deliverable}: " + "; ".join(q.words() for q in quantities)
                        + ". " + obs.summary)
     return obs
-
-
-def _asked(quantities: list[Quantity], wanted: list[str]) -> list[Quantity]:
-    """The statistics a deliverable asks for, of each quantity that states any of them;
-    every quantity whole when none does, or when it asks for none."""
-    held = [q.model_copy(update={"statistics": {k: v for k, v in q.statistics.items()
-                                                if k in wanted}}) for q in quantities]
-    held = [q for q in held if q.statistics]
-    return held if wanted and held else quantities

@@ -1226,7 +1226,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                 at = framed[d.over]
                 out.sampled[d.name] = Sampled(
                     reads=measured.reads, frames=at.frames, origin=at.sampling,
-                    terms=list(measured.reader.terms) if measured.reader else [])
+                    terms=[measured.reader.term] if measured.reader else [])
     out.problems = list(dict.fromkeys(out.problems))
     out.estimate_core_h = round(out.estimate_core_h, 3)
     return out

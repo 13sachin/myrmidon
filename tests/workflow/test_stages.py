@@ -244,11 +244,13 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
     from myrmidon.core import mandate as mandates
 
     deliverable = [
-        {"name": "T md", "property": "thermodynamics", "over": "md"},
-        {"name": "drift md", "property": "energy_drift", "over": "md"},
-        {"name": "T hot", "property": "thermodynamics", "over": "hot"},
-        {"name": "drift hot", "property": "energy_drift", "over": "hot"},
-        {"name": "dipole prod", "property": "dipole", "over": "prod"},
+        {"name": "T md", "property": "temperature", "over": "md"},
+        {"name": "drift md", "property": "conserved_energy", "over": "md",
+         "statistics": ["drift"]},
+        {"name": "T hot", "property": "temperature", "over": "hot"},
+        {"name": "drift hot", "property": "conserved_energy", "over": "hot",
+         "statistics": ["drift"]},
+        {"name": "dipole prod", "property": "dipole_moment", "over": "prod"},
     ]
     held = coupled_study(ws_ctx, [
         {"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
@@ -275,7 +277,8 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
     assert {e.params["deliverable"] for e in events} == set(measured)
     assert all(e.params["property"] for e in events)
     # a stage and a property, without a mandate's deliverable
-    by_stage = REGISTRY.call("observable_measure", ws_ctx, {"stage": "prod", "property": "dipole"})
+    by_stage = REGISTRY.call("observable_measure", ws_ctx,
+                             {"stage": "prod", "property": "dipole_moment"})
     assert by_stage.ok, by_stage.summary
     diagnosed = {stage: REGISTRY.call("run_diagnose", ws_ctx, {"stage": stage})
                  for stage in ("md", "hot")}

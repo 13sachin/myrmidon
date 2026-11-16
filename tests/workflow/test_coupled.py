@@ -182,13 +182,13 @@ def test_a_stage_stopped_at_its_walltime_and_continued_is_measured_over_both_seg
     """The temperature a coupled stage ran at is what both segments' logs state, joined: the
     measuring call's inputs name each."""
     logs = _stopped_and_continued(ws_ctx)
-    assert set(logs) <= _measured(ws_ctx, "thermodynamics")[1]
+    assert set(logs) <= _measured(ws_ctx, "temperature")[1]
 
 
 def test_a_continued_stages_drift_is_read_from_its_last_segments_log_and_said_so(ws_ctx):
     """Each segment's log counts its steps afresh, so a slope over them joined is no drift."""
     logs = _stopped_and_continued(ws_ctx)
-    obs, read = _measured(ws_ctx, "energy_drift")
+    obs, read = _measured(ws_ctx, "conserved_energy")
     assert ("DELIVERABLE_LAST_SEGMENT" in {f.id for f in obs.findings},
             logs[-1] in read, logs[0] in read) == (True, True, False)
 

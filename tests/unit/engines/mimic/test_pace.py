@@ -50,7 +50,7 @@ def test_cpmd_pace_retains_unread_timing_with_or_without_a_rate(timed_input, suf
     assert findings[0].details["file"] == str(log)
 
 
-def test_cpmd_pace_uses_the_readable_step_timing(timed_input):
+def test_cpmd_pace_uses_the_readable_time_per_step(timed_input):
     log, inp = timed_input
     log.write_text("1 300.0 -10.0 -9.0 0.0 bad\n2 300.0 -10.0 -9.0 0.0 2.0")
     pace, _ = cpmd_pace(log, inp, Resources(ntasks=1), "here")

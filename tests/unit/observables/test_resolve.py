@@ -84,8 +84,7 @@ COMPILED = [
      ("selection2", "index 0:3 and not name H*")),
     ({"property": "rmsd", "target": "peptide", "atoms": "backbone"},
      ("selection", f"index 4:7 and {BACKBONE}")),
-    ({"property": "thermodynamics"}, ("terms", ["Temperature", "Pressure", "Density",
-                                                "Potential"])),
+    ({"property": "temperature"}, ("property", "temperature")),
     ({"property": "rmsd", "target": "ligand", "atoms": "heavy",
       "align_to": {"subsystem": "receptor", "atoms": "backbone"}},
      ("fit_selection", f"index 0:3 and {BACKBONE}")),
@@ -139,7 +138,7 @@ def test_an_ad_hoc_observable_with_no_subsystem_leaves_the_selection_to_the_call
 
 
 @pytest.mark.parametrize("observable", [
-    {"property": "thermodynamics", "target": "ligand"},
+    {"property": "temperature", "target": "ligand"},
     {"property": "radius_of_gyration", "target": "ligand", "reference": "receptor"},
     {"property": "min_distance", "target": "ligand", "reference": "receptor",
      "align_to": {"subsystem": "receptor"}},
@@ -161,15 +160,16 @@ def test_a_stages_property_is_read_as_the_engine_that_runs_it_states_it(regime, 
     stage = Stage(name="md", kind="dynamics", regime=regime, qm_region=region,
                   ensemble="NVE", duration_ps=1)
     mandate = Mandate(question="q", method=Method(stages=[stage]))
-    observable = Observable(property="thermodynamics", over="md")
+    observable = Observable(property="temperature", over="md")
     assert resolve(observable, mandate, None, {}).reads == reads
 
 
 # (the property, the regime of the stage it is measured over, whether the engine running it
 # states none): a classical run states no QM dipole
 @pytest.mark.parametrize("prop,regime,region,refused", [
-    ("dipole", "mm", None, True), ("dipole", "qmmm", {"components": ["ligand"]}, False),
-    ("thermodynamics", "mm", None, False)])
+    ("dipole_moment", "mm", None, True),
+    ("dipole_moment", "qmmm", {"components": ["ligand"]}, False),
+    ("temperature", "mm", None, False)])
 def test_a_property_the_engine_running_the_stage_states_none_of_is_unmeasurable(
         prop, regime, region, refused):
     stage = Stage(name="md", kind="dynamics", regime=regime, qm_region=region,

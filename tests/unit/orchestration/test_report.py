@@ -153,9 +153,9 @@ def test_a_report_written_outside_the_study_is_refused(ran):
 # (the property, the quantity its measurement states: name, unit, statistics)
 MEASURED = [
     ("rmsd", ("rmsd", "Å", {"mean": 1.5, "max": 2.0})),
-    ("thermodynamics", ("Temperature", "K", {"mean": 300.2})),
-    ("energy_drift", ("conserved-energy drift", "Ha/ps", {"value": -3.0e-4})),
-    ("force_rmse", ("force RMSE", "Ha/bohr", {"value": 0.012})),
+    ("temperature", ("temperature", "K", {"mean": 300.2})),
+    ("conserved_energy", ("conserved_energy", "Ha", {"drift": -3.0e-4})),
+    ("force_rmse", ("force_rmse", "Ha/bohr", {"value": 0.012})),
 ]
 
 
@@ -248,11 +248,11 @@ def _fit_reported(ws_ctx, prop, over):
     return json.loads((ws_ctx.workspace.root / "report.json").read_text())
 
 
-# a fit study's deliverables, one row per property kind it states: (property, the stage it is
+# a fit study's deliverables, one row per property it states: (property, the stage it is
 # measured over, the parameter set that stage runs on, whether it can be measured here: the
-# rerun never runs, the QM region is held)
-FIT_DELIVERABLES = [("force_rmse", "rerun", "fit", False), ("qm_forces", "rerun", "fit", False),
-                    ("boundary_bonds", "fit", "", True)]
+# rerun never runs)
+FIT_DELIVERABLES = [("force_rmse", "rerun", "fit", False),
+                    ("reference_force_rms", "rerun", "fit", False)]
 
 
 @pytest.mark.parametrize("prop,over,parameters,measurable", FIT_DELIVERABLES)
@@ -276,18 +276,6 @@ def test_a_deliverable_is_reported_measured_once_it_can_be(ws_ctx, prop, over, p
     assert REGISTRY.call("study_report", ws_ctx, {}).ok
     it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
     assert (measure.ok, it["measured"]) == (measurable, measurable)
-
-
-def test_a_measured_deliverable_is_reported_from_its_event(ws_ctx):
-    _fit_reported(ws_ctx, "boundary_bonds", "fit")
-    measure = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "it"})
-    assert REGISTRY.call("study_report", ws_ctx, {}).ok
-    it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
-    assert (it["event"], bool(it["quantities"])) == (measure.provenance_id, True)
-
-
-
-
 
 
 def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, nvt_ran_once):
@@ -331,7 +319,7 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
     ws = ws_ctx.workspace
     _approved(ws_ctx, complex_system, deliverables=[
         {"name": "potential energy", "tool": "observable_measure", "over": "production",
-         "params": {"terms": ["Potential"]}}])
+         "params": {"property": "potential_energy"}}])
     _prepared(ws_ctx, "em", complex_system)
     job = REGISTRY.call("stage_run", ws_ctx, {"stage": "em"})
     assert job.ok, job.summary
@@ -339,7 +327,8 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
     assert done.ok, done.summary
     edr = next(a.path for a in done.artifacts if a.path.endswith(".edr"))
 
-    said = deliverable_findings(ws, "observable_measure", {"edr": edr, "terms": ["Potential"]})
+    said = deliverable_findings(ws, "observable_measure", {"property": "potential_energy",
+                                                           "energy_file": edr})
     assert [f.id for f in said] == ["DELIVERABLE_STAGE_MISMATCH"]
     report = REGISTRY.call("study_report", ws_ctx, {})
     # every locked stage that never ran is said; one nothing locks (em) is not
@@ -619,9 +608,8 @@ PARAMETER_LINES = {'inputset_lookup': ({'extra': 'first', 'query': 'query'},
  'observable_measure': ({'align_to': 'align_to',
                          'atoms': 'atoms',
                          'cutoff_angstrom': 'cutoff_angstrom',
-                         'data': 'data',
                          'deliverable': 'deliverable',
-                         'edr': 'edr',
+                         'energy_file': 'energy_file',
                          'extra': 'first',
                          'fit_selection': 'fit_selection',
                          'fmdata': 'fmdata',
@@ -629,10 +617,7 @@ PARAMETER_LINES = {'inputset_lookup': ({'extra': 'first', 'query': 'query'},
                          'frames': 'frames',
                          'label': 'label',
                          'log_file': 'log_file',
-                         'max_drift_per_ns': 'max_drift_per_ns',
-                         'max_halves_sigma': 'max_halves_sigma',
                          'metric': 'metric',
-                         'min_settled_fraction': 'min_settled_fraction',
                          'pairs': 'pairs',
                          'property': 'property',
                          'qm_selection': 'qm_selection',
@@ -643,21 +628,17 @@ PARAMETER_LINES = {'inputset_lookup': ({'extra': 'first', 'query': 'query'},
                          'reference_subsystem': 'reference_subsystem',
                          'selection': 'selection',
                          'selection2': 'selection2',
-                         'series': 'series',
                          'stage': 'stage',
                          'start_ps': 'start_ps',
                          'stop_ps': 'stop_ps',
                          'structure': 'structure',
                          'target': 'target',
-                         'terms': 'terms',
                          'topology': 'topology',
                          'trajectory': 'trajectory',
                          'unwrap': 'unwrap'},
                         'deliverable=deliverable, property=property, '
                         'stage=stage, selection=selection, pairs=pairs, '
-                        'terms=terms, topology=topology, '
-                        'max_drift_per_ns=max_drift_per_ns, '
-                        'max_halves_sigma=max_halves_sigma'),
+                        'topology=topology'),
  'protocol_lookup': ({'extra': 'first', 'query': 'query'},
                      'extra=first, query=query'),
  'qm_region': ({'atomtypes_map': 'atomtypes_map',

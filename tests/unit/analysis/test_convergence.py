@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from myrmidon.analysis.convergence import describe, series_settling, statistical_inefficiency
+from myrmidon.analysis.convergence import describe, statistical_inefficiency
 
 
 def _ar1(phi, n, seed, transient=0.0, tau_ps=0.0, dt_ps=2.0):
@@ -48,18 +48,3 @@ def test_a_series_held_whole_has_a_verdict_however_little_of_it_settled():
     t, y = RELAXING
     assert describe("T", t, y + 1e-3 * t, "K", 0.5, None, min_settled=0.0).criterion_met \
         is not None
-
-
-def test_a_settled_series_is_stated_as_its_mean_and_its_drift(ws_ctx):
-    from types import SimpleNamespace
-
-    t, y = _ar1(0.5, 400, seed=1)
-    stage = ws_ctx.workspace.stage("analysis")
-    (stage / "density.xvg").write_text('@ s0 legend "Density"\n' + "".join(
-        f"{a:.1f} {b + 1000:.4f}\n" for a, b in zip(t, y, strict=True)))
-    found = series_settling(ws_ctx, SimpleNamespace(
-        data="01_analysis/density.xvg", series=[], max_drift_per_ns=None,
-        max_halves_sigma=None, min_settled_fraction=0.5))
-    assert [(q.name, set(q.statistics)) for q in found.quantities] == [
-        ("Density, settled part", {"mean", "standard_error"}),
-        ("Density, settled drift", {"value"})]

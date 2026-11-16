@@ -15,10 +15,10 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.reduce import SERIES_STATISTICS, reduce
+from myrmidon.analysis.reduce import reduce
 from myrmidon.analysis.trajectory import has_bonds
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Extracted, Quantity, Series
+from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
@@ -391,21 +391,22 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
         stats = f"peak {max_val:.3f} at r = {float(x[int(np.argmax(y))]):.2f} Å"
     elif axis == "time_ps":
         stats += f", final {float(y[-1]):.3f}"
-    notes: list[Finding] = []
-    if axis == "time_ps":  # a time series: reduced as every series is
-        asked = tuple(dict.fromkeys([*SERIES_STATISTICS, *getattr(params, "_statistics", [])]))
-        stated, absent = reduce(Series(time_ps=[float(v) for v in x],
-                                       values=[float(v) for v in y]), asked, "ns",
-                                getattr(params, "_window", None))
+    found: dict = {}
+    if axis == "time_ps":  # a time series: reduced as every series is, by its measurement
+        timed = Series(time_ps=[float(v) for v in x], values=[float(v) for v in y])
+        stated, _ = reduce(timed, ("mean", "sd", "final"))
         series, spread, final = stated["mean"], stated.get("sd"), stated["final"]
-        extra = {k: v for k, v in stated.items() if k not in ("mean", "sd", "min", "max",
-                                                              "final")}
-        notes = [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{metric}: no {stat}: {why}")
-                 for stat, why in absent.items()]
-    else:  # a profile over atoms or distance: its own summary
-        series = float(np.mean(y)) if axis != "r_angstrom" else None
-        spread = float(np.std(y, ddof=1)) if axis != "r_angstrom" and len(y) > 1 else None
-        final, extra = None, {}
+        found["series"] = {"": timed}
+    elif axis == "atom_index":  # a profile over atoms: its own summary
+        series, final = float(np.mean(y)), None
+        spread = float(np.std(y, ddof=1)) if len(y) > 1 else None
+        found["profile"] = {k: v for k, v in (("mean", series), ("sd", spread),
+                                              ("min", min_val), ("max", max_val))
+                            if v is not None}
+    else:  # a profile over distance: where its peak stands, and its height
+        series = spread = final = None
+        found["profile"] = {"peak_height": max_val,
+                            "peak_position_a": float(x[int(np.argmax(y))])}
     return TrajectoryMetric(
         summary=f"{metric} of {params.selection!r}"
         + (f" with {params.selection2!r}" if g2 is not None else "")
@@ -416,10 +417,7 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(out),
         frames=n_frames,
-        quantities=Quantity.of(metric, unit, mean=series, sd=spread,
-                               min=min_val if axis != "r_angstrom" else None, max=max_val,
-                               final=final, **extra),
-        notes=notes,
+        **found,
         metric=metric,
         unit=unit,
         axis=axis,
@@ -510,7 +508,7 @@ def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndar
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(out),
         frames=n_frames,
-        quantities=Quantity.of("contacting residues", "", value=len(rows)),
+        value=float(len(rows)),
         notes=map_read.findings("residue map"),
         metric="contacts",
         unit="fraction",
@@ -591,10 +589,10 @@ def _pair_distance(ctx: ToolContext, params: TrajParams, u, structure, trajector
            else ""),
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(out), frames=len(t),
-        quantities=[*(q for label, st in stats.items()
-                      for q in Quantity.of(label, "Å", mean=st["mean"], sd=st["std"])),
-                    *Quantity.of("mean absolute difference from the reference", "Å",
-                                 value=mae)],
+        series={label: Series(time_ps=[float(v) for v in t],
+                              values=[float(v) for v in d[:, k]])
+                for k, label in enumerate(labels)},
+        values={"mean absolute difference from the reference": mae} if mae is not None else {},
         metric="pair_distance", unit="Å", axis="time_ps", n_frames=len(t),
         n_points=len(t), time_window_ps=[float(t[0]), float(t[-1])],
         transformations=["minimum image: pair distances under the frame's periodic box"],

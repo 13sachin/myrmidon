@@ -410,7 +410,7 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
     forces: dict[str, dict] = {}
     measured: dict[str, Measurement] = {}
     for ev in events:
-        if (measured_property(ev.params) not in ("force_rmse", "qm_forces")
+        if (measured_property(ev.params) != "force_rmse"
                 or ev.kind != "call" or not ev.ok):
             continue
         a = next((x for x in ev.outputs if x.role == "data"), None)

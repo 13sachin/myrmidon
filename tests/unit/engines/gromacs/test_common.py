@@ -1,4 +1,4 @@
-"""extract_energy_terms: an energy file's terms as gmx energy writes them, or as a simulated
+"""extract_energy_series: an energy file's terms as gmx energy writes them, or as a simulated
 run states them beside its file."""
 
 from pathlib import Path
@@ -7,7 +7,7 @@ import pytest
 
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
-from myrmidon.engines.gromacs.common import extract_energy_terms
+from myrmidon.engines.gromacs.common import extract_energy_series
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
@@ -20,7 +20,7 @@ def _gmx(engine) -> ToolContext:
 def test_an_energy_files_terms_are_extracted_with_gmx_energy(tmp_path, engine):
     (tmp_path / "md.edr").write_bytes(b"energy file")
     engine.answer("gromacs", "energy", writes={"-o": GMX / "energy_total.xvg"})
-    xvg, done = extract_energy_terms(_gmx(engine), tmp_path / "md.edr", ["Total-Energy"],
+    xvg, done = extract_energy_series(_gmx(engine), tmp_path / "md.edr", ["Total-Energy"],
                                      tmp_path)
     assert (done.returncode, xvg.read_text()) == (0, (GMX / "energy_total.xvg").read_text())
 
@@ -30,7 +30,7 @@ def test_a_simulated_runs_energy_file_is_read_from_what_it_stated(tmp_path, engi
 
     (tmp_path / "md.edr").write_bytes(b"energy file")
     mark(tmp_path / "md.edr", terms={"Potential": [-1.0, -2.0]}, time_ps=[0.0, 1.0])
-    xvg, _ = extract_energy_terms(_gmx(engine), tmp_path / "md.edr", ["potential"], tmp_path)
+    xvg, _ = extract_energy_series(_gmx(engine), tmp_path / "md.edr", ["potential"], tmp_path)
     assert ('@ s0 legend "Potential"' in xvg.read_text(), engine.calls) == (True, [])
 
 

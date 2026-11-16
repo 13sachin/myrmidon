@@ -23,7 +23,7 @@ from myrmidon.engines.gromacs.collect import collect_run, diagnose_log
 from myrmidon.engines.gromacs.collect import run_progress as mdrun_progress
 from myrmidon.engines.gromacs.common import (
     bonded_structure,
-    extract_energy_terms,
+    extract_energy_series,
     join_trajectories,
 )
 from myrmidon.engines.reading import Reading
@@ -60,11 +60,27 @@ def _run_log(record) -> Path | None:
     return log if log.is_file() and parse.is_gromacs_log(log) else None
 
 
-#: what a classical run's energy file states of an observable, by the terms' own labels
+def _energy_reader(term: str, unit: str) -> ObservableReader:
+    """A quantity a classical run's energy file states under the label ``term``."""
+    from functools import partial
+
+    from myrmidon.analysis.energy import energy_term
+
+    return ObservableReader(reads="energy", term=term, unit=unit, drift_per="ns",
+                            series=partial(energy_term, term=term))
+
+
+#: each physical quantity a classical run's energy file states, by the term's own label
+#: and the unit GROMACS writes it in (its manual's units: kJ/mol, K, bar, kg/m^3, nm^3)
 OBSERVABLE_READERS = {
-    "thermodynamics": ObservableReader(
-        reads="energy", terms=("Temperature", "Pressure", "Density", "Potential")),
-    "energy_drift": ObservableReader(reads="energy", terms=("Conserved-En.",)),
+    "temperature": _energy_reader("Temperature", "K"),
+    "pressure": _energy_reader("Pressure", "bar"),
+    "density": _energy_reader("Density", "kg/m^3"),
+    "volume": _energy_reader("Volume", "nm^3"),
+    "potential_energy": _energy_reader("Potential", "kJ/mol"),
+    "kinetic_energy": _energy_reader("Kinetic-En.", "kJ/mol"),
+    "total_energy": _energy_reader("Total-Energy", "kJ/mol"),
+    "conserved_energy": _energy_reader("Conserved-En.", "kJ/mol"),
 }
 
 ADAPTER = EngineAdapter(
@@ -101,7 +117,7 @@ ADAPTER = EngineAdapter(
     build_job=run.build_job,
     diagnose=diagnose_log,
     join_trajectories=join_trajectories,
-    energy_series=extract_energy_terms,
+    energy_series=extract_energy_series,
     bonded_structure=bonded_structure,
     forcefield=system.forcefield,
     input_findings=_input_findings,

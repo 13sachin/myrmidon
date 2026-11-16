@@ -16,7 +16,7 @@ from functools import cache
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Series
+from myrmidon.core.observable import Extracted
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
@@ -113,23 +113,24 @@ class FitReaders:
 
 @dataclass(frozen=True)
 class ObservableReader:
-    """How an engine reads an observable from a run of its own: what of the run states it,
-    and where in that it stands."""
+    """How an engine states a physical quantity of a run of its own: what of the run it
+    reads, the engine's own term for it (provenance, never a name a caller writes), its unit,
+    the time unit its drift is per, and (the context, the measuring call) -> what it found:
+    the quantity's series over the run, or its one number (``core/observable.py::Extracted``).
+    The observable registry's ``measured`` names and reduces it."""
 
-    #: what of the run it reads: its energy file, its log
+    #: what of the run it reads: its energy file, its log, a fit's forces
     reads: str
-    #: an energy file's terms, as the engine labels them
-    terms: tuple[str, ...] = ()
-    #: what a log states of it: the quantity as a report names it, its unit, and (the log)
-    #: -> its series over the run (analysis/reduce.py reduces it)
-    quantity: str = ""
-    unit: str = ""
-    series: Callable[[Path], Reading[Series | None]] | None = None
-    #: the time unit its drift is stated per
-    drift_per: str = "ps"
-    #: whether the logs of a run's segments, one after another, state it as one log does: a
-    #: slope over a step count each segment starts afresh does not
+    term: str
+    unit: str
+    series: Callable[..., Extracted]
+    drift_per: str = ""
+    #: whether the files of a run's segments, one after another, state it as one file does:
+    #: a slope over a step count each segment starts afresh does not
     over_segments: bool = True
+    #: whether it states the quantity of any engine's run from the files the run wrote (a
+    #: fit's force comparison of a rerun), not only of a run of its own engine
+    of_any_run: bool = False
 
 
 @dataclass
@@ -221,8 +222,6 @@ class EngineAdapter:
     resolve_layout: Callable[..., object] | None = None
     #: (ctx, request) -> matched snapshots cut from a run this engine's stage left
     cut_snapshots: Callable[..., object] | None = None
-    #: (ctx, topology, structure, forces, dataset, selection, frames, label) -> a force comparison
-    force_comparison: Callable[..., object] | None = None
     #: (a stage's inputs by kind, the stage) -> the facts its layout is resolved from
     layout_facts: Callable[..., Reading[dict]] | None = None
     #: (ctx, mandate, stage, the inputs prepared for it, a run asked to continue?) -> what else
@@ -308,6 +307,9 @@ class EngineAdapter:
     #: an observable's property -> how a run of this engine states it; None for a property
     #: its runs state nowhere of their own
     observable_reader: Callable[[str], ObservableReader | None] | None = None
+    #: (a partitioned CPMD input, or a stage's rendered from one) -> the quantum region's
+    #: facts its partition recorded: its cut bonds, charge, multiplicity, electrons
+    region_facts: Callable[[Path], Reading[dict]] | None = None
     #: (a job, its outcome: execution/simulated.py) -> the exit code of a run with that
     #: outcome, its files written where the engine's collectors read them, marked
     #: synthetic; None for a job that is not this engine's
@@ -379,13 +381,15 @@ def adapter_with(capability: str) -> EngineAdapter | None:
 
 def observable_reader(name: str, engine: EngineAdapter | None, reads: str
                       ) -> ObservableReader | None:
-    """How a run of ``engine`` states the property ``name``; with no engine named, how the
-    first engine that reads it from ``reads`` does. None where the property is no engine's
-    own to state."""
+    """How a run of ``engine`` states the property ``name``: its own reader, else a reader
+    that states it of any engine's run; with no engine named, how the first engine that
+    reads it from ``reads`` does. None where no engine states it of such a run."""
+    found = [r for a in adapters() if a.observable_reader
+             and (r := a.observable_reader(name)) is not None]
     if engine is not None:
-        return engine.observable_reader(name) if engine.observable_reader else None
-    found = (a.observable_reader(name) for a in adapters() if a.observable_reader)
-    return next((r for r in found if r is not None and r.reads == reads), None)
+        own = engine.observable_reader(name) if engine.observable_reader else None
+        return own or next((r for r in found if r.of_any_run), None)
+    return next((r for r in found if r.reads == reads), None)
 
 
 def run_kinds() -> frozenset[str]:

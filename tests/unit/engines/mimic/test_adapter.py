@@ -1,19 +1,37 @@
+import json
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from myrmidon.core.observation import Observation, model_view
-from myrmidon.engines.mimic.adapter import ADAPTER, _boundary_atoms, _stage_text
+from myrmidon.engines.mimic.adapter import (
+    ADAPTER,
+    OBSERVABLE_READERS,
+    _boundary_atoms,
+    _stage_text,
+)
 from myrmidon.engines.registry import StageRender
 
-# (an observable's property, the unit a coupled run's QM log states its series in)
-READ_FROM_THE_LOG = [("dipole", "D"), ("thermodynamics", "K"), ("energy_drift", "Ha")]
+CPMD = Path(__file__).parents[3] / "fixtures" / "cpmd"
 
 
-@pytest.mark.parametrize("name,unit", READ_FROM_THE_LOG)
-def test_a_coupled_runs_log_states_the_property(name, unit):
-    reader = ADAPTER.observable_reader(name)
-    assert (reader.reads, reader.unit, reader.series is not None) == ("run_log", unit, True)
+@pytest.fixture
+def coupled_log(ws_ctx):
+    """A real finished coupled run's log in a study, the DIPOLE file of a real coupled
+    production in its cell beside it."""
+    stage = ws_ctx.workspace.stage("run")
+    shutil.copy(CPMD / "mimic_nve_finished.out", stage / "cpmd.out")
+    shutil.copy(CPMD / "mimic_production.DIPOLE", stage / "DIPOLE")
+    return ws_ctx, ws_ctx.workspace.relpath(stage / "cpmd.out")
+
+
+@pytest.mark.parametrize("name", list(OBSERVABLE_READERS))
+def test_each_quantity_the_adapter_declares_is_read_from_the_recorded_log(coupled_log, name):
+    ctx, log = coupled_log
+    found = ADAPTER.observable_reader(name).series(ctx, SimpleNamespace(log_file=log))
+    assert (found.ok, len(found.series[""].values) > 0) == (True, True)
 
 
 def test_a_property_no_log_states_has_no_reader():
@@ -21,10 +39,19 @@ def test_a_property_no_log_states_has_no_reader():
 
 
 # (a property, whether segments' logs one after another state it as one log does)
-@pytest.mark.parametrize("name,joined", [("thermodynamics", True), ("dipole", True),
-                                         ("energy_drift", False)])
+@pytest.mark.parametrize("name,joined", [("temperature", True), ("dipole_moment", True),
+                                         ("conserved_energy", False)])
 def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
     assert ADAPTER.observable_reader(name).over_segments is joined
+
+
+def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path):
+    """A stage's CPMD input names the partition it was rendered from; that partition's
+    record states one boundary selection."""
+    (tmp_path / "qm.inp.myrmidon.json").write_text(json.dumps(
+        {"written_by": "qm_region", "cut_bonds": 1, "charge": 0}))
+    (tmp_path / "heat.inp.myrmidon.json").write_text(json.dumps({"system_input": "qm.inp"}))
+    assert ADAPTER.region_facts(tmp_path / "heat.inp").value["cut_bonds"] == 1
 
 
 @pytest.mark.parametrize("text", ["{", "[]"])

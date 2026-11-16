@@ -131,13 +131,20 @@ def test_rigid_body_motion_is_not_internal_motion(rigid, metric, extra, axis, n_
         assert set(z.files) == {axis, metric} and len(z[metric]) == n_points
 
 
-def test_a_series_is_stated_as_one_quantity_with_its_statistics(rigid):
+# (a trajectory property, its metric): a time series, a profile over atoms
+DECLARED = [("rmsd", "rmsd"), ("radius_of_gyration", "rg"), ("rmsf", "rmsf")]
+
+
+@pytest.mark.parametrize("name,metric", DECLARED)
+def test_a_trajectory_quantity_is_found_as_declared(rigid, name, metric):
+    """A series where the registry declares one, a profile where it declares that."""
+    from myrmidon.observables.registry import OBSERVABLES
+
     found = measure_trajectory(rigid, TrajParams(
-        structure="01_input/rigid.gro", trajectory="01_input/rigid.trr", metric="rmsd",
+        structure="01_input/rigid.gro", trajectory="01_input/rigid.trr", metric=metric,
         selection="all"))
-    stated = found.quantities[0]
-    assert (stated.name, stated.unit, set(stated.statistics), found.frames) == (
-        "rmsd", "Å", {"mean", "sd", "min", "max", "final", "drift"}, 10)
+    kind = "series" if found.series else "profile" if found.profile else "scalar"
+    assert kind == OBSERVABLES[name].kind
 
 
 def test_an_rmsd_from_an_external_reference_measures_its_displacement(rigid):

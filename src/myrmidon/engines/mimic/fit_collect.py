@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Extracted, Quantity
+from myrmidon.core.observable import Extracted
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
@@ -496,9 +496,6 @@ def force_comparison(ctx: ToolContext, top: Path, structure: Path, forces: Path,
                    ArtifactRef.from_path(csv_path, "force_residuals", root=root)],
         notes=reading.findings(ctx.workspace.relpath(csv_path)),
         series_file=ctx.workspace.relpath(summary_path), frames=parsed.get("n_frames"),
-        quantities=[*Quantity.of("force RMSE", FORCE_UNITS, value=parsed.get("rmse")),
-                    *Quantity.of("reference force RMS", FORCE_UNITS,
-                                 value=parsed.get("ref_rms"))],
         topology=ctx.workspace.relpath(top), label=label, units=FORCE_UNITS,
         **{k: parsed.get(k) for k in ("n_frames", "n_atoms", "n_samples", "rmse", "ref_rms",
                                       "rel_rmse", "median_atom_rmse", "by_type", "outliers")},

@@ -12,7 +12,7 @@ What GROMACS's readers take back from a run is this writer's whole contract:
     <name>.gro     the run input's atoms where the run left them, with velocities
     <name>.xtc, <name>.trr   frames at the output intervals, real XDR (MDAnalysis)
     <name>.edr     a placeholder; its sidecar holds each term's series
-                   (common.extract_energy_terms reads it)
+                   (common.extract_energy_series reads it)
     <name>.cpt     a placeholder; its sidecar holds the step and the output names
                    (run.checkpoint_output_names reads it)
     a rerun        the -o forces trajectory over the frames given, a force array (zeros) on

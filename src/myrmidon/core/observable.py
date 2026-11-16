@@ -173,19 +173,16 @@ class Observable(_Strict):
 
 
 class Quantity(_Strict):
-    """One number a measurement states, with its unit, its statistics and the series file
-    they summarise."""
+    """One physical quantity a measurement states: its name, its unit, its statistics, the
+    series file they summarise, and what the engine called it where an engine stated it
+    (``read_as``). Built from the observable's declaration alone
+    (``observables/registry.py::measured``)."""
 
     name: str
     unit: str = ""
     statistics: dict[str, float | int] = Field(default_factory=dict)
     series: str = ""
-
-    @classmethod
-    def of(cls, name: str, unit: str | None = "", **statistics) -> list[Quantity]:
-        """The quantity with the statistics that have a value; none when no statistic has."""
-        stated = {k: v for k, v in statistics.items() if v is not None}
-        return [cls(name=name, unit=unit or "", statistics=stated)] if stated else []
+    read_as: str = Field(default="", exclude_if=lambda v: not v)
 
     def words(self) -> str:
         """The quantity as a line: its statistics and its unit."""
@@ -195,13 +192,19 @@ class Quantity(_Strict):
 
 
 class Extracted(_Strict):
-    """What an extractor read of a run: the quantities it states, the file they summarise,
-    and what it noticed. A metric's own fields are declared on its subclass; ``ok`` False
-    with ``summary`` the reason when nothing could be read."""
+    """What an extractor or an engine's reader read of a run, before it is named: the
+    quantity's ``series`` over the run (one per label; "" the quantity itself), or its one
+    number (``value``), or a profile's summary over atoms or distance (``profile``), and
+    other named numbers beside it (``values``); the file they come from and what it
+    noticed. A metric's own fields are declared on its subclass; ``ok`` False with
+    ``summary`` the reason when nothing could be read."""
 
     ok: bool = True
     summary: str = ""
-    quantities: list[Quantity] = Field(default_factory=list)
+    series: dict[str, Series] = Field(default_factory=dict)
+    value: float | None = None
+    profile: dict[str, float] = Field(default_factory=dict)
+    values: dict[str, float] = Field(default_factory=dict)
     series_file: str = ""
     notes: list[Finding] = Field(default_factory=list)
     artifacts: list[ArtifactRef] = Field(default_factory=list)

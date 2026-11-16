@@ -97,21 +97,23 @@ stage_basis:
     validated_on: not stated for this system class
 deliverables:
 - name: nve_drift
-  property: energy_drift
+  property: conserved_energy
   over: nve_check
+  statistics:
+  - drift
 - name: heating_temperature
-  property: thermodynamics
+  property: temperature
   over: heat
   statistics:
   - final
 - name: production_temperature
-  property: thermodynamics
+  property: temperature
   over: production
   statistics:
   - mean
   - sd
 - name: production_dipole
-  property: dipole
+  property: dipole_moment
   over: production
   statistics:
   - mean

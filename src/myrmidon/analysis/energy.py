@@ -1,33 +1,27 @@
-"""gmx energy's .xvg read into a series per term, and the statistics reduced from them
-(analysis/reduce.py)."""
+"""An engine's energy file read into the series of one term (analysis/reduce.py reduces it;
+observables/registry.py names it). The engine writes the series (its ``energy_series``
+capability); this reads the series file it wrote."""
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import numpy as np
 from pydantic import Field
 
-from myrmidon.analysis.reduce import SERIES_STATISTICS, reduce
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Extracted, Quantity, Series, Window
+from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_with
 from myrmidon.text import tail
 
-UNIT_BY_TERM = {
-    "temperature": "K",
-    "pressure": "bar",
-    "density": "kg/m^3",
-    "volume": "nm^3",
-}
-
 
 class EnergyTerms(Extracted):
-    """Named terms of an energy file over a run: each term's statistics (its drift per ns),
-    and the terms the file offers when the ones asked for are not among them."""
+    """One term of a run's energy file over the run, and the terms the file offers when the
+    one asked for is not among them."""
 
     time_span_ps: float | None = None
     available_terms: list[str] = Field(default_factory=list)
@@ -75,66 +69,41 @@ def energy_menu(text: str) -> list[str]:
     return labels
 
 
-def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str],
-                      statistics: tuple[str, ...] = (),
-                      window: Window | None = None) -> EnergyTerms:
-    """Named energy terms of a run's energy file, with their statistics."""
+def energy_term(ctx: ToolContext, params, term: str) -> EnergyTerms:
+    """The series of the term ``term`` (the engine's label) of the run a measuring call
+    names: the series file its segments were joined into (``_series``), or its energy file
+    (``energy_file``), whose series the engine writes."""
+    if params._series:
+        return term_found(ctx, ctx.workspace.resolve(params._series), term, None)
     stage = ctx.workspace.stage("analysis")
-    edr = resolve_in_ws(ctx, edr_path)
-    xvg, proc = adapter_with("energy_series").energy_series(ctx, edr, wanted, stage)
+    source = resolve_in_ws(ctx, params.energy_file)
+    xvg, proc = adapter_with("energy_series").energy_series(ctx, source, [term], stage)
     command = list(proc.args)
     if proc.returncode != 0 or not xvg.exists():
         menu = energy_menu(proc.stderr + "\n" + proc.stdout)
-        advisory = []
-        if menu and "No energy terms selected" in proc.stderr + proc.stdout:
-            advisory.append(Finding(
-                id="ENERGY_TERM_NOT_IN_EDR",
-                message=f"none of {wanted} is a label in this .edr. GROMACS matches its "
-                "own spellings (hyphens and dots), not spaced names: 'Total Energy' "
-                "selects nothing, 'Total-Energy' does.",
-                suggestion="retry with the labels this file offers",
-            ))
+        absent = bool(menu) and "No energy terms selected" in proc.stderr + proc.stdout
         return EnergyTerms(
-            ok=False,
-            summary=f"gmx energy failed (exit {proc.returncode}) — "
-            + ("the requested terms are not labels in this .edr, which offers: "
-               + ", ".join(menu) if advisory
-               else "check that the requested terms exist in this .edr"),
-            command=command,
-            log_tail=tail(proc.stderr),
-            notes=advisory,
-            available_terms=menu,
-        )
-    return series_statistics(ctx, xvg, wanted, command, statistics, window)
+            ok=False, summary=f"the energy file's series could not be written (exit "
+            f"{proc.returncode})" + (f": it holds no term {term!r}; it offers: "
+                                     + ", ".join(menu) if absent else ""),
+            command=command, log_tail=tail(proc.stderr), available_terms=menu,
+            notes=[Finding(id="ENERGY_TERM_ABSENT", message=f"the energy file holds no "
+                           f"{term!r}: the run did not write it",
+                           details={"term": term, "offers": menu})] if absent else [])
+    return term_found(ctx, xvg, term, command)
 
 
-def series_statistics(ctx: ToolContext, xvg, wanted: list[str], command: list[str] | None = None,
-                      statistics: tuple[str, ...] = (),
-                      window: Window | None = None) -> EnergyTerms:
-    """The statistics of each term an energy series file holds, the usual ones and those
-    asked, over ``window`` of it; ``wanted`` names the terms of a file that states no
-    legend. A statistic a term's series cannot give is said, with its reason."""
-    statistics = tuple(dict.fromkeys([*SERIES_STATISTICS, *statistics]))
-    terms = term_series(xvg.read_text(), wanted)
-    if not terms:
-        return EnergyTerms(ok=False, summary="no data rows parsed from energy.xvg",
+def term_found(ctx: ToolContext, xvg: Path, term: str, command: list[str] | None
+               ) -> EnergyTerms:
+    """The one term a series file written for ``term`` holds, as its series."""
+    found = term_series(xvg.read_text(), [term])
+    if not found:
+        return EnergyTerms(ok=False, summary=f"no data rows in {ctx.workspace.relpath(xvg)}",
                            command=command)
-    quantities, parts, notes = [], [], []
-    for name, series in terms.items():
-        values, absent = reduce(series, statistics, "ns", window)
-        quantities += Quantity.of(name, UNIT_BY_TERM.get(name.lower(), "kJ/mol"), **values)
-        parts.append(f"{name}: " + ", ".join(f"{k} {v:.4g}" for k, v in values.items()))
-        notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
-                  for stat, why in absent.items()]
-    time_ps = next(iter(terms.values())).time_ps
-    span = float(time_ps[-1] - time_ps[0])
+    series = next(iter(found.values()))
+    span = series.time_ps[-1] - series.time_ps[0]
     return EnergyTerms(
-        summary=f"Energy terms over {span:.1f} ps (drift per ns) — " + "; ".join(parts),
-        command=command,
+        summary=f"{term} over {span:.1f} ps, {len(series.values)} values", command=command,
         artifacts=[ArtifactRef.from_path(xvg, "data", root=ctx.workspace.root)],
-        series_file=ctx.workspace.relpath(xvg),
-        frames=len(time_ps),
-        quantities=quantities,
-        notes=notes,
-        time_span_ps=span,
-    )
+        series_file=ctx.workspace.relpath(xvg), frames=len(series.values),
+        series={"": series}, time_span_ps=span)

@@ -33,7 +33,7 @@ from myrmidon.core.manifest import Manifest, NamedAtom, ResolvedSelection, selec
 from myrmidon.core.observable import Observable, StateRef, pair_references
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.registry import ObservableReader, observable_reader
-from myrmidon.observables.registry import OBSERVABLES, reads_of
+from myrmidon.observables.registry import OBSERVABLES, offered, reads_of
 
 if TYPE_CHECKING:
     from myrmidon.core.tool import ToolContext
@@ -126,10 +126,10 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
     o = observable
     label = name or o.property
     out = Resolved(name=name, tool=MEASURE_TOOL, over=o.over, statistics=list(o.statistics))
-    found = OBSERVABLES.get(o.property)
+    found = offered().get(o.property)
     if found is None:
         out.problems.append(f"{label}: no property {o.property!r}; known: "
-                            + ", ".join(OBSERVABLES))
+                            + ", ".join(offered()))
         return out
     stage = mandate.method.stage(o.over) if mandate else None
     out.reader = reader_of(o.property, stage)
@@ -163,8 +163,6 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
     if o.pairs and found.extractor != "pair_distance":
         out.problems.append(f"{label}: {o.property} does not measure named atom pairs")
         return out
-    if out.reader is not None and out.reader.terms:
-        out.params["terms"] = list(out.reader.terms)
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
@@ -291,7 +289,7 @@ def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides
                         statistics=list(d.statistics), problems=[f"{d.name}: {exc}"])
     out = resolve(observable, mandate, manifest, sides, name=d.name, ws=ws, ran=ran)
     found = OBSERVABLES.get(d.property)
-    if found is None or found.reads != "trajectory":
+    if found is None or found.stated_by != "extractor":
         return out
     if "target" not in found.takes and not d.pairs:
         out.problems.append(f"{d.name}: a {d.property} names its atom pairs, which a "

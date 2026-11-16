@@ -110,8 +110,9 @@ Under the approved mandate, per stage: `stage_prepare` with `stage=<name>` write
 compiles its run input, from the structure the stage it starts from left; `stage_run` books it,
 its ranks and walltime sized by the harness. Extending a finished run is `stage_run` with
 `continue_run: true`, never a fresh run. Then `observable_measure` with `deliverable=<name>` for
-each deliverable, with `stage=<name>` and `property: thermodynamics` for the thermodynamics, and
-with `property: settling` on the series the question is about, in the session and without being
+each deliverable, with `stage=<name>` and a property such as `temperature`, `density` or
+`pressure` for the state of each equilibration stage, and the statistics `equilibrated_from_ps`
+and `standard_error` on the series the question is about, in the session and without being
 asked.
 
 ## Stop

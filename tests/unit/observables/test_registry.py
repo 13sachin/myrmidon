@@ -1,6 +1,13 @@
 import pytest
 
-from myrmidon.observables.registry import measured_property, property_named
+from myrmidon.core.observable import Extracted, Series
+from myrmidon.observables.registry import (
+    OBSERVABLES,
+    measured,
+    measured_property,
+    offered,
+    property_named,
+)
 
 
 # (a property's name, the property it means): itself, or the one an alias names
@@ -14,7 +21,35 @@ def test_a_property_named_by_an_alias_is_the_one_meant(name, meant):
 # (a call's parameters, the property it measures): named, or by the file only one reads
 @pytest.mark.parametrize("params,meant", [
     ({"property": "rmsd"}, "rmsd"), ({"metric": "mindist"}, "min_distance"),
-    ({"edr": "md.edr"}, "energy_terms"), ({"data": "rmsd.xvg"}, "settling"),
     ({"forces": "rerun.trr"}, "force_rmse"), ({}, "")])
 def test_a_calls_property_is_the_one_its_parameters_name(params, meant):
     assert measured_property(params) == meant
+
+
+def test_every_property_is_stated_by_an_extractor_or_a_registered_engine():
+    from typing import get_args
+
+    from myrmidon.analysis.metrics import TrajParams
+
+    literal, _ = get_args(TrajParams.model_fields["metric"].annotation)  # Literal | None
+    metrics = set(get_args(literal))
+    unstated = [name for name, d in OBSERVABLES.items()
+                if (d.stated_by == "extractor" and d.extractor not in metrics)
+                or (d.stated_by == "engine" and name not in offered())]
+    assert unstated == []
+
+
+def test_a_property_no_registered_engine_states_is_not_offered(monkeypatch):
+    """With the classical engine alone registered, the quantum region's dipole moment, which
+    only the coupled engine states, is not offered."""
+    from myrmidon.engines import registry
+    from myrmidon.engines.gromacs.adapter import ADAPTER
+
+    monkeypatch.setattr(registry, "adapters", lambda: (ADAPTER,))
+    assert "dipole_moment" not in offered()
+
+
+def test_a_measured_quantity_takes_its_name_and_unit_from_its_declaration():
+    found = Extracted(series={"": Series(time_ps=[0.0, 1.0, 2.0], values=[1.0, 2.0, 3.0])})
+    (quantity,), _ = measured(OBSERVABLES["rmsd"], None, found, ["mean"])
+    assert (quantity.name, quantity.unit, quantity.statistics) == ("rmsd", "Å", {"mean": 2.0})

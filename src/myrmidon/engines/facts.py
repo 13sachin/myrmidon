@@ -4,17 +4,14 @@ a run's log, each read by the adapter of the engine that wrote them
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from pydantic import Field
-
 from myrmidon.core.manifest import manifest_location as manifest_location
-from myrmidon.core.observable import Extracted, Quantity
-from myrmidon.core.validation import Finding
+from myrmidon.core.observable import Extracted
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
-    ObservableReader,
     adapter_of_file,
     adapter_of_log,
     adapters,
@@ -130,19 +127,12 @@ def dipole_values(log: Path) -> tuple[Reading[list[tuple[str, object, str]]], Pa
 
 
 class LogStatement(Extracted):
-    """What a run's log states, as the engine that wrote it reads it."""
-
-    facts: dict = Field(default_factory=dict)
+    """What a run's log states of a quantity, as the engine that wrote it reads it."""
 
 
-def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None,
-                  statistics: tuple[str, ...] = (), window=None) -> LogStatement:
-    """What the log of a run states of the property ``name``: the series ``reader`` reads
-    of it, reduced (analysis/reduce.py) to the statistics asked besides the usual ones over
-    ``window``, held to the run being one its engine calls clean. With no reader, the facts
-    the engine reads from any log of its own."""
-    from myrmidon.analysis.reduce import SERIES_STATISTICS, reduce
-
+def log_statement(ctx, log: Path, read: Callable[[Path], Reading]) -> LogStatement:
+    """What the log of a run states of a quantity: the series ``read`` reads of it
+    (``read`` is the engine's), held to the run being one its engine calls clean."""
     engine = adapter_of_file(log) if log.is_file() else None
     rel = ctx.workspace.relpath(log)
     if engine is None or engine.diagnose is None:
@@ -151,27 +141,14 @@ def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None,
     diagnosed = engine.diagnose(ctx, log)
     out = LogStatement(ok=diagnosed.ok, summary=diagnosed.summary, notes=diagnosed.findings,
                        log_tail=diagnosed.log_tail, series_file=rel)
-    if reader is None or reader.series is None:
-        reading = run_facts(log.read_text(errors="replace"))
-        out.notes += [f for f in reading.findings(str(log)) if f not in out.notes]
-        out.facts = {k: v for k, v in reading.value.items() if v is not None}
-        return out
-    reading = reader.series(log)
+    reading = read(log)
     out.notes += [f for f in reading.findings(str(log)) if f not in out.notes]
-    series = reading.value
-    if series is not None:
-        asked = tuple(dict.fromkeys([*SERIES_STATISTICS, *statistics]))
-        values, absent = reduce(series, asked, reader.drift_per, window)
-        out.frames = len(series.values)
-        out.quantities = Quantity.of(reader.quantity, reader.unit, **values)
-        out.notes += [Finding(id="STATISTIC_NOT_ESTIMATED",
-                              message=f"{reader.quantity}: no {stat}: {why}")
-                      for stat, why in absent.items()]
-    if out.ok and not out.quantities:
-        out.ok = False
-        out.summary = f"{name} is not in what this run's log states: {out.summary}"
+    if reading.value is not None:
+        out.series = {"": reading.value}
+        out.frames = len(reading.value.values)
     elif out.ok:
-        out.summary = "; ".join(q.words() for q in out.quantities)
+        out.ok = False
+        out.summary = f"the quantity is not in what this run's log states: {out.summary}"
     return out
 
 

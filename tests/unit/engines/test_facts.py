@@ -32,19 +32,17 @@ def test_the_facts_asked_by_rule_are_those_alone(files):
         "qm_atoms", "cell_bohr", "cutoff_ry"}
 
 
-def test_a_logs_statement_of_a_property_is_the_quantity_its_reader_names(ws_ctx):
+def test_a_logs_statement_of_a_quantity_is_the_series_its_engine_reads(ws_ctx):
     import shutil
     from pathlib import Path
 
     from myrmidon.engines.facts import log_statement
-    from myrmidon.engines.mimic.adapter import ADAPTER
+    from myrmidon.engines.mimic.adapter import _log_series
 
     log = ws_ctx.workspace.stage("run") / "cpmd.out"
     shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
-    stated = log_statement(ws_ctx, log, "thermodynamics",
-                           ADAPTER.observable_reader("thermodynamics")).quantities[0]
-    assert (stated.name, stated.unit, set(stated.statistics)) == (
-        "ionic temperature", "K", {"mean", "sd", "min", "max", "final", "drift"})
+    stated = log_statement(ws_ctx, log, _log_series("temperature"))
+    assert (stated.ok, list(stated.series)) == (True, [""])
 
 
 def test_a_logs_statement_counts_the_steps_it_is_over(ws_ctx):
@@ -52,13 +50,12 @@ def test_a_logs_statement_counts_the_steps_it_is_over(ws_ctx):
     from pathlib import Path
 
     from myrmidon.engines.facts import log_statement
-    from myrmidon.engines.mimic.adapter import ADAPTER
+    from myrmidon.engines.mimic.adapter import _log_series
     from myrmidon.engines.mimic.diagnostics import parse_cpmd_series
 
     log = ws_ctx.workspace.stage("run") / "cpmd.out"
     shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
-    found = log_statement(ws_ctx, log, "thermodynamics",
-                          ADAPTER.observable_reader("thermodynamics"))
+    found = log_statement(ws_ctx, log, _log_series("temperature"))
     assert found.frames == len(parse_cpmd_series(log.read_text()))
 
 
@@ -96,13 +93,13 @@ def test_unread_dipole_reaches_observable_notes_and_report_values(ws_ctx):
     from pathlib import Path
 
     from myrmidon.engines.facts import dipole_values, log_statement
-    from myrmidon.engines.mimic.adapter import ADAPTER
+    from myrmidon.engines.mimic.adapter import _dipole_series
 
     log = ws_ctx.workspace.stage("run") / "cpmd.out"
     shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
     dipole = log.parent / "DIPOLE"
     dipole.write_text("bad row\n")
-    stated = log_statement(ws_ctx, log, "dipole", ADAPTER.observable_reader("dipole"))
+    stated = log_statement(ws_ctx, log, _dipole_series)
     assert not stated.ok
     assert any(f.details.get("file") == str(dipole) for f in stated.notes)
     read, source = dipole_values(log)
@@ -111,8 +108,7 @@ def test_unread_dipole_reaches_observable_notes_and_report_values(ws_ctx):
     assert read.unread[0].first_row == "bad row"
 
 
-def test_unread_averages_survive_diagnosis_and_report_extraction(ws_ctx, monkeypatch):
-    from myrmidon.engines.facts import log_statement
+def test_unread_averages_survive_report_extraction(ws_ctx, monkeypatch):
     from myrmidon.orchestration import report
 
     log = ws_ctx.workspace.stage("run") / "md.log"
@@ -120,10 +116,6 @@ def test_unread_averages_survive_diagnosis_and_report_extraction(ws_ctx, monkeyp
                    "A V E R A G E S\nEnergies (kJ/mol)\n"
                    f"{'Temperature':>15}{'Pressure':>15}\n"
                    f"{'300':>15}{'bad':>15}\n\n")
-    stated = log_statement(ws_ctx, log, "thermodynamics", None)
-    assert stated.ok
-    assert len(stated.notes) == 1
-    assert stated.notes[0].details["file"] == str(log)
     monkeypatch.setattr(report, "engine_log", lambda rec: log)
     read = report.run_values_of(ws_ctx.workspace, "run", None, "event")
     assert read.value

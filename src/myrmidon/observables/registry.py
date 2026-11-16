@@ -1,27 +1,48 @@
-"""Every observable the harness measures: one entry each, with what it takes and what of a
-run it reads. Adding an observable is one entry here and its extractor."""
+"""Every observable the harness measures: a physical quantity, named as a methods section
+names it, stated one of two ways. An extractor measures it from any engine's files (a
+trajectory's RMSD); or each engine that states it declares a reader in its adapter (the
+temperature of a run). A property no extractor and no registered engine states is not
+offered. The one builder, :func:`measured`, turns what a reader or an extractor found into
+the quantity, its name and unit taken from the declaration alone, its statistics from the
+one reduction (analysis/reduce.py). A new quantity is one entry here and, per engine that
+states it, one reader."""
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from myrmidon.analysis.reduce import DEFAULT_STATISTICS, STATISTICS, reduce
+from myrmidon.core.observable import Extracted, Quantity, Window
+from myrmidon.core.validation import Finding
+
+if TYPE_CHECKING:
+    from myrmidon.engines.registry import ObservableReader
+
 Side = Literal["target", "reference", "align_to", "reference_state"]
-Reads = Literal["trajectory", "energy", "run_log", "forces", "region", "series"]
+#: what of a run a property is measured from
+Reads = Literal["trajectory", "energy", "run_log", "forces"]
+#: a value at each time, one number, or a summary over atoms or distance
+Kind = Literal["series", "scalar", "profile"]
 
 
 class ObservableDef(BaseModel):
-    """One observable: its name, the names its extractor knows it by, the physical fields of
-    an Observable it takes, what of a run it reads, and the extractor that computes it."""
+    """One property: the physical quantity, the names an extractor also knows it by, how it
+    is stated (by a shared extractor or by the engines), the physical fields of an
+    Observable it takes, what it is (a series, one number, a profile), its meaning, and for
+    an extractor's the extractor and its unit."""
 
     model_config = ConfigDict(frozen=True)
 
     name: str
+    meaning: str
     aliases: tuple[str, ...] = ()
+    stated_by: Literal["extractor", "engine"]
     takes: frozenset[Side] = frozenset()
-    reads: Reads
-    extractor: str
+    kind: Kind = "series"
+    extractor: str = ""
+    unit: str = ""
 
     @property
     def superposes(self) -> bool:
@@ -32,27 +53,78 @@ _ONE = frozenset({"target"})
 _TWO = frozenset({"target", "reference"})
 _FIT = frozenset({"target", "align_to", "reference_state"})
 
+
+def _engine(name: str, meaning: str, **more) -> ObservableDef:
+    return ObservableDef(name=name, meaning=meaning, stated_by="engine", **more)
+
+
+def _extractor(name: str, meaning: str, extractor: str, unit: str, **more) -> ObservableDef:
+    return ObservableDef(name=name, meaning=meaning, stated_by="extractor",
+                         extractor=extractor, unit=unit, **more)
+
+
+#: every property, grouped as a caller reads them (``GROUPS``)
 OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
-    ObservableDef(name="rmsd", takes=_FIT, reads="trajectory", extractor="rmsd"),
-    ObservableDef(name="rmsf", takes=_FIT, reads="trajectory", extractor="rmsf"),
-    ObservableDef(name="radius_of_gyration", aliases=("rg",), takes=_ONE, reads="trajectory",
-                  extractor="rg"),
-    ObservableDef(name="min_distance", aliases=("mindist",), takes=_TWO, reads="trajectory",
-                  extractor="mindist"),
-    ObservableDef(name="contacts", takes=_TWO, reads="trajectory", extractor="contacts"),
+    _engine("temperature", "kinetic temperature of the ions"),
+    _engine("pressure", "pressure of the periodic cell"),
+    _engine("density", "mass density of the cell"),
+    _engine("volume", "volume of the cell"),
+    _engine("potential_energy", "configurational energy"),
+    _engine("kinetic_energy", "kinetic energy of the ions"),
+    _engine("total_energy", "potential plus kinetic energy"),
+    _engine("conserved_energy", "the quantity the integrator conserves, thermostat and "
+            "barostat work included"),
+    _extractor("rmsd", "RMSD of the target after superposing align_to", "rmsd", "Å",
+               takes=_FIT),
+    _extractor("rmsf", "per-atom fluctuation of the target after superposing align_to",
+               "rmsf", "Å", takes=_FIT, kind="profile"),
+    _extractor("radius_of_gyration", "radius of gyration of the target", "rg", "Å",
+               aliases=("rg",), takes=_ONE),
+    _engine("dipole_moment", "magnitude of the dipole moment of the target", takes=_ONE),
+    _extractor("min_distance", "smallest distance between the target and the reference",
+               "mindist", "Å", aliases=("mindist",), takes=_TWO),
+    _extractor("contacts", "residues of the target in contact with the reference",
+               "contacts", "", takes=_TWO, kind="scalar"),
+    _extractor("rdf", "radial distribution of the reference about the target", "rdf",
+               "", takes=_TWO, kind="profile"),
     # its atom pairs are the call's own: no subsystem names them
-    ObservableDef(name="pair_distance", reads="trajectory", extractor="pair_distance"),
-    ObservableDef(name="rdf", takes=_TWO, reads="trajectory", extractor="rdf"),
-    ObservableDef(name="thermodynamics", reads="energy", extractor="thermodynamics"),
-    ObservableDef(name="energy_drift", reads="energy", extractor="energy_drift"),
-    ObservableDef(name="energy_terms", reads="energy", extractor="energy_terms"),
-    ObservableDef(name="settling", reads="series", extractor="settling"),
-    ObservableDef(name="dipole", reads="run_log", extractor="dipole"),
-    ObservableDef(name="step_timing", reads="run_log", extractor="step_timing"),
-    ObservableDef(name="qm_forces", reads="forces", extractor="qm_forces"),
-    ObservableDef(name="force_rmse", reads="forces", extractor="force_rmse"),
-    ObservableDef(name="boundary_bonds", reads="region", extractor="boundary_bonds"),
+    _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å"),
+    _engine("force_rmse", "RMS error of the classical forces against the QM/MM reference "
+            "forces, over held-out frames", kind="scalar"),
+    _engine("reference_force_rms", "RMS magnitude of those reference forces, the scale "
+            "force_rmse is read against", kind="scalar"),
 )}
+
+#: the groups a caller reads the properties in, by what each takes
+GROUPS: dict[str, tuple[str, ...]] = {
+    "of the whole system over a stage": ("temperature", "pressure", "density", "volume",
+                                         "potential_energy", "kinetic_energy",
+                                         "total_energy", "conserved_energy"),
+    "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
+    "between a target and a reference": ("min_distance", "contacts", "rdf"),
+    "on named atom pairs": ("pair_distance",),
+    "of a fit": ("force_rmse", "reference_force_rms"),
+}
+
+
+def _readers(name: str) -> list[tuple[str, ObservableReader]]:
+    """(engine, its reader) for each registered engine that states the property ``name``."""
+    from myrmidon.engines.registry import adapters
+
+    found = []
+    for adapter in adapters():
+        reader = adapter.observable_reader(name) if adapter.observable_reader else None
+        if reader is not None:
+            found.append((adapter.name, reader))
+    return found
+
+
+def offered() -> dict[str, ObservableDef]:
+    """The properties a caller may ask for here: each an extractor states, or a registered
+    engine declares a reader of."""
+    return {n: d for n, d in OBSERVABLES.items()
+            if d.stated_by == "extractor" or _readers(n)}
+
 
 def property_named(name: str) -> str:
     """The property a name means: itself, or the property an alias names ("mindist" is
@@ -64,14 +136,73 @@ def property_named(name: str) -> str:
 
 def measured_property(params: dict) -> str:
     """The property a measuring call is of, by what it names: its property, a metric, or the
-    file only one extractor reads."""
-    return property_named(params.get("property") or params.get("metric") or (
-        "energy_terms" if params.get("edr") or params.get("terms")
-        else "settling" if params.get("data")
-        else "force_rmse" if params.get("forces") else ""))
+    rerun forces only a force comparison reads."""
+    return property_named(params.get("property") or params.get("metric")
+                          or ("force_rmse" if params.get("forces") else ""))
 
 
 def reads_of(name: str) -> Reads:
-    """What of a run measures a property, where the engine that ran it states nothing of
-    its own."""
-    return OBSERVABLES[name].reads
+    """What of a run states a property: a trajectory for an extractor's; else what the
+    first registered engine that states it reads."""
+    definition = OBSERVABLES[name]
+    if definition.stated_by == "extractor":
+        return "trajectory"
+    found = _readers(name)
+    return found[0][1].reads if found else "trajectory"
+
+
+def measured(definition: ObservableDef, reader: ObservableReader | None, found: Extracted,
+             statistics: list[str], window: Window | None = None
+             ) -> tuple[list[Quantity], list[Finding]]:
+    """The quantities a measurement states, built from the declaration: a series reduced
+    (analysis/reduce.py) to the statistics asked (``DEFAULT_STATISTICS`` when none), over
+    ``window``; one number as ``value``; a profile's summary as its extractor gives it.
+    Name and unit are the definition's for an extractor, the reader's for an engine's
+    quantity, whose own term is ``read_as``. A statistic the series cannot give is a
+    finding with its reason; nothing found is no quantity."""
+    unit = reader.unit if reader is not None else definition.unit
+    term = reader.term if reader is not None else ""
+    drift_per = reader.drift_per if reader is not None and reader.drift_per else "ns"
+    asked = list(statistics) or list(DEFAULT_STATISTICS)
+    out: list[Quantity] = []
+    notes: list[Finding] = []
+    for label, series in found.series.items():
+        name = label or definition.name
+        values, absent = reduce(series, asked, drift_per, window)
+        if values:
+            out.append(Quantity(name=name, unit=unit, statistics=values,
+                                series=found.series_file, read_as=term))
+        notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
+                  for stat, why in absent.items()]
+    if found.value is not None:
+        out.append(Quantity(name=definition.name, unit=unit, statistics={"value": found.value},
+                            series=found.series_file, read_as=term))
+    if found.profile:
+        out.append(Quantity(name=definition.name, unit=unit, statistics=dict(found.profile),
+                            series=found.series_file, read_as=term))
+    out += [Quantity(name=label, unit=unit, statistics={"value": v}, read_as=term)
+            for label, v in found.values.items()]
+    return out, notes
+
+
+def observable_contracts(names: list[str] | None = None) -> list[dict]:
+    """What each property offered reports, as a caller reads it before writing a
+    deliverable: its name, meaning, aliases, what it takes, its kind, the statistics it
+    has, and per engine that states it (or any engine, for an extractor's) what is read,
+    the engine's own term and the unit."""
+    out = []
+    for name, d in offered().items():
+        if names and name not in names:
+            continue
+        stated = ([{"engine": "any engine", "reads": "trajectory", "term": d.extractor,
+                    "unit": d.unit}] if d.stated_by == "extractor" else
+                  [{"engine": engine, "reads": r.reads, "term": r.term, "unit": r.unit,
+                    **({"drift_per": r.drift_per} if r.drift_per else {})}
+                   for engine, r in _readers(name)])
+        out.append({"name": name, "meaning": d.meaning, "aliases": list(d.aliases),
+                    "takes": sorted(d.takes), "kind": d.kind,
+                    "statistics": (list(STATISTICS) if d.kind == "series" else
+                                   ["value"] if d.kind == "scalar" else ["as its extractor "
+                                                                         "reports"]),
+                    "stated_by": stated})
+    return out

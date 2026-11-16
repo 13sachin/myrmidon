@@ -185,7 +185,7 @@ ION_CONTROL = [
 
 
 @pytest.mark.parametrize(("log", "control", "drift"), ION_CONTROL)
-def test_energy_drift_is_read_only_where_energy_is_conserved(log, control, drift):
+def test_the_conserved_energys_drift_is_read_only_where_energy_is_conserved(log, control, drift):
     facts = parse_cpmd_output((CPMD / log).read_text())
     assert facts["ion_temperature_control"] == control
     assert ("eclassic_drift_ha_per_ps" in facts) is drift

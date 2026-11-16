@@ -129,16 +129,29 @@ def _dipole_series(log: Path) -> Reading:
                                      log_source=str(log))
 
 
-#: what a coupled run's QM log states of an observable: each statistic's fact
+def _from_log(read):
+    """(the context, a measuring call) -> what the call's QM log states, read by ``read``."""
+    def found(ctx, params):
+        from myrmidon.engines.facts import log_statement
+        from myrmidon.engines.inputs import resolve_in_ws
+
+        return log_statement(ctx, resolve_in_ws(ctx, params.log_file), read)
+    return found
+
+
+#: each physical quantity a coupled run's QM log states: its per-step table (TEMPP, the
+#: ionic temperature; ECLASSIC, the conserved energy) and the DIPOLE file beside it, for the
+#: quantum region
 OBSERVABLE_READERS = {
-    "dipole": ObservableReader(
-        reads="run_log", quantity="QM dipole magnitude", unit="D", series=_dipole_series),
-    "thermodynamics": ObservableReader(
-        reads="run_log", quantity="ionic temperature", unit="K",
-        series=_log_series("temperature")),
-    "energy_drift": ObservableReader(
-        reads="run_log", quantity="conserved energy", unit="Ha",
-        series=_log_series("conserved_energy"), over_segments=False),
+    "temperature": ObservableReader(
+        reads="run_log", term="TEMPP (ionic temperature)", unit="K",
+        series=_from_log(_log_series("temperature"))),
+    "conserved_energy": ObservableReader(
+        reads="run_log", term="ECLASSIC", unit="Ha", drift_per="ps",
+        series=_from_log(_log_series("conserved_energy")), over_segments=False),
+    "dipole_moment": ObservableReader(
+        reads="run_log", term="DIPOLE (the quantum region's total dipole)", unit="D",
+        series=_from_log(_dipole_series)),
 }
 
 ADAPTER = EngineAdapter(
@@ -146,6 +159,7 @@ ADAPTER = EngineAdapter(
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
+    region_facts=partition.region_facts,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
     input_suffixes={".inp": "cpmd_input"},

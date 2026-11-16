@@ -7,7 +7,13 @@ from myrmidon.core.validation import Check
 from myrmidon.engines.gromacs.itp import BONDED_N_ATOMS, parse_itp_atoms, parse_itp_bonded
 from myrmidon.engines.mimic import fit_collect, fm, fm_dataset, simulated
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.registry import EngineAdapter, FitReaders, StageRender, StageText
+from myrmidon.engines.registry import (
+    EngineAdapter,
+    FitReaders,
+    ObservableReader,
+    StageRender,
+    StageText,
+)
 
 FEW_SNAPSHOTS = Check(id="FM_FEW_SNAPSHOTS", sources=(
     "https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html",))
@@ -26,8 +32,33 @@ def _stage_text(request: StageRender) -> StageText:
                      findings=reading.findings("fminput.dat") + findings)
 
 
+def _compared(statistic: str):
+    """(the context, a measuring call) -> its topology's forces compared with the reference
+    (``fit_collect.force_comparison``), the number ``statistic`` of that comparison found."""
+    def found(ctx, params):
+        from myrmidon.engines.inputs import resolve_in_ws
+
+        compared = fit_collect.force_comparison(
+            ctx, *(resolve_in_ws(ctx, getattr(params, f)) for f in
+                   ("topology", "structure", "forces", "fmdata", "qm_selection")),
+            list(params.frames), params.label)
+        compared.value = getattr(compared, statistic) if compared.ok else None
+        return compared
+    return found
+
+
+#: the two numbers a fit's force comparison states, in the atomic units mimicpy compares in
+OBSERVABLE_READERS = {
+    "force_rmse": ObservableReader(reads="forces", term="force RMSE", unit=fm.FORCE_UNITS,
+                                   series=_compared("rmse"), of_any_run=True),
+    "reference_force_rms": ObservableReader(reads="forces", term="reference force RMS",
+                                            unit=fm.FORCE_UNITS, series=_compared("ref_rms"),
+                                            of_any_run=True),
+}
+
 ADAPTER = EngineAdapter(
     name="mimicpy",
+    observable_reader=OBSERVABLE_READERS.get,
     simulate=simulated.simulate,
     renders={"fminput": ("fm_input", ".dat")},
     render=lambda values, origin, header: fm.render_fminput(values, origin, header),
@@ -46,7 +77,6 @@ ADAPTER = EngineAdapter(
     is_log=lambda path: path.name == "fm.log" and path.is_file(),
     run_facts=lambda text: Reading(fm.parse_fm_log(text)),
     diagnose=fit_collect.diagnose_log,
-    force_comparison=fit_collect.force_comparison,
     run_reads=fit_collect.FIT_INPUTS,
     checks=(FEW_SNAPSHOTS,),
     fit_readers=FitReaders(

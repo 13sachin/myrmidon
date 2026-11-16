@@ -10,6 +10,11 @@ SRC = Path(__file__).parents[2] / 'src' / 'myrmidon'
 # Each count is exact: a removed violation must remove its exception as well.
 ENGINE_PLACES = {}
 TOOL_PLACES = {}
+#: where a file name of an engine's suffix still stands in engine-blind code: structure and
+#: coordinate files the shared readers and tools write or read by their format
+GRAMMAR_PLACES = {'analysis/metrics.py': 1, 'analysis/selection.py': 2,
+                  'analysis/trajectory.py': 3, 'tools/files.py': 2, 'tools/measure.py': 1,
+                  'tools/stage.py': 1, 'tools/structure.py': 1}
 
 
 def _strings(text, *, registry_calls=False):
@@ -71,12 +76,46 @@ def _tool_places():
                              _strings(path.read_text(), registry_calls=True)))}
 
 
+def _engine_grammar():
+    """(each term an engine's observable reader reads by, each input suffix an engine
+    declares)."""
+    from myrmidon.engines.registry import adapters
+    from myrmidon.observables.registry import OBSERVABLES
+
+    terms = {r.term for a in adapters() if a.observable_reader for name in OBSERVABLES
+             if (r := a.observable_reader(name)) is not None}
+    return terms, {s for a in adapters() for s in (a.input_suffixes or {})}
+
+
+def _grammar_places():
+    terms, suffixes = _engine_grammar()
+    names = _engine_names()
+    found = {}
+    for path in sorted(SRC.rglob('*.py')):
+        relative = path.relative_to(SRC)
+        if relative.parts[0] not in ('tools', 'observables', 'analysis') or (
+                relative.parts[0] == 'tools' and relative.parts[1] in names):
+            continue
+        count = sum(value in terms or (' ' not in value
+                                       and value.lower().endswith(tuple(suffixes)))
+                    for value in _strings(path.read_text()))
+        if count:
+            found[str(relative)] = count
+    return found
+
+
 def _assert_listed(actual, listed):
     assert actual == listed
 
 
 def test_no_engine_is_named_outside_its_owners():
     _assert_listed(_engine_places(), ENGINE_PLACES)
+
+
+def test_no_engine_grammar_outside_the_engines():
+    """No engine's term label or file suffix in the engine-blind tools, the observables or
+    the analysis, beyond the places listed."""
+    _assert_listed(_grammar_places(), GRAMMAR_PLACES)
 
 
 def test_orchestration_branches_on_no_tool_name():
