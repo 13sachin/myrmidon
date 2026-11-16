@@ -330,6 +330,25 @@ def choice_met(ws, kind: str, value: str) -> tuple[object, object, str] | None:
     return None
 
 
+def settled_unstated(ws, choice_id: str, value: str):
+    """The latest settlement of a choice no statement is about, made by a call that read the
+    file ``value`` names at its present bytes (the path and SHA-256 among the call's recorded
+    inputs); None where no such call settled it."""
+    from myrmidon.core.artifacts import sha256_cached
+
+    path = ws.resolve(value)
+    if not path.is_file():
+        return None
+    held = (ws.relpath(path), sha256_cached(path))
+    found = None
+    for ev in ws.ledger.events():
+        for settlement in ev.choices_settled:
+            if settlement.choice_id == choice_id and not settlement.event and any(
+                    (ref.path, ref.sha256) == held for ref in ev.inputs):
+                found = settlement
+    return found
+
+
 def lineage(ws) -> Lineage:
     """The study's ledger read for descent, with the kinds the engines declared."""
     from myrmidon.core.contracts import IDENTITY, parameter_kinds

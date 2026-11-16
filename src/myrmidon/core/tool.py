@@ -587,7 +587,7 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
     contract = spec.contract
     if contract is None or not contract.realises or ctx.workspace is None:
         return params, [], None
-    from myrmidon.core.lineage import choice_met
+    from myrmidon.core.lineage import choice_met, settled_unstated
 
     ws = ctx.workspace
     fields = getattr(params, "STATE_FIELDS", ())
@@ -602,6 +602,8 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         if choice is None and not ws.resolve(str(value)).is_file():
             continue  # it names no file: the tool's own check says so
         choice_id = choice.id if choice else f"{kind}:{ws.relpath(ws.resolve(str(value)))}"
+        if choice is None:  # what an earlier call on these bytes settled, by hand
+            prior = settled_unstated(ws, choice_id, str(value))
         states = choice.candidates if choice else ()
         candidate = choice.candidate(params.state) if choice else None
         if choice is not None and params.state is not None and candidate is None:
@@ -642,7 +644,7 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         if not who:
             return params, [], _waits(name, kind, choice, choice_id, str(value), params,
                                       unattended=ctx.unattended)
-        if basis is not None and "references" not in who:
+        if basis is not None and who["by"] != "method" and "references" not in who:
             who |= {"basis": basis.says,
                     "references": [r.model_dump() for r in basis.references]}
         settled.append(ChoiceSettlement.by_harness(
