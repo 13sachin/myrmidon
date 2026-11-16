@@ -29,6 +29,12 @@ def test_pi_server_entry_supplies_its_measured_transport_limit():
     assert '--delivery-limit' not in install.client_entry(client('hermes'))['args']
 
 
+def test_a_client_entry_runs_the_bridge_in_front_of_the_server_command():
+    entry = install.client_entry(client('pi'))
+    command, args = install.server_command()
+    assert entry['args'][:2 + len(args) + 1] == ['-I', str(install.bridge_path()), command, *args]
+
+
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
     """A Hermes profile of its own, under a home of its own, with no real endpoints."""
@@ -122,7 +128,7 @@ def test_init_project_puts_the_plugin_in_the_profile_and_trusts_the_project(herm
     install.merge_hermes_server(hermes_home / "config.yaml", "myrmidon",
                                 install.client_entry(client("hermes"), scope="user"))
     (found,) = [e for e in find_client_entries(cwd, hermes_home.parent) if e["client"] == "hermes"]
-    assert (found["scope"], found["args"]) == ("user", ["serve"])
+    assert (found["scope"], found["args"]) == ("user", install.server_entry()["args"])
 
 
 def _load_by_path(name: str, file: Path):

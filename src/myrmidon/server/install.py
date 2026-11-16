@@ -1,11 +1,12 @@
 """``myrmidon mcp install`` / ``mcp show``: wire an agent client to this install's MCP
 server.
 
-Every client speaks the same stdio MCP; the entry is always
-``{command: <absolute path of this environment's myrmidon>, args: ["serve"]}`` and only
-the file it goes into differs — which file, and in what format, is the client's
-``ClientDescriptor`` (``client_registry.py``). Claude Code: ``claude mcp add --scope user``
-when the ``claude`` CLI is available (its own config handling), else the config file.
+Every client speaks the same stdio MCP; the entry is always the bridge in front of the
+server, ``{command: <this environment's python>, args: ["-I", <bridge.py>, <this
+environment's myrmidon>, "serve"]}``, and only the file it goes into differs — which
+file, and in what format, is the client's ``ClientDescriptor`` (``client_registry.py``).
+Claude Code: ``claude mcp add --scope user`` when the ``claude`` CLI is available (its own
+config handling), else the config file.
 Files are merged — other servers stay — never clobbered. A format without a writer here
 (Codex's TOML) is printed by ``show`` for the user to paste, the escape hatch for any
 client whose format changes.
@@ -44,18 +45,28 @@ def server_command() -> tuple[str, list[str]]:
     return str(Path(sys.executable).resolve()), ["-m", "myrmidon.cli", "serve"]
 
 
+def bridge_path() -> Path:
+    """The bridge a client runs in front of the server (`server/bridge.py`)."""
+    return Path(__file__).resolve().parent / "bridge.py"
+
+
 def server_entry() -> dict:
+    """The command a client starts for its server: the bridge, isolated from the
+    environment's site and path (``-I``), naming the server command it stands in for. It
+    joins the client to the server the launcher started outside it, or becomes that command
+    where no launcher did."""
     command, args = server_command()
-    return {"command": command, "args": args}
+    return {"command": str(Path(sys.executable).resolve()),
+            "args": ["-I", str(bridge_path()), command, *args]}
 
 
 def goose_ext_entry(name: str) -> dict:
     """A goose stdio extension: ``cmd`` (not ``command``), ``name`` equal to the map key,
     ``timeout`` at goose's own default. ``enabled`` is what makes it run at once — goose
     has no approval step for an extension in its user config."""
-    command, args = server_command()
-    return {"name": name, "type": "stdio", "enabled": True, "cmd": command, "args": args,
-            "timeout": 300}
+    entry = server_entry()
+    return {"name": name, "type": "stdio", "enabled": True, "cmd": entry["command"],
+            "args": entry["args"], "timeout": 300}
 
 
 def client_entry(desc: ClientDescriptor, name: str = SERVER_NAME,
@@ -215,9 +226,8 @@ def install(client: str, scope: str = "user", directory: Path | None = None,
         raise ValueError(f"{desc.display} has no {scope}-scoped config; use --scope "
                          f"{'user' if scope == 'project' else 'project'}")
     changed, notes = _write(desc, path, name, entry)
-    command, args = server_command()
-    return InstallResult(client=client, scope=scope, file=str(path), command=command,
-                         args=args, changed=changed, notes=notes,
+    return InstallResult(client=client, scope=scope, file=str(path), command=entry["command"],
+                         args=entry["args"], changed=changed, notes=notes,
                          via="manual" if notes and not changed else "file")
 
 

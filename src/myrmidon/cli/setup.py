@@ -35,10 +35,14 @@ def serve(
         None, '--delivery-limit', min=1, help='measured maximum size of a client tool result'),
     delivery_unit: str = typer.Option(
         '', '--delivery-unit', help='unit of the measured result limit: bytes or characters'),
+    socket: str = typer.Option(
+        '', '--socket', help='serve on this Unix socket, outside the client, until the process '
+        'that started the server exits (the launcher does this; the client reaches it through '
+        'the bridge its server entry names)'),
 ) -> None:
-    """Run the MCP server on stdio: every tool this machine's engines support. Sources
-    config.env_script first, so the client that launches it need not have (register it
-    with `myrmidon mcp install`)."""
+    """Run the MCP server on stdio, or on a Unix socket: every tool this machine's engines
+    support. Sources config.env_script first, so the client that launches it need not have
+    (register it with `myrmidon mcp install`)."""
     from myrmidon.core.observation import DeliveryBudget
 
     if (delivery_limit is None) != (delivery_unit == ''):
@@ -65,13 +69,23 @@ def serve(
             raise typer.Exit(1)
         typer.echo("OK: every engine found")
         return
+    import os
     from pathlib import Path
 
-    from myrmidon.server.mcp_server import build_context, build_server
+    from myrmidon.server.mcp_server import build_server, listen, serve_socket
 
+    parent = os.getppid()
+    try:
+        listener = listen(Path(socket)) if socket else None
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc), param_hint='--socket') from None
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
-    build_server(ctx=ctx, workspace=Path(workspace) if workspace else None,
-                 delivery_budget=delivery_budget).run()
+    server = build_server(ctx=ctx, workspace=Path(workspace) if workspace else None,
+                          delivery_budget=delivery_budget)
+    if listener is None:
+        server.run()
+    else:
+        serve_socket(server, listener, parent)
 
 
 @app.command(rich_help_panel=PANEL_SETUP)

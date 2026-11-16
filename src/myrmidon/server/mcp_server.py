@@ -10,8 +10,11 @@ callers and the native agent loop.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import json
+import os
+import socket
 import typing
 from pathlib import Path
 from typing import Annotated
@@ -136,3 +139,50 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
             _make_handler(spec, ctx, delivery_budget), name=spec.name, description=spec.description
         )
     return mcp
+
+
+#: the longest path a Unix socket address holds (``sun_path`` is 108 bytes, its last a NUL)
+SOCKET_PATH_MAX = 107
+
+
+def listen(path: Path) -> socket.socket:
+    """The session's socket, bound at ``path`` and readable by this user alone. Bound before
+    the server is built, so whoever started the server waits only for the bind."""
+    if len(os.fsencode(path)) > SOCKET_PATH_MAX:
+        raise ValueError(f"socket path {path} is longer than a Unix socket address holds "
+                         f"({SOCKET_PATH_MAX} bytes)")
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        listener.bind(str(path))
+    finally:
+        os.umask(old)
+    listener.listen(1)
+    return listener
+
+
+def serve_socket(mcp: MCPServer, listener: socket.socket, parent: int,
+                 poll: float = 0.5) -> None:
+    """Serve the session's one client connection on ``listener``: the same session the
+    stdio transport serves, the connection being this process's stdin and stdout. One
+    session, one server: it returns when that connection ends, or, before one comes, when
+    ``parent``, the process that started the server (read before the bind it waited for),
+    has exited. The socket file goes with it."""
+    listener.settimeout(poll)
+    path = listener.getsockname()
+    try:
+        while os.getppid() == parent:
+            try:
+                conn, _ = listener.accept()
+            except TimeoutError:
+                continue
+            with conn:
+                conn.setblocking(True)
+                os.dup2(conn.fileno(), 0)
+                os.dup2(conn.fileno(), 1)
+            mcp.run()
+            return
+    finally:
+        listener.close()
+        with contextlib.suppress(OSError):
+            os.unlink(path)

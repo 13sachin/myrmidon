@@ -3,8 +3,11 @@
 The loop, the sessions and the terminal UI are the user's own agent client; what this
 install owns is the domain — the tools, the gates, the ledger, the jobs and the input
 sets. So the launcher is deliberately thin: make the directory a project if
-it is not one (the same `init_project` a person can run by hand) and exec the client in
-it.
+it is not one (the same `init_project` a person can run by hand), start the session's tool
+server outside the client, on a socket in a private runtime directory, and exec the
+client in it. The client's server entry names the bridge (`server/bridge.py`), which joins
+the client to that socket; a client started by hand gets the server as its own child, on
+stdio.
 
 Nothing is passed on the command line that a file could carry. `.mcp.json` names the
 server, the guidance block in CLAUDE.md is the system prompt, `.claude/settings.json`
@@ -141,9 +144,11 @@ def _user_scope_wired(desc: ClientDescriptor) -> bool:
 
 def launch(directory: Path | None = None, *, model: str = "", continue_: bool = False,
            resume: str = "", prompt: str = "", client: str = "",
-           exec_fn=None) -> list[str]:
-    """Ensure the project, then become the client. Returns the argv when ``exec_fn``
-    does not replace the process (tests).
+           exec_fn=None, server_fn=None) -> list[str]:
+    """Ensure the project, start the session's tool server outside the client
+    (``start_server``; its socket named to the client's bridge in ``MYRMIDON_SOCKET``), then
+    become the client. Returns the argv when ``exec_fn`` does not replace the process
+    (tests).
 
     ``client`` empty means: resolve it (``resolve_client``). A resolved client whose
     binary is missing is an error naming the alternatives on this machine, never a
@@ -172,10 +177,72 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
         raise LaunchError(f"{desc.display} has no myrmidon extension in its user config — "
                           f"run `myrmidon mcp install --client {key}` first.")
     changed = ensure_project(cwd, key)
+    os.environ[SOCKET_ENV] = str((server_fn or start_server)(cwd, desc))
     if exec_fn is None:
         exec_fn = _exec
     exec_fn(binary, argv, cwd, changed)
     return argv
+
+
+#: the environment variable that names the session's server socket to the bridge
+SOCKET_ENV = "MYRMIDON_SOCKET"
+#: how long the launcher waits for a new server to bind its socket
+SERVER_START_S = 60.0
+
+
+def runtime_dir(session: str) -> Path:
+    """The session's private directory (mode 0700): ``$XDG_RUNTIME_DIR/myrmidon/<session>``
+    when that variable is set, else one under the session's temporary directory."""
+    import tempfile
+
+    base = (Path(os.environ["XDG_RUNTIME_DIR"]) / "myrmidon"
+            if os.environ.get("XDG_RUNTIME_DIR")
+            else Path(tempfile.gettempdir()) / f"myrmidon-{os.getuid()}")
+    for path in (base, base / session):
+        path.mkdir(mode=0o700, exist_ok=True)
+        path.chmod(0o700)
+    return base / session
+
+
+def session_socket(session: str) -> Path:
+    """Where the session's server listens; a path longer than a Unix socket address holds
+    is a refusal that names it."""
+    from myrmidon.server.mcp_server import SOCKET_PATH_MAX
+
+    path = runtime_dir(session) / "server.sock"
+    if len(os.fsencode(path)) > SOCKET_PATH_MAX:
+        raise LaunchError(f"the session's socket {path} is longer than a Unix socket address "
+                          f"holds ({SOCKET_PATH_MAX} bytes): set XDG_RUNTIME_DIR or TMPDIR to "
+                          "a shorter directory")
+    return path
+
+
+def start_server(cwd: Path, desc: ClientDescriptor, session: str = "") -> Path:
+    """Start the session's server outside the client, in its own process group, and
+    return its socket once bound. The server ends when the process that started it (the
+    launcher, which becomes the client) has exited; its log is beside the socket."""
+    import subprocess
+    import time
+    import uuid
+
+    from myrmidon.server.install import server_command
+
+    path = session_socket(session or uuid.uuid4().hex[:12])
+    command, args = server_command()
+    log = (path.parent / "server.log").open("ab")
+    proc = subprocess.Popen([command, *args, "--socket", str(path), *desc.server_args],
+                            cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=log, start_new_session=True)
+    log.close()
+    deadline = time.monotonic() + SERVER_START_S
+    while not path.exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            if proc.poll() is None:
+                proc.terminate()
+            raise LaunchError(f"the tool server did not start (its log: "
+                              f"{path.parent / 'server.log'})")
+        time.sleep(0.05)
+    return path
 
 
 def destination(project: Path | None = None) -> str:
@@ -244,6 +311,7 @@ def _exec(binary: str, argv: list[str], cwd: Path, changed: list[tuple[str, str]
             shown = Path(path)
         typer.echo(f"  {what:10s} {shown}")
     typer.echo(destination())
+    typer.echo(f"  server      outside the client, on {os.environ.get(SOCKET_ENV, '')}")
     for line in status_lines(cwd):
         typer.echo(line)
     os.chdir(cwd)
