@@ -7,8 +7,9 @@
             │    `tcp` ports and no TCP bind; no signal to, and no abstract socket of, a
             │    process outside the domain
             ├─ no new privileges
-            └─ seccomp: no datagram socket of the internet families (unless `udp`), no
-                 ptrace, no reading or writing another process's memory, no io_uring
+            └─ seccomp: no Unix-domain socket made (a connected one is handed over before),
+                 an internet socket only as TCP (or UDP with `udp`), no ptrace, no reading or
+                 writing another process's memory, no taking its descriptors, no io_uring
       ──► exec the command: the policy is inherited by every child and never dropped
 
 A kernel without what the policy needs is a refusal, ``SandboxUnavailable``
@@ -60,11 +61,13 @@ _SCOPE_ABSTRACT_UNIX, _SCOPE_SIGNAL = 1 << 0, 1 << 1
 _PR_SET_NO_NEW_PRIVS, _PR_SET_SECCOMP, _SECCOMP_MODE_FILTER = 38, 22, 2
 _RET_ALLOW, _RET_EPERM = 0x7FFF0000, 0x00050000 | errno.EPERM
 _LD_W_ABS, _JEQ_K, _JSET_K, _AND_K, _RET_K = 0x20, 0x15, 0x45, 0x54, 0x06
-_AF_INET, _AF_INET6, _SOCK_DGRAM = 2, 10, 2
-#: per machine: the audit architecture and the numbers of socket, ptrace,
-#: process_vm_readv, process_vm_writev and io_uring_setup
-_ARCH = {"x86_64": (0xC000003E, 41, 101, 310, 311, 425),
-         "aarch64": (0xC00000B7, 198, 117, 270, 271, 425)}
+_AF_UNIX, _AF_INET, _AF_INET6 = 1, 2, 10
+_SOCK_STREAM, _SOCK_DGRAM = 1, 2
+_IPPROTO_TCP, _IPPROTO_UDP = 6, 17
+#: per machine: the audit architecture and the numbers of socket, then of the calls refused
+#: outright: ptrace, process_vm_readv, process_vm_writev, io_uring_setup, pidfd_getfd
+_ARCH = {"x86_64": (0xC000003E, 41, 101, 310, 311, 425, 438),
+         "aarch64": (0xC00000B7, 198, 117, 270, 271, 425, 438)}
 _X32_BIT = 0x40000000
 
 
@@ -118,11 +121,16 @@ class Allowlist:
 
 
 #: what any confined program needs of the system: its libraries and configuration read, the
-#: process and device views read, and the null device and its terminal writable
+#: kernel's system-wide views read (no process's directory under /proc: a process's memory
+#: and descriptors stay its own), and the null devices writable
 SYSTEM = Allowlist(
-    read=tuple(Path(p) for p in ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc",
-                                 "/sys", "/dev/urandom", "/dev/random")),
-    write=tuple(Path(p) for p in ("/dev/null", "/dev/zero", "/dev/tty", "/dev/pts")))
+    read=tuple(Path(p) for p in ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/sys",
+                                 "/proc/cpuinfo", "/proc/meminfo", "/proc/stat",
+                                 "/proc/loadavg", "/proc/uptime", "/proc/version",
+                                 "/proc/filesystems", "/proc/sys", "/dev/urandom",
+                                 "/dev/random")),
+    write=tuple(Path(p) for p in ("/dev/null", "/dev/zero")))
+
 
 _libc = ctypes.CDLL(None, use_errno=True)
 
@@ -174,33 +182,61 @@ def _path_rule(ruleset: int, path: Path, rights: int) -> None:
         os.close(fd)
 
 
+def _assemble(program: list[tuple]) -> bytes:
+    """A classic BPF program from ``("label", name)``, ``("stmt", code, k)`` and
+    ``("jump", code, k, if_true, if_false)`` items, the jumps naming labels (None: the next
+    instruction): the offsets are counted here, never by hand."""
+    at: dict[str, int] = {}
+    count = 0
+    for item in program:
+        if item[0] == "label":
+            at[item[1]] = count
+        else:
+            count += 1
+    out, index = [], 0
+    for item in program:
+        if item[0] == "label":
+            continue
+        if item[0] == "stmt":
+            out.append(struct.pack("HBBI", item[1], 0, 0, item[2]))
+        else:
+            _, code, k, yes, no = item
+            hop = [0 if t is None else at[t] - index - 1 for t in (yes, no)]
+            out.append(struct.pack("HBBI", code, hop[0], hop[1], k))
+        index += 1
+    return b"".join(out)
+
+
 def _filter(udp: bool) -> bytes:
-    """The seccomp program of the module docstring, for this machine."""
+    """The seccomp program of the module docstring, for this machine: no Unix-domain socket
+    is created (a named one, the user's service manager or a terminal multiplexer, is reached
+    by path, which Landlock does not hold; ``socketpair`` stays), an internet socket only as
+    TCP (or UDP with ``udp``), and the cross-process calls refused."""
     machine = platform.machine()
     if machine not in _ARCH:
         raise SandboxUnavailable(f"a seccomp filter for {machine}")
     arch, nr_socket, *denied = _ARCH[machine]
-
-    def stmt(code: int, k: int) -> bytes:
-        return struct.pack("HBBI", code, 0, 0, k)
-
-    def jump(code: int, k: int, true: int, false: int) -> bytes:
-        return struct.pack("HBBI", code, true, false, k)
-
-    prog = [stmt(_LD_W_ABS, 4), jump(_JEQ_K, arch, 1, 0), stmt(_RET_K, _RET_EPERM),
-            stmt(_LD_W_ABS, 0)]
+    deny, allow = ("stmt", _RET_K, _RET_EPERM), ("stmt", _RET_K, _RET_ALLOW)
+    prog: list[tuple] = [("stmt", _LD_W_ABS, 4), ("jump", _JEQ_K, arch, "known", None), deny,
+                         ("label", "known"), ("stmt", _LD_W_ABS, 0)]
     if machine == "x86_64":  # the x32 numbers would pass every check below
-        prog += [jump(_JSET_K, _X32_BIT, 0, 1), stmt(_RET_K, _RET_EPERM)]
+        prog += [("jump", _JSET_K, _X32_BIT, "deny", None)]
     for nr in denied:
-        prog += [jump(_JEQ_K, nr, 0, 1), stmt(_RET_K, _RET_EPERM)]
-    if not udp:
-        prog += [jump(_JEQ_K, nr_socket, 0, 7),
-                 stmt(_LD_W_ABS, 16),                       # the family
-                 jump(_JEQ_K, _AF_INET, 1, 0), jump(_JEQ_K, _AF_INET6, 0, 4),
-                 stmt(_LD_W_ABS, 24), stmt(_AND_K, 0xF),     # the type, its flags off
-                 jump(_JEQ_K, _SOCK_DGRAM, 0, 1), stmt(_RET_K, _RET_EPERM)]
-    prog.append(stmt(_RET_K, _RET_ALLOW))
-    return b"".join(prog)
+        prog += [("jump", _JEQ_K, nr, "deny", None)]
+    prog += [("jump", _JEQ_K, nr_socket, None, "allow"),
+             ("stmt", _LD_W_ABS, 16),                                   # the family
+             ("jump", _JEQ_K, _AF_UNIX, "deny", None),
+             ("jump", _JEQ_K, _AF_INET, "inet", None),
+             ("jump", _JEQ_K, _AF_INET6, "inet", "allow"),
+             ("label", "inet"), ("stmt", _LD_W_ABS, 24), ("stmt", _AND_K, 0xF),  # the type
+             ("jump", _JEQ_K, _SOCK_STREAM, "stream", None),
+             ("jump", _JEQ_K, _SOCK_DGRAM, "dgram" if udp else "deny", "deny"),
+             ("label", "stream"), ("stmt", _LD_W_ABS, 32),             # the protocol
+             ("jump", _JEQ_K, 0, "allow", None), ("jump", _JEQ_K, _IPPROTO_TCP, "allow", "deny"),
+             ("label", "dgram"), ("stmt", _LD_W_ABS, 32),
+             ("jump", _JEQ_K, 0, "allow", None), ("jump", _JEQ_K, _IPPROTO_UDP, "allow", "deny"),
+             ("label", "deny"), deny, ("label", "allow"), allow]
+    return _assemble(prog)
 
 
 def confine(allow: Allowlist) -> None:

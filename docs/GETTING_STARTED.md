@@ -133,9 +133,10 @@ A study is a directory plus its ledger, `myrmidon.ledger.jsonl`. Copy it anywher
 
 `myrmidon` runs the agent's client inside a kernel sandbox (Landlock and seccomp, Linux):
 the client, its file tools and its shell read the system, the project directory and its
-studies, write only each study's `workspace/` and a temporary directory, and reach the
-network only through a local relay that holds your model keys and counts the session's
-tokens. Everything that books compute or changes a study's records goes through the
+studies, write only each study's `workspace/` and a temporary directory, and open no
+connection but TCP to two ports: the local relay that holds your model keys and counts the
+session's tokens, and the session's own channel for your approvals (the kernel's rule names a
+port, not a host; no Unix-domain socket, no datagram). Everything that books compute or changes a study's records goes through the
 harness's tools, which run outside the sandbox, so the agent cannot submit a job, edit the
 ledger or read your secrets from its shell. You widen it, never the agent, in
 `~/.config/myrmidon/config.toml`:

@@ -186,28 +186,31 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(403, RELAY_HOST_NOT_CONFIGURED, f"{name or self.path!r} is not an "
                          f"endpoint of endpoints.toml ({', '.join(sorted(relay.bases))})")
             return
-        held, body = self._reserve(body)
+        held, body, prompt = self._reserve(body)
         if held is None:
             return
-        used: int | None = None
+        status, used = 0, None
         try:
-            used = self._send(f"{relay.bases[name]}/{rest}", name, body)
+            status, used = self._send(f"{relay.bases[name]}/{rest}", name, body)
         finally:
-            relay.ceiling.settle(held, held if used is None else used)
+            # an answer that states no usage costs what was held, but a refusal or a failure
+            # upstream generated nothing: its input alone
+            spent = used if used is not None else held if 200 <= status < 300 else prompt
+            relay.ceiling.settle(held, spent)
             relay.record()
 
-    def _reserve(self, body: bytes) -> tuple[int | None, bytes]:
+    def _reserve(self, body: bytes) -> tuple[int | None, bytes, int]:
         """The request's input and its output cap held against the ceiling, the cap written
-        into the request; (None, …) once refused."""
+        into the request, and the input's estimate; (None, …) once refused."""
         ceiling = self.relay.ceiling
         if not body:
-            return 0, body
+            return 0, body, 0
         try:
             data = json.loads(body)
         except ValueError:
             data = None
         if not isinstance(data, dict):
-            return 0, body
+            return 0, body, 0
         prompt = len(body) // BYTES_PER_TOKEN + 1
         key = "max_completion_tokens" if "max_completion_tokens" in data else "max_tokens"
         asked = int(data.get(key) or DEFAULT_OUTPUT)
@@ -216,15 +219,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(429, TOKEN_CEILING_REACHED, f"the session's token ceiling "
                          f"({ceiling.limit}) is reached: {ceiling.used} used, {ceiling.held} "
                          "held by requests in flight. The person raises it with /tokens N")
-            return None, body
+            return None, body, prompt
         data[key] = held - prompt
         if data.get("stream"):
             data.setdefault("stream_options", {})["include_usage"] = True
-        return held, json.dumps(data).encode()
+        return held, json.dumps(data).encode(), prompt
 
-    def _send(self, url: str, name: str, body: bytes) -> int | None:
-        """Forward with the endpoint's key, stream the answer back; the tokens it says it
-        used, or None when it says nothing."""
+    def _send(self, url: str, name: str, body: bytes) -> tuple[int, int | None]:
+        """Forward with the endpoint's key, stream the answer back; its status and the tokens
+        it says it used (None when it says nothing)."""
         import httpx
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
@@ -245,7 +248,7 @@ class _Handler(BaseHTTPRequestHandler):
                 for line in lines:
                     used = _said(line, used)
             self.wfile.write(b"0\r\n\r\n")
-        return _said(pending, used)
+            return answer.status_code, _said(pending, used)
 
 
 def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
@@ -260,11 +263,12 @@ def main() -> int:
     """Read the settings, load the endpoints and their keys, listen, say where, serve."""
     from myrmidon.endpoints import cached_models, load_endpoints, load_secrets
 
-    parent = os.getppid()
     settings = json.loads(sys.stdin.readline())
+    parent = int(settings.get("parent") or os.getppid())
     endpoints = load_endpoints()
     secrets = load_secrets()
-    keys = {n: secrets.get(ep.key_env) or os.environ.get(ep.key_env, "")
+    given = settings.get("keys") or {}
+    keys = {n: given.get(ep.key_env) or secrets.get(ep.key_env) or os.environ.get(ep.key_env, "")
             for n, ep in endpoints.items()}
     relay = Relay(bases={n: ep.api_base for n, ep in endpoints.items()}, keys=keys,
                   token=settings["token"], person=settings.get("person", ""),

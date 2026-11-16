@@ -39,13 +39,15 @@ def serve(
         '', '--socket', help='serve on this Unix socket, outside the client, until the process '
         'that started the server exits (the launcher does this; the client reaches it through '
         'the bridge its server entry names)'),
+    parent_pid: int = typer.Option(0, '--parent', help='the process whose exit ends a socket '
+                                   'server (the launcher, which becomes the client)'),
     session: str = typer.Option('', '--session', help='the session id the launcher gave it'),
     sandbox: str = typer.Option('none', '--sandbox', help='the sandbox the session\'s client '
                                 'runs under (enforce, off; none: not started by the launcher)'),
     client: str = typer.Option('', '--client', help='the client the session runs'),
     person: bool = typer.Option(False, '--person', help='read the session\'s secret from the '
-                                'first line of stdin and take the person\'s acts on person.sock '
-                                'beside --socket'),
+                                'first line of stdin and take the person\'s acts on a loopback '
+                                'port, written to person.port beside --socket'),
 ) -> None:
     """Run the MCP server on stdio, or on a Unix socket: every tool this machine's engines
     support. Sources config.env_script first, so the client that launches it need not have
@@ -90,13 +92,13 @@ def serve(
         serve_socket,
     )
 
-    parent = os.getppid()
+    parent = parent_pid or os.getppid()
     secret = sys.stdin.readline().strip() if person and socket else ''
     try:
-        listener = listen(Path(socket)) if socket else None
-        if secret:
+        if secret:  # its port beside the socket before the socket, which the launcher waits on
             serve_person(PersonChannel(secret, run_harness(Path.cwd())),
-                         listen(Path(socket).parent / 'person.sock'))
+                         Path(socket).parent / 'person.port')
+        listener = listen(Path(socket)) if socket else None
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc), param_hint='--socket') from None
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)

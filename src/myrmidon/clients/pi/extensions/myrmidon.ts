@@ -87,14 +87,15 @@ interface Answer { ok: boolean; status?: number; stdout?: string; stderr?: strin
 /** One of the person's acts, on the person's channel the session's server holds outside the
  *  sandbox (server/mcp_server.py PersonChannel): a view, the approval view, the approval. */
 function person(request: Record<string, unknown>, timeout = 600_000): Promise<Answer> {
-  const path = process.env.MYRMIDON_PERSON_SOCKET;
-  if (!path || !SECRET) {
+  const port = Number(process.env.MYRMIDON_PERSON_PORT);
+  if (!port || !SECRET) {
     return Promise.resolve({ ok: false, code: "NO_PERSON_CHANNEL",
       message: "this session was not started by `myrmidon`: the person's channel is absent" });
   }
   return new Promise((resolve) => {
     let text = "";
-    const socket = createConnection(path, () => socket.write(JSON.stringify({ ...request, secret: SECRET }) + "\n"));
+    const socket = createConnection({ host: "127.0.0.1", port },
+      () => socket.write(JSON.stringify({ ...request, secret: SECRET }) + "\n"));
     socket.setTimeout(timeout, () => socket.destroy(new Error("the harness did not answer")));
     socket.on("data", (chunk) => { text += chunk.toString("utf8"); });
     socket.on("end", () => {

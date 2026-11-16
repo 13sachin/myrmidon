@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -126,3 +127,45 @@ def test_a_kernel_without_the_feature_is_refused_by_name(monkeypatch):
         sandbox.confine(Allowlist())
     assert (refused.value.code, refused.value.feature) == ("SANDBOX_UNAVAILABLE",
                                                            "Landlock TCP rules")
+
+
+#: the child's helper for a process: the libc calls by number, a failed one an errno
+PROCESS = """
+import ctypes, errno
+libc = ctypes.CDLL(None, use_errno=True)
+def call(*args):
+    if libc.syscall(*args) < 0:
+        raise OSError(ctypes.get_errno(), 'refused')
+"""
+
+# (what a confined child tries on a process, the errno it meets): its own confined parent's
+# memory, read by a grandchild (the client's secret, read by its shell); a trace of a process
+# outside (ptrace); a signal to one; another process's descriptor taken (pidfd_getfd)
+PROCESSES = [
+    ("print(subprocess.run([sys.executable, '-I', '-c', 'import os\\ntry:\\n    open(f\"/proc/"
+     "{os.getppid()}/mem\", \"rb\")\\n    print(0)\\nexcept OSError as e:\\n    print(e.errno)'],"
+     " capture_output=True, text=True).stdout.strip())", errno.EACCES),
+    ("print(attempt(lambda: call(PTRACE, 16, OUTSIDE, 0, 0)))", errno.EPERM),
+    ("print(attempt(lambda: os.kill(OUTSIDE, 0)))", errno.EPERM),
+    ("print(attempt(lambda: call(438, libc.syscall(434, OUTSIDE, 0), 0, 0)))", errno.EPERM),
+]
+
+
+@kernel
+@pytest.mark.parametrize("act,refused", PROCESSES)
+def test_a_confined_child_reaches_no_other_process(tmp_path, act, refused):
+    ptrace = {"x86_64": 101, "aarch64": 117}[os.uname().machine]
+    found = confined(tmp_path, Allowlist(),
+                     f"import sys\n{PROCESS}\nOUTSIDE, PTRACE = {os.getpid()}, {ptrace}\n{act}\n")
+    assert int(found) == refused
+
+
+@kernel
+def test_a_confined_child_makes_no_unix_domain_socket(tmp_path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(tmp_path / "service.sock"))
+        listener.listen(1)
+        found = confined(tmp_path, Allowlist(read=(tmp_path,)),
+                         f"print(attempt(lambda: socket.socket(socket.AF_UNIX).connect("
+                         f"{str(tmp_path / 'service.sock')!r})))")
+    assert found == errno.EPERM

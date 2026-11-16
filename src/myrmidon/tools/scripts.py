@@ -36,7 +36,13 @@ from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
-from myrmidon.execution.access import Operation, SessionPolicy, authorize, holds_no_record
+from myrmidon.execution.access import (
+    Operation,
+    SessionPolicy,
+    authorize,
+    script_writes,
+    software_reads,
+)
 from myrmidon.execution.backend import JobSpec, JobState, Resources, confined
 from myrmidon.execution.collect import collector
 from myrmidon.execution.jobs import refresh, submit_job
@@ -204,29 +210,30 @@ def _enforced(ctx: ToolContext) -> bool:
     return ctx.config.sandbox.mode == "enforce"
 
 
+def _script_writes(ctx: ToolContext, params: ScriptRunParams, cwd: Path,
+                   temp: Path) -> tuple[Path, ...]:
+    """What a script may write: its working directory, the directories of its declared
+    outputs and results, and its temporary directory, each held to the session
+    (``execution/access.py::script_writes``)."""
+    named = [*params.outputs, *([params.results] if params.results else [])]
+    return script_writes(SessionPolicy.of(ctx),
+                         [cwd, temp, *((cwd / n).parent for n in named)])
+
+
 def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, token: str) -> str:
     """The allowlist a script runs confined to, written to the study's state directory: what
     the session reads, the software it runs on, and as its only writable paths its working
     directory, the directories of its declared outputs and results, and a temporary
-    directory of its own; never a directory that holds the study's records. No network."""
+    directory of its own. No network."""
     from myrmidon.execution.sandbox import SYSTEM, Allowlist
 
     ws = ctx.workspace
-    software = [Path(sys.prefix), Path(sys.executable).resolve().parent.parent,
-                *(Path(d) for key in ("PATH", "LD_LIBRARY_PATH")
-                  for d in os.environ.get(key, "").split(os.pathsep) if d),
-                *(Path(p) for info in ctx.engines.values()
-                  for p in (Path(info.path).resolve().parent.parent if info.path else None,
-                            info.data_dir) if p)]
     temp = ws.state_dir / f"tmp-{token}"
-    temp.mkdir(exist_ok=True)
-    named = [*params.outputs, *([params.results] if params.results else [])]
-    wanted = [cwd, temp, *((cwd / n).parent.resolve() for n in named)]
-    write = tuple(dict.fromkeys(w for w in wanted if holds_no_record(ws.root, w)))
+    write = _script_writes(ctx, params, cwd, temp)
     for w in write:
         w.mkdir(parents=True, exist_ok=True)
-    allow = SYSTEM | SessionPolicy.of(ctx).allowlist() | Allowlist(read=tuple(software),
-                                                                   write=write)
+    allow = SYSTEM | SessionPolicy.of(ctx).allowlist() | Allowlist(
+        read=software_reads(ctx.engines), write=write)
     path = ws.state_dir / f"sandbox-{token}.json"
     path.write_text(allow.to_json())
     return str(path)
@@ -310,9 +317,17 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
                 ))
 
     if _enforced(ctx):
+        from myrmidon.core.tool import Refused
         from myrmidon.execution import sandbox
 
-        if not _placement(ctx, params).in_session \
+        stage = ctx.workspace.root / params.stage
+        try:  # the stage this call makes stands for itself before it exists
+            _script_writes(ctx, params, _resolve(ctx, params.cwd) if params.cwd else stage,
+                           ctx.workspace.root / ".myrmidon" / "tmp")
+        except Refused as refused:
+            return refused.findings, checked
+        placement = _placement(ctx, params)
+        if not placement.in_session \
                 and ctx.config.sandbox.script_jobs == "refused":
             return [Precondition(
                 id="SCRIPT_JOB_UNCONFINED",
@@ -321,7 +336,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
                 suggestion="fit it in the session envelope (cores and walltime_min), where it "
                 "runs confined; or run the work as an engine stage",
                 needs=["walltime_min", "ntasks", "cpus_per_task"])], checked
-        if _placement(ctx, params).in_session and sandbox.abi() < sandbox.NEEDED_ABI:
+        if placement.in_session and sandbox.abi() < sandbox.NEEDED_ABI:
             return [Precondition(
                 id=sandbox.CODE,
                 message="this kernel cannot confine a model-written script, and the "

@@ -10,7 +10,8 @@
    `script_run`, through `file_write`: the ledger records the file as yours.
    The study's `STATUS.md` shows its recorded position, files, jobs and missing evidence.
    The session runs in a sandbox: your own file tools and shell read the project and its
-   studies and write only a study's `workspace/` and `$TMPDIR`; scratch files go there. What
+   studies and write only `$TMPDIR` and the `workspace/` of a study that existed when the
+   session started; a study made in this session is written through `file_write`. What
    it refuses has a tool: a job (`sbatch`, `srun`) is booked with `stage_run` or
    `script_run` under the mandate; a file outside the project is read once the researcher
    lists its directory under `[sandbox] read`; the harness's source and the secrets are not

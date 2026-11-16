@@ -82,11 +82,11 @@ def test_a_session_writes_the_workspace_directory_and_no_record_of_the_study(ses
     assert reached is allowed
 
 
-def test_a_listed_write_root_and_the_session_temp_are_workspace_writes(session):
+@pytest.mark.parametrize("path", ["shared/out.csv", "tmp/scratch.txt"])
+def test_a_listed_write_root_and_the_session_temp_are_workspace_writes(session, path):
     policy, root = session
     policy = replace(policy, write=((root / "shared").resolve(),), temp=(root / "tmp").resolve())
-    for path in (root / "shared/out.csv", root / "tmp/scratch.txt"):
-        authorize(policy, path, "write_workspace")
+    assert authorize(policy, root / path, "write_workspace") == (root / path).resolve()
 
 
 def test_a_project_file_is_not_a_workspace_write(session):

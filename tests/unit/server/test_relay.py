@@ -40,7 +40,7 @@ class Endpoint:
 
 @pytest.fixture
 def relay():
-    def start(endpoint: Endpoint, limit: int = 10_000) -> tuple[Relay, str]:
+    def start(endpoint, limit: int = 10_000) -> tuple[Relay, str]:
         made = Relay(bases={"lab": "https://models.example/v1"}, keys={"lab": KEY},
                      token=TOKEN, person=PERSON, ceiling=Ceiling(limit),
                      transport=httpx.MockTransport(endpoint))
@@ -114,3 +114,10 @@ def test_concurrent_requests_cannot_pass_the_ceiling_together(relay):
     asked = len(httpx.Request("POST", base, json=ASK).content) // 3 + 1  # its input, held
     held = sum(asked + json.loads(r.content)["max_tokens"] for r in endpoint.seen)
     assert ([a.status_code for a in answers], held <= made.ceiling.limit) == ([200, 200], True)
+
+
+def test_a_request_the_endpoint_refuses_costs_its_input_alone(relay):
+    made, base = relay(lambda request: httpx.Response(429, json={"error": "busy"}))
+    _ask(base)
+    asked = len(httpx.Request("POST", base, json=ASK).content) // 3 + 1
+    assert (made.ceiling.used, made.ceiling.held) == (asked, 0)

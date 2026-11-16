@@ -3,6 +3,7 @@ command it names."""
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
@@ -47,3 +48,13 @@ def test_the_server_command_without_a_socket_runs_as_named():
     bridge = _bridge(["/bin/echo", "serve"], {})
     out, _ = bridge.communicate(timeout=20)
     assert out == b"serve\n"
+
+
+def test_the_bridge_closes_the_descriptor_that_carries_the_persons_secret():
+    read, write = os.pipe()
+    os.close(write)
+    bridge = subprocess.run([sys.executable, "-I", str(bridge_path()), "/bin/ls", "/proc/self/fd"],
+                            env={"MYRMIDON_PERSON_FD": str(read)}, pass_fds=(read,),
+                            capture_output=True, text=True, timeout=20)
+    os.close(read)
+    assert str(read) not in bridge.stdout.split()

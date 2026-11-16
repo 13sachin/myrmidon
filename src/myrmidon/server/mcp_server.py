@@ -85,8 +85,6 @@ class Session:
     client's name, recorded once in each study the session reaches (``session_start``)."""
 
     def __init__(self, session: str = "", sandbox: str = "none", client: str = ""):
-        import uuid
-
         self.event = session_start(session or uuid.uuid4().hex[:12], sandbox, client)
         self.reached: set[Path] = set()
 
@@ -110,15 +108,14 @@ class Session:
                 session_end(self.event.params["session"], tokens))
 
 
-def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None = None,
-                  session: Session | None = None):
+def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
+                  session: Session):
     """A handler whose signature is the params model's fields, one keyword argument
     each, carrying the field's type, default and description; the SDK reads the
     signature to build the tool's input schema."""
     model = spec.params_model
     defaults = {name: field.get_default(call_default_factory=True)
                 for name, field in model.model_fields.items() if not field.is_required()}
-    session = session or Session()
 
     def handler(**kwargs) -> dict:
         # the SDK passes every field, its default included: what the call left at its
@@ -242,18 +239,18 @@ VIA = ("--via", "pi-extension")
 
 
 class PersonChannel:
-    """The person's acts in a session, on a socket of their own (``person.sock``), each
+    """The person's acts in a session, on a channel of their own (``serve_person``), each
     carrying the session's secret, which the launcher handed the client's extension on a
     pipe it read once: a view of the study, an answer, and the approval. The approval is
-    bound to the digest the person was shown and to a challenge issued with that view and
-    used once. A request without the secret is refused (APPROVAL_NOT_PERSON): the model's
+    bound to the study and digest the person was shown and to a challenge issued with that
+    view and used once. A request without the secret is refused (APPROVAL_NOT_PERSON): the model's
     shell reaches the socket and holds no secret. ``run`` runs a harness command outside the
     sandbox and returns (exit code, stdout, stderr)."""
 
     def __init__(self, secret: str, run):
         self.secret = secret
         self.run = run
-        self.issued: dict[str, str] = {}
+        self.issued: dict[str, tuple[str, str]] = {}  # challenge -> (study, digest) shown
         self.lock = threading.Lock()
 
     @staticmethod
@@ -281,7 +278,8 @@ class PersonChannel:
                 return found
             challenge = uuid.uuid4().hex
             with self.lock:
-                self.issued[challenge] = digest
+                self.issued[challenge] = (str(json.loads(found["stdout"]).get("study", "")),
+                                          digest)
             return {**found, "challenge": challenge}
         if act == "approve":
             with self.lock:
@@ -289,11 +287,12 @@ class PersonChannel:
             if shown is None:
                 return self._refused(APPROVAL_CHALLENGE_UNKNOWN, "this approval's challenge "
                                      "was not issued with a view, or was used already")
-            if request.get("digest") != shown:
+            study, digest = shown
+            if request.get("digest") != digest:
                 return self._refused(APPROVAL_DIGEST_NOT_SHOWN, "the approval names a digest "
                                      "other than the one the person was shown")
-            return self._ran(["approve", "--study", str(request.get("study", "")), "--digest",
-                              shown, "--yes", *VIA, "--json"])
+            return self._ran(["approve", *(["--study", study] if study else []), "--digest",
+                              digest, "--yes", *VIA, "--json"])
         return self._refused("ACT_UNKNOWN", f"not an act of the person: {act!r}")
 
     def _ran(self, argv: list[str]) -> dict:
@@ -319,9 +318,15 @@ def run_harness(project: Path):
     return run
 
 
-def serve_person(channel: PersonChannel, listener: socket.socket) -> threading.Thread:
-    """Answer the person's channel on ``listener``, one JSON request and answer per
-    connection, on a thread of its own for as long as the server lives."""
+def serve_person(channel: PersonChannel, port_file: Path) -> threading.Thread:
+    """Answer the person's channel on a loopback TCP port (a confined client makes no
+    Unix-domain socket; the session's secret, not the port, makes a request the person's),
+    the port written to ``port_file``; one JSON request and answer per connection, on a
+    thread of its own for as long as the server lives."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    tmp = port_file.with_suffix(".tmp")
+    tmp.write_text(str(listener.getsockname()[1]))
+    os.replace(tmp, port_file)
 
     def answer(conn: socket.socket) -> None:
         with conn, conn.makefile("rwb") as stream:

@@ -23,6 +23,7 @@ the kernel's cannot disagree.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -170,3 +171,76 @@ def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
         suggestion="name a file in the study or the project directory; the researcher lists "
         "other directories to read under [sandbox] read in the machine config",
         needs=[param])])
+
+
+def protected(*more: Path) -> tuple[Path, ...]:
+    """What no confined process reads: the person's configuration directory (the secrets
+    file's home), the harness's own package (its bridge and a client's extension excepted,
+    each granted as one file), and ``more`` (a secrets file kept elsewhere)."""
+    import myrmidon
+    from myrmidon.config import MyrmidonConfig
+
+    config_dir = MyrmidonConfig.candidates()[-1].parent
+    return tuple(p.expanduser().resolve() for p in (config_dir, Path(myrmidon.__file__).parent,
+                                                     *more))
+
+
+def exposes(root: Path, kept: tuple[Path, ...] | None = None) -> Path | None:
+    """The protected path a grant of ``root`` would open (the root holds it), else None."""
+    root = root.expanduser().resolve()
+    return next((p for p in (kept if kept is not None else protected())
+                 if p.is_relative_to(root)), None)
+
+
+def python_reads(executable: Path, site: bool = False) -> tuple[Path, ...]:
+    """What an interpreter reads: itself, its shared libraries and its standard library;
+    with ``site``, the packages installed beside it too, the harness's own excepted."""
+    import sysconfig
+
+    stdlib = Path(sysconfig.get_paths()["stdlib"]).resolve()
+    out = [executable.resolve(), *(p for p in stdlib.parent.iterdir() if p != stdlib),
+           *(p for p in stdlib.iterdir() if p.name != "site-packages")]
+    packages = stdlib / "site-packages"
+    if site and packages.is_dir():
+        out += [p for p in packages.iterdir() if not p.name.lower().startswith(
+            ("myrmidon", "__editable__.myrmidon", "_myrmidon"))]
+    return tuple(out)
+
+
+def script_writes(policy: SessionPolicy, paths: list[Path]) -> tuple[Path, ...]:
+    """The directories a model-written script may write, as named (its working directory,
+    the directories of its outputs and results, its temporary directory): each inside the
+    study and holding none of its records, or a ``write_workspace`` root. Any other is a
+    refusal naming it, before anything is made."""
+    out = []
+    for path in paths:
+        target = path.expanduser().resolve()
+        if not ((target.is_relative_to(policy.study) and holds_no_record(policy.study, target))
+                or _inside(policy, target, "write_workspace")):
+            raise Refused([Precondition(
+                id="ACCESS_OUTSIDE_SESSION",
+                message=f"{path} is outside what a script of this session may write (a stage "
+                f"or workspace/ of {policy.study}, or "
+                f"{', '.join(str(r) for r in policy.roots('write_workspace'))})",
+                suggestion="name a cwd and outputs inside the study; the researcher lists other "
+                "directories to write under [sandbox] write",
+                needs=["cwd", "outputs"])])
+        out.append(target)
+    return tuple(dict.fromkeys(out))
+
+
+def software_reads(engines: dict | None = None) -> tuple[Path, ...]:
+    """The software a confined program runs on, beyond the system: the harness's interpreter
+    with its installed packages (the harness's own excepted), the directories of this
+    process's PATH and library path, and each engine's install and data directory; a
+    directory that would expose a protected path is left out."""
+    import sys
+
+    found = [*python_reads(Path(sys.executable), site=True),
+             *(Path(d) for key in ("PATH", "LD_LIBRARY_PATH")
+               for d in os.environ.get(key, "").split(os.pathsep) if d),
+             *(Path(p) for info in (engines or {}).values()
+               for p in (Path(info.path).resolve().parent.parent if info.path else None,
+                         info.data_dir) if p)]
+    kept = protected()
+    return tuple(p for p in dict.fromkeys(found) if exposes(p, kept) is None)

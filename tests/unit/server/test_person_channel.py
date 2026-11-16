@@ -32,6 +32,15 @@ class Harness:
         return 0, json.dumps({"event": "ev-1", "approver": "researcher", "summary": "ok"}), ""
 
 
+def test_an_approval_is_recorded_for_the_study_the_view_showed():
+    harness = Harness()
+    channel = PersonChannel(SECRET, harness)
+    shown = channel.handle({"secret": SECRET, "act": "approval"})
+    channel.handle({"secret": SECRET, "act": "approve", "study": "/elsewhere", "digest": DIGEST,
+                    "challenge": shown["challenge"]})
+    assert harness.ran[-1][1:3] == ["--study", "/s"]
+
+
 def _approved(channel: PersonChannel, **change) -> dict:
     shown = channel.handle({"secret": SECRET, "act": "approval"})
     return channel.handle({"secret": SECRET, "act": "approve", "study": "/s", "digest": DIGEST,
@@ -73,6 +82,7 @@ def test_a_view_outside_the_persons_views_is_refused():
 
 
 def test_the_secret_is_in_no_environment_file_or_inherited_descriptor(tmp_path):
+    (tmp_path / "person.port").write_text("4321")  # as the session's server writes it
     env = hand_over(SECRET, tmp_path)
     fd = int(env[PERSON_FD_ENV])
     read_once = (os.read(fd, 1024), os.read(fd, 1024))

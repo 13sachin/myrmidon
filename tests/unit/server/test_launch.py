@@ -1,0 +1,36 @@
+"""What the launcher grants the confined client: nothing that holds the secrets, the
+person's configuration or the harness's package."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from myrmidon.client_registry import get
+from myrmidon.execution.access import exposes
+from myrmidon.server.install import init_project
+from myrmidon.server.launch import LaunchError, session_allowlist
+
+
+def _grants(project: Path, runtime: Path):
+    runtime.mkdir(exist_ok=True)
+    return session_allowlist(project, get("pi"), sys.executable, runtime, (1,))
+
+
+def test_the_clients_grants_expose_no_protected_path(cli_env, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    init_project(project, ("pi",), studies_root=str(cli_env))
+    monkeypatch.chdir(project)
+    allow = _grants(project, tmp_path / "runtime")
+    assert [p for p in (*allow.read, *allow.write, *allow.lock) if exposes(p)] == []
+
+
+def test_a_project_holding_the_configuration_is_refused_by_name(cli_env, tmp_path,
+                                                                monkeypatch):
+    monkeypatch.chdir(tmp_path)  # the test's config file lives here
+    with pytest.raises(LaunchError) as refused:
+        _grants(tmp_path, tmp_path / "runtime")
+    assert str(tmp_path) in str(refused.value)

@@ -11,7 +11,6 @@ import test from "node:test";
 // the person's channel the session's server holds: one fake socket for the file, answering
 // each test's views from that test's state; the secret on a descriptor read at load
 const personDir = mkdtempSync(join(tmpdir(), "person-"));
-const personSocket = join(personDir, "person.sock");
 let answerPerson = () => ({ ok: false });
 const personServer = net.createServer((conn) => {
   let text = "";
@@ -20,11 +19,11 @@ const personServer = net.createServer((conn) => {
     if (text.includes("\n")) conn.end(JSON.stringify(answerPerson(JSON.parse(text))) + "\n");
   });
 });
-await new Promise((resolve) => personServer.listen(personSocket, resolve));
+await new Promise((resolve) => personServer.listen(0, "127.0.0.1", resolve));
 personServer.unref();
 writeFileSync(join(personDir, "secret"), "the-session-secret");
 process.env.MYRMIDON_PERSON_FD = String(fs.openSync(join(personDir, "secret"), "r"));
-process.env.MYRMIDON_PERSON_SOCKET = personSocket;
+process.env.MYRMIDON_PERSON_PORT = String(personServer.address().port);
 
 async function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "study-client-"));
@@ -284,4 +283,9 @@ test("Pi retains shortened successful evidence without findings after compaction
   const recalled = readFileSync(join(env.root, index.references[0].detail.path), "utf8");
   assert.equal(recalled, full);
   assert.equal(createHash("sha256").update(recalled).digest("hex"), detail.sha256);
+});
+
+test("Pi closes the descriptor that carried the session's secret once it has read it", async (t) => {
+  await setup(t);
+  assert.throws(() => fs.fstatSync(Number(process.env.MYRMIDON_PERSON_FD)), { code: "EBADF" });
 });
