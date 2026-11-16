@@ -258,7 +258,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     ligand_atoms = [a for inst in instances for a in inst]
     polymer, hetero, kept, discarded, other_chains = partition(
         atoms, params.chains, params.keep, {id(a) for a in ligand_atoms})
-    kept_residues = {a.residue for a in polymer + hetero}
+    kept_residues = {a.residue for a in polymer + hetero + ligand_atoms}
     gaps = chain_gap_findings(polymer, deposit)
     advisory = [*discarded_chain_findings(atoms, polymer + hetero + ligand_atoms),
                 *ligand_bond_findings(polymer, ligand_atoms, deposit), *gaps]
@@ -475,10 +475,14 @@ def _state_finding(lig: dict) -> Finding:
             f"{'' if ref['hydrogens'] is None else ' hydrogens'} at reference charge "
             f"{'not stated' if charge is None else f'{int(charge):+d}'}; its atoms' charges "
             f"account for it: {ref['atom_charges']}")
-    said.append("every valence filled (add_by_valence): not computed"
-                if filled["hydrogens"] is None else
-                f"every valence filled (add_by_valence): {filled['hydrogens']} hydrogens at "
-                f"charge {filled['charge']:+d} ({filled['by']})")
+    if filled["hydrogens"] is None:
+        said.append("every valence filled (add_by_valence): not computed")
+    elif filled["charge"] is None:
+        said.append(f"every valence filled (add_by_valence): {filled['hydrogens']} hydrogens, "
+                    f"charge not stated: {filled.get('reason')} ({filled['by']})")
+    else:
+        said.append(f"every valence filled (add_by_valence): {filled['hydrogens']} hydrogens "
+                    f"at charge {filled['charge']:+d} ({filled['by']})")
     ph = at_ph.get("ph")
     model = (f"Open Babel's pH model at pH {ph:g} (add_at_ph, ph={ph:g}; a reference pH, "
              "one rule set)" if ph is not None else "Open Babel's pH model (add_at_ph)")

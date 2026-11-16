@@ -407,9 +407,11 @@ def test_a_result_states_the_prepared_form_and_its_basis(ligand):
 
 
 def test_no_basis_where_two_forms_are_possible_is_an_advisory_finding(ligand):
-    """A selection that showed the pH form one proton above the filled valences."""
+    """A selection that showed the dictionary's form one proton above the filled valences,
+    and the pH form at the filled valences'."""
     ctx, source = ligand
-    _forms_beside(source, PROTONATED)
+    _forms_beside(source, {"ph": 7.4, "hydrogens": 12, "charge": 0},
+                  {"formula": "C9 H13 O", "hydrogens": 13, "reference_charge": 1})
     made = parametrize_ligand(ctx, _params(ctx, source))
     assert (made.ok, [f.id for f in made.findings]) == (True, ["LIGAND_BASIS_NOT_STATED"])
 
@@ -541,15 +543,47 @@ def test_a_ph_form_whose_electron_count_differs_from_the_valence_form_is_unread(
     engine.answer("obabel", writes={"-O": filled})
     engine.then("obabel", writes={"-O": other})
     result = valence_form(ctx, path, {}, ph=7.4)
-    assert (result.value, result.unread[0].section) == (None, "ph_form")
+    assert (result.value["at_ph"], result.unread[0].section) == (None, "ph_form")
 
 
-def _forms_beside(source: Path, at_ph: dict) -> None:
-    """The selection's state beside the recorded ligand: the dictionary's reference form and
-    every valence filled at its twelve hydrogens and charge 0, and the pH form given."""
+#: the recorded filled form, and a pH form of it: the oxygen written with a formal charge of
+#: +1 (columns 79-80, as Open Babel writes one), with and without a hydrogen added
+FILLED = (LIGAND / "jz4_obabel_h.pdb").read_text()
+CHARGED = "\n".join(ln[:78] + "1+" if " OAB " in ln else ln for ln in FILLED.splitlines())
+ONE_MORE = CHARGED.replace("CONECT", "HETATM   23  H   JZ4 A 167      25.000 -23.000  -4.000"
+                           "  1.00  0.00           H  \nCONECT", 1)
+
+
+def test_a_ph_form_takes_the_filled_charge_plus_the_protons_added(ligand, engine):
+    from myrmidon.engines.gromacs.ligand import valence_form
+
+    ctx, path = ligand
+    engine.answer("obabel", writes={"-O": FILLED})
+    engine.then("obabel", writes={"-O": ONE_MORE})
+    at_ph = valence_form(ctx, path, {}, ph=7.4).value["at_ph"]
+    assert (at_ph["hydrogens"], at_ph["charge"]) == (13, 1)
+
+
+def test_a_ph_form_whose_written_charges_are_not_the_protons_added_is_unread(ligand, engine):
+    """A formal charge written with no proton added: more than protons moved."""
+    from myrmidon.engines.gromacs.ligand import valence_form
+
+    ctx, path = ligand
+    engine.answer("obabel", writes={"-O": FILLED})
+    engine.then("obabel", writes={"-O": CHARGED})
+    result = valence_form(ctx, path, {}, ph=7.4)
+    assert (result.value["at_ph"], result.unread[0].section) == (None, "ph_form")
+
+
+NEUTRAL = {"formula": "C9 H12 O", "hydrogens": 12, "reference_charge": 0}
+
+
+def _forms_beside(source: Path, at_ph: dict, dictionary: dict = NEUTRAL) -> None:
+    """The selection's state beside the recorded ligand: the dictionary's reference form
+    given (by default at the twelve hydrogens and charge 0 of every valence filled), every
+    valence filled, and the pH form given."""
     from myrmidon.knowledge.structures import compare_forms
 
-    dictionary = {"formula": "C9 H12 O", "hydrogens": 12, "reference_charge": 0}
     valence = {"hydrogens": 12, "charge": 0, "by": "Open Babel -h"}
     source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"state": {
         "dictionary": dictionary, "by_valence": valence, "at_ph": at_ph,
@@ -580,8 +614,9 @@ def test_odd_electrons_names_the_net_charge_of_the_ph_and_valence_forms(ligand, 
     engine.answer("obabel", writes={"-O": filled.replace("CONECT", extra + "CONECT", 1)})
     made = parametrize_ligand(ctx, _params(ctx, source, hydrogens="add_at_ph", ph=7.4))
     (odd,) = [f for f in made.findings if f.id == "LIGAND_ODD_ELECTRONS"]
-    assert [(f["hydrogens"], f["charge"], f["modes"]) for f in odd.details["forms"]] == [
-        (12, 0, ["from_dictionary", "add_by_valence"]), (13, 1, ["add_at_ph"])]
+    assert (odd.details["forms_of_these_hydrogens"], odd.details["forms_at_this_charge"]) == (
+        [{"hydrogens": 13, "charge": 1, "modes": ["add_at_ph"]}],
+        [{"hydrogens": 12, "charge": 0, "modes": ["from_dictionary", "add_by_valence"]}])
 
 
 def test_the_form_taken_is_stated_beside_the_candidates_not_taken_with_a_basis_given(ligand):
@@ -605,3 +640,25 @@ def test_a_form_matching_no_computed_candidate_is_stated_as_such(ligand):
     found = form_taken_finding(source, _params(ctx, source, net_charge=1))
     assert (found.details["matches"], found.details["taken"]) == (
         False, {"hydrogens": 12, "charge": 1, "modes": []})
+
+
+def test_a_form_whose_hydrogens_are_not_known_beforehand_is_not_compared(ligand):
+    """add_at_ph at a pH the selection did not compute."""
+    from myrmidon.engines.gromacs.ligand import form_taken_finding
+
+    ctx, source = ligand
+    _forms_beside(source, PROTONATED)
+    params = _params(ctx, source, hydrogens="add_at_ph", ph=5.0)
+    assert form_taken_finding(source, params).details["matches"] is None
+
+
+def test_a_filled_form_with_an_odd_electron_count_states_no_charge(ligand, engine):
+    """A hydrogen more than the valences hold, no formal charge written for it."""
+    from myrmidon.engines.gromacs.ligand import valence_form
+
+    ctx, path = ligand
+    extra = FILLED.replace("CONECT", "HETATM   23  H   JZ4 A 167      25.000 -23.000  -4.000"
+                           "  1.00  0.00           H  \nCONECT", 1)
+    engine.answer("obabel", writes={"-O": extra})
+    filled = valence_form(ctx, path, {}).value["by_valence"]
+    assert (filled["hydrogens"], filled["charge"]) == (13, None)

@@ -501,6 +501,11 @@ POCKET_CUTOFF_A = 3.5
 POCKET_CONTACTS = 6
 
 
+def heteroatom(atom: PdbAtom) -> bool:
+    """A heavy atom other than carbon: what a ligand's deposited contacts are looked for on."""
+    return atom.element not in ("C", "H", "D")
+
+
 def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
                     cutoff_a: float = POCKET_CUTOFF_A,
                     kept: Collection[tuple[str, int, str]] = ()) -> list[dict]:
@@ -511,13 +516,10 @@ def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
     (``kept`` holds residue keys). Geometry only: no interaction type is named."""
     import numpy as np
 
-    def polar(a: PdbAtom) -> bool:
-        return a.element not in ("C", "H", "D")
-
-    mine = [a for a in ligand_atoms if polar(a)]
+    mine = [a for a in ligand_atoms if heteroatom(a)]
     own = {(a.resname, a.residue) for a in ligand_atoms}
     waters = water_names()
-    around = [a for a in all_atoms if polar(a) and a.resname not in waters
+    around = [a for a in all_atoms if heteroatom(a) and a.resname not in waters
               and (a.resname, a.residue) not in own]
     if not mine or not around:
         return []
@@ -545,9 +547,10 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
     one record per copy: its label, file, atom and hydrogen counts, its heavy atoms beside
     the dictionary's, and the facts of its ``state``: as deposited, the dictionary's
     reference form, its heavy atoms with every valence filled and as Open Babel's pH model
-    gives them at ``PROBE_PH`` (``valence`` of the written file, its entry and the pH; not
-    computed without it), how the three forms differ, and, given the deposit's atoms, the
-    copy's ``pocket_contacts`` there (``kept``: the residue keys the selection keeps)."""
+    gives them at ``PROBE_PH`` (``valence`` of the written file, its entry and the pH: both
+    forms in one reading; not computed without it), how the three forms differ, and, given
+    the deposit's atoms, the copy's ``pocket_contacts`` there (``kept``: the residue keys
+    the selection keeps)."""
     from collections import Counter
 
     from myrmidon.knowledge.structures import (
@@ -584,18 +587,19 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             "ccd_heavy_atoms": sum(n for el, n in dictionary.items() if el not in ("H", "D")),
             "ccd": ccd}
         reference = reference_form(ccd)
-        reading = valence(stage / name, ccd) if valence else Reading(None)
-        ph_reading = valence(stage / name, ccd, PROBE_PH) if valence else Reading(None)
+        reading = valence(stage / name, ccd, PROBE_PH) if valence else Reading(None)
         if valence is None:
             reading.skip("valence_form", name, "no engine supports valence-form calculation")
-            ph_reading.skip("ph_form", name, "no engine supports valence-form calculation")
-        record["findings"] = [f.model_dump(mode="json") for f in
-                              [*reading.findings(name), *ph_reading.findings(name)]]
-        filled = reading.value or {
+        record["findings"] = [f.model_dump(mode="json") for f in reading.findings(name)]
+        forms = reading.value or {}
+        filled = forms.get("by_valence") or {
             "hydrogens": None, "charge": None, "by": "not computed"}
-        at_ph = ph_reading.value or {
+        why = [u.reason for u in reading.unread if u.section == "ph_form"] or (
+            ["the form with every valence filled, which it is derived from, was not computed"]
+            if forms.get("by_valence") is None else ["not computed"])
+        at_ph = forms.get("at_ph") or {
             "ph": PROBE_PH, "hydrogens": None, "charge": None, "by": "not computed",
-            "reason": ph_reading.unread[0].reason if ph_reading.unread else "not computed"}
+            "reason": why[0]}
         record["state"] = {
             "deposited": {"heavy_atoms": record["heavy_atoms"], "hydrogens": record["hydrogens"],
                           "source": source},
@@ -604,7 +608,7 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
         if deposit_atoms is not None:
             record["state"]["pocket_contacts"] = {
                 "cutoff_a": POCKET_CUTOFF_A,
-                "looked_for": any(a.element not in ("C", "H", "D") for a in inst),
+                "looked_for": any(heteroatom(a) for a in inst),
                 "contacts": pocket_contacts(inst, deposit_atoms, kept=kept)}
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
             {**record, "source": source, "written_by": written_by}, indent=1))

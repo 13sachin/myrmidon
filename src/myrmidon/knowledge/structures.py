@@ -247,8 +247,13 @@ def mode_label(mode: str, ph: float | None = None) -> str:
     return f"add_at_ph at pH {ph:g}" if mode == "add_at_ph" and ph is not None else mode
 
 
-def _form_line(form: dict) -> str:
-    return f"{form['hydrogens']} hydrogens at charge {form['charge']:+d}"
+def form_said(form: dict, ph: float | None = None) -> str:
+    """One form as it is named beside others: its hydrogens and charge, and the modes that
+    give it (``mode_label``, ``ph`` the pH-model form's)."""
+    hydrogens = ("hydrogens not known" if form.get("hydrogens") is None
+                 else f"{form['hydrogens']} hydrogens")
+    modes = ", ".join(mode_label(m, ph) for m in form.get("modes", []))
+    return f"{hydrogens} at charge {form['charge']:+d}" + (f" ({modes})" if modes else "")
 
 
 def compare_forms(reference: dict | None, valence: dict | None, deposited_heavy: int,
@@ -300,18 +305,18 @@ def compare_forms(reference: dict | None, valence: dict | None, deposited_heavy:
     named = ", ".join(mode_label(m, ph) for m in computed)
     if len(forms) == 1 and not not_computed:
         says = (f"all three modes ({named}) agree in hydrogens and net charge: "
-                f"{_form_line(forms[0])}; rule-based modes, not the state where the study "
-                "simulates it")
+                f"{form_said({**forms[0], 'modes': []})}; rule-based modes, not the state "
+                "where the study simulates it")
     elif len(forms) == 1:
-        says = f"the modes computed ({named}) give one form: {_form_line(forms[0])}"
+        says = (f"the modes computed ({named}) give one form: "
+                f"{form_said({**forms[0], 'modes': []})}")
     else:
         first = forms[0]
-        parts = [f"{_form_line(first)} ({', '.join(mode_label(m, ph) for m in first['modes'])})"]
+        parts = [form_said(first, ph)]
         for f in forms[1:]:
             dh, dq = f["hydrogens"] - first["hydrogens"], f["charge"] - first["charge"]
-            parts.append(f"{_form_line(f)} ({', '.join(mode_label(m, ph) for m in f['modes'])}"
-                         f": {dh:+d} H, {dq:+d} charge"
-                         + ("; more than protons differ" if dh != dq else "") + ")")
+            parts.append(f"{form_said(f, ph)}, {dh:+d} H and {dq:+d} charge from the first"
+                         + ("; more than protons differ" if dh != dq else ""))
         says = f"{len(forms)} forms across the modes compared: " + " vs ".join(parts)
     hydrogens = [f["hydrogens"] for f in forms]
     charges = [f["charge"] for f in forms]

@@ -33,6 +33,7 @@ from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.execution.placement import place
 from myrmidon.knowledge.elements import ATOMIC_NUMBERS
+from myrmidon.knowledge.structures import form_said
 from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
@@ -199,18 +200,18 @@ def selection_state(source: Path) -> Reading[dict]:
 
 def _forms(state: dict) -> tuple[list[dict], float | None]:
     """The distinct candidate forms a selection computed (each its hydrogens, charge and the
-    modes giving it) and the reference pH of its pH-model form."""
-    return ((state.get("difference") or {}).get("forms") or [],
-            (state.get("at_ph") or {}).get("ph"))
+    modes giving it) and the reference pH of its pH-model form; compared again from the
+    forms themselves when the record states no comparison of them."""
+    from myrmidon.knowledge.structures import compare_forms
 
-
-def _form_said(form: dict, ph: float | None) -> str:
-    from myrmidon.knowledge.structures import mode_label
-
-    modes = ", ".join(mode_label(m, ph) for m in form.get("modes", []))
-    hydrogens = ("hydrogens not known before Open Babel runs" if form["hydrogens"] is None
-                 else f"{form['hydrogens']} hydrogens")
-    return f"{hydrogens} at charge {form['charge']:+d}" + (f" ({modes})" if modes else "")
+    ph = (state.get("at_ph") or {}).get("ph")
+    difference = state.get("difference") or {}
+    if "forms" in difference:
+        return difference["forms"], ph
+    if not state.get("deposited"):
+        return [], ph
+    return compare_forms(state.get("dictionary"), state.get("by_valence"),
+                         state["deposited"]["heavy_atoms"], state.get("at_ph"))["forms"], ph
 
 
 def basis_finding(source: Path, basis) -> Finding | None:
@@ -229,7 +230,7 @@ def basis_finding(source: Path, basis) -> Finding | None:
     return Finding(
         id="LIGAND_BASIS_NOT_STATED",
         message=f"no basis is stated for the form prepared, where the selection shows "
-        f"{len(forms)}: " + "; ".join(_form_said(f, ph) for f in forms),
+        f"{len(forms)}: " + "; ".join(form_said(f, ph) for f in forms),
         suggestion="state basis: why this form, and what it rests on; approval shows it",
         details={"forms": forms})
 
@@ -237,9 +238,10 @@ def basis_finding(source: Path, basis) -> Finding | None:
 def form_taken_finding(source: Path, params) -> Finding:
     """The form a parametrisation takes (its hydrogens and net charge, and the modes of the
     selection's candidate forms that give it) beside each candidate form it does not take.
-    A fact, with or without a basis: it names no form as preferred. A form no candidate
-    matches (hydrogens 'present', a charge of its own, a pH the selection did not compute)
-    is stated as such."""
+    A fact, with or without a basis: it names no form as preferred. ``matches``: True or
+    False where the form's hydrogens are known before anything runs, None where they are
+    not (a pH the selection did not compute, a structure whose hydrogens are not read) or
+    the selection's record cannot be read; then the form is said not compared."""
     reading = selection_state(source)
     state = reading.value
     forms, ph = _forms(state)
@@ -253,20 +255,27 @@ def form_taken_finding(source: Path, params) -> Finding:
                     and (f["hydrogens"], f["charge"]) == (hydrogens, params.net_charge)), None)
     taken = matched or {"hydrogens": hydrogens, "charge": params.net_charge, "modes": []}
     not_taken = [f for f in forms if f is not matched]
-    if not forms:
+    matches = None if reading.unread or hydrogens is None or not forms else matched is not None
+    listed = "; ".join(form_said(f, ph) for f in forms)
+    if reading.unread:
+        rest = ("not compared: the selection's record could not be read ("
+                + reading.unread[0].reason + ")")
+    elif not forms:
         rest = "no candidate forms were computed for this structure"
+    elif hydrogens is None:
+        rest = (f"not compared, its hydrogens are not known before Open Babel runs; the "
+                f"candidate forms: {listed}")
     elif matched is None:
-        rest = "it matches no candidate form computed: " + "; ".join(
-            _form_said(f, ph) for f in forms)
+        rest = f"it matches no candidate form computed: {listed}"
     elif not not_taken:
         rest = "the only candidate form computed"
     else:
-        rest = "not taken: " + "; ".join(_form_said(f, ph) for f in not_taken)
+        rest = "not taken: " + "; ".join(form_said(f, ph) for f in not_taken)
     return Finding(
         id="LIGAND_FORM_TAKEN",
-        message=f"taken: {_form_said(taken, ph)} by hydrogens '{params.hydrogens}'"
+        message=f"taken: {form_said(taken, ph)} by hydrogens '{params.hydrogens}'"
         + (f" at pH {params.ph:g}" if params.ph is not None else "") + f"; {rest}",
-        details={"taken": taken, "matches": matched is not None, "not_taken": not_taken})
+        details={"taken": taken, "matches": matches, "not_taken": not_taken})
 
 
 def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
@@ -473,7 +482,7 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     if z is not None:
         said.append(closed_shell(h, z, net_charge))
     forms, ph = _forms(selection_state(source).value)
-    said += [f"the selection's form of these {h} hydrogens: {_form_said(f, ph)}"
+    said += [f"the selection's form of these {h} hydrogens: {form_said(f, ph)}"
              for f in forms if f["hydrogens"] == h]
     source_url = (ccd.get("source") or {}).get("url")
     return Finding(
@@ -566,7 +575,7 @@ def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
     deposit's and its reference form sets no protonation (``bonds_without_protonation``): a
     deposit states none, and Open Babel guessing them from geometry can misread a double
     bond. (the call's outcome, its argv, the file it read, the charge of the formal charges
-    it was given)."""
+    it was given, the sum of the formal charges it wrote: ``written_charge``)."""
     deposited = given.read_text(errors="replace")
     read, charge = given, 0
     if (given.suffix.lower() == ".pdb" and entry.get("atoms")
@@ -579,24 +588,46 @@ def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
     argv = [obabel, str(read), "-O", str(out)]
     argv += ["-p", f"{ph:g}"] if ph is not None else ["-h"]
     proc = process.run(ctx, "obabel", argv, out.parent, env=env, timeout=timeout)
-    if proc.returncode == 0 and out.is_file() and read != given:
-        out.write_text(named_as_deposited(out.read_text(errors="replace"), deposited,
-                                           source=str(out), deposited_source=str(given)))
-    return proc, argv, read, charge
+    written = None
+    if proc.returncode == 0 and out.is_file():
+        made = out.read_text(errors="replace")
+        written = written_charge(made)
+        if read != given:
+            out.write_text(named_as_deposited(made, deposited, source=str(out),
+                                              deposited_source=str(given)))
+    return proc, argv, read, charge, written
+
+
+def written_charge(text: str) -> int | None:
+    """The sum of the formal charges a PDB file's atom records state in columns 79-80
+    (``1+``, ``2-``; blank is 0); None when one of them is not a charge."""
+    total = 0
+    for ln in text.splitlines():
+        if not ln.startswith(("ATOM", "HETATM")):
+            continue
+        field = ln[78:80].strip()
+        if not field:
+            continue
+        m = re.fullmatch(r"(\d)([+-])", field)
+        if m is None:
+            return None
+        total += int(m.group(1)) * (1 if m.group(2) == "+" else -1)
+    return total
 
 
 def _open_babel_form(ctx: ToolContext, path: Path, entry: dict, ph: float | None, info,
                      reading: Reading, section: str) -> dict | None:
     """Open Babel's hydrogens on a deposited molecule, every valence filled (``ph`` None) or
     for a pH: ``hydrogens``, ``nuclear_charge`` of the output, ``given`` (the formal charges
-    it was given) and ``by``; None, with the reason skipped on ``reading``, when it fails."""
+    it was given), ``written`` (those it wrote) and ``by``; None, with the reason skipped on
+    ``reading``, when it fails."""
     import tempfile
 
     flag = f"-p {ph:g}" if ph is not None else "-h"
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         out = Path(tmp) / path.name
         try:
-            proc, _, read, charge = open_babel_hydrogens(
+            proc, _, read, charge, written = open_babel_hydrogens(
                 ctx, path, entry, out, ph, _session_env(ctx, info),
                 ctx.config.session.max_minutes * 60)
         except (OSError, process.TimeoutExpired) as exc:
@@ -607,55 +638,75 @@ def _open_babel_form(ctx: ToolContext, path: Path, entry: dict, ph: float | None
                          f"conversion produced no readable structure (exit {proc.returncode})")
             return None
         return {"hydrogens": hydrogen_count(out), "nuclear_charge": nuclear_charge(out),
-                "given": charge,
+                "given": charge, "written": written,
                 "by": f"Open Babel {flag} on the dictionary's bond orders and charges"
                 if read != path else
                 f"Open Babel {flag} on bond orders it perceives from the deposited geometry"}
 
 
+def _closed_shell_charge(form: dict, charge: int | None) -> str | None:
+    """Why a form's charge cannot stand: unstated hydrogens or elements, or an odd number of
+    electrons at that charge (a group whose charge Open Babel did not state); None when it
+    is a closed shell."""
+    if charge is None or form["hydrogens"] is None or form["nuclear_charge"] is None:
+        return "the formal charges, hydrogens or elements of the form are not stated"
+    if (form["nuclear_charge"] - charge) % 2:
+        return (f"{form['hydrogens']} hydrogens at charge {charge:+d} leave an odd number of "
+                "electrons: a group's charge is not stated")
+    return None
+
+
 def valence_form(ctx: ToolContext, path: Path, entry: dict,
                  ph: float | None = None) -> Reading[dict | None]:
     """The deposited heavy atoms of a molecule as Open Babel completes them, from the same
-    bond orders (``by`` says which it read). With ``ph`` None, every valence filled, as
-    hydrogens 'add_by_valence' fills them: ``hydrogens`` and ``charge``, the formal charges
-    Open Babel was given (0 when it read none). With a ``ph``, Open Babel's pH model at that
-    pH, as 'add_at_ph' does: ``ph``, ``hydrogens``, and ``charge``, the filled form's charge
-    plus the protons the model added (it moves protons only). That charge is checked: at it
-    the pH form must count the filled form's electrons; where it does not, the pH model
-    changed more than protons and the form is unread. None where it cannot be computed
-    here: no acpype (whose Open Babel it is), a file that is not PDB, Open Babel failing."""
-    section = "valence_form" if ph is None else "ph_form"
+    bond orders (``by`` says which it read): ``by_valence``, every valence filled, as
+    hydrogens 'add_by_valence' fills them; and with a ``ph``, ``at_ph``, Open Babel's pH
+    model at that pH, as 'add_at_ph' does (with its ``ph``). Each form's ``hydrogens`` are
+    counted in Open Babel's output and its ``charge`` is the formal charges Open Babel wrote
+    there (those it was given, for a filled form whose written charges are not readable),
+    held to a closed shell. The pH form's charge is also the filled form's plus the protons
+    the model added, when the filled form's charge stands: its heavy atoms are the filled
+    form's and it moved protons only. A charge that does not stand is None with its
+    ``reason``; a pH form that does not is unread (section ``ph_form``, ``at_ph`` None).
+    None where the filled form cannot be computed here: no acpype (whose Open Babel it is),
+    a file that is not PDB, Open Babel failing."""
     reading = Reading(None)
     info = ctx.engines.get("acpype")
     if info is None or not info.available:
-        reading.skip(section, str(path), "acpype environment unavailable")
+        reading.skip("valence_form", str(path), "acpype environment unavailable")
         return reading
     if path.suffix.lower() != ".pdb":
-        reading.skip(section, str(path), "unsupported structure format")
+        reading.skip("valence_form", str(path), "unsupported structure format")
         return reading
-    filled = _open_babel_form(ctx, path, entry, None, info, reading, section)
+    filled = _open_babel_form(ctx, path, entry, None, info, reading, "valence_form")
     if filled is None:
         return reading
+    charge = filled["given"] if filled["written"] is None else filled["written"]
+    why = _closed_shell_charge(filled, charge)
+    reading.value = {"by_valence": {"hydrogens": filled["hydrogens"],
+                                    "charge": None if why else charge, "by": filled["by"],
+                                    **({"reason": why} if why else {})},
+                     "at_ph": None}
     if ph is None:
-        reading.value = {"hydrogens": filled["hydrogens"], "charge": filled["given"],
-                         "by": filled["by"]}
         return reading
-    at_ph = _open_babel_form(ctx, path, entry, ph, info, reading, section)
+    at_ph = _open_babel_form(ctx, path, entry, ph, info, reading, "ph_form")
     if at_ph is None:
         return reading
-    if None in (filled["hydrogens"], at_ph["hydrogens"], filled["nuclear_charge"],
-                at_ph["nuclear_charge"]):
-        reading.skip(section, str(path), "the hydrogens or elements of a form are not stated")
-        return reading
-    charge = filled["given"] + at_ph["hydrogens"] - filled["hydrogens"]
-    electrons = (at_ph["nuclear_charge"] - charge, filled["nuclear_charge"] - filled["given"])
-    if electrons[0] != electrons[1]:
-        reading.skip(section, at_ph["by"],
-                     f"at charge {charge:+d} the pH form counts {electrons[0]} electrons and "
-                     f"the filled form {electrons[1]}: the pH model changed more than protons")
-        return reading
-    reading.value = {"ph": ph, "hydrogens": at_ph["hydrogens"], "charge": charge,
-                     "by": at_ph["by"]}
+    problem = _closed_shell_charge(at_ph, at_ph["written"])
+    if problem is None and why is None:
+        added = at_ph["hydrogens"] - filled["hydrogens"]
+        if at_ph["nuclear_charge"] - added != filled["nuclear_charge"]:
+            problem = ("its heavy atoms are not the filled form's: the pH model changed more "
+                       "than protons")
+        elif at_ph["written"] != charge + added:
+            problem = (f"its formal charges sum to {at_ph['written']:+d} and the {added:+d} "
+                       f"protons it added give {charge + added:+d}: the pH model changed more "
+                       "than protons")
+    if problem is not None:
+        reading.skip("ph_form", at_ph["by"], f"the pH form: {problem}")
+    else:
+        reading.value["at_ph"] = {"ph": ph, "hydrogens": at_ph["hydrogens"],
+                                  "charge": at_ph["written"], "by": at_ph["by"]}
     return reading
 
 
@@ -686,8 +737,8 @@ def parametrize_ligand(ctx: ToolContext, params):
         added = (hydrogen_count(structure) or 0) - (hydrogen_count(given) or 0)
     elif params.hydrogens != "present":
         structure = run / f"{name}_h{source.suffix.lower()}"
-        proc, argv, _, _ = open_babel_hydrogens(ctx, given, entry, structure, params.ph,
-                                                env, timeout)
+        proc, argv, _, _, _ = open_babel_hydrogens(ctx, given, entry, structure, params.ph,
+                                                   env, timeout)
         if proc.returncode != 0 or not structure.is_file():
             said = _OBABEL_ERROR.search(proc.stderr + proc.stdout)
             return failed("OBABEL_HYDROGENS_FAILED",
@@ -709,6 +760,7 @@ def parametrize_ligand(ctx: ToolContext, params):
         h = hydrogen_count(structure)
         forms, ph = _forms(selection_state(source).value)
         mine = [f for f in forms if f["hydrogens"] == h]
+        stated = [f for f in forms if f["charge"] == params.net_charge and f not in mine]
         return refused(
             [Precondition(
                 id="LIGAND_ODD_ELECTRONS" if params.multiplicity == 1 else "LIGAND_SPIN_ELECTRONS",
@@ -716,15 +768,15 @@ def parametrize_ligand(ctx: ToolContext, params):
                 f"{electrons} electrons, incompatible with multiplicity {params.multiplicity}",
                 means="electron count and multiplicity must permit nonnegative integer "
                 "populations of both spin states"
-                + "".join(f"; the selection's form of these {h} hydrogens: {_form_said(f, ph)}"
+                + "".join(f"; the selection's form of these {h} hydrogens: {form_said(f, ph)}"
                           for f in mine)
                 + "".join(f"; net charge {params.net_charge} is the form of "
-                          f"{_form_said(f, ph)}" for f in forms
-                          if f["charge"] == params.net_charge and f not in mine),
+                          f"{form_said(f, ph)}" for f in stated),
                 suggestion="state the net charge of the protonation the hydrogens give, or "
                 "another protonation and its multiplicity",
                 needs=["net_charge", "hydrogens", "multiplicity"],
-                details={"hydrogens": h, "forms": forms}), *differs],
+                details={"hydrogens": h, "forms_of_these_hydrogens": mine,
+                         "forms_at_this_charge": stated}), *differs],
             molecule=name, hydrogens=h, hydrogens_added=added,
             electrons=z - params.net_charge,
             summary=f"{name} with {h} hydrogens and net charge {params.net_charge} has "
