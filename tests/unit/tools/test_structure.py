@@ -360,9 +360,28 @@ def test_a_selection_states_how_the_reference_form_differs_from_filled_valences(
     assert (difference["hydrogens"], difference["charge"]) == (1, 1)
 
 
-def test_a_selection_without_the_dictionary_states_the_comparison_as_unknown(ws_ctx):
+#: a serine of the kept chain whose hydroxyl stands 2.84 A from the excerpt's JZ4 oxygen
+SERINE_BY_LIGAND = ("ATOM    999  OG  SER A  99      23.412 -23.536  -1.500  1.00 10.00"
+                    "           O  \n")
+
+
+def test_a_selection_states_dictionary_valence_and_ph_forms_with_pocket_contacts(
+        ws_ctx, monkeypatch):
+    _dictionary(monkeypatch, {"JZ4": ("2-propylphenol, protonated", "C9 H13 O", 1)})
+    text = EXCERPT.replace("HETATM 1366", SERINE_BY_LIGAND + "HETATM 1366", 1)
+    sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=["A"], ligand="JZ4")
+    (facts,) = [f.details for f in sel.findings if f.id == "LIGAND_STATE_FACTS"]
+    assert (facts["forms"], [(c["ligand_atom"], c["partner"], c["kept"])
+                             for c in facts["pocket_contacts"]]) == (
+        [{"hydrogens": 13, "charge": 1, "modes": ["from_dictionary"]},
+         {"hydrogens": 12, "charge": 0, "modes": ["add_by_valence", "add_at_ph"]}],
+        [("OAB", "A:SER99:OG", True)])
+
+
+def test_a_selection_without_the_dictionary_leaves_its_reference_form_uncompared(ws_ctx):
     (lig,) = _select(ws_ctx, chains=["A"], ligand="JZ4").ligands
-    assert (lig["state"]["dictionary"], lig["state"]["difference"]["hydrogens"]) == (None, None)
+    assert (lig["state"]["dictionary"], list(lig["state"]["difference"]["not_computed"])) == (
+        None, ["from_dictionary"])
 
 
 def test_ligand_read_findings_reach_the_selection_result():

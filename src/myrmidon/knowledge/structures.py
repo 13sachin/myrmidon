@@ -233,37 +233,91 @@ def reference_form(entry: dict) -> dict | None:
             "atom_charges": atom_charges_account(entry), "source": entry.get("source")}
 
 
-def compare_forms(reference: dict | None, valence: dict | None, deposited_heavy: int) -> dict:
-    """How the dictionary's reference form stands to the deposited heavy atoms with every
-    valence filled: ``hydrogens`` and ``charge`` (the reference form's minus the filled
-    one's) and ``says``, one sentence of fact. Both are None, and ``says`` why, when either
-    form is unknown or the two hold different heavy atoms."""
-    def unknown(why: str) -> dict:
-        return {"hydrogens": None, "charge": None, "says": f"cannot be compared: {why}"}
+#: the pH at which a selection asks Open Babel's pH model for a ligand's form: a reference
+#: value (physiological pH), since the study's own pH is not known when a structure is
+#: selected; ``ligand_parametrize`` takes any pH
+PROBE_PH = 7.4
 
+#: the modes of ``ligand_parametrize`` whose forms a selection computes, in the order shown
+FORM_MODES = ("from_dictionary", "add_by_valence", "add_at_ph")
+
+
+def mode_label(mode: str, ph: float | None = None) -> str:
+    """How a mode is named beside its form: ``add_at_ph`` with the pH it was computed at."""
+    return f"add_at_ph at pH {ph:g}" if mode == "add_at_ph" and ph is not None else mode
+
+
+def _form_line(form: dict) -> str:
+    return f"{form['hydrogens']} hydrogens at charge {form['charge']:+d}"
+
+
+def compare_forms(reference: dict | None, valence: dict | None, deposited_heavy: int,
+                  at_ph: dict | None = None) -> dict:
+    """How the forms of a molecule its selection computed stand to each other: the
+    dictionary's reference form (``from_dictionary``, compared only when it holds the
+    deposited heavy atoms), every valence filled (``add_by_valence``) and Open Babel's pH
+    model at a reference pH (``add_at_ph``). ``forms``: each distinct (hydrogens, charge)
+    with the modes that give it; ``not_computed``: each mode left out and why;
+    ``hydrogens`` and ``charge``: the spread of the computed forms (largest minus smallest,
+    0 where they agree), None with fewer than two forms; ``says``: one sentence of fact
+    naming the modes compared. Agreement is never stated over a subset of the modes."""
+    ph = (at_ph or {}).get("ph")
+    computed: dict[str, dict] = {}
+    not_computed: dict[str, str] = {}
     if reference is None or reference.get("hydrogens") is None \
             or reference.get("reference_charge") is None:
-        return unknown("the dictionary's reference form is not known")
-    if valence is None or valence.get("hydrogens") is None:
-        return unknown("the hydrogens of filled valences were not computed")
-    heavy = sum(n for el, n in formula_counts(reference["formula"]).items()
-                if el not in ("H", "D"))
-    if heavy != deposited_heavy:
-        return unknown(f"the deposit holds {deposited_heavy} heavy atoms and the dictionary's "
-                       f"molecule {heavy}")
-    dh = reference["hydrogens"] - valence["hydrogens"]
-    dq = int(reference["reference_charge"]) - valence["charge"]
-    at = f"{int(reference['reference_charge']):+d}"
-    if dh == dq == 0:
-        says = (f"the two agree in hydrogens and net charge: {reference['hydrogens']} "
-                f"hydrogens at charge {valence['charge']:+d}")
-    elif dh == dq:
-        says = (f"the reference form carries {abs(dh)} {'more' if dh > 0 else 'fewer'} "
-                f"hydrogen{'s' * (abs(dh) != 1)} than the valences need, at charge {at}")
+        not_computed["from_dictionary"] = "the dictionary's reference form is not known"
     else:
-        says = (f"the reference form carries {dh:+d} hydrogens and charge {dq:+d} beside the "
-                "filled valences: they differ by more than protons")
-    return {"hydrogens": dh, "charge": dq, "says": says}
+        heavy = sum(n for el, n in formula_counts(reference["formula"]).items()
+                    if el not in ("H", "D"))
+        if heavy != deposited_heavy:
+            not_computed["from_dictionary"] = (f"the deposit holds {deposited_heavy} heavy "
+                                               f"atoms and the dictionary's molecule {heavy}")
+        else:
+            computed["from_dictionary"] = {"hydrogens": reference["hydrogens"],
+                                           "charge": int(reference["reference_charge"])}
+    for mode, form, what in (("add_by_valence", valence, "the hydrogens of filled valences"),
+                             ("add_at_ph", at_ph, "the form of Open Babel's pH model")):
+        if form is None or form.get("hydrogens") is None or form.get("charge") is None:
+            not_computed[mode] = (form or {}).get("reason") or f"{what} were not computed"
+        else:
+            computed[mode] = {"hydrogens": form["hydrogens"], "charge": int(form["charge"])}
+    forms: list[dict] = []
+    for mode, form in computed.items():
+        same = next((f for f in forms if (f["hydrogens"], f["charge"])
+                     == (form["hydrogens"], form["charge"])), None)
+        if same is None:
+            forms.append({**form, "modes": [mode]})
+        else:
+            same["modes"].append(mode)
+    missing = "".join(f"; the form of {mode_label(m, ph)} was not computed: {why}"
+                      for m, why in not_computed.items())
+    if len(computed) < 2:
+        return {"hydrogens": None, "charge": None, "forms": forms,
+                "not_computed": not_computed, "distinct_forms": len(forms),
+                "says": "cannot be compared: " + "; ".join(
+                    f"{mode_label(m, ph)}: {why}" for m, why in not_computed.items())}
+    named = ", ".join(mode_label(m, ph) for m in computed)
+    if len(forms) == 1 and not not_computed:
+        says = (f"all three modes ({named}) agree in hydrogens and net charge: "
+                f"{_form_line(forms[0])}; rule-based modes, not the state where the study "
+                "simulates it")
+    elif len(forms) == 1:
+        says = f"the modes computed ({named}) give one form: {_form_line(forms[0])}"
+    else:
+        first = forms[0]
+        parts = [f"{_form_line(first)} ({', '.join(mode_label(m, ph) for m in first['modes'])})"]
+        for f in forms[1:]:
+            dh, dq = f["hydrogens"] - first["hydrogens"], f["charge"] - first["charge"]
+            parts.append(f"{_form_line(f)} ({', '.join(mode_label(m, ph) for m in f['modes'])}"
+                         f": {dh:+d} H, {dq:+d} charge"
+                         + ("; more than protons differ" if dh != dq else "") + ")")
+        says = f"{len(forms)} forms across the modes compared: " + " vs ".join(parts)
+    hydrogens = [f["hydrogens"] for f in forms]
+    charges = [f["charge"] for f in forms]
+    return {"hydrogens": max(hydrogens) - min(hydrogens), "charge": max(charges) - min(charges),
+            "forms": forms, "not_computed": not_computed, "distinct_forms": len(forms),
+            "says": says + missing}
 
 
 def formula_counts(formula: str) -> dict[str, int]:

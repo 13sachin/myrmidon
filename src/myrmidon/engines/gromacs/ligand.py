@@ -533,40 +533,78 @@ def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
     return proc, argv, read, charge
 
 
-def valence_form(ctx: ToolContext, path: Path, entry: dict) -> Reading[dict | None]:
-    """The deposited heavy atoms of a molecule with every valence filled, as hydrogens
-    'add_by_valence' fills them: ``hydrogens`` and ``charge`` (the formal charges Open Babel
-    was given, 0 when it read none) and ``by``, the command. None where it cannot be computed
-    here: no acpype (whose Open Babel it is), a file that is not PDB, Open Babel failing.
-    ``by`` says which bond orders it read."""
+def _open_babel_form(ctx: ToolContext, path: Path, entry: dict, ph: float | None, info,
+                     reading: Reading, section: str) -> dict | None:
+    """Open Babel's hydrogens on a deposited molecule, every valence filled (``ph`` None) or
+    for a pH: ``hydrogens``, ``nuclear_charge`` of the output, ``given`` (the formal charges
+    it was given) and ``by``; None, with the reason skipped on ``reading``, when it fails."""
     import tempfile
 
-    reading = Reading(None)
-    info = ctx.engines.get("acpype")
-    if info is None or not info.available:
-        reading.skip("valence_form", str(path), "acpype environment unavailable")
-        return reading
-    if path.suffix.lower() != ".pdb":
-        reading.skip("valence_form", str(path), "unsupported structure format")
-        return reading
+    flag = f"-p {ph:g}" if ph is not None else "-h"
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         out = Path(tmp) / path.name
         try:
             proc, _, read, charge = open_babel_hydrogens(
-                ctx, path, entry, out, None, _session_env(ctx, info),
+                ctx, path, entry, out, ph, _session_env(ctx, info),
                 ctx.config.session.max_minutes * 60)
         except (OSError, process.TimeoutExpired) as exc:
-            reading.skip("valence_form", str(path), str(exc))
-            return reading
+            reading.skip(section, str(path), str(exc))
+            return None
         if proc.returncode != 0 or not out.is_file():
-            reading.skip("valence_form", tail(proc.stderr, 3),
+            reading.skip(section, tail(proc.stderr, 3),
                          f"conversion produced no readable structure (exit {proc.returncode})")
-            return reading
-        reading.value = {"hydrogens": hydrogen_count(out), "charge": charge,
-                         "by": "Open Babel -h on the dictionary's bond orders and charges"
-                         if read != path else
-                         "Open Babel -h on bond orders it perceives from the deposited geometry"}
+            return None
+        return {"hydrogens": hydrogen_count(out), "nuclear_charge": nuclear_charge(out),
+                "given": charge,
+                "by": f"Open Babel {flag} on the dictionary's bond orders and charges"
+                if read != path else
+                f"Open Babel {flag} on bond orders it perceives from the deposited geometry"}
+
+
+def valence_form(ctx: ToolContext, path: Path, entry: dict,
+                 ph: float | None = None) -> Reading[dict | None]:
+    """The deposited heavy atoms of a molecule as Open Babel completes them, from the same
+    bond orders (``by`` says which it read). With ``ph`` None, every valence filled, as
+    hydrogens 'add_by_valence' fills them: ``hydrogens`` and ``charge``, the formal charges
+    Open Babel was given (0 when it read none). With a ``ph``, Open Babel's pH model at that
+    pH, as 'add_at_ph' does: ``ph``, ``hydrogens``, and ``charge``, the filled form's charge
+    plus the protons the model added (it moves protons only). That charge is checked: at it
+    the pH form must count the filled form's electrons; where it does not, the pH model
+    changed more than protons and the form is unread. None where it cannot be computed
+    here: no acpype (whose Open Babel it is), a file that is not PDB, Open Babel failing."""
+    section = "valence_form" if ph is None else "ph_form"
+    reading = Reading(None)
+    info = ctx.engines.get("acpype")
+    if info is None or not info.available:
+        reading.skip(section, str(path), "acpype environment unavailable")
         return reading
+    if path.suffix.lower() != ".pdb":
+        reading.skip(section, str(path), "unsupported structure format")
+        return reading
+    filled = _open_babel_form(ctx, path, entry, None, info, reading, section)
+    if filled is None:
+        return reading
+    if ph is None:
+        reading.value = {"hydrogens": filled["hydrogens"], "charge": filled["given"],
+                         "by": filled["by"]}
+        return reading
+    at_ph = _open_babel_form(ctx, path, entry, ph, info, reading, section)
+    if at_ph is None:
+        return reading
+    if None in (filled["hydrogens"], at_ph["hydrogens"], filled["nuclear_charge"],
+                at_ph["nuclear_charge"]):
+        reading.skip(section, str(path), "the hydrogens or elements of a form are not stated")
+        return reading
+    charge = filled["given"] + at_ph["hydrogens"] - filled["hydrogens"]
+    electrons = (at_ph["nuclear_charge"] - charge, filled["nuclear_charge"] - filled["given"])
+    if electrons[0] != electrons[1]:
+        reading.skip(section, at_ph["by"],
+                     f"at charge {charge:+d} the pH form counts {electrons[0]} electrons and "
+                     f"the filled form {electrons[1]}: the pH model changed more than protons")
+        return reading
+    reading.value = {"ph": ph, "hydrogens": at_ph["hydrogens"], "charge": charge,
+                     "by": at_ph["by"]}
+    return reading
 
 
 def parametrize_ligand(ctx: ToolContext, params):

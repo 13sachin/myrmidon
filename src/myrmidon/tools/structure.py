@@ -78,9 +78,9 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
         stage = ctx.workspace.stage("fetch")
         filler = adapter_with("valence_form")
         try:
-            lig = write_component(stage, code, entry,
-                                  (lambda path, facts: filler.valence_form(ctx, path, facts))
-                                  if filler else None)
+            lig = write_component(stage, code, entry, (
+                lambda path, facts, ph=None: filler.valence_form(ctx, path, facts, ph))
+                if filler else None)
         except ValueError as exc:
             return refused([selection_finding("STRUCTURE_EXCEEDS_PDB_FORMAT", str(exc),
                                                "supply a supported structure file", ["component"])])
@@ -258,6 +258,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     ligand_atoms = [a for inst in instances for a in inst]
     polymer, hetero, kept, discarded, other_chains = partition(
         atoms, params.chains, params.keep, {id(a) for a in ligand_atoms})
+    kept_residues = {a.residue for a in polymer + hetero}
     gaps = chain_gap_findings(polymer, deposit)
     advisory = [*discarded_chain_findings(atoms, polymer + hetero + ligand_atoms),
                 *ligand_bond_findings(polymer, ligand_atoms, deposit), *gaps]
@@ -340,8 +341,9 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     facts = {name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
     filler = adapter_with("valence_form")
     ligands = write_instances(stage, instances, deposit.conect, facts, source.name, chain_ids,
-                              (lambda path, entry: filler.valence_form(ctx, path, entry))
-                              if filler else None)
+                              (lambda path, entry, ph=None: filler.valence_form(
+                                  ctx, path, entry, ph)) if filler else None,
+                              deposit_atoms=atoms, kept=kept_residues)
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
     advisory += _ligand_findings(ligands)
@@ -437,29 +439,58 @@ def _ligand_findings(ligands: list[dict]) -> list[Finding]:
 
 
 def _state_finding(lig: dict) -> Finding:
-    """The facts of a ligand copy's state, each with where it comes from: as deposited, the
-    dictionary's reference form, its heavy atoms with every valence filled, and how the two
-    forms differ. Facts only: which form the study takes is the choice of whoever
+    """The facts of a ligand copy's state, each with where it comes from: as deposited, its
+    contacts in the deposit when it was cut from one, the dictionary's reference form
+    (``from_dictionary``), its heavy atoms with every valence filled (``add_by_valence``)
+    and as Open Babel's pH model gives them at the reference pH (``add_at_ph``), and how
+    the forms differ. Facts only: which form the study takes is the choice of whoever
     parametrises it."""
     state = lig["state"]
     ref, filled = state["dictionary"], state["by_valence"]
+    at_ph = state.get("at_ph") or {"hydrogens": None, "reason": "not computed"}
     said = [f"{lig['label']} as deposited: {state['deposited']['heavy_atoms']} heavy atoms, "
             f"{state['deposited']['hydrogens']} hydrogens"]
+    pocket = state.get("pocket_contacts")
+    if pocket is not None:
+        where = f"in the deposit {state['deposited']['source']}, as bound"
+        if not pocket["looked_for"]:
+            said.append(f"{where}: no contacts looked for, the copy has no atom other than "
+                        "carbon")
+        elif not pocket["contacts"]:
+            said.append(f"{where}: no heteroatom of another residue within "
+                        f"{pocket['cutoff_a']:g} A of the copy's heteroatoms")
+        else:
+            said.append(f"{where}, contacts <= {pocket['cutoff_a']:g} A: " + ", ".join(
+                f"{c['ligand_atom']}-{c['partner']} {c['distance_a']:.2f} A ("
+                + ("kept" if c["kept"] else "not in the selection") + ")"
+                for c in pocket["contacts"]))
     if ref is None:
-        said.append("the dictionary's reference form: not looked up")
+        said.append("the dictionary's reference form (from_dictionary): not looked up")
     else:
         charge = ref["reference_charge"]
         said.append(
-            f"the dictionary's reference form (not its protonation at the study's pH): "
-            f"{ref['formula'] or 'formula not stated'}, "
+            f"the dictionary's reference form (from_dictionary; not its protonation at the "
+            f"study's pH): {ref['formula'] or 'formula not stated'}, "
             f"{'hydrogens not stated' if ref['hydrogens'] is None else ref['hydrogens']}"
             f"{'' if ref['hydrogens'] is None else ' hydrogens'} at reference charge "
             f"{'not stated' if charge is None else f'{int(charge):+d}'}; its atoms' charges "
             f"account for it: {ref['atom_charges']}")
-    said.append("every valence filled: not computed" if filled["hydrogens"] is None else
-                f"every valence filled: {filled['hydrogens']} hydrogens at charge "
-                f"{filled['charge']:+d} ({filled['by']})")
+    said.append("every valence filled (add_by_valence): not computed"
+                if filled["hydrogens"] is None else
+                f"every valence filled (add_by_valence): {filled['hydrogens']} hydrogens at "
+                f"charge {filled['charge']:+d} ({filled['by']})")
+    ph = at_ph.get("ph")
+    model = (f"Open Babel's pH model at pH {ph:g} (add_at_ph, ph={ph:g}; a reference pH, "
+             "one rule set)" if ph is not None else "Open Babel's pH model (add_at_ph)")
+    said.append(f"{model}: not computed: {at_ph.get('reason') or 'not computed'}"
+                if at_ph["hydrogens"] is None else
+                f"{model}: {at_ph['hydrogens']} hydrogens at charge {at_ph['charge']:+d} "
+                f"({at_ph['by']})")
     said.append(state["difference"]["says"])
     url = ((ref or {}).get("source") or {}).get("url")
+    difference = state["difference"]
     return Finding(id="LIGAND_STATE_FACTS", message="; ".join(said),
-                   sources=[url] if url else [])
+                   sources=[url] if url else [],
+                   details={"label": lig["label"], "forms": difference.get("forms"),
+                            "not_computed": difference.get("not_computed"),
+                            "pocket_contacts": (pocket or {}).get("contacts")})

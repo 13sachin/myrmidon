@@ -75,3 +75,32 @@ PROTONS = [
 @pytest.mark.parametrize("entry,protons", PROTONS)
 def test_a_reference_charge_is_protons_only_where_protonation_sets_it(entry, protons):
     assert reference_charge_is_protons(entry) is protons
+
+
+#: a basic group's dictionary entry stored neutral: its reference form, the form with every
+#: valence filled, and Open Babel's pH model protonating it at the reference pH
+NEUTRAL_BASE = {"formula": "C2 H6 N2", "hydrogens": 6, "reference_charge": 0}
+FILLED = {"hydrogens": 6, "charge": 0, "by": "Open Babel -h"}
+PROTONATED = {"ph": 7.4, "hydrogens": 7, "charge": 1, "by": "Open Babel -p 7.4"}
+
+
+def test_compare_forms_names_a_ph_form_that_differs_from_neutral_valences():
+    found = compare_forms(NEUTRAL_BASE, FILLED, 4, PROTONATED)
+    assert found["forms"] == [
+        {"hydrogens": 6, "charge": 0, "modes": ["from_dictionary", "add_by_valence"]},
+        {"hydrogens": 7, "charge": 1, "modes": ["add_at_ph"]}]
+
+
+def test_compare_forms_states_when_valence_and_ph_agree_against_the_dictionary():
+    charged = {"formula": "C2 H7 N2", "hydrogens": 7, "reference_charge": 1}
+    found = compare_forms(charged, FILLED, 4, {**FILLED, "ph": 7.4})
+    assert found["forms"] == [
+        {"hydrogens": 7, "charge": 1, "modes": ["from_dictionary"]},
+        {"hydrogens": 6, "charge": 0, "modes": ["add_by_valence", "add_at_ph"]}]
+
+
+def test_compare_forms_reports_an_uncomputed_ph_form_instead_of_agreement():
+    unread = {"ph": 7.4, "hydrogens": None, "charge": None, "reason": "Open Babel failed"}
+    found = compare_forms(NEUTRAL_BASE, FILLED, 4, unread)
+    assert (found["distinct_forms"], found["not_computed"]) == (
+        1, {"add_at_ph": "Open Babel failed"})

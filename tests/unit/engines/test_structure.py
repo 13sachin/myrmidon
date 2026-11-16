@@ -213,7 +213,7 @@ def test_ligand_sidecar_keeps_unread_valence_evidence(tmp_path):
                    chain="A", resseq=1, icode="", element="C")
     result = Reading(None, [Unread("valence_form", 1, "row", "conversion failed")])
     records = write_instances(tmp_path, [[atom]], [], {}, "deposit.pdb",
-                              valence=lambda path, entry: result)
+                              valence=lambda path, entry, ph=None: result)
     sidecar = json.loads((tmp_path / (records[0]["file"] + ".myrmidon.json")).read_text())
     assert sidecar["findings"][0]["details"] == {
         "file": "LIG_A1.pdb", "section": "valence_form", "count": 1,
@@ -353,3 +353,35 @@ def test_a_partly_missing_ideal_coordinate_table_cannot_write_a_component(tmp_pa
     table = ccd_table(block.as_string())
     assert write_component(tmp_path, 'IBP', table) is None
     assert list(tmp_path.iterdir()) == []
+
+
+def _placed(name, element, resname, resseq, xyz, record="ATOM"):
+    return PdbAtom(record=record, serial=resseq, name=name, altloc="", resname=resname,
+                   chain="A", resseq=resseq, icode="", element=element,
+                   x=xyz[0], y=xyz[1], z=xyz[2])
+
+
+#: a ligand's nitrogen at the origin and its carbon; around it two carboxylate oxygens, a
+#: hydroxyl, a carbon (not a heteroatom), a crystal water and an oxygen beyond the cutoff
+POCKET_LIGAND = [_placed("N1", "N", "LIG", 1, (0, 0, 0), "HETATM"),
+                 _placed("C1", "C", "LIG", 1, (1.4, 0, 0), "HETATM")]
+POCKET = [*POCKET_LIGAND,
+          _placed("OD1", "O", "ASP", 10, (2.8, 0, 0)), _placed("OD2", "O", "ASP", 10, (0, 2.9, 0)),
+          _placed("OG", "O", "SER", 11, (0, 0, 3.0)), _placed("CB", "C", "SER", 11, (0, 0, 1.5)),
+          _placed("O", "O", "HOH", 50, (1, 1, 1), "HETATM"),
+          _placed("O", "O", "GLY", 12, (10, 0, 0))]
+
+
+def test_pocket_contacts_lists_closest_polymer_heteroatoms_to_a_ligand():
+    from myrmidon.engines.structure import pocket_contacts
+
+    found = pocket_contacts(POCKET_LIGAND, POCKET)
+    assert [(c["ligand_atom"], c["partner"], c["distance_a"]) for c in found] == [
+        ("N1", "A:ASP10:OD1", 2.8), ("N1", "A:ASP10:OD2", 2.9), ("N1", "A:SER11:OG", 3.0)]
+
+
+def test_pocket_contacts_mark_partners_left_out_of_the_selection():
+    from myrmidon.engines.structure import pocket_contacts
+
+    found = pocket_contacts(POCKET_LIGAND, POCKET, kept={("A", 10, "")})
+    assert [c["kept"] for c in found] == [True, True, False]

@@ -529,3 +529,19 @@ def test_ligand_count_refuses_partial_molecule_with_source(tmp_path):
     with pytest.raises(Refused) as stopped:
         hydrogen_count(source)
     assert stopped.value.findings[0].details["file"] == str(source)
+
+
+def test_a_ph_form_whose_electron_count_differs_from_the_valence_form_is_unread(ligand,
+                                                                                 engine):
+    """The pH form's charge is the filled form's plus the protons added; a pH form whose
+    heavy atoms changed (an oxygen written as a nitrogen) counts other electrons at it."""
+    from myrmidon.engines.gromacs.ligand import valence_form
+
+    ctx, path = ligand
+    filled = (LIGAND / "jz4_obabel_h.pdb").read_text()
+    other = "\n".join(ln[:76] + " N" + ln[78:] if " OAB " in ln else ln
+                      for ln in filled.splitlines()) + "\n"
+    engine.answer("obabel", writes={"-O": filled})
+    engine.then("obabel", writes={"-O": other})
+    result = valence_form(ctx, path, {}, ph=7.4)
+    assert (result.value, result.unread[0].section) == (None, "ph_form")

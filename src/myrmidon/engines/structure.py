@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -496,22 +496,66 @@ def write_component(stage: Path, code: str, entry: dict,
                            valence=valence, written_by="fetch_pdb")[0]
 
 
+#: the distance within which a ligand's deposited contacts are listed, and how many
+POCKET_CUTOFF_A = 3.5
+POCKET_CONTACTS = 6
+
+
+def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
+                    cutoff_a: float = POCKET_CUTOFF_A,
+                    kept: Collection[tuple[str, int, str]] = ()) -> list[dict]:
+    """The closest contacts, as deposited, between a ligand copy's heavy atoms other than
+    carbon and those of the residues around it (polymer, cofactors and ions; neither water
+    nor the copy itself): up to ``POCKET_CONTACTS`` pairs within ``cutoff_a`` angstrom,
+    nearest first, each with ``kept``, whether the selection keeps the partner's residue
+    (``kept`` holds residue keys). Geometry only: no interaction type is named."""
+    import numpy as np
+
+    def polar(a: PdbAtom) -> bool:
+        return a.element not in ("C", "H", "D")
+
+    mine = [a for a in ligand_atoms if polar(a)]
+    own = {(a.resname, a.residue) for a in ligand_atoms}
+    waters = water_names()
+    around = [a for a in all_atoms if polar(a) and a.resname not in waters
+              and (a.resname, a.residue) not in own]
+    if not mine or not around:
+        return []
+    dist = np.linalg.norm(np.array([a.xyz for a in mine])[:, None, :]
+                          - np.array([b.xyz for b in around])[None, :, :], axis=2)
+    pairs = sorted((float(dist[i, j]), i, j) for i, j in zip(*np.nonzero(dist <= cutoff_a),
+                                                             strict=True))
+    return [{"ligand_atom": mine[i].name.strip(),
+             "partner": f"{_residue_label(around[j])}:{around[j].name.strip()}",
+             "distance_a": round(d, 2), "kept": around[j].residue in kept}
+            for d, i, j in pairs[:POCKET_CONTACTS]]
+
+
 def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
                     facts: dict[str, dict], source: str,
                     chain_ids: dict[str, str] | None = None,
-                    valence: Callable[[Path, dict], Reading[dict | None]] | None = None,
-                    *, written_by: str = "structure_select"
+                    valence: Callable[..., Reading[dict | None]] | None = None,
+                    *, written_by: str = "structure_select",
+                    deposit_atoms: list[PdbAtom] | None = None,
+                    kept: Collection[tuple[str, int, str]] = ()
                     ) -> list[dict]:
     """Each ligand copy as ``<resname>_<chain><resid>.pdb`` (its deposited labels) with the
     CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
     maps it, and a sidecar beside it holding the dictionary's facts of its residue code;
     one record per copy: its label, file, atom and hydrogen counts, its heavy atoms beside
     the dictionary's, and the facts of its ``state``: as deposited, the dictionary's
-    reference form, its heavy atoms with every valence filled (``valence`` of the written
-    file and its entry; not computed without it), and how the two forms differ."""
+    reference form, its heavy atoms with every valence filled and as Open Babel's pH model
+    gives them at ``PROBE_PH`` (``valence`` of the written file, its entry and the pH; not
+    computed without it), how the three forms differ, and, given the deposit's atoms, the
+    copy's ``pocket_contacts`` there (``kept``: the residue keys the selection keeps)."""
     from collections import Counter
 
-    from myrmidon.knowledge.structures import compare_forms, formula_counts, reference_form
+    from myrmidon.knowledge.structures import (
+        PROBE_PH,
+        compare_forms,
+        formula_counts,
+        reference_form,
+    )
 
     out = []
     for inst in instances:
@@ -541,16 +585,27 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             "ccd": ccd}
         reference = reference_form(ccd)
         reading = valence(stage / name, ccd) if valence else Reading(None)
+        ph_reading = valence(stage / name, ccd, PROBE_PH) if valence else Reading(None)
         if valence is None:
             reading.skip("valence_form", name, "no engine supports valence-form calculation")
-        record["findings"] = [f.model_dump(mode="json") for f in reading.findings(name)]
+            ph_reading.skip("ph_form", name, "no engine supports valence-form calculation")
+        record["findings"] = [f.model_dump(mode="json") for f in
+                              [*reading.findings(name), *ph_reading.findings(name)]]
         filled = reading.value or {
             "hydrogens": None, "charge": None, "by": "not computed"}
+        at_ph = ph_reading.value or {
+            "ph": PROBE_PH, "hydrogens": None, "charge": None, "by": "not computed",
+            "reason": ph_reading.unread[0].reason if ph_reading.unread else "not computed"}
         record["state"] = {
             "deposited": {"heavy_atoms": record["heavy_atoms"], "hydrogens": record["hydrogens"],
                           "source": source},
-            "dictionary": reference, "by_valence": filled,
-            "difference": compare_forms(reference, filled, record["heavy_atoms"])}
+            "dictionary": reference, "by_valence": filled, "at_ph": at_ph,
+            "difference": compare_forms(reference, filled, record["heavy_atoms"], at_ph)}
+        if deposit_atoms is not None:
+            record["state"]["pocket_contacts"] = {
+                "cutoff_a": POCKET_CUTOFF_A,
+                "looked_for": any(a.element not in ("C", "H", "D") for a in inst),
+                "contacts": pocket_contacts(inst, deposit_atoms, kept=kept)}
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
             {**record, "source": source, "written_by": written_by}, indent=1))
         out.append(record)
