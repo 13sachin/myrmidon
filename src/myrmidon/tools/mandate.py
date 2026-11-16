@@ -21,7 +21,7 @@ from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.jobs import spent_under_mandates
-from myrmidon.observables.registry import OBSERVABLES, property_named
+from myrmidon.observables.registry import property_named, schema_words
 
 #: what the turn does after a ready mandate, in every client
 APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the estimated "
@@ -85,13 +85,14 @@ class MandateWriteParams(BaseModel):
         "source")
     deliverables: list[mandates.Deliverable] = Field(
         default_factory=list, description="what the report will contain, in physical "
-        "terms: {name, property: " + "|".join(OBSERVABLES) + ", target: <component, group "
-        "or selection>, reference: <another> for a relation, atoms: heavy|backbone|ca|all (on "
-        "every side alike), align_to: {subsystem: <component, group or selection>, atoms}, "
-        "reference_frame: stage_start|<an earlier stage, where it ended>|minimised|<structure "
-        "file>, over: <stage>, statistics: [mean, max, min, sd, final]}. The harness compiles "
-        "the call that measures it. pair_distance uses pairs: {label: [{of: ligand, "
-        "name: N1}, {of: protein, residue: A:42A, name: OG}]}; endpoints may also be "
+        "terms: {name, property, target: <component, group or selection>, reference: "
+        "<another> for a relation, atoms: heavy|backbone|ca|all (on every side alike), "
+        "align_to: {subsystem: <component, group or selection>, atoms}, reference_frame: "
+        "stage_start|<an earlier stage, where it ended>|minimised|<structure file>, over: "
+        "<stage>, statistics: [...], window: {last_ps} or {from_ps}}. " + schema_words()
+        + ". The harness compiles the call that measures it. pair_distance uses pairs: "
+        "{label: [{of: ligand, name: N1}, {of: protein, residue: A:42A, name: OG}]}; "
+        "endpoints may also be "
         "1-based atom ordinals. Each endpoint is resolved and pinned before approval")
     ceiling_core_h: float | None = Field(default=None, description="the most the researcher "
                                          "lets the study book: theirs to state")

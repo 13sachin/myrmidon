@@ -176,6 +176,28 @@ def _template_hit(template, store, *, full: bool = False, values: bool = False) 
     )
 
 
+def _observables(ctx: ToolContext, named: str) -> Observation:
+    """What each property offered reports (``observable_contracts``), or the one named;
+    with a study's mandate, which of them each stage's engine states."""
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.observables.registry import OBSERVABLES, observable_contracts
+    from myrmidon.observables.resolve import reader_of
+
+    contracts = observable_contracts(None if named == "observables" else [named])
+    if not contracts:
+        return failed("OBSERVABLE_UNKNOWN", f"no property {named!r} is offered here",
+                      "query 'observables' for every property")
+    mandate = read_mandate(ctx.workspace) if ctx.workspace is not None else None
+    stages = {s.name: [c["name"] for c in contracts
+                       if OBSERVABLES[c["name"]].stated_by == "extractor"
+                       or reader_of(c["name"], s) is not None]
+              for s in (mandate.method.stages if mandate else [])}
+    return Observation(ok=True, summary="; ".join(
+        f"{c['name']}: {c['meaning']} ("
+        + ", ".join(f"{e['engine']}: {e['term']}, {e['unit']}" for e in c["stated_by"]) + ")"
+        for c in contracts), observables=contracts, **({"by_stage": stages} if stages else {}))
+
+
 @tool(
     "inputset_lookup",
     navigation=True,
@@ -190,6 +212,8 @@ def inputset_lookup(ctx: ToolContext, params: ProtocolLookupParams):
     from myrmidon.knowledge.context import method_context
     from myrmidon.knowledge.stage import MethodStore, Template, TemplateStore
 
+    if params.query.strip() == "observables" or params.query.strip().startswith("observable:"):
+        return _observables(ctx, params.query.strip().removeprefix("observable:"))
     query = params.query.strip().removeprefix("method:")
     methods = MethodStore.default()
     try:

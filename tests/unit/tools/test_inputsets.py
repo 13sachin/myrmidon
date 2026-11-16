@@ -141,3 +141,10 @@ def test_a_sidecar_row_states_the_source_of_its_value(ws_ctx):
     assert "broader validation is not stated" in row["validated_on"]
     constant = sidecar["evidence"]["&CPMD/MIMIC"]
     assert sidecar["sources"][constant["source"]]["kind"] == "url"
+
+
+def test_an_observable_query_returns_its_contract_per_engine(ws_ctx):
+    obs = REGISTRY.call("inputset_lookup", ws_ctx, {"query": "observable:temperature"})
+    (contract,) = obs.observables
+    assert {e["engine"]: e["unit"] for e in contract["stated_by"]} == {"gromacs": "K",
+                                                                      "cpmd": "K"}

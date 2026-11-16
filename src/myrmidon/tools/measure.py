@@ -34,6 +34,7 @@ from myrmidon.observables.registry import (
     measured_property,
     offered,
     reads_of,
+    schema_words,
 )
 from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.tools.inputsets import system_file
@@ -49,7 +50,7 @@ _GOVERNED = tuple(own for owns in _STATED_TWICE.values() for own in owns)
 class MeasureParams(TrajParams):
     stage: str = Field(default="", description="the stage whose run is measured (with property); "
                        "a deliverable's is its own")
-    property: str = Field(default="", description="what to measure: " + ", ".join(OBSERVABLES))
+    property: str = Field(default="", description="what to measure: " + schema_words())
     target: str = Field(default="", description="the subsystem measured: a component, group or "
                         "selection of the system's manifest, resolved as a deliverable's is; "
                         "instead of `selection`")

@@ -28,7 +28,9 @@
    `*.temperature_k`); what you propose with its source (`decisions_proposed`) — propose
    what a source supports, ask only what none does or what reads two ways; the
    deliverables as observables of components, groups or selections (`property`, `target`,
-   `reference`, `atoms`, `align_to`, `over` a stage, `statistics`); and their ceiling. The harness compiles each
+   `reference`, `atoms`, `align_to`, `over` a stage, `statistics`, `window`; what each
+   property reports on each engine: `inputset_lookup` with query `observables`); and their
+   ceiling. The harness compiles each
    stage into its engine's keys and each deliverable into its measurement, prices the
    stages, and returns `needs_input` with questions to ask, or `ready`. The
    approval is the researcher's, in one of three forms: `/approve` in Hermes, the dialog

@@ -18,16 +18,16 @@ from myrmidon.core.observable import Series, Window
 #: each statistic, and what it means for any series on any engine
 STATISTICS: dict[str, str] = {
     "mean": "the mean over the window",
-    "sd": "the fluctuation: the sample standard deviation over the window (not the error "
-          "of the mean)",
+    "sd": "the fluctuation: the sample standard deviation over the window, not the error "
+          "of the mean",
     "min": "the smallest value over the window",
     "max": "the largest value over the window",
     "final": "the last value of the window",
     "drift": "the least-squares slope over the window, per the quantity's drift time unit; "
              "over one continuous segment only",
     "standard_error": "the error of the mean, counting the series' statistical inefficiency",
-    "equilibrated_from_ps": "the time after which the series is stationary (automated "
-                            "equilibration detection)",
+    "equilibrated_from_ps": "the time after which the series is stationary, by automated "
+                            "equilibration detection",
     "effective_samples": "the number of uncorrelated samples after that time",
 }
 #: the statistics a deliverable that asks for none reports

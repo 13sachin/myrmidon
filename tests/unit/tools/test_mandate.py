@@ -834,3 +834,24 @@ def test_mandate_delivers_identifiable_method_sources_before_approval(study):
     assert obs.ok, obs.summary
     qm = next(m for m in obs.method_evidence["methods"] if m["kind"] == "qm")
     assert qm["values"]["cutoff_ry"]["source"]["locator"].startswith("https://")
+
+
+def _deliverable_schema() -> str:
+    from myrmidon.tools.mandate import MandateWriteParams
+
+    return MandateWriteParams.model_fields["deliverables"].description
+
+
+def test_the_deliverable_schema_lists_every_property_under_what_it_takes():
+    from myrmidon.observables.registry import GROUPS, offered
+
+    listed = [f"{group}: {', '.join(n for n in names if n in offered())}"
+              for group, names in GROUPS.items()]
+    assert [line for line in listed if line not in _deliverable_schema()] == []
+
+
+def test_the_deliverable_schema_states_each_statistic_once():
+    from myrmidon.analysis.reduce import STATISTICS
+
+    assert {name: _deliverable_schema().count(f"{name} (") for name in STATISTICS} == dict.fromkeys(
+        STATISTICS, 1)

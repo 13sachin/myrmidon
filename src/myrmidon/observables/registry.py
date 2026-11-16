@@ -211,3 +211,17 @@ def observable_contracts(names: list[str] | None = None) -> list[dict]:
                                                                          "reports"]),
                     "stated_by": stated})
     return out
+
+
+def schema_words() -> str:
+    """The property and statistics part of a deliverable's or a measurement's schema, made
+    from the declarations: each property offered under what it takes, each statistic once
+    with its meaning, and where to read what a stage's engine states."""
+    here = offered()
+    groups = "; ".join(f"{group}: {', '.join(n for n in names if n in here)}"
+                       for group, names in GROUPS.items() if any(n in here for n in names))
+    stats = "; ".join(f"{name} ({meaning})" for name, meaning in STATISTICS.items())
+    return (f"property, one physical quantity — {groups}. statistics, how its series is "
+            f"reduced — {stats}; unset: {', '.join(DEFAULT_STATISTICS)}. Which quantities a "
+            "stage can give depends on the engine that runs it: the mandate states it per "
+            "deliverable, and inputset_lookup with query 'observables' lists them")
