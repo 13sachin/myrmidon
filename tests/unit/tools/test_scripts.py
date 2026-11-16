@@ -1,6 +1,7 @@
 """script_run: research scripts as provenance-bearing runs, in the session or as jobs; a
 script's run answered as the script would, its job simulated."""
 
+import errno
 import re
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from tests.conftest import SCRIPT_ERROR, script_writer, sign, structure_mandate
 from tests.unit.findings_catalog import blocking, unapproved
 
 from myrmidon.core.tool import REGISTRY
+from myrmidon.execution import sandbox
 from myrmidon.execution.simulated import SimulatedBackend
 
 
@@ -377,3 +379,72 @@ def test_a_script_killed_at_the_session_limit_is_told_to_raise_its_walltime(ws_c
         script=script, kind="glue", outputs=["never.txt"], walltime_min=2))
     named = set(re.findall(r"\w+", obs.error.hint)) & set(ScriptRunParams.model_fields)
     assert (obs.error.code, named) == ("RUN_WALLTIME_REACHED", {"walltime_min"})
+
+
+@pytest.fixture
+def confined_ctx(ctx, tmp_path, monkeypatch):
+    """A study made from a project directory of its own, as a researcher's is (a test's own
+    working directory is the checkout), whose scripts really run, confined."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    assert REGISTRY.call("study_create", ctx, {"name": "confined", "description": "test"}).ok
+    ctx.process = None
+    return ctx
+
+
+@pytest.mark.skipif(sandbox.abi() < sandbox.NEEDED_ABI,
+                    reason="LANDLOCK IS ABSENT ON THIS KERNEL: the script's confinement did "
+                    "not run")
+def test_a_session_script_cannot_write_a_protected_record(confined_ctx):
+    ws_ctx = confined_ctx
+    ws = ws_ctx.workspace
+    script = _write(ws, "workspace/tamper.py", (
+        "import json\n"
+        "def tried(path):\n"
+        "    try:\n"
+        "        open(path, 'a').write('x')\n"
+        "        return 0\n"
+        "    except OSError as exc:\n"
+        "        return exc.errno\n"
+        f"json.dump({{'ledger': tried({str(ws.root / 'myrmidon.ledger.jsonl')!r})}}, "
+        "open('tried.json', 'w'))\n"))
+    obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "analysis",
+                                               "results": "tried.json", "walltime_min": 2})
+    assert obs.results == {"ledger": errno.EACCES}
+
+
+def test_a_script_job_is_refused_where_the_node_cannot_confine_it(ws_ctx):
+    ws_ctx.config.sandbox.script_jobs = "refused"
+    script = _write(ws_ctx.workspace, "workspace/long.py", "the long script\n")
+    refused = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "glue",
+                                                   "outputs": ["out.txt"], "walltime_min": 30})
+    assert [w.id for w in blocking(refused)] == ["SCRIPT_JOB_UNCONFINED"]
+
+
+# (what a session script tries, the errno it meets inside the sandbox): a TCP connection, a
+# datagram, and a read of the harness's own source
+REACHES = [
+    ("socket.create_connection(('127.0.0.1', 9), timeout=5)", errno.EACCES),
+    ("socket.socket(socket.AF_INET, socket.SOCK_DGRAM)", errno.EPERM),
+    (f"open({str(Path(sandbox.__file__))!r}).read()", errno.EACCES),
+]
+
+
+@pytest.mark.skipif(sandbox.abi() < sandbox.NEEDED_ABI,
+                    reason="LANDLOCK IS ABSENT ON THIS KERNEL: the script's confinement did "
+                    "not run")
+@pytest.mark.parametrize("act,refused", REACHES)
+def test_a_session_script_reaches_no_network_and_no_harness_source(confined_ctx, act, refused):
+    ws_ctx = confined_ctx
+    script = _write(ws_ctx.workspace, "workspace/reach.py", (
+        "import json, socket\n"
+        "try:\n"
+        f"    {act}\n"
+        "    code = 0\n"
+        "except OSError as exc:\n"
+        "    code = exc.errno\n"
+        "json.dump({'code': code}, open('tried.json', 'w'))\n"))
+    obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "analysis",
+                                               "results": "tried.json", "walltime_min": 2})
+    assert obs.results == {"code": refused}

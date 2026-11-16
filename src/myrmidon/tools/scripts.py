@@ -36,8 +36,8 @@ from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
-from myrmidon.execution.access import Operation, SessionPolicy, authorize
-from myrmidon.execution.backend import JobSpec, JobState, Resources
+from myrmidon.execution.access import Operation, SessionPolicy, authorize, holds_no_record
+from myrmidon.execution.backend import JobSpec, JobState, Resources, confined
 from myrmidon.execution.collect import collector
 from myrmidon.execution.jobs import refresh, submit_job
 from myrmidon.execution.jobstore import open_jobstore
@@ -200,6 +200,38 @@ def _placement(ctx: ToolContext, params: ScriptRunParams) -> Placement:
     return place(script_resources(params), ctx.config.session, after=bool(params.after))
 
 
+def _enforced(ctx: ToolContext) -> bool:
+    return ctx.config.sandbox.mode == "enforce"
+
+
+def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, token: str) -> str:
+    """The allowlist a script runs confined to, written to the study's state directory: what
+    the session reads, the software it runs on, and as its only writable paths its working
+    directory, the directories of its declared outputs and results, and a temporary
+    directory of its own; never a directory that holds the study's records. No network."""
+    from myrmidon.execution.sandbox import SYSTEM, Allowlist
+
+    ws = ctx.workspace
+    software = [Path(sys.prefix), Path(sys.executable).resolve().parent.parent,
+                *(Path(d) for key in ("PATH", "LD_LIBRARY_PATH")
+                  for d in os.environ.get(key, "").split(os.pathsep) if d),
+                *(Path(p) for info in ctx.engines.values()
+                  for p in (Path(info.path).resolve().parent.parent if info.path else None,
+                            info.data_dir) if p)]
+    temp = ws.state_dir / f"tmp-{token}"
+    temp.mkdir(exist_ok=True)
+    named = [*params.outputs, *([params.results] if params.results else [])]
+    wanted = [cwd, temp, *((cwd / n).parent.resolve() for n in named)]
+    write = tuple(dict.fromkeys(w for w in wanted if holds_no_record(ws.root, w)))
+    for w in write:
+        w.mkdir(parents=True, exist_ok=True)
+    allow = SYSTEM | SessionPolicy.of(ctx).allowlist() | Allowlist(read=tuple(software),
+                                                                   write=write)
+    path = ws.state_dir / f"sandbox-{token}.json"
+    path.write_text(allow.to_json())
+    return str(path)
+
+
 def script_gate(ctx: ToolContext, params: ScriptRunParams):
     warnings: list[Finding] = []
     checked = ["script", "kind", "inputs", "interpreter", "dependencies", "cwd"]
@@ -277,6 +309,25 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
                     message=f"dependency job '{job_id}' is not tracked in this workspace",
                 ))
 
+    if _enforced(ctx):
+        from myrmidon.execution import sandbox
+
+        if not _placement(ctx, params).in_session \
+                and ctx.config.sandbox.script_jobs == "refused":
+            return [Precondition(
+                id="SCRIPT_JOB_UNCONFINED",
+                message="this script would be a job, and this machine's nodes cannot run a "
+                "model-written script confined ([sandbox] script_jobs = \"refused\")",
+                suggestion="fit it in the session envelope (cores and walltime_min), where it "
+                "runs confined; or run the work as an engine stage",
+                needs=["walltime_min", "ntasks", "cpus_per_task"])], checked
+        if _placement(ctx, params).in_session and sandbox.abi() < sandbox.NEEDED_ABI:
+            return [Precondition(
+                id=sandbox.CODE,
+                message="this kernel cannot confine a model-written script, and the "
+                "session's sandbox is enforced: it does not run unconfined",
+                suggestion="the researcher sets [sandbox] mode = \"off\" to run scripts "
+                "unconfined, a choice the ledger records")], checked
     if params.cwd is not None and not is_inside(ctx.workspace.root, _resolve(ctx, params.cwd)):
         warnings.append(Finding(
             id="CWD_OUTSIDE_WORKSPACE",
@@ -296,7 +347,7 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
     limit = ctx.config.session.max_minutes
     killed = None
     try:  # the researcher's program, run through the process port as an engine's is
-        proc = process.run(ctx, "script", argv, cwd, env={**os.environ, **spec.env},
+        proc = process.run(ctx, "script", confined(spec), cwd, env={**os.environ, **spec.env},
                            timeout=limit * 60)
         (cwd / spec.stdout).write_text(proc.stdout)
         (cwd / spec.stderr).write_text(proc.stderr)
@@ -346,10 +397,12 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     spec = JobSpec(
         argv=argv,
         cwd=cwd,
-        env=params.env,
+        env={**params.env, **({"TMPDIR": str(ws.state_dir / f"tmp-{token}")}
+                              if _enforced(ctx) else {})},
         stdout=f"{script.stem}-{token}.out",
         stderr=f"{script.stem}-{token}.err",
         resources=script_resources(params),
+        sandbox=_script_policy(ctx, params, cwd, token) if _enforced(ctx) else None,
     )
     commit, dirty = git_state(ctx, script)
     inputs = [ArtifactRef.from_path(script, "script", root=ws.root)] + [

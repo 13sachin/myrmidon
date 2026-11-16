@@ -29,7 +29,12 @@ from typing import Literal
 
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
-from myrmidon.core.workspace import META_FILENAME, WORKSPACE_DIRNAME, of_project
+from myrmidon.core.workspace import (
+    META_FILENAME,
+    STATE_DIRNAME,
+    WORKSPACE_DIRNAME,
+    of_project,
+)
 from myrmidon.execution.sandbox import Allowlist
 
 Operation = Literal["read", "write_workspace", "execute"]
@@ -100,6 +105,30 @@ class SessionPolicy:
         return Allowlist(read=(*own, *([self.project] if self.project else []), *siblings,
                                *self.read),
                          write=tuple(self.roots("write_workspace")))
+
+
+def records(study: Path) -> tuple[Path, ...]:
+    """The study's records, written by the harness alone: its manifest, ledger, mandate and
+    state directory (the job store)."""
+    from myrmidon.core.mandate import MANDATE_FILE
+    from myrmidon.core.provenance import LEDGER_FILENAME
+
+    return (study / META_FILENAME, study / LEDGER_FILENAME, study / MANDATE_FILE,
+            study / STATE_DIRNAME)
+
+
+def is_record(study: Path, path: Path) -> bool:
+    """Whether ``path``, resolved, is one of the study's records or inside its state
+    directory: no file tool writes it."""
+    target = path.resolve()
+    return any(target.is_relative_to(record) for record in records(study))
+
+
+def holds_no_record(study: Path, path: Path) -> bool:
+    """Whether a directory a confined process would write holds none of the study's records:
+    the study's root, every directory above it and its state directory hold them; a stage or
+    ``workspace/`` holds none."""
+    return not any(record.is_relative_to(path.resolve()) for record in records(study))
 
 
 def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:

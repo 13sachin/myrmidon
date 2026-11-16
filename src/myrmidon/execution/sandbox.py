@@ -231,6 +231,13 @@ def confine(allow: Allowlist) -> None:
         os.close(ruleset)
 
 
+def wrapped(argv: list[str], policy: str) -> list[str]:
+    """``argv`` run confined to the allowlist in the file ``policy``: this module first, which
+    confines itself and becomes the command (on a node whose kernel cannot, it ends with
+    ``SANDBOX_UNAVAILABLE`` before the command starts)."""
+    return [sys.executable, "-m", "myrmidon.execution.sandbox", "--policy", policy, "--", *argv]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m myrmidon.execution.sandbox",

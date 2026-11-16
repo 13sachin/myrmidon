@@ -175,6 +175,10 @@ class SandboxSettings(BaseModel):
     read: list[Path] = Field(default_factory=list)
     write: list[Path] = Field(default_factory=list)
     mode: Literal["enforce", "off"] = "enforce"
+    #: a model-written script booked as a job under ``enforce``: ``confined`` on the node by
+    #: the sandbox module (a node whose kernel cannot ends the job before the script starts),
+    #: or ``refused`` (SCRIPT_JOB_UNCONFINED) on a machine whose nodes cannot confine
+    script_jobs: Literal["confined", "refused"] = "confined"
 
 
 class MyrmidonConfig(BaseModel):

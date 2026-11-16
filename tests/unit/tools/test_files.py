@@ -108,7 +108,7 @@ def project(ws_ctx, tmp_path, monkeypatch):
 
 # (tool, path with {project}/{tmp} filled in, allowed). What file_read returns goes to the
 # model's server: the study and the project, never beyond, never the project's hidden
-# files. file_write writes only inside the study.
+# files. file_write writes only inside the study, never one of its records.
 CONFINEMENT = [
     ("file_read", "mine.txt", True),
     ("file_read", "", True),  # the study's own root lists
@@ -127,6 +127,10 @@ CONFINEMENT = [
     ("file_write", "a/../../outside.txt", False),
     ("file_write", "/etc/passwd", False),
     ("file_write", "{project}/box/new.txt", False),
+    ("file_write", "myrmidon.ledger.jsonl", False),  # the study's records: the harness's
+    ("file_write", "myrmidon.workspace.json", False),
+    ("file_write", ".myrmidon/jobs/job-1.json", False),
+    ("file_write", "workspace/analysis.py", True),
 ]
 
 

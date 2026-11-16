@@ -24,6 +24,7 @@ from myrmidon.execution.backend import (
     JobSpec,
     JobState,
     JobStatus,
+    confined,
     scan_lines,
 )
 
@@ -143,7 +144,7 @@ class SlurmBackend(ExecutionBackend):
                 )
             lines.append("rc=$code")
         else:
-            lines.append(decorate(spec.argv, spec.mpi_ranks))
+            lines.append(decorate(confined(spec), spec.mpi_ranks))
             lines.append("rc=$?")
         run = lines[start:]
         del lines[start:]

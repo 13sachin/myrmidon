@@ -26,6 +26,7 @@ from myrmidon.execution.backend import (
     JobSpec,
     JobState,
     JobStatus,
+    confined,
     scan_lines,
 )
 
@@ -83,7 +84,7 @@ class LocalBackend(ExecutionBackend):
         run_dir.mkdir(parents=True, exist_ok=True)
         cwd = Path(spec.cwd)
         exit_file = shquote(str(run_dir / ".exit"))
-        cmd = self._decorate(spec.argv, spec.mpi_ranks)
+        cmd = self._decorate(confined(spec), spec.mpi_ranks)
         before, after = receipt.wrap(spec.receipt, spec.receipt_inputs, handle)
         # the guard (which must write the real sentinel of THIS submission) waits on the
         # dependencies; the receipt hashes the inputs once they are done, as the run reads them

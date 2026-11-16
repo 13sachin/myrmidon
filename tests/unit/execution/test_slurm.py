@@ -120,6 +120,20 @@ def test_a_job_step_gets_the_cores_per_task_the_job_booked(tmp_path, res, ranks)
     assert export < next(i for i, line in enumerate(lines) if line.startswith("srun"))
 
 
+# (the policy file a command runs under, whether its line is the sandbox's): a model-written
+# script carries one and is wrapped; an engine's command carries none and runs as it is
+WRAPS = [("/study/.myrmidon/sandbox-1.json", True), (None, False)]
+
+
+@pytest.mark.parametrize("policy,wrapped", WRAPS)
+def test_a_model_written_command_is_wrapped_and_an_engine_command_is_not(tmp_path, policy,
+                                                                         wrapped):
+    spec = JobSpec(argv=["analysis.py"], cwd=tmp_path, sandbox=policy)
+    lines = SlurmBackend().render_script(spec, "job").splitlines()
+    run = next(line for line in lines if "analysis.py" in line)
+    assert ("-m myrmidon.execution.sandbox --policy" in run) is wrapped
+
+
 def _coupled(tmp_path) -> list[str]:
     """A coupled run's batch script under one multi-prog step: CPMD on four ranks, GROMACS on
     two."""

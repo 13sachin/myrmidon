@@ -51,9 +51,22 @@ class JobSpec(BaseModel):
     #: files each point must hold for its run to start; a point without them is a failure, and
     #: never a launch that waits on a partner that cannot start
     point_reads: list[str] = Field(default_factory=list)
+    #: the allowlist file a model-written command runs confined to (execution/sandbox.py):
+    #: set for a script and nothing else, and only then is the command wrapped
+    sandbox: str | None = None
     # the node receipt (execution/receipt.py): where it is written, and the files it hashes
     receipt: str | None = None
     receipt_inputs: list[str] = Field(default_factory=list)
+
+
+def confined(spec: JobSpec) -> list[str]:
+    """The job's command as a backend writes it: a model-written one wrapped in the sandbox
+    (``JobSpec.sandbox``), an engine's as it is."""
+    if spec.sandbox is None:
+        return spec.argv
+    from myrmidon.execution.sandbox import wrapped
+
+    return wrapped(spec.argv, spec.sandbox)
 
 
 def scan_lines(spec: JobSpec, run: list[str]) -> list[str]:
