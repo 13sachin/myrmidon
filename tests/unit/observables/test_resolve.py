@@ -246,3 +246,52 @@ def test_a_stages_end_is_read_not_sought_as_the_mandate_is_written(ws_ctx):
                     reference_frame="minimised")
     out = resolve_deliverable(_stages(), d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
     assert out.problems == []
+
+
+def _over(stage_fields: dict, **observable) -> list[str]:
+    """The problems of ``observable`` resolved over one stage ``md`` of a mandate."""
+    stage = Stage(name="md", kind="dynamics", ensemble="NVE", **stage_fields)
+    mandate = Mandate(question="q", method=Method(stages=[stage]))
+    return resolve(Observable(over="md", **observable), mandate, MANIFEST, SIDES).problems
+
+
+#: a coupled stage, its quantum region the ligand
+COUPLED = {"regime": "qmmm", "qm_region": {"components": ["ligand"]}, "duration_ps": 1}
+
+
+def test_a_quantity_the_stages_engine_does_not_state_is_a_problem():
+    """A coupled run states no pressure: its cell is fixed."""
+    assert len(_over(COUPLED, property="pressure")) == 1
+
+
+@pytest.mark.parametrize("observable", [
+    {"property": "force_rmse", "statistics": ["mean"]},
+    {"property": "contacts", "target": "ligand", "reference": "receptor",
+     "window": {"last_ps": 0.5}}])
+def test_statistics_or_a_window_asked_of_a_single_number_are_a_problem(observable):
+    assert len(_over({"duration_ps": 1}, **observable)) == 1
+
+
+def test_a_time_statistic_of_a_profile_is_a_problem():
+    problems = _over({"duration_ps": 1}, property="rmsf", target="ligand",
+                     statistics=["final"])
+    assert len(problems) == 1
+
+
+def test_a_dipole_moment_of_a_target_the_engine_does_not_state_is_a_problem():
+    assert len(_over(COUPLED, property="dipole_moment", target="receptor")) == 1
+
+
+@pytest.mark.parametrize("window", [{"last_ps": 2.0}, {"from_ps": 1.5}])
+def test_a_window_outside_the_stage_is_a_problem(window):
+    assert len(_over({"duration_ps": 1}, property="temperature", window=window)) == 1
+
+
+def test_the_measured_line_states_quantity_unit_statistics_window_and_source():
+    stage = Stage(name="heat", kind="dynamics", ensemble="NVT", temperature_k=300,
+                  **COUPLED)
+    mandate = Mandate(question="q", method=Method(stages=[stage]))
+    out = resolve(Observable(property="temperature", over="heat", statistics=["final"],
+                             window={"last_ps": 0.05}), mandate, MANIFEST, SIDES)
+    assert out.line() == ("temperature (K): final over the last 0.05 ps of heat; read from "
+                          "the run log as TEMPP (ionic temperature)")

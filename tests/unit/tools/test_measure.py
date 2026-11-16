@@ -253,3 +253,16 @@ def test_unread_structure_count_is_exposed_on_measurement_refusal(ws_ctx):
     obs = observable_measure(ws_ctx, params)
     assert not obs.ok
     assert obs.model_dump()["findings"][0]["details"]["first_row"] == "invalid"
+
+
+def test_a_statistic_the_result_lacks_is_a_finding_on_an_adhoc_call(monkeypatch):
+    """A radial distribution is a profile: its peak's height and position, no mean."""
+    from myrmidon.tools import measure
+
+    monkeypatch.setattr(measure, "measure_trajectory", lambda ctx, params: Extracted(
+        summary="read", profile={"peak_height": 2.0, "peak_position_a": 3.5}))
+    params = MeasureParams(property="rdf", structure="s", trajectory="t", statistics=["mean"])
+    params._statistics = ["mean"]
+    obs = measure.observable_measure(None, params)
+    assert [f.details["asked"] for f in obs.findings if f.id == "STATISTIC_NOT_HELD"] == [
+        ["mean"]]

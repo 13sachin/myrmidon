@@ -19,6 +19,7 @@ from myrmidon.core.observable import (
     Measurement,
     Observable,
     StateRef,
+    Statistic,
     Window,
 )
 from myrmidon.core.observation import Observation, ToolError, failed
@@ -63,6 +64,11 @@ class MeasureParams(TrajParams):
     reference_state: str = Field(default="", description="rmsd, rmsf: the state superposed "
                                  "to: stage_start, a stage's name, minimised, or a structure "
                                  "file; instead of `reference_frame`")
+    statistics: list[Statistic] = Field(default_factory=list, description="how its series "
+                                        "is reduced, as a deliverable's are; unset: mean, sd, "
+                                        "final")
+    window: Window | None = Field(default=None, description="the part of the stage's run "
+                                  "reduced: {last_ps} or {from_ps}; unset: the whole run")
     energy_file: str | None = Field(default=None, description="a quantity a run's energy "
                                     "file states: that file; a stage's is what its run wrote")
     topology: str | None = Field(default=None, description="force_rmse: the topology whose "
@@ -156,7 +162,8 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         observable = Observable(
             property=params.property, target=params.target,
             reference=params.reference_subsystem, atoms=params.atoms,
-            align_to=params.align_to, reference_state=state, over=params.stage)
+            align_to=params.align_to, reference_state=state, over=params.stage,
+            statistics=list(params.statistics), window=params.window)
     stated = side_names(observable) or (observable.reference_state is not None
                                         and observable.reference_state.kind == "structure")
     manifest = _manifest(ctx, mandate, params) if stated else None

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from myrmidon.analysis.reduce import DEFAULT_STATISTICS
 from myrmidon.analysis.selection import (
     SelectionFinding,
     atom_words,
@@ -30,10 +31,10 @@ from myrmidon.analysis.selection import (
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.core.mandate import Deliverable, Mandate
 from myrmidon.core.manifest import Manifest, NamedAtom, ResolvedSelection, selection_key
-from myrmidon.core.observable import Observable, StateRef, pair_references
+from myrmidon.core.observable import Observable, StateRef, Window, pair_references
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.registry import ObservableReader, observable_reader
-from myrmidon.observables.registry import OBSERVABLES, offered, reads_of
+from myrmidon.observables.registry import GROUPS, OBSERVABLES, offered, reads_of
 
 if TYPE_CHECKING:
     from myrmidon.core.tool import ToolContext
@@ -43,6 +44,12 @@ if TYPE_CHECKING:
 POLYMERS = {"protein", "nucleic"}
 #: the one tool every property is measured with
 MEASURE_TOOL = "observable_measure"
+#: the statistics of a series over time, which a profile over atoms or distance has none of
+TIME_STATISTICS = ("final", "drift", "standard_error", "equilibrated_from_ps",
+                   "effective_samples")
+#: what of a run a quantity is read from, as the researcher reads it
+READS_WORDS = {"energy": "energy file", "run_log": "run log", "forces": "rerun's forces",
+               "trajectory": "trajectory"}
 
 Sides = dict[str, ResolvedSelection | SelectionFinding]
 
@@ -60,15 +67,35 @@ class Resolved(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     over: str = ""
     statistics: list[str] = Field(default_factory=list)
+    window: Window | None = None
     problems: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     description: str = ""
 
     def line(self) -> str:
-        """The measurement as the researcher reads it beside the deliverable."""
-        said = ", ".join(f"{k} {v!r}" for k, v in self.params.items())
-        return (self.description + "; " if self.description else "") + f"{self.tool}: {said}" + (
-            f"; reports {', '.join(self.statistics)}" if self.statistics else "")
+        """The measurement as the researcher approves it: the quantity and its unit, the
+        statistics over the window or the stage, and where it is read: the engine's file
+        and its own term, or the trajectory and the selections that define the number."""
+        prop = self.params.get("property", "")
+        definition = OBSERVABLES.get(prop)
+        if definition is None:  # a tool's own call
+            said = ", ".join(f"{k} {v!r}" for k, v in self.params.items())
+            return f"{self.tool}: {said}"
+        unit = self.reader.unit if self.reader is not None else definition.unit
+        stats = ("value" if definition.kind == "scalar" else
+                 ", ".join(self.statistics) or (
+                     "as its extractor reports" if definition.kind == "profile"
+                     else ", ".join(DEFAULT_STATISTICS)))
+        where = (f" {self.window.words()} of {self.over}" if self.window is not None
+                 else f" over {self.over}" if self.over else "")
+        head = f"{prop} ({unit})" if unit else prop
+        if self.reader is not None:
+            source = READS_WORDS.get(self.reads, self.reads)
+            return f"{head}: {stats}{where}; read from the {source} as {self.reader.term}"
+        said = ", ".join(f"{k} {v!r}" for k, v in self.params.items() if k != "property")
+        return (f"{head}: {stats}{where}; measured from the trajectory"
+                + (f" ({self.description})" if self.description else "")
+                + (f": {said}" if said else ""))
 
 
 def side_names(observable: Observable) -> list[str]:
@@ -125,18 +152,22 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
     mandate is written, a stage's end is only read."""
     o = observable
     label = name or o.property
-    out = Resolved(name=name, tool=MEASURE_TOOL, over=o.over, statistics=list(o.statistics))
+    out = Resolved(name=name, tool=MEASURE_TOOL, over=o.over, statistics=list(o.statistics),
+                   window=o.window)
     found = offered().get(o.property)
     if found is None:
-        out.problems.append(f"{label}: no property {o.property!r}; known: "
-                            + ", ".join(offered()))
+        out.problems.append(f"{label}: no property {o.property!r}; properties: " + "; ".join(
+            f"{group}: {', '.join(n for n in names if n in offered())}"
+            for group, names in GROUPS.items()))
         return out
     stage = mandate.method.stage(o.over) if mandate else None
     out.reader = reader_of(o.property, stage)
     out.reads = out.reader.reads if out.reader is not None else reads_of(o.property)
     if silent := silent_engine(o.property, stage):
-        out.problems.append(f"{label}: {silent} runs {stage.name} and states no {o.property} "
-                            "of its runs; measure it over a stage an engine that does runs")
+        out.problems.append(silent_words(label, o.property, silent, stage, mandate))
+        return out
+    out.problems += [f"{label}: {why}" for why in asked_problems(found, o, stage)]
+    if out.problems:
         return out
     state = o.reference_state
     stated = {"target": o.target, "reference": o.reference, "align_to": o.align_to,
@@ -166,6 +197,8 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
+    if found.kind == "profile" and o.window is not None and o.window.from_ps is not None:
+        out.params["start_ps"] = o.window.from_ps  # the frames the profile is computed from
     if o.pairs:
         pairs = {}
         for pair_name, pair in o.pairs.items():
@@ -231,6 +264,55 @@ def reader_of(name: str, stage) -> ObservableReader | None:
         return observable_reader(name, None, reads_of(name))
     engine = running_adapter(stage)
     return observable_reader(name, engine, "") if engine is not None else None
+
+
+def silent_words(label: str, name: str, engine: str, stage, mandate) -> str:
+    """Why a property is not measured over a stage whose engine states none of it: what that
+    engine states, and the stages whose engine states the property asked."""
+    from myrmidon.engines.registry import adapter
+
+    states = [n for n in offered()
+              if adapter(engine).observable_reader and adapter(engine).observable_reader(n)]
+    others = [s.name for s in mandate.method.stages if reader_of(name, s) is not None]
+    return (f"{label}: {engine} runs {stage.name} and states no {name} of its runs; it states "
+            f"{', '.join(states) or 'none of the properties'}"
+            + (f"; {name} is stated over {', '.join(others)}" if others else ""))
+
+
+def asked_problems(definition, o: Observable, stage) -> list[str]:
+    """What a deliverable asks that its property cannot give: statistics or a window of one
+    number, a time statistic of a profile, a target its engine states no quantity of, a
+    window outside the stage."""
+    out = []
+    if definition.kind == "scalar" and (o.statistics or o.window):
+        out.append(f"{o.property} is one number: state neither statistics nor a window")
+    if definition.kind == "profile":
+        timed = [s for s in o.statistics if s in TIME_STATISTICS]
+        if timed:
+            out.append(f"{o.property} is a profile, not a series over time: it has no "
+                       f"{', '.join(timed)}; it states "
+                       + ", ".join(s for s in DEFAULT_STATISTICS + ("min", "max")
+                                   if s not in TIME_STATISTICS))
+        if o.window is not None and o.window.from_ps is None:
+            out.append(f"{o.property} is a profile over the frames from a time: its window "
+                       "states from_ps")
+    reader = reader_of(o.property, stage)
+    if (o.target and reader is not None and reader.of_region and stage is not None):
+        region = [c for c in (stage.qm_region.components if stage.qm_region else [])
+                  if isinstance(c, str)]
+        if region != [o.target]:
+            out.append(f"the engine running {stage.name} states the {o.property} of its quantum "
+                       f"region ({', '.join(region) or 'none'}), not of {o.target!r}: leave "
+                       "target unset or name that region")
+    length = stage.duration_ps if stage is not None else None
+    if o.window is not None and length:
+        if o.window.last_ps is not None and o.window.last_ps > length:
+            out.append(f"its window, the last {o.window.last_ps:g} ps, is longer than "
+                       f"{stage.name}'s {length:g} ps")
+        if o.window.from_ps is not None and o.window.from_ps >= length:
+            out.append(f"its window begins at {o.window.from_ps:g} ps, after {stage.name}'s "
+                       f"{length:g} ps end")
+    return out
 
 
 def silent_engine(name: str, stage) -> str:

@@ -151,7 +151,7 @@ OBSERVABLE_READERS = {
         series=_from_log(_log_series("conserved_energy")), over_segments=False),
     "dipole_moment": ObservableReader(
         reads="run_log", term="DIPOLE (the quantum region's total dipole)", unit="D",
-        series=_from_log(_dipole_series)),
+        series=_from_log(_dipole_series), of_region=True),
 }
 
 ADAPTER = EngineAdapter(

@@ -131,6 +131,9 @@ class ObservableReader:
     #: whether it states the quantity of any engine's run from the files the run wrote (a
     #: fit's force comparison of a rerun), not only of a run of its own engine
     of_any_run: bool = False
+    #: whether it states the quantity of the stage's quantum region alone (a target named
+    #: is that region, or no target)
+    of_region: bool = False
 
 
 @dataclass

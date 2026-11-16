@@ -174,12 +174,17 @@ def measured(definition: ObservableDef, reader: ObservableReader | None, found: 
                                 series=found.series_file, read_as=term))
         notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
                   for stat, why in absent.items()]
-    if found.value is not None:
-        out.append(Quantity(name=definition.name, unit=unit, statistics={"value": found.value},
+    held = ({"value": found.value} if found.value is not None else {}) | dict(found.profile)
+    if held:
+        out.append(Quantity(name=definition.name, unit=unit, statistics=held,
                             series=found.series_file, read_as=term))
-    if found.profile:
-        out.append(Quantity(name=definition.name, unit=unit, statistics=dict(found.profile),
-                            series=found.series_file, read_as=term))
+        lacking = [s for s in statistics if s not in held]
+        if lacking:
+            notes.append(Finding(
+                id="STATISTIC_NOT_HELD", message=f"{definition.name} is "
+                + ("one number" if found.value is not None else "a profile")
+                + f": it holds {', '.join(held)}, not {', '.join(lacking)}",
+                details={"holds": list(held), "asked": lacking}))
     out += [Quantity(name=label, unit=unit, statistics={"value": v}, read_as=term)
             for label, v in found.values.items()]
     return out, notes
