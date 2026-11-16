@@ -64,10 +64,29 @@ def test_a_refusal_holds_no_byte_of_the_file(session):
     assert "never-shown" not in str(refused.value.findings[0].model_dump())
 
 
-def test_a_study_record_is_not_a_workspace_write(session):
+# (the path in the study, and whether a session writes it): its workspace/, and nothing else
+WRITES = [("workspace/analysis.py", True), ("myrmidon.ledger.jsonl", False),
+          ("myrmidon.workspace.json", False), ("mandate.yaml", False),
+          ("01_minimise/em.mdp", False), (".myrmidon/jobs/job-1.json", False)]
+
+
+@pytest.mark.parametrize("path,allowed", WRITES)
+def test_a_session_writes_the_workspace_directory_and_no_record_of_the_study(session, path,
+                                                                              allowed):
     policy, _ = session
-    with pytest.raises(Refused):
-        authorize(policy, policy.study / "myrmidon.ledger.jsonl", "write_workspace")
+    try:
+        authorize(policy, policy.study / path, "write_workspace")
+        reached = True
+    except Refused:
+        reached = False
+    assert reached is allowed
+
+
+def test_a_listed_write_root_and_the_session_temp_are_workspace_writes(session):
+    policy, root = session
+    policy = replace(policy, write=((root / "shared").resolve(),), temp=(root / "tmp").resolve())
+    for path in (root / "shared/out.csv", root / "tmp/scratch.txt"):
+        authorize(policy, path, "write_workspace")
 
 
 def test_a_project_file_is_not_a_workspace_write(session):

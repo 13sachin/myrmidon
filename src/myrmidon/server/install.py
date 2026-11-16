@@ -485,7 +485,8 @@ def qwen_project_extras(cwd: Path, name: str, server: bool) -> list[tuple[str, s
 def pi_extension_path() -> Path:
     """The harness's Pi extension, shipped inside this install: the approval dialog and
     the study views, running beside the person in Pi's process."""
-    return Path(__file__).resolve().parents[1] / "clients" / "pi" / "extensions" / "myrmidon.ts"
+    (loads,) = registry.get("pi").loads
+    return Path(__file__).resolve().parents[1] / loads
 
 
 def merge_pi_settings(path: Path, extension: Path) -> str:

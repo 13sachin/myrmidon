@@ -39,6 +39,10 @@ def serve(
         '', '--socket', help='serve on this Unix socket, outside the client, until the process '
         'that started the server exits (the launcher does this; the client reaches it through '
         'the bridge its server entry names)'),
+    session: str = typer.Option('', '--session', help='the session id the launcher gave it'),
+    sandbox: str = typer.Option('none', '--sandbox', help='the sandbox the session\'s client '
+                                'runs under (enforce, off; none: not started by the launcher)'),
+    client: str = typer.Option('', '--client', help='the client the session runs'),
 ) -> None:
     """Run the MCP server on stdio, or on a Unix socket: every tool this machine's engines
     support. Sources config.env_script first, so the client that launches it need not have
@@ -72,7 +76,7 @@ def serve(
     import os
     from pathlib import Path
 
-    from myrmidon.server.mcp_server import build_server, listen, serve_socket
+    from myrmidon.server.mcp_server import Session, build_server, listen, serve_socket
 
     parent = os.getppid()
     try:
@@ -81,7 +85,8 @@ def serve(
         raise typer.BadParameter(str(exc), param_hint='--socket') from None
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
     server = build_server(ctx=ctx, workspace=Path(workspace) if workspace else None,
-                          delivery_budget=delivery_budget)
+                          delivery_budget=delivery_budget,
+                          session=Session(session, sandbox, client))
     if listener is None:
         server.run()
     else:

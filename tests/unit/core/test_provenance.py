@@ -297,3 +297,12 @@ def test_a_ledger_reads_a_prepared_form_with_only_the_ledger_loaded():
     env = {**os.environ, "PYTHONPATH": str(Path(myrmidon.__file__).parents[1])}
     assert subprocess.run([sys.executable, "-c", read], capture_output=True,
                           env=env).returncode == 0
+
+
+def test_a_session_start_records_the_sandbox_mode(tmp_path):
+    from myrmidon.core.provenance import SESSION_START, ProvenanceLedger, session_start
+
+    ledger = ProvenanceLedger(tmp_path / "myrmidon.ledger.jsonl")
+    ledger.append(session_start("s1", "enforce", "pi"))
+    (event,) = ledger.events()
+    assert (event.kind, event.params["sandbox"]) == (SESSION_START, "enforce")

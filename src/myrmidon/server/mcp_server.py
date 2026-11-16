@@ -24,6 +24,7 @@ from pydantic import Field
 
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.observation import DeliveryBudget
+from myrmidon.core.provenance import new_event_id, session_start
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
 from myrmidon.engines.discovery import discover
 from myrmidon.execution.local import LocalBackend
@@ -77,19 +78,40 @@ def _lenient_type(annotation, metadata=()):
     return own
 
 
-def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None = None):
+class Session:
+    """The session this server serves: its id, the sandbox its client runs under and the
+    client's name, recorded once in each study the session reaches (``session_start``)."""
+
+    def __init__(self, session: str = "", sandbox: str = "none", client: str = ""):
+        import uuid
+
+        self.event = session_start(session or uuid.uuid4().hex[:12], sandbox, client)
+        self.reached: set[Path] = set()
+
+    def mark(self, ctx: ToolContext) -> None:
+        ws = ctx.workspace
+        if ws is not None and ws.root not in self.reached:
+            self.reached.add(ws.root)
+            ws.ledger.append(self.event.model_copy(update={"event_id": new_event_id()}))
+
+
+def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None = None,
+                  session: Session | None = None):
     """A handler whose signature is the params model's fields, one keyword argument
     each, carrying the field's type, default and description; the SDK reads the
     signature to build the tool's input schema."""
     model = spec.params_model
     defaults = {name: field.get_default(call_default_factory=True)
                 for name, field in model.model_fields.items() if not field.is_required()}
+    session = session or Session()
 
     def handler(**kwargs) -> dict:
         # the SDK passes every field, its default included: what the call left at its
         # default is passed as left out, so a tool can tell what the call stated
         stated = {k: v for k, v in kwargs.items() if k not in defaults or v != defaults[k]}
+        session.mark(ctx)  # the study the call is made in, or one it opens or makes
         obs = REGISTRY.call(spec.name, ctx, stated)
+        session.mark(ctx)
         from myrmidon.server.delivery import prepare_delivery
 
         return prepare_delivery(obs, ctx.workspace, delivery_budget)
@@ -126,8 +148,10 @@ def approx_tokens(spec: ToolSpec) -> int:
 
 def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None = None,
                  workspace: Path | None = None,
-                 delivery_budget: DeliveryBudget | None = None) -> MCPServer:
+                 delivery_budget: DeliveryBudget | None = None,
+                 session: Session | None = None) -> MCPServer:
     ctx = ctx or build_context(config)
+    session = session or Session()
     ctx.model_driven = True  # the server's calls are the client's model's
     if workspace is not None:
         from myrmidon.core.workspace import Workspace
@@ -136,7 +160,8 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
     mcp = MCPServer("myrmidon")
     for spec in exposed_tools(ctx):
         mcp.add_tool(
-            _make_handler(spec, ctx, delivery_budget), name=spec.name, description=spec.description
+            _make_handler(spec, ctx, delivery_budget, session), name=spec.name,
+            description=spec.description
         )
     return mcp
 

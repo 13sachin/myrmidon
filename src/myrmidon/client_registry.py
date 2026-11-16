@@ -51,6 +51,16 @@ class ClientDescriptor:
     flag_map: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     unsupported: Mapping[str, str] = field(default_factory=dict)
     nested_env: str | None = None  # set in the shells this client spawns
+    #: the variable that moves the client's own state directory (settings, trust, sessions):
+    #: a confined client gets a session copy there, its files but those withheld
+    state_env: str | None = None
+    state_dir: Callable[[Path], Path] | None = None    # home -> where that state is by default
+    state_withheld: tuple[str, ...] = ()               # files of it never copied in (keys)
+    #: project directories the client makes a lock directory in, beside settings it reads
+    lock_dirs: tuple[str, ...] = ()
+    #: the harness's files the client itself loads (its extension), inside the package: a
+    #: confined client reads these and no other file of the harness
+    loads: tuple[str, ...] = ()
     next_hint: str = ""            # what `init-project` prints last, true for this client
     #: tier-1 extras: (cwd, server_name, server: bool) -> [(path, what happened)]
 
@@ -171,6 +181,9 @@ register(ClientDescriptor(
               "resume": ("--session",), "prompt": POSITIONAL},
     # set in the shells Pi's bash tool spawns: `myrmidon approve` refuses there
     nested_env="PI_CODING_AGENT",
+    # Pi locks and writes its settings at start; its own providers' keys stay outside
+    state_env="PI_CODING_AGENT_DIR", state_dir=_pi_agent_dir, state_withheld=("auth.json",),
+    lock_dirs=(".pi",), loads=("clients/pi/extensions/myrmidon.ts",),
     next_hint=("Next: `myrmidon` here. The first time, trust the "
                "project's `.pi/` files when Pi asks (or start it with `pi --approve` for one "
                "run) — until you do, `.pi/mcp.json` is not read and the tools are absent. "

@@ -164,10 +164,17 @@ class SessionEnvelope(BaseModel):
 
 
 class SandboxSettings(BaseModel):
-    """What a session may reach beyond its study and its project directory: the directories
-    the person lists for reading (a shared data set, a colleague's prepared system)."""
+    """The session's sandbox, the person's to set: the directories a session may read beyond
+    its study and its project directory (a shared data set, a colleague's prepared system),
+    those it may write beyond its studies' ``workspace/`` and the session's temporary
+    directory, and the mode. ``enforce`` confines the client with the kernel (Landlock and
+    seccomp) and refuses to start where the kernel cannot; ``off`` runs it unconfined, said
+    on every start and recorded in the ledger of every study the session touches. The file
+    is read before the confinement and is not writable inside it."""
 
     read: list[Path] = Field(default_factory=list)
+    write: list[Path] = Field(default_factory=list)
+    mode: Literal["enforce", "off"] = "enforce"
 
 
 class MyrmidonConfig(BaseModel):

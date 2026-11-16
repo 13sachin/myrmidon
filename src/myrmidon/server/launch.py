@@ -144,9 +144,10 @@ def _user_scope_wired(desc: ClientDescriptor) -> bool:
 
 def launch(directory: Path | None = None, *, model: str = "", continue_: bool = False,
            resume: str = "", prompt: str = "", client: str = "",
-           exec_fn=None, server_fn=None) -> list[str]:
+           exec_fn=None, server_fn=None, confine_fn=None) -> list[str]:
     """Ensure the project, start the session's tool server outside the client
-    (``start_server``; its socket named to the client's bridge in ``MYRMIDON_SOCKET``), then
+    (``start_server``; its socket named to the client's bridge in ``MYRMIDON_SOCKET``),
+    confine this process under ``[sandbox] mode = "enforce"`` (``confine_session``), then
     become the client. Returns the argv when ``exec_fn`` does not replace the process
     (tests).
 
@@ -177,10 +178,21 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
         raise LaunchError(f"{desc.display} has no myrmidon extension in its user config — "
                           f"run `myrmidon mcp install --client {key}` first.")
     changed = ensure_project(cwd, key)
-    os.environ[SOCKET_ENV] = str((server_fn or start_server)(cwd, desc))
+    import uuid
+
+    from myrmidon.config import MyrmidonConfig
+
+    os.chdir(cwd)  # the project's own config is found from here, as the client finds it
+    mode = MyrmidonConfig.load().sandbox.mode
+    session = uuid.uuid4().hex[:12]
+    socket = (server_fn or start_server)(cwd, desc, session, mode)
+    os.environ[SOCKET_ENV] = str(socket)
+    lines = startup_lines(cwd, changed, str(socket), mode)  # read before the confinement
+    if mode == "enforce":
+        (confine_fn or confine_session)(cwd, desc, binary, Path(socket).parent)
     if exec_fn is None:
         exec_fn = _exec
-    exec_fn(binary, argv, cwd, changed)
+    exec_fn(binary, argv, cwd, lines)
     return argv
 
 
@@ -217,20 +229,21 @@ def session_socket(session: str) -> Path:
     return path
 
 
-def start_server(cwd: Path, desc: ClientDescriptor, session: str = "") -> Path:
+def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str = "off") -> Path:
     """Start the session's server outside the client, in its own process group, and
     return its socket once bound. The server ends when the process that started it (the
-    launcher, which becomes the client) has exited; its log is beside the socket."""
+    launcher, which becomes the client) has exited; its log is beside the socket. It records
+    the session, its sandbox and its client in each study the session reaches."""
     import subprocess
     import time
-    import uuid
 
     from myrmidon.server.install import server_command
 
-    path = session_socket(session or uuid.uuid4().hex[:12])
+    path = session_socket(session)
     command, args = server_command()
     log = (path.parent / "server.log").open("ab")
-    proc = subprocess.Popen([command, *args, "--socket", str(path), *desc.server_args],
+    proc = subprocess.Popen([command, *args, "--socket", str(path), "--session", session,
+                             "--sandbox", sandbox, "--client", desc.key, *desc.server_args],
                             cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=log, start_new_session=True)
     log.close()
@@ -243,6 +256,101 @@ def start_server(cwd: Path, desc: ClientDescriptor, session: str = "") -> Path:
                               f"{path.parent / 'server.log'})")
         time.sleep(0.05)
     return path
+
+
+def _python_reads() -> tuple[Path, ...]:
+    """What the bridge's interpreter reads: itself, its shared libraries and its standard
+    library, not the packages installed beside it (an install of the harness among them)."""
+    import sys
+    import sysconfig
+
+    exe = Path(sys.executable).resolve()
+    stdlib = Path(sysconfig.get_paths()["stdlib"]).resolve()
+    libdir = stdlib.parent
+    return (exe, *(p for p in libdir.iterdir() if p != stdlib),
+            *(p for p in stdlib.iterdir() if p.name != "site-packages"))
+
+
+def _endpoint_ports() -> tuple[int, ...]:
+    """The TCP ports of the configured model endpoints, which the client reaches directly."""
+    from urllib.parse import urlsplit
+
+    from myrmidon.endpoints import load_endpoints
+
+    try:
+        bases = [urlsplit(ep.api_base) for ep in load_endpoints().values()]
+    except (OSError, ValueError):
+        return ()
+    return tuple(sorted({b.port or (443 if b.scheme == "https" else 80) for b in bases}))
+
+
+def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
+    """A session copy of the client's own state directory, its withheld files left out, and
+    the variable that points the client at it."""
+    if not (desc.state_env and desc.state_dir):
+        return {}
+    source = desc.state_dir(Path(os.environ.get("HOME") or Path.home()))
+    copy = runtime / "client"
+    copy.mkdir(mode=0o700, exist_ok=True)
+    if source.is_dir():
+        for item in source.iterdir():
+            if item.is_file() and item.name not in desc.state_withheld:
+                shutil.copy2(item, copy / item.name)
+    return {desc.state_env: str(copy)}
+
+
+def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path):
+    """What the confined client may reach: the system, its own install, the bridge's
+    interpreter and file, the project directory, the project's studies (read, and each
+    study's ``workspace/`` written), the session's temporary and client directories, the
+    person's ``[sandbox]`` roots, and the model endpoints' ports with name resolution."""
+    import myrmidon
+    from myrmidon.config import MyrmidonConfig
+    from myrmidon.core.workspace import META_FILENAME, Workspace, of_project
+    from myrmidon.execution.access import SessionPolicy
+    from myrmidon.execution.sandbox import SYSTEM, Allowlist
+    from myrmidon.server.install import bridge_path
+
+    config = MyrmidonConfig.load()
+    root = Path(config.studies_root).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    temp = runtime / "tmp"
+    temp.mkdir(mode=0o700, exist_ok=True)
+    listed = (tuple(Path(p).expanduser().resolve() for p in config.sandbox.read),
+              tuple(Path(p).expanduser().resolve() for p in config.sandbox.write))
+    found = [p for p in sorted(root.iterdir()) if (p / META_FILENAME).is_file()]
+    own = [p for p in found if of_project(p, str(cwd))]
+    installed = shutil.which(desc.binary or "")
+    allow = SYSTEM | Allowlist(
+        # the client's install (the prefix its binary on PATH is in), and the binary itself
+        read=(*([Path(installed).parent.parent] if installed else []), Path(binary),
+              *_python_reads(), bridge_path(), cwd, *listed[0],
+              *(Path(myrmidon.__file__).parent / f for f in desc.loads),
+              # the root itself when it is this project's alone, so a study made in the session
+              # is read too
+              *([root] if len(own) == len(found) else [])),
+        write=(temp, runtime / "client", *listed[1]),
+        lock=tuple(cwd / d for d in desc.lock_dirs),
+        tcp=(*_endpoint_ports(), 53), udp=True)
+    for study in own:
+        Workspace.open(study).workspace_dir  # noqa: B018 — made before the kernel grants it
+        allow |= SessionPolicy(study=study.resolve(), project=cwd, studies=root,
+                               read=listed[0], write=listed[1], temp=temp).allowlist()
+    return allow
+
+
+def confine_session(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path) -> None:
+    """Confine this process, about to become the client, to ``session_allowlist``; set the
+    client's temporary directory and state copy. A kernel that cannot is a refusal that
+    names what it lacks."""
+    from myrmidon.execution.sandbox import SandboxUnavailable, confine
+
+    os.environ.update(TMPDIR=str(runtime / "tmp"), **_client_state(desc, runtime))
+    allow = session_allowlist(cwd, desc, binary, runtime)
+    try:
+        confine(allow)
+    except SandboxUnavailable as exc:
+        raise LaunchError(str(exc)) from None
 
 
 def destination(project: Path | None = None) -> str:
@@ -301,18 +409,29 @@ def status_lines(cwd: Path) -> list[str]:
     return lines
 
 
-def _exec(binary: str, argv: list[str], cwd: Path, changed: list[tuple[str, str]]) -> None:
-    import typer
-
+def startup_lines(cwd: Path, changed: list[tuple[str, str]], socket: str,
+                  mode: str) -> list[str]:
+    """What the launcher says before the client takes the terminal: what it changed in the
+    project, where studies go, where the server listens, the sandbox, the study's state."""
+    lines = []
     for path, what in changed:
         try:
             shown = Path(path).relative_to(cwd)
         except ValueError:
             shown = Path(path)
-        typer.echo(f"  {what:10s} {shown}")
-    typer.echo(destination())
-    typer.echo(f"  server      outside the client, on {os.environ.get(SOCKET_ENV, '')}")
-    for line in status_lines(cwd):
+        lines.append(f"  {what:10s} {shown}")
+    lines += [destination(), f"  server      outside the client, on {socket}",
+              "  sandbox     enforce: the client reads and writes only what the session "
+              "allows ([sandbox] in the machine config)" if mode == "enforce" else
+              "  sandbox     OFF: the client runs unconfined ([sandbox] mode = \"off\"), "
+              "recorded in the ledger"]
+    return lines + status_lines(cwd)
+
+
+def _exec(binary: str, argv: list[str], cwd: Path, lines: list[str]) -> None:
+    import typer
+
+    for line in lines:
         typer.echo(line)
     os.chdir(cwd)
     os.execv(binary, argv)

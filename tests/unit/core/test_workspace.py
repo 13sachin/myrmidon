@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.provenance import ProvenanceEvent, ProvenanceLedger, shquote
+from myrmidon.core.workspace import WORKSPACE_DIRNAME, Workspace
 
 
 def test_ledger_roundtrip(tmp_path):
@@ -44,7 +45,6 @@ RESOLVES = [
 @pytest.mark.parametrize("named,resolves", RESOLVES)
 def test_a_path_resolves_in_the_study_its_project_and_the_projects_studies(tmp_path, named,
                                                                            resolves):
-    from myrmidon.core.workspace import Workspace
 
     project, studies = tmp_path / "project", tmp_path / "studies"
     (project / "box").mkdir(parents=True)
@@ -57,3 +57,8 @@ def test_a_path_resolves_in_the_study_its_project_and_the_projects_studies(tmp_p
         (made.stage("npt") / "confout.gro").write_text("x")
     fill = {"study": ws.root, "project": project, "studies": studies.resolve()}
     assert ws.resolve(named) == Path(resolves.format(**fill))
+
+
+def test_a_study_has_a_workspace_directory(tmp_path):
+    ws = Workspace.create(tmp_path / "s1", "s1")
+    assert (ws.root / WORKSPACE_DIRNAME).is_dir()

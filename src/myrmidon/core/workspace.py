@@ -16,6 +16,9 @@ META_FILENAME = "myrmidon.workspace.json"
 #: is one current format.
 FORMAT = 2
 STATE_DIRNAME = ".myrmidon"  # job store, run scratch, `run` transcripts — not study artifacts
+#: the one directory of a study a session writes with its own tools (scripts, notes, scratch
+#: files); everything else in a study is written by the harness
+WORKSPACE_DIRNAME = "workspace"
 #: a stage directory: its number (two digits at least, more from the 100th on) and name
 STAGE_RE = re.compile(r"^(\d{2,})_(.+)$")
 
@@ -42,6 +45,7 @@ class Workspace:
             raise WorkspaceError(f"workspace already exists at {root}")
         root.mkdir(parents=True, exist_ok=True)
         (root / STATE_DIRNAME).mkdir(exist_ok=True)
+        (root / WORKSPACE_DIRNAME).mkdir(exist_ok=True)
         meta = {
             "format": FORMAT,
             "name": name,
@@ -104,6 +108,13 @@ class Workspace:
             if len(found) == 1:
                 return found[0]
         return here
+
+    @property
+    def workspace_dir(self) -> Path:
+        """The study's ``workspace/``, made when a study made before it had one is opened."""
+        d = self.root / WORKSPACE_DIRNAME
+        d.mkdir(exist_ok=True)
+        return d
 
     @property
     def state_dir(self) -> Path:

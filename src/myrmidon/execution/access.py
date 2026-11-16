@@ -6,7 +6,8 @@
               read             the study · the project directory · the other studies made
                                from that project (one studies root serves every project on
                                the machine) · the `[sandbox] read` roots the person lists
-              write_workspace  the study, its records excepted
+              write_workspace  the study's `workspace/` · the session's temporary directory ·
+                               the `[sandbox] write` roots the person lists
               execute          a script in the study or the project directory
             a hidden path (a part starting with '.') under the project directory, another
             study or a listed root is outside: a home directory as a project holds secrets
@@ -15,7 +16,9 @@
                        allowed, and the config key the person sets to widen them
 
 The file tools, the engines' inputs and the scripts call it and hold no rule of their own.
-A refusal never carries a byte of the file it refused.
+A refusal never carries a byte of the file it refused. The same roots are what the kernel
+holds a confined process to (``allowlist``, execution/sandbox.py), so the server's rule and
+the kernel's cannot disagree.
 """
 
 from __future__ import annotations
@@ -26,26 +29,27 @@ from typing import Literal
 
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
-from myrmidon.core.workspace import META_FILENAME, of_project
+from myrmidon.core.workspace import META_FILENAME, WORKSPACE_DIRNAME, of_project
+from myrmidon.execution.sandbox import Allowlist
 
 Operation = Literal["read", "write_workspace", "execute"]
-
-#: the study's own records, written by the harness alone
-RECORDS = ("myrmidon.ledger.jsonl", "myrmidon.workspace.json")
 
 
 @dataclass(frozen=True)
 class SessionPolicy:
     """The roots a session reaches: its study, the project directory the study was made
-    from, the project's other studies under the studies root, and the directories the person
-    listed to read. ``home`` is the study whose project's studies count as its own (the
-    study itself, or the one a scratch study was made within)."""
+    from, the project's other studies under the studies root, the directories the person
+    listed to read and to write, and the session's temporary directory. ``home`` is the
+    study whose project's studies count as its own (the study itself, or the one a scratch
+    study was made within)."""
 
     study: Path
     project: Path | None = None
     studies: Path | None = None
     read: tuple[Path, ...] = ()
     home: Path | None = None
+    write: tuple[Path, ...] = ()
+    temp: Path | None = None
 
     @classmethod
     def of(cls, ctx) -> SessionPolicy:
@@ -53,12 +57,20 @@ class SessionPolicy:
         if held is not None and held.study == ctx.workspace.root.resolve():
             return held  # set by the caller of a scratch study, for that study alone
         ws = ctx.workspace
-        listed = getattr(getattr(ctx.config, "sandbox", None), "read", None) or []
+        sandbox = getattr(ctx.config, "sandbox", None)
+
+        def listed(key: str) -> tuple[Path, ...]:
+            return tuple(Path(p).expanduser().resolve() for p in getattr(sandbox, key, None) or [])
+
         return cls(study=ws.root.resolve(),
                    project=Path(ws.origin).resolve() if ws.origin else None,
-                   studies=ws.root.resolve().parent,
-                   read=tuple(Path(p).expanduser().resolve() for p in listed),
-                   home=ws.root.resolve())
+                   studies=ws.root.resolve().parent, read=listed("read"),
+                   home=ws.root.resolve(), write=listed("write"))
+
+    @property
+    def workspace(self) -> Path:
+        """The study's ``workspace/``, the one part of it a session writes."""
+        return self.study / WORKSPACE_DIRNAME
 
     def beside(self, scratch: Path) -> SessionPolicy:
         """The policy of a scratch study made within this session (a protocol's trial): it
@@ -67,7 +79,7 @@ class SessionPolicy:
 
     def roots(self, operation: Operation) -> list[Path]:
         if operation == "write_workspace":
-            return [self.study]
+            return [self.workspace, *([self.temp] if self.temp else []), *self.write]
         own = [self.study, *([self.home] if self.home and self.home != self.study else [])]
         if operation == "execute":
             return [*own, *([self.project] if self.project else [])]
@@ -75,12 +87,26 @@ class SessionPolicy:
                 *([self.studies] if self.studies else []), *self.read]
 
 
+    def allowlist(self) -> Allowlist:
+        """The kernel's view of this policy: what a confined process of the session may read
+        and write. Read is the study, the project directory, the project's other studies and
+        the listed roots; write is ``roots("write_workspace")``. A hidden path under a read
+        root is the server's refusal alone: the kernel grants a directory whole."""
+        siblings = ([p for p in sorted(self.studies.iterdir())
+                     if p.resolve() != self.study and (p / META_FILENAME).is_file()
+                     and of_project(p, str(self.project or ""))]
+                    if self.studies is not None and self.studies.is_dir() else [])
+        own = [self.study, *([self.home] if self.home and self.home != self.study else [])]
+        return Allowlist(read=(*own, *([self.project] if self.project else []), *siblings,
+                               *self.read),
+                         write=tuple(self.roots("write_workspace")))
+
+
 def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:
-    if target.is_relative_to(policy.study):
-        rel = target.relative_to(policy.study).parts
-        return operation != "write_workspace" or not (rel and rel[0] in RECORDS)
     if operation == "write_workspace":
-        return False
+        return any(target.is_relative_to(root) for root in policy.roots(operation))
+    if target.is_relative_to(policy.study):
+        return True
     if policy.home is not None and target.is_relative_to(policy.home):
         return True  # the study a scratch study was made within
 
