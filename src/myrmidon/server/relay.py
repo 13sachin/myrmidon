@@ -215,7 +215,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not held:
             self._refuse(429, TOKEN_CEILING_REACHED, f"the session's token ceiling "
                          f"({ceiling.limit}) is reached: {ceiling.used} used, {ceiling.held} "
-                         "held by requests in flight. The person raises it")
+                         "held by requests in flight. The person raises it with /tokens N")
             return None, body
         data[key] = held - prompt
         if data.get("stream"):

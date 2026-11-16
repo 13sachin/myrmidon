@@ -11,7 +11,8 @@
  *   verb;
  * - the look before each user turn: where the study stands, as model context, and the
  *   study's one-line state in the footer;
- * - the views: /status, /plan, /inbox, /approve, /answer;
+ * - the views: /status, /plan, /inbox, /approve, /answer; and /tokens, the person's raise of
+ *   the session's token ceiling at the relay;
  * - the provider: every endpoint in endpoints.toml, registered at load at the session's
  *   relay, which holds the keys outside the sandbox; the client holds the session's token.
  *
@@ -515,6 +516,21 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       await show(ctx, ["answer", ...parts]);
+    },
+  });
+  pi.registerCommand("tokens", {
+    description: "raise this session's model-token ceiling, which the relay holds: /tokens N",
+    handler: async (args, ctx) => {
+      const limit = Number(args.trim());
+      if (!relay || !SECRET || !Number.isInteger(limit) || limit <= 0) {
+        ctx.ui.notify("usage: /tokens N, in a session `myrmidon` started (the relay's ceiling)", "warning");
+        return;
+      }
+      const answer = await fetch(`${relay.base}/_ceiling`, { method: "POST",
+        headers: { "Content-Type": "application/json", "X-Myrmidon-Person": SECRET },
+        body: JSON.stringify({ max_tokens: limit }) }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+      ctx.ui.notify(answer.max_tokens ? `the session's token ceiling is ${answer.max_tokens}`
+        : `the ceiling was not raised: ${JSON.stringify(answer).slice(0, 300)}`, answer.max_tokens ? "info" : "warning");
     },
   });
   pi.registerCommand("approve", {
