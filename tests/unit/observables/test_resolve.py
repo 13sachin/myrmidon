@@ -292,6 +292,13 @@ def test_a_time_statistic_of_a_profile_is_a_problem(observable, statistic, refus
     assert bool(_over({"duration_ps": 1}, statistics=[statistic], **observable)) is refused
 
 
+# (a profile's window, whether it is a problem): the frames from a time, or a closing part
+@pytest.mark.parametrize("window,refused", [({"last_ps": 0.5}, True), ({"from_ps": 0.5}, False)])
+def test_a_profiles_window_states_the_time_its_frames_start(window, refused):
+    assert bool(_over({"duration_ps": 1}, property="rmsf", target="ligand",
+                      window=window)) is refused
+
+
 # (a series' statistic, whether it is a problem): one no series gives, or one it does
 @pytest.mark.parametrize("statistic,refused", [("peak_height", True), ("drift", False)])
 def test_a_statistic_a_series_does_not_give_is_a_problem(statistic, refused):

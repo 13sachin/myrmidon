@@ -298,9 +298,9 @@ def asked_problems(definition, o: Observable, stage) -> list[str]:
                       else "a series over time")
                    + f": it has no {', '.join(lacking)}; it states "
                    + ", ".join(definition.statistics()))
-        if o.window is not None and o.window.from_ps is None:
-            out.append(f"{o.property} is a profile over the frames from a time: its window "
-                       "states from_ps")
+    if definition.kind == "profile" and o.window is not None and o.window.from_ps is None:
+        out.append(f"{o.property} is a profile over the frames from a time: its window "
+                   "states from_ps")
     reader = reader_of(o.property, stage)
     if (o.target and reader is not None and reader.of_region and stage is not None):
         region = [c for c in (stage.qm_region.components if stage.qm_region else [])
