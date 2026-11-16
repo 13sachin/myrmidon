@@ -207,23 +207,23 @@ def python_reads(executable: Path, site: bool = False) -> tuple[Path, ...]:
     return tuple(out)
 
 
-def script_writes(policy: SessionPolicy, paths: list[Path]) -> tuple[Path, ...]:
+def script_writes(policy: SessionPolicy, paths: list[Path], stage: Path) -> tuple[Path, ...]:
     """The directories a model-written script may write, as named (its working directory,
     the directories of its outputs and results, its temporary directory): each inside the
-    study and holding none of its records, or a ``write_workspace`` root. Any other is a
-    refusal naming it, before anything is made."""
+    stage this call makes, or a ``write_workspace`` root (the study's ``workspace/``, the
+    listed roots). An earlier stage's managed inputs and outputs, the study's records and
+    anything outside are a refusal naming the path, before anything is made."""
+    stage = stage.expanduser().resolve()
     out = []
     for path in paths:
         target = path.expanduser().resolve()
-        if not ((target.is_relative_to(policy.study) and holds_no_record(policy.study, target))
-                or _inside(policy, target, "write_workspace")):
+        if not (target.is_relative_to(stage) or _inside(policy, target, "write_workspace")):
             raise Refused([Precondition(
                 id="ACCESS_OUTSIDE_SESSION",
-                message=f"{path} is outside what a script of this session may write (a stage "
-                f"or workspace/ of {policy.study}, or "
-                f"{', '.join(str(r) for r in policy.roots('write_workspace'))})",
-                suggestion="name a cwd and outputs inside the study; the researcher lists other "
-                "directories to write under [sandbox] write",
+                message=f"{path} is outside what a script of this call may write: its own "
+                f"stage {stage}, or {', '.join(str(r) for r in policy.roots('write_workspace'))}",
+                suggestion="leave cwd unset (the call's stage) or name workspace/, and declare "
+                "outputs there; the researcher lists other directories under [sandbox] write",
                 needs=["cwd", "outputs"])])
         out.append(target)
     return tuple(dict.fromkeys(out))

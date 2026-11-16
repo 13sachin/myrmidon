@@ -190,38 +190,29 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
     mode = config.sandbox.mode
     session, secret = uuid.uuid4().hex[:12], secrets.token_urlsafe(32)
     keys = endpoint_keys()  # out of this environment before any child inherits it
-    socket = (server_fn or start_server)(cwd, desc, session, mode, secret)
-    os.environ[SOCKET_ENV] = str(socket)
-    os.environ[SERVER_FD_ENV] = str(connect(socket))
+    token = secrets.token_urlsafe(32)
+    socket = (server_fn or start_server)(cwd, desc, session, mode, secret, token)
+    os.environ.update({PORT_ENV: socket.read_text().strip(), TOKEN_ENV: token})
     relay = (relay_fn or start_relay)(Path(socket).parent, config.session.max_tokens, secret,
                                       keys)
     os.environ[RELAY_ENV] = json.dumps({k: relay[k] for k in ("base", "token", "endpoints")})
     person = hand_over(secret, Path(socket).parent)
     os.environ.update(person)
-    lines = startup_lines(cwd, changed, str(socket), mode)  # read before the confinement
+    lines = startup_lines(cwd, changed, f"127.0.0.1:{os.environ[PORT_ENV]}", mode)  # read
+    # before the confinement
     if mode == "enforce":
         (confine_fn or confine_session)(cwd, desc, binary, Path(socket).parent,
-                                        (relay["port"], int(person[PERSON_PORT_ENV])))
+                                        (relay["port"], int(person[PERSON_PORT_ENV]),
+                                         int(os.environ[PORT_ENV])))
     if exec_fn is None:
         exec_fn = _exec
     exec_fn(binary, argv, cwd, lines)
     return argv
 
 
-#: the environment variable that names the session's server socket to the bridge, and the
-#: one that hands it the connection the launcher made to it before confinement
-SOCKET_ENV, SERVER_FD_ENV = "MYRMIDON_SOCKET", "MYRMIDON_SERVER_FD"
-
-
-def connect(path: Path) -> int:
-    """A connection to the session's server, made before confinement (a confined process
-    makes no Unix-domain socket), inherited by the client and so by its bridge."""
-    import socket
-
-    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.connect(str(path))
-    conn.set_inheritable(True)
-    return conn.detach()
+#: the session's server, as the client's bridge reaches it: its loopback port and the token
+#: a connection says first
+PORT_ENV, TOKEN_ENV = "MYRMIDON_SERVER_PORT", "MYRMIDON_SERVER_TOKEN"
 
 
 def endpoint_keys() -> dict[str, str]:
@@ -281,31 +272,31 @@ def entry_server_args(cwd: Path, desc: ClientDescriptor) -> list[str] | None:
 
 
 def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str = "off",
-                 secret: str = "") -> Path:
+                 secret: str = "", token: str = "") -> Path:
     """Start the session's server outside the client, in its own process group, and
-    return its socket once bound. The server ends when the process that started it (the
-    launcher, which becomes the client) has exited; its log is beside the socket. It records
-    the session, its sandbox and its client in each study the session reaches, and takes the
-    person's acts on a loopback port (``person.port`` beside its socket) when given the
-    session's ``secret``
-    (on its stdin, never its command line)."""
+    return its port file once written: the server listens on a loopback port and serves the
+    connection that first says the session's ``token`` (both on its stdin, never its command
+    line). It ends when the process that started it (the launcher, which becomes the client)
+    has exited; its log is beside the port file. It records the session, its sandbox and its
+    client in each study the session reaches, and takes the person's acts on a loopback port
+    of their own (``person.port``) when given the session's ``secret``."""
     import subprocess
     import time
 
     from myrmidon.server.install import server_command
 
-    path = session_socket(session)
+    path = session_socket(session).with_name("server.port")
     command, args = server_command()
     named = entry_server_args(cwd, desc)
     log = (path.parent / "server.log").open("ab")
-    proc = subprocess.Popen([command, *args, "--socket", str(path), "--parent", str(os.getpid()),
-                             "--session", session,
+    proc = subprocess.Popen([command, *args, "--port-file", str(path),
+                             "--parent", str(os.getpid()), "--session", session,
                              "--sandbox", sandbox, "--client", desc.key,
                              *(["--person"] if secret else []),
                              *(desc.server_args if named is None else named)],
                             cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=log, start_new_session=True)
-    proc.stdin.write(f"{secret}\n".encode() if secret else b"")
+    proc.stdin.write("".join(f"{line}\n" for line in (secret, token) if line).encode())
     proc.stdin.close()
     log.close()
     deadline = time.monotonic() + SERVER_START_S
@@ -380,6 +371,10 @@ def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
         for item in source.iterdir():
             if item.is_file() and item.name not in desc.state_withheld:
                 shutil.copy2(item, copy / item.name)
+    for name in desc.state_writes:
+        written = copy / name
+        if not written.exists():
+            written.write_text("{}\n")
     return {desc.state_env: str(copy)}
 
 
@@ -396,7 +391,13 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     import myrmidon
     from myrmidon.config import MyrmidonConfig
     from myrmidon.core.workspace import META_FILENAME, Workspace, of_project
-    from myrmidon.execution.access import SessionPolicy, exposes, protected, python_reads
+    from myrmidon.execution.access import (
+        SessionPolicy,
+        exposes,
+        protected,
+        python_reads,
+        software_reads,
+    )
     from myrmidon.execution.sandbox import SYSTEM, Allowlist
     from myrmidon.server.install import bridge_path
 
@@ -431,7 +432,8 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
         # the client's install (the prefix its binary on PATH is in), and the binary itself
         read=(*([narrowest(Path(installed).parent.parent, Path(installed).parent)]
                 if installed else []), Path(binary),
-              *python_reads(Path(sys.executable)), bridge_path(), cwd, *listed[0],
+              *python_reads(Path(sys.executable)), *software_reads(), bridge_path(), cwd,
+              *listed[0],
               *(Path(myrmidon.__file__).parent / f for f in desc.loads),
               *([narrowest(startup.parent.parent, startup)] if startup else []),
               # the root itself when it is this project's alone, so a study made in the session
@@ -439,7 +441,8 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
               *([root] if len(own) == len(found) else [])),
         # the client's state copy: a lock made in it, its sessions written, its settings and
         # extensions not (code a client loads is not the model's to write)
-        write=(temp, state / "sessions", *listed[1], *([tty] if tty else [])),
+        write=(temp, state / "sessions", *(state / f for f in desc.state_writes), *listed[1],
+               *([tty] if tty else [])),
         lock=(*(cwd / d for d in desc.lock_dirs), state),
         tcp=ports)
     for study in own:
@@ -449,6 +452,13 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     return allow
 
 
+def client_environment(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
+    """What a confined client's environment sets: its temporary directory, its state copy,
+    and what its descriptor names (no compiled-code cache where the model writes)."""
+    return {"TMPDIR": str(runtime / "tmp"), **_client_state(desc, runtime),
+            **desc.confined_env}
+
+
 def confine_session(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path,
                     ports: tuple[int, ...]) -> None:
     """Confine this process, about to become the client, to ``session_allowlist``; set the
@@ -456,7 +466,7 @@ def confine_session(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Pat
     names what it lacks."""
     from myrmidon.execution.sandbox import SandboxUnavailable, confine
 
-    os.environ.update(TMPDIR=str(runtime / "tmp"), **_client_state(desc, runtime))
+    os.environ.update(client_environment(desc, runtime))
     allow = session_allowlist(cwd, desc, binary, runtime, ports)
     try:
         confine(allow)

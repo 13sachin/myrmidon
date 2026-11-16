@@ -56,11 +56,16 @@ class ClientDescriptor:
     state_env: str | None = None
     state_dir: Callable[[Path], Path] | None = None    # home -> where that state is by default
     state_withheld: tuple[str, ...] = ()               # files of it never copied in (keys)
+    #: files of that copy the client writes (made empty where withheld), each granted alone
+    state_writes: tuple[str, ...] = ()
     #: project directories the client makes a lock directory in, beside settings it reads
     lock_dirs: tuple[str, ...] = ()
     #: the harness's files the client itself loads (its extension), inside the package: a
     #: confined client reads these and no other file of the harness
     loads: tuple[str, ...] = ()
+    #: what a confined client's environment sets: no cache of compiled code where the model
+    #: writes (a compiled extension planted there would run in the client's own process)
+    confined_env: Mapping[str, str] = field(default_factory=dict)
     next_hint: str = ""            # what `init-project` prints last, true for this client
     #: tier-1 extras: (cwd, server_name, server: bool) -> [(path, what happened)]
 
@@ -182,8 +187,12 @@ register(ClientDescriptor(
     # set in the shells Pi's bash tool spawns: `myrmidon approve` refuses there
     nested_env="PI_CODING_AGENT",
     # Pi locks and writes its settings at start; its own providers' keys stay outside
-    state_env="PI_CODING_AGENT_DIR", state_dir=_pi_agent_dir, state_withheld=("auth.json",),
+    state_env="PI_CODING_AGENT_DIR", state_dir=_pi_agent_dir,
+    state_withheld=("auth.json", "models.json"),
+    state_writes=("auth.json", "models-store.json"),
     lock_dirs=(".pi",), loads=("clients/pi/extensions/myrmidon.ts",),
+    # Pi compiles its extensions with jiti, which caches them under $TMPDIR
+    confined_env={"JITI_FS_CACHE": "false"},
     next_hint=("Next: `myrmidon` here. The first time, trust the "
                "project's `.pi/` files when Pi asks (or start it with `pi --approve` for one "
                "run) — until you do, `.pi/mcp.json` is not read and the tools are absent. "

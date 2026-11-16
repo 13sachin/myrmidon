@@ -122,6 +122,7 @@ CONFINEMENT = [
     ("file_read", "equil/report.md", True),  # an earlier study of the project
     ("file_read", "theirs/report.md", False),  # another project's
     ("file_read", "equil/.myrmidon/session.txt", False),  # its state, not its files
+    ("file_read", "/proc/self/environ", False),  # the server's own process, its environment
     ("file_write", "notes.txt", True),
     ("file_write", "../outside.txt", False),
     ("file_write", "a/../../outside.txt", False),

@@ -103,3 +103,24 @@ def test_the_launchers_server_takes_the_options_the_projects_entry_names(tmp_pat
     entry = tmp_path / ".pi" / "mcp.json"
     entry.write_text(entry.read_text().replace('"--delivery-unit"', '"--mock", "--delivery-unit"'))
     assert "--mock" in entry_server_args(tmp_path, get("pi"))
+
+
+def test_a_loopback_session_is_served_to_the_connection_that_says_its_token(cli_env, tmp_path,
+                                                                            runtime):
+    port_file = runtime / "server.port"
+    server = subprocess.Popen([*SERVE, "--port-file", str(port_file)], cwd=tmp_path,
+                              stdin=subprocess.PIPE)
+    server.stdin.write(b"the-token\n")
+    server.stdin.close()
+    deadline = time.monotonic() + 60
+    while not port_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    port = int(port_file.read_text())
+    with socket.create_connection(("127.0.0.1", port)) as stranger:
+        stranger.sendall(b"a-guess\n")
+        refused = stranger.recv(10)
+    with socket.create_connection(("127.0.0.1", port)) as conn:
+        conn.sendall(b"the-token\n")
+        answer = _answer(conn.sendall, conn.makefile("rb"))
+    server.wait(30)
+    assert (refused, bool(answer["result"]["content"])) == (b"", True)

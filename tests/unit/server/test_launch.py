@@ -34,3 +34,9 @@ def test_a_project_holding_the_configuration_is_refused_by_name(cli_env, tmp_pat
     with pytest.raises(LaunchError) as refused:
         _grants(tmp_path, tmp_path / "runtime")
     assert str(tmp_path) in str(refused.value)
+
+
+def test_a_confined_client_keeps_no_compiled_code_where_the_model_writes(tmp_path):
+    from myrmidon.server.launch import client_environment
+
+    assert client_environment(get("pi"), tmp_path)["JITI_FS_CACHE"] == "false"

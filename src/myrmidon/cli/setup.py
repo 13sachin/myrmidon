@@ -45,6 +45,10 @@ def serve(
     sandbox: str = typer.Option('none', '--sandbox', help='the sandbox the session\'s client '
                                 'runs under (enforce, off; none: not started by the launcher)'),
     client: str = typer.Option('', '--client', help='the client the session runs'),
+    port_file: str = typer.Option(
+        '', '--port-file', help='serve on a loopback TCP port, written to this file, a '
+        'connection served once it has said the session\'s token (read from stdin after the '
+        'person\'s secret); ends with --parent'),
     person: bool = typer.Option(False, '--person', help='read the session\'s secret from the '
                                 'first line of stdin and take the person\'s acts on a loopback '
                                 'port, written to person.port beside --socket'),
@@ -87,18 +91,21 @@ def serve(
         Session,
         build_server,
         listen,
+        listen_loopback,
         run_harness,
         serve_person,
         serve_socket,
     )
 
     parent = parent_pid or os.getppid()
-    secret = sys.stdin.readline().strip() if person and socket else ''
+    where = Path(port_file or socket).parent if (port_file or socket) else None
+    secret = sys.stdin.readline().strip() if person and where else ''
+    token = sys.stdin.readline().strip() if port_file else ''
     try:
-        if secret:  # its port beside the socket before the socket, which the launcher waits on
-            serve_person(PersonChannel(secret, run_harness(Path.cwd())),
-                         Path(socket).parent / 'person.port')
-        listener = listen(Path(socket)) if socket else None
+        if secret:  # its port written before the server's, which the launcher waits on
+            serve_person(PersonChannel(secret, run_harness(Path.cwd())), where / 'person.port')
+        listener = (listen_loopback(Path(port_file)) if port_file
+                    else listen(Path(socket)) if socket else None)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc), param_hint='--socket') from None
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
@@ -108,8 +115,8 @@ def serve(
     if listener is None:
         server.run()
         return
-    serve_socket(server, listener, parent)
-    record.close(Path(socket).parent / "relay-usage.json")  # beside it, the relay's count
+    serve_socket(server, listener, parent, token, remove=Path(port_file or socket))
+    record.close(where / "relay-usage.json")  # beside it, the relay's count
 
 
 @app.command(rich_help_panel=PANEL_SETUP)

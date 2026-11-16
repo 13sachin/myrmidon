@@ -88,7 +88,9 @@ def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx, engine):
 def test_inputs_and_outputs_resolve_against_cwd_and_the_study_root_alike(ws_ctx, engine):
     """A script run inside a stage directory edits a file there: the input named relative
     to cwd and the output named relative to the study root are the same file, found either
-    way, and both are hashed under their study-relative path."""
+    way, and both are hashed under their study-relative path. Unconfined: a confined script
+    writes its own stage alone."""
+    ws_ctx.config.sandbox.mode = "off"
     ws = ws_ctx.workspace
     stage = ws.stage("select")
     (stage / "protein.pdb").write_text("ATOM      1  N   ALA A   1\n")

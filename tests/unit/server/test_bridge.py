@@ -58,3 +58,24 @@ def test_the_bridge_closes_the_descriptor_that_carries_the_persons_secret():
                             capture_output=True, text=True, timeout=20)
     os.close(read)
     assert str(read) not in bridge.stdout.split()
+
+
+def test_the_bridge_says_the_sessions_token_before_the_clients_bytes():
+    listener = socket.create_server(("127.0.0.1", 0))
+    heard = []
+
+    def server():
+        conn, _ = listener.accept()
+        with conn, conn.makefile("rb") as stream:
+            heard.extend([stream.readline(), stream.readline()])
+            conn.sendall(b"ok\n")
+
+    thread = threading.Thread(target=server)
+    thread.start()
+    bridge = _bridge(["/bin/false", "serve"], {
+        "MYRMIDON_SERVER_PORT": str(listener.getsockname()[1]),
+        "MYRMIDON_SERVER_TOKEN": "the-token"})
+    out, _ = bridge.communicate(b"from the client\n", timeout=20)
+    thread.join(5)
+    listener.close()
+    assert (heard, out) == ([b"the-token\n", b"from the client\n"], b"ok\n")

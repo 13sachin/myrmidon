@@ -198,31 +198,76 @@ def listen(path: Path) -> socket.socket:
     return listener
 
 
-def serve_socket(mcp: MCPServer, listener: socket.socket, parent: int,
-                 poll: float = 0.5) -> None:
-    """Serve the session's one client connection on ``listener``: the same session the
-    stdio transport serves, the connection being this process's stdin and stdout. One
-    session, one server: it returns when that connection ends, or, before one comes, when
-    ``parent``, the process that started the server (read before the bind it waited for),
-    has exited. The socket file goes with it."""
+def _end_with(parent: int, poll: float = 0.5) -> None:
+    """End the session's connection once ``parent`` has exited, though a process that
+    inherited the connection still holds it open."""
+    import time
+
+    while os.getppid() == parent:
+        time.sleep(poll)
+    with contextlib.suppress(OSError):
+        socket.socket(fileno=os.dup(0)).shutdown(socket.SHUT_RDWR)
+
+
+def listen_loopback(port_file: Path) -> socket.socket:
+    """The session's server on a loopback TCP port, written to ``port_file`` once bound (a
+    confined client makes no Unix-domain socket, and its client does not hand a connection
+    made for it to the bridge it starts); a connection is served only once it has said the
+    session's token."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    tmp = port_file.with_suffix(".tmp")
+    tmp.write_text(str(listener.getsockname()[1]))
+    os.replace(tmp, port_file)
+    return listener
+
+
+def _said_token(conn: socket.socket, token: str, limit: int = 256) -> bool:
+    """Whether a connection's first line, read a byte at a time so nothing after it is
+    taken, is the session's token."""
+    import hmac
+
+    conn.settimeout(10)
+    line = b""
+    try:
+        while not line.endswith(b"\n") and len(line) < limit:
+            byte = conn.recv(1)
+            if not byte:
+                return False
+            line += byte
+    except OSError:
+        return False
+    return hmac.compare_digest(line.strip(), token.encode())
+
+
+def serve_socket(mcp: MCPServer, listener: socket.socket, parent: int, token: str = "",
+                 remove: Path | None = None, poll: float = 0.5) -> None:
+    """Serve the session's one client connection on ``listener`` (one that says ``token``
+    first, when there is one): the same session the stdio transport serves, the connection
+    being this process's stdin and stdout. One session, one server: it returns when that
+    connection ends, or, before one comes, when ``parent``, the process that started the
+    server, has exited. ``remove`` (its socket or port file) goes with it."""
     listener.settimeout(poll)
-    path = listener.getsockname()
     try:
         while os.getppid() == parent:
             try:
                 conn, _ = listener.accept()
             except TimeoutError:
                 continue
+            if token and not _said_token(conn, token):
+                conn.close()
+                continue
             with conn:
                 conn.setblocking(True)
                 os.dup2(conn.fileno(), 0)
                 os.dup2(conn.fileno(), 1)
+            threading.Thread(target=_end_with, args=(parent,), daemon=True).start()
             mcp.run()
             return
     finally:
         listener.close()
-        with contextlib.suppress(OSError):
-            os.unlink(path)
+        if remove is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(remove)
 
 
 #: a request on the person's channel that does not carry the session's secret
@@ -329,11 +374,12 @@ def serve_person(channel: PersonChannel, port_file: Path) -> threading.Thread:
     os.replace(tmp, port_file)
 
     def answer(conn: socket.socket) -> None:
+        conn.settimeout(30)  # anyone on the host reaches the port; a silent one is let go
         with conn, conn.makefile("rwb") as stream:
             try:
                 request = json.loads(stream.readline() or b"{}")
-            except ValueError:
-                request = {}
+            except (ValueError, OSError):
+                return
             reply = channel.handle(request if isinstance(request, dict) else {})
             stream.write(json.dumps(reply).encode() + b"\n")
             stream.flush()

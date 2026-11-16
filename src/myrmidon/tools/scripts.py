@@ -211,29 +211,29 @@ def _enforced(ctx: ToolContext) -> bool:
 
 
 def _script_writes(ctx: ToolContext, params: ScriptRunParams, cwd: Path,
-                   temp: Path) -> tuple[Path, ...]:
+                   stage: Path, token: str) -> tuple[Path, ...]:
     """What a script may write: its working directory, the directories of its declared
-    outputs and results, and its temporary directory, each held to the session
-    (``execution/access.py::script_writes``)."""
+    outputs and results, and a temporary directory in its stage, each held to the call's
+    stage and the session's workspace (``execution/access.py::script_writes``)."""
     named = [*params.outputs, *([params.results] if params.results else [])]
     return script_writes(SessionPolicy.of(ctx),
-                         [cwd, temp, *((cwd / n).parent for n in named)])
+                         [cwd, stage / f".tmp-{token}", *((cwd / n).parent for n in named)],
+                         stage)
 
 
-def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, token: str) -> str:
+def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, stage: Path,
+                   token: str) -> str:
     """The allowlist a script runs confined to, written to the study's state directory: what
-    the session reads, the software it runs on, and as its only writable paths its working
-    directory, the directories of its declared outputs and results, and a temporary
-    directory of its own. No network."""
+    the session reads, the software it runs on, its process-shared memory, and as its only
+    writable paths those of ``_script_writes``. No network."""
     from myrmidon.execution.sandbox import SYSTEM, Allowlist
 
     ws = ctx.workspace
-    temp = ws.state_dir / f"tmp-{token}"
-    write = _script_writes(ctx, params, cwd, temp)
+    write = _script_writes(ctx, params, cwd, stage, token)
     for w in write:
         w.mkdir(parents=True, exist_ok=True)
     allow = SYSTEM | SessionPolicy.of(ctx).allowlist() | Allowlist(
-        read=software_reads(ctx.engines), write=write)
+        read=software_reads(ctx.engines), write=(*write, Path("/dev/shm")))
     path = ws.state_dir / f"sandbox-{token}.json"
     path.write_text(allow.to_json())
     return str(path)
@@ -320,13 +320,23 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
         from myrmidon.core.tool import Refused
         from myrmidon.execution import sandbox
 
-        stage = ctx.workspace.root / params.stage
+        ws = ctx.workspace
+        named = [s for s in ws.stages() if s.split("_", 1)[-1] == params.stage]
+        stage = ws.root / (named[0] if named else params.stage)  # not made by a check
         try:  # the stage this call makes stands for itself before it exists
             _script_writes(ctx, params, _resolve(ctx, params.cwd) if params.cwd else stage,
-                           ctx.workspace.root / ".myrmidon" / "tmp")
+                           stage, "gate")
         except Refused as refused:
-            return refused.findings, checked
+            warnings += refused.findings
         placement = _placement(ctx, params)
+        if params.ntasks > 1:
+            return [Precondition(
+                id="SCRIPT_TASKS_UNCONFINED",
+                message="a model-written script of several tasks needs the scheduler's "
+                "process sockets, which the sandbox refuses; it does not run unconfined",
+                suggestion="run it as one task (cpus_per_task for its threads), or run the "
+                "work as an engine stage",
+                needs=["ntasks"])], checked
         if not placement.in_session \
                 and ctx.config.sandbox.script_jobs == "refused":
             return [Precondition(
@@ -412,12 +422,12 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     spec = JobSpec(
         argv=argv,
         cwd=cwd,
-        env={**params.env, **({"TMPDIR": str(ws.state_dir / f"tmp-{token}")}
+        env={**params.env, **({"TMPDIR": str(stage / f".tmp-{token}")}
                               if _enforced(ctx) else {})},
         stdout=f"{script.stem}-{token}.out",
         stderr=f"{script.stem}-{token}.err",
         resources=script_resources(params),
-        sandbox=_script_policy(ctx, params, cwd, token) if _enforced(ctx) else None,
+        sandbox=_script_policy(ctx, params, cwd, stage, token) if _enforced(ctx) else None,
     )
     commit, dirty = git_state(ctx, script)
     inputs = [ArtifactRef.from_path(script, "script", root=ws.root)] + [
