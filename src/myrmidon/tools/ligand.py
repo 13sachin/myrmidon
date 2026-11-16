@@ -28,34 +28,44 @@ class LigandParams(BaseModel):
     preview: bool = Field(default=False, description=PREVIEW_HELP)
     structure: str = Field(description="the ligand's coordinates (.pdb or .mol2), one "
                            "molecule; one of structure_select's ligand files for a deposited one")
-    net_charge: int = Field(description="the ligand's net charge in its protonation state")
-    multiplicity: int = Field(default=1, ge=1, description="spin multiplicity (2S+1), passed "
-                              "to the charge calculation; 1 is a singlet")
+    net_charge: int = Field(description="chemical state: the net charge of the form taken; "
+                            "with the hydrogens of one of the candidate forms the selection "
+                            "states (LIGAND_STATE_FACTS), that form's charge")
+    multiplicity: int = Field(default=1, ge=1, description="chemical state: spin "
+                              "multiplicity (2S+1), passed to the charge calculation; 1 is a "
+                              "singlet")
     charge_keywords: str | None = Field(default=None, min_length=1,
-        description="sqm charge-program keywords as one string, passed through ACPYPE -k; "
-        "replaces its default keyword string, so include the settings the calculation needs")
+        description="force field and charges: sqm charge-program keywords as one string, "
+        "passed through ACPYPE -k; replaces its default keyword string, so include the "
+        "settings the calculation needs")
     hydrogens: Literal["present", "add_by_valence", "add_at_ph", "from_dictionary"] = Field(
-        description="'present': the structure carries every hydrogen; 'add_by_valence': "
-        "Open Babel completes every valence (each group neutral); 'add_at_ph': Open Babel "
-        "protonates for the pH given in ph; both take the dictionary's bond orders when its "
-        "atoms are the deposit's. 'from_dictionary': the dictionary's own hydrogens, its "
-        "reference form at its reference charge, for when that form is the one meant")
-    ph: float | None = Field(default=None, description="the pH, with add_at_ph")
-    atom_types: Literal["gaff2", "gaff"] = Field(description="the atom-type family")
+        description="chemical state: how hydrogens are placed; each mode but 'present' "
+        "gives one of the candidate forms LIGAND_STATE_FACTS states. 'from_dictionary': the "
+        "dictionary's own hydrogens, its reference form at its reference charge; "
+        "'add_by_valence': Open Babel completes every valence (each group neutral); "
+        "'add_at_ph': Open Babel's pH model at the pH given in ph (one rule set; the "
+        "selection states it at a reference pH); both take the dictionary's bond orders when "
+        "its atoms are the deposit's. 'present': the structure carries every hydrogen")
+    ph: float | None = Field(default=None, description="chemical state: the pH, with "
+                             "add_at_ph")
+    atom_types: Literal["gaff2", "gaff"] = Field(description="force field: the atom-type "
+                                                 "family")
     charge_method: Literal["bcc", "gas"] = Field(
-        description="'bcc': AM1-BCC, from an AM1 calculation with sqm; 'gas': Gasteiger")
+        description="force field and charges: 'bcc': AM1-BCC, from an AM1 calculation with "
+        "sqm; 'gas': Gasteiger")
     name: str | None = Field(
         default=None, max_length=5,
         description="the molecule and residue name in the topology (default: the "
         "structure's residue name)")
     restraint_fc: float = Field(
         default=1000.0, gt=0,
-        description="force constant of the heavy atoms' position restraints, kJ/mol/nm²")
+        description="force field: force constant of the heavy atoms' position restraints, "
+        "kJ/mol/nm²")
     basis: Basis | None = Field(
         default=None,
-        description="why this form (hydrogens and net charge): one sentence and what it rests "
-        "on (events or files of this study, sources as cited, the researcher's words); "
-        "recorded with the result and shown at approval")
+        description="chemical state: why this form (hydrogens and net charge): one sentence "
+        "and what it rests on (events or files of this study, sources as cited, the "
+        "researcher's words); recorded with the result and shown at approval")
 
     walltime_min: int | None = Field(
         default=None, ge=1,

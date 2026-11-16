@@ -197,28 +197,76 @@ def selection_state(source: Path) -> Reading[dict]:
     return _selection_record(source, "state")
 
 
+def _forms(state: dict) -> tuple[list[dict], float | None]:
+    """The distinct candidate forms a selection computed (each its hydrogens, charge and the
+    modes giving it) and the reference pH of its pH-model form."""
+    return ((state.get("difference") or {}).get("forms") or [],
+            (state.get("at_ph") or {}).get("ph"))
+
+
+def _form_said(form: dict, ph: float | None) -> str:
+    from myrmidon.knowledge.structures import mode_label
+
+    modes = ", ".join(mode_label(m, ph) for m in form.get("modes", []))
+    hydrogens = ("hydrogens not known before Open Babel runs" if form["hydrogens"] is None
+                 else f"{form['hydrogens']} hydrogens")
+    return f"{hydrogens} at charge {form['charge']:+d}" + (f" ({modes})" if modes else "")
+
+
 def basis_finding(source: Path, basis) -> Finding | None:
-    """No basis stated for the form prepared where the selection's facts show two forms of
-    the molecule (the dictionary's reference form and every valence filled differ): the
-    forms named, the call unchanged. None with a basis, or where the facts show one form or
-    none."""
+    """No basis stated for the form prepared where the selection's facts show more than one
+    form of the molecule across the modes it computed (the dictionary's reference form,
+    every valence filled, Open Babel's pH model at its reference pH): every form named, the
+    call unchanged. None with a basis, or where the facts show one form or none."""
     if basis is not None:
         return None
     reading = selection_state(source)
     if reading.unread:
         return reading.findings(str(sidecar_path(source.parent, source.name)))[0]
-    state = reading.value
-    difference = state.get("difference") or {}
-    if not difference.get("hydrogens") and not difference.get("charge"):
+    forms, ph = _forms(reading.value)
+    if len(forms) < 2:
         return None
-    ref, filled = state["dictionary"], state["by_valence"]
     return Finding(
         id="LIGAND_BASIS_NOT_STATED",
-        message=f"no basis is stated for the form prepared, where the selection shows two: "
-        f"the dictionary's reference form, {ref['hydrogens']} hydrogens at charge "
-        f"{int(ref['reference_charge']):+d}, and every valence filled, {filled['hydrogens']} "
-        f"hydrogens at charge {int(filled['charge']):+d}",
-        suggestion="state basis: why this form, and what it rests on; approval shows it")
+        message=f"no basis is stated for the form prepared, where the selection shows "
+        f"{len(forms)}: " + "; ".join(_form_said(f, ph) for f in forms),
+        suggestion="state basis: why this form, and what it rests on; approval shows it",
+        details={"forms": forms})
+
+
+def form_taken_finding(source: Path, params) -> Finding:
+    """The form a parametrisation takes (its hydrogens and net charge, and the modes of the
+    selection's candidate forms that give it) beside each candidate form it does not take.
+    A fact, with or without a basis: it names no form as preferred. A form no candidate
+    matches (hydrogens 'present', a charge of its own, a pH the selection did not compute)
+    is stated as such."""
+    reading = selection_state(source)
+    state = reading.value
+    forms, ph = _forms(state)
+    hydrogens = {
+        "present": hydrogen_count(source) if source.suffix.lower() == ".pdb" else None,
+        "from_dictionary": (state.get("dictionary") or {}).get("hydrogens"),
+        "add_by_valence": (state.get("by_valence") or {}).get("hydrogens"),
+        "add_at_ph": (state.get("at_ph") or {}).get("hydrogens")
+        if params.ph is not None and params.ph == ph else None}[params.hydrogens]
+    matched = next((f for f in forms if hydrogens is not None
+                    and (f["hydrogens"], f["charge"]) == (hydrogens, params.net_charge)), None)
+    taken = matched or {"hydrogens": hydrogens, "charge": params.net_charge, "modes": []}
+    not_taken = [f for f in forms if f is not matched]
+    if not forms:
+        rest = "no candidate forms were computed for this structure"
+    elif matched is None:
+        rest = "it matches no candidate form computed: " + "; ".join(
+            _form_said(f, ph) for f in forms)
+    elif not not_taken:
+        rest = "the only candidate form computed"
+    else:
+        rest = "not taken: " + "; ".join(_form_said(f, ph) for f in not_taken)
+    return Finding(
+        id="LIGAND_FORM_TAKEN",
+        message=f"taken: {_form_said(taken, ph)} by hydrogens '{params.hydrogens}'"
+        + (f" at pH {params.ph:g}" if params.ph is not None else "") + f"; {rest}",
+        details={"taken": taken, "matches": matched is not None, "not_taken": not_taken})
 
 
 def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
@@ -424,6 +472,9 @@ def formula_finding(source: Path, structure: Path, net_charge: int) -> Finding |
     z = nuclear_charge(structure)
     if z is not None:
         said.append(closed_shell(h, z, net_charge))
+    forms, ph = _forms(selection_state(source).value)
+    said += [f"the selection's form of these {h} hydrogens: {_form_said(f, ph)}"
+             for f in forms if f["hydrogens"] == h]
     source_url = (ccd.get("source") or {}).get("url")
     return Finding(
         id="LIGAND_FORMULA_DIFFERS_FROM_CCD",
@@ -486,6 +537,7 @@ def ligand_findings(ctx: ToolContext, params) -> list:
     if params.hydrogens != "from_dictionary":
         found += dictionary_entry(structure).findings(
             str(sidecar_path(structure.parent, structure.name)))
+    found.append(form_taken_finding(structure, params))
     placement = place(params.resources(), ctx.config.session)
     if not any(f.severity == "block" for f in found) and not placement.in_session:
         minutes, why = charge_walltime(ctx, params)
@@ -655,16 +707,24 @@ def parametrize_ligand(ctx: ToolContext, params):
     if params.charge_method == "bcc" and electrons is not None and (
             electrons < unpaired or (electrons - unpaired) % 2):
         h = hydrogen_count(structure)
+        forms, ph = _forms(selection_state(source).value)
+        mine = [f for f in forms if f["hydrogens"] == h]
         return refused(
             [Precondition(
                 id="LIGAND_ODD_ELECTRONS" if params.multiplicity == 1 else "LIGAND_SPIN_ELECTRONS",
                 message=f"{h} hydrogens and net charge {params.net_charge} leave "
                 f"{electrons} electrons, incompatible with multiplicity {params.multiplicity}",
                 means="electron count and multiplicity must permit nonnegative integer "
-                "populations of both spin states",
+                "populations of both spin states"
+                + "".join(f"; the selection's form of these {h} hydrogens: {_form_said(f, ph)}"
+                          for f in mine)
+                + "".join(f"; net charge {params.net_charge} is the form of "
+                          f"{_form_said(f, ph)}" for f in forms
+                          if f["charge"] == params.net_charge and f not in mine),
                 suggestion="state the net charge of the protonation the hydrogens give, or "
                 "another protonation and its multiplicity",
-                needs=["net_charge", "hydrogens", "multiplicity"]), *differs],
+                needs=["net_charge", "hydrogens", "multiplicity"],
+                details={"hydrogens": h, "forms": forms}), *differs],
             molecule=name, hydrogens=h, hydrogens_added=added,
             electrons=z - params.net_charge,
             summary=f"{name} with {h} hydrogens and net charge {params.net_charge} has "

@@ -407,12 +407,9 @@ def test_a_result_states_the_prepared_form_and_its_basis(ligand):
 
 
 def test_no_basis_where_two_forms_are_possible_is_an_advisory_finding(ligand):
-    """A selection that showed the reference form one proton above the filled valences."""
+    """A selection that showed the pH form one proton above the filled valences."""
     ctx, source = ligand
-    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"state": {
-        "dictionary": {"hydrogens": 13, "reference_charge": 1},
-        "by_valence": {"hydrogens": 12, "charge": 0},
-        "difference": {"hydrogens": 1, "charge": 1}}}))
+    _forms_beside(source, PROTONATED)
     made = parametrize_ligand(ctx, _params(ctx, source))
     assert (made.ok, [f.id for f in made.findings]) == (True, ["LIGAND_BASIS_NOT_STATED"])
 
@@ -545,3 +542,66 @@ def test_a_ph_form_whose_electron_count_differs_from_the_valence_form_is_unread(
     engine.then("obabel", writes={"-O": other})
     result = valence_form(ctx, path, {}, ph=7.4)
     assert (result.value, result.unread[0].section) == (None, "ph_form")
+
+
+def _forms_beside(source: Path, at_ph: dict) -> None:
+    """The selection's state beside the recorded ligand: the dictionary's reference form and
+    every valence filled at its twelve hydrogens and charge 0, and the pH form given."""
+    from myrmidon.knowledge.structures import compare_forms
+
+    dictionary = {"formula": "C9 H12 O", "hydrogens": 12, "reference_charge": 0}
+    valence = {"hydrogens": 12, "charge": 0, "by": "Open Babel -h"}
+    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"state": {
+        "dictionary": dictionary, "by_valence": valence, "at_ph": at_ph,
+        "difference": compare_forms(dictionary, valence, 10, at_ph)}}))
+
+
+#: a pH form one proton more than the filled valences, at charge +1
+PROTONATED = {"ph": 7.4, "hydrogens": 13, "charge": 1, "by": "Open Babel -p 7.4"}
+
+
+def test_no_basis_where_ph_form_differs_from_valence_is_an_advisory_finding(ligand):
+    from myrmidon.engines.gromacs.ligand import basis_finding
+
+    _, source = ligand
+    _forms_beside(source, PROTONATED)
+    found = basis_finding(source, None)
+    assert (found.id, found.severity, len(found.details["forms"])) == (
+        "LIGAND_BASIS_NOT_STATED", "info", 2)
+
+
+def test_odd_electrons_names_the_net_charge_of_the_ph_and_valence_forms(ligand, engine):
+    """Open Babel's pH form, one hydrogen more, parametrised at the filled form's charge."""
+    ctx, source = ligand
+    _forms_beside(source, PROTONATED)
+    filled = (LIGAND / "jz4_obabel_h.pdb").read_text()
+    extra = ("HETATM   23  H   JZ4 A 167      25.000 -23.000  -4.000  1.00  0.00"
+             "           H  \n")
+    engine.answer("obabel", writes={"-O": filled.replace("CONECT", extra + "CONECT", 1)})
+    made = parametrize_ligand(ctx, _params(ctx, source, hydrogens="add_at_ph", ph=7.4))
+    (odd,) = [f for f in made.findings if f.id == "LIGAND_ODD_ELECTRONS"]
+    assert [(f["hydrogens"], f["charge"], f["modes"]) for f in odd.details["forms"]] == [
+        (12, 0, ["from_dictionary", "add_by_valence"]), (13, 1, ["add_at_ph"])]
+
+
+def test_the_form_taken_is_stated_beside_the_candidates_not_taken_with_a_basis_given(ligand):
+    from myrmidon.core.evidence import Basis
+    from myrmidon.engines.gromacs.ligand import ligand_findings
+
+    ctx, source = ligand
+    _forms_beside(source, PROTONATED)
+    params = _params(ctx, source, basis=Basis(says="the form the researcher named"))
+    (taken,) = [f for f in ligand_findings(ctx, params) if f.id == "LIGAND_FORM_TAKEN"]
+    assert (taken.details["taken"]["modes"], taken.details["not_taken"]) == (
+        ["from_dictionary", "add_by_valence"],
+        [{"hydrogens": 13, "charge": 1, "modes": ["add_at_ph"]}])
+
+
+def test_a_form_matching_no_computed_candidate_is_stated_as_such(ligand):
+    from myrmidon.engines.gromacs.ligand import form_taken_finding
+
+    ctx, source = ligand
+    _forms_beside(source, PROTONATED)
+    found = form_taken_finding(source, _params(ctx, source, net_charge=1))
+    assert (found.details["matches"], found.details["taken"]) == (
+        False, {"hydrogens": 12, "charge": 1, "modes": []})
