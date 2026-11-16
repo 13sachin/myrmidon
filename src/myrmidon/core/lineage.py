@@ -753,8 +753,8 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
              resources: dict, backend: str, files: list[tuple[str, str, str]]):
     """(where, the value written there, what keeps it from being read) for each place a
     decision on ``target`` reads ``key``: this call's parameters (a tool target), its
-    booking (a backend target), the parameter files it runs on (an input set target, or
-    ``*`` for all of them)."""
+    booking (a backend target), the parameter files it runs on (an input set target, the
+    stage a file was written for, or ``*`` for all of them)."""
     from myrmidon.core import contracts
     from myrmidon.core.artifacts import sha256_cached
 
@@ -767,7 +767,8 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
         return
     for path, sha, kind in files:
         rendered = lin.rendered_from(path, sha)
-        named = target == "*" or target in (rendered, rendered.split("@")[0])
+        named = target == "*" or target in (rendered, rendered.split("@")[0],
+                                             lin.stage_of(path, sha))
         if not named:
             continue  # another set's; a file no set is known for is _unattributed's
         file = ws.resolve(path)

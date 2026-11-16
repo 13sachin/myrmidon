@@ -197,3 +197,25 @@ def test_the_report_states_how_far_each_stage_ran(traced):
     stages = {row["stage"]: row for row in traced["stages"]}
     assert (stages["nvt"]["reached"] == stages["nvt"]["target"],
             stages["nvt_again"]["reached"]) == (True, "failed")
+
+
+def test_a_stage_is_submitted_at_the_step_the_researcher_settled_for_it(ws_ctx, solvated):
+    """A step decided on the stage by name: written to the run input with the steps its
+    duration then takes, and held at the gate on the file written for that stage."""
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    written = REGISTRY.call("mandate_write", ws_ctx, {
+        "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
+        "system_files": [{"path": solvated["structure"], "kind": "structure"},
+                         {"path": solvated["topology"], "kind": "topology"}],
+        "stages": [{"name": "nvt", "kind": "dynamics", "ensemble": "NVT",
+                    "temperature_k": 300, "duration_ps": 10}],
+        "decisions_yours": [{"said": "1 fs steps", "target": "nvt", "keys": {"dt": 0.001}}]})
+    assert written.status == "ready", written.summary
+    sign(ws_ctx)
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt",
+                                                       "structure": solvated["structure"]})
+    mdp = dict(line.split(";")[0].split("=", 1) for line in ws_ctx.workspace.resolve(
+        prepared.files["mdp"]).read_text().splitlines() if "=" in line.split(";")[0])
+    mdp = {key.strip(): value.strip() for key, value in mdp.items()}
+    submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
+    assert (submitted.ok, float(mdp["dt"]), int(mdp["nsteps"])) == (True, 0.001, 10000)

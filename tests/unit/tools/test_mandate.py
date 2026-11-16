@@ -401,6 +401,22 @@ def test_a_decision_nothing_reads_is_refused(box, target, keys):
     assert (obs.ok, obs.error.code) == (False, "MANDATE_TARGET_UNREAD")
 
 
+#: one classical stage a decision can name
+NVT = [{"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        "duration_ps": 100}]
+
+
+def test_a_decision_on_a_key_its_stage_renders_is_written(box):
+    assert _box(box, hamiltonian={"mm": "amber"}, stages=NVT, decisions_yours=[
+        {"said": "1 fs steps", "target": "nvt", "keys": {"dt": 0.001}}]).ok
+
+
+def test_a_settlement_on_a_key_no_render_reads_is_refused(box):
+    obs = _box(box, hamiltonian={"mm": "amber"}, stages=NVT, decisions_yours=[
+        {"said": "x", "target": "nvt", "keys": {"&CPMD/TIMESTEP": 4}}])
+    assert (obs.ok, obs.error.code) == (False, "MANDATE_TARGET_UNREAD")
+
+
 def test_a_deliverables_parameter_its_tool_does_not_take_is_refused(box):
     refused = _box(box, deliverables=[{"name": "ligand RMSD", "tool": "observable_measure",
                                        "params": {"metric": "rmsd", "fit": "x"}}])

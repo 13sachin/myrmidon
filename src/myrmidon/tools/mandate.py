@@ -124,16 +124,17 @@ def _unknown_params(deliverables: list[mandates.Deliverable]) -> list[str]:
     return out
 
 
-def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
-                    ) -> list[Finding]:
-    """A decision whose target names no input set, no tool that books, no backend and is
+def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
+                    stages: list[mandates.Stage] | None = None) -> list[Finding]:
+    """A decision whose target names no input set, no stage of the method (read as the
+    templates the stage is told with), no tool that books, no backend and is
     not ``*``, or a key nothing on its target reads — the tool's or the booking's
     parameters, the engine keys of the set's engine, any of these for ``*`` — is checked
     against nothing at submission: the researcher would approve a lock that holds nothing."""
     from myrmidon.execution.backend import Resources
     from myrmidon.knowledge.catalog import engines, load
     from myrmidon.knowledge.inputsets import rendering_engine
-    from myrmidon.knowledge.stage import TemplateStore
+    from myrmidon.knowledge.stage import TemplateStore, templates_for
 
     booking = {spec.name: spec for spec in REGISTRY.specs() if books(spec)}
     backends = {"slurm", "local", str(getattr(ctx.config, "backend", ""))}
@@ -143,6 +144,12 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
     # set's are; one only extended (kinds: []) is never what a render cites
     sets |= {t.id: t for t in TemplateStore.default().all() if t.kinds and t.id not in sets}
     known |= set(sets)
+    # a stage of the method stands for the templates it is told with
+    told = {stage.name: [t.id for t in templates_for(stage.model_dump(mode="json"),
+                                                     TemplateStore.default())
+                         if not t.auxiliary]
+            for stage in stages or [] if stage.name not in known}
+    known |= set(told)
     catalogs = {}
     for engine in engines():
         try:
@@ -154,6 +161,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
         return catalog.parse(key, written=True) is not None
 
     def read_on(target: str, key: str) -> bool:
+        if target in told:
+            return any(read_on(template, key) for template in told[target])
         if target in booking:
             return key in booking[target].params_model.model_fields
         if target in backends:
@@ -173,6 +182,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
 
     def readable(target: str) -> list[str]:
         """The keys a target reads, for the nearest-spelling suggestion."""
+        if target in told:
+            return [key for template in told[target] for key in readable(template)]
         if target in booking:
             return list(booking[target].params_model.model_fields)
         if target in backends:
@@ -188,8 +199,9 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision]
     for d in decisions:
         if d.target.split("@")[0] not in known:
             out.append(f"the decision \"{d.said}\" targets {d.target!r}, which no submission "
-                       "reads: name a template a stage is told with (not one only "
-                       "extended) or an input set id, a tool that books a job, the backend, "
+                       "reads: name a stage of the method, a template a stage is told with "
+                       "(not one only extended) or an input set id, a tool that books a job, "
+                       "the backend, "
                        "or *. A choice the system files, the ceiling or the approval already "
                        "hold keeps its words with no keys")
             continue
@@ -764,7 +776,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     if params.revise and approved and not params.reason.strip():
         return failed("MANDATE_REVISION_REASON_MISSING", "a revision says why",
                       "reason: why the approved mandate changes")
-    unread = _unread_targets(ctx, params.decisions_yours)
+    unread = _unread_targets(ctx, params.decisions_yours, params.stages)
     if unread:  # a lock that holds nothing is not put to the researcher as one
         return Observation(ok=False, summary="a decision binds nothing as written: "
                            + " ".join(f.message for f in unread), findings=unread,

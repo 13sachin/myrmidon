@@ -158,6 +158,64 @@ def test_an_override_is_written_and_held_to_the_locks_on_its_key(tmp_path, stage
         value, breaks)
 
 
+def _stepped(target: str, keys: dict, stage: dict, system: dict, engine: str):
+    """One stage compiled under a decision of the researcher's on its integration step."""
+    mandate = Mandate.model_validate({
+        "question": "q", "system": system, "method": {"stages": [stage]},
+        "decisions": {"yours": [{"said": "their step", "target": target, "keys": keys}]}})
+    templates = TemplateStore.builtin()
+    (template,) = templates_for(mandate.method.stages[0].model_dump(mode="json"), templates,
+                                engine)
+    return compile_stage(mandate, stage["name"], template, templates=templates,
+                         methods=methods_for(mandate, MethodStore.builtin()))
+
+
+NVT_100PS = {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+             "duration_ps": 100}
+
+
+# where the decision is held: on every parameter file, on the stage, on the stage's template
+@pytest.mark.parametrize("target", ["*", "nvt", "gromacs.dynamics"])
+def test_a_settled_timestep_renders_and_sets_the_steps_of_a_duration(target):
+    res = _stepped(target, {"dt": 0.001}, NVT_100PS, {"hamiltonian": {"mm": "amber"}}, "gromacs")
+    assert (res.values["dt"], res.values["nsteps"], res.origin["dt"]) == (
+        0.001, 100000, "mandate:their step")
+
+
+def test_a_locked_duration_is_held_at_the_steps_of_the_settled_step():
+    mandate = Mandate.model_validate({
+        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
+        "method": {"stages": [NVT_100PS]},
+        "decisions": {"yours": [{"said": "100 ps at 1 fs", "locks": {"nvt.duration_ps": 100},
+                                 "target": "nvt", "keys": {"dt": 0.001}}]}})
+    expected, _ = expected_keys(mandate, "nvt", "gromacs", templates=TemplateStore.builtin(),
+                                methods=methods_for(mandate, MethodStore.builtin()))
+    assert expected["nsteps"][0] == 100000
+
+
+def test_a_timestep_settled_for_another_stage_leaves_the_methods():
+    res = _stepped("production", {"dt": 0.001}, NVT_100PS, {"hamiltonian": {"mm": "amber"}},
+                   "gromacs")
+    assert (res.values["dt"], res.values["nsteps"]) == (0.002, 50000)
+
+
+def test_a_settled_timestep_of_a_coupled_stage_is_read_in_its_engines_unit():
+    """Four atomic units of time a step: 2 ps is the steps of that step."""
+    from myrmidon.knowledge.stage import effective_step_ps
+
+    stage = {**_qmmm_stage(), "steps": None, "duration_ps": 2.0}
+    mandate = Mandate.model_validate({
+        "question": "q", "system": QMMM, "method": {"stages": [stage]},
+        "decisions": {"yours": [{"said": "their step", "target": stage["name"],
+                                 "keys": {"&CPMD/TIMESTEP": 4}}]}})
+    templates = TemplateStore.builtin()
+    (template,) = templates_for(mandate.method.stages[0].model_dump(mode="json"), templates,
+                                "cpmd")
+    step, origin = effective_step_ps(mandate, mandate.method.stages[0], template,
+                                     methods_for(mandate, MethodStore.builtin()), templates)
+    assert (step, origin) == (4 * PS_PER["au"], "mandate:their step")
+
+
 QMMM = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                         "coupling": {"scheme": "mimic"}}}
 
@@ -537,15 +595,13 @@ def test_a_coupled_mandate_checks_the_system_box(shape, code):
 
 
 def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
-    from types import SimpleNamespace
-
     from myrmidon.knowledge import stage as pricing
     from myrmidon.knowledge.catalog import Catalog
 
     mandate = Mandate.model_validate({"question": "q", "system": QMMM,
                                       "method": {"stages": [_qmmm_stage(steps=1000)]}})
-    template = SimpleNamespace(engine="another", auxiliary=False,
-                               pricing={"throughput": "s_per_step"})
+    template = TemplateStore.builtin().get("cpmd.dynamics").model_copy(update={
+        "engine": "another", "pricing": {"throughput": "s_per_step"}})
     monkeypatch.setattr(pricing, "templates_for", lambda *args: [template])
     seen = []
 

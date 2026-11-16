@@ -401,6 +401,42 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
     return out
 
 
+def timestep_key(template: Template, templates: TemplateStore) -> tuple[str, str] | None:
+    """(the key a template writes the integration step under, the unit it writes it in): the
+    key it takes from the method's ``timestep_<unit>``, in the unit the template converts
+    to, else the method's. None for a template that writes no step."""
+    params, _ = flattened(template, templates)
+    for key, form in params.items():
+        if form.from_method and form.from_method.startswith("timestep_"):
+            unit = form.unit or form.from_method.removeprefix("timestep_")
+            if unit in PS_PER:
+                return key, unit
+    return None
+
+
+def effective_step_ps(mandate: Mandate, stage: Stage | dict, template: Template,
+                      methods: Methods, templates: TemplateStore
+                      ) -> tuple[float | None, str | None]:
+    """The integration step of a stage in ps, and where it comes from, in one order: a
+    settled choice on the key the stage's template writes the step under (a decision of the
+    researcher's, else a proposal, holding that key on every parameter file, on the stage
+    or on the template; read in the unit the template writes), else the method's step
+    (origin None). What a run's length in steps and its sampling interval are derived
+    from, so a settled step sets them too."""
+    view = stage.model_dump(mode="json") if isinstance(stage, Stage) else dict(stage)
+    found = timestep_key(template, templates)
+    if found is not None:
+        key, unit = found
+        on = ("*", view.get("name"), template.id)
+        for said, held in [*((d.said, d) for d in mandate.decisions.yours),
+                           *((p.what, p) for p in mandate.decisions.proposed)]:
+            value = held.keys.get(key)
+            if held.target.split("@")[0] in on and isinstance(value, int | float) \
+                    and not isinstance(value, bool) and value > 0:
+                return float(value) * PS_PER[unit], f"mandate:{said}"
+    return methods.step_ps(view.get("regime", "mm")), None
+
+
 def spin_multiplicity(stated: int | None) -> int:
     """The stated spin multiplicity, or the closed-shell default for rendering."""
     return stated if stated is not None else 1
@@ -568,7 +604,7 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         method_offsets[role] = len(sources)
         sources.extend(method.sources)
     facts = facts or {}
-    step = methods.step_ps(view.get("regime", "mm"))
+    step, settled = effective_step_ps(mandate, view, template, methods, templates)
     quantities = derived(view, mandate, step, facts)
     origin_of: dict[str, str] = {}
     if quantities["sampling_steps"] is None and (by_default := unstated_sampling(
@@ -667,6 +703,10 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
             key, value = f"{key} {value}", True
         place(key, value, origin, basis)
 
+    if settled is not None:
+        # the step a choice settled is the one written, in the unit the template writes
+        key, unit = timestep_key(template, templates)
+        place(key, step / PS_PER[unit], settled)
     # an override by the spelling the template writes its key in: one key, one line
     spelled = {_identity(catalog, k): k for k in [*params, *res.values]}
     for given, value in (overrides or {}).items():
@@ -842,7 +882,7 @@ def expected_keys(mandate: Mandate, stage_name: str | None, engine: str, *,
             for option in options:
                 res = compile_stage(mandate, option, template, templates=templates,
                                     methods=methods, facts=facts)
-                step = methods.step_ps(option.get("regime", "mm"))
+                step, _ = effective_step_ps(mandate, option, template, methods, templates)
                 for key, form in bound.items():
                     if key in res.unbuildable:
                         unresolved.append(f"{key} for \"{said}\": {res.unbuildable[key]}")
@@ -1032,7 +1072,8 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
     paces = [p for p in paces if p.engine == engine]
     _, billing = compute.billing()
     price = Price(stage=stage.name)
-    step_ps = methods.step_ps(stage.regime)
+    step_ps = (effective_step_ps(mandate, stage, priced_by, methods, templates)[0]
+               if priced_by is not None else methods.step_ps(stage.regime))
     steps = derived(view, mandate, step_ps)["steps"]
     if steps is None and stage.kind == "single_point":
         # from a cold start, several coupled steps' worth of wavefunction optimisation
