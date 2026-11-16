@@ -116,7 +116,7 @@ def _choice_texts() -> list[str]:
     from myrmidon.core.evidence import PreparedForm
     from myrmidon.core.mandate import derived_choice, proposal_lines
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.validation import ChoiceSettlement, ModelingChoice
+    from myrmidon.core.validation import NOBODY, ChoiceSettlement, ModelingChoice
     from myrmidon.engines.structure import contact_facts
     from myrmidon.knowledge.structures import candidate_states
 
@@ -139,6 +139,7 @@ def _choice_texts() -> list[str]:
         form = PreparedForm(molecule="LIG", hydrogens=5, net_charge=1, mode="x")
         for who in ({"by": "researcher", "said": "the cation"},
                     {"by": "model", "said": "you decide", "basis": "its contacts"},
+                    {"by": "model", "said": NOBODY, "basis": "its contacts"},
                     {"by": "method"}):
             event = ProvenanceEvent(tool="t", choices_settled=[ChoiceSettlement.by_harness(
                 choice_id=choice.id, chosen=choice.candidates[-1].key, **who)])

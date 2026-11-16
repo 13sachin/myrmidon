@@ -729,7 +729,7 @@ def test_a_choice_the_researcher_settled_is_recorded_with_their_words(painting):
 
 
 def test_an_unattended_call_settles_an_open_choice_as_delegated(painting):
-    from myrmidon.core.tool import NOBODY
+    from myrmidon.core.validation import NOBODY
 
     registry, ctx = painting
     ctx.unattended = True
@@ -798,6 +798,26 @@ def test_a_recorded_call_that_settled_a_choice_can_be_made_again_as_recorded(pai
     registry.call("paint", ctx, {"target": "a.txt", "state": "blue", "by": "researcher",
                                  "said": "blue"})
     assert registry.call("paint", ctx, dict(_last_event(ctx).params)).ok
+
+
+def test_a_file_outside_the_study_no_statement_is_about_waits_like_any_other(painting,
+                                                                              tmp_path):
+    registry, ctx = painting
+    (tmp_path / "elsewhere.txt").write_text("x")
+    waits = registry.call("paint", ctx, {"target": str(tmp_path / "elsewhere.txt"),
+                                         "shade": "red"})
+    assert waits.findings[0].id == "CHOICE_NOT_STATED"
+
+
+def test_a_state_the_researcher_settled_stands_when_the_call_is_made_again_unattended(
+        painting):
+    registry, ctx = painting
+    registry.call("paint", ctx, {"target": "a.txt", "state": "blue", "by": "researcher",
+                                 "said": "blue"})
+    recorded = dict(_last_event(ctx).params)
+    ctx.unattended = True
+    registry.call("paint", ctx, recorded)
+    assert _last_event(ctx).choices_settled[0].by == "researcher"
 
 
 def test_a_call_naming_no_file_of_the_study_is_left_to_the_tools_own_check(painting):

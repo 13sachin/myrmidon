@@ -287,4 +287,12 @@ def test_a_recorded_parametrisation_can_be_made_again_as_recorded(two_states):
 def test_a_structure_that_does_not_exist_is_refused_and_asks_the_researcher_nothing(
         parametrising):
     refused = _parametrise(parametrising, "nope.pdb", **NEUTRAL_BY_VALENCE)
-    assert (refused.failure, refused.error is not None) == ("gate_refused", True)
+    assert (refused.failure, refused.error.code) == ("gate_refused", "INPUT_MISSING_STRUCTURE")
+
+
+def test_a_state_that_is_no_key_is_refused_whatever_parameters_come_with_it(two_states,
+                                                                             engine):
+    ctx, structure = two_states
+    refused = _parametrise(ctx, structure, state="neutral", hydrogens="add_by_valence",
+                           net_charge=0)
+    assert (refused.error.code, engine.calls) == ("LIGAND_STATE_UNKNOWN", [])

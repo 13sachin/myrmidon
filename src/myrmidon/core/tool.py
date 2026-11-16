@@ -583,7 +583,7 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
     of the study no statement is about takes its state's own parameters with who decided
     it, and is recorded as not among the states computed. What is left to the tool's own
     check, which names what is wrong: a ``state`` that is no candidate's key, and a
-    parameter that names no file the study or its project holds."""
+    parameter that names no file."""
     contract = spec.contract
     if contract is None or not contract.realises or ctx.workspace is None:
         return params, [], None
@@ -599,23 +599,23 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         explicit = {f: getattr(params, f) for f in fields
                     if getattr(params, f, None) is not None}
         choice, prior, event = choice_met(ws, kind, str(value)) or (None, None, "")
-        if choice is None and not _held_file(ws, str(value)):
-            continue
+        if choice is None and not ws.resolve(str(value)).is_file():
+            continue  # it names no file: the tool's own check says so
         choice_id = choice.id if choice else f"{kind}:{ws.relpath(ws.resolve(str(value)))}"
         states = choice.candidates if choice else ()
         candidate = choice.candidate(params.state) if choice else None
         if choice is not None and params.state is not None and candidate is None:
             continue
-        if candidate is not None and explicit and explicit != {
-                f: v for f, v in candidate.realised_by.items() if f in fields}:
+        if candidate is not None and explicit and not _realises(candidate, explicit):
             raise Refused([Precondition(
                 id="CHOICE_STATE_CONFLICT",
                 message=f"{', '.join(explicit)} as given are not those of the state "
-                f"'{candidate.key}'", suggestion="name the state alone; or, for a state "
-                "that is not among those computed, its own parameters without state",
+                f"'{candidate.key}' as the study states it", suggestion="name the state "
+                "alone; or, for a state that is not among those computed, its own "
+                "parameters without state",
                 needs=["state", *explicit])])
         if candidate is None and explicit:  # a computed state, given by its parameters
-            candidate = next((c for c in states if c.realised_by == explicit), None)
+            candidate = next((c for c in states if _realises(c, explicit)), None)
         only = states[0] if len(states) == 1 and choice.complete else None
         if candidate is None and not explicit:
             candidate = only or (choice.candidate(prior.chosen) if prior else None)
@@ -629,19 +629,20 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
             pass
         elif candidate is not None and candidate is only and params.by is None:
             who = {"by": "method", "basis": "one state is possible for it"}
+        elif same and (params.by is None or ctx.unattended):
+            # the state an earlier call settled stands, whoever makes the call again
+            who = {"by": prior.by, "said": prior.said, "basis": prior.basis,
+                   "references": prior.references}
         elif ctx.unattended:
             who = {"by": "model", "said": NOBODY} if basis is not None else {}
         elif params.by == "researcher" and said:
             who = {"by": "researcher", "said": said}
         elif params.by == "model" and said and basis is not None:
             who = {"by": "model", "said": said}
-        elif same and params.by is None:
-            who = {"by": prior.by, "said": prior.said, "basis": prior.basis,
-                   "references": prior.references}
         if not who:
             return params, [], _waits(name, kind, choice, choice_id, str(value), params,
                                       unattended=ctx.unattended)
-        if basis is not None:
+        if basis is not None and "references" not in who:
             who |= {"basis": basis.says,
                     "references": [r.model_dump() for r in basis.references]}
         settled.append(ChoiceSettlement.by_harness(
@@ -651,11 +652,11 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
     return params, settled, None
 
 
-def _held_file(ws, value: str) -> bool:
-    """Whether a value names a file the study, or the project it was made from, holds."""
-    path = ws.resolve(value)
-    roots = [ws.root, *([Path(ws.origin)] if ws.origin else [])]
-    return path.is_file() and any(path.resolve().is_relative_to(r.resolve()) for r in roots)
+def _realises(candidate, explicit: dict) -> bool:
+    """Whether hand-given state parameters are the ones the statement realises a candidate
+    with."""
+    return explicit == {f: v for f, v in candidate.realised_by.items() if f in explicit
+                        or v is not None}
 
 
 def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: BaseModel,

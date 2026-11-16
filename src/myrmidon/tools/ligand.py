@@ -157,17 +157,20 @@ def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
 
 def _checks(ctx: ToolContext, params: LigandParams) -> list:
     """What stops the call before anything runs: a state that is none of those the study
-    states for the structure, named with them; else a basis citing what the study does not
-    hold, and what the engine that parametrises states."""
-    if params.hydrogens is None or params.net_charge is None:
-        met = choice_met(ctx.workspace, "ligand_state", params.structure)
-        states = met[0].candidates if met else ()
+    states for the structure, named with them, whatever else the call gives; else a basis
+    citing what the study does not hold, and what the engine that parametrises states."""
+    met = choice_met(ctx.workspace, "ligand_state", params.structure)
+    states = met[0].candidates if met else ()
+    named = params.state is not None and params.state.strip() not in {c.key for c in states}
+    if ctx.workspace.resolve(params.structure).is_file() and (
+            named or params.hydrogens is None or params.net_charge is None):
         return [Precondition(
             id="LIGAND_STATE_UNKNOWN",
             message=f"'{params.state}' is none of the states computed for {params.structure}: "
             + ("; ".join(f"'{c.key}' ({c.label})" for c in states) or "none are stated"),
-            suggestion="set state to one of these keys, exactly as written",
-            needs=["state"], details={"states": [c.key for c in states]})]
+            suggestion="set state to one of these keys, exactly as written" if states else
+            "leave state out and give the state's own hydrogens and net_charge, with by and "
+            "said", needs=["state"], details={"states": [c.key for c in states]})]
     engine = adapter_with("ligand_findings")
     return [*unresolved(params.basis, ctx.workspace),
             *(engine.ligand_findings(ctx, params) if engine is not None else [])]
