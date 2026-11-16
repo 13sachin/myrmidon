@@ -43,6 +43,9 @@ def serve(
     sandbox: str = typer.Option('none', '--sandbox', help='the sandbox the session\'s client '
                                 'runs under (enforce, off; none: not started by the launcher)'),
     client: str = typer.Option('', '--client', help='the client the session runs'),
+    person: bool = typer.Option(False, '--person', help='read the session\'s secret from the '
+                                'first line of stdin and take the person\'s acts on person.sock '
+                                'beside --socket'),
 ) -> None:
     """Run the MCP server on stdio, or on a Unix socket: every tool this machine's engines
     support. Sources config.env_script first, so the client that launches it need not have
@@ -74,13 +77,26 @@ def serve(
         typer.echo("OK: every engine found")
         return
     import os
+    import sys
     from pathlib import Path
 
-    from myrmidon.server.mcp_server import Session, build_server, listen, serve_socket
+    from myrmidon.server.mcp_server import (
+        PersonChannel,
+        Session,
+        build_server,
+        listen,
+        run_harness,
+        serve_person,
+        serve_socket,
+    )
 
     parent = os.getppid()
+    secret = sys.stdin.readline().strip() if person and socket else ''
     try:
         listener = listen(Path(socket)) if socket else None
+        if secret:
+            serve_person(PersonChannel(secret, run_harness(Path.cwd())),
+                         listen(Path(socket).parent / 'person.sock'))
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc), param_hint='--socket') from None
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)

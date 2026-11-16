@@ -15,7 +15,9 @@ import inspect
 import json
 import os
 import socket
+import threading
 import typing
+import uuid
 from pathlib import Path
 from typing import Annotated
 
@@ -195,7 +197,7 @@ def listen(path: Path) -> socket.socket:
         listener.bind(str(path))
     finally:
         os.umask(old)
-    listener.listen(1)
+    listener.listen(8)
     return listener
 
 
@@ -224,3 +226,121 @@ def serve_socket(mcp: MCPServer, listener: socket.socket, parent: int,
         listener.close()
         with contextlib.suppress(OSError):
             os.unlink(path)
+
+
+#: a request on the person's channel that does not carry the session's secret
+APPROVAL_NOT_PERSON = "APPROVAL_NOT_PERSON"
+#: an approval whose challenge was never issued, or was used already
+APPROVAL_CHALLENGE_UNKNOWN = "APPROVAL_CHALLENGE_UNKNOWN"
+#: an approval for a digest other than the one its challenge was issued with
+APPROVAL_DIGEST_NOT_SHOWN = "APPROVAL_DIGEST_NOT_SHOWN"
+#: the commands a view on the person's channel runs, as their first words
+VIEWS = (("statusline",), ("status",), ("plan", "show"), ("inbox",), ("answer",),
+         ("study", "open"))
+#: how the person's yes reached the harness, as the approval records it
+VIA = ("--via", "pi-extension")
+
+
+class PersonChannel:
+    """The person's acts in a session, on a socket of their own (``person.sock``), each
+    carrying the session's secret, which the launcher handed the client's extension on a
+    pipe it read once: a view of the study, an answer, and the approval. The approval is
+    bound to the digest the person was shown and to a challenge issued with that view and
+    used once. A request without the secret is refused (APPROVAL_NOT_PERSON): the model's
+    shell reaches the socket and holds no secret. ``run`` runs a harness command outside the
+    sandbox and returns (exit code, stdout, stderr)."""
+
+    def __init__(self, secret: str, run):
+        self.secret = secret
+        self.run = run
+        self.issued: dict[str, str] = {}
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _refused(code: str, message: str) -> dict:
+        return {"ok": False, "code": code, "message": message}
+
+    def handle(self, request: dict) -> dict:
+        import hmac
+
+        if not (self.secret and hmac.compare_digest(str(request.get("secret", "")),
+                                                    self.secret)):
+            return self._refused(APPROVAL_NOT_PERSON, "this channel takes the person's acts, "
+                                 "and the request does not carry the session's secret")
+        act = request.get("act")
+        if act == "view":
+            argv = [str(a) for a in request.get("argv", [])]
+            if not any(tuple(argv[:len(v)]) == v for v in VIEWS):
+                return self._refused("VIEW_UNKNOWN", f"not a view: {' '.join(argv)}")
+            return self._ran(argv)
+        if act == "approval":
+            found = self._ran(["approve", "--show", "--json", *VIA])
+            try:
+                digest = json.loads(found["stdout"])["digest"]
+            except (ValueError, KeyError, TypeError):
+                return found
+            challenge = uuid.uuid4().hex
+            with self.lock:
+                self.issued[challenge] = digest
+            return {**found, "challenge": challenge}
+        if act == "approve":
+            with self.lock:
+                shown = self.issued.pop(str(request.get("challenge", "")), None)
+            if shown is None:
+                return self._refused(APPROVAL_CHALLENGE_UNKNOWN, "this approval's challenge "
+                                     "was not issued with a view, or was used already")
+            if request.get("digest") != shown:
+                return self._refused(APPROVAL_DIGEST_NOT_SHOWN, "the approval names a digest "
+                                     "other than the one the person was shown")
+            return self._ran(["approve", "--study", str(request.get("study", "")), "--digest",
+                              shown, "--yes", *VIA, "--json"])
+        return self._refused("ACT_UNKNOWN", f"not an act of the person: {act!r}")
+
+    def _ran(self, argv: list[str]) -> dict:
+        code, out, err = self.run(argv)
+        return {"ok": code == 0, "status": code, "stdout": out, "stderr": err}
+
+
+def run_harness(project: Path):
+    """A runner for the person's channel: this install's CLI, in the project, outside the
+    sandbox."""
+    import subprocess
+
+    from myrmidon.server.install import server_command
+
+    command, args = server_command()
+    program = [command, *args[:args.index("serve")]] if "serve" in args else [command]
+
+    def run(argv: list[str]) -> tuple[int, str, str]:
+        out = subprocess.run([*program, *argv], cwd=project, capture_output=True, text=True,
+                             timeout=600, stdin=subprocess.DEVNULL)
+        return out.returncode, out.stdout, out.stderr
+
+    return run
+
+
+def serve_person(channel: PersonChannel, listener: socket.socket) -> threading.Thread:
+    """Answer the person's channel on ``listener``, one JSON request and answer per
+    connection, on a thread of its own for as long as the server lives."""
+
+    def answer(conn: socket.socket) -> None:
+        with conn, conn.makefile("rwb") as stream:
+            try:
+                request = json.loads(stream.readline() or b"{}")
+            except ValueError:
+                request = {}
+            reply = channel.handle(request if isinstance(request, dict) else {})
+            stream.write(json.dumps(reply).encode() + b"\n")
+            stream.flush()
+
+    def loop() -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=answer, args=(conn,), daemon=True).start()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+    return thread

@@ -5,8 +5,9 @@
  * person's, or the harness's own to check, happens here, in Pi's process:
  *
  * - the approval: when `mandate_write` returns a mandate that is ready, the person is asked
- *   in the chat, and their yes runs `myrmidon approve` as them; a shell spelling of the
- *   same act is blocked. Without a UI (`pi -p`) it fails closed and names the terminal
+ *   in the chat, and their yes goes to the session's server on the person's channel with
+ *   the session's secret, bound to the digest shown and a challenge used once; the model's
+ *   shell holds no secret. Without a UI (`pi -p`) it fails closed and names the terminal
  *   verb;
  * - the look before each user turn: where the study stands, as model context, and the
  *   study's one-line state in the footer;
@@ -14,33 +15,21 @@
  * - the provider: every endpoint in endpoints.toml, registered at load at the session's
  *   relay, which holds the keys outside the sandbox; the client holds the session's token.
  *
- * The extension holds no logic about mandates or findings: the CLI renders, the CLI
- * records, the server checks, and all run from the install named in `.pi/mcp.json`.
+ * The extension holds no logic about mandates or findings and runs no harness command: the
+ * session's server, outside the sandbox, renders, records and checks.
  */
 
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, mkdirSync, writeFileSync, linkSync, unlinkSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, existsSync, readFileSync, mkdirSync, writeFileSync, linkSync, unlinkSync, realpathSync } from "node:fs";
+import { createConnection } from "node:net";
 import { join, relative, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const SERVER = "myrmidon";
 const TOOL = (name: string) => `mcp__${SERVER}__${name}`;
 const MANDATE_TOOL = TOOL("mandate_write");
-/** A shell spelling of the approval, the person's act: `myrmidon approve` however the
- *  words are tokenised (a shell line, a list of words, `python -m myrmidon.cli`). Reading
- *  the ledger or the source is not the act and passes. */
-const SHELL_APPROVAL = /\bmyrmidon(?:\.cli)?\b[^\w\n]*\bapprove\b/;
-/** Pi's own process carries PI_CODING_AGENT too, so every call names its channel. */
-const VIA = ["--via", "pi-extension"];
 /** How often the footer may ask the harness for the study's state. */
 const STATUS_EVERY_MS = 10_000;
-
-interface ServerEntry {
-  command: string;
-  args: string[];
-}
 
 interface ApprovalView {
   study: string;
@@ -76,40 +65,49 @@ function relayView(): RelayView | undefined {
 
 // ---------------------------------------------------------------- the install
 
-function readServers(path: string): Record<string, ServerEntry> {
-  if (!existsSync(path)) return {};
+/** The session's secret, read once from the descriptor the launcher handed the client and
+ *  closed at once: it never enters the environment, a file, or a child of this process. */
+function personSecret(): string {
+  const fd = Number(process.env.MYRMIDON_PERSON_FD);
+  if (!Number.isInteger(fd) || fd < 3) return "";
   try {
-    const data = JSON.parse(readFileSync(path, "utf8"));
-    return (data && typeof data === "object" && data.mcpServers) || {};
+    return readFileSync(fd, "utf8").trim();
   } catch {
-    return {};
+    return "";
+  } finally {
+    try { closeSync(fd); } catch { /* read already, or never ours */ }
   }
 }
+const SECRET = personSecret();
 
-/** The server entry Pi starts for this project: project `.pi/mcp.json`, then the user's. */
-function serverEntry(cwd: string): ServerEntry | undefined {
-  const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-  for (const path of [join(cwd, ".pi", "mcp.json"), join(agentDir, "mcp.json")]) {
-    const entry = readServers(path)[SERVER];
-    if (entry && typeof entry.command === "string") {
-      return { command: entry.command, args: Array.isArray(entry.args) ? entry.args.map(String) : [] };
-    }
+interface Answer { ok: boolean; status?: number; stdout?: string; stderr?: string;
+  code?: string; message?: string; challenge?: string }
+
+/** One of the person's acts, on the person's channel the session's server holds outside the
+ *  sandbox (server/mcp_server.py PersonChannel): a view, the approval view, the approval. */
+function person(request: Record<string, unknown>, timeout = 600_000): Promise<Answer> {
+  const path = process.env.MYRMIDON_PERSON_SOCKET;
+  if (!path || !SECRET) {
+    return Promise.resolve({ ok: false, code: "NO_PERSON_CHANNEL",
+      message: "this session was not started by `myrmidon`: the person's channel is absent" });
   }
-  return undefined;
+  return new Promise((resolve) => {
+    let text = "";
+    const socket = createConnection(path, () => socket.write(JSON.stringify({ ...request, secret: SECRET }) + "\n"));
+    socket.setTimeout(timeout, () => socket.destroy(new Error("the harness did not answer")));
+    socket.on("data", (chunk) => { text += chunk.toString("utf8"); });
+    socket.on("end", () => {
+      try { resolve(JSON.parse(text)); } catch { resolve({ ok: false, message: text.slice(0, 2000) }); }
+    });
+    socket.on("error", (error) => resolve({ ok: false, code: "NO_PERSON_CHANNEL", message: String(error) }));
+  });
 }
 
-/** The myrmidon command line in the server's world: the program the server entry names,
- *  then the command. The entry names no study — the server finds the project from its
- *  working directory, and so does each command, run where the session is. */
-function cli(entry: ServerEntry, command: string[]): string[] {
-  const at = entry.args.indexOf("serve");
-  const program = at < 0 ? entry.args : entry.args.slice(0, at);
-  return [entry.command, ...program, ...command];
-}
-
-function run(argv: string[], cwd: string, timeout = 120_000): { status: number; stdout: string; stderr: string } {
-  const out = spawnSync(argv[0], argv.slice(1), { cwd, encoding: "utf8", timeout });
-  return { status: out.status ?? 1, stdout: out.stdout ?? "", stderr: out.stderr ?? "" };
+/** A view the person asked for: the harness's own rendering, run outside the sandbox. */
+async function view(argv: string[]): Promise<{ status: number; stdout: string; stderr: string }> {
+  const out = await person({ act: "view", argv });
+  return { status: out.ok ? 0 : (out.status ?? 1), stdout: out.stdout ?? "",
+    stderr: out.stderr ?? out.message ?? "" };
 }
 
 // ---------------------------------------------------------------- the approval
@@ -130,16 +128,15 @@ const TERMINAL_VERB =
 
 /** The approval, as a person gives it in the chat. Returns what the model is told. */
 async function approveInChat(pi: ExtensionAPI, ctx: ExtensionContext): Promise<{ reason: string; approved: boolean }> {
-  const entry = serverEntry(ctx.cwd);
-  if (!entry) {
-    return { approved: false, reason: `no ${SERVER} server entry found for this project; ${TERMINAL_VERB}` };
-  }
   if (!ctx.hasUI) {
     // print and JSON modes: nobody can be asked, so the gate fails closed
     return { approved: false, reason: `nobody is at the keyboard in this mode. ${TERMINAL_VERB}` };
   }
-  const approve = cli(entry, ["approve"]);
-  const shown = run([...approve, "--show", "--json", ...VIA], ctx.cwd);
+  const answer = await person({ act: "approval" });
+  if (answer.code === "NO_PERSON_CHANNEL") {
+    return { approved: false, reason: `${answer.message}; ${TERMINAL_VERB}` };
+  }
+  const shown = { status: answer.ok ? 0 : 1, stdout: answer.stdout ?? "", stderr: answer.stderr ?? answer.message ?? "" };
   if (shown.status !== 0) {
     // the view names what blocks it; that, not the view, is the line the researcher reads
     let blocks: string[] = [];
@@ -181,7 +178,10 @@ async function approveInChat(pi: ExtensionAPI, ctx: ExtensionContext): Promise<{
         "Ask what they would change, or end the turn.",
     };
   }
-  const done = run([...approve, "--study", view.study, "--digest", view.digest, "--yes", ...VIA, "--json"], ctx.cwd);
+  const recorded = await person({ act: "approve", study: view.study, digest: view.digest,
+    challenge: answer.challenge });
+  const done = { status: recorded.ok ? 0 : 1, stdout: recorded.stdout ?? "",
+    stderr: recorded.stderr ?? recorded.message ?? "" };
   if (done.status !== 0) {
     const why = (done.stdout + done.stderr).trim();
     return { approved: false, reason: `the approval was not recorded:\n${why}` };
@@ -319,19 +319,13 @@ export default function (pi: ExtensionAPI) {
     const now = Date.now();
     if (!force && now - statusAt < STATUS_EVERY_MS) return;
     statusAt = now;
-    const entry = serverEntry(ctx.cwd);
-    if (!entry) return;
-    const out = run(cli(entry, ["statusline"]), ctx.cwd, 20_000);
-    if (out.status === 0 && out.stdout.trim()) ctx.ui.setStatus(SERVER, out.stdout.trim());
+    void view(["statusline"]).then((out) => {
+      if (out.status === 0 && out.stdout.trim()) ctx.ui.setStatus(SERVER, out.stdout.trim());
+    });
   };
 
-  const show = (ctx: ExtensionContext, command: string[]) => {
-    const entry = serverEntry(ctx.cwd);
-    if (!entry) {
-      ctx.ui.notify(`no ${SERVER} server entry found for this project`, "error");
-      return;
-    }
-    const out = run(cli(entry, command), ctx.cwd);
+  const show = async (ctx: ExtensionContext, command: string[]) => {
+    const out = await view(command);
     const text = (out.stdout + (out.status === 0 ? "" : "\n" + out.stderr)).trim() || "(nothing)";
     pi.sendMessage({ customType: `${SERVER}.${command[0]}`, content: text, display: true });
   };
@@ -362,10 +356,8 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.messageType !== "user") return undefined;
-    const entry = serverEntry(ctx.cwd);
-    if (!entry) return undefined;
     // `study open`: what ended while nobody watched, what waits, where the study stands
-    const out = run(cli(entry, ["study", "open"]), ctx.cwd, 60_000);
+    const out = await view(["study", "open"]);
     let text = out.stdout.trim();
     if (!text) return undefined;
     const detail = text.split("\n").find((line) => line.startsWith("study_position: "));
@@ -432,16 +424,6 @@ export default function (pi: ExtensionAPI) {
       `${ids.length} finding IDs. ${ids.slice(0, 8).map((id) => id.slice(0, 100)).join(', ')}\n` + location;
     return { messages: [...event.messages, { role: 'user' as const,
       content: [{ type: 'text' as const, text }], timestamp: Date.now() }] };
-  });
-
-  // -- the gate
-  pi.on("tool_call", async (event) => {
-    if (event.toolName !== "bash") return undefined;
-    const command = String((event.input as { command?: unknown }).command ?? "");
-    if (SHELL_APPROVAL.test(command)) {
-      return { block: true, reason: `a shell command is not the researcher's yes. ${TERMINAL_VERB}` };
-    }
-    return undefined;
   });
 
   // -- the approval a ready mandate opens once the model has told the researcher the plan and
@@ -532,7 +514,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify("usage: /answer ID OPTION (the ids are in /inbox)", "warning");
         return;
       }
-      show(ctx, ["answer", ...parts]);
+      await show(ctx, ["answer", ...parts]);
     },
   });
   pi.registerCommand("approve", {

@@ -53,6 +53,10 @@ def main(argv: list[str]) -> int:
     if not argv:
         sys.stderr.write("usage: bridge.py <server command …>\n")
         return 2
+    held = os.environ.get("MYRMIDON_PERSON_FD", "")
+    if held.isdigit() and int(held) > 2:  # the person's secret is the extension's alone
+        with contextlib.suppress(OSError):
+            os.close(int(held))
     path = os.environ.get(ENV, "")
     if path and "serve" in argv:
         return join(path)

@@ -1,12 +1,30 @@
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import net from "node:net";
 import test from "node:test";
+
+// the person's channel the session's server holds: one fake socket for the file, answering
+// each test's views from that test's state; the secret on a descriptor read at load
+const personDir = mkdtempSync(join(tmpdir(), "person-"));
+const personSocket = join(personDir, "person.sock");
+let answerPerson = () => ({ ok: false });
+const personServer = net.createServer((conn) => {
+  let text = "";
+  conn.on("data", (chunk) => {
+    text += chunk;
+    if (text.includes("\n")) conn.end(JSON.stringify(answerPerson(JSON.parse(text))) + "\n");
+  });
+});
+await new Promise((resolve) => personServer.listen(personSocket, resolve));
+personServer.unref();
+writeFileSync(join(personDir, "secret"), "the-session-secret");
+process.env.MYRMIDON_PERSON_FD = String(fs.openSync(join(personDir, "secret"), "r"));
+process.env.MYRMIDON_PERSON_SOCKET = personSocket;
 
 async function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "study-client-"));
@@ -18,11 +36,11 @@ async function setup(t) {
   }));
   const calls = [];
   let state = `study: built\nparsed:\n  workspace  ${root}`;
-  t.mock.method(childProcess, "spawnSync", (_command, args) => {
-    calls.push(args);
-    return { status: 0, stdout: args.includes("open") ? state : "{}", stderr: "" };
-  });
-  syncBuiltinESMExports();
+  answerPerson = (request) => {
+    assert.equal(request.secret, "the-session-secret");
+    calls.push(request.argv);
+    return { ok: true, status: 0, stdout: request.argv.includes("open") ? state : "{}", stderr: "" };
+  };
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const { default: register } = await import("../../src/myrmidon/clients/pi/extensions/myrmidon.ts");
   const hooks = new Map();

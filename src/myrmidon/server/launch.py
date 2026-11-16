@@ -180,6 +180,7 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
         raise LaunchError(f"{desc.display} has no myrmidon extension in its user config — "
                           f"run `myrmidon mcp install --client {key}` first.")
     changed = ensure_project(cwd, key)
+    import secrets
     import uuid
 
     from myrmidon.config import MyrmidonConfig
@@ -187,11 +188,12 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
     os.chdir(cwd)  # the project's own config is found from here, as the client finds it
     config = MyrmidonConfig.load()
     mode = config.sandbox.mode
-    session = uuid.uuid4().hex[:12]
-    socket = (server_fn or start_server)(cwd, desc, session, mode)
+    session, secret = uuid.uuid4().hex[:12], secrets.token_urlsafe(32)
+    socket = (server_fn or start_server)(cwd, desc, session, mode, secret)
     os.environ[SOCKET_ENV] = str(socket)
-    relay = (relay_fn or start_relay)(Path(socket).parent, config.session.max_tokens)
+    relay = (relay_fn or start_relay)(Path(socket).parent, config.session.max_tokens, secret)
     os.environ[RELAY_ENV] = json.dumps({k: relay[k] for k in ("base", "token", "endpoints")})
+    os.environ.update(hand_over(secret, Path(socket).parent))
     lines = startup_lines(cwd, changed, str(socket), mode)  # read before the confinement
     if mode == "enforce":
         (confine_fn or confine_session)(cwd, desc, binary, Path(socket).parent, relay["port"])
@@ -234,11 +236,14 @@ def session_socket(session: str) -> Path:
     return path
 
 
-def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str = "off") -> Path:
+def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str = "off",
+                 secret: str = "") -> Path:
     """Start the session's server outside the client, in its own process group, and
     return its socket once bound. The server ends when the process that started it (the
     launcher, which becomes the client) has exited; its log is beside the socket. It records
-    the session, its sandbox and its client in each study the session reaches."""
+    the session, its sandbox and its client in each study the session reaches, and takes the
+    person's acts on ``person.sock`` beside its socket when given the session's ``secret``
+    (on its stdin, never its command line)."""
     import subprocess
     import time
 
@@ -248,9 +253,12 @@ def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str =
     command, args = server_command()
     log = (path.parent / "server.log").open("ab")
     proc = subprocess.Popen([command, *args, "--socket", str(path), "--session", session,
-                             "--sandbox", sandbox, "--client", desc.key, *desc.server_args],
-                            cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             "--sandbox", sandbox, "--client", desc.key,
+                             *(["--person"] if secret else []), *desc.server_args],
+                            cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=log, start_new_session=True)
+    proc.stdin.write(f"{secret}\n".encode() if secret else b"")
+    proc.stdin.close()
     log.close()
     deadline = time.monotonic() + SERVER_START_S
     while not path.exists():
@@ -281,17 +289,16 @@ def _python_reads() -> tuple[Path, ...]:
 RELAY_ENV = "MYRMIDON_RELAY"
 
 
-def start_relay(runtime: Path, max_tokens: int) -> dict:
+def start_relay(runtime: Path, max_tokens: int, person: str = "") -> dict:
     """Start the session's model relay outside the client (server/relay.py), handing it the
     session token and the person's secret on a pipe; return what the client is told: the
-    relay's address, the token and the endpoints' models. The person's secret is returned
-    for the person's channel alone and never enters the client's environment."""
+    relay's address, the token and the endpoints' models."""
     import json
     import secrets
     import subprocess
     import sys
 
-    token, person = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    token = secrets.token_urlsafe(32)
     proc = subprocess.Popen([sys.executable, "-m", "myrmidon.server.relay"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=(runtime / "relay.log").open("ab"),
@@ -304,7 +311,23 @@ def start_relay(runtime: Path, max_tokens: int) -> dict:
         raise LaunchError(f"the model relay did not start (its log: {runtime / 'relay.log'})")
     said = json.loads(line)
     return {"base": f"http://127.0.0.1:{said['port']}", "port": said["port"], "token": token,
-            "person": person, "endpoints": said["endpoints"]}
+            "endpoints": said["endpoints"]}
+
+
+#: the descriptor the client's extension reads the person's secret from, once; and the
+#: socket it takes the person's acts to
+PERSON_FD_ENV, PERSON_SOCKET_ENV = "MYRMIDON_PERSON_FD", "MYRMIDON_PERSON_SOCKET"
+
+
+def hand_over(secret: str, runtime: Path) -> dict[str, str]:
+    """The session's secret on a pipe the client inherits and its extension reads once and
+    closes: the environment names the descriptor and the person's socket, never the secret,
+    and no file holds it."""
+    read, write = os.pipe()
+    os.write(write, secret.encode())
+    os.close(write)
+    os.set_inheritable(read, True)
+    return {PERSON_FD_ENV: str(read), PERSON_SOCKET_ENV: str(runtime / "person.sock")}
 
 
 def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:

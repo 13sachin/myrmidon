@@ -2,6 +2,7 @@
 and values, a crash kept as a deviation, what the gate refuses, and the report reading the
 trace."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,39 @@ def approved(ws_ctx, solvated):
     system = {"structure": solvated["structure"]}
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", **system}).ok
     return system
+
+
+def test_an_approval_given_on_the_persons_channel_is_recorded_against_the_digest_shown(
+        ws_ctx, solvated, cli_env):
+    """The dialog's yes travels the person's channel with the session's secret; the harness's
+    own approve command records it, bound to the digest the view showed."""
+    from typer.testing import CliRunner
+
+    from myrmidon.cli import app
+    from myrmidon.core import mandate as mandates
+    from myrmidon.server.mcp_server import PersonChannel
+
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    stage = {"kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 5000}
+    written = REGISTRY.call("mandate_write", ws_ctx, {
+        "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
+        "system_files": [{"path": solvated["structure"], "kind": "structure"},
+                         {"path": solvated["topology"], "kind": "topology"}],
+        "stages": [{"name": "nvt", **stage}]})
+    assert written.status == "ready", written.summary
+    ws = ws_ctx.workspace
+
+    def harness(argv):
+        ran = CliRunner().invoke(app, [*argv[:1], "--study", str(ws.root), *argv[1:]]
+                                 if "--study" not in argv else argv)
+        return ran.exit_code, ran.output, ""
+
+    channel = PersonChannel("secret", harness)
+    shown = channel.handle({"secret": "secret", "act": "approval"})
+    digest = json.loads(shown["stdout"])["digest"]
+    done = channel.handle({"secret": "secret", "act": "approve", "study": str(ws.root),
+                           "digest": digest, "challenge": shown["challenge"]})
+    assert (done["ok"], [a.digest for a in mandates.approvals(ws)]) == (True, [digest])
 
 
 def _preview(ctx, **params):
