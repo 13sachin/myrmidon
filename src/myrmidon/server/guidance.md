@@ -9,6 +9,12 @@
    with any file tool. Write or change every study file, including scripts for
    `script_run`, through `file_write`: the ledger records the file as yours.
    The study's `STATUS.md` shows its recorded position, files, jobs and missing evidence.
+   The session runs in a sandbox: your own file tools and shell read the project and its
+   studies and write only a study's `workspace/` and `$TMPDIR`; scratch files go there. What
+   it refuses has a tool: a job (`sbatch`, `srun`) is booked with `stage_run` or
+   `script_run` under the mandate; a file outside the project is read once the researcher
+   lists its directory under `[sandbox] read`; the harness's source and the secrets are not
+   for reading. A refused command is the sandbox, not a fault to work around.
 3. Numbers come from observations. Never state a value no tool returned, nor estimate one
    an engine computes. Sources come from tools too: `knowledge_search` is the engines' own
    documentation for the installed version, `inputset_lookup` the methods, stage templates and

@@ -129,6 +129,30 @@ myrmidon report     # report.md: every value with the event and file it came fro
 A study is a directory plus its ledger, `myrmidon.ledger.jsonl`. Copy it anywhere;
 `myrmidon report` rebuilds the report from the ledger alone.
 
+### The sandbox
+
+`myrmidon` runs the agent's client inside a kernel sandbox (Landlock and seccomp, Linux):
+the client, its file tools and its shell read the system, the project directory and its
+studies, write only each study's `workspace/` and a temporary directory, and reach the
+network only through a local relay that holds your model keys and counts the session's
+tokens. Everything that books compute or changes a study's records goes through the
+harness's tools, which run outside the sandbox, so the agent cannot submit a job, edit the
+ledger or read your secrets from its shell. You widen it, never the agent, in
+`~/.config/myrmidon/config.toml`:
+
+```toml
+[sandbox]
+read = ["/data/shared-structures"]     # more directories the session may read
+write = ["/data/my-notes"]             # more it may write
+mode = "enforce"                       # "off" runs unconfined: said at start, recorded in the ledger
+
+[session]
+max_tokens = 20000000                  # the session's model tokens; /tokens N raises it
+```
+
+A kernel that cannot enforce the sandbox is a refusal to start that names what it lacks;
+`mode = "off"` is then your explicit choice.
+
 ## Next
 
 - **QM/MM and force matching**: [TUTORIAL.md](TUTORIAL.md) walks acetone in water from the
