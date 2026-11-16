@@ -188,6 +188,14 @@ def books(spec: ToolSpec) -> bool:
     return callable(getattr(spec.params_model, "resources", None))
 
 
+def walks(params: BaseModel) -> bool:
+    """Whether this call of a booking tool books nothing itself: it makes the tool's calls
+    one after another through the registry (its params say so with ``walks()``), and each
+    of those is held at the gate on its own."""
+    said = getattr(params, "walks", None)
+    return bool(callable(said) and said())
+
+
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, tuple[ToolSpec, ToolFn]] = {}
@@ -366,7 +374,8 @@ class ToolRegistry:
                     message=f"{name} could not fill what the call left unset "
                     f"({type(exc).__name__}: {exc}); it runs as given"))
 
-        if books(spec):
+        booking = books(spec) and not walks(params)
+        if booking:
             # the approved mandate a submission is made under: its event and its job say so
             held = holding_mandate(ctx.workspace)
             CALL_MANDATE.set(held.digest if held is not None else "")
@@ -383,7 +392,7 @@ class ToolRegistry:
 
         # the one gate: a booking against the mandate, with the tool's own checks. A block
         # refuses; a warn refuses unless a person makes the call
-        submission = self.submission_gate if books(spec) else None
+        submission = self.submission_gate if booking else None
         judged = submission is not None
         if submission is not None:
             try:
@@ -400,7 +409,7 @@ class ToolRegistry:
             decision = decide(found, person=bool(ctx.person))
             approved_ids = decision.approved
             findings = decision.advisory
-            if books(spec) and getattr(params, "preview", False):
+            if booking and getattr(params, "preview", False):
                 previewed = _preview(name, decision, params)
                 self._record(ctx, spec, dumped, previewed, approved_ids, inputs,
                              duration_s=0.0, kind="observe", settled=settled)

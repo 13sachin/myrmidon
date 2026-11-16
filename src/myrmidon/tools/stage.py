@@ -3,10 +3,11 @@ in one call, whichever engine and job shape the stage comes to."""
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract, includes_of
@@ -362,12 +363,26 @@ def _later(stage: str, why: str):
                    "stage again once it is there")
 
 
+#: the longest one call of a walk waits, in all: within what a client lets a tool call take
+WALK_SECONDS = 540
+#: the states of a stage's latest run that a job still owes its collection
+LIVE = ("queued", "running", "unknown", "ended, not collected")
+
+
 class StageRunParams(BaseModel):
     #: the fields this submission's cost is computed from
     RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cores", "walltime_min", "partition")
 
     preview: bool = Field(default=False, description=PREVIEW_HELP)
-    stage: str = Field(description="a stage the study's mandate names; stage_prepare it first")
+    stage: str = Field(description="a stage the study's mandate names; stage_prepare it first, "
+                       "or name through")
+    through: str | None = Field(
+        default=None, description="run from `stage` through this stage in the mandate's "
+        "order, preparing, submitting, collecting and measuring each stage's deliverables "
+        "until a finding, refusal or abnormal diagnosis stops the walk")
+    wait_seconds: int | None = Field(
+        default=None, ge=0, le=WALK_SECONDS, description="seconds this call waits in all; "
+        "unset, none for one stage and 540 through several")
     walltime_min: int | None = Field(
         default=None, ge=1, description="scheduler time limit; unset, sized from the stage's "
         "length at the pace measured on this machine, within what the partition grants")
@@ -397,6 +412,20 @@ class StageRunParams(BaseModel):
     layout: dict = Field(default_factory=dict, description="filled by the harness: the ranks and "
                          "threads the engine's rules chose, and why")
 
+    @model_validator(mode="after")
+    def _one_stage_or_a_walk(self) -> StageRunParams:
+        own = [name for name in ("preview", "continue_run", "extend_ps", "frames", "snapshot",
+                                 "inputs") if getattr(self, name)]
+        if self.walks() and own:
+            raise ValueError(f"{', '.join(own)} is of one stage's run: leave out through and "
+                             "wait_seconds")
+        return self
+
+    def walks(self) -> bool:
+        """Whether the call walks stages (``through``, or a wait on its one stage) in place
+        of submitting one: it books nothing itself, each stage's own call does."""
+        return self.through is not None or bool(self.wait_seconds)
+
     def resources(self) -> Resources:
         """What the run books: its layout's ranks and threads for its walltime."""
         return Resources(
@@ -412,7 +441,7 @@ class StageRunParams(BaseModel):
         mandate = read_mandate(ctx.workspace)
         stage = mandate.method.stage(self.stage) if mandate is not None else None
         engine = _engine_of(stage)
-        if engine is None:
+        if engine is None or self.walks():
             return self
         begins = mandate.method.starts_from(stage)
         # a stage that starts from itself extends a run that left something to extend; until one
@@ -487,12 +516,20 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
     """What stops the stage's run: no such stage, or what its engine says of its inputs."""
     mandate = read_mandate(ctx.workspace)
     stage = mandate.method.stage(params.stage) if mandate is not None else None
-    if stage is None:
-        names = ", ".join(s.name for s in mandate.method.stages) if mandate else ""
+    order = [s.name for s in mandate.method.stages] if mandate else []
+    unknown = [n for n in (params.stage, params.through) if n is not None and n not in order]
+    if unknown:
         return [Precondition(id="MANDATE_STAGE_UNKNOWN",
-                             message=f"the mandate names no stage {params.stage!r}"
-                             + (f"; its stages: {names}" if names else ""),
-                             needs=["stage"])]
+                             message=f"the mandate names no stage {unknown[0]!r}"
+                             + (f"; its stages: {', '.join(order)}" if order else ""),
+                             needs=["stage", "through"])]
+    if params.walks():
+        if params.through and order.index(params.through) < order.index(params.stage):
+            return [Precondition(
+                id="STAGE_WALK_ORDER", needs=["stage", "through"],
+                message=f"{params.through} comes before {params.stage} in the mandate's "
+                f"order ({', '.join(order)})")]
+        return []
     engine = _engine_of(stage)
     if engine is None:
         return [Precondition(id="MANDATE_STAGE_TEMPLATE",
@@ -570,9 +607,9 @@ def _source_findings(ctx: ToolContext, params: StageRunParams, files: dict) -> l
 @tool(
     "stage_run",
     report_params=('stage', 'cores', 'walltime_min', 'continue_run', 'extend_ps'),
-    description="Submit a mandate stage's run under the approved mandate: its compiled inputs and "
-    "starting state come from the ledger, its ranks and threads from the engine's rules, its "
-    "walltime from its length. Returns a job_id; job_status collects it.",
+    description="Submit a mandate stage's run under the approved mandate (inputs and starting "
+    "state from the ledger, ranks and walltime sized); returns a job_id for job_status. With "
+    "through: walk the stages in order, each prepared, run, collected, diagnosed, measured.",
     tags={"mandate", "run"},
     expensive=True,
     contract=Contract(by_kind="inputs", consumes={"snapshot": "geometry"}),
@@ -580,6 +617,8 @@ def _source_findings(ctx: ToolContext, params: StageRunParams, files: dict) -> l
 def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
     precheck(ctx, _run_findings(ctx, params))
     mandate = read_mandate(ctx.workspace)
+    if params.walks():
+        return _run_through(ctx, params, mandate)
     stage = mandate.method.stage(params.stage)
     engine = _engine_of(stage)
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
@@ -596,3 +635,100 @@ def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
         command=job.spec.argv, artifacts=job.artifacts, findings=job.findings,
         job_id=job_id, state="QUEUED",
         core_h_estimate=est, refs=[f"stage:{stage.name}"])
+
+
+def _stopping(obs: Observation) -> bool:
+    """Whether a step of a walk is a judgment point: it failed, was refused or waits, or it
+    carries a finding that stops a call or is the researcher's to accept."""
+    return not obs.ok or any(f.severity in ("block", "warn") for f in obs.findings)
+
+
+def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
+                ) -> tuple[str, Observation | None, str | None]:
+    """One stage taken from where it stands, as the study's position states it: (its line,
+    the step's result that stops the walk, the job still running when the wait ended). A
+    stage whose run is collected is not run again; one with a job in flight is waited on,
+    never submitted a second time; any other is prepared (unless it is, for this mandate)
+    and submitted through its own calls, each held at the gate."""
+    from myrmidon.orchestration.position import position
+
+    name = stage.name
+    at = next(s for s in position(ctx.workspace).stages if s.name == name)
+    run = at.runs[-1] if at.runs else None
+    # the latest run is the stage's present state unless it was prepared anew since, or the
+    # run was made under another mandate
+    if run is not None and not (at.state.startswith(run.state) and "prior mandate" not in
+                                at.state):
+        run = None
+    job_id = run.job_id if run is not None and run.state in LIVE else None
+    if run is not None and run.state == "collected, failed":
+        return name, Observation(
+            ok=False, summary=f"stage {name}'s run failed and is collected: the walk does not "
+            "run it again by itself",
+            error=ToolError(code="STAGE_RUN_FAILED", message=f"stage {name}'s run failed",
+                            hint=f"run_diagnose stage={name} for the cause; then stage_run "
+                            f"stage={name} alone, with continue_run where it left a restart")
+        ), None
+    if run is None:
+        if at.preparation.state != "prepared":
+            prepared = REGISTRY.call("stage_prepare", ctx, {"stage": name})
+            if _stopping(prepared):
+                return f"{name}: stopped at its preparation", prepared, None
+        submitted = REGISTRY.call("stage_run", ctx, {"stage": name})
+        if _stopping(submitted):
+            return f"{name}: stopped at its submission", submitted, None
+        job_id = submitted.job_id
+    if job_id is not None:
+        left = max(0, int(deadline - time.monotonic()))
+        status = REGISTRY.call("job_status", ctx, {"job_id": job_id, "wait_seconds": left})
+        if not status.ok:
+            return f"{name}: its job {job_id} did not end as a run", status, None
+        if status.state not in ("COMPLETED",):
+            return f"{name}: job {job_id} {str(status.state).lower()}", None, job_id
+        diagnosed = REGISTRY.call("run_diagnose", ctx, {"stage": name})
+        if _stopping(diagnosed):
+            return f"{name}: stopped at its diagnosis", diagnosed, None
+    measured = []
+    done = set(run.measured) if run is not None else set()
+    for deliverable in mandate.deliverables:
+        if deliverable.over != name or deliverable.name in done:
+            continue
+        result = REGISTRY.call("observable_measure", ctx, {"deliverable": deliverable.name})
+        if _stopping(result):
+            return f"{name}: stopped measuring {deliverable.name}", result, None
+        measured.append(deliverable.name)
+    return (f"{name}: " + ("collected" if job_id is None else f"ran as job {job_id}, collected")
+            + (f", measured {', '.join(measured)}" if measured else "")), None, None
+
+
+def _run_through(ctx: ToolContext, params: StageRunParams, mandate) -> Observation:
+    """The stages from ``stage`` through ``through`` walked in the mandate's order under one
+    deadline, each from where it stands (``_walk_stage``). The walk returns at the first
+    step that needs judgment, with that step's result, or when its wait ends with a job
+    still running, with the job to poll; made again, it goes on from there. The steps are
+    the stages' own calls: this call records what it walked and writes no file."""
+    order = [s.name for s in mandate.method.stages]
+    first, last = order.index(params.stage), order.index(params.through or params.stage)
+    seconds = WALK_SECONDS if params.wait_seconds is None else params.wait_seconds
+    deadline = time.monotonic() + seconds
+    lines: list[str] = []
+    for stage in mandate.method.stages[first:last + 1]:
+        line, stopped, running = _walk_stage(ctx, mandate, stage, deadline)
+        lines.append(line)
+        if stopped is not None:
+            return Observation(
+                ok=False, summary="\n".join([*lines, stopped.summary]), error=stopped.error
+                or ToolError(code="STAGE_WALK_STOPPED", message=line,
+                             hint="read the step's findings, decide, then make this call "
+                             "again to go on"),
+                findings=stopped.findings, walked=lines, stopped_at=stage.name,
+                stopped_event=stopped.provenance_id,
+                # the step that stopped is on the record as its own call: this one is the
+                # look that found it, never a second run of the stage
+                kind="observe")
+        if running is not None:
+            return Observation(
+                ok=True, record=False, walked=lines, job_id=running, running=stage.name,
+                summary="\n".join([*lines, f"the wait of {seconds} s ended with job {running} "
+                                   "still in flight: make this call again to go on"]))
+    return Observation(ok=True, record=False, summary="\n".join(lines), walked=lines)

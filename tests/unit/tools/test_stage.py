@@ -15,6 +15,7 @@ from tests.conftest import (
 )
 from tests.conftest import (
     GROMACS_FIXTURES,
+    NVT_STAGE,
     REGION,
     approved_study,
     compiles,
@@ -1137,3 +1138,91 @@ def test_unpartitioned_stage_waits_for_its_predecessors_coordinates(ws_ctx):
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "coupled"})
     assert not prepared.ok
     assert prepared.error.code == "STAGE_RUN_INPUT_LATER"
+
+
+# --- a run through several stages --------------------------------------------------------
+
+#: a second classical stage that continues the first, and a deliverable over each
+THEN = {"name": "longer", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        "steps": 500, "starts_from": "nvt"}
+MEASURED = [{"name": "T nvt", "property": "temperature", "over": "nvt"},
+            {"name": "T longer", "property": "temperature", "over": "longer"}]
+
+
+@pytest.fixture
+def two_stages(ws_ctx):
+    """The protein and ligand under an approved mandate of two NVT stages, a temperature
+    to measure over each; nothing prepared."""
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE, THEN],
+                   deliverables=MEASURED)
+    return ws_ctx
+
+
+def _calls(ctx, *tools) -> list[tuple[str, str]]:
+    """(tool, the stage or deliverable it names) of each recorded call of these tools."""
+    return [(ev.tool, ev.params.get("stage") or ev.params.get("deliverable", ""))
+            for ev in ctx.workspace.ledger.events() if ev.tool in tools and ev.kind == "call"]
+
+
+def test_a_run_through_a_stage_prepares_runs_collects_and_measures_each_in_order(two_stages):
+    walked = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer"})
+    assert (walked.ok, _calls(two_stages, "stage_prepare", "stage_run",
+                              "observable_measure")) == (True, [
+        ("stage_prepare", "nvt"), ("stage_run", "nvt"), ("observable_measure", "T nvt"),
+        ("stage_prepare", "longer"), ("stage_run", "longer"),
+        ("observable_measure", "T longer")])
+
+
+def test_a_run_through_a_stage_returns_at_the_first_stopping_finding(two_stages):
+    """The first stage's job fails: the walk returns with it and starts no later stage."""
+    two_stages.backend.outcomes = lambda spec: Failed(
+        GROMACS_FIXTURES / "mdrun_settle_crash.log")
+    walked = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer"})
+    assert (walked.ok, walked.stopped_at, _calls(two_stages, "stage_run")) == (
+        False, "nvt", [("stage_run", "nvt")])
+
+
+def test_a_wait_past_the_call_limit_returns_the_job_to_poll(two_stages, monkeypatch):
+    """A job still queued when the call's wait ends."""
+    from myrmidon.core.observation import JobState
+    from myrmidon.execution.backend import JobStatus
+
+    monkeypatch.setattr(two_stages.backend, "poll",
+                        lambda handle, spec: JobStatus(state=JobState.RUNNING))
+    walked = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer",
+                                                     "wait_seconds": 1})
+    assert (walked.ok, walked.running, bool(walked.job_id)) == (True, "nvt", True)
+
+
+def test_a_walk_called_again_attaches_to_the_running_job_and_submits_nothing_twice(
+        two_stages, monkeypatch):
+    from myrmidon.core.observation import JobState
+    from myrmidon.execution.backend import JobStatus
+
+    with monkeypatch.context() as held:
+        held.setattr(two_stages.backend, "poll",
+                     lambda handle, spec: JobStatus(state=JobState.RUNNING))
+        REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer",
+                                                "wait_seconds": 1})
+    again = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer"})
+    assert (again.ok, _calls(two_stages, "stage_run")) == (
+        True, [("stage_run", "nvt"), ("stage_run", "longer")])
+
+
+def test_one_stage_run_without_through_returns_at_submission(ws_ctx, nvt_system):
+    REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": nvt_system["structure"]})
+    submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
+    assert (submitted.state, _calls(ws_ctx, "run_diagnose")) == ("QUEUED", [])
+
+
+def test_a_walk_is_not_a_preview_of_one_stage():
+    with pytest.raises(ValueError):
+        StageRunParams(stage="nvt", through="longer", preview=True)
+
+
+def test_a_walk_through_a_stage_before_its_first_is_refused(two_stages):
+    refused = REGISTRY.call("stage_run", two_stages, {"stage": "longer", "through": "nvt"})
+    assert refused.error.code == "STAGE_WALK_ORDER"
+

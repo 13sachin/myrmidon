@@ -50,9 +50,13 @@
    in Pi, `myrmidon approve` at a terminal. When `mandate_write` is `ready`, say the stages
    and the cost in core-hours and end the turn so the researcher can approve.
    That approval is the researcher's answer to "ask me before submitting": once it holds,
-   carry the stages out call by call without asking again: `stage_prepare` with
-   `stage=<name>` writes everything a stage's run reads from the mandate, and `stage_run`
-   with `stage=<name>` submits it, finding its inputs and what it starts from in the ledger.
+   carry the stages out without asking again. `stage_run` with `stage=<first>` and
+   `through=<last>` walks the approved stages in order: each is prepared, submitted under
+   the gate, waited for, collected, diagnosed and its deliverables measured. It returns at
+   the first open choice, finding, refusal or failure, with that step's result, or when
+   its wait ends with a job still running; read it, decide, and make the same call again
+   to go on. One stage by hand: `stage_prepare` with `stage=<name>` writes everything its
+   run reads from the mandate, and `stage_run` with `stage=<name>` submits it.
 5. Every submission is checked against the approved mandate: its ceiling, its system by
    descent in the ledger, and the researcher's locks as they compile for the stage the
    parameter file was written for, read from the file on disk. A run's ranks, threads
