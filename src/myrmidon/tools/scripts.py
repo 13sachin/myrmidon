@@ -34,6 +34,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.workspace import STATE_DIRNAME
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.access import (
@@ -322,7 +323,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
 
         # the directory this call will make, which no existing path can be: a check makes
         # nothing
-        stage = ctx.workspace.root / ".myrmidon" / f"script-run-{uuid.uuid4().hex}"
+        stage = ctx.workspace.root / STATE_DIRNAME / f"script-run-{uuid.uuid4().hex}"
         try:
             _script_writes(ctx, params, _resolve(ctx, params.cwd) if params.cwd else stage,
                            stage, "gate")
