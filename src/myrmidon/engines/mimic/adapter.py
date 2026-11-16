@@ -112,36 +112,33 @@ def _stage_text(request: StageRender) -> StageText:
                               if " ".join(k.upper().split()) not in held)})
 
 
-def _log_facts(log: Path) -> Reading[dict]:
-    return Reading(diagnostics.cpmd_facts(log.read_text(errors="replace")))
+def _log_series(quantity: str):
+    """(a coupled run's log) -> the series of ``quantity`` its per-step table states."""
+    def read(log: Path) -> Reading:
+        return Reading(diagnostics.log_series(log.read_text(errors="replace")).get(quantity))
+    return read
 
 
-def _dipole_facts(log: Path) -> Reading[dict]:
+def _dipole_series(log: Path) -> Reading:
     """The QM dipole from the file DIPOLE DYNAMICS writes beside the log; none without it."""
     beside = log.parent / "DIPOLE"
     if not beside.is_file():
-        return Reading({})
-    return diagnostics.dipole_facts(log.read_text(errors="replace"),
-                                    beside.read_text(errors="replace"), source=str(beside),
-                                    log_source=str(log))
+        return Reading(None)
+    return diagnostics.dipole_series(log.read_text(errors="replace"),
+                                     beside.read_text(errors="replace"), source=str(beside),
+                                     log_source=str(log))
 
 
 #: what a coupled run's QM log states of an observable: each statistic's fact
 OBSERVABLE_READERS = {
     "dipole": ObservableReader(
-        reads="run_log", quantity="QM dipole magnitude", unit="D", facts=_dipole_facts,
-        count="dipole_steps",
-        fields={"mean": "dipole_debye_mean", "sd": "dipole_debye_sd",
-                "final": "dipole_debye_last"}),
+        reads="run_log", quantity="QM dipole magnitude", unit="D", series=_dipole_series),
     "thermodynamics": ObservableReader(
-        reads="run_log", quantity="ionic temperature", unit="K", facts=_log_facts,
-        count="temperature_steps",
-        fields={"mean": "mean_temperature_k", "sd": "sd_temperature_k",
-                "final": "final_temperature_k"}),
+        reads="run_log", quantity="ionic temperature", unit="K",
+        series=_log_series("temperature")),
     "energy_drift": ObservableReader(
-        reads="run_log", quantity="conserved-energy drift", unit="Ha/ps", facts=_log_facts,
-        over_segments=False, count="temperature_steps",
-        fields={"value": "eclassic_drift_ha_per_ps"}),
+        reads="run_log", quantity="conserved energy", unit="Ha",
+        series=_log_series("conserved_energy"), over_segments=False),
 }
 
 ADAPTER = EngineAdapter(

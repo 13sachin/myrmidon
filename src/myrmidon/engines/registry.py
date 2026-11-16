@@ -16,6 +16,7 @@ from functools import cache
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.observable import Series
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
@@ -119,14 +120,13 @@ class ObservableReader:
     reads: str
     #: an energy file's terms, as the engine labels them
     terms: tuple[str, ...] = ()
-    #: what a log states of it: the quantity as a report names it, its unit, each
-    #: statistic's fact, and (the log) -> the facts the engine reads it from
+    #: what a log states of it: the quantity as a report names it, its unit, and (the log)
+    #: -> its series over the run (analysis/reduce.py reduces it)
     quantity: str = ""
     unit: str = ""
-    fields: Mapping[str, str] = field(default_factory=dict)
-    facts: Callable[[Path], Reading[dict]] | None = None
-    #: the fact that states how many steps of the log the statistics are over
-    count: str = ""
+    series: Callable[[Path], Reading[Series | None]] | None = None
+    #: the time unit its drift is stated per
+    drift_per: str = "ps"
     #: whether the logs of a run's segments, one after another, state it as one log does: a
     #: slope over a step count each segment starts afresh does not
     over_segments: bool = True

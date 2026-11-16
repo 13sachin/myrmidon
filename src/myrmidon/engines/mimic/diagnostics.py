@@ -9,6 +9,7 @@ import math
 import re
 from pathlib import Path
 
+from myrmidon.core.observable import Series
 from myrmidon.engines.reading import Reading
 
 #: what a coupled run's CPMD log states, by its key, and how a report labels it
@@ -229,11 +230,48 @@ _ION_CONTROL = (
 _AU_TIME_PS = 2.4188843265857e-5
 
 
+def _step_ps(text: str) -> float | None:
+    """The ions' time step the log's header states, in ps; None when it states none."""
+    dt = _TIMESTEP_IONS_RE.search(text)
+    return float(dt.group(1)) * _AU_TIME_PS if dt else None
+
+
+def _times(steps: list[int], dt_ps: float) -> tuple[list[float], list[int]]:
+    """(the time of each step, the index where each segment begins) of steps numbered as
+    one log or several joined count them: a step numbered no higher than the one before
+    begins a segment, whose times run on from the last one's."""
+    times: list[float] = []
+    starts: list[int] = []
+    origin, first = 0.0, 0
+    for i, nfi in enumerate(steps):
+        if not i or nfi <= steps[i - 1]:
+            starts.append(i)
+            origin, first = (times[-1], nfi - 1) if i else (0.0, 0)
+        times.append(origin + (nfi - first) * dt_ps)
+    return times, starts
+
+
+def log_series(text: str) -> dict[str, Series]:
+    """The per-step table of a BO-MD log as series: ``temperature`` (TEMPP, K) and
+    ``conserved_energy`` (ECLASSIC, Ha), each over the ions' time (ps) from the header's
+    time step, with the start of each segment of logs joined; none without a time step."""
+    dt_ps = _step_ps(text)
+    steps = parse_cpmd_series(text)
+    if dt_ps is None or not steps:
+        return {}
+    times, starts = _times([s["nfi"] for s in steps], dt_ps)
+    return {"temperature": Series(time_ps=times, values=[s["temp_k"] for s in steps],
+                                  segments=starts),
+            "conserved_energy": Series(time_ps=times, values=[s["eclassic"] for s in steps],
+                                       segments=starts)}
+
+
 def nve_drift(text: str) -> dict:
     """The energy-conservation facts of a BO-MD log: what controls the ionic temperature,
     read from the header before the MD table (an NVE log names Nose only in its end-of-run
     summary), how long the dynamics ran, and, only when the header says the ionic
-    temperature is not controlled, the drift of ECLASSIC with its fluctuation about the fit."""
+    temperature is not controlled, the drift of ECLASSIC (``reduce``) with its fluctuation
+    about that line."""
     table = _MD_TABLE_RE.search(text)
     if not table:
         return {}
@@ -243,19 +281,20 @@ def nve_drift(text: str) -> dict:
         line = _ION_DYNAMICS_LINE.search(header)
         control = f"unrecognised: {line.group(1)}" if line else "not stated in the header"
     facts: dict = {"ion_temperature_control": control}
-    dt = _TIMESTEP_IONS_RE.search(header)
-    steps = parse_cpmd_series(text)
-    if not dt or len(steps) < 3:
+    energy = log_series(text).get("conserved_energy")
+    if energy is None or len(energy.values) < 3:
         return facts
     import numpy as np
 
-    t = np.array([s["nfi"] for s in steps], dtype=float) * float(dt.group(1)) * _AU_TIME_PS
-    e = np.array([s["eclassic"] for s in steps])
+    from myrmidon.analysis.reduce import reduce
+
+    t, e = np.array(energy.time_ps), np.array(energy.values)
     facts["md_time_ps"] = float(t[-1] - t[0])
-    if control is None and t[-1] > t[0]:
-        slope, icept = np.polyfit(t, e, 1)
-        facts["eclassic_drift_ha_per_ps"] = float(slope)
-        facts["eclassic_fluctuation_ha"] = float(np.std(e - (slope * t + icept)))
+    stated, _ = reduce(energy, ("drift", "mean"), "ps")
+    if control is None and "drift" in stated:
+        facts["eclassic_drift_ha_per_ps"] = stated["drift"]
+        line = stated["mean"] + stated["drift"] * (t - t.mean())
+        facts["eclassic_fluctuation_ha"] = float(np.std(e - line))
     return facts
 
 
@@ -264,16 +303,16 @@ _OMEGA_RE = re.compile(r"VOLUME\(OMEGA IN BOHR\^3\):[^\S\n]*([^\n]*)")
 _AU_DEBYE = 2.541746
 
 
-def dipole_facts(text: str, dipole: str, *, source: str | None = None,
-                 log_source: str | None = None) -> Reading[dict]:
-    """The QM region's dipole moment from the DIPOLE file DIPOLE DYNAMICS writes beside the
-    log. Each row is the step, the electronic and the total dipole per cell volume (a.u.);
-    the total, measured about the centre of ionic charge, times the volume the log states is
-    the moment. Its magnitude in debye per step, as mean, standard deviation and last. CPMD
-    takes each Berry phase in (-pi/2, pi/2), so a component of the moment wraps at half its
-    cell vector: a QM region polar enough to reach it shows as a jump in the series. A row
-    that does not read as seven finite numbers is retained as unread evidence."""
-    reading = Reading({})
+def _dipole_moments(text: str, dipole: str, source: str | None,
+                    log_source: str | None) -> Reading[tuple[list[int], list[float]] | None]:
+    """(each row's step, the moment's magnitude in debye) of the DIPOLE file DIPOLE
+    DYNAMICS writes beside the log. Each row is the step, the electronic and the total
+    dipole per cell volume (a.u.); the total, measured about the centre of ionic charge,
+    times the volume the log states is the moment. CPMD takes each Berry phase in
+    (-pi/2, pi/2), so a component of the moment wraps at half its cell vector: a QM region
+    polar enough to reach it shows as a jump in the series. A row that does not read as
+    seven finite numbers is retained as unread evidence; None with no volume or no row."""
+    reading: Reading[tuple[list[int], list[float]] | None] = Reading(None)
     omega = _OMEGA_RE.search(text)
     rows = []
     for ln in dipole.splitlines():
@@ -286,7 +325,7 @@ def dipole_facts(text: str, dipole: str, *, source: str | None = None,
         except ValueError:
             reading.skip("dipole rows", ln, "expected seven finite numbers", file=source)
             continue
-        rows.append(row[4:7])
+        rows.append(row)
     if not omega:
         if rows:
             reading.skip("cell volume", "", "volume absent from log", file=log_source)
@@ -303,12 +342,47 @@ def dipole_facts(text: str, dipole: str, *, source: str | None = None,
         return reading
     import numpy as np
 
-    total = np.array(rows) * volume
-    debye = np.linalg.norm(total, axis=1) * _AU_DEBYE
-    reading.value = {"dipole_steps": len(rows), "dipole_debye_mean": float(debye.mean()),
-            "dipole_debye_sd": float(debye.std(ddof=1)) if len(rows) > 1 else 0.0,
-            "dipole_debye_last": float(debye[-1]),
-            "dipole_au_mean": [float(v) for v in total.mean(axis=0)]}
+    debye = np.linalg.norm(np.array([r[4:7] for r in rows]) * volume, axis=1) * _AU_DEBYE
+    reading.value = ([int(r[0]) for r in rows], [float(v) for v in debye])
+    return reading
+
+
+def dipole_series(text: str, dipole: str, *, source: str | None = None,
+                  log_source: str | None = None) -> Reading[Series | None]:
+    """The QM region's dipole moment (``_dipole_moments``) as a series of its magnitude in
+    debye over the ions' time, with the start of each segment of files joined; None, said,
+    when the log states no time step."""
+    moments = _dipole_moments(text, dipole, source, log_source)
+    reading: Reading[Series | None] = Reading(None, moments.unread)
+    dt_ps = _step_ps(text)
+    if moments.value is None:
+        return reading
+    if dt_ps is None:
+        reading.skip("time step", "", "the log states no time step for ions", file=log_source)
+        return reading
+    steps, debye = moments.value
+    times, starts = _times(steps, dt_ps)
+    reading.value = Series(time_ps=times, values=debye, segments=starts)
+    return reading
+
+
+def dipole_facts(text: str, dipole: str, *, source: str | None = None,
+                 log_source: str | None = None) -> Reading[dict]:
+    """The QM region's dipole moment as facts of the run: its magnitude in debye per step
+    (``_dipole_moments``) as mean, standard deviation and last (``reduce``)."""
+    from myrmidon.analysis.reduce import reduce
+
+    moments = _dipole_moments(text, dipole, source, log_source)
+    reading = Reading({}, moments.unread)
+    if moments.value is None:
+        return reading
+    _, debye = moments.value
+    # mean, spread and last need the order of the rows, not their times
+    stated, _ = reduce(Series(time_ps=[float(i) for i in range(len(debye))], values=debye),
+                       ("mean", "sd", "final"))
+    reading.value = {"dipole_steps": len(debye), "dipole_debye_mean": stated["mean"],
+                     "dipole_debye_sd": stated.get("sd", 0.0),
+                     "dipole_debye_last": stated["final"]}
     return reading
 
 
@@ -378,17 +452,21 @@ def cpmd_facts(text: str) -> dict:
                 "eclassic_fluctuation_ha"):
         if parsed.get(key) is not None:
             facts[key] = parsed[key]
-    if series:
-        temps = [step["temp_k"] for step in series]
-        facts["temperature_steps"] = len(temps)
-        facts["final_temperature_k"] = temps[-1]
-        tail = temps[-max(1, -(-len(temps) // 10)):]  # the last 10 %, at least one step
-        facts["tail_mean_temperature_k"] = sum(tail) / len(tail)
-        if len(temps) > 1:
-            mean = sum(temps) / len(temps)
-            facts["mean_temperature_k"] = mean
-            facts["sd_temperature_k"] = (sum((t - mean) ** 2 for t in temps)
-                                         / (len(temps) - 1)) ** 0.5
+    from myrmidon.analysis.reduce import reduce
+
+    temperature = log_series(text).get("temperature")
+    if temperature is not None:
+        n = len(temperature.values)
+        facts["temperature_steps"] = n
+        stated, _ = reduce(temperature, ("mean", "sd", "final"))
+        facts["final_temperature_k"] = stated["final"]
+        # the last tenth of the steps, at least one
+        tail = Series(time_ps=temperature.time_ps[-max(1, -(-n // 10)):],
+                      values=temperature.values[-max(1, -(-n // 10)):])
+        facts["tail_mean_temperature_k"] = reduce(tail, ("mean",))[0]["mean"]
+        if n > 1:
+            facts["mean_temperature_k"] = stated["mean"]
+            facts["sd_temperature_k"] = stated["sd"]
     facts["finished_normally"] = bool(parsed.get("finished_normally"))
     return facts
 

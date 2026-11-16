@@ -44,7 +44,7 @@ def test_a_logs_statement_of_a_property_is_the_quantity_its_reader_names(ws_ctx)
     stated = log_statement(ws_ctx, log, "thermodynamics",
                            ADAPTER.observable_reader("thermodynamics")).quantities[0]
     assert (stated.name, stated.unit, set(stated.statistics)) == (
-        "ionic temperature", "K", {"mean", "sd", "final"})
+        "ionic temperature", "K", {"mean", "sd", "min", "max", "final", "drift"})
 
 
 def test_a_logs_statement_counts_the_steps_it_is_over(ws_ctx):

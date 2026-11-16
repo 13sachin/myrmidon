@@ -11,6 +11,7 @@ from pydantic import Field
 
 from myrmidon.core.manifest import manifest_location as manifest_location
 from myrmidon.core.observable import Extracted, Quantity
+from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     ObservableReader,
@@ -134,11 +135,14 @@ class LogStatement(Extracted):
     facts: dict = Field(default_factory=dict)
 
 
-def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None
-                  ) -> LogStatement:
-    """What the log of a run states of the property ``name``: the quantity ``reader`` names
-    from the facts its engine reads, and those facts alone, held to the run being one its
-    engine calls clean. With no reader, the facts the engine reads from any log of its own."""
+def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None,
+                  statistics: tuple[str, ...] = (), window=None) -> LogStatement:
+    """What the log of a run states of the property ``name``: the series ``reader`` reads
+    of it, reduced (analysis/reduce.py) to the statistics asked besides the usual ones over
+    ``window``, held to the run being one its engine calls clean. With no reader, the facts
+    the engine reads from any log of its own."""
+    from myrmidon.analysis.reduce import SERIES_STATISTICS, reduce
+
     engine = adapter_of_file(log) if log.is_file() else None
     rel = ctx.workspace.relpath(log)
     if engine is None or engine.diagnose is None:
@@ -147,25 +151,22 @@ def log_statement(ctx, log: Path, name: str, reader: ObservableReader | None
     diagnosed = engine.diagnose(ctx, log)
     out = LogStatement(ok=diagnosed.ok, summary=diagnosed.summary, notes=diagnosed.findings,
                        log_tail=diagnosed.log_tail, series_file=rel)
-    if reader is not None and reader.facts is not None:
-        reading = reader.facts(log)
-        facts = reading.value
-        out.notes += [f for f in reading.findings(str(log)) if f not in out.notes]
-    else:
+    if reader is None or reader.series is None:
         reading = run_facts(log.read_text(errors="replace"))
-        facts = reading.value
         out.notes += [f for f in reading.findings(str(log)) if f not in out.notes]
-    if reader is None or not reader.fields:
-        out.facts = {k: v for k, v in facts.items() if v is not None}
+        out.facts = {k: v for k, v in reading.value.items() if v is not None}
         return out
-    # the facts the property is read from alone: the log may be several segments' joined,
-    # of which its other facts (steps, time) state one segment's
-    out.facts = {key: facts[key] for key in reader.fields.values()
-                 if facts.get(key) is not None}
-    counted = facts.get(reader.count) if reader.count else None
-    out.frames = int(counted) if counted is not None else None
-    out.quantities = Quantity.of(reader.quantity, reader.unit,
-                                 **{stat: facts.get(key) for stat, key in reader.fields.items()})
+    reading = reader.series(log)
+    out.notes += [f for f in reading.findings(str(log)) if f not in out.notes]
+    series = reading.value
+    if series is not None:
+        asked = tuple(dict.fromkeys([*SERIES_STATISTICS, *statistics]))
+        values, absent = reduce(series, asked, reader.drift_per, window)
+        out.frames = len(series.values)
+        out.quantities = Quantity.of(reader.quantity, reader.unit, **values)
+        out.notes += [Finding(id="STATISTIC_NOT_ESTIMATED",
+                              message=f"{reader.quantity}: no {stat}: {why}")
+                      for stat, why in absent.items()]
     if out.ok and not out.quantities:
         out.ok = False
         out.summary = f"{name} is not in what this run's log states: {out.summary}"

@@ -66,3 +66,13 @@ def test_empty_dipole_is_distinct_from_unread_rows():
     read = dipole_facts("", "\n")
     assert read.value == {}
     assert not read.unread
+
+
+def test_a_coupled_log_is_read_as_series_with_segment_starts():
+    """A finished coupled run's log (cpmd/README.md) joined after itself, as a continued
+    run's segments are: the second segment's steps start afresh, its times run on."""
+    from myrmidon.engines.mimic.diagnostics import log_series
+
+    one = (CPMD / "mimic_nve_finished.out").read_text()
+    joined = log_series(one + one)["conserved_energy"]
+    assert (joined.segments, joined.time_ps[6] > joined.time_ps[5]) == ([0, 6], True)

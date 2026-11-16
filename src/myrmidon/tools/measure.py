@@ -23,6 +23,7 @@ from myrmidon.core.observable import (
     Observable,
     Quantity,
     StateRef,
+    Window,
 )
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -90,6 +91,8 @@ class MeasureParams(TrajParams):
     #: what was set aside, the statistics asked for, the files found, or why it cannot be
     _said: list = PrivateAttr(default_factory=list)
     _statistics: list = PrivateAttr(default_factory=list)
+    #: the part of the stage's run the statistics reduce, the Observable's
+    _window: Window | None = PrivateAttr(default=None)
     _read: list = PrivateAttr(default_factory=list)
     #: what the call joined of a stage's segments to read it: the file it wrote, how its
     #: event names the segments, and an energy file's terms joined as one series
@@ -200,6 +203,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         out = _on_run(ctx, out, resolved.reads, observable.over, what)
     out._said = [*said, *out._said]
     out._statistics = list(resolved.statistics)
+    out._window = observable.window
     out._reads, out._over, out._reader = resolved.reads, observable.over, resolved.reader
     out._observable = observable.model_copy(update={"statistics": list(resolved.statistics)})
     out._selections = {n: {"sha256": s.digest, "manifest": s.manifest}
@@ -431,11 +435,14 @@ def _measure_region(ctx: ToolContext, params: MeasureParams) -> Extracted:
 
 _EXTRACTORS = {
     "trajectory": measure_trajectory,
-    "energy": lambda ctx, p: (series_statistics(ctx, ctx.workspace.resolve(p._series), p.terms)
-                              if p._series else energy_statistics(ctx, p.edr, p.terms)),
+    "energy": lambda ctx, p: (
+        series_statistics(ctx, ctx.workspace.resolve(p._series), p.terms, None,
+                          tuple(p._statistics), p._window)
+        if p._series else energy_statistics(ctx, p.edr, p.terms, tuple(p._statistics),
+                                            p._window)),
     "series": series_settling,
     "run_log": lambda ctx, p: log_statement(ctx, resolve_in_ws(ctx, p.log_file), p.property,
-                                            p._reader),
+                                            p._reader, tuple(p._statistics), p._window),
     "forces": _measure_forces,
     "region": _measure_region,
 }

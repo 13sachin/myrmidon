@@ -137,7 +137,7 @@ def test_a_series_is_stated_as_one_quantity_with_its_statistics(rigid):
         selection="all"))
     stated = found.quantities[0]
     assert (stated.name, stated.unit, set(stated.statistics), found.frames) == (
-        "rmsd", "Å", {"mean", "sd", "min", "max", "final"}, 10)
+        "rmsd", "Å", {"mean", "sd", "min", "max", "final", "drift"}, 10)
 
 
 def test_an_rmsd_from_an_external_reference_measures_its_displacement(rigid):

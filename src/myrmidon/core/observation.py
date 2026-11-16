@@ -366,14 +366,6 @@ class JobTally(BaseModel):
     core_h_actual: float | None = None
 
 
-class EnergyTermStats(BaseModel):
-    unit: str
-    mean: float
-    std: float
-    drift_per_ns: float | None = None  # slope of linear fit
-    n_points: int
-
-
 class InputSetSource(BaseModel):
     kind: str
     text: str

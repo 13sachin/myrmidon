@@ -1,4 +1,5 @@
-"""gmx energy's .xvg read into terms, and the statistics computed from them."""
+"""gmx energy's .xvg read into a series per term, and the statistics reduced from them
+(analysis/reduce.py)."""
 
 from __future__ import annotations
 
@@ -7,9 +8,9 @@ import re
 import numpy as np
 from pydantic import Field
 
+from myrmidon.analysis.reduce import SERIES_STATISTICS, reduce
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Extracted, Quantity
-from myrmidon.core.observation import EnergyTermStats
+from myrmidon.core.observable import Extracted, Quantity, Series, Window
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
@@ -25,10 +26,9 @@ UNIT_BY_TERM = {
 
 
 class EnergyTerms(Extracted):
-    """Named terms of an energy file over a run: each term's statistics, and the terms the
-    file offers when the ones asked for are not among them."""
+    """Named terms of an energy file over a run: each term's statistics (its drift per ns),
+    and the terms the file offers when the ones asked for are not among them."""
 
-    terms: dict[str, EnergyTermStats] = Field(default_factory=dict)
     time_span_ps: float | None = None
     available_terms: list[str] = Field(default_factory=list)
 
@@ -50,18 +50,15 @@ def parse_xvg(text: str) -> tuple[np.ndarray, list[str]]:
     return np.array(rows), legends
 
 
-def term_stats(time_ps: np.ndarray, values: np.ndarray, unit: str) -> EnergyTermStats:
-    drift = None
-    if len(values) > 2 and time_ps[-1] > time_ps[0]:
-        slope_per_ps = float(np.polyfit(time_ps, values, 1)[0])
-        drift = slope_per_ps * 1000.0  # per ns
-    return EnergyTermStats(
-        unit=unit,
-        mean=float(np.mean(values)),
-        std=float(np.std(values)),
-        drift_per_ns=drift,
-        n_points=len(values),
-    )
+def term_series(text: str, wanted: list[str] = ()) -> dict[str, Series]:
+    """Each term of an energy series file as a series over its time column: by its legend,
+    or by ``wanted`` for a file that states none."""
+    data, legends = parse_xvg(text)
+    if data.size == 0 or data.ndim != 2 or data.shape[1] < 2:
+        return {}
+    time_ps = [float(v) for v in data[:, 0]]
+    return {name: Series(time_ps=time_ps, values=[float(v) for v in data[:, i]])
+            for i, name in enumerate(legends or wanted, start=1) if i < data.shape[1]}
 
 
 #: one label of gmx energy's selection menu: "  12  Total-Energy   "
@@ -78,7 +75,9 @@ def energy_menu(text: str) -> list[str]:
     return labels
 
 
-def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str]) -> EnergyTerms:
+def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str],
+                      statistics: tuple[str, ...] = (),
+                      window: Window | None = None) -> EnergyTerms:
     """Named energy terms of a run's energy file, with their statistics."""
     stage = ctx.workspace.stage("analysis")
     edr = resolve_in_ws(ctx, edr_path)
@@ -106,40 +105,36 @@ def energy_statistics(ctx: ToolContext, edr_path: str, wanted: list[str]) -> Ene
             notes=advisory,
             available_terms=menu,
         )
-    return series_statistics(ctx, xvg, wanted, command)
+    return series_statistics(ctx, xvg, wanted, command, statistics, window)
 
 
-def series_statistics(ctx: ToolContext, xvg, wanted: list[str], command: list[str] | None = None
-                      ) -> EnergyTerms:
-    """The statistics of each term an energy series file holds; ``wanted`` names the terms
-    of a file that states no legend."""
-    data, legends = parse_xvg(xvg.read_text())
-    if data.size == 0 or data.shape[1] < 2:
+def series_statistics(ctx: ToolContext, xvg, wanted: list[str], command: list[str] | None = None,
+                      statistics: tuple[str, ...] = (),
+                      window: Window | None = None) -> EnergyTerms:
+    """The statistics of each term an energy series file holds, the usual ones and those
+    asked, over ``window`` of it; ``wanted`` names the terms of a file that states no
+    legend. A statistic a term's series cannot give is said, with its reason."""
+    statistics = tuple(dict.fromkeys([*SERIES_STATISTICS, *statistics]))
+    terms = term_series(xvg.read_text(), wanted)
+    if not terms:
         return EnergyTerms(ok=False, summary="no data rows parsed from energy.xvg",
                            command=command)
-    time_ps = data[:, 0]
-    terms: dict[str, EnergyTermStats] = {}
-    names = legends or wanted
-    for i, name in enumerate(names, start=1):
-        if i >= data.shape[1]:
-            break
-        unit = UNIT_BY_TERM.get(name.lower(), "kJ/mol")
-        terms[name] = term_stats(time_ps, data[:, i], unit)
+    quantities, parts, notes = [], [], []
+    for name, series in terms.items():
+        values, absent = reduce(series, statistics, "ns", window)
+        quantities += Quantity.of(name, UNIT_BY_TERM.get(name.lower(), "kJ/mol"), **values)
+        parts.append(f"{name}: " + ", ".join(f"{k} {v:.4g}" for k, v in values.items()))
+        notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
+                  for stat, why in absent.items()]
+    time_ps = next(iter(terms.values())).time_ps
     span = float(time_ps[-1] - time_ps[0])
-    parts = [
-        f"{name}: {st.mean:.2f} ± {st.std:.2f} {st.unit}" for name, st in terms.items()
-    ]
-    quantities = [q for name, st in terms.items()
-                  for q in (*Quantity.of(name, st.unit, mean=st.mean, sd=st.std),
-                            *Quantity.of(f"{name} drift", f"{st.unit}/ns",
-                                         value=st.drift_per_ns))]
     return EnergyTerms(
-        summary=f"Energy terms over {span:.1f} ps — " + "; ".join(parts),
+        summary=f"Energy terms over {span:.1f} ps (drift per ns) — " + "; ".join(parts),
         command=command,
         artifacts=[ArtifactRef.from_path(xvg, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(xvg),
-        frames=int(len(time_ps)),
+        frames=len(time_ps),
         quantities=quantities,
-        terms=terms,
+        notes=notes,
         time_span_ps=span,
     )

@@ -19,7 +19,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import NamedAtom, SelectionDefinition, selection_key
@@ -30,7 +30,9 @@ if TYPE_CHECKING:
     from myrmidon.core.mandate import Mandate
 
 AtomFilter = Literal["heavy", "backbone", "ca", "all"]
-Statistic = Literal["mean", "max", "min", "sd", "final"]
+#: how a series is reduced to numbers (analysis/reduce.py states each one's meaning)
+Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
+                    "equilibrated_from_ps", "effective_samples"]
 AtomPair = tuple[NamedAtom | PositiveInt, NamedAtom | PositiveInt]
 
 
@@ -110,6 +112,34 @@ class StateRef(_Strict):
         return self.path
 
 
+class Window(_Strict):
+    """The part of a stage's run a series is reduced over: its closing ``last_ps``, or
+    everything from ``from_ps``; one of the two."""
+
+    last_ps: float | None = Field(default=None, gt=0)
+    from_ps: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _one(self) -> Window:
+        if (self.last_ps is None) == (self.from_ps is None):
+            raise ValueError("a window states last_ps or from_ps, one of them")
+        return self
+
+    def words(self) -> str:
+        return (f"over the last {self.last_ps:g} ps" if self.last_ps is not None
+                else f"from {self.from_ps:g} ps")
+
+
+class Series(_Strict):
+    """One quantity over a run: the time of each value (ps), the values, and where each
+    continuous run of them begins (``segments``: the index of each segment's first value;
+    a segment's step count starts afresh)."""
+
+    time_ps: list[float]
+    values: list[float]
+    segments: list[int] = Field(default_factory=lambda: [0])
+
+
 class Observable(_Strict):
     """What is measured, in physical terms."""
 
@@ -122,6 +152,8 @@ class Observable(_Strict):
     over: str = ""  # the stage whose run is measured
     statistics: list[Statistic] = Field(default_factory=list)
     pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    #: the part of the stage's run reduced; the whole run when unset
+    window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def digest(self) -> str:
         """The SHA-256 of what is measured, whatever stage it is measured over: equal for

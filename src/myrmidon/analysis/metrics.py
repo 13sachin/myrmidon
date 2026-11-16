@@ -15,9 +15,10 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
+from myrmidon.analysis.reduce import SERIES_STATISTICS, reduce
 from myrmidon.analysis.trajectory import has_bonds
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Extracted, Quantity
+from myrmidon.core.observable import Extracted, Quantity, Series
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
@@ -390,9 +391,21 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
         stats = f"peak {max_val:.3f} at r = {float(x[int(np.argmax(y))]):.2f} Å"
     elif axis == "time_ps":
         stats += f", final {float(y[-1]):.3f}"
-    series = float(np.mean(y)) if axis != "r_angstrom" else None
-    spread = float(np.std(y, ddof=1)) if axis != "r_angstrom" and len(y) > 1 else None
-    final = float(y[-1]) if axis == "time_ps" else None
+    notes: list[Finding] = []
+    if axis == "time_ps":  # a time series: reduced as every series is
+        asked = tuple(dict.fromkeys([*SERIES_STATISTICS, *getattr(params, "_statistics", [])]))
+        stated, absent = reduce(Series(time_ps=[float(v) for v in x],
+                                       values=[float(v) for v in y]), asked, "ns",
+                                getattr(params, "_window", None))
+        series, spread, final = stated["mean"], stated.get("sd"), stated["final"]
+        extra = {k: v for k, v in stated.items() if k not in ("mean", "sd", "min", "max",
+                                                              "final")}
+        notes = [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{metric}: no {stat}: {why}")
+                 for stat, why in absent.items()]
+    else:  # a profile over atoms or distance: its own summary
+        series = float(np.mean(y)) if axis != "r_angstrom" else None
+        spread = float(np.std(y, ddof=1)) if axis != "r_angstrom" and len(y) > 1 else None
+        final, extra = None, {}
     return TrajectoryMetric(
         summary=f"{metric} of {params.selection!r}"
         + (f" with {params.selection2!r}" if g2 is not None else "")
@@ -405,7 +418,8 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
         frames=n_frames,
         quantities=Quantity.of(metric, unit, mean=series, sd=spread,
                                min=min_val if axis != "r_angstrom" else None, max=max_val,
-                               final=final),
+                               final=final, **extra),
+        notes=notes,
         metric=metric,
         unit=unit,
         axis=axis,

@@ -102,3 +102,13 @@ def test_two_measurements_compare_when_they_are_of_one_question(other, compares)
 
     first = Measurement.of(Observable(property="force_rmse", over="a"))
     assert (incomparable(first, Measurement.of(Observable(**other))) == "") is compares
+
+
+def test_an_observable_without_a_window_keeps_its_digest():
+    """The digest of an Observable that states no window, as it was before windows."""
+    from myrmidon.core.observable import Align, Observable
+
+    observable = Observable(property="rmsd", target="ligand", align_to=Align(subsystem="protein"),
+                            over="production", statistics=["mean", "final"])
+    assert observable.digest() == (
+        "7cfdef9cbd323869ca76930cf85f75e6973de3f5f4105d2f5cab6ab4cbc24b72")

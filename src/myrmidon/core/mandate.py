@@ -45,7 +45,15 @@ from pydantic import (
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import PreparedForm, Reference
 from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
-from myrmidon.core.observable import Align, AtomFilter, AtomPair, Observable, StateRef, Statistic
+from myrmidon.core.observable import (
+    Align,
+    AtomFilter,
+    AtomPair,
+    Observable,
+    StateRef,
+    Statistic,
+    Window,
+)
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.text import YAML_LOADER
@@ -534,6 +542,8 @@ class Deliverable(_Strict):
     tool: str = ""
     params: dict[str, Any] = Field(default_factory=dict)
     pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    #: the part of the stage's run its statistics reduce; the whole run when unset
+    window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def observable(self, mandate: Mandate | None = None) -> Observable:
         """The Observable the deliverable names, its reference state read against
@@ -541,7 +551,7 @@ class Deliverable(_Strict):
         return Observable(
             property=self.property, target=self.target, reference=self.reference,
             atoms=self.atoms, align_to=self.align_to, over=self.over,
-            statistics=list(self.statistics), pairs=self.pairs,
+            statistics=list(self.statistics), pairs=self.pairs, window=self.window,
             reference_state=StateRef.parse(self.reference_frame, mandate, self.over))
 
 
