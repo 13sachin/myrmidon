@@ -63,14 +63,15 @@ def test_a_coupled_run_asks_for_both_programs_ranks(ws_ctx, cpmd_ranks, flagged)
 
 
 # (a machine's cores, the system's QM cell edge and cutoff, MM atoms, the layout it resolves
-# to: CPMD ranks, threads per rank, GROMACS ranks). CPMD's ranks stay within the mesh's planes
-# along x; GROMACS's are a count its decomposition factors; every core of a node is used.
+# to: CPMD ranks, threads per rank, GROMACS ranks). CPMD's ranks are of one thread and stay
+# within the mesh's planes along x (100 at an 18.6 bohr edge and 70 Ry), the cores beyond them
+# idle; GROMACS's are a count its decomposition factors.
 COUPLED_LAYOUTS = [
     (8, "18.6", "70", 1500, (7, 1, 1)),
     (48, "18.6", "70", 1500, (45, 1, 3)),
-    (128, "18.6", "70", 1500, (61, 2, 3)),
-    (128, "18.6", "70", 50000, (54, 2, 10)),
-    (256, "18.6", "70", 50000, (54, 4, 10)),
+    (128, "18.6", "70", 1500, (100, 1, 3)),
+    (128, "18.6", "70", 50000, (100, 1, 21)),
+    (256, "18.6", "70", 50000, (100, 1, 42)),
     (256, "60.0", "70", 50000, (214, 1, 42)),
     (2, "18.6", "70", 1500, (1, 1, 1)),
 ]

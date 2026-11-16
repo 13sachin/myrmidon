@@ -37,8 +37,9 @@ def layout_facts(inputs: Mapping, _stage=None) -> Reading[dict]:
 
 
 def resolve_layout(cores: int, facts: Mapping) -> Layout:
-    """``cores`` as CPMD ranks and GROMACS ranks, threads per rank the fewest that keep CPMD's
-    ranks within its mesh's planes along x."""
+    """``cores`` as CPMD ranks and GROMACS ranks, threads per rank the fewest of the engine's
+    thread counts that keep CPMD's ranks within its mesh's planes along x; where none does,
+    the planes bound the ranks and the other cores stay idle."""
     rules = load("cpmd").decomposition
     primes = rules.get("fft_primes", [2, 3, 5, 7])
     readings = {key: fact_number(facts, key) for key in ("cutoff_ry", "cell_bohr", "atoms")}

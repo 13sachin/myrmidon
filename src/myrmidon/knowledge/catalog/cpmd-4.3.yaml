@@ -17,10 +17,6 @@ renamed: {}
 decomposition:
   thread_counts:
   - 1
-  - 2
-  - 4
-  - 8
-  - 16
   fft_primes:
   - 2
   - 3

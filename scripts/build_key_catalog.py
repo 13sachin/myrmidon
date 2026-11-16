@@ -311,7 +311,12 @@ DECOMPOSITION = {
         "single_rank_integrators": ["l-bfgs"],
     },
     "cpmd": {
-        "thread_counts": [1, 2, 4, 8, 16],
+        # one thread per rank: a CPMD rank of a coupled run given two threads on a node
+        # whose scheduler counts hardware threads took about ten times as long per SCF
+        # iteration as one rank per core, at half the ranks (BO-MD of a 9-heavy-atom solute
+        # at 70 Ry on 128 cores); where the mesh's planes are fewer than the cores, the planes
+        # bound the ranks and the other cores stay idle
+        "thread_counts": [1],
         "fft_primes": [2, 3, 5, 7],
         "dd_primes": [2, 3, 5, 7],
         # one rank in this many goes to the MM partner: the QM half dominates a coupled step
