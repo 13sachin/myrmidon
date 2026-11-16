@@ -7,6 +7,7 @@ from __future__ import annotations
 from pydantic import Field, PrivateAttr
 
 from myrmidon.analysis.metrics import TrajParams, measure_trajectory
+from myrmidon.analysis.reduce import DEFAULT_STATISTICS
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import mandate_manifest
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
@@ -66,8 +67,8 @@ class MeasureParams(TrajParams):
                                  "to: stage_start, a stage's name, minimised, or a structure "
                                  "file; instead of `reference_frame`")
     statistics: list[Statistic] = Field(default_factory=list, description="how its series "
-                                        "is reduced, as a deliverable's are; unset: mean, sd, "
-                                        "final")
+                                        "is reduced, as a deliverable's are; unset: "
+                                        + ", ".join(DEFAULT_STATISTICS))
     window: Window | None = Field(default=None, description="the part of the stage's run "
                                   "reduced: {last_ps} or {from_ps}; unset: the whole run")
     energy_file: str | None = Field(default=None, description="a quantity a run's energy "

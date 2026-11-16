@@ -292,6 +292,13 @@ def test_a_time_statistic_of_a_profile_is_a_problem(observable, statistic, refus
     assert bool(_over({"duration_ps": 1}, statistics=[statistic], **observable)) is refused
 
 
+# (a series' statistic, whether it is a problem): one no series gives, or one it does
+@pytest.mark.parametrize("statistic,refused", [("peak_height", True), ("drift", False)])
+def test_a_statistic_a_series_does_not_give_is_a_problem(statistic, refused):
+    assert bool(_over({"duration_ps": 1}, property="temperature",
+                      statistics=[statistic])) is refused
+
+
 # (a dipole moment's target, whether it is a problem): another subsystem than the stage's
 # quantum region, the region, or none
 @pytest.mark.parametrize("target,refused", [("receptor", True), ("ligand", False), ("", False)])

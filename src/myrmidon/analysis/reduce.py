@@ -35,6 +35,9 @@ DEFAULT_STATISTICS = ("mean", "sd", "final")
 #: picoseconds in each time unit a drift may be stated per
 PER = {"ps": 1.0, "ns": 1000.0}
 
+#: the fewest values a slope, an error of the mean or an equilibration time is read from
+FEWEST = 3
+
 
 def statistic_unit(statistic: str, unit: str, drift_per: str) -> str:
     """The unit a statistic of a series in ``unit`` is stated in: a drift per its time unit,
@@ -46,8 +49,6 @@ def statistic_unit(statistic: str, unit: str, drift_per: str) -> str:
     if statistic == "effective_samples":
         return ""
     return unit
-#: the fewest values a slope, an error of the mean or an equilibration time is read from
-FEWEST = 3
 
 
 def windowed(series: Series, window: Window | None) -> tuple[np.ndarray, np.ndarray, list[int]]:

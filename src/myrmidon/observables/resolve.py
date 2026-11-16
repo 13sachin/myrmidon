@@ -88,7 +88,7 @@ class Resolved(BaseModel):
         def own(stat: str) -> str:  # a statistic's unit where it is not the quantity's
             u = (profile.get(stat) or unit) if definition.kind == "profile" else (
                 statistic_unit(stat, unit, per))
-            return f" ({u})" if u != unit else ""
+            return "" if u == unit else f" ({u})" if u else " (no unit)"
 
         stats = ", ".join(f"{s}{own(s)}" for s in asked)
         where = (f" {self.window.words()} of {self.over}" if self.window is not None
@@ -291,11 +291,13 @@ def asked_problems(definition, o: Observable, stage) -> list[str]:
     out = []
     if definition.kind == "scalar" and (o.statistics or o.window):
         out.append(f"{o.property} is one number: state neither statistics nor a window")
-    if definition.kind == "profile":
-        lacking = [s for s in o.statistics if s not in definition.statistics()]
-        if lacking:
-            out.append(f"{o.property} is a profile, not a series over time: it has no "
-                       f"{', '.join(lacking)}; it states {', '.join(definition.statistics())}")
+    lacking = [s for s in o.statistics if s not in definition.statistics()]
+    if lacking and definition.kind != "scalar":
+        out.append(f"{o.property} is "
+                   + ("a profile, not a series over time" if definition.kind == "profile"
+                      else "a series over time")
+                   + f": it has no {', '.join(lacking)}; it states "
+                   + ", ".join(definition.statistics()))
         if o.window is not None and o.window.from_ps is None:
             out.append(f"{o.property} is a profile over the frames from a time: its window "
                        "states from_ps")
