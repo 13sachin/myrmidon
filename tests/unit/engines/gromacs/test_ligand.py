@@ -662,3 +662,36 @@ def test_a_filled_form_with_an_odd_electron_count_states_no_charge(ligand, engin
     engine.answer("obabel", writes={"-O": extra})
     filled = valence_form(ctx, path, {}).value["by_valence"]
     assert (filled["hydrogens"], filled["charge"]) == (13, None)
+
+
+CCD = Path(__file__).parents[3] / "fixtures" / "ccd"
+# (a recorded or built PDB text, the formal charges it states): Open Babel's pH model at
+# 7.4 writing a carboxylate (ccd/README.md); its filled form, none written; a charge
+# column that is not a charge
+WRITTEN = [
+    ((CCD / "ibp_obabel_p7.4.pdb").read_text(), -1),
+    ((CCD / "ibp_obabel_h.pdb").read_text(), 0),
+    ("HETATM    1  O1  LIG A   1       0.000   0.000   0.000  1.00  0.00           O+1\n",
+     None),
+]
+
+
+@pytest.mark.parametrize("text,charge", WRITTEN)
+def test_the_formal_charges_open_babel_writes_are_read(text, charge):
+    from myrmidon.engines.gromacs.ligand import written_charge
+
+    assert written_charge(text) == charge
+
+
+def test_a_ph_form_whose_heavy_atoms_differ_from_the_valence_form_is_unread(ligand, engine):
+    """The oxygen written as a carbon: the electron count keeps its parity, the heavy atoms
+    are not the filled form's."""
+    from myrmidon.engines.gromacs.ligand import valence_form
+
+    ctx, path = ligand
+    other = "\n".join(ln[:76] + " C" + ln[78:] if " OAB " in ln else ln
+                      for ln in FILLED.splitlines()) + "\n"
+    engine.answer("obabel", writes={"-O": FILLED})
+    engine.then("obabel", writes={"-O": other})
+    result = valence_form(ctx, path, {}, ph=7.4)
+    assert (result.value["at_ph"], result.unread[0].section) == (None, "ph_form")

@@ -594,9 +594,8 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
         forms = reading.value or {}
         filled = forms.get("by_valence") or {
             "hydrogens": None, "charge": None, "by": "not computed"}
-        why = [u.reason for u in reading.unread if u.section == "ph_form"] or (
-            ["the form with every valence filled, which it is derived from, was not computed"]
-            if forms.get("by_valence") is None else ["not computed"])
+        why = [u.reason for u in reading.unread if u.section == "ph_form"] or [
+            u.reason for u in reading.unread] or ["not computed"]
         at_ph = forms.get("at_ph") or {
             "ph": PROBE_PH, "hydrogens": None, "charge": None, "by": "not computed",
             "reason": why[0]}

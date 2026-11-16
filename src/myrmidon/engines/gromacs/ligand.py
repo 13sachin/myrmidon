@@ -240,7 +240,8 @@ def form_taken_finding(source: Path, params) -> Finding:
     selection's candidate forms that give it) beside each candidate form it does not take.
     A fact, with or without a basis: it names no form as preferred. ``matches``: True or
     False where the form's hydrogens are known before anything runs, None where they are
-    not (a pH the selection did not compute, a structure whose hydrogens are not read) or
+    not (a pH the selection did not compute, a structure whose hydrogens are not read, a
+    filled form whose charge is not stated) or
     the selection's record cannot be read; then the form is said not compared."""
     reading = selection_state(source)
     state = reading.value
@@ -248,7 +249,8 @@ def form_taken_finding(source: Path, params) -> Finding:
     hydrogens = {
         "present": hydrogen_count(source) if source.suffix.lower() == ".pdb" else None,
         "from_dictionary": (state.get("dictionary") or {}).get("hydrogens"),
-        "add_by_valence": (state.get("by_valence") or {}).get("hydrogens"),
+        "add_by_valence": (state.get("by_valence") or {}).get("hydrogens")
+        if (state.get("by_valence") or {}).get("charge") is not None else None,
         "add_at_ph": (state.get("at_ph") or {}).get("hydrogens")
         if params.ph is not None and params.ph == ph else None}[params.hydrogens]
     matched = next((f for f in forms if hydrogens is not None
@@ -263,8 +265,8 @@ def form_taken_finding(source: Path, params) -> Finding:
     elif not forms:
         rest = "no candidate forms were computed for this structure"
     elif hydrogens is None:
-        rest = (f"not compared, its hydrogens are not known before Open Babel runs; the "
-                f"candidate forms: {listed}")
+        rest = (f"not compared: the selection states no form of this mode at this pH "
+                f"(its hydrogens or its charge); the candidate forms: {listed}")
     elif matched is None:
         rest = f"it matches no candidate form computed: {listed}"
     elif not not_taken:
