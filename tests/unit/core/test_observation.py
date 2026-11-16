@@ -63,16 +63,26 @@ def test_bounded_delivery_preserves_checked_empty_and_unavailable_states():
         assert view['data']['inventory']['status'] == state
 
 
-def test_delivery_budget_counts_the_same_json_as_the_mcp_serializer():
-    import pydantic_core
-
-    from myrmidon.core.observation import DeliveryBudget
+def test_delivery_budget_counts_the_text_the_server_sends():
+    from myrmidon.core.observation import DeliveryBudget, delivered_text
 
     value = {'message': '氧 Å\n"quoted"', 'items': [True, 1.5, None]}
-    wire = pydantic_core.to_json(value, fallback=str, indent=2)
+    wire = delivered_text(value).encode('utf-8')
     assert DeliveryBudget(limit=1000, unit='bytes').size(value) == len(wire)
     assert DeliveryBudget(limit=1000, unit='characters').size(value) == len(wire.decode())
     assert len(wire) > len(wire.decode())
+
+
+def test_the_server_sends_a_result_as_the_text_its_budget_measures(ws_ctx):
+    import asyncio
+    import json
+
+    from myrmidon.core.observation import delivered_text
+    from myrmidon.server.mcp_server import build_server
+
+    result = asyncio.run(build_server(ctx=ws_ctx).call_tool('study_open', {}))
+    wire = result.content[0].text
+    assert wire == delivered_text(json.loads(wire)) and result.structured_content is None
 
 
 def test_delivery_abbreviates_a_large_error_without_losing_its_code():

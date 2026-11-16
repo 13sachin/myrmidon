@@ -25,7 +25,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
 from myrmidon.config import MyrmidonConfig
-from myrmidon.core.observation import DeliveryBudget
+from myrmidon.core.observation import DeliveryBudget, delivered_text
 from myrmidon.core.provenance import new_event_id, session_end, session_start
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
 from myrmidon.engines.discovery import discover
@@ -117,7 +117,7 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
     defaults = {name: field.get_default(call_default_factory=True)
                 for name, field in model.model_fields.items() if not field.is_required()}
 
-    def handler(**kwargs) -> dict:
+    def handler(**kwargs) -> str:
         # the SDK passes every field, its default included: what the call left at its
         # default is passed as left out, so a tool can tell what the call stated
         stated = {k: v for k, v in kwargs.items() if k not in defaults or v != defaults[k]}
@@ -126,7 +126,8 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
         session.mark(ctx)
         from myrmidon.server.delivery import prepare_delivery
 
-        return prepare_delivery(obs, ctx.workspace, delivery_budget)
+        # the text is the server's own: handed on as a mapping, the conversion indents it
+        return delivered_text(prepare_delivery(obs, ctx.workspace, delivery_budget))
 
     parameters = []
     for name, field in model.model_fields.items():
@@ -139,7 +140,7 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
                                 Field(description=field.description))]
         parameters.append(inspect.Parameter(
             name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=annotation))
-    handler.__signature__ = inspect.Signature(parameters, return_annotation=dict)
+    handler.__signature__ = inspect.Signature(parameters, return_annotation=str)
     handler.__name__ = spec.name
     handler.__doc__ = spec.description
     return handler
@@ -173,7 +174,7 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
     for spec in exposed_tools(ctx):
         mcp.add_tool(
             _make_handler(spec, ctx, delivery_budget, session), name=spec.name,
-            description=spec.description
+            description=spec.description, structured_output=False,
         )
     return mcp
 

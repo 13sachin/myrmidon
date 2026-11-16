@@ -135,6 +135,39 @@ def test_an_observe_event_keeps_only_the_inputs_its_observation_names(ws_ctx):
     assert ws_ctx.workspace.ledger.get(obs.provenance_id).inputs == []
 
 
+#: the most characters a tool's result adds to a conversation, on the study the walk
+#: below makes: a result that outgrows its row is a slower session, said here first
+RESULT_CEILINGS = {"file_write": 600, "journal_write": 450, "mandate_show": 2800,
+                   "stage_prepare": 3200, "stage_run": 2200, "job_status": 2100,
+                   "run_diagnose": 1200, "file_read": 900, "study_open": 3200}
+
+
+def test_each_tools_result_on_the_repositorys_fixtures_stays_within_its_size(ws_ctx,
+                                                                             nvt_system):
+    from tests.conftest import wait_for
+
+    from myrmidon.core.observation import delivered_text, model_view
+
+    sizes = {}
+
+    def call(name, params):
+        obs = REGISTRY.call(name, ws_ctx, params)
+        sizes[name] = len(delivered_text(model_view(obs)))
+        return obs
+
+    call("file_write", {"path": "workspace/notes.txt", "content": "n"})
+    call("journal_write", {"kind": "decision", "text": "keep the thermostat"})
+    call("mandate_show", {})
+    call("stage_prepare", {"stage": "nvt", "structure": nvt_system["structure"]})
+    job = call("stage_run", {"stage": "nvt"}).job_id
+    wait_for(ws_ctx, job)
+    call("job_status", {"job_id": job})
+    call("run_diagnose", {"stage": "nvt"})
+    call("file_read", {"path": ""})
+    call("study_open", {})
+    assert {name: n for name, n in sizes.items() if n > RESULT_CEILINGS[name]} == {}
+
+
 def _load_all_tools():
     import myrmidon.tools as basic
 

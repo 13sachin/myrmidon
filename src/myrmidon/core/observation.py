@@ -132,6 +132,9 @@ class Observation(BaseModel):
     # reported. A diagnosis of a failed run is ok=False and ran: it is the right behaviour,
     # not a failed call.
     failure: str | None = Field(default=None, exclude=True)
+    # Harness-only: True asks the result's finalizer for the study's whole position; a
+    # result otherwise states what its call changed
+    include_position: bool = Field(default=False, exclude=True)
     # Harness-only: durable knowledge this call drew on beyond its findings, recorded in
     # the event's knowledge_refs (an input set rendered, as `inputset:<id>@v<N>#<sha256>`)
     refs: list[str] = Field(default_factory=list, exclude=True)
@@ -245,6 +248,12 @@ def model_view(obs: Observation) -> dict:
     return _strip_empty(dump)
 
 
+def delivered_text(view: dict) -> str:
+    """The one serialisation of a result as a client receives it: compact JSON, which a
+    delivery budget measures and the server sends."""
+    return json.dumps(view, ensure_ascii=False, separators=(",", ":"))
+
+
 class DeliveryBudget(BaseModel):
     """A measured client limit, in its actual transport units."""
 
@@ -252,8 +261,7 @@ class DeliveryBudget(BaseModel):
     unit: Literal['bytes', 'characters']
 
     def size(self, value: dict) -> int:
-        # MCP's dict-to-text conversion emits indented UTF-8 JSON.
-        text = json.dumps(value, ensure_ascii=False, indent=2)
+        text = delivered_text(value)
         return len(text.encode('utf-8')) if self.unit == 'bytes' else len(text)
 
 

@@ -264,13 +264,20 @@ def study_open(ctx: ToolContext, params: WorkspaceOpenParams) -> Observation:
                     obs.summary = f"{note}. {obs.summary}"
                 return obs
             ctx.workspace = active
-            return _with_studies(ctx, _ws_observation(
-                ctx, f"Active study: {ctx.workspace.root}{_whose(ctx.workspace)}"))
-        return _with_studies(ctx, _ws_observation(ctx, "Study status"))
+            return _positioned(_with_studies(ctx, _ws_observation(
+                ctx, f"Active study: {ctx.workspace.root}{_whose(ctx.workspace)}")))
+        return _positioned(_with_studies(ctx, _ws_observation(ctx, "Study status")))
     ws = Workspace.open(resolve_study_path(studies_dir(ctx), params.path))
     ctx.workspace = ws
     mark_active(ctx, ws)
-    return _ws_observation(ctx, f"Study active: {ws.root}{_whose(ws)}")
+    return _positioned(_ws_observation(ctx, f"Study active: {ws.root}{_whose(ws)}"))
+
+
+def _positioned(obs: Observation) -> Observation:
+    """The observation asking for the study's whole position: opening a study is the one
+    call that reads where it stands; every other result states what it changed."""
+    obs.include_position = True
+    return obs
 
 
 def _with_studies(ctx: ToolContext, obs: Observation) -> Observation:

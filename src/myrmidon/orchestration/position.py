@@ -616,14 +616,14 @@ def finalize_result(ctx, *, environment_reader=None):
         if ctx.workspace is None:
             return
         after = position(ctx.workspace)
-        details = position_details(after)
         changes = position_changes(before, after)
         if obs.provenance_id:
             changes = [c.model_copy(update={"source_event": obs.provenance_id}) for c in changes]
         obs.study = after.study
         obs.changed = changes
         obs.freshness = after.freshness
-        obs.study_position = details
+        if obs.include_position:
+            obs.study_position = position_details(after)
         from myrmidon.core.validation import Finding
         from myrmidon.orchestration.summary import write_status
 

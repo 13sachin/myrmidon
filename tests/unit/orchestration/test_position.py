@@ -822,7 +822,7 @@ def test_new_structure_bytes_are_a_change_even_with_the_same_preparation_label(w
 
 @pytest.mark.parametrize('tool,params', [('file_write', {'path': 'notes.txt', 'content': 'notes'}),
                                        ('file_write', {})])
-def test_registered_tool_returns_study_position_on_success_and_invalid_params(ws_ctx, tool, params):
+def test_a_result_carries_what_changed_and_not_the_whole_position(ws_ctx, tool, params):
     from myrmidon.core.observation import model_view
     from myrmidon.core.tool import REGISTRY
 
@@ -831,8 +831,16 @@ def test_registered_tool_returns_study_position_on_success_and_invalid_params(ws
     assert shown['study']
     assert shown['freshness']['last_event']['event_id'] == list(
         ws_ctx.workspace.ledger.events())[-1].event_id
-    assert 'study_position' in shown['data']
+    assert 'study_position' not in shown.get('data', {})
     assert not any(f.id == 'STUDY_VIEW_FAILED' for f in obs.findings)
+
+
+def test_study_open_carries_the_position(ws_ctx):
+    from myrmidon.core.observation import model_view
+    from myrmidon.core.tool import REGISTRY
+
+    shown = model_view(REGISTRY.call('study_open', ws_ctx, {}))
+    assert 'preparation' in shown['data']['study_position']
 
 
 def test_registered_result_outside_study_has_no_study_position(ctx):
