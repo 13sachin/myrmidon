@@ -835,6 +835,28 @@ def test_a_result_carries_what_changed_and_not_the_whole_position(ws_ctx, tool, 
     assert not any(f.id == 'STUDY_VIEW_FAILED' for f in obs.findings)
 
 
+def test_a_result_names_the_stage_its_call_changed(ws_ctx, nvt_system):
+    from myrmidon.core.tool import REGISTRY
+
+    obs = REGISTRY.call('stage_prepare', ws_ctx, {'stage': 'nvt',
+                                                  'structure': nvt_system['structure']})
+    assert [change.subject for change in obs.changed] == ['nvt']
+
+
+def test_a_question_already_in_the_inbox_is_not_written_again(ws_ctx):
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.tool import WAITING
+    from myrmidon.core.validation import Finding
+    from myrmidon.orchestration.position import told_researcher
+    from myrmidon.orchestration.spool import Inbox
+
+    waits = Observation(ok=False, summary='waits', failure=WAITING, findings=[
+        Finding(id='CHOICE_OPEN', message='Which shade?', details={'choice': 'shade:a'})])
+    told_researcher(ws_ctx.workspace, waits)
+    told_researcher(ws_ctx.workspace, waits)
+    assert len(Inbox(ws_ctx.workspace.root).notices()) == 1
+
+
 def test_study_open_carries_the_position(ws_ctx):
     from myrmidon.core.observation import model_view
     from myrmidon.core.tool import REGISTRY

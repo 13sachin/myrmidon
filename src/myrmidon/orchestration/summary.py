@@ -89,7 +89,7 @@ def summarize(
             approvals += 1  # the researcher's approval of a mandate
         if ev.kind == "gate_refused":
             refusals += 1
-        elif not ev.ok:
+        elif not ev.ok and ev.kind != "waiting":  # a wait on the researcher is no failure
             failed[ev.tool] += 1
         accepted += [w for w in ev.warnings_acknowledged if w not in accepted]
         attached += [ref for ref in ev.knowledge_refs if ref not in attached]
@@ -336,7 +336,7 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
     if details['measurements']:
         lines += evidence(details['measurements'])
     lines += ['', '## Recent failed calls', '']
-    failures = [ev for ev in events if not ev.ok][-3:]
+    failures = [ev for ev in events if not ev.ok and ev.kind != 'waiting'][-3:]
     if not failures:
         lines.append('None recorded.')
     for ev in failures:

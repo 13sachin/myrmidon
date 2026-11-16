@@ -287,3 +287,11 @@ def test_summary_reads_input_set_references_from_any_renderer(ws_ctx):
         tool="other_renderer", params={"stage": "run"},
         knowledge_refs=[inputset_ref("method", 3, "abc")]))
     assert summarize(ws_ctx.workspace, since="all").protocols_used == ["method@v3 stage run"]
+
+
+def test_a_call_that_waits_on_the_researcher_is_not_counted_as_failed(ws_ctx):
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="file_write", ok=False, kind="waiting"))
+    obs = REGISTRY.call("session_summary", ws_ctx, {"since": "session"})
+    assert {t.tool: t.failed for t in obs.tools}["file_write"] == 0

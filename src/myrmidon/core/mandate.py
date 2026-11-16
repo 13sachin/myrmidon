@@ -55,7 +55,7 @@ from myrmidon.core.observable import (
     Window,
 )
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.core.validation import Finding, Locks, ModelingChoice, Precondition
+from myrmidon.core.validation import NOBODY, Finding, Locks, ModelingChoice, Precondition
 from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.text import YAML_LOADER
 
@@ -455,12 +455,15 @@ def derived_choice(event: ProvenanceEvent, form: PreparedForm,
     settled = next((s for s in event.choices_settled
                     if stated is None or s.choice_id == stated.id), None)
     taken = stated.candidate(settled.chosen) if stated and settled else None
+    charge = "0" if form.net_charge == 0 else f"{form.net_charge:+d}"
     what = f"{form.molecule}: " + (taken.label if taken else (
-        f"{form.hydrogens} hydrogens at net charge {form.net_charge:+d}"
+        f"{form.hydrogens} hydrogens at net charge {charge}"
         + (", a state not among those computed" if settled else "")))
     if settled is not None:
         what += {"researcher": f' (reported from the researcher: "{settled.said}")',
-                 "model": f' (chosen by the agent, as delegated: "{settled.said}")',
+                 "model": " (chosen by the agent: no researcher was reachable)"
+                 if settled.said == NOBODY else
+                 f' (chosen by the agent, as delegated: "{settled.said}")',
                  "method": ""}[settled.by]
     others = [c.label for c in (stated.candidates if stated else ()) if c is not taken]
     if others:

@@ -241,8 +241,9 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
         return [*reading.findings(str(sidecar_path(source.parent, source.name))), Precondition(
             id="LIGAND_DICTIONARY_ABSENT",
             message=f"{params.structure} has no dictionary entry with its atoms beside it",
-            suggestion="give one of structure_select's ligand files, or hydrogens "
-            "'add_by_valence' or 'add_at_ph'", needs=["structure", "hydrogens"])]
+            suggestion="take another of the states computed for it (state); or give its "
+            "own hydrogens ('add_by_valence' or 'add_at_ph') and net_charge without state, "
+            "with by and said", needs=["state", "hydrogens"])]
     reference = int(entry["reference_charge"])
     if params.net_charge != reference:
         return [Precondition(
@@ -911,8 +912,9 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
         findings.append(Precondition(
             id="LIGAND_COORDINATES_MISMATCH",
             message=f"{gro.name} holds {n_gro} atoms and {itp.name} defines {len(atoms)}",
-            suggestion="parametrise the molecule again from its structure",
-            needs=["structure"]))
+            suggestion="the parametrisation's own files disagree: bring the molecule's "
+            "parameters built outside as one of system_build's ligands, or another "
+            "structure of it", needs=["structure"]))
     if method_key == "bcc" and not completed:
         findings.append(Precondition(
             id="LIGAND_SQM_INCOMPLETE",
@@ -925,8 +927,9 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             message=f"{posre.name} restrains atoms {_ranges(restrained) or 'none'}, and the "
             f"heavy atoms of {name} are {_ranges(heavy)}: the restraints are not the "
             "molecule's heavy atoms numbered within it",
-            suggestion="parametrise the molecule again from its structure",
-            needs=["structure"]))
+            suggestion="the parametrisation's own files disagree: bring the molecule's "
+            "parameters built outside as one of system_build's ligands, or another "
+            "structure of it", needs=["structure"]))
     if findings:
         return refused([*findings, *differs], summary=f"{name}: {findings[0].message}",
                        log_tail=tail(log, 30), **base)

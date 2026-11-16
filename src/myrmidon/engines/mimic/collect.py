@@ -399,7 +399,9 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
         return ([Precondition(
             id="STAGE_FRAMES_OUT_OF_RANGE",
             message=f"frame index out of range {past}: the trajectory has {total} frames",
-            needs=["frames"])
+            suggestion="the frames are the stage's scan, as the mandate states it: give "
+            "the trajectory that holds them, or revise the scan (mandate_write with "
+            "revise=true and the reason)", needs=["inputs"])
         ] if past else []) + findings
     missing = [k for k in ("cpmd_input", "tpr") if k not in inputs]
     if missing:

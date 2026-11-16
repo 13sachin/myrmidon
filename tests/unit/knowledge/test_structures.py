@@ -107,3 +107,19 @@ def test_a_way_that_was_not_computed_is_said_and_gives_no_state():
     unread = {"ph": 7.4, "hydrogens": None, "charge": None, "reason": "Open Babel failed"}
     found = candidate_states(CCNN, NEUTRAL_BASE, FILLED, unread)
     assert (len(found["candidates"]), len(found["not_computed"])) == (1, 1)
+
+
+def test_an_unknown_dictionary_form_is_said_and_leaves_the_choice_complete():
+    found = candidate_states(CCNN, None, FILLED, PROTONATED)
+    assert (len(found["not_computed"]), found["complete"]) == (1, True)
+
+
+def test_a_ph_form_that_was_not_computed_leaves_the_choice_incomplete():
+    unread = {"ph": 7.4, "hydrogens": None, "charge": None, "reason": "Open Babel failed"}
+    assert not candidate_states(CCNN, NEUTRAL_BASE, FILLED, unread)["complete"]
+
+
+def test_a_state_two_hydrogens_from_the_filled_form_on_one_atom_says_how_many():
+    from myrmidon.knowledge.structures import state_key
+
+    assert state_key("CH6N2", 2, {"N1": 2}) == "CH6N2 charge +2, H on N1 (2)"

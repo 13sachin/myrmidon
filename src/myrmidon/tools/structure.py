@@ -96,7 +96,7 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
             "ideal coordinates, with bonds and ligand sidecar; the reference form is not "
             "a protonation assignment at the study's pH",
             source=f"ccd:{code}:ideal", artifacts=[artifact],
-            choices_stated=_stated(ctx, [lig], [artifact]), ligands=[lig],
+            choices_stated=_stated([lig], [artifact]), ligands=[lig],
             n_atoms=lig["atoms"], findings=findings,
             result=StructurePreparation(phase="fetched", chains=["A"], n_atoms=lig["atoms"],
                 ligands=[SelectedLigand(label=lig["label"], path=artifact.path,
@@ -349,7 +349,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
     advisory += _ligand_findings(ligands)
-    stated = _stated(ctx, ligands, artifacts[1:])
+    stated = _stated(ligands, artifacts[1:])
     if deposit.models > 1:
         advisory.append(Finding(
             id="STRUCTURE_FIRST_MODEL",
@@ -456,8 +456,7 @@ def _state_finding(lig: dict) -> Finding:
                  "pocket_contacts": (pocket or {}).get("contacts")})
 
 
-def _stated(ctx: ToolContext, ligands: list[dict], artifacts: list[ArtifactRef]
-            ) -> list[ModelingChoice]:
+def _stated(ligands: list[dict], artifacts: list[ArtifactRef]) -> list[ModelingChoice]:
     """The choice of state of each ligand copy written, about the file written for it, and
     the copies' records without it: one candidate where one state is possible. A copy is
     its residue name, or its deposited label where several copies share the name."""
@@ -469,5 +468,5 @@ def _stated(ctx: ToolContext, ligands: list[dict], artifacts: list[ArtifactRef]
         out.append(ModelingChoice(
             id=f"ligand_state:{subject}", kind="ligand_state", subject=subject,
             about=artifact.path, phase="system", candidates=choice["candidates"],
-            facts=choice["facts"]))
+            facts=choice["facts"], complete=choice["complete"]))
     return out

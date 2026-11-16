@@ -673,3 +673,11 @@ def test_a_ph_form_whose_heavy_atoms_differ_from_the_valence_form_is_unread(liga
     engine.then("obabel", writes={"-O": other})
     result = valence_form(ctx, path, {}, ph=7.4)
     assert (result.value["at_ph"], result.unread[0].section) == (None, "ph_form")
+
+
+def test_hydrogens_a_file_bonds_to_no_heavy_atom_are_placed_nowhere():
+    """The recorded filled form with its bond records left out."""
+    from myrmidon.engines.gromacs.ligand import attached_hydrogens
+
+    unbonded = "\n".join(ln for ln in FILLED.splitlines() if not ln.startswith("CONECT"))
+    assert attached_hydrogens(unbonded) is None

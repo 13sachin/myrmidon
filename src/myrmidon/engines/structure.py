@@ -619,7 +619,7 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
             {**record, "source": source, "written_by": written_by}, indent=1))
         out.append({**record, "choice": {
-            "candidates": stated["candidates"],
+            "candidates": stated["candidates"], "complete": stated["complete"],
             "facts": (*facts_read, *stated["not_computed"])}})
     return out
 

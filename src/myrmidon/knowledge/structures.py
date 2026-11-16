@@ -279,11 +279,14 @@ def state_key(formula: str, charge: int, changed: dict[str, int]) -> str:
     """A state's key from computed facts: its formula, its net charge and, where its
     hydrogens differ from the valence-filled form's, the heavy atoms that carry more
     (``H on``) or fewer (``H off``): ``C7H9N2 charge +1, H on N2``."""
-    more = sorted(a for a, d in changed.items() if d > 0)
-    fewer = sorted(a for a, d in changed.items() if d < 0)
+    def named(atoms: list[str]) -> str:
+        return ", ".join(a if abs(changed[a]) == 1 else f"{a} ({abs(changed[a])})"
+                         for a in atoms)
+
+    more = named(sorted(a for a, d in changed.items() if d > 0))
+    fewer = named(sorted(a for a, d in changed.items() if d < 0))
     return (f"{formula} charge {signed(charge)}"
-            + (f", H on {', '.join(more)}" if more else "")
-            + (f", H off {', '.join(fewer)}" if fewer else ""))
+            + (f", H on {more}" if more else "") + (f", H off {fewer}" if fewer else ""))
 
 
 def state_label(formula: str, charge: int, changed: dict[str, int],
@@ -339,7 +342,10 @@ def candidate_states(heavy: dict[str, str], reference: dict | None, valence: dic
     with its key and label (``state_key``, ``state_label``: relative to the valence-filled
     form, whose attachments decide where hydrogens differ; without them a state is its
     formula and charge), how it was obtained and the parameters that realise it;
-    ``not_computed``: a sentence for each way left out, with why."""
+    ``not_computed``: a sentence for each way left out, with why; ``complete``: whether
+    both ways computed on the file itself (every valence filled, the pH model) gave a form,
+    without which one state is not known to be the only one. The dictionary's drawing is a
+    reference form and its absence leaves nothing uncomputed."""
     ph = (at_ph or {}).get("ph")
     forms: dict[str, dict] = {}
     not_computed: list[str] = []
@@ -399,7 +405,8 @@ def candidate_states(heavy: dict[str, str], reference: dict | None, valence: dic
                               for m in FORM_NOTES if m in state["modes"]),
             realised_by={"hydrogens": mode, "net_charge": state["charge"],
                          **({"ph": ph} if mode == "add_at_ph" else {})}))
-    return {"candidates": tuple(candidates), "not_computed": not_computed}
+    return {"candidates": tuple(candidates), "not_computed": not_computed,
+            "complete": "add_by_valence" in forms and "add_at_ph" in forms}
 
 
 def formula_counts(formula: str) -> dict[str, int]:

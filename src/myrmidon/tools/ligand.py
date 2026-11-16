@@ -103,10 +103,6 @@ class LigandParams(BaseModel):
 
     @model_validator(mode="after")
     def _ph_with_ph(self) -> LigandParams:
-        if self.state is not None and (self.hydrogens, self.net_charge, self.ph) != (
-                None, None, None):
-            raise ValueError("give state, or hydrogens with net_charge for a state that is "
-                             "not among those computed: never both")
         if (self.hydrogens is None) != (self.net_charge is None):
             raise ValueError("give hydrogens and net_charge together")
         if (self.hydrogens == "add_at_ph") != (self.ph is not None):

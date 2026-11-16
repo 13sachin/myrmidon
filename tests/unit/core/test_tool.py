@@ -642,6 +642,7 @@ def test_recorded_blocking_findings_keep_their_kind_and_parameters(ws_ctx):
 class _Mix(BaseModel):
     name: str
     shades: list[str]
+    complete: bool = True
 
 
 class _Paint(BaseModel):
@@ -678,7 +679,7 @@ def painting(ws_ctx, monkeypatch):
         made = ArtifactRef.from_path(root / params.name, "data", root=root)
         return Observation(ok=True, summary="mixed", artifacts=[made], choices_stated=[
             ModelingChoice(id=f"shade:{params.name}", kind="shade", subject=params.name,
-                           about=made.path, candidates=tuple(
+                           about=made.path, complete=params.complete, candidates=tuple(
                                Candidate(key=shade, label=shade, realised_by={"shade": shade})
                                for shade in params.shades))])
 
@@ -763,6 +764,54 @@ def test_the_same_stop_twice_in_a_row_says_so_and_tells_the_researcher(painting)
     again = registry.call("paint", ctx, {"target": "a.txt"})
     assert ("STOPPED_AGAIN" in {f.id for f in again.findings}, _notices(ctx, "paint")) == (
         True, 1)
+
+
+def test_one_state_among_ways_not_all_computed_is_not_the_methods_to_settle(painting):
+    registry, ctx = painting
+    registry.call("mix", ctx, {"name": "d.txt", "shades": ["grey"], "complete": False})
+    assert registry.call("paint", ctx, {"target": "d.txt"}).failure == "waiting_on_researcher"
+
+
+def test_a_choice_with_no_state_computed_waits_for_the_states_own_parameters(painting):
+    registry, ctx = painting
+    registry.call("mix", ctx, {"name": "e.txt", "shades": []})
+    waits = registry.call("paint", ctx, {"target": "e.txt"})
+    assert waits.findings[0].needs == ["shade", "by", "said"]
+
+
+def test_a_state_given_by_its_own_parameters_is_the_candidate_they_are_of(painting):
+    registry, ctx = painting
+    registry.call("paint", ctx, {"target": "a.txt", "shade": "blue", "by": "researcher",
+                                 "said": "blue"})
+    assert _last_event(ctx).choices_settled[0].chosen == "blue"
+
+
+def test_a_state_named_with_another_states_parameters_is_refused(painting):
+    registry, ctx = painting
+    refused = registry.call("paint", ctx, {"target": "a.txt", "state": "red", "shade": "blue",
+                                           "by": "researcher", "said": "red"})
+    assert refused.error.code == "CHOICE_STATE_CONFLICT"
+
+
+def test_a_recorded_call_that_settled_a_choice_can_be_made_again_as_recorded(painting):
+    registry, ctx = painting
+    registry.call("paint", ctx, {"target": "a.txt", "state": "blue", "by": "researcher",
+                                 "said": "blue"})
+    assert registry.call("paint", ctx, dict(_last_event(ctx).params)).ok
+
+
+def test_a_call_naming_no_file_of_the_study_is_left_to_the_tools_own_check(painting):
+    registry, ctx = painting
+    assert registry.call("paint", ctx, {"target": "nope.txt"}).failure is None
+
+
+def test_an_unattended_call_reporting_the_researchers_words_is_recorded_as_the_models(
+        painting):
+    registry, ctx = painting
+    ctx.unattended = True
+    registry.call("paint", ctx, {"target": "a.txt", "state": "red", "by": "researcher",
+                                 "said": "red", "basis": {"says": "warm"}})
+    assert _last_event(ctx).choices_settled[0].by == "model"
 
 
 def test_a_successful_call_between_two_stops_clears_the_repeat(painting):

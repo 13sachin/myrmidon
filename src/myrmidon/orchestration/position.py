@@ -620,8 +620,7 @@ def told_researcher(ws, obs) -> None:
     if obs.failure == WAITING:
         notes += [(str(f.details["choice"]), f.message) for f in obs.findings
                   if f.details.get("choice")]
-    notes += [(str(f.details.get("tool", "study")),
-               f"{f.message}. It was stopped with: {obs.summary}")
+    notes += [(str(f.details.get("tool", "study")), f.message)
               for f in obs.findings if f.id == "STOPPED_AGAIN"]
     if not notes:
         return

@@ -149,6 +149,8 @@ class ChoiceKind:
     label: Callable[..., str]
 
 
+#: said of a choice settled in a session where no researcher could be asked
+NOBODY = "no researcher was reachable in this session"
 #: the kinds of modeling choice declared, by name; the owner of a kind declares it
 CHOICE_KINDS: dict[str, ChoiceKind] = {}
 
@@ -186,6 +188,9 @@ class ModelingChoice(BaseModel):
     phase: Literal["system", "protocol", "run", "analysis"] = "system"
     candidates: tuple[Candidate, ...]
     facts: tuple[str, ...] = ()
+    #: whether every way the harness computes the states of this kind by was computed: a
+    #: single candidate is the one state possible only then
+    complete: bool = True
 
     @model_validator(mode="before")
     @classmethod
@@ -221,6 +226,8 @@ class ModelingChoice(BaseModel):
         its label with how the harness arrived at it beneath, then the facts read."""
         kind = CHOICE_KINDS.get(self.kind)
         lines = [kind.asks(self.subject) if kind else f"Which {self.subject}?"]
+        if not self.candidates:
+            lines.append("  No state of it was computed.")
         for n, c in enumerate(self.candidates, start=1):
             lines.append(f"  {n}. {c.label}")
             lines += [f"       {note}" for note in c.obtained_by]

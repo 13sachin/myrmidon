@@ -423,10 +423,14 @@ def test_a_selection_states_the_deposited_contacts_as_facts(ws_ctx, monkeypatch)
         ["C9H13O charge +1", "C9H12O charge 0"], [("OAB", "A:SER99:OG", True)])
 
 
-def test_a_selection_without_the_dictionary_says_its_reference_form_is_not_known(ws_ctx):
-    choice = _stated(_select(ws_ctx, chains=["A"], ligand="JZ4"))
-    assert [fact for fact in choice.facts if "dictionary" in fact] == [
-        "The dictionary's reference form of this molecule is not known."]
+def test_a_selection_whose_two_computed_ways_gave_a_form_states_a_complete_choice(ws_ctx):
+    assert _stated(_select(ws_ctx, chains=["A"], ligand="JZ4")).complete
+
+
+def test_a_selection_with_no_engine_to_place_hydrogens_states_an_incomplete_choice(
+        ws_ctx, monkeypatch):
+    monkeypatch.setattr("myrmidon.tools.structure.adapter_with", lambda name: None)
+    assert not _stated(_select(ws_ctx, chains=["A"], ligand="JZ4")).complete
 
 
 def test_the_states_of_a_ligand_are_not_written_beside_its_file(ws_ctx):
@@ -444,7 +448,7 @@ def test_ligand_read_findings_reach_the_selection_result():
 
     lig = {"label": "A:LIG1", "heavy_atoms": 1, "ccd_heavy_atoms": 1, "hydrogens": 1,
            "state": {"deposited": {"heavy_atoms": 1, "hydrogens": 1}},
-           "choice": {"candidates": (), "facts": ()},
+           "choice": {"candidates": (), "facts": (), "complete": False},
            "findings": [Unread("valence_form", 1, "row", "unavailable")
                                        .finding("ligand.pdb").model_dump(mode="json")]}
     assert [f.details["section"] for f in _ligand_findings([lig])

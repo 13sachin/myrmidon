@@ -276,3 +276,15 @@ def test_the_candidates_are_read_from_the_statement_and_not_from_the_record_besi
     beside = ctx.workspace.resolve(structure)
     beside.with_name(beside.name + ".myrmidon.json").unlink()
     assert _parametrise(ctx, structure, state=NEUTRAL, **SAID).ok
+
+
+def test_a_recorded_parametrisation_can_be_made_again_as_recorded(two_states):
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure, state=NEUTRAL, **SAID)
+    assert REGISTRY.call("ligand_parametrize", ctx, dict(_event(ctx, made).params)).ok
+
+
+def test_a_structure_that_does_not_exist_is_refused_and_asks_the_researcher_nothing(
+        parametrising):
+    refused = _parametrise(parametrising, "nope.pdb", **NEUTRAL_BY_VALENCE)
+    assert (refused.failure, refused.error is not None) == ("gate_refused", True)
