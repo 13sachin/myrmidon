@@ -210,9 +210,10 @@ def python_reads(executable: Path, site: bool = False) -> tuple[Path, ...]:
 def script_writes(policy: SessionPolicy, paths: list[Path], stage: Path) -> tuple[Path, ...]:
     """The directories a model-written script may write, as named (its working directory,
     the directories of its outputs and results, its temporary directory): each inside the
-    stage this call makes, or a ``write_workspace`` root (the study's ``workspace/``, the
-    listed roots). An earlier stage's managed inputs and outputs, the study's records and
-    anything outside are a refusal naming the path, before anything is made."""
+    directory this call makes (``stage``, a fresh run directory), or a ``write_workspace``
+    root (the study's ``workspace/``, the listed roots). A stage's managed inputs and
+    outputs, the study's records and anything outside are a refusal naming the path, before
+    anything is made."""
     stage = stage.expanduser().resolve()
     out = []
     for path in paths:

@@ -320,10 +320,10 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
         from myrmidon.core.tool import Refused
         from myrmidon.execution import sandbox
 
-        ws = ctx.workspace
-        named = [s for s in ws.stages() if s.split("_", 1)[-1] == params.stage]
-        stage = ws.root / (named[0] if named else params.stage)  # not made by a check
-        try:  # the stage this call makes stands for itself before it exists
+        # the directory this call will make, which no existing path can be: a check makes
+        # nothing
+        stage = ctx.workspace.root / ".myrmidon" / f"script-run-{uuid.uuid4().hex}"
+        try:
             _script_writes(ctx, params, _resolve(ctx, params.cwd) if params.cwd else stage,
                            stage, "gate")
         except Refused as refused:
@@ -413,12 +413,14 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     precheck(ctx, script_gate(ctx, params)[0])
     ws = ctx.workspace
     script = _resolve(ctx, params.script, "execute")
+    token = uuid.uuid4().hex[:6]
     stage = ws.stage(params.stage)
+    if _enforced(ctx):  # confined, a script writes a directory of its own call alone
+        stage = ws.run_dir(stage, f"{script.stem}-{token}")
     cwd = _resolve(ctx, params.cwd) if params.cwd else stage
     cwd.mkdir(parents=True, exist_ok=True)
     interp = script_interpreter(params, script)
     argv = ([interp] if interp else []) + [str(script), *params.args]
-    token = uuid.uuid4().hex[:6]
     spec = JobSpec(
         argv=argv,
         cwd=cwd,

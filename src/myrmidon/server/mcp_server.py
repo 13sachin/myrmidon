@@ -226,7 +226,7 @@ def _said_token(conn: socket.socket, token: str, limit: int = 256) -> bool:
     taken, is the session's token."""
     import hmac
 
-    conn.settimeout(10)
+    conn.settimeout(1)  # the bridge says it at once; a silent stranger holds no one up long
     line = b""
     try:
         while not line.endswith(b"\n") and len(line) < limit:

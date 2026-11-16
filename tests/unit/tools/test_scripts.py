@@ -450,3 +450,24 @@ def test_a_session_script_reaches_no_network_and_no_harness_source(confined_ctx,
     obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "analysis",
                                                "results": "tried.json", "walltime_min": 2})
     assert obs.results == {"code": refused}
+
+
+@pytest.mark.skipif(sandbox.abi() < sandbox.NEEDED_ABI,
+                    reason="LANDLOCK IS ABSENT ON THIS KERNEL: the script's confinement did "
+                    "not run")
+def test_a_script_named_into_an_engine_stage_cannot_rewrite_its_input(confined_ctx):
+    ws = confined_ctx.workspace
+    mdp = ws.stage("nvt") / "nvt.mdp"
+    mdp.write_text("nsteps = 5000\n")
+    script = _write(ws, "workspace/rewrite.py", (
+        "import json\n"
+        "try:\n"
+        f"    open({str(mdp)!r}, 'w').write('nsteps = 1\\n')\n"
+        "    code = 0\n"
+        "except OSError as exc:\n"
+        "    code = exc.errno\n"
+        "json.dump({'code': code}, open('tried.json', 'w'))\n"))
+    obs = REGISTRY.call("script_run", confined_ctx, {"script": script, "kind": "analysis",
+                                                     "stage": "nvt", "results": "tried.json",
+                                                     "walltime_min": 2})
+    assert (obs.results, mdp.read_text()) == ({"code": errno.EACCES}, "nsteps = 5000\n")
