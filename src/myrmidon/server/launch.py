@@ -378,11 +378,20 @@ def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
     return {desc.state_env: str(copy)}
 
 
+def _found_engines(runtime: Path) -> tuple[Path, ...]:
+    """The engine installs and data directories the session's server wrote beside its port."""
+    try:
+        return tuple(Path(p) for p in json.loads((runtime / "engines.json").read_text()))
+    except (OSError, ValueError):
+        return ()
+
+
 def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path,
                       ports: tuple[int, ...]):
     """What the confined client may reach: the system, its own install, the bridge's
     interpreter and file, the project directory, the project's studies (read, and each
-    study's ``workspace/`` written), the session's temporary and client directories, the
+    study's ``workspace/`` written), the engines the server found, the session's temporary
+    and client directories, the
     person's ``[sandbox]`` roots, and on the network the relay's and the person's channel's
     ports alone. A root that would hold the secrets, the configuration or the harness's
     package is refused by name."""
@@ -436,6 +445,8 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
               *listed[0],
               *(Path(myrmidon.__file__).parent / f for f in desc.loads),
               *([narrowest(startup.parent.parent, startup)] if startup else []),
+              # the engines' installs and data the session's server found (engines.json)
+              *(p for p in _found_engines(runtime) if exposes(p, kept) is None),
               # the root itself when it is this project's alone, so a study made in the session
               # is read too
               *([root] if len(own) == len(found) else [])),
@@ -464,9 +475,14 @@ def confine_session(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Pat
     """Confine this process, about to become the client, to ``session_allowlist``; set the
     client's temporary directory and state copy. A kernel that cannot is a refusal that
     names what it lacks."""
+    import time
+
     from myrmidon.execution.sandbox import SandboxUnavailable, confine
 
     os.environ.update(client_environment(desc, runtime))
+    deadline = time.monotonic() + SERVER_START_S  # the engines the server found, once found
+    while not (runtime / "engines.json").exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
     allow = session_allowlist(cwd, desc, binary, runtime, ports)
     try:
         confine(allow)

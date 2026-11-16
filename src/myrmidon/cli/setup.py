@@ -109,6 +109,15 @@ def serve(
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc), param_hint='--socket') from None
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
+    if where is not None:  # what the launcher grants the confined client of the engines
+        import json
+
+        from myrmidon.execution.access import engine_reads
+
+        found = where / 'engines.json'
+        found.with_suffix('.tmp').write_text(json.dumps([str(p) for p in engine_reads(
+            ctx.engines)]))
+        found.with_suffix('.tmp').replace(found)
     record = Session(session, sandbox, client)
     server = build_server(ctx=ctx, workspace=Path(workspace) if workspace else None,
                           delivery_budget=delivery_budget, session=record)

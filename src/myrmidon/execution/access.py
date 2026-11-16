@@ -230,6 +230,15 @@ def script_writes(policy: SessionPolicy, paths: list[Path], stage: Path) -> tupl
     return tuple(dict.fromkeys(out))
 
 
+def engine_reads(engines: dict) -> tuple[Path, ...]:
+    """Each discovered engine's install (the prefix its binary is in) and data directory
+    (a force field's files), as the session's processes read them."""
+    return tuple(dict.fromkeys(
+        Path(p) for info in engines.values() if getattr(info, "available", True)
+        for p in (Path(info.path).resolve().parent.parent if info.path else None,
+                  info.data_dir) if p))
+
+
 def software_reads(engines: dict | None = None) -> tuple[Path, ...]:
     """The software a confined program runs on, beyond the system: the harness's interpreter
     with its installed packages (the harness's own excepted), the directories of this
@@ -240,8 +249,6 @@ def software_reads(engines: dict | None = None) -> tuple[Path, ...]:
     found = [*python_reads(Path(sys.executable), site=True),
              *(Path(d) for key in ("PATH", "LD_LIBRARY_PATH")
                for d in os.environ.get(key, "").split(os.pathsep) if d),
-             *(Path(p) for info in (engines or {}).values()
-               for p in (Path(info.path).resolve().parent.parent if info.path else None,
-                         info.data_dir) if p)]
+             *engine_reads(engines or {})]
     kept = protected()
     return tuple(p for p in dict.fromkeys(found) if exposes(p, kept) is None)

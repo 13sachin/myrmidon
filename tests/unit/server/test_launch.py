@@ -40,3 +40,19 @@ def test_a_confined_client_keeps_no_compiled_code_where_the_model_writes(tmp_pat
     from myrmidon.server.launch import client_environment
 
     assert client_environment(get("pi"), tmp_path)["JITI_FS_CACHE"] == "false"
+
+
+def test_the_engines_the_server_found_are_read_and_none_that_holds_the_configuration(
+        cli_env, tmp_path, monkeypatch):
+    import json
+
+    project, engine = tmp_path / "project", tmp_path / "engines" / "gromacs"
+    project.mkdir()
+    engine.mkdir(parents=True)
+    init_project(project, ("pi",), studies_root=str(cli_env))
+    monkeypatch.chdir(project)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (runtime / "engines.json").write_text(json.dumps([str(engine), str(tmp_path)]))
+    allow = _grants(project, runtime)
+    assert (engine in allow.read, tmp_path in allow.read) == (True, False)
