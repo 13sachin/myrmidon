@@ -182,6 +182,53 @@ def test_a_settled_timestep_renders_and_sets_the_steps_of_a_duration(target):
         0.001, 100000, "mandate:their step")
 
 
+# a step as a model may write it: as text, in another spelling of the key, as a list of one
+@pytest.mark.parametrize("keys", [{"dt": "0.001"}, {"DT": 0.001}, {"dt": [0.001]}])
+def test_a_settled_timestep_is_read_however_its_key_and_value_are_spelled(keys):
+    res = _stepped("nvt", keys, NVT_100PS, {"hamiltonian": {"mm": "amber"}}, "gromacs")
+    assert (float(res.values["dt"]), res.values["nsteps"]) == (0.001, 100000)
+
+
+# decisions on one stage's step that cannot be applied: zero, a range, two values
+@pytest.mark.parametrize("decisions", [
+    [{"said": "a", "target": "nvt", "keys": {"dt": 0}}],
+    [{"said": "a", "target": "nvt", "keys": {"dt": {"min": 0.0005, "max": 0.001}}}],
+    [{"said": "a", "target": "*", "keys": {"dt": 0.002}},
+     {"said": "b", "target": "nvt", "keys": {"dt": 0.001}}]])
+def test_a_step_that_is_not_one_positive_number_is_said_before_anything_is_rendered(decisions):
+    from myrmidon.knowledge.stage import step_problems
+
+    mandate = Mandate.model_validate({
+        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
+        "method": {"stages": [NVT_100PS]}, "decisions": {"yours": decisions}})
+    assert len(step_problems(mandate, TemplateStore.builtin())) == 1
+
+
+# (a template, the key and unit it writes the integration step in)
+@pytest.mark.parametrize("template,written", [("gromacs.dynamics", ("dt", "ps")),
+                                              ("cpmd.dynamics", ("&CPMD/TIMESTEP", "au")),
+                                              ("gromacs.minimize", None)])
+def test_a_template_writes_the_step_under_the_key_it_takes_from_the_method(template, written):
+    from myrmidon.knowledge.stage import timestep_key
+
+    templates = TemplateStore.builtin()
+    assert timestep_key(templates.get(template), templates) == written
+
+
+def test_a_stage_stated_in_steps_is_priced_at_the_settled_step():
+    """Half the step over the same steps is half the simulated time."""
+    def priced(decisions):
+        mandate = Mandate.model_validate({
+            "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
+            "method": {"stages": [{**NVT_100PS, "duration_ps": None, "steps": 50000000}]},
+            "decisions": {"yours": decisions}})
+        return price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
+                           methods=methods_for(mandate, MethodStore.builtin()), atoms=10000,
+                           paces=[], compute=ComputeDefaults()).walltime_min
+
+    assert priced([{"said": "a", "target": "nvt", "keys": {"dt": 0.001}}]) < priced([])
+
+
 def test_a_locked_duration_is_held_at_the_steps_of_the_settled_step():
     mandate = Mandate.model_validate({
         "question": "q", "system": {"hamiltonian": {"mm": "amber"}},

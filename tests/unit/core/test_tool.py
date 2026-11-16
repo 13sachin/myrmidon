@@ -886,3 +886,22 @@ def test_every_stop_names_a_call_that_would_be_accepted():
     src = Path(__file__).parents[3] / "src" / "myrmidon"
     assert {str(p.relative_to(src)): lines for p in sorted(src.rglob("*.py"))
             if (lines := _stops_without_an_exit(p))} == {}
+
+
+class _Walk(Booking):
+    def walks(self) -> bool:
+        return True
+
+
+def test_a_call_that_walks_is_not_itself_held_at_the_gate(ws_ctx):
+    """Its steps are the tool's own calls, each held there."""
+    asked = []
+    reg = ToolRegistry()
+    reg.submission_gate = lambda ctx, params, name: (asked.append(name), ([], []))[1]
+
+    @tool("stride", description="x", registry=reg, expensive=True)
+    def stride(ctx, params: _Walk) -> Observation:
+        precheck(ctx, [])
+        return Observation(ok=True, summary="walked")
+
+    assert (reg.call("stride", ws_ctx, {}).ok, asked) == (True, [])

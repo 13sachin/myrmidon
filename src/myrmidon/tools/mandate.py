@@ -846,7 +846,10 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         mandate.questions = [*mandate.questions, *asked][:mandates.MAX_QUESTIONS]
         mandate.status = "needs_input"
     dropped = _held_elsewhere_dropped(mandate)
-    unbound = mandates.lock_findings(mandate)
+    from myrmidon.knowledge.stage import TemplateStore, step_problems
+
+    unbound = [*mandates.lock_findings(mandate),
+               *step_problems(mandate, TemplateStore.default())]
     if not unbound:
         dropped += _unread_dropped(mandate)
     comp = compiled(ctx, mandate, facts)

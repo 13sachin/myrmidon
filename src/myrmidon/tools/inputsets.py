@@ -488,6 +488,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
         MethodStore,
         TemplateStore,
         compile_stage,
+        effective_step_ps,
         expected_keys,
         methods_for,
         templates_for,
@@ -535,8 +536,9 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
             suggestion="a method for it goes in the site layer, ~/.config/myrmidon/methods/",
             needs=["topology"]), *reading.findings("system")]
     begins = mandate.method.starts_from(stage)
-    stage, read, started = _ramp_from_run(ctx, stage, begins.name if begins else None, methods,
-                                          template.ramp_hold_au)
+    stage, read, started = _ramp_from_run(
+        ctx, stage, begins.name if begins else None,
+        effective_step_ps(mandate, stage, template, methods, store)[0], template.ramp_hold_au)
     resolution = compile_stage(mandate, stage, template, templates=store, methods=methods,
                                facts=facts, overrides=params.overrides)
     if read is not None:  # the ramp's keys trace to the log they were read from
@@ -607,7 +609,7 @@ def _starting_facts(ctx: ToolContext, mandate, stage, template) -> dict:
     return facts
 
 
-def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, methods,
+def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, step: float | None,
                    hold_au: float | None = None):
     """(the stage with its ramp started where the stage it starts from ended, the record of
     what was read, what to say): the final ionic temperature the engine log of that stage's
@@ -622,7 +624,6 @@ def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, methods,
     if not isinstance(ramp, Ramp) or (ramp.start_k is not None
                                       and ramp.rate_k_per_au is not None):
         return stage, None, ""
-    step = methods.step_ps(stage.regime)
     if ramp.start_k is not None:
         return ramp_started(stage, ramp.start_k, step, hold_au), None, ""
     try:

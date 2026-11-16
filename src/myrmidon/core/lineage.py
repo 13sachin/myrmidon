@@ -674,8 +674,11 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
                         + REVISION))
                     continue
                 if value is None:
-                    # an empty decision ("no define") is what an unset key already is
-                    if decision.target == "*" or constraint in ("", None, []):
+                    # an empty decision ("no define") is what an unset key already is; of
+                    # all the files, or of a stage's, one that does not hold the key is no
+                    # reading of it (a coupled stage's other engine's input)
+                    if decision.target == "*" or constraint in ("", None, []) \
+                            or mandate.method.stage(decision.target) is not None:
                         continue
                     message = f"{where} does not set {key}"
                 elif satisfies(value, constraint):

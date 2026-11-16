@@ -1226,3 +1226,86 @@ def test_a_walk_through_a_stage_before_its_first_is_refused(two_stages):
     refused = REGISTRY.call("stage_run", two_stages, {"stage": "longer", "through": "nvt"})
     assert refused.error.code == "STAGE_WALK_ORDER"
 
+
+def test_a_stage_prepared_by_hand_is_not_prepared_again_by_the_walk(two_stages):
+    REGISTRY.call("stage_prepare", two_stages, {"stage": "nvt"})
+    REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "nvt"})
+    assert _calls(two_stages, "stage_prepare") == [("stage_prepare", "nvt")]
+
+
+def _held_running(monkeypatch, ctx):
+    from myrmidon.core.observation import JobState
+    from myrmidon.execution.backend import JobStatus
+
+    monkeypatch.setattr(ctx.backend, "poll",
+                        lambda handle, spec: JobStatus(state=JobState.RUNNING))
+
+
+def test_a_stage_prepared_anew_while_its_job_is_in_flight_is_not_submitted_beside_it(
+        two_stages, monkeypatch):
+    _held_running(monkeypatch, two_stages)
+    REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "wait_seconds": 1})
+    REGISTRY.call("stage_prepare", two_stages, {"stage": "nvt"})
+    again = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer",
+                                                    "wait_seconds": 1})
+    assert (again.error.code, _calls(two_stages, "stage_run")) == (
+        "STAGE_JOB_IN_FLIGHT", [("stage_run", "nvt")])
+
+
+def test_a_stage_whose_run_failed_stops_a_walk_made_again(two_stages):
+    two_stages.backend.outcomes = lambda spec: Failed(
+        GROMACS_FIXTURES / "mdrun_settle_crash.log")
+    REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer"})
+    again = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "longer"})
+    assert (again.error.code, _calls(two_stages, "stage_run")) == (
+        "STAGE_RUN_FAILED", [("stage_run", "nvt")])
+
+
+def test_a_run_collected_outside_the_walk_is_diagnosed_by_it(two_stages, monkeypatch):
+    with monkeypatch.context() as held:
+        _held_running(held, two_stages)
+        job = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "wait_seconds": 1}).job_id
+    wait_for(two_stages, job)
+    REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "nvt"})
+    assert _calls(two_stages, "run_diagnose") == [("run_diagnose", "nvt")]
+
+
+def test_a_deliverable_already_measured_is_not_measured_again_by_the_walk(two_stages):
+    REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "nvt"})
+    REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "nvt"})
+    assert _calls(two_stages, "observable_measure") == [("observable_measure", "T nvt")]
+
+
+# (a step's result, whether it is a judgment point): a failure; a finding that stops a
+# call; one that is the researcher's; a fact
+STEPS = [({"ok": False, "summary": "s"}, True),
+         ({"ok": True, "summary": "s", "findings": [{"id": "X", "message": "m",
+                                                      "severity": "block"}]}, True),
+         ({"ok": True, "summary": "s", "findings": [{"id": "X", "message": "m",
+                                                      "severity": "warn"}]}, True),
+         ({"ok": True, "summary": "s", "findings": [{"id": "X", "message": "m",
+                                                      "severity": "info"}]}, False)]
+
+
+@pytest.mark.parametrize("result,stops", STEPS)
+def test_a_walk_stops_at_a_step_that_needs_judgment(result, stops):
+    from myrmidon.core.observation import Observation
+    from myrmidon.tools.stage import _stopping
+
+    assert _stopping(Observation.model_validate(result)) is stops
+
+
+def test_a_walk_takes_no_sizing_of_one_stages_run():
+    with pytest.raises(ValueError):
+        StageRunParams(stage="nvt", through="longer", cores=4)
+
+
+def test_a_coupled_stage_runs_at_the_step_settled_on_it_by_name(ws_ctx):
+    """The stage's other engine's input does not hold the key, and is not held to it."""
+    coupled_study(ws_ctx, [{"name": "md", "kind": "dynamics", "regime": "qmmm",
+                            "qm_region": REGION, "ensemble": "NVT", "temperature_k": 300,
+                            "steps": 100}],
+                  decisions_yours=[{"said": "4 au", "target": "md",
+                                    "keys": {"&CPMD/TIMESTEP": 4}}])
+    _, submitted = prepare_and_run(ws_ctx, "md")
+    assert submitted.ok

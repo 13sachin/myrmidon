@@ -426,15 +426,60 @@ def effective_step_ps(mandate: Mandate, stage: Stage | dict, template: Template,
     view = stage.model_dump(mode="json") if isinstance(stage, Stage) else dict(stage)
     found = timestep_key(template, templates)
     if found is not None:
-        key, unit = found
-        on = ("*", view.get("name"), template.id)
-        for said, held in [*((d.said, d) for d in mandate.decisions.yours),
-                           *((p.what, p) for p in mandate.decisions.proposed)]:
-            value = held.keys.get(key)
-            if held.target.split("@")[0] in on and isinstance(value, int | float) \
-                    and not isinstance(value, bool) and value > 0:
-                return float(value) * PS_PER[unit], f"mandate:{said}"
+        _, unit = found
+        for said, value in settled_steps(mandate, view.get("name"), template, templates):
+            step = one_step(value)
+            if step is not None:
+                return step * PS_PER[unit], f"mandate:{said}"
     return methods.step_ps(view.get("regime", "mm")), None
+
+
+def one_step(value: Any) -> float | None:
+    """The one positive number a settled step states, however it is written (a number, its
+    text, a list of it alone); None for anything else (a range, several values, zero)."""
+    numbers = _numbers(value[0] if isinstance(value, list) and len(value) == 1 else value) \
+        if not isinstance(value, bool | dict) else None
+    return float(numbers[0]) if numbers and len(numbers) == 1 and numbers[0] > 0 else None
+
+
+def settled_steps(mandate: Mandate, stage: str | None, template: Template,
+                  templates: TemplateStore) -> list[tuple[str, Any]]:
+    """(whose words, the value as written) of every settled choice on the step of a stage
+    told with ``template``: a decision of the researcher's, then a proposal, holding the
+    template's step key, in any spelling its engine reads, on every parameter file, on the
+    stage or on the template."""
+    found = timestep_key(template, templates)
+    if found is None:
+        return []
+    try:
+        catalog = load(template.engine)
+    except Exception:  # noqa: BLE001 - an engine with no catalog reads a key as spelled
+        catalog = None
+    key = _identity(catalog, found[0])
+    return [(said, value)
+            for said, held in [*((d.said, d) for d in mandate.decisions.yours),
+                               *((p.what, p) for p in mandate.decisions.proposed)]
+            if held.target.split("@")[0] in ("*", stage, template.id)
+            for given, value in held.keys.items() if _identity(catalog, given) == key]
+
+
+def step_problems(mandate: Mandate, templates: TemplateStore) -> list[str]:
+    """Why a settled step cannot be applied as written, for each stage it is settled on: it
+    is not one positive number, or two choices settle it differently."""
+    out = []
+    for stage in mandate.method.stages:
+        for template in templates_for(stage.model_dump(mode="json"), templates):
+            held = settled_steps(mandate, stage.name, template, templates)
+            unread = [f"\"{said}\" ({value!r})" for said, value in held
+                      if one_step(value) is None]
+            if unread:
+                out.append(f"the integration step of {stage.name} is settled as "
+                           f"{', '.join(unread)}, which is not one positive number: a step "
+                           "is a single value")
+            elif len({one_step(value) for _, value in held}) > 1:
+                out.append(f"the integration step of {stage.name} is settled differently by "
+                           + " and ".join(f"\"{said}\" ({value!r})" for said, value in held))
+    return list(dict.fromkeys(out))
 
 
 def spin_multiplicity(stated: int | None) -> int:

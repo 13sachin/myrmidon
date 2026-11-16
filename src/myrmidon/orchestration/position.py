@@ -155,14 +155,16 @@ def preparation_position(ws, stage: str, events: list[ProvenanceEvent],
                 stale.append(ref.path)
     writers = {event.event_id for _, event in held.values()}
     latest = next(event for event in reversed(events) if event.event_id in writers)
-    bound = latest.result if isinstance(latest.result, StagePreparation) else None
+    bound = next((event.result for event in reversed(events) if event.event_id in writers
+                  and isinstance(event.result, StagePreparation)), None)
     state = 'prepared, stale' if stale else 'prepared'
     if mandate_digest is not None:
         identities = [e.result for _, e in held.values()]
         if any(isinstance(r, StagePreparation) and (
                 r.mandate_digest != mandate_digest or r.stage != stage) for r in identities):
             state = 'prepared, stale'
-        elif any(not isinstance(r, StagePreparation) for r in identities) and not stale:
+        elif not any(isinstance(r, StagePreparation) for r in identities) and not stale:
+            # a file a nested render wrote is bound by the preparation that made the call
             state = 'prepared, mandate identity not recorded'
     return PreparationPosition(stage=stage, state=state,
                                source_event=latest.event_id,
@@ -412,6 +414,10 @@ class StagePosition:
     runs: tuple[RunPosition, ...]
     measurements: tuple[MeasurementPosition, ...]
     blocked: ToolError | None = None
+    #: the latest run where it is the stage's present state (no preparation is newer)
+    present: RunPosition | None = None
+    #: whether that run was made under another mandate than the one that holds now
+    prior_mandate: bool = False
 
 
 @dataclass(frozen=True)
@@ -455,15 +461,19 @@ def position(ws) -> StudyPosition:
             prepared = preparation_position(ws, stage.name, events, jobs, current)
             history = tuple(r for r in runs if r.stage == stage.name)
             state, source = prepared.state, prepared.source_event
+            present, prior = None, False
             if history and order.get(history[-1].submission, -1) >= order.get(source, -1):
-                latest = history[-1]
+                latest = present = history[-1]
                 state, source = latest.state, latest.source_event
                 if latest.job_id:
                     state += f' (job {latest.job_id})'
                 if latest.mandate and latest.mandate != current:
+                    prior = True
                     state += '; prior mandate'
+            # a failed call is of the stage it names in its refs, else of its parameter: a
+            # walk stopped at a later stage is that stage's, not the one it started at
             failures = [e for e in events if not e.ok and
-                        (named_stage(e) == stage.name or e.params.get('stage') == stage.name)
+                        (named_stage(e) or e.params.get('stage')) == stage.name
                         and order[e.event_id] > order.get(source, -1)]
             blocked = None
             if failures:
@@ -476,7 +486,7 @@ def position(ws) -> StudyPosition:
             stages.append(StagePosition(
                 name=stage.name, state=state, source_event=source, preparation=prepared,
                 runs=history, measurements=tuple(m for m in measurements if m.stage == stage.name),
-                blocked=blocked))
+                blocked=blocked, present=present, prior_mandate=prior))
             subjects.append(PositionSubject(stage.name, state, source, category='stage',
                                             identity=stage.model_dump_json()))
     fetched = spine.fetched

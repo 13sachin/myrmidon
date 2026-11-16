@@ -53,9 +53,11 @@
    carry the stages out without asking again. `stage_run` with `stage=<first>` and
    `through=<last>` walks the approved stages in order: each is prepared, submitted under
    the gate, waited for, collected, diagnosed and its deliverables measured. It returns at
-   the first open choice, finding, refusal or failure, with that step's result, or when
-   its wait ends with a job still running; read it, decide, and make the same call again
-   to go on. One stage by hand: `stage_prepare` with `stage=<name>` writes everything its
+   the first open choice, refusal, failure or finding that stops a call, with that step's
+   result: read it, decide, and make the same call again to go on. It also returns when
+   its wait ends with a job still running: for a run that lands within minutes make the
+   call again; for a longer one say the job and end the turn, and the same call, made
+   later, goes on from where the study stands. One stage by hand: `stage_prepare` with `stage=<name>` writes everything its
    run reads from the mandate, and `stage_run` with `stage=<name>` submits it.
 5. Every submission is checked against the approved mandate: its ceiling, its system by
    descent in the ledger, and the researcher's locks as they compile for the stage the
