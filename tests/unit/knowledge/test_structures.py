@@ -96,6 +96,11 @@ def test_a_way_that_gives_another_state_is_a_candidate_of_its_own():
         ("C2H6N2 charge 0", 2), ("C2H7N2 charge +1", 1)]
 
 
+def test_a_state_holds_the_parameters_of_every_way_that_gives_it():
+    found = candidate_states(CCNN, NEUTRAL_BASE, FILLED, PROTONATED)["candidates"]
+    assert [len(c.ways) for c in found] == [2, 1]
+
+
 def test_a_state_is_realised_by_a_way_computed_on_the_file_itself():
     found = candidate_states(CCNN, NEUTRAL_BASE, FILLED, PROTONATED)["candidates"]
     assert [c.realised_by for c in found] == [

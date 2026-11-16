@@ -680,7 +680,8 @@ def painting(ws_ctx, monkeypatch):
         return Observation(ok=True, summary="mixed", artifacts=[made], choices_stated=[
             ModelingChoice(id=f"shade:{params.name}", kind="shade", subject=params.name,
                            about=made.path, complete=params.complete, candidates=tuple(
-                               Candidate(key=shade, label=shade, realised_by={"shade": shade})
+                               Candidate(key=shade, label=shade, realised_by={"shade": shade},
+                                         ways=({"shade": shade}, {"shade": shade.upper()}))
                                for shade in params.shades))])
 
     @tool("paint", description="p", registry=registry,
@@ -784,6 +785,14 @@ def test_a_state_given_by_its_own_parameters_is_the_candidate_they_are_of(painti
     registry.call("paint", ctx, {"target": "a.txt", "shade": "blue", "by": "researcher",
                                  "said": "blue"})
     assert _last_event(ctx).choices_settled[0].chosen == "blue"
+
+
+def test_a_state_given_by_another_of_its_ways_is_that_candidate_as_given(painting):
+    """A way the statement lists for the state, other than the one it is realised by."""
+    registry, ctx = painting
+    made = registry.call("paint", ctx, {"target": "a.txt", "shade": "BLUE",
+                                        "by": "researcher", "said": "blue"})
+    assert (_last_event(ctx).choices_settled[0].chosen, made.shade) == ("blue", "BLUE")
 
 
 def test_a_state_named_with_another_states_parameters_is_refused(painting):

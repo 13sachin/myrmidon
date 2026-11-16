@@ -163,7 +163,8 @@ class Candidate(BaseModel):
     """One physical state a choice can take. ``key`` names the outcome from computed facts,
     unique within its choice; ``label`` is what a researcher reads; ``obtained_by`` says how
     the harness arrived at it, in plain notes; ``realised_by`` holds the call parameters
-    that produce it, which the harness fills in from the candidate chosen."""
+    that produce it, which the harness fills in from the candidate chosen; ``ways`` holds
+    the parameters of every way that gives it, any of which, given by hand, is this state."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -171,6 +172,7 @@ class Candidate(BaseModel):
     label: str
     obtained_by: tuple[str, ...] = ()
     realised_by: dict[str, Any] = Field(default_factory=dict)
+    ways: tuple[dict[str, Any], ...] = ()
 
 
 class ModelingChoice(BaseModel):

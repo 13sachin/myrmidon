@@ -341,7 +341,8 @@ def candidate_states(heavy: dict[str, str], reference: dict | None, valence: dic
     where both say where) are one candidate with both notes. ``candidates``: each state
     with its key and label (``state_key``, ``state_label``: relative to the valence-filled
     form, whose attachments decide where hydrogens differ; without them a state is its
-    formula and charge), how it was obtained and the parameters that realise it;
+    formula and charge), how it was obtained, the parameters that realise it and those of
+    every way that gives it;
     ``not_computed``: a sentence for each way left out, with why; ``complete``: whether
     both ways computed on the file itself (every valence filled, the pH model) gave a form,
     without which one state is not known to be the only one. The dictionary's drawing is a
@@ -389,6 +390,11 @@ def candidate_states(heavy: dict[str, str], reference: dict | None, valence: dic
         else:
             same["modes"].append(mode)
             same["attached"] = same["attached"] if same["attached"] is not None else where
+    def way(mode: str, charge: int) -> dict:
+        """The parametrisation's own parameters that place a state's hydrogens one way."""
+        return {"hydrogens": mode, "net_charge": charge,
+                **({"ph": ph} if mode == "add_at_ph" else {})}
+
     counts: dict[str, int] = {}
     for el in heavy.values():
         counts[el.upper()] = counts.get(el.upper(), 0) + 1
@@ -403,8 +409,8 @@ def candidate_states(heavy: dict[str, str], reference: dict | None, valence: dic
             label=CHOICE_KINDS["ligand_state"].label(formula, state["charge"], changed, heavy),
             obtained_by=tuple(FORM_NOTES[m].format(ph=ph) if m == "add_at_ph" else FORM_NOTES[m]
                               for m in FORM_NOTES if m in state["modes"]),
-            realised_by={"hydrogens": mode, "net_charge": state["charge"],
-                         **({"ph": ph} if mode == "add_at_ph" else {})}))
+            realised_by=way(mode, state["charge"]),
+            ways=tuple(way(m, state["charge"]) for m in state["modes"])))
     return {"candidates": tuple(candidates), "not_computed": not_computed,
             "complete": "add_by_valence" in forms and "add_at_ph" in forms}
 

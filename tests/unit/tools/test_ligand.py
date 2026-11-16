@@ -296,3 +296,12 @@ def test_a_state_that_is_no_key_is_refused_whatever_parameters_come_with_it(two_
     refused = _parametrise(ctx, structure, state="neutral", hydrogens="add_by_valence",
                            net_charge=0)
     assert (refused.error.code, engine.calls) == ("LIGAND_STATE_UNKNOWN", [])
+
+
+def test_a_state_given_by_the_ph_model_that_also_gives_it_is_that_state(two_states):
+    """The neutral state, which filling every valence and the pH model both give, named by
+    the pH model's own parameters."""
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure, hydrogens="add_at_ph", ph=7.4, net_charge=0, **SAID)
+    (settled,) = _event(ctx, made).choices_settled
+    assert (made.ok, settled.chosen) == (True, NEUTRAL)

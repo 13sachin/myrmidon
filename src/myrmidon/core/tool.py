@@ -632,7 +632,8 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
             candidate = only or (choice.candidate(prior.chosen) if prior and choice
                                  else None)
         chosen = candidate.key if candidate else "custom" if explicit or prior else ""
-        state = dict(candidate.realised_by) if candidate else explicit or (
+        # a candidate is realised as the call gave it, where it gave one of its ways
+        state = (explicit or dict(candidate.realised_by)) if candidate else explicit or (
             dict(prior.params) if prior else {})
         said, basis = (params.said or "").strip(), params.basis
         same = prior is not None and (prior.chosen, prior.params) == (chosen, state)
@@ -665,10 +666,10 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
 
 
 def _realises(candidate, explicit: dict) -> bool:
-    """Whether hand-given state parameters are the ones the statement realises a candidate
-    with."""
-    return explicit == {f: v for f, v in candidate.realised_by.items() if f in explicit
-                        or v is not None}
+    """Whether hand-given state parameters are those of a way the statement says gives the
+    candidate: the one it is realised by, or any other of its ways."""
+    return any(explicit == {f: v for f, v in way.items() if v is not None}
+               for way in (candidate.realised_by, *candidate.ways))
 
 
 def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: BaseModel,

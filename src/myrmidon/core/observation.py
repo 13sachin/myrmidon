@@ -262,6 +262,7 @@ def model_view(obs: Observation) -> dict:
         for candidate in choice["candidates"]:
             # the parameters that realise a state are the harness's to fill in
             candidate.pop("realised_by", None)
+            candidate.pop("ways", None)
     for settled in dump.get("choices_settled", []):
         for k in ("params", "locks", "target", "keys"):
             settled.pop(k, None)
