@@ -152,7 +152,9 @@ def preparation_position(ws, stage: str, events: list[ProvenanceEvent],
         return PreparationPosition(stage=stage, state='not started')
     stale = []
     for artifact, event in held.values():
-        for ref in [*event.inputs, artifact]:
+        # a file the call wrote over is its output now, not an input to hold it to
+        written = {a.path for a in event.outputs}
+        for ref in [*(i for i in event.inputs if i.path not in written), artifact]:
             path = ws.resolve(ref.path)
             if (not path.is_file() or sha256_cached(path) != ref.sha256) and ref.path not in stale:
                 stale.append(ref.path)

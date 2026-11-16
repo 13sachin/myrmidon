@@ -1318,3 +1318,13 @@ def test_a_prepared_stage_that_compiles_no_run_input_is_not_prepared_again(fitti
     REGISTRY.call("stage_run", fitting, {"stage": "fit", "wait_seconds": 1})
     assert _calls(fitting, "stage_prepare") == [("stage_prepare", "fit")]
 
+
+def test_a_stage_prepared_again_over_its_own_files_is_its_preparation(fitting):
+    """A preparation that failed for want of a parameter, then made with it: the walk keeps
+    the second and prepares no third."""
+    REGISTRY.call("stage_prepare", fitting, {"stage": "fit"})
+    REGISTRY.call("stage_prepare", fitting, {"stage": "fit",
+                                             "overrides": {"stride": "[0,10,1]"}})
+    REGISTRY.call("stage_run", fitting, {"stage": "fit", "wait_seconds": 1})
+    assert len(_calls(fitting, "stage_prepare")) == 2
+
