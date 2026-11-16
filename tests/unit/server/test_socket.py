@@ -92,3 +92,14 @@ def test_a_socket_path_over_the_address_limit_is_refused_by_name(tmp_path, monke
 def test_the_runtime_directory_is_private(runtime):
     path = session_socket("private")
     assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_the_launchers_server_takes_the_options_the_projects_entry_names(tmp_path):
+    from myrmidon.client_registry import get
+    from myrmidon.server.install import init_project
+    from myrmidon.server.launch import entry_server_args
+
+    init_project(tmp_path, ("pi",), studies_root=str(tmp_path / "studies"))
+    entry = tmp_path / ".pi" / "mcp.json"
+    entry.write_text(entry.read_text().replace('"--delivery-unit"', '"--mock", "--delivery-unit"'))
+    assert "--mock" in entry_server_args(tmp_path, get("pi"))

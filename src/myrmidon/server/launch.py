@@ -236,6 +236,21 @@ def session_socket(session: str) -> Path:
     return path
 
 
+def entry_server_args(cwd: Path, desc: ClientDescriptor) -> list[str] | None:
+    """The server options the project's entry for this client names after ``serve`` (a
+    delivery limit, ``--mock``): the server the launcher starts outside the client is the one
+    the entry describes. None when the project holds no entry for it."""
+    from myrmidon.client_entries import READERS, SERVER_NAME
+
+    reader = READERS.get(desc.config_format)
+    path = desc.project_config(cwd) if desc.project_config else None
+    if reader is None or path is None or not path.is_file():
+        return None
+    entry = reader(path).get(SERVER_NAME)
+    args = [str(a) for a in (entry or {}).get("args", [])]
+    return args[args.index("serve") + 1:] if "serve" in args else None
+
+
 def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str = "off",
                  secret: str = "") -> Path:
     """Start the session's server outside the client, in its own process group, and
@@ -251,10 +266,12 @@ def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str =
 
     path = session_socket(session)
     command, args = server_command()
+    named = entry_server_args(cwd, desc)
     log = (path.parent / "server.log").open("ab")
     proc = subprocess.Popen([command, *args, "--socket", str(path), "--session", session,
                              "--sandbox", sandbox, "--client", desc.key,
-                             *(["--person"] if secret else []), *desc.server_args],
+                             *(["--person"] if secret else []),
+                             *(desc.server_args if named is None else named)],
                             cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=log, start_new_session=True)
     proc.stdin.write(f"{secret}\n".encode() if secret else b"")
