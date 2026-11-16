@@ -18,8 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-JOURNAL_FILENAME = "journal.jsonl"
-INBOX_FILENAME = "inbox.jsonl"
+from myrmidon.core.workspace import INBOX_FILENAME, JOURNAL_FILENAME
 
 JournalKind = Literal["decision", "ruled_out", "suspicion", "intention"]
 Author = Literal["machinery", "model", "human"]

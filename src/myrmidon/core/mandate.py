@@ -56,9 +56,9 @@ from myrmidon.core.observable import (
 )
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.text import YAML_LOADER
 
-MANDATE_FILE = "mandate.yaml"
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
 APPROVE_EVENT = "mandate_approve"
 MANDATE_ROLE = "mandate"

@@ -6,6 +6,7 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from myrmidon.core.provenance import LEDGER_FILENAME, ProvenanceLedger
 from myrmidon.errors import WorkspaceError
@@ -19,6 +20,16 @@ STATE_DIRNAME = ".myrmidon"  # job store, run scratch, `run` transcripts — not
 #: the one directory of a study a session writes with its own tools (scripts, notes, scratch
 #: files); everything else in a study is written by the harness
 WORKSPACE_DIRNAME = "workspace"
+MANDATE_FILE = "mandate.yaml"
+JOURNAL_FILENAME = "journal.jsonl"
+INBOX_FILENAME = "inbox.jsonl"
+#: what the harness alone writes in a study: its manifest, ledger, mandate, journal, inbox
+#: and state directory
+STUDY_RECORDS = (META_FILENAME, LEDGER_FILENAME, MANDATE_FILE, JOURNAL_FILENAME,
+                 INBOX_FILENAME, STATE_DIRNAME)
+#: what the harness derives from the records and rebuilds at any time: the status page and
+#: the detail files of results
+STUDY_VIEWS = ("STATUS.md", "observations")
 #: a stage directory: its number (two digits at least, more from the 100th on) and name
 STAGE_RE = re.compile(r"^(\d{2,})_(.+)$")
 
@@ -174,6 +185,20 @@ class Workspace:
             return str(path.resolve().relative_to(self.root))
         except ValueError:
             return str(path)
+
+
+def study_file_kind(study: Path, path: Path) -> Literal["data", "record", "view"]:
+    """The kind of a file in a study: a record the harness alone writes, a view it derives
+    from the records, or data, which a ledger event produced or the researcher supplied.
+    ``path`` is taken against the study; one outside it is data."""
+    try:
+        rel = (study / path).resolve().relative_to(study.resolve())
+    except ValueError:
+        return "data"
+    first = rel.parts[0] if rel.parts else ""
+    if first in STUDY_RECORDS:
+        return "record"
+    return "view" if first in STUDY_VIEWS else "data"
 
 
 def of_project(study: Path, origin: str) -> bool:

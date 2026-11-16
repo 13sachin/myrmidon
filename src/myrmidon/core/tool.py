@@ -473,7 +473,10 @@ class ToolRegistry:
         if measured and not bound:  # a measurement is of the mandate holding when made
             held = holding_mandate(workspace)
             bound = held.digest if held is not None else ""
-        event_inputs = _merge_inputs(inputs, obs.inputs)
+        # a look is not a step of the study: its event names what the observation itself
+        # read, never the files its parameters happen to name
+        event_inputs = (list(obs.inputs) if kind == "observe"
+                        else _merge_inputs(inputs, obs.inputs))
         event = ProvenanceEvent(
             event_id=CALL_EVENT.get() or new_event_id(),
             tool=spec.name,

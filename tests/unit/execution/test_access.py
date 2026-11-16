@@ -194,3 +194,12 @@ def test_a_script_writes_its_own_stage_and_the_workspace_alone(session, path, al
     except Refused:
         reached = False
     assert reached is allowed
+
+
+# a view of the study the harness derives: the status page, a result's detail file
+@pytest.mark.parametrize("view", ["STATUS.md", "observations/observation-1.json"])
+def test_a_view_of_the_study_is_written_by_the_harness_alone(session, view):
+    from myrmidon.execution.access import is_record
+
+    policy, _ = session
+    assert is_record(policy.study, policy.study / view)

@@ -44,8 +44,6 @@ class ArtifactRef(BaseModel):
         )
 
 
-#: workspace subdirectories whose files are harness state, not study inputs
-_NOT_STUDY_DATA = (".myrmidon",)
 _MAX_PATH_CHARS = 4096
 #: (abs path, mtime_ns, size) -> sha256. A study hashes the same trajectory once per
 #: process however many nodes consume it.
@@ -159,6 +157,8 @@ def _sibling_file(value: str, root: Path, origin: str) -> str | None:
 def _relative_file(value: str, root: Path) -> str | None:
     """The workspace-relative path this string names, if it names a file in the
     workspace. Relative values are workspace-relative, as every tool resolves them."""
+    from myrmidon.core.workspace import study_file_kind
+
     if not value or len(value) > _MAX_PATH_CHARS or "\n" in value or "\x00" in value:
         return None
     try:
@@ -180,8 +180,8 @@ def _relative_file(value: str, root: Path) -> str | None:
             rel = resolved.relative_to(root)
     except (OSError, ValueError):
         return None
-    if rel.parts and rel.parts[0] in _NOT_STUDY_DATA:
-        return None
+    if study_file_kind(root, root / rel) != "data":
+        return None  # a record or a view of the study is the harness's, never a study input
     return str(rel)
 
 

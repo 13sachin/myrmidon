@@ -32,7 +32,8 @@ from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
 from myrmidon.core.workspace import (
     META_FILENAME,
-    STATE_DIRNAME,
+    STUDY_RECORDS,
+    STUDY_VIEWS,
     WORKSPACE_DIRNAME,
     of_project,
 )
@@ -109,13 +110,9 @@ class SessionPolicy:
 
 
 def records(study: Path) -> tuple[Path, ...]:
-    """The study's records, written by the harness alone: its manifest, ledger, mandate and
-    state directory (the job store)."""
-    from myrmidon.core.mandate import MANDATE_FILE
-    from myrmidon.core.provenance import LEDGER_FILENAME
-
-    return (study / META_FILENAME, study / LEDGER_FILENAME, study / MANDATE_FILE,
-            study / STATE_DIRNAME)
+    """What the harness alone writes in a study: its records (manifest, ledger, mandate,
+    journal, inbox, state directory) and the views it derives from them."""
+    return tuple(study / name for name in (*STUDY_RECORDS, *STUDY_VIEWS))
 
 
 def is_record(study: Path, path: Path) -> bool:

@@ -120,6 +120,21 @@ def test_a_call_reading_what_a_synthetic_call_wrote_is_synthetic(ws_ctx):
     assert ws_ctx.workspace.ledger.get(again.provenance_id).synthetic is True
 
 
+class _Look(BaseModel):
+    path: str
+
+
+def test_an_observe_event_keeps_only_the_inputs_its_observation_names(ws_ctx):
+    registry = ToolRegistry()
+
+    @tool("look", description="l", registry=registry)
+    def look(ctx, params: _Look) -> Observation:
+        return Observation(ok=True, summary="looked", kind="observe")
+
+    obs = registry.call("look", ws_ctx, {"path": _planted(ws_ctx, False)})
+    assert ws_ctx.workspace.ledger.get(obs.provenance_id).inputs == []
+
+
 def _load_all_tools():
     import myrmidon.tools as basic
 
