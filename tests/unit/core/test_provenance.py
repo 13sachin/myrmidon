@@ -306,3 +306,12 @@ def test_a_session_start_records_the_sandbox_mode(tmp_path):
     ledger.append(session_start("s1", "enforce", "pi"))
     (event,) = ledger.events()
     assert (event.kind, event.params["sandbox"]) == (SESSION_START, "enforce")
+
+
+def test_a_session_end_records_the_tokens_it_spent(tmp_path):
+    from myrmidon.core.provenance import SESSION_END, ProvenanceLedger, session_end
+
+    ledger = ProvenanceLedger(tmp_path / "myrmidon.ledger.jsonl")
+    ledger.append(session_end("s1", 1234))
+    (event,) = ledger.events()
+    assert (event.kind, event.params["tokens"]) == (SESSION_END, 1234)

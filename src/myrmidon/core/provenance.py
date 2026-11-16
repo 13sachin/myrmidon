@@ -63,7 +63,7 @@ class ProvenanceEvent(BaseModel):
     # the last lines of what a failed call's binary wrote, as the observation carried them:
     # the ledger is the one record of a call that ran in the session and left no job
     log_tail: str | None = None
-    kind: str = "call"  # "call" | "observe" | "gate_refused" | "session_start"
+    kind: str = "call"  # "call" | "observe" | "gate_refused" | "session_start" | "session_end"
     # ids of the findings the call surfaced (gate, advisory, diagnosis): the durable
     # knowledge in play, by the name the code gives it
     knowledge_refs: list[str] = Field(default_factory=list)
@@ -108,6 +108,17 @@ def session_start(session: str, sandbox: str, client: str) -> ProvenanceEvent:
     client, so a report says under which mode its calls were made."""
     return ProvenanceEvent(tool=SESSION_START, kind=SESSION_START,
                            params={"session": session, "sandbox": sandbox, "client": client})
+
+
+#: the event that closes a session's calls in a study, with the model tokens it spent
+SESSION_END = "session_end"
+
+
+def session_end(session: str, tokens: int | None) -> ProvenanceEvent:
+    """The record that a session has ended: its id and the model tokens it spent through the
+    relay, the client's requests and its shell's together (None: no relay counted them)."""
+    return ProvenanceEvent(tool=SESSION_END, kind=SESSION_END,
+                           params={"session": session, "tokens": tokens})
 
 
 #: the last ledger's synthetic outputs, by its path, size and modification time

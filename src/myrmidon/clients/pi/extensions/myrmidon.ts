@@ -11,8 +11,8 @@
  * - the look before each user turn: where the study stands, as model context, and the
  *   study's one-line state in the footer;
  * - the views: /status, /plan, /inbox, /approve, /answer;
- * - the provider: every endpoint in endpoints.toml, registered at load, the key read from
- *   the secrets file by a command, never written anywhere.
+ * - the provider: every endpoint in endpoints.toml, registered at load at the session's
+ *   relay, which holds the keys outside the sandbox; the client holds the session's token.
  *
  * The extension holds no logic about mandates or findings: the CLI renders, the CLI
  * records, the server checks, and all run from the install named in `.pi/mcp.json`.
@@ -55,12 +55,23 @@ interface ApprovalView {
   text: string;
 }
 
-interface EndpointsView {
-  secrets: string;
-  endpoints: {
-    name: string; api_base: string; key_env: string; key_set: boolean;
-    context_window?: number | null; models: string[];
-  }[];
+interface RelayView {
+  base: string;
+  token: string;
+  endpoints: { name: string; context_window?: number | null; models: string[] }[];
+}
+
+/** Where the session's relay is, as the launcher names it in MYRMIDON_RELAY; undefined for a
+ *  session the launcher did not start. */
+function relayView(): RelayView | undefined {
+  const text = process.env.MYRMIDON_RELAY;
+  if (!text) return undefined;
+  try {
+    const view = JSON.parse(text);
+    return view && typeof view.base === "string" && Array.isArray(view.endpoints) ? view : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------- the install
@@ -280,35 +291,27 @@ export default function (pi: ExtensionAPI) {
   let dialogOpen = false;
   let statusAt = 0;
 
-  // -- the provider: every endpoint, the key read from the secrets file by a command
-  const here = serverEntry(process.cwd());
-  if (here) {
-    const listed = run([...cli(here, ["endpoints"]), "--json"], process.cwd(), 30_000);
-    if (listed.status === 0) {
-      try {
-        const view: EndpointsView = JSON.parse(listed.stdout);
-        for (const ep of view.endpoints) {
-          if (!ep.models.length) continue;
-          pi.registerProvider(ep.name, {
-            name: `${ep.name} (myrmidon endpoints.toml)`,
-            baseUrl: ep.api_base,
-            apiKey: `!sh -c '. ${JSON.stringify(view.secrets)} 2>/dev/null; printf %s "$${ep.key_env}"'`,
-            api: "openai-completions",
-            models: ep.models.map((id) => ({
-              id,
-              name: id,
-              reasoning: false,
-              input: ["text"],
-              contextWindow: ep.context_window ?? 128_000,
-              maxTokens: 16_384,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            })),
-          });
-        }
-      } catch {
-        // an unreadable listing registers nothing; Pi's own providers stand
-      }
-    }
+  // -- the provider: every endpoint, at the session's relay (server/relay.py), which holds
+  // the keys outside the sandbox; the client holds only the session's token. A session the
+  // launcher did not start has no relay, and Pi's own providers stand.
+  const relay = relayView();
+  for (const ep of relay?.endpoints ?? []) {
+    if (!ep.models.length) continue;
+    pi.registerProvider(ep.name, {
+      name: `${ep.name} (myrmidon endpoints.toml, through the session's relay)`,
+      baseUrl: `${relay!.base}/${ep.name}`,
+      apiKey: relay!.token,
+      api: "openai-completions",
+      models: ep.models.map((id) => ({
+        id,
+        name: id,
+        reasoning: false,
+        input: ["text"],
+        contextWindow: ep.context_window ?? 128_000,
+        maxTokens: 16_384,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      })),
+    });
   }
 
   const refreshStatus = (ctx: ExtensionContext, force = false) => {

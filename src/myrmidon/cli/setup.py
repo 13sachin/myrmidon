@@ -84,13 +84,14 @@ def serve(
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc), param_hint='--socket') from None
     ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
+    record = Session(session, sandbox, client)
     server = build_server(ctx=ctx, workspace=Path(workspace) if workspace else None,
-                          delivery_budget=delivery_budget,
-                          session=Session(session, sandbox, client))
+                          delivery_budget=delivery_budget, session=record)
     if listener is None:
         server.run()
-    else:
-        serve_socket(server, listener, parent)
+        return
+    serve_socket(server, listener, parent)
+    record.close(Path(socket).parent / "relay-usage.json")  # beside it, the relay's count
 
 
 @app.command(rich_help_panel=PANEL_SETUP)

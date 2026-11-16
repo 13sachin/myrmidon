@@ -19,6 +19,7 @@ context once rather than twice.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -144,12 +145,13 @@ def _user_scope_wired(desc: ClientDescriptor) -> bool:
 
 def launch(directory: Path | None = None, *, model: str = "", continue_: bool = False,
            resume: str = "", prompt: str = "", client: str = "",
-           exec_fn=None, server_fn=None, confine_fn=None) -> list[str]:
+           exec_fn=None, server_fn=None, relay_fn=None, confine_fn=None) -> list[str]:
     """Ensure the project, start the session's tool server outside the client
-    (``start_server``; its socket named to the client's bridge in ``MYRMIDON_SOCKET``),
-    confine this process under ``[sandbox] mode = "enforce"`` (``confine_session``), then
-    become the client. Returns the argv when ``exec_fn`` does not replace the process
-    (tests).
+    (``start_server``; its socket named to the client's bridge in ``MYRMIDON_SOCKET``) and
+    the model relay (``start_relay``; its address and token named to the client in
+    ``MYRMIDON_RELAY``), confine this process under ``[sandbox] mode = "enforce"``
+    (``confine_session``), then become the client. Returns the argv when ``exec_fn`` does
+    not replace the process (tests).
 
     ``client`` empty means: resolve it (``resolve_client``). A resolved client whose
     binary is missing is an error naming the alternatives on this machine, never a
@@ -183,13 +185,16 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
     from myrmidon.config import MyrmidonConfig
 
     os.chdir(cwd)  # the project's own config is found from here, as the client finds it
-    mode = MyrmidonConfig.load().sandbox.mode
+    config = MyrmidonConfig.load()
+    mode = config.sandbox.mode
     session = uuid.uuid4().hex[:12]
     socket = (server_fn or start_server)(cwd, desc, session, mode)
     os.environ[SOCKET_ENV] = str(socket)
+    relay = (relay_fn or start_relay)(Path(socket).parent, config.session.max_tokens)
+    os.environ[RELAY_ENV] = json.dumps({k: relay[k] for k in ("base", "token", "endpoints")})
     lines = startup_lines(cwd, changed, str(socket), mode)  # read before the confinement
     if mode == "enforce":
-        (confine_fn or confine_session)(cwd, desc, binary, Path(socket).parent)
+        (confine_fn or confine_session)(cwd, desc, binary, Path(socket).parent, relay["port"])
     if exec_fn is None:
         exec_fn = _exec
     exec_fn(binary, argv, cwd, lines)
@@ -271,17 +276,35 @@ def _python_reads() -> tuple[Path, ...]:
             *(p for p in stdlib.iterdir() if p.name != "site-packages"))
 
 
-def _endpoint_ports() -> tuple[int, ...]:
-    """The TCP ports of the configured model endpoints, which the client reaches directly."""
-    from urllib.parse import urlsplit
+#: the variable that tells the client's extension where the relay is: its address, the
+#: session token, and each endpoint's models
+RELAY_ENV = "MYRMIDON_RELAY"
 
-    from myrmidon.endpoints import load_endpoints
 
-    try:
-        bases = [urlsplit(ep.api_base) for ep in load_endpoints().values()]
-    except (OSError, ValueError):
-        return ()
-    return tuple(sorted({b.port or (443 if b.scheme == "https" else 80) for b in bases}))
+def start_relay(runtime: Path, max_tokens: int) -> dict:
+    """Start the session's model relay outside the client (server/relay.py), handing it the
+    session token and the person's secret on a pipe; return what the client is told: the
+    relay's address, the token and the endpoints' models. The person's secret is returned
+    for the person's channel alone and never enters the client's environment."""
+    import json
+    import secrets
+    import subprocess
+    import sys
+
+    token, person = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    proc = subprocess.Popen([sys.executable, "-m", "myrmidon.server.relay"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=(runtime / "relay.log").open("ab"),
+                            start_new_session=True, text=True)
+    proc.stdin.write(json.dumps({"token": token, "person": person, "max_tokens": max_tokens,
+                                 "usage": str(runtime / "relay-usage.json")}) + "\n")
+    proc.stdin.close()
+    line = proc.stdout.readline()
+    if not line:
+        raise LaunchError(f"the model relay did not start (its log: {runtime / 'relay.log'})")
+    said = json.loads(line)
+    return {"base": f"http://127.0.0.1:{said['port']}", "port": said["port"], "token": token,
+            "person": person, "endpoints": said["endpoints"]}
 
 
 def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
@@ -299,11 +322,12 @@ def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
     return {desc.state_env: str(copy)}
 
 
-def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path):
+def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path,
+                      relay_port: int):
     """What the confined client may reach: the system, its own install, the bridge's
     interpreter and file, the project directory, the project's studies (read, and each
     study's ``workspace/`` written), the session's temporary and client directories, the
-    person's ``[sandbox]`` roots, and the model endpoints' ports with name resolution."""
+    person's ``[sandbox]`` roots, and on the network the relay's port alone."""
     import myrmidon
     from myrmidon.config import MyrmidonConfig
     from myrmidon.core.workspace import META_FILENAME, Workspace, of_project
@@ -321,17 +345,21 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     found = [p for p in sorted(root.iterdir()) if (p / META_FILENAME).is_file()]
     own = [p for p in found if of_project(p, str(cwd))]
     installed = shutil.which(desc.binary or "")
+    # the startup file every shell the client starts sources (a site's module system), with
+    # the tree it belongs to
+    startup = Path(os.environ["BASH_ENV"]).resolve() if os.environ.get("BASH_ENV") else None
     allow = SYSTEM | Allowlist(
         # the client's install (the prefix its binary on PATH is in), and the binary itself
         read=(*([Path(installed).parent.parent] if installed else []), Path(binary),
               *_python_reads(), bridge_path(), cwd, *listed[0],
               *(Path(myrmidon.__file__).parent / f for f in desc.loads),
+              *([startup.parent.parent] if startup else []),
               # the root itself when it is this project's alone, so a study made in the session
               # is read too
               *([root] if len(own) == len(found) else [])),
         write=(temp, runtime / "client", *listed[1]),
         lock=tuple(cwd / d for d in desc.lock_dirs),
-        tcp=(*_endpoint_ports(), 53), udp=True)
+        tcp=(relay_port,))
     for study in own:
         Workspace.open(study).workspace_dir  # noqa: B018 — made before the kernel grants it
         allow |= SessionPolicy(study=study.resolve(), project=cwd, studies=root,
@@ -339,14 +367,15 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     return allow
 
 
-def confine_session(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path) -> None:
+def confine_session(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path,
+                    relay_port: int) -> None:
     """Confine this process, about to become the client, to ``session_allowlist``; set the
     client's temporary directory and state copy. A kernel that cannot is a refusal that
     names what it lacks."""
     from myrmidon.execution.sandbox import SandboxUnavailable, confine
 
     os.environ.update(TMPDIR=str(runtime / "tmp"), **_client_state(desc, runtime))
-    allow = session_allowlist(cwd, desc, binary, runtime)
+    allow = session_allowlist(cwd, desc, binary, runtime, relay_port)
     try:
         confine(allow)
     except SandboxUnavailable as exc:

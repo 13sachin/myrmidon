@@ -1,0 +1,286 @@
+"""The model relay: the one network address a confined client reaches.
+
+    client ──► http://127.0.0.1:<port>/<endpoint>/<path>, Authorization: Bearer <session token>
+      ──► relay (outside the sandbox)
+            ├─ no session token ──────────────────────► 401 RELAY_TOKEN_REQUIRED
+            ├─ an endpoint endpoints.toml does not name ► 403 RELAY_HOST_NOT_CONFIGURED
+            ├─ the request's tokens would pass the session's ceiling
+            │                                 ──────► 429 TOKEN_CEILING_REACHED
+            └─ reserve its input and its capped output ──► the key added ──► the endpoint
+                 ──► streamed back ──► the reservation settled to the usage the endpoint said
+
+The key never enters the sandbox; the session token is worth nothing off this host or after
+the session. Every request is counted, the client's and any the shell sends, against the
+session's ceiling (``[session] max_tokens``), which only the person raises: a ``POST
+/_ceiling`` carrying the person's secret, never the session token. A request's output is
+capped to what the ceiling leaves before it is forwarded, and requests in flight hold their
+reservations, so concurrent requests cannot pass the ceiling together.
+
+    python -m myrmidon.server.relay     (its settings as one JSON line on stdin)
+
+prints ``{"port": …, "endpoints": [{name, models, context_window}]}`` once it listens, and
+serves until the process that started it has exited.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import sys
+import threading
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+TOKEN_CEILING_REACHED = "TOKEN_CEILING_REACHED"
+RELAY_HOST_NOT_CONFIGURED = "RELAY_HOST_NOT_CONFIGURED"
+RELAY_TOKEN_REQUIRED = "RELAY_TOKEN_REQUIRED"
+#: the output a request may ask for when it names no cap of its own
+DEFAULT_OUTPUT = 16384
+#: bytes of a request per input token, counted low so the reservation is never short
+BYTES_PER_TOKEN = 3
+#: the hop-by-hop and length headers a forwarded request or response does not carry over
+_HOP = {"host", "authorization", "content-length", "connection", "keep-alive",
+        "transfer-encoding", "proxy-authorization", "accept-encoding"}
+
+
+@dataclass
+class Ceiling:
+    """The session's tokens: used, held by requests in flight, and the limit."""
+
+    limit: int
+    used: int = 0
+    held: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def reserve(self, wanted: int, least: int) -> int:
+        """Hold up to ``wanted`` tokens, at least ``least``; 0 when the ceiling leaves less."""
+        with self.lock:
+            left = self.limit - self.used - self.held
+            if left < least:
+                return 0
+            granted = min(wanted, left)
+            self.held += granted
+            return granted
+
+    def settle(self, held: int, used: int) -> None:
+        with self.lock:
+            self.held -= held
+            self.used += used
+
+    def raise_to(self, limit: int) -> None:
+        with self.lock:
+            self.limit = max(self.limit, limit)
+
+
+@dataclass
+class Relay:
+    """What the relay forwards to and holds: each endpoint's base URL and key by name, the
+    session token, the person's secret, the ceiling, and where it writes the count."""
+
+    bases: dict[str, str]
+    keys: dict[str, str]
+    token: str
+    person: str
+    ceiling: Ceiling
+    usage: Path | None = None
+    transport: object = None  # an httpx transport, for a test's fake endpoint
+
+    def record(self) -> None:
+        if self.usage is None:
+            return
+        tmp = self.usage.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"tokens": self.ceiling.used, "limit": self.ceiling.limit}))
+        os.replace(tmp, self.usage)
+
+    def serve(self, port: int = 0) -> ThreadingHTTPServer:
+        """Listen on the loopback address only; the caller runs ``serve_forever``."""
+        relay = self
+
+        class Handler(_Handler):
+            pass
+
+        Handler.relay = relay
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server.daemon_threads = True
+        return server
+
+
+def _usage(data: dict) -> int | None:
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    total = usage.get("total_tokens")
+    if isinstance(total, int):
+        return total
+    parts = [usage.get(k) for k in ("prompt_tokens", "completion_tokens", "input_tokens",
+                                    "output_tokens")]
+    found = [p for p in parts if isinstance(p, int)]
+    return sum(found) if found else None
+
+
+def _said(line: bytes, used: int | None) -> int | None:
+    """The usage one line of an answer states (a server-sent event's data, or the whole JSON
+    body), else what was found before it."""
+    line = line.strip().removeprefix(b"data:").strip()
+    if not (line.startswith(b"{") and b'"usage"' in line):
+        return used
+    try:
+        found = _usage(json.loads(line))
+    except ValueError:
+        return used
+    return used if found is None else found
+
+
+class _Handler(BaseHTTPRequestHandler):
+    relay: Relay
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args) -> None:  # the relay's stderr is not the client's
+        pass
+
+    def _refuse(self, status: int, code: str, message: str) -> None:
+        self._answer(status, {"error": {"code": code, "type": code, "message": message}})
+
+    def _answer(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self) -> bytes:
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def do_GET(self) -> None:
+        self._forward(b"")
+
+    def do_POST(self) -> None:
+        body = self._body()
+        if self.path == "/_ceiling":
+            self._raise(body)
+            return
+        self._forward(body)
+
+    def _raise(self, body: bytes) -> None:
+        given = self.headers.get("X-Myrmidon-Person", "")
+        if not (self.relay.person and hmac.compare_digest(given, self.relay.person)):
+            self._refuse(403, RELAY_TOKEN_REQUIRED, "only the person raises the session's "
+                         "token ceiling")
+            return
+        self.relay.ceiling.raise_to(int(json.loads(body or b"{}").get("max_tokens", 0)))
+        self.relay.record()
+        self._answer(200, {"max_tokens": self.relay.ceiling.limit})
+
+    def _forward(self, body: bytes) -> None:
+        relay = self.relay
+        given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if not hmac.compare_digest(given, relay.token):
+            self._refuse(401, RELAY_TOKEN_REQUIRED, "a request to the relay carries the "
+                         "session's token")
+            return
+        name, _, rest = self.path.lstrip("/").partition("/")
+        if self.path.startswith("http") or name not in relay.bases:
+            self._refuse(403, RELAY_HOST_NOT_CONFIGURED, f"{name or self.path!r} is not an "
+                         f"endpoint of endpoints.toml ({', '.join(sorted(relay.bases))})")
+            return
+        held, body = self._reserve(body)
+        if held is None:
+            return
+        used: int | None = None
+        try:
+            used = self._send(f"{relay.bases[name]}/{rest}", name, body)
+        finally:
+            relay.ceiling.settle(held, held if used is None else used)
+            relay.record()
+
+    def _reserve(self, body: bytes) -> tuple[int | None, bytes]:
+        """The request's input and its output cap held against the ceiling, the cap written
+        into the request; (None, …) once refused."""
+        ceiling = self.relay.ceiling
+        if not body:
+            return 0, body
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return 0, body
+        prompt = len(body) // BYTES_PER_TOKEN + 1
+        key = "max_completion_tokens" if "max_completion_tokens" in data else "max_tokens"
+        asked = int(data.get(key) or DEFAULT_OUTPUT)
+        held = ceiling.reserve(prompt + asked, prompt + 1)
+        if not held:
+            self._refuse(429, TOKEN_CEILING_REACHED, f"the session's token ceiling "
+                         f"({ceiling.limit}) is reached: {ceiling.used} used, {ceiling.held} "
+                         "held by requests in flight. The person raises it")
+            return None, body
+        data[key] = held - prompt
+        if data.get("stream"):
+            data.setdefault("stream_options", {})["include_usage"] = True
+        return held, json.dumps(data).encode()
+
+    def _send(self, url: str, name: str, body: bytes) -> int | None:
+        """Forward with the endpoint's key, stream the answer back; the tokens it says it
+        used, or None when it says nothing."""
+        import httpx
+
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
+        headers["Authorization"] = f"Bearer {self.relay.keys.get(name, '')}"
+        used: int | None = None
+        with httpx.Client(transport=self.relay.transport, timeout=None) as client, \
+                client.stream(self.command, url, headers=headers, content=body) as answer:
+            self.send_response(answer.status_code)
+            for key, value in answer.headers.items():
+                if key.lower() not in _HOP and key.lower() != "content-encoding":
+                    self.send_header(key, value)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            pending = b""
+            for chunk in answer.iter_bytes():
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    used = _said(line, used)
+            self.wfile.write(b"0\r\n\r\n")
+        return _said(pending, used)
+
+
+def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
+    import time
+
+    while os.getppid() == parent:
+        time.sleep(0.5)
+    server.shutdown()
+
+
+def main() -> int:
+    """Read the settings, load the endpoints and their keys, listen, say where, serve."""
+    from myrmidon.endpoints import cached_models, load_endpoints, load_secrets
+
+    parent = os.getppid()
+    settings = json.loads(sys.stdin.readline())
+    endpoints = load_endpoints()
+    secrets = load_secrets()
+    keys = {n: secrets.get(ep.key_env) or os.environ.get(ep.key_env, "")
+            for n, ep in endpoints.items()}
+    relay = Relay(bases={n: ep.api_base for n, ep in endpoints.items()}, keys=keys,
+                  token=settings["token"], person=settings.get("person", ""),
+                  ceiling=Ceiling(int(settings["max_tokens"])),
+                  usage=Path(settings["usage"]) if settings.get("usage") else None)
+    server = relay.serve()
+    os.environ.update({ep.key_env: keys[n] for n, ep in endpoints.items() if keys[n]})
+    listed = [{"name": n, "context_window": ep.context_window,
+               "models": cached_models(ep)} for n, ep in sorted(endpoints.items())]
+    sys.stdout.write(json.dumps({"port": server.server_address[1], "endpoints": listed}) + "\n")
+    sys.stdout.flush()
+    threading.Thread(target=_until_orphaned, args=(parent, server), daemon=True).start()
+    relay.record()
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

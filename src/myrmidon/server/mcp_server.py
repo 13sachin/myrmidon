@@ -24,7 +24,7 @@ from pydantic import Field
 
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.observation import DeliveryBudget
-from myrmidon.core.provenance import new_event_id, session_start
+from myrmidon.core.provenance import new_event_id, session_end, session_start
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
 from myrmidon.engines.discovery import discover
 from myrmidon.execution.local import LocalBackend
@@ -93,6 +93,19 @@ class Session:
         if ws is not None and ws.root not in self.reached:
             self.reached.add(ws.root)
             ws.ledger.append(self.event.model_copy(update={"event_id": new_event_id()}))
+
+    def close(self, usage: Path | None) -> None:
+        """Record the session's end, with the tokens the relay counted (its ``usage`` file),
+        in each study it reached."""
+        from myrmidon.core.workspace import Workspace
+
+        try:
+            tokens = json.loads(usage.read_text())["tokens"] if usage else None
+        except (OSError, ValueError, KeyError):
+            tokens = None
+        for root in self.reached:
+            Workspace.open(root).ledger.append(
+                session_end(self.event.params["session"], tokens))
 
 
 def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None = None,

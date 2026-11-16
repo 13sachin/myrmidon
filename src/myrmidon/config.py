@@ -152,10 +152,14 @@ class SessionEnvelope(BaseModel):
     """What a call may do in the session — on a login node, in the foreground — instead of
     booking a job: so many cores for so many minutes. A script or an analysis whose
     resources fit runs here and costs nothing; one that does not is a job, priced and
-    gated as one. The site's login-node policy, in two numbers."""
+    gated as one. The site's login-node policy, in two numbers; and the session's model
+    tokens, the ceiling the relay holds (server/relay.py)."""
 
     max_cores: int = Field(default=1, ge=1)
     max_minutes: int = Field(default=5, ge=1)
+    #: the model tokens (input and output together) a session may spend through the relay,
+    #: the client's requests and its shell's alike; the person raises it, never the model
+    max_tokens: int = Field(default=20_000_000, ge=1)
 
     def ref(self) -> str:
         """How a call that ran in the session names this envelope on its ledger event:
