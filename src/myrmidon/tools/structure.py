@@ -40,8 +40,8 @@ from myrmidon.engines.structure import (
     write_component,
     write_instances,
 )
-from myrmidon.knowledge.residues import water_names
-from myrmidon.knowledge.structures import ccd_facts
+from myrmidon.knowledge.chemistry import water_names
+from myrmidon.knowledge.databases import ccd_facts
 
 _NO_GEMMI = "reading mmCIF needs gemmi (pip install 'myrmidon[structure]')"
 

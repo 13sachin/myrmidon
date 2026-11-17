@@ -49,7 +49,7 @@ def build_loop(ctx, model: str, endpoint=None, registry=None, completion_fn=None
         completion_fn = PydanticCompletion(call_timeout_s=call_timeout_s or CALL_TIMEOUT_S)
     if "opening" not in loop_kwargs and (registry or REGISTRY) is REGISTRY:
         # the harness's runs start by choosing a skill; a baseline has none to choose
-        from myrmidon.knowledge.lookup import skill_opening
+        from myrmidon.knowledge.docs import skill_opening
 
         loop_kwargs["opening"] = skill_opening()
     return AgentLoop(model=model, ctx=ctx, registry=registry or REGISTRY,

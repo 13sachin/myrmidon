@@ -14,7 +14,7 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import PdbAtom
-from myrmidon.knowledge.residues import water_names
+from myrmidon.knowledge.chemistry import water_names
 
 
 def artifact(ctx: ToolContext, path: Path, role: str) -> ArtifactRef:
@@ -470,7 +470,7 @@ def genion_run_input(ctx: ToolContext, stage: Path, coords: Path, topology: Path
     caller builds the scaffold by hand; the .tpr is None when grompp failed."""
     from myrmidon.engines.gromacs.common import run_gmx
     from myrmidon.engines.gromacs.mdp import render_mdp
-    from myrmidon.knowledge.stage import TemplateStore, flattened
+    from myrmidon.knowledge.methods import TemplateStore, flattened
 
     store = TemplateStore.default()
     template = store.get("gromacs.genion")

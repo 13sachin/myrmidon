@@ -203,7 +203,7 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
     import json
 
     from myrmidon.engines.reading import Reading
-    from myrmidon.knowledge.structures import ccd_table
+    from myrmidon.knowledge.databases import ccd_table
 
     entry = {**ccd_table((FIXTURES / 'ccd' / 'IBP.cif').read_text()),
              'formula': 'C13 H18 O2', 'reference_charge': 0,
@@ -390,7 +390,7 @@ FILLED = {"hydrogens": 4, "charge": 0, "attached": {"C1": 1, "N1": 1, "N2": 2}}
 
 
 def _states(at_ph: dict, reference: dict | None = None):
-    from myrmidon.knowledge.structures import candidate_states
+    from myrmidon.knowledge.databases import candidate_states
 
     return candidate_states(AMIDINE, reference, FILLED, at_ph)["candidates"]
 

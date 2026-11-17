@@ -195,7 +195,7 @@ def _normalize(key: str, kind: str) -> str:
 def _spec_of(ctx, protocol_id: str, key: str):
     """The stage template's or input set's own word on this parameter, if this machine has
     it: what it carries is the key's rationale."""
-    from myrmidon.knowledge.stage import TemplateStore, flattened
+    from myrmidon.knowledge.methods import TemplateStore, flattened
 
     templates = TemplateStore.default()
     try:

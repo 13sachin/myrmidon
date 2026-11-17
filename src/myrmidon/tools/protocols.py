@@ -57,7 +57,7 @@ def _protocol_hit(ctx: ToolContext, w, *, full: bool = False) -> ProtocolHit:
     needs_workspace=False,
 )
 def protocol_lookup(ctx: ToolContext, params: ProtocolLookupParams) -> Observation:
-    from myrmidon.knowledge.protocols import ProtocolStore
+    from myrmidon.knowledge.methods import ProtocolStore
 
     store = ctx.protocols or ProtocolStore.default()
     q = params.query.strip()

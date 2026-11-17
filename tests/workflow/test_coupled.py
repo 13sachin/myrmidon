@@ -100,7 +100,7 @@ def test_a_coupled_stage_continues_from_its_restart(ws_ctx):
     from tests.conftest import coupled_study, wait_for
 
     from myrmidon.engines.mimic.cpmd_input import has_keyword, keyword_value
-    from myrmidon.knowledge.stage import PS_PER
+    from myrmidon.knowledge.methods import PS_PER
 
     coupled_study(ws_ctx, [_qmmm("a")])
     _ran(ws_ctx, "a")

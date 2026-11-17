@@ -706,7 +706,7 @@ def test_unknown_region_elements_allow_a_mandate_with_a_finding(study):
 def test_a_method_taken_from_the_protocol_is_recorded_as_a_proposal_with_references(study):
     import yaml
 
-    from myrmidon.knowledge.protocols import Protocol, ProtocolStore
+    from myrmidon.knowledge.methods import Protocol, ProtocolStore
 
     ctx, system = study
     protocol = Protocol(id="local", title="Local protocol", applicability="A small region",
@@ -813,7 +813,7 @@ def test_preview_distinguishes_engine_overrides_from_validated_defaults(ws_ctx, 
 def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp_path, monkeypatch):
     import yaml
 
-    from myrmidon.knowledge.stage import MethodStore
+    from myrmidon.knowledge.methods import MethodStore
     from myrmidon.tools.mandate import MandateWriteParams, _method_evidence
 
     folder = tmp_path / "methods"

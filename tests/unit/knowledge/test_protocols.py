@@ -16,7 +16,7 @@ from tests.conftest import GROMACS_FIXTURES, compiles, fixture_sets, prepqm_answ
 
 from myrmidon.core.mandate import read_mandate, record_approval
 from myrmidon.core.tool import REGISTRY
-from myrmidon.knowledge.protocols import ProtocolStore
+from myrmidon.knowledge.methods import ProtocolStore
 
 SHIPPED = ("mimic_qmmm_solvated_solute", "fm_reference_singlepoint")
 

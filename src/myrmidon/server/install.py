@@ -25,7 +25,7 @@ from pathlib import Path
 import myrmidon.client_registry as registry
 from myrmidon.client_entries import SERVER_NAME
 from myrmidon.client_registry import REGISTRY, ClientDescriptor, tilde
-from myrmidon.knowledge.lookup import skills_dir
+from myrmidon.knowledge.docs import skills_dir
 
 CLIENTS = registry.keys()
 MARK_BEGIN = "<!-- myrmidon:begin -->"

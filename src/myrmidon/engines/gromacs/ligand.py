@@ -33,7 +33,7 @@ from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.execution.placement import place
-from myrmidon.knowledge.elements import ATOMIC_NUMBERS
+from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS
 from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
@@ -317,8 +317,8 @@ def bonds_without_protonation(entry: dict) -> bool:
     every bond's order, its reference charge and every atom's charge, and its hydrogens when
     it has charged atoms (without them it cannot say which cation is protonated), its atoms'
     charges add up to that charge, and none of them sets the protonation
-    (``knowledge.structures.protonation_charges``, which looks one bond away)."""
-    from myrmidon.knowledge.structures import atom_charges_account, protonation_charges
+    (``knowledge.databases.protonation_charges``, which looks one bond away)."""
+    from myrmidon.knowledge.databases import atom_charges_account, protonation_charges
 
     atoms = entry.get("atoms", [])
     charged = any(a[2] for a in atoms)
@@ -371,10 +371,10 @@ def named_as_deposited(text: str, deposited: str, *, source: str = "PDB structur
 def shifted_hydrogens(entry: dict, net_charge: int) -> int | None:
     """The hydrogens of the dictionary's molecule at ``net_charge``: its formula's, shifted by
     one per unit the charge differs from the reference charge. Only a reference charge that
-    is all protonation (``knowledge.structures.reference_charge_is_protons``) differs from
+    is all protonation (``knowledge.databases.reference_charge_is_protons``) differs from
     another by protons; for any other, and for an entry stating no formula or reference
     charge, None (the stated charge itself is the reference charge's form: its formula's)."""
-    from myrmidon.knowledge.structures import formula_counts, reference_charge_is_protons
+    from myrmidon.knowledge.databases import formula_counts, reference_charge_is_protons
 
     counts = formula_counts(entry.get("formula") or "")
     if not counts or entry.get("reference_charge") is None:
@@ -394,7 +394,7 @@ def formula_finding(ctx: ToolContext, source: Path, structure: Path,
     protons (``shifted_hydrogens``). A difference is a fact for the researcher, not a
     refusal: which form the molecule takes in this system the difference does not
     establish. None when they agree or there is nothing to compare with."""
-    from myrmidon.knowledge.structures import formula_counts
+    from myrmidon.knowledge.databases import formula_counts
 
     reading = dictionary_entry(source)
     if reading.unread:
@@ -894,7 +894,7 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     define = f"POSRES_{name.upper()}"
     fc = facts["restraint_fc"]
     basis = facts.get("basis")
-    from myrmidon.knowledge.stage import spin_multiplicity
+    from myrmidon.knowledge.methods import spin_multiplicity
 
     base = dict(molecule=name, n_atoms=len(atoms), hydrogens_added=added, net_charge=total,
                 multiplicity=spin_multiplicity(facts.get("multiplicity")),

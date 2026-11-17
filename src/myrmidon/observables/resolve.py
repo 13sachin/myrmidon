@@ -263,7 +263,7 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
 def reader_of(name: str, stage) -> ObservableReader | None:
     """How the engine that runs ``stage`` states the property ``name`` of its run; with no
     stage, how the first engine that reads it where the registry says does."""
-    from myrmidon.knowledge.stage import running_adapter
+    from myrmidon.knowledge.methods import running_adapter
 
     if stage is None:
         return observable_reader(name, None, reads_of(name))
@@ -323,7 +323,7 @@ def asked_problems(definition, o: Observable, stage) -> list[str]:
 def silent_engine(name: str, stage) -> str:
     """The engine that runs ``stage`` where it states nothing of the property ``name``, a
     property only an engine states of its own runs; "" where it does, or no engine does."""
-    from myrmidon.knowledge.stage import running_adapter
+    from myrmidon.knowledge.methods import running_adapter
 
     if stage is None or observable_reader(name, None, reads_of(name)) is None:
         return ""

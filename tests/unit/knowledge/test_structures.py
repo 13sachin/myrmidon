@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.knowledge.structures import (
+from myrmidon.knowledge.databases import (
     atom_charges_account,
     candidate_states,
     ccd_table,
@@ -125,6 +125,6 @@ def test_a_ph_form_that_was_not_computed_leaves_the_choice_incomplete():
 
 
 def test_a_state_two_hydrogens_from_the_filled_form_on_one_atom_says_how_many():
-    from myrmidon.knowledge.structures import state_key
+    from myrmidon.knowledge.databases import state_key
 
     assert state_key("CH6N2", 2, {"N1": 2}) == "CH6N2 charge +2, H on N1 (2)"

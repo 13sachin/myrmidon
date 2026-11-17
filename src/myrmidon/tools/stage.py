@@ -31,7 +31,7 @@ from myrmidon.engines.registry import (
 )
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.jobs import submit_job
-from myrmidon.knowledge.stage import TemplateStore, running_adapter, templates_for
+from myrmidon.knowledge.methods import TemplateStore, running_adapter, templates_for
 from myrmidon.tools.inputsets import system_file
 from myrmidon.tools.qm_region import region_selections
 

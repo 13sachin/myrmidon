@@ -96,7 +96,7 @@ def prepare_partition(ctx, mandate, stage, structure: str | None, topology: str 
 def region_settings(mandate, stage) -> tuple[float | None, str]:
     """(the padding in nm, prepqm's pseudopotential table) a stage's region is partitioned
     with: the stage's padding, else its QM method's; the method's pseudopotentials."""
-    from myrmidon.knowledge.stage import MethodStore, methods_for
+    from myrmidon.knowledge.methods import MethodStore, methods_for
 
     qm = {name: value for name, (value, _) in methods_for(
         mandate, MethodStore.default(), None).values.get("qm", {}).items()}

@@ -26,7 +26,7 @@ except ImportError as exc:  # pragma: no cover - the environment, not the code, 
     ) from exc
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.knowledge.lookup import read_skill_properties
+from myrmidon.knowledge.docs import read_skill_properties
 
 REPO = Path(__file__).resolve().parents[3]
 SKILLS = REPO / "src" / "myrmidon" / "knowledge" / "skills"
@@ -82,7 +82,7 @@ def test_a_skill_has_the_five_sections_and_names_registered_tools(skills):
     the moves, when the turn ends, what is reported. The tools it declares are the
     registry's, so a renamed tool fails here rather than in a researcher's session."""
     import myrmidon.tools as basic
-    from myrmidon.knowledge.stage import TemplateStore
+    from myrmidon.knowledge.methods import TemplateStore
 
     basic.register_all()
     registered = {spec.name for spec in REGISTRY.specs()}

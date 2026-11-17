@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 
-from myrmidon.knowledge.layered import LayeredStore
+from myrmidon.knowledge.catalog import LayeredStore
 
 
 class Item(BaseModel):

@@ -86,7 +86,7 @@ def _stage_text(request: StageRender) -> StageText:
     """A stage's run input: its purpose and method on the system the QM selection made once,
     with the stage's charge and spin; the template alone while no selection has run."""
     from myrmidon.engines.file_origin import cpmd_values
-    from myrmidon.knowledge.stage import spin_multiplicity
+    from myrmidon.knowledge.methods import spin_multiplicity
 
     stated = cpmd_input.render_cpmd_from_values(request.values, request.header)
     region = request.stage.qm_region

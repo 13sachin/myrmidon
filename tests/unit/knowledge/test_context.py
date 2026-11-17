@@ -3,9 +3,14 @@
 import pytest
 import yaml
 
-from myrmidon.knowledge.applicability import LibrarySpecies
-from myrmidon.knowledge.context import knowledge_exists, method_context
-from myrmidon.knowledge.stage import MethodSpec, MethodStore, TemplateStore
+from myrmidon.knowledge.methods import (
+    LibrarySpecies,
+    MethodSpec,
+    MethodStore,
+    TemplateStore,
+    knowledge_exists,
+    method_context,
+)
 
 
 @pytest.fixture
@@ -71,7 +76,7 @@ def test_region_elements_count_selected_atoms_once_and_preserve_unknowns():
     from tests.conftest import complex_manifest
 
     from myrmidon.core.manifest import ResolvedSelection
-    from myrmidon.knowledge.context import region_elements
+    from myrmidon.knowledge.methods import region_elements
 
     manifest = complex_manifest()
     atoms = manifest.templates[manifest.components[1].molecule]
@@ -85,7 +90,7 @@ def test_region_elements_count_selected_atoms_once_and_preserve_unknowns():
 
 
 def test_the_combined_shipped_context_fits_the_compact_budget():
-    from myrmidon.knowledge.protocols import ProtocolStore
+    from myrmidon.knowledge.methods import ProtocolStore
 
     store = MethodStore.builtin()
     methods = [store.get(name) for name in ("amber", "blyp_mt", "mimic")]
@@ -100,7 +105,7 @@ def test_the_combined_shipped_context_fits_the_compact_budget():
 
 
 def test_approval_identifies_the_cutoff_source():
-    from myrmidon.knowledge.protocols import ProtocolStore
+    from myrmidon.knowledge.methods import ProtocolStore
 
     method = MethodStore.builtin().get("blyp_mt")
     protocol = ProtocolStore.builtin().get("mimic_qmmm_solvated_solute")
@@ -111,7 +116,7 @@ def test_approval_identifies_the_cutoff_source():
 
 
 def test_approval_exposes_the_protocol_stage_basis():
-    from myrmidon.knowledge.protocols import ProtocolStore
+    from myrmidon.knowledge.methods import ProtocolStore
 
     protocol = ProtocolStore.builtin().get("mimic_qmmm_solvated_solute")
     approval = "\n".join(method_context([], protocol).approval_lines())

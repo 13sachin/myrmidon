@@ -132,7 +132,7 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
                   frames: list | None = None
                   ) -> tuple[int | None, str]:
     """A fit's walltime, the template's."""
-    from myrmidon.knowledge.stage import TemplateStore, templates_for
+    from myrmidon.knowledge.methods import TemplateStore, templates_for
 
     fixed = next((t.pricing["walltime_min"] for t in templates_for(
         stage.model_dump(mode="json"), TemplateStore.default())

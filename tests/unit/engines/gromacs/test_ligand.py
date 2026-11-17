@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.engines.gromacs.ligand import dictionary_electrons, parametrize_ligand
-from myrmidon.knowledge.structures import formula_counts
+from myrmidon.knowledge.databases import formula_counts
 from myrmidon.tools.ligand import LigandParams
 
 LIGAND = Path(__file__).parents[3] / "fixtures" / "ligand"
@@ -185,7 +185,7 @@ CCD = Path(__file__).parents[3] / "fixtures" / "ccd"
 @pytest.fixture
 def entry():
     """The dictionary's ibuprofen: its formula, reference charge, atoms and bonds."""
-    from myrmidon.knowledge.structures import ccd_table
+    from myrmidon.knowledge.databases import ccd_table
 
     return {"formula": "C13 H18 O2", "reference_charge": 0,
             **ccd_table((CCD / "IBP.cif").read_text())}
@@ -572,7 +572,7 @@ def _states_stated(ctx, source: Path, at_ph: dict = PROTONATED) -> None:
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.validation import ModelingChoice
-    from myrmidon.knowledge.structures import candidate_states
+    from myrmidon.knowledge.databases import candidate_states
 
     ws = ctx.workspace
     found = candidate_states(HEAVY, NEUTRAL, {"hydrogens": 12, "charge": 0}, at_ph)

@@ -146,7 +146,7 @@ sources:
   locator: https://arxiv.org/html/2403.19035v1
 pitfalls: []
 validated_by:
-- src/myrmidon/knowledge/protocols.py (a protocol whose stages do not hold together as a mandate's
+- src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
   method is refused at load)
 notes: Classical preparation and any solvent replacement precede this sequence. The annealing, NVE
   diagnostic, heating and production stages are adapted from the project tutorial. The framework

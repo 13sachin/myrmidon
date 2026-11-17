@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.observation import Observation
 from myrmidon.core.studies import SCRATCH_DIRNAME, studies_dir, workspace_strays
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.knowledge.tool_profiles import shown as shown_by
+from myrmidon.core.tool_profiles import shown as shown_by
 
 
 class EmptyParams(BaseModel):

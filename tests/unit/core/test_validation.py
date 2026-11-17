@@ -118,7 +118,7 @@ def _choice_texts() -> list[str]:
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.validation import NOBODY, ChoiceSettlement, ModelingChoice
     from myrmidon.engines.structure import contact_facts
-    from myrmidon.knowledge.structures import candidate_states
+    from myrmidon.knowledge.databases import candidate_states
 
     heavy = {"C1": "C", "N1": "N", "N2": "N"}
     filled = {"hydrogens": 4, "charge": 0, "attached": {"C1": 1, "N1": 1, "N2": 2}}

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import MyrmidonError
-from myrmidon.knowledge.residues import water_names
+from myrmidon.knowledge.chemistry import water_names
 
 
 class PdbAtom(BaseModel):
@@ -551,12 +551,12 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
     written beside it: each record returned carries them as ``choice`` (``candidates``: the
     dictionary's reference form, its heavy atoms with every valence filled and as Open
     Babel's pH model gives them at ``PROBE_PH``, collapsed into distinct states by
-    ``knowledge.structures.candidate_states``, from ``valence`` of the written file, its
+    ``knowledge.databases.candidate_states``, from ``valence`` of the written file, its
     entry and the pH; ``facts``: what was read, each with its source), for the caller to
     state in the study's ledger."""
     from collections import Counter
 
-    from myrmidon.knowledge.structures import (
+    from myrmidon.knowledge.databases import (
         PROBE_PH,
         candidate_states,
         formula_counts,
@@ -807,7 +807,7 @@ def apply_mutations(polymer: list[PdbAtom], mutations: list[str], *,
     builds from the new residue's template on the kept backbone (``A:LEU99->ALA``). Returns
     the polymer, each change as made, and (summary, finding) for a target the polymer does
     not hold. Raises ImportError when a side chain is to be built without PDBFixer."""
-    from myrmidon.knowledge.residues import protonation_variant
+    from myrmidon.knowledge.chemistry import protonation_variant
 
     names = {a.residue: a.resname for a in polymer}
     renames: dict[tuple, str] = {}

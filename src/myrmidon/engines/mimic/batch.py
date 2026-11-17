@@ -20,7 +20,7 @@ from pathlib import Path
 
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
-from myrmidon.knowledge.stage import spin_multiplicity
+from myrmidon.knowledge.methods import spin_multiplicity
 
 PREPARED_FILENAME = "prepared.json"
 #: what a scan's collection says of each frame, beside the frames' directories

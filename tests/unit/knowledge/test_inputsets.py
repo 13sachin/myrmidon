@@ -21,15 +21,15 @@ from myrmidon.engines.mimic.cpmd_input import (
 )
 from myrmidon.knowledge.catalog import SystemFact, load, shipped_versions
 from myrmidon.knowledge.inputsets import InputSetStore, Source, resolve
-from myrmidon.knowledge.protocols import ProtocolStore
-from myrmidon.knowledge.stage import (
+from myrmidon.knowledge.methods import (
     MethodStore,
+    ProtocolStore,
     TemplateStore,
-    compile_stage,
     methods_for,
     templates_for,
     with_inherited,
 )
+from myrmidon.knowledge.stage import compile_stage
 
 ACETONE = Path(__file__).parents[2] / "fixtures" / "acetone"
 
@@ -37,7 +37,7 @@ ACETONE = Path(__file__).parents[2] / "fixtures" / "acetone"
 def test_builtin_protocols_have_resolvable_sources():
     """A citation nobody can follow is not a source: the shipped stage templates and
     methods, and any input set, each cite what a reader can follow."""
-    from myrmidon.knowledge.stage import MethodStore, TemplateStore
+    from myrmidon.knowledge.methods import MethodStore, TemplateStore
 
     shipped = [*TemplateStore.builtin().all(), *MethodStore.builtin().all(),
                *fixture_sets().all()]

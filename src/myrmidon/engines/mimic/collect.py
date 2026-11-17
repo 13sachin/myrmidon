@@ -490,7 +490,7 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
 def _steps_of(sections: dict, length_ps: float) -> int:
     """The MD steps that make up a length, at the input's own time step."""
     from myrmidon.engines.mimic.cpmd_input import keyword_value
-    from myrmidon.knowledge.stage import PS_PER
+    from myrmidon.knowledge.methods import PS_PER
 
     step_au = float((keyword_value(sections, "&CPMD/TIMESTEP") or "5").split()[0])
     return max(1, round(length_ps / (step_au * PS_PER["au"])))

@@ -23,7 +23,7 @@ from myrmidon.engines.mimic.cpmd_input import (
 )
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
-from myrmidon.knowledge.elements import ATOMIC_NUMBERS, ELEMENTS
+from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS, ELEMENTS
 
 _ELEMENT = re.compile(r"[A-Z][a-z]?")
 _COORD = re.compile(r"^[-+]?\d*\.\d+([eE][-+]?\d+)?\s+[-+]?\d*\.\d+")
@@ -234,7 +234,7 @@ def system_requirements(regime: str, facts: dict) -> list[Finding]:
 def library_species(family: str, environ: Mapping[str, str] = os.environ):
     """Installed species of a family; an unavailable directory is unknown."""
     from myrmidon.engines.reading import Reading
-    from myrmidon.knowledge.applicability import LibrarySpecies
+    from myrmidon.knowledge.methods import LibrarySpecies
 
     library = pp_library(environ)
     if library is None:

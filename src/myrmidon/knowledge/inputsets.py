@@ -38,9 +38,18 @@ from myrmidon.core.invariants import (  # re-exported: inputsets are where invar
     InvariantResult,
     evaluate_invariants,
 )
-from myrmidon.knowledge.catalog import Catalog, Engine, EngineKey, SystemFact, canonical, load
-from myrmidon.knowledge.layered import LayeredStore, Scope
-from myrmidon.knowledge.sources import Source, ValueBasis
+from myrmidon.knowledge.catalog import (
+    Catalog,
+    Engine,
+    EngineKey,
+    LayeredStore,
+    Scope,
+    Source,
+    SystemFact,
+    ValueBasis,
+    canonical,
+    load,
+)
 
 #: whose decision a value is: what the run is for, how interactions are computed, a fact
 #: of the system's files, or the science the researcher states
@@ -225,7 +234,7 @@ class InputSet(BaseModel):
 
 
 class InputSetStore(LayeredStore[InputSet]):
-    """Input sets, layered (knowledge/layered.py): ``path`` is the project directory,
+    """Input sets, layered (knowledge/catalog.py): ``path`` is the project directory,
     ``site_path`` the machine's, ``builtin_path`` a pack shipped in the package (empty: a
     stage's values are its template's)."""
 

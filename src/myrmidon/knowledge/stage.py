@@ -31,10 +31,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from functools import cache
-from typing import Any, Literal, get_origin
+from typing import Any, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field
 
 from myrmidon.core.mandate import (
     Mandate,
@@ -48,10 +47,8 @@ from myrmidon.core.mandate import (
 from myrmidon.core.manifest import ResolvedSelection, selection_key
 from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
-from myrmidon.engines.registry import adapter_running
-from myrmidon.knowledge.catalog import SystemFact, load
+from myrmidon.knowledge.catalog import SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import (
-    Invariant,
     Resolution,
     _identity,
     _per_coupling_group,
@@ -60,477 +57,32 @@ from myrmidon.knowledge.inputsets import (
     engine_value,
     owner_of,
 )
-from myrmidon.knowledge.layered import LayeredStore, Scope
-from myrmidon.knowledge.sources import Source, ValueBasis
+from myrmidon.knowledge.methods import (
+    COMPONENT_KINDS,
+    FROM_RUN,
+    PS_PER,
+    Form,
+    Methods,
+    Template,
+    TemplateStore,
+    _numbers,
+    derived,
+    effective_step_ps,
+    extends_chain,
+    flattened,
+    templates_for,
+    timestep_key,
+)
 from myrmidon.observables.registry import OBSERVABLES
 from myrmidon.observables.resolve import reads_over, resolve_deliverable
 
-#: a picosecond in each time unit a method states its step in
-PS_PER = {"ps": 1.0, "fs": 1e-3, "au": 2.418884326585747e-5}
-#: the stage fields a derived quantity stands for: a lock on one binds the keys the
-#: quantity sets (a thermostat is the ensemble's, not the temperature's)
-DERIVED = {
-    "steps": ("steps", "duration_ps"),
-    "sampling_steps": ("sampling_ps",),
-    "thermostat": ("kind", "ensemble"),
-    "barostat": ("ensemble",),
-    "geometry": (),
-    "pressure_axes": (),
-    "open_shell": ("qm_region.multiplicity",),
-    "temperature_k": ("temperature_k",),
-    "temperature_ramp": ("temperature_k",),
-    "ramp_start_k": ("temperature_k",),
-}
-#: the stage fields the integration step stands for: a length is steps times the step
-STEP_BOUND = ("duration_ps", "sampling_ps")
-#: derived quantities a render supplies from the run before (a ramp starts where it ended)
-FROM_RUN = ("temperature_ramp", "ramp_start_k")
-#: the fact a render passes when the stage it starts from ran and left no state to restart
-#: from (a classical stage before a coupled one)
-FRESH_START = "fresh_start"
-#: the kinds of the system's components, as its manifest describes them
-COMPONENT_KINDS = "component_kinds"
 #: what of a run its sampling interval sets how much of: a frame of its trajectory and of its
 #: energy file each interval
 SAMPLED = ("trajectory", "energy")
+
 #: the method value a stage measured by a deliverable divides its length into, as intervals
 #: between frames, when it states no sampling_ps
 DEFAULT_FRAMES = "default_frames_per_deliverable_stage"
-
-
-class Form(ValueBasis):
-    """Where one engine key's value comes from, with its source and validated_on scope."""
-
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
-
-    value: Any = None
-    from_stage: str | None = None
-    from_method: str | None = None
-    of: Literal["mm", "qm", "coupling"] | None = None  # whose method; the template's
-    from_system: str | None = None
-    for_: Literal["restraints"] | None = Field(default=None, alias="for")
-    by_stage: str | None = None
-    map: dict[str, Any] = Field(default_factory=dict)
-    when: dict[str, Any] = Field(default_factory=dict)
-    with_: list[Any] = Field(default_factory=list, alias="with")
-    repeat: str | None = None  # a derived count: the value written once per axis
-    unit: str | None = None
-    in_key: bool = False
-    default: Any = None
-    required: bool = False
-
-    @model_validator(mode="before")
-    @classmethod
-    def _scalar(cls, data: Any) -> Any:
-        return data if isinstance(data, dict) else {"value": data}
-
-    @model_validator(mode="after")
-    def _one_source(self) -> Form:
-        named = [n for n in ("value", "from_stage", "from_method", "from_system", "by_stage")
-                 if getattr(self, n) is not None]
-        if len(named) != 1:
-            raise ValueError("a key has exactly one of value, from_stage, from_method, "
-                             f"from_system, by_stage; this one has {named or 'none'}")
-        return self
-
-    def depends(self) -> set[str]:
-        """The stage fields this key's value follows, by their paths."""
-        names = [n for n in (self.from_stage, self.by_stage) if n]
-        out = {f for n in names for f in DERIVED.get(n, (n,))}
-        if self.for_ == "restraints":
-            out.add("restraints")
-        if self.from_method and self.from_method.startswith("timestep_"):
-            out |= set(STEP_BOUND)
-        return out
-
-
-class Template(BaseModel):
-    """How one engine is told one kind of stage, key by key."""
-
-    id: str
-    title: str
-    engine: str
-    renders: str
-    file_name: str = ""  # the file a stage renders to, when not named after the stage
-    kinds: list[str] = Field(default_factory=list)  # none: only extended, never chosen
-    regimes: list[str] = Field(default_factory=list)
-    ensembles: list[str] = Field(default_factory=list)  # none: any the stage has
-    reads: Literal["mm", "qm"] = "mm"  # the Hamiltonian part ``from_method`` reads
-    extends: str | None = None
-    applicability: str = ""
-    pricing: dict[str, Any] = Field(default_factory=dict)
-    #: a.u. a ramping stage holds its target after the ramp: several of its thermostat's
-    #: relaxation times, so the ions reach the target before the stage ends; none, the
-    #: ramp ends at the stage's last step
-    ramp_hold_au: float | None = None
-    ramp_hold_basis: ValueBasis | None = None
-    #: a file another engine's command reads, rendered with the stage and never run or
-    #: compiled on its own: a fit's classical rerun input, which the fit runs itself
-    auxiliary: bool = False
-    #: the stage fields the engine's command line reads, beside the file it renders
-    command_follows: list[str] = Field(default_factory=list)
-    #: the steps a stage's interval between frames, where a default sets it above them, is
-    #: a whole multiple of, so the engine keeps the interval as compiled
-    sampling_multiple: int | None = Field(default=None, gt=0)
-    parameters: dict[str, Form] = Field(default_factory=dict)
-    sources: list[Source] = Field(min_length=1)
-    pitfalls: list[str] = Field(default_factory=list)  # finding ids that bite this
-    invariants: list[Invariant] = Field(default_factory=list)
-    notes: str = ""
-    version: int = 1
-    scope: Scope = "project"
-    layer: Scope | None = Field(default=None, exclude=True)
-    sha256: str = Field(default="", exclude=True)
-
-    @model_validator(mode="after")
-    def _keys_read(self) -> Template:
-        try:
-            catalog = load(self.engine)
-        except Exception:  # noqa: BLE001 — an engine with no catalog is checked by its runs
-            catalog = None
-        if (self.ramp_hold_basis and self.ramp_hold_basis.source is not None
-                and self.ramp_hold_basis.source >= len(self.sources)):
-            raise ValueError(f"{self.id}: ramp hold points at an absent source")
-        for key, form in self.parameters.items():
-            if catalog is not None and engine_key(catalog, key) is None:
-                raise ValueError(f"{self.id}: {key!r} is not a key {self.engine} reads")
-            if form.source is not None and form.source >= len(self.sources):
-                raise ValueError(f"{self.id}: {key} points at source {form.source} of "
-                                 f"{len(self.sources)}")
-        return self
-
-    @property
-    def ref(self) -> str:
-        return f"{self.id}@v{self.version}"
-
-
-class MethodValue(ValueBasis):
-    model_config = ConfigDict(extra="forbid")
-
-    value: Any
-
-    @model_validator(mode="before")
-    @classmethod
-    def _scalar(cls, data: Any) -> Any:
-        return data if isinstance(data, dict) else {"value": data}
-
-
-class MethodSpec(BaseModel):
-    """A Hamiltonian's constants, from its papers, in no engine's words; a name's suffix
-    is its unit (``timestep_fs``, ``cutoff_nm``, ``cutoff_ry``)."""
-
-    id: str
-    title: str
-    kind: Literal["mm", "qm", "coupling"]
-    elements: list[str] | None = None
-    forcefields: list[str] = Field(default_factory=list)  # force-field directory prefixes
-    applicability: str = ""
-    parameters: dict[str, MethodValue] = Field(default_factory=dict)
-    sources: list[Source] = Field(min_length=1)
-    notes: str = ""
-    version: int = 1
-    scope: Scope = "project"
-    layer: Scope | None = Field(default=None, exclude=True)
-    sha256: str = Field(default="", exclude=True)
-
-    @model_validator(mode="after")
-    def _coverage_and_sources(self) -> MethodSpec:
-        if self.kind == "qm" and not self.elements:
-            raise ValueError(f"{self.id}: a QM method must state its elements")
-        for name, value in self.parameters.items():
-            if value.source is not None and value.source >= len(self.sources):
-                raise ValueError(f"{self.id}: {name} points at source {value.source} of "
-                                 f"{len(self.sources)}")
-        return self
-
-    @property
-    def ref(self) -> str:
-        return f"{self.id}@v{self.version}"
-
-
-class TemplateStore(LayeredStore[Template]):
-    model = Template
-    kind = "stage template"
-    dirname = "stages"
-
-
-class MethodStore(LayeredStore[MethodSpec]):
-    model = MethodSpec
-    kind = "method"
-    dirname = "methods"
-
-
-def extends_chain(template: Template, store: TemplateStore) -> list[Template]:
-    """The template and every template it extends, itself first."""
-    chain, seen = [template], {template.id}
-    while chain[-1].extends:
-        base = store.get(chain[-1].extends)
-        if base.id in seen:
-            raise ValueError(f"{template.id}: extends itself through {base.id}")
-        seen.add(base.id)
-        chain.append(base)
-    return chain
-
-
-def with_inherited(template: Template, store: TemplateStore) -> Template:
-    """The template with the pitfalls and invariants of every template it extends: a rule
-    on the keys an extender shares holds for the extender too."""
-    chain = extends_chain(template, store)
-    pitfalls = list(dict.fromkeys(p for t in reversed(chain) for p in t.pitfalls))
-    invariants = list({i.id: i for t in reversed(chain) for i in t.invariants}.values())
-    return template.model_copy(update={"pitfalls": pitfalls, "invariants": invariants})
-
-
-def flattened(template: Template, store: TemplateStore) -> tuple[dict[str, Form],
-                                                                 list[Source]]:
-    """A template's keys with those of the templates it extends, its own last, and the
-    sources they point at, renumbered into one list."""
-    chain = extends_chain(template, store)
-    params: dict[str, Form] = {}
-    sources: list[Source] = []
-    for layer in reversed(chain):
-        offset = len(sources)
-        sources += layer.sources
-        for key, form in layer.parameters.items():
-            if form.source is not None:
-                form = form.model_copy(update={"source": form.source + offset})
-            params.pop(key, None)  # the extending template's place and value
-            params[key] = form
-    return params, sources
-
-
-def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
-                  any_ensemble: bool = False) -> list[Template]:
-    """The templates that tell an engine this kind of stage in this regime and ensemble."""
-    return store.matching(
-        lambda t: stage.get("kind") in t.kinds and stage.get("regime", "mm") in t.regimes
-        and (any_ensemble or not t.ensembles or stage.get("ensemble") is None
-             or stage.get("ensemble") in t.ensembles)
-        and (engine is None or t.engine == engine))
-
-
-def running_adapter(stage):
-    """The adapter of the engine that runs this stage: a coupled stage's main program. None
-    for a stage no template tells an engine."""
-    templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
-    return adapter_running([t.engine for t in templates if not t.auxiliary])
-
-
-class Methods(BaseModel):
-    """The Hamiltonian a stage is computed with: each part's method and its values, the
-    mandate's calibration over the method's own, and what has no method here."""
-
-    specs: dict[str, MethodSpec] = Field(default_factory=dict)
-    values: dict[str, dict[str, tuple[Any, str]]] = Field(default_factory=dict)
-    missing: list[str] = Field(default_factory=list)
-
-    def step_ps(self, regime: str) -> float | None:
-        """The integration step in ps of the part that integrates a stage of ``regime``,
-        from the ``timestep_<unit>`` its method states."""
-        for name, (value, _) in self.values.get(
-                "qm" if regime in ("qmmm", "qm") else "mm", {}).items():
-            unit = name.removeprefix("timestep_")
-            if name.startswith("timestep_") and unit in PS_PER:
-                return float(value) * PS_PER[unit]
-        return None
-
-
-def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = None
-                ) -> Methods:
-    """The mandate's Hamiltonian as methods: ``mm`` by its id, else by the force field the
-    topology includes; ``qm`` and ``coupling`` by id, with the values the mandate states
-    over the method's own."""
-    ham = mandate.system.hamiltonian
-    out = Methods()
-    known = {m.id: m for m in store.all()}
-
-    def take(role: str, ref: str, overlay: dict[str, Any]) -> None:
-        spec = known.get(ref)
-        if spec is None or spec.kind != role:
-            out.missing.append(f"no {role} method {ref!r}; known: "
-                               + ", ".join(sorted(k for k, m in known.items()
-                                                  if m.kind == role)))
-            return
-        out.specs[role] = spec
-        values = {k: (v.value, f"method:{spec.ref}") for k, v in spec.parameters.items()}
-        values.update({k: (v, f"mandate:hamiltonian.{role}.{k}")
-                       for k, v in overlay.items() if v is not None})
-        out.values[role] = values
-
-    def covering(name: str) -> MethodSpec | None:
-        """The MM method whose force-field prefix the name starts with, the longest prefix
-        winning (a site's amber14sb over the shipped amber); None when none or a tie."""
-        hits = sorted(((len(p), m) for m in known.values() if m.kind == "mm"
-                       for p in m.forcefields if name.lower().startswith(p.lower())),
-                      key=lambda hit: -hit[0])
-        if not hits or (len(hits) > 1 and hits[0][0] == hits[1][0]
-                        and hits[0][1].id != hits[1][1].id):
-            return None
-        return hits[0][1]
-
-    # the force field by its method's id, or by its own name (amber99sb-ildn), which must
-    # agree with the force field the topology includes
-    if ham.mm in known:
-        by_topology = covering(forcefield) if forcefield else None
-        if by_topology is not None and by_topology.id != ham.mm:
-            out.missing.append(f"system.hamiltonian.mm is {ham.mm}, and the topology "
-                               f"includes {forcefield} ({by_topology.id}): name the one the "
-                               "topology is")
-        else:
-            take("mm", ham.mm, {})
-    elif ham.mm or forcefield:
-        by_name = covering(ham.mm) if ham.mm else None
-        by_topology = covering(forcefield) if forcefield else None
-        if by_name and by_topology and by_name.id != by_topology.id:
-            out.missing.append(f"system.hamiltonian.mm names {ham.mm} ({by_name.id}), and the "
-                               f"topology includes {forcefield} ({by_topology.id}): name the "
-                               "one the topology is")
-        elif by_name or by_topology:
-            take("mm", (by_name or by_topology).id, {})
-        else:
-            out.missing.append(
-                f"no method here covers the force field {ham.mm or forcefield} (known: "
-                + ", ".join(sorted(k for k, m in known.items() if m.kind == "mm"))
-                + "): its constants (step, cutoffs, electrostatics) go in "
-                "~/.config/myrmidon/methods/")
-    if ham.qm is not None:
-        take("qm", ham.qm.method, {"cutoff_ry": ham.qm.cutoff_ry})
-    if ham.coupling is not None:
-        take("coupling", ham.coupling.scheme, {
-            name: getattr(ham.coupling, name) for name in ("multipole_order", "cutoff_bohr")})
-    return out
-
-
-def timestep_key(template: Template, templates: TemplateStore) -> tuple[str, str] | None:
-    """(the key a template writes the integration step under, the unit it writes it in): the
-    key it takes from the method's ``timestep_<unit>``, in the unit the template converts
-    to, else the method's. None for a template that writes no step."""
-    params, _ = flattened(template, templates)
-    for key, form in params.items():
-        if form.from_method and form.from_method.startswith("timestep_"):
-            unit = form.unit or form.from_method.removeprefix("timestep_")
-            if unit in PS_PER:
-                return key, unit
-    return None
-
-
-def effective_step_ps(mandate: Mandate, stage: Stage | dict, template: Template,
-                      methods: Methods, templates: TemplateStore
-                      ) -> tuple[float | None, str | None]:
-    """The integration step of a stage in ps, and where it comes from, in one order: a
-    settled choice on the key the stage's template writes the step under (a decision of the
-    researcher's, else a proposal, holding that key on every parameter file, on the stage
-    or on the template; read in the unit the template writes), else the method's step
-    (origin None). What a run's length in steps and its sampling interval are derived
-    from, so a settled step sets them too."""
-    view = stage.model_dump(mode="json") if isinstance(stage, Stage) else dict(stage)
-    found = timestep_key(template, templates)
-    if found is not None:
-        _, unit = found
-        for said, value in settled_steps(mandate, view.get("name"), template, templates):
-            step = one_step(value)
-            if step is not None:
-                return step * PS_PER[unit], f"mandate:{said}"
-    return methods.step_ps(view.get("regime", "mm")), None
-
-
-def one_step(value: Any) -> float | None:
-    """The one positive number a settled step states, however it is written (a number, its
-    text, a list of it alone); None for anything else (a range, several values, zero)."""
-    numbers = _numbers(value[0] if isinstance(value, list) and len(value) == 1 else value) \
-        if not isinstance(value, bool | dict) else None
-    return float(numbers[0]) if numbers and len(numbers) == 1 and numbers[0] > 0 else None
-
-
-def settled_steps(mandate: Mandate, stage: str | None, template: Template,
-                  templates: TemplateStore) -> list[tuple[str, Any]]:
-    """(whose words, the value as written) of every settled choice on the step of a stage
-    told with ``template``: a decision of the researcher's, then a proposal, holding the
-    template's step key, in any spelling its engine reads, on every parameter file, on the
-    stage or on the template."""
-    found = timestep_key(template, templates)
-    if found is None:
-        return []
-    try:
-        catalog = load(template.engine)
-    except Exception:  # noqa: BLE001 - an engine with no catalog reads a key as spelled
-        catalog = None
-    key = _identity(catalog, found[0])
-    return [(said, value)
-            for said, held in [*((d.said, d) for d in mandate.decisions.yours),
-                               *((p.what, p) for p in mandate.decisions.proposed)]
-            if held.target.split("@")[0] in ("*", stage, template.id)
-            for given, value in held.keys.items() if _identity(catalog, given) == key]
-
-
-def step_problems(mandate: Mandate, templates: TemplateStore) -> list[str]:
-    """Why a settled step cannot be applied as written, for each stage it is settled on: it
-    is not one positive number, or two choices settle it differently."""
-    out = []
-    for stage in mandate.method.stages:
-        for template in templates_for(stage.model_dump(mode="json"), templates):
-            held = settled_steps(mandate, stage.name, template, templates)
-            unread = [f"\"{said}\" ({value!r})" for said, value in held
-                      if one_step(value) is None]
-            if unread:
-                out.append(f"the integration step of {stage.name} is settled as "
-                           f"{', '.join(unread)}, which is not one positive number: a step "
-                           "is a single value")
-            elif len({one_step(value) for _, value in held}) > 1:
-                out.append(f"the integration step of {stage.name} is settled differently by "
-                           + " and ".join(f"\"{said}\" ({value!r})" for said, value in held))
-    return list(dict.fromkeys(out))
-
-
-def spin_multiplicity(stated: int | None) -> int:
-    """The stated spin multiplicity, or the closed-shell default for rendering."""
-    return stated if stated is not None else 1
-
-
-def derived(stage: dict, mandate: Mandate, step_ps: float | None,
-            facts: dict[str, SystemFact] | None = None) -> dict[str, Any]:
-    """The quantities a template reads that the stage implies rather than states; the
-    system's facts say whether the structure it starts from carries velocities."""
-    temp = stage.get("temperature_k")
-    ramp = temp if isinstance(temp, dict) else None
-    out: dict[str, Any] = {"kind": stage.get("kind")}
-    # no run to continue: the first stage, or a run before it that left no wavefunction
-    source = mandate.method.starts_from(stage["name"]) if stage.get("name") else None
-    out["fresh_start"] = bool(facts and FRESH_START in facts) or (
-        source is None and bool(mandate.method.stages))
-    steps = stage.get("steps")
-    if steps is None and stage.get("duration_ps") and step_ps:
-        steps = round(stage["duration_ps"] / step_ps)
-    out["steps"] = steps
-    sampling = stage.get("sampling_ps")
-    out["sampling_steps"] = round(sampling / step_ps) if sampling and step_ps else None
-    if stage.get("kind") != "dynamics" or stage.get("ensemble") in (None, "NVE"):
-        out["thermostat"] = "none"
-    else:
-        out["thermostat"] = "ramp" if ramp is not None else "constant"
-    # a free box continues earlier dynamics, or starts from rest — after a minimisation, as
-    # the first stage, or from a structure that carries no velocities — and draws them afresh
-    if facts and "gen-vel" in facts:  # the structure says it
-        continues = str(facts["gen-vel"].value).lower() != "yes"
-    else:
-        continues = source is not None and source.kind == "dynamics"
-    out["barostat"] = ("none" if stage.get("ensemble") != "NPT"
-                       else "NPT_restrained" if stage.get("restraints")
-                       else "NPT_free" if continues else "NPT_from_rest")
-    kinds = (facts[COMPONENT_KINDS].value.split() if facts and COMPONENT_KINDS in facts
-             else [s.kind for s in mandate.system.subsystems.values()])
-    membrane = "membrane" in kinds
-    out["geometry"] = "membrane" if membrane else "bulk"
-    out["pressure_axes"] = 2 if membrane else 1  # in the plane, along the normal
-    region = stage.get("qm_region") or {}
-    out["open_shell"] = bool(region) and spin_multiplicity(region.get("multiplicity")) > 1
-    out["temperature_k"] = ramp.get("to_k") if ramp is not None else temp
-    out["ramp_start_k"] = ramp.get("start_k") if ramp is not None else None
-    out["temperature_ramp"] = (
-        " ".join(f"{v:g}" for v in (ramp["start_k"], ramp["to_k"], ramp["rate_k_per_au"]))
-        if ramp is not None and ramp.get("start_k") is not None
-        and ramp.get("rate_k_per_au") is not None else None)
-    return out
 
 
 def ramp_started(stage: Stage, start_k: float, step_ps: float | None,
@@ -784,20 +336,6 @@ def _restraints_of(fact: SystemFact, key: str) -> tuple[str | None, str]:
     if key in fact.parts:
         return fact.parts[key], ""
     return None, fact.unmet.get(key) or f"the restraints {key} were not read from the system"
-
-
-# --- what a lock binds ------------------------------------------------------------------
-
-
-def _numbers(value) -> list[float] | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int | float):
-        return [float(value)]
-    try:
-        return [float(t) for t in str(value).split()] or None
-    except ValueError:
-        return None
 
 
 def _uniform(value):
@@ -1316,21 +854,3 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     out.problems = list(dict.fromkeys(out.problems))
     out.estimate_core_h = round(out.estimate_core_h, 3)
     return out
-
-
-@cache
-def decided_keys(engine: str) -> frozenset[str]:
-    """The engine keys the harness reasons about: those a shipped stage template states, by
-    the name the catalog gives them (an mdp key canonically, a CPMD keyword as
-    SECTION/NAME). A file setting any other key away from the engine's default has stepped
-    outside what the harness checks, and is told so."""
-    catalog = load(engine)
-    out: set[str] = set()
-    for template in TemplateStore.builtin().all():
-        if template.engine != engine:
-            continue
-        for key in template.parameters:
-            entry = engine_key(catalog, key)
-            if entry is not None:
-                out.add(catalog.identity(key))
-    return frozenset(out)

@@ -10,8 +10,8 @@ import pytest
 
 import myrmidon
 from myrmidon.config import MyrmidonConfig
+from myrmidon.core.tool_profiles import exposed, profiles, shown
 from myrmidon.errors import MyrmidonError
-from myrmidon.knowledge.tool_profiles import exposed, profiles, shown
 
 SRC = Path(myrmidon.__file__).parent
 

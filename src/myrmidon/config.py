@@ -210,12 +210,12 @@ class MyrmidonConfig(BaseModel):
     compute: ComputeDefaults = Field(default_factory=ComputeDefaults)
     session: SessionEnvelope = Field(default_factory=SessionEnvelope)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
-    # which layers of input sets and protocols a session reads (knowledge/layered.py): the
+    # which layers of input sets and protocols a session reads (knowledge/catalog.py): the
     # package's own pack ("engine"), the directory beside the machine config ("site"), the
     # project's ("project"). ["engine"] is a session on the shipped knowledge alone
     knowledge_layers: list[Literal["engine", "site", "project"]] = Field(
         default_factory=lambda: ["engine", "site", "project"])
-    # the tools the model is shown (knowledge/tool_profiles.yaml): "study", the supported
+    # the tools the model is shown (core/tool_profiles.yaml): "study", the supported
     # study surface, or "all", every tool whose engines are present. A tool the profile
     # does not show is not reachable by the model; the harness and `myrmidon call` reach it
     tool_profile: str = "study"

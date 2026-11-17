@@ -1,11 +1,33 @@
-"""What a residue name is, where residuetypes.dat is silent: lipids, cofactors, ions."""
+"""The chemistry of atoms and residues the readers share: element identities and
+conventional atomic masses (elements.json), and what a residue name is where
+residuetypes.dat is silent: lipids, cofactors, ions (residues.yaml).
+"""
 
 from __future__ import annotations
 
+import json
 from functools import cache
 from pathlib import Path
 
 import yaml
+
+_DATA = json.loads((Path(__file__).parent / "elements.json").read_text())
+
+ATOMIC_NUMBERS = {element: row["atomic_number"] for element, row in _DATA["elements"].items()}
+
+ELEMENTS = tuple(ATOMIC_NUMBERS)
+
+
+def element_from_mass(mass: float | None) -> str | None:
+    """A unique conventional-mass match within the table's rounding tolerance, else unknown.
+
+    Missing or unmatched masses stay unknown, with no fallback to atom names.
+    """
+    if mass is None or mass <= 0:
+        return None
+    matches = [element for element, row in _DATA["elements"].items()
+               if abs(mass - row["mass_u"]) <= _DATA["mass_tolerance_u"]]
+    return matches[0] if len(matches) == 1 else None
 
 FILE = Path(__file__).parent / "residues.yaml"
 

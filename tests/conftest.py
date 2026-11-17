@@ -12,7 +12,7 @@ from myrmidon.engines.process import Completed
 from myrmidon.execution import simulated
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.knowledge.inputsets import InputSetStore
-from myrmidon.knowledge.protocols import ProtocolStore
+from myrmidon.knowledge.methods import ProtocolStore
 
 #: input sets the machinery tests resolve: a pack standing in for the package's, which ships
 #: none (a stage's values are its templates')

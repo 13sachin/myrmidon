@@ -71,7 +71,7 @@ pitfalls:
 - FM_RERUN_MDP_IS_MIMIC
 validated_by:
 - >-
-  src/myrmidon/knowledge/protocols.py (a protocol whose stages do not hold together as a mandate's
+  src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
   method is refused at load)
 notes: >-
   The sequence is knowledge; a study's mandate names it as its method. Its one stage is a coupled

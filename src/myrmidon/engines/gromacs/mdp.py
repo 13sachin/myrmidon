@@ -118,7 +118,7 @@ def key_status(params: dict[str, str], catalog: Catalog) -> list[dict]:
     """Each key as the version's catalog sees it — obsolete, renamed, unknown, decided by
     nothing the harness reasons about (out_of_scope), or known — what
     ``catalog_findings`` reads."""
-    from myrmidon.knowledge.stage import decided_keys
+    from myrmidon.knowledge.methods import decided_keys
 
     decided = decided_keys("gromacs")
     out = []

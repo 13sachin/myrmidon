@@ -136,7 +136,7 @@ sources:
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
 pitfalls: []
 validated_by:
-- src/myrmidon/knowledge/protocols.py (a protocol whose stages do not hold together as a mandate's
+- src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
   method is refused at load)
 notes: 'Distilled from the eight stages of the MiMiC project''s acetone-in-water tutorial: the sequence
   is knowledge, one study''s instance of it is not. It starts from a solvated box (the skills build

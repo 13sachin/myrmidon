@@ -421,7 +421,8 @@ def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
     from the stage templates, a dynamics run's length at the pace this study's runs, then
     this machine's, measured (knowledge/stage.py); (None, "") when the .tpr says neither."""
     from myrmidon.execution.pace import read_paces, study_paces
-    from myrmidon.knowledge.stage import TemplateStore, booked_minutes, walltime
+    from myrmidon.knowledge.methods import TemplateStore
+    from myrmidon.knowledge.stage import booked_minutes, walltime
 
     facts = tpr_facts(ctx, tpr)
     fields = facts.value
@@ -633,7 +634,7 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
                   ) -> tuple[int | None, str]:
     """(minutes, why) the run the stage's .tpr carries needs here, an extension only what it
     adds; a frame batch by its template's fixed walltime for each frame."""
-    from myrmidon.knowledge.stage import TemplateStore, templates_for
+    from myrmidon.knowledge.methods import TemplateStore, templates_for
 
     if extend_ps and "checkpoint" in inputs:
         return mdrun_walltime(ctx, inputs["tpr"], cores, ns=extend_ps / 1000.0)

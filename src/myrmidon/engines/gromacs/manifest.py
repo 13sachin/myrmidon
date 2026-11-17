@@ -49,7 +49,7 @@ from myrmidon.core.manifest import (
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
 from myrmidon.engines.reading import Reading, Unread
-from myrmidon.knowledge.elements import element_from_mass
+from myrmidon.knowledge.chemistry import element_from_mass
 
 #: this reader's version: a manifest another version wrote is produced again
 EXTRACTOR = "gromacs-manifest/7"
@@ -407,7 +407,7 @@ def _deposit_labels(comps: list[Component], residue_map: dict[int, str],
                     templates: dict[str, list[TemplateAtom]] | None = None) -> Correspondence:
     """Label every polymer residue with the deposit's, when the map holds as many residues
     as the polymer components do and each name agrees (a protonation state renamed)."""
-    from myrmidon.knowledge.residues import protonation_variant
+    from myrmidon.knowledge.chemistry import protonation_variant
 
     polymer = [r for c in comps if c.kind in ("protein", "nucleic") for r in c.residues]
     if not residue_map:

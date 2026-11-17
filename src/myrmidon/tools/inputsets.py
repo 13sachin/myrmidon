@@ -120,7 +120,7 @@ def _said(form, reads: str):
     """Where a template's key takes its value from, in words: its source, then what shapes
     it — the states it is written in, a default, its unit, the numbers beside it, how often
     it repeats."""
-    from myrmidon.knowledge.stage import FROM_RUN
+    from myrmidon.knowledge.methods import FROM_RUN
 
     if form.value is not None and not (form.when or form.repeat):
         return form.value
@@ -153,7 +153,7 @@ def _said(form, reads: str):
 def _template_hit(template, store, *, full: bool = False, values: bool = False) -> InputSetHit:
     """A stage template on the wire, as an input set is: what a stage of its kinds renders,
     each key with where its value comes from."""
-    from myrmidon.knowledge.stage import FROM_RUN, flattened, with_inherited
+    from myrmidon.knowledge.methods import FROM_RUN, flattened, with_inherited
 
     template = with_inherited(template, store)
     forms, sources = flattened(template, store)
@@ -209,8 +209,7 @@ def _observables(ctx: ToolContext, named: str) -> Observation:
     needs_workspace=False,
 )
 def inputset_lookup(ctx: ToolContext, params: ProtocolLookupParams):
-    from myrmidon.knowledge.context import method_context
-    from myrmidon.knowledge.stage import MethodStore, Template, TemplateStore
+    from myrmidon.knowledge.methods import MethodStore, Template, TemplateStore, method_context
 
     if params.query.strip() == "observables" or params.query.strip().startswith("observable:"):
         return _observables(ctx, params.query.strip().removeprefix("observable:"))
@@ -484,16 +483,15 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     engine the output's suffix names, compiled over the mandate and the system's facts."""
     from myrmidon.core.mandate import read_mandate
     from myrmidon.execution.gate import manifest_facts
-    from myrmidon.knowledge.stage import (
+    from myrmidon.knowledge.methods import (
         MethodStore,
         TemplateStore,
-        compile_stage,
         effective_step_ps,
-        expected_keys,
         methods_for,
         templates_for,
         with_inherited,
     )
+    from myrmidon.knowledge.stage import compile_stage, expected_keys
 
     mandate = read_mandate(ctx.workspace)
     stage = mandate.method.stage(params.stage) if mandate is not None else None
@@ -569,7 +567,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
 
 def _from_run_keys(template, store) -> set[str]:
     """The template's keys a render supplies from the run before (knowledge/stage.FROM_RUN)."""
-    from myrmidon.knowledge.stage import FROM_RUN, flattened
+    from myrmidon.knowledge.methods import FROM_RUN, flattened
 
     forms, _ = flattened(template, store)
     return {key for key, form in forms.items() if form.from_stage in FROM_RUN}
@@ -588,7 +586,7 @@ def _starting_facts(ctx: ToolContext, mandate, stage, template) -> dict:
     from myrmidon.core.stage_run import StageRun, StageRunError
     from myrmidon.engines.registry import adapter
     from myrmidon.knowledge.catalog import SystemFact
-    from myrmidon.knowledge.stage import FRESH_START
+    from myrmidon.knowledge.methods import FRESH_START
 
     begins = mandate.method.starts_from(stage)
     try:
@@ -692,7 +690,7 @@ def rendered_by_stage(ctx: ToolContext) -> dict[str, dict]:
 def protocol_of(ctx: ToolContext, mandate):
     """The protocol a mandate names as its method; None when it names none this machine
     has (unknown, or a layer's file that does not load)."""
-    from myrmidon.knowledge.protocols import ProtocolStore
+    from myrmidon.knowledge.methods import ProtocolStore
 
     if mandate is None or not mandate.method.protocol:
         return None
@@ -725,7 +723,7 @@ def inputset_apply_gate(ctx: ToolContext, params: InputSetApplyParams):
     ramp = next((f.message for f in findings if f.id == "STAGE_RAMP_FROM_RUN"), None)
     from_run_keys = set()
     if ramp is not None:
-        from myrmidon.knowledge.stage import TemplateStore
+        from myrmidon.knowledge.methods import TemplateStore
 
         from_run_keys = _from_run_keys(inputset, TemplateStore.default())
     for key, how in resolution.missing.items():

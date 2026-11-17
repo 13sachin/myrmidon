@@ -2,8 +2,7 @@
 
 import pytest
 
-from myrmidon.knowledge.applicability import LibrarySpecies, method_fit
-from myrmidon.knowledge.stage import MethodSpec
+from myrmidon.knowledge.methods import LibrarySpecies, MethodSpec, method_fit
 
 
 @pytest.fixture

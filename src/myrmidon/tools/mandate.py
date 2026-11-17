@@ -134,7 +134,7 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
     from myrmidon.execution.backend import Resources
     from myrmidon.knowledge.catalog import engines, load
     from myrmidon.knowledge.inputsets import rendering_engine
-    from myrmidon.knowledge.stage import TemplateStore, templates_for
+    from myrmidon.knowledge.methods import TemplateStore, templates_for
 
     booking = {spec.name: spec for spec in REGISTRY.specs() if books(spec)}
     backends = {"slurm", "local", str(getattr(ctx.config, "backend", ""))}
@@ -262,13 +262,8 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     from myrmidon.engines.structure import atom_count
     from myrmidon.execution.gate import mandate_facts
     from myrmidon.execution.pace import read_paces, study_paces
-    from myrmidon.knowledge.stage import (
-        MandateCompiled,
-        MethodStore,
-        TemplateStore,
-        compile_mandate,
-        methods_for,
-    )
+    from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
+    from myrmidon.knowledge.stage import MandateCompiled, compile_mandate
 
     if not mandate.method.stages and not mandate.deliverables:
         return MandateCompiled()
@@ -359,9 +354,12 @@ def _knowledge_resolver(ctx: ToolContext):
     """The loaded stores' exact versions, supplied to the kernel's reference check."""
     from functools import partial
 
-    from myrmidon.knowledge.context import knowledge_exists
-    from myrmidon.knowledge.protocols import ProtocolStore
-    from myrmidon.knowledge.stage import MethodStore, TemplateStore
+    from myrmidon.knowledge.methods import (
+        MethodStore,
+        ProtocolStore,
+        TemplateStore,
+        knowledge_exists,
+    )
 
     return partial(knowledge_exists, methods=MethodStore.default(),
                    protocols=ctx.protocols or ProtocolStore.default(),
@@ -429,7 +427,7 @@ def _from_protocol(ctx: ToolContext, params: MandateWriteParams) -> MandateWrite
     deliverables, and its Hamiltonian, where the call states none of its own; the
     researcher's edits are the mandate's. None when this machine has no protocol of that
     name."""
-    from myrmidon.knowledge.protocols import ProtocolStore
+    from myrmidon.knowledge.methods import ProtocolStore
 
     if not params.protocol:
         return params
@@ -493,7 +491,7 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
     from myrmidon.analysis.selection import mandate_manifest, mandate_selection
     from myrmidon.core.manifest import ResolvedSelection
     from myrmidon.engines.registry import adapter_with
-    from myrmidon.knowledge.context import method_context
+    from myrmidon.knowledge.methods import method_context
     from myrmidon.tools.inputsets import protocol_of
 
     if preview:
@@ -526,7 +524,7 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
     """Bind method evidence and defaulted choices before the researcher approves them."""
     from myrmidon.core.evidence import Basis, Reference, unresolved
     from myrmidon.core.validation import Precondition
-    from myrmidon.knowledge.stage import MethodStore, methods_for
+    from myrmidon.knowledge.methods import MethodStore, methods_for
 
     store = MethodStore.default()
     ff = facts.get("forcefield")
@@ -582,7 +580,7 @@ def _read_system(mandate: mandates.Mandate, facts: dict) -> str:
     """What the mandate leaves unstated of the system, read from its files into it: the
     force field's method from the topology's include. Returns the sentence that asks the
     model to confirm it; "" when nothing was read."""
-    from myrmidon.knowledge.stage import MethodStore, methods_for
+    from myrmidon.knowledge.methods import MethodStore, methods_for
 
     said = []
     system = mandate.system
@@ -688,7 +686,8 @@ def _unread_dropped(mandate: mandates.Mandate) -> list[str]:
     """Drops each lock, or item of a locked mapping, that nothing the stages compile to
     reads, keeping the decision's words, and says so. Run once the locks are known to agree
     with the stages: a lock that contradicts its stage is refused, never dropped."""
-    from myrmidon.knowledge.stage import TemplateStore, unread_locks
+    from myrmidon.knowledge.methods import TemplateStore
+    from myrmidon.knowledge.stage import unread_locks
 
     said = []
     for at, path, item, _ in unread_locks(mandate, TemplateStore.default()):
@@ -752,7 +751,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     if params is None and not named_protocol:
         params = stated  # a held mandate's protocol this machine lacks: its stages stand
     if params is None:
-        from myrmidon.knowledge.protocols import ProtocolStore
+        from myrmidon.knowledge.methods import ProtocolStore
 
         known = ", ".join(sorted(p.id for p in (ctx.protocols or ProtocolStore.default()).all()))
         why = f"no protocol {stated.protocol!r} on this machine; published: {known}"
@@ -846,7 +845,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         mandate.questions = [*mandate.questions, *asked][:mandates.MAX_QUESTIONS]
         mandate.status = "needs_input"
     dropped = _held_elsewhere_dropped(mandate)
-    from myrmidon.knowledge.stage import TemplateStore, step_problems
+    from myrmidon.knowledge.methods import TemplateStore, step_problems
 
     unbound = [*mandates.lock_findings(mandate),
                *step_problems(mandate, TemplateStore.default())]
@@ -958,7 +957,7 @@ def protocol_preview(ctx: ToolContext, params: ProtocolPreviewParams) -> Observa
     system = {"structure": params.structure, "topology": params.topology,
               "index": params.index}
     tried = stages(ctx, protocol, system, params.overrides)
-    from myrmidon.knowledge.stage import MethodStore, methods_for
+    from myrmidon.knowledge.methods import MethodStore, methods_for
 
     proposed = mandates.Mandate(
         question="Protocol preview", system=mandates.System(

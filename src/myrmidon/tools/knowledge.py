@@ -19,12 +19,25 @@ from pydantic import BaseModel, Field, field_validator
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.knowledge.chemicals import PubchemParams, lookup_pubchem
-from myrmidon.knowledge.docs import DocStore, Passage, documentation_sources, excerpt
-from myrmidon.knowledge.literature import LitSearchParams, search_literature
-from myrmidon.knowledge.lookup import read_skill_properties, skill_hit
-from myrmidon.knowledge.search import params_query, release_series
-from myrmidon.knowledge.structures import PdbSearchParams, chem_component, search_pdb
+from myrmidon.knowledge.databases import (
+    LitSearchParams,
+    PdbSearchParams,
+    PubchemParams,
+    chem_component,
+    lookup_pubchem,
+    search_literature,
+    search_pdb,
+)
+from myrmidon.knowledge.docs import (
+    DocStore,
+    Passage,
+    documentation_sources,
+    excerpt,
+    params_query,
+    read_skill_properties,
+    release_series,
+    skill_hit,
+)
 
 
 class LookupParams(BaseModel):
@@ -104,7 +117,7 @@ def skill_lookup(ctx: ToolContext, params: SkillLookupParams) -> Observation:
     A skill names ids and holds no science: the values are the input set's and
     the sequence the protocol's, which is why the description above promises neither.
     """
-    from myrmidon.knowledge.lookup import skills_dir
+    from myrmidon.knowledge.docs import skills_dir
 
     root = skills_dir()
     found = []
@@ -266,7 +279,7 @@ def _options(ctx: ToolContext, query: str, passages: list[Passage], installed: d
                 kind="inputset", inputset=inputset.id,
                 value=str(spec.value), cites=[c for c in [src] if c]))
         # what a stage template does with it: a value, or one per state the stage chooses
-        from myrmidon.knowledge.stage import MethodStore, TemplateStore, flattened
+        from myrmidon.knowledge.methods import MethodStore, TemplateStore, flattened
 
         templates, methods = TemplateStore.default(), MethodStore.default()
         for template in templates.all():

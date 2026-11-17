@@ -1,10 +1,19 @@
-"""RCSB PDB text search and the chemical component dictionary (fetch_pdb lives in
-tools/structure.py; this finds entries, and says what a deposited ligand's code is)."""
+"""The outside databases a value is grounded in.
+
+RCSB PDB text search and the chemical component dictionary (fetch_pdb lives in
+tools/structure.py; this finds entries, and says what a deposited ligand's code is).
+
+PubChem lookup: ground molecular facts (formula, charge, SMILES) in a
+citable database instead of the model's memory.
+
+Literature search: arXiv + Crossref, returning citable records.
+"""
 
 from __future__ import annotations
 
 import math
 import re
+import xml.etree.ElementTree as ET
 
 import httpx
 from pydantic import BaseModel, Field
@@ -14,8 +23,11 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import CHOICE_KINDS, Candidate, ChoiceKind, declare_choice_kind
 
 _RCSB_SEARCH = "https://search.rcsb.org/rcsbsearch/v2/query"
+
 _RCSB_CHEMCOMP = "https://data.rcsb.org/rest/v1/core/chemcomp/{code}"
+
 _RCSB_CHEMCOMP_CIF = "https://files.rcsb.org/ligands/view/{code}.cif"
+
 #: a dictionary bond's order as its CIF states it; an aromatic bond is SDF's 4
 BOND_ORDERS = {"SING": 1, "DOUB": 2, "TRIP": 3, "AROM": 4}
 
@@ -248,12 +260,15 @@ FORM_NOTES = {
                        "dictionary, which says nothing of its state in solution",
     "add_by_valence": "filling every valence",
     "add_at_ph": "a pH model at pH {ph:g}"}
+
 #: which way realises a state several ways give: the ones computed on the file itself first
 _REALISED_FIRST = ("add_by_valence", "add_at_ph", "from_dictionary")
+
 #: the elements of a small organic molecule, as a label names the atom a hydrogen sits on
 ELEMENT_WORDS = {"B": "boron", "C": "carbon", "N": "nitrogen", "O": "oxygen", "F": "fluorine",
                  "SI": "silicon", "P": "phosphorus", "S": "sulfur", "CL": "chlorine",
                  "SE": "selenium", "BR": "bromine", "I": "iodine"}
+
 _COUNT_WORDS = {1: "one", 2: "two", 3: "three", 4: "four"}
 
 
@@ -421,3 +436,164 @@ def formula_counts(formula: str) -> dict[str, int]:
     for symbol, n in re.findall(r"([A-Za-z]+)(\d*)", formula or ""):
         out[symbol.upper()] = out.get(symbol.upper(), 0) + int(n or 1)
     return out
+
+_PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
+
+_PROPS = "MolecularFormula,MolecularWeight,Charge,CanonicalSMILES,IUPACName"
+
+
+class PubchemParams(BaseModel):
+    query: str = Field(description="compound name, SMILES, or CID")
+    query_type: str = Field(
+        default="name", pattern="^(name|smiles|cid)$",
+        description="how to interpret the query",
+    )
+
+
+def lookup_pubchem(ctx: ToolContext, params: PubchemParams) -> Observation:
+    url = f"{_PUG}/compound/{params.query_type}/{params.query}/property/{_PROPS}/JSON"
+    try:
+        resp = httpx.get(url, timeout=30)
+        resp.raise_for_status()
+        props = resp.json()["PropertyTable"]["Properties"][0]
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return failed("PUBCHEM_NOT_FOUND", f"PubChem holds no compound "
+                          f"{params.query_type} '{params.query}'",
+                          "set query_type to how the query is written: name, smiles or cid")
+        return failed("PUBCHEM_REQUEST_FAILED",
+                      f"PubChem lookup failed for '{params.query}': {exc}")
+    except httpx.HTTPError as exc:
+        return failed("PUBCHEM_REQUEST_FAILED",
+                      f"PubChem lookup failed for '{params.query}': {exc}")
+    except (KeyError, IndexError, ValueError):
+        return failed("PUBCHEM_RESPONSE_UNREADABLE",
+                      f"PubChem returned no properties for '{params.query}'")
+    cid = props.get("CID")
+    charge = props.get("Charge")
+    formula = props.get("MolecularFormula")
+    weight = float(props["MolecularWeight"]) if props.get("MolecularWeight") else None
+    return Observation(
+        ok=True,
+        summary=f"PubChem CID {cid}: {formula}, MW {weight}, net charge {charge} "
+        f"(cite as: PubChem CID {cid})",
+        cid=cid,
+        name=params.query if params.query_type == "name" else None,
+        formula=formula,
+        molecular_weight=weight,
+        charge=charge,
+        smiles=props.get("CanonicalSMILES"),
+        iupac_name=props.get("IUPACName"),
+    )
+
+_ARXIV = "https://export.arxiv.org/api/query"
+
+_CROSSREF = "https://api.crossref.org/works"
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+class Paper(BaseModel):
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    year: int | None = None
+    doi: str | None = None
+    arxiv_id: str | None = None
+    venue: str | None = None
+    abstract_snippet: str | None = None
+
+
+class LitSearchParams(BaseModel):
+    query: str
+    max_results: int = Field(default=5, ge=1, le=20)
+    source: str = Field(
+        default="both", pattern="^(arxiv|crossref|both)$",
+    )
+
+
+def _search_arxiv(query: str, limit: int) -> list[Paper]:
+    resp = httpx.get(
+        _ARXIV,
+        params={"search_query": f"all:{query}", "max_results": limit},
+        timeout=30,
+        follow_redirects=True,
+    )
+    resp.raise_for_status()
+    papers = []
+    root = ET.fromstring(resp.text)
+    for entry in root.findall(f"{_ATOM}entry"):
+        title = (entry.findtext(f"{_ATOM}title") or "").strip()
+        if not title:
+            continue
+        arxiv_id = (entry.findtext(f"{_ATOM}id") or "").rsplit("/", 1)[-1]
+        published = entry.findtext(f"{_ATOM}published") or ""
+        summary = re.sub(r"\s+", " ", entry.findtext(f"{_ATOM}summary") or "").strip()
+        papers.append(
+            Paper(
+                title=re.sub(r"\s+", " ", title),
+                authors=[
+                    a.findtext(f"{_ATOM}name") or ""
+                    for a in entry.findall(f"{_ATOM}author")
+                ][:8],
+                year=int(published[:4]) if published[:4].isdigit() else None,
+                arxiv_id=arxiv_id,
+                venue="arXiv",
+                abstract_snippet=summary[:300] or None,
+            )
+        )
+    return papers
+
+
+def _search_crossref(query: str, limit: int) -> list[Paper]:
+    resp = httpx.get(
+        _CROSSREF, params={"query": query, "rows": limit}, timeout=30
+    )
+    resp.raise_for_status()
+    papers = []
+    for item in resp.json().get("message", {}).get("items", []):
+        title_list = item.get("title") or []
+        if not title_list:
+            continue
+        year = None
+        issued = item.get("issued", {}).get("date-parts", [[None]])
+        if issued and issued[0] and issued[0][0]:
+            year = issued[0][0]
+        papers.append(
+            Paper(
+                title=title_list[0],
+                authors=[
+                    f"{a.get('given', '')} {a.get('family', '')}".strip()
+                    for a in item.get("author", [])
+                ][:8],
+                year=year,
+                doi=item.get("DOI"),
+                venue=(item.get("container-title") or [None])[0],
+            )
+        )
+    return papers
+
+
+def search_literature(ctx: ToolContext, params: LitSearchParams) -> Observation:
+    papers: list[Paper] = []
+    errors: list[str] = []
+    if params.source in ("arxiv", "both"):
+        try:
+            papers += _search_arxiv(params.query, params.max_results)
+        except (httpx.HTTPError, ET.ParseError) as exc:
+            errors.append(f"arxiv: {exc}")
+    if params.source in ("crossref", "both"):
+        try:
+            papers += _search_crossref(params.query, params.max_results)
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.append(f"crossref: {exc}")
+    if not papers and errors:
+        other = {"arxiv": "crossref", "crossref": "arxiv"}.get(params.source)
+        return failed("LITERATURE_SEARCH_FAILED",
+                      "literature search failed: " + "; ".join(errors),
+                      f"set literature_source={other}" if other else "")
+    return Observation(
+        ok=True,
+        summary=f"{len(papers)} paper(s) found for '{params.query}'"
+        + (f" (partial: {'; '.join(errors)})" if errors else ""),
+        papers=papers[: 2 * params.max_results],
+    )

@@ -41,7 +41,7 @@ from myrmidon.engines.gromacs.run import first_error
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import SystemProfile, read_structure_atoms
-from myrmidon.knowledge.residues import solvent_template
+from myrmidon.knowledge.chemistry import solvent_template
 from myrmidon.text import tail
 
 _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
@@ -73,7 +73,7 @@ def ion_charges(itp: Path) -> Reading[dict[str, int]]:
 def salt_of(ions: dict[str, int]) -> tuple[str | None, str | None]:
     """The cation and anion of the salt a build adds when none is named, under the names
     this force field's ions.itp gives them."""
-    from myrmidon.knowledge.residues import salt_names
+    from myrmidon.knowledge.chemistry import salt_names
 
     positive, negative = salt_names()
     return (next((n for n in positive if ions.get(n) == 1), None),

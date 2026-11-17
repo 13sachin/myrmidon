@@ -96,7 +96,8 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
         return None
     from myrmidon.engines.registry import rendered_files
     from myrmidon.knowledge.inputsets import rendering_engine
-    from myrmidon.knowledge.stage import MethodStore, TemplateStore, expected_keys, methods_for
+    from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
+    from myrmidon.knowledge.stage import expected_keys
 
     reading = mandate_facts(ctx, held)
     facts = reading.value
@@ -137,7 +138,7 @@ def manifest_facts(ctx: ToolContext, mandate: mandates.Mandate) -> dict:
     they ask (or the rows generated for them), else why nothing does."""
     from myrmidon.analysis.selection import SelectionFinding, mandate_manifest, stage_restraints
     from myrmidon.knowledge.catalog import SystemFact
-    from myrmidon.knowledge.stage import COMPONENT_KINDS
+    from myrmidon.knowledge.methods import COMPONENT_KINDS
 
     manifest = mandate_manifest(ctx, mandate)
     if manifest is None or manifest.status != "resolved":

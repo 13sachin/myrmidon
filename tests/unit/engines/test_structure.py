@@ -325,7 +325,7 @@ def test_partial_pdb_has_no_asserted_atom_count(tmp_path):
 
 def test_a_components_ideal_coordinates_are_written_with_its_bonds(tmp_path):
     from myrmidon.engines.structure import parse_pdb_atoms, write_component
-    from myrmidon.knowledge.structures import ccd_table
+    from myrmidon.knowledge.databases import ccd_table
 
     entry = (Path(__file__).parents[2] / "fixtures" / "ccd" / "IBP.cif").read_text()
     table = ccd_table(entry)
@@ -345,7 +345,7 @@ def test_a_partly_missing_ideal_coordinate_table_cannot_write_a_component(tmp_pa
     import gemmi
 
     from myrmidon.engines.structure import write_component
-    from myrmidon.knowledge.structures import ccd_table
+    from myrmidon.knowledge.databases import ccd_table
 
     entry = (Path(__file__).parents[2] / "fixtures" / "ccd" / "IBP.cif").read_text()
     block = gemmi.cif.read_string(entry).sole_block()

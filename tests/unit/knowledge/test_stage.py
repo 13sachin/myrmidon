@@ -11,22 +11,24 @@ from myrmidon.core.manifest import ResolvedSelection
 from myrmidon.engines.facts import system_facts
 from myrmidon.engines.mimic.diagnostics import seconds_per_step
 from myrmidon.knowledge.catalog import SystemFact
-from myrmidon.knowledge.stage import (
+from myrmidon.knowledge.methods import (
     PS_PER,
-    Frames,
     MethodStore,
+    TemplateStore,
+    methods_for,
+    templates_for,
+)
+from myrmidon.knowledge.stage import (
+    Frames,
     Pace,
     Sampled,
-    TemplateStore,
     booked_minutes,
     compile_mandate,
     compile_stage,
     expected_keys,
-    methods_for,
     price_stage,
     qm_walltime,
     ramp_started,
-    templates_for,
 )
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
@@ -107,7 +109,7 @@ def _system(tmp_path, gro):
 
 
 def test_a_duration_without_a_method_time_step_cannot_wait_for_rendering():
-    from myrmidon.knowledge.stage import Methods
+    from myrmidon.knowledge.methods import Methods
 
     mandate = Mandate.model_validate({"question": "q", "method": {"stages": [
         {"name": "sample", "kind": "dynamics", "duration_ps": 10,
@@ -196,7 +198,7 @@ def test_a_settled_timestep_is_read_however_its_key_and_value_are_spelled(keys):
     [{"said": "a", "target": "*", "keys": {"dt": 0.002}},
      {"said": "b", "target": "nvt", "keys": {"dt": 0.001}}]])
 def test_a_step_that_is_not_one_positive_number_is_said_before_anything_is_rendered(decisions):
-    from myrmidon.knowledge.stage import step_problems
+    from myrmidon.knowledge.methods import step_problems
 
     mandate = Mandate.model_validate({
         "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
@@ -209,7 +211,7 @@ def test_a_step_that_is_not_one_positive_number_is_said_before_anything_is_rende
                                               ("cpmd.dynamics", ("&CPMD/TIMESTEP", "au")),
                                               ("gromacs.minimize", None)])
 def test_a_template_writes_the_step_under_the_key_it_takes_from_the_method(template, written):
-    from myrmidon.knowledge.stage import timestep_key
+    from myrmidon.knowledge.methods import timestep_key
 
     templates = TemplateStore.builtin()
     assert timestep_key(templates.get(template), templates) == written
@@ -248,7 +250,7 @@ def test_a_timestep_settled_for_another_stage_leaves_the_methods():
 
 def test_a_settled_timestep_of_a_coupled_stage_is_read_in_its_engines_unit():
     """Four atomic units of time a step: 2 ps is the steps of that step."""
-    from myrmidon.knowledge.stage import effective_step_ps
+    from myrmidon.knowledge.methods import effective_step_ps
 
     stage = {**_qmmm_stage(), "steps": None, "duration_ps": 2.0}
     mandate = Mandate.model_validate({
@@ -680,7 +682,7 @@ def test_a_price_states_the_unread_evidence_of_its_measured_rate():
 
 @pytest.mark.parametrize("stated,expected", [(None, 1), (1, 1), (3, 3)])
 def test_spin_multiplicity_defaults_only_when_unstated(stated, expected):
-    from myrmidon.knowledge.stage import spin_multiplicity
+    from myrmidon.knowledge.methods import spin_multiplicity
 
     assert spin_multiplicity(stated) == expected
 
@@ -691,7 +693,7 @@ def _qm_method(**fields):
 
 
 def test_a_qm_method_states_the_elements_it_covers():
-    from myrmidon.knowledge.stage import MethodSpec
+    from myrmidon.knowledge.methods import MethodSpec
 
     assert MethodSpec.model_validate(_qm_method()).elements == ["H", "C"]
 
@@ -700,7 +702,7 @@ def test_a_qm_method_states_the_elements_it_covers():
 def test_a_qm_method_without_element_coverage_does_not_load(elements):
     from pydantic import ValidationError
 
-    from myrmidon.knowledge.stage import MethodSpec
+    from myrmidon.knowledge.methods import MethodSpec
 
     with pytest.raises(ValidationError, match="elements"):
         MethodSpec.model_validate(_qm_method(elements=elements))
@@ -709,7 +711,7 @@ def test_a_qm_method_without_element_coverage_does_not_load(elements):
 def test_a_method_value_naming_a_source_out_of_range_fails_to_load():
     from pydantic import ValidationError
 
-    from myrmidon.knowledge.stage import MethodSpec
+    from myrmidon.knowledge.methods import MethodSpec
 
     with pytest.raises(ValidationError, match="source"):
         MethodSpec.model_validate(_qm_method(parameters={"cutoff": {"value": 70, "source": 1}}))
@@ -725,14 +727,14 @@ def test_every_shipped_method_value_an_engine_key_reads_states_a_source():
 
 
 def test_method_value_preserves_its_stated_validation():
-    from myrmidon.knowledge.stage import MethodValue
+    from myrmidon.knowledge.methods import MethodValue
 
     value = MethodValue(value=70, validated_on="Small closed-shell light-element regions.")
     assert value.validated_on == "Small closed-shell light-element regions."
 
 
 def test_template_form_preserves_its_stated_validation():
-    from myrmidon.knowledge.stage import Form
+    from myrmidon.knowledge.methods import Form
 
     form = Form(value=500, validated_on="A short heating ramp of a small QM region.")
     assert form.validated_on == "A short heating ramp of a small QM region."

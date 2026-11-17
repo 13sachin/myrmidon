@@ -22,7 +22,7 @@ from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, itp_rows, molecule_layout
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
-from myrmidon.knowledge.residues import water_names
+from myrmidon.knowledge.chemistry import water_names
 
 #: what a GROMACS system is: its coordinates, its topology and the molecule files it
 #: includes, its atom groups; and where a run continues from, its checkpoint
@@ -355,7 +355,7 @@ def subsystems_of(top: Path, search_dirs: list[Path],
 def molecule_kinds(text: str, residuetypes: Path | None = None) -> dict[str, str]:
     """moleculetype -> what it is (protein, nucleic, solvent, ions, membrane, cofactor,
     ligand), for every molecule the text's ``[ molecules ]`` lays out."""
-    from myrmidon.knowledge.residues import residue_classes
+    from myrmidon.knowledge.chemistry import residue_classes
 
     resnames = _resnames(text)
     types = {}

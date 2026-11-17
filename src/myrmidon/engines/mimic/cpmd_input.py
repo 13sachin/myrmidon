@@ -330,7 +330,7 @@ def keyword_status(sections: dict[str, list[str]], catalog: Catalog) -> list[dic
 def _decided(key) -> bool:
     """A keyword the harness reasons about: one a stage template sets, or one prepqm writes
     from the system."""
-    from myrmidon.knowledge.stage import decided_keys
+    from myrmidon.knowledge.methods import decided_keys
 
     name = f"{key.section}/{key.name}"
     return name in PREPQM_KEYWORDS or name in decided_keys("cpmd")
