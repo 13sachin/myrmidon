@@ -102,39 +102,61 @@ ignore = ["SIM108"]
 [tool.importlinter]
 root_package = "myrmidon"
 
-# Imports flow downward only. A tool is thin: it wires a library's parsers and the
-# kernel's registry to the study; orchestration drives tools through the registry by name,
-# never by import. `:` joins modules of one layer that may import each other.
+# One import order. A module imports only from its own row and the rows below it; `:`
+# joins modules of one row. From the top:
+#   cli ──► server (its agent, its clients) ──► tools.py, the list of tool modules
+#   ──► orchestration ──► the engines (gromacs, mimic: nothing imports them, the registry
+#   loads them by name) ──► execution ──► analysis ──► engines.structure, engines.facts,
+#   engines.file_origin ──► knowledge ──► the engine interface (engines.registry, reading,
+#   inputs, process, discovery, synthetic) ──► core ──► config, errors, text, the client
+#   descriptors.
 [[tool.importlinter.contracts]]
-name = "Imports flow downward"
+name = "One import order"
 type = "layers"
 layers = [
-    "myrmidon.__main__ : myrmidon.cli : myrmidon.cli_call : myrmidon.server : myrmidon.agent : myrmidon.bootstrap : myrmidon.endpoints",
+    "myrmidon.__main__ : myrmidon.cli : myrmidon.cli_call",
+    "myrmidon.server : myrmidon.agent : myrmidon.endpoints : myrmidon.bootstrap",
     "myrmidon.tools",
     "myrmidon.orchestration",
-    "myrmidon.engines : myrmidon.analysis : myrmidon.knowledge : myrmidon.observables : myrmidon.execution : myrmidon.scripts : myrmidon.viz",
+    "myrmidon.engines.gromacs : myrmidon.engines.mimic",
+    "myrmidon.execution : myrmidon.scripts",
+    "myrmidon.analysis : myrmidon.observables : myrmidon.viz",
+    "myrmidon.engines.structure : myrmidon.engines.facts : myrmidon.engines.file_origin",
+    "myrmidon.knowledge",
+    "myrmidon.engines.registry : myrmidon.engines.reading : myrmidon.engines.inputs : myrmidon.engines.process : myrmidon.engines.discovery : myrmidon.engines.synthetic",
     "myrmidon.core",
     "myrmidon.config : myrmidon.errors : myrmidon.text : myrmidon.client_registry : myrmidon.client_entries",
 ]
+ignore_imports = [
+    "myrmidon.engines.facts -> myrmidon.engines.mimic.diagnostics",
+    "myrmidon.engines.file_origin -> myrmidon.engines.gromacs.mdp",
+    "myrmidon.engines.file_origin -> myrmidon.engines.mimic.cpmd_input",
+    "myrmidon.engines.inputs -> myrmidon.execution.access",
+    "myrmidon.knowledge.stage -> myrmidon.observables.registry",
+    "myrmidon.knowledge.stage -> myrmidon.observables.resolve",
+    "myrmidon.knowledge.stage -> myrmidon.engines.facts",
+]
 
-
-# A tool reaches an engine through its adapter (engines/registry.py), never by importing
-# the engine's package: only the GROMACS tools are GROMACS's own. `core` importing no engine
-# is the layers contract's.
+# A module outside an engine reaches it through its adapter (engines/registry.py), never by
+# importing the engine's package: only the GROMACS tools are GROMACS's own.
 [[tool.importlinter.contracts]]
-name = "Tools reach an engine through its adapter"
+name = "Nothing outside an engine imports it"
 type = "forbidden"
-source_modules = ["myrmidon.tools"]
-forbidden_modules = ["myrmidon.engines.mimic", "myrmidon.engines.gromacs"]
-ignore_imports = ["myrmidon.tools.gromacs -> myrmidon.engines.gromacs.**",
-                  "myrmidon.tools.gromacs.** -> myrmidon.engines.gromacs.**"]
-allow_indirect_imports = true
-
-[[tool.importlinter.contracts]]
-name = "Engine-blind libraries reach engines through capabilities"
-type = "forbidden"
-source_modules = ["myrmidon.core", "myrmidon.orchestration", "myrmidon.execution",
-                  "myrmidon.knowledge", "myrmidon.analysis", "myrmidon.observables"]
+source_modules = [
+    "myrmidon.__main__", "myrmidon.cli", "myrmidon.cli_call", "myrmidon.server",
+    "myrmidon.agent", "myrmidon.endpoints", "myrmidon.bootstrap", "myrmidon.tools",
+    "myrmidon.orchestration", "myrmidon.execution", "myrmidon.scripts", "myrmidon.analysis",
+    "myrmidon.observables", "myrmidon.viz", "myrmidon.knowledge", "myrmidon.core",
+    "myrmidon.engines.structure", "myrmidon.engines.facts", "myrmidon.engines.file_origin",
+    "myrmidon.engines.registry", "myrmidon.engines.reading", "myrmidon.engines.inputs",
+    "myrmidon.engines.process", "myrmidon.engines.discovery", "myrmidon.engines.synthetic",
+]
 forbidden_modules = ["myrmidon.engines.gromacs", "myrmidon.engines.mimic"]
-unmatched_ignore_imports_alerting = "error"
+ignore_imports = [
+    "myrmidon.engines.facts -> myrmidon.engines.mimic.diagnostics",
+    "myrmidon.engines.file_origin -> myrmidon.engines.gromacs.mdp",
+    "myrmidon.engines.file_origin -> myrmidon.engines.mimic.cpmd_input",
+    "myrmidon.tools.gromacs -> myrmidon.engines.gromacs.**",
+    "myrmidon.tools.gromacs.** -> myrmidon.engines.gromacs.**",
+]
 allow_indirect_imports = true
