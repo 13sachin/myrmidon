@@ -12,11 +12,11 @@ from tests.conftest import (
     planted_complex,
 )
 
+from myrmidon.analysis.registry import OBSERVABLES, offered
 from myrmidon.analysis.selection import index_selection
 from myrmidon.core.mandate import pinned_selection
 from myrmidon.core.observable import Extracted
 from myrmidon.core.tool import REGISTRY
-from myrmidon.observables.registry import OBSERVABLES, offered
 from myrmidon.tools.measure import MeasureParams
 
 GMX = Path(__file__).parents[2] / "fixtures" / "gromacs"
@@ -205,8 +205,8 @@ def every_extractor_stubbed(monkeypatch):
 
 
 def _measured_by_stub(name):
+    from myrmidon.analysis.registry import reads_of
     from myrmidon.engines.registry import ObservableReader
-    from myrmidon.observables.registry import reads_of
     from myrmidon.tools.measure import observable_measure
 
     params = MeasureParams(

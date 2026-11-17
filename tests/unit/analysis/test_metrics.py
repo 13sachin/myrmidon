@@ -144,7 +144,7 @@ DECLARED = [("rmsd", "rmsd"), ("radius_of_gyration", "rg"), ("rmsf", "rmsf")]
 @pytest.mark.parametrize("name,metric", DECLARED)
 def test_a_trajectory_quantity_is_found_as_declared(rigid, name, metric):
     """A series where the registry declares one, a profile where it declares that."""
-    from myrmidon.observables.registry import OBSERVABLES
+    from myrmidon.analysis.registry import OBSERVABLES
 
     found = measure_trajectory(rigid, TrajParams(
         structure="01_input/rigid.gro", trajectory="01_input/rigid.trr", metric=metric,

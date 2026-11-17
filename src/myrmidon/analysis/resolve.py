@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from myrmidon.analysis.reduce import DEFAULT_STATISTICS, statistic_unit
+from myrmidon.analysis.registry import GROUPS, OBSERVABLES, offered, reads_of
 from myrmidon.analysis.selection import (
     SelectionFinding,
     atom_words,
@@ -34,7 +35,6 @@ from myrmidon.core.manifest import Manifest, NamedAtom, ResolvedSelection, selec
 from myrmidon.core.observable import Observable, StateRef, Window, pair_references
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.registry import ObservableReader, observable_reader
-from myrmidon.observables.registry import GROUPS, OBSERVABLES, offered, reads_of
 
 if TYPE_CHECKING:
     from myrmidon.core.tool import ToolContext

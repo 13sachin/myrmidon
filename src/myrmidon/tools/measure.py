@@ -1,6 +1,6 @@
 """Every observable through one verb: a deliverable as the mandate states it, or an
 Observable the call states (a property, its subsystems, the stage), resolved by the one
-resolver (observables/resolve.py) and measured on the files that stage's run wrote."""
+resolver (analysis/resolve.py) and measured on the files that stage's run wrote."""
 
 from __future__ import annotations
 
@@ -8,6 +8,15 @@ from pydantic import Field, PrivateAttr
 
 from myrmidon.analysis.metrics import TrajParams, measure_trajectory
 from myrmidon.analysis.reduce import DEFAULT_STATISTICS
+from myrmidon.analysis.registry import (
+    OBSERVABLES,
+    measured,
+    measured_property,
+    offered,
+    reads_of,
+    schema_words,
+)
+from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import mandate_manifest
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
@@ -29,15 +38,6 @@ from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import ObservableReader, adapter_with, observable_reader
-from myrmidon.observables.registry import (
-    OBSERVABLES,
-    measured,
-    measured_property,
-    offered,
-    reads_of,
-    schema_words,
-)
-from myrmidon.observables.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.tools.inputsets import system_file
 
 #: an Observable's field -> the call's own parameters it would contradict

@@ -13,6 +13,7 @@ from difflib import get_close_matches
 
 from pydantic import BaseModel, Field, ValidationError
 
+from myrmidon.analysis.registry import property_named, schema_words
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import SelectionDefinition, selection_key
@@ -21,7 +22,6 @@ from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.jobs import spent_under_mandates
-from myrmidon.observables.registry import property_named, schema_words
 
 #: what the turn does after a ready mandate, in every client
 APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the estimated "

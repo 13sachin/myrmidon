@@ -79,8 +79,8 @@ def _tool_places():
 def _engine_grammar():
     """(each term an engine's observable reader reads by, each input suffix an engine
     declares)."""
+    from myrmidon.analysis.registry import OBSERVABLES
     from myrmidon.engines.registry import adapters
-    from myrmidon.observables.registry import OBSERVABLES
 
     terms = {r.term for a in adapters() if a.observable_reader for name in OBSERVABLES
              if (r := a.observable_reader(name)) is not None}

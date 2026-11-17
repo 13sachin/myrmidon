@@ -1,5 +1,5 @@
 """An engine's energy file read into the series of one term (analysis/reduce.py reduces it;
-observables/registry.py names it). The engine writes the series (its ``energy_series``
+analysis/registry.py names it). The engine writes the series (its ``energy_series``
 capability); this reads the series file it wrote."""
 
 from __future__ import annotations

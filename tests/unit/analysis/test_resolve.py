@@ -1,16 +1,10 @@
 import pytest
 
+from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of, state_file
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage, Subsystem, System
 from myrmidon.core.manifest import Component, Manifest, ResolvedSelection, TemplateAtom
 from myrmidon.core.observable import Observable, StateRef
-from myrmidon.observables.resolve import (
-    resolve,
-    resolve_deliverable,
-    side_names,
-    sides_of,
-    state_file,
-)
 
 
 def _atoms(resname, *names):

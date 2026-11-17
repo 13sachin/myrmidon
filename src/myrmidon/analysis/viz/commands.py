@@ -3,7 +3,7 @@ the view matrix read back, and the notes a command batch left."""
 
 from __future__ import annotations
 
-from myrmidon.viz.session import CommandResult
+from myrmidon.analysis.viz.session import CommandResult
 
 _NOTE_LIMIT = 2000  # keep observations readable; full log stays in ChimeraX
 

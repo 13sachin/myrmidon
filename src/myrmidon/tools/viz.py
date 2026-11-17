@@ -12,14 +12,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from myrmidon.analysis.viz import presets
+from myrmidon.analysis.viz.commands import cxc_quote, next_draft, session_notes, view_matrix
+from myrmidon.analysis.viz.session import CommandResult, VizSession
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.errors import MyrmidonError
-from myrmidon.viz import presets
-from myrmidon.viz.commands import cxc_quote, next_draft, session_notes, view_matrix
-from myrmidon.viz.session import CommandResult, VizSession
 
 
 def _session(ctx: ToolContext) -> tuple[VizSession, bool]:

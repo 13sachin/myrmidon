@@ -88,7 +88,7 @@ is, or the path of a system file of kind `topology`; unset, the system's), compi
 `locks`, a mapping of `<stage>.<field>` or `*.<field>` paths — or a `target` and `keys` —
 to a scalar, a list of allowed values or `{min, max}`; `proposed`: each `what`, `locks` or
 `target`/`keys`, and `source`), `deliverables` (each `name`, `property` — compiled by
-`observables/resolve.py` into `tool` and `params` — `target`, `reference`, `atoms`,
+`analysis/resolve.py` into `tool` and `params` — `target`, `reference`, `atoms`,
 `align_to`, `reference_frame`, `over` naming the stage whose run is measured, and
 `statistics`), `cost` (`estimate_core_h`, `ceiling_core_h`), `recovery` (`reruns`,
 `model_fixes`, `deadline_h`), `status` (`ready` or `needs_input`), `questions` (at most

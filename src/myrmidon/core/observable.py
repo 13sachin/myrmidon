@@ -9,7 +9,7 @@ starts from. A :class:`Measurement` is an Observable measured: its quantities, t
 each side resolved to and the files it read. Two measurements compare when their
 Observables' digests match.
 
-Types only: what resolves an Observable to atoms and files is observables/resolve.py.
+Types only: what resolves an Observable to atoms and files is analysis/resolve.py.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 AtomFilter = Literal["heavy", "backbone", "ca", "all"]
 #: how a series is reduced to numbers (analysis/reduce.py states each one's meaning), and
-#: what a profile over distance states (its declaration in observables/registry.py)
+#: what a profile over distance states (its declaration in analysis/registry.py)
 Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
                     "equilibrated_from_ps", "effective_samples", "peak_position_a",
                     "peak_height"]
@@ -178,7 +178,7 @@ class Quantity(_Strict):
     """One physical quantity a measurement states: its name, its unit, its statistics, the
     series file they summarise, and what the engine called it where an engine stated it
     (``read_as``). Built from the observable's declaration alone
-    (``observables/registry.py::measured``)."""
+    (``analysis/registry.py::measured``)."""
 
     name: str
     unit: str = ""

@@ -35,6 +35,8 @@ from typing import Any, get_origin
 
 from pydantic import BaseModel, Field
 
+from myrmidon.analysis.registry import OBSERVABLES
+from myrmidon.analysis.resolve import reads_over, resolve_deliverable
 from myrmidon.core.mandate import (
     Mandate,
     Ramp,
@@ -73,8 +75,6 @@ from myrmidon.knowledge.methods import (
     templates_for,
     timestep_key,
 )
-from myrmidon.observables.registry import OBSERVABLES
-from myrmidon.observables.resolve import reads_over, resolve_deliverable
 
 #: what of a run its sampling interval sets how much of: a frame of its trajectory and of its
 #: energy file each interval

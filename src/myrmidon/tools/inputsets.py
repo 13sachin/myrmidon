@@ -179,9 +179,9 @@ def _template_hit(template, store, *, full: bool = False, values: bool = False) 
 def _observables(ctx: ToolContext, named: str) -> Observation:
     """What each property offered reports (``observable_contracts``), or the one named;
     with a study's mandate, which of them each stage's engine states."""
+    from myrmidon.analysis.registry import OBSERVABLES, observable_contracts
+    from myrmidon.analysis.resolve import reader_of
     from myrmidon.core.mandate import read_mandate
-    from myrmidon.observables.registry import OBSERVABLES, observable_contracts
-    from myrmidon.observables.resolve import reader_of
 
     contracts = observable_contracts(None if named == "observables" else [named])
     if not contracts:

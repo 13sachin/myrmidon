@@ -254,7 +254,7 @@ def test_a_stage_basis_source_must_resolve_in_the_protocol(tmp_path):
 
 
 def test_every_protocol_deliverable_names_a_property_that_is_offered():
-    from myrmidon.observables.registry import offered
+    from myrmidon.analysis.registry import offered
 
     named = {d.property for p in ProtocolStore.builtin().all() for d in p.deliverables
              if d.property}

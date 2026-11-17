@@ -1,15 +1,15 @@
 """viz_open and viz_command on a session that answers each command with the result the tool
-reads (viz/session.py ``CommandResult``): what each tool makes of the answers. How ChimeraX's
-own REST replies are read into those results is the session's, not these tools'."""
+reads (analysis/viz/session.py ``CommandResult``): what each tool makes of the answers. How
+ChimeraX's own REST replies are read into those results is the session's, not these tools'."""
 
 import shlex
 from pathlib import Path
 
 import pytest
 
+from myrmidon.analysis.viz.session import CommandResult, VizSession
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.discovery import EngineInfo
-from myrmidon.viz.session import CommandResult, VizSession
 
 
 class _Session:

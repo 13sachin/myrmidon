@@ -1,13 +1,13 @@
 import pytest
 
-from myrmidon.core.observable import Extracted, Series
-from myrmidon.observables.registry import (
+from myrmidon.analysis.registry import (
     OBSERVABLES,
     measured,
     measured_property,
     offered,
     property_named,
 )
+from myrmidon.core.observable import Extracted, Series
 
 
 # (a property's name, the property it means): itself, or the one an alias names

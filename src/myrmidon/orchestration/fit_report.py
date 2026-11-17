@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from myrmidon.analysis.registry import measured_property
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.lineage import kind_read, named_stage
 from myrmidon.core.observable import Measurement, incomparable
@@ -15,7 +16,6 @@ from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY, books
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.registry import FitReaders, fit_adapter
-from myrmidon.observables.registry import measured_property
 from myrmidon.orchestration.summary import summarize
 
 
