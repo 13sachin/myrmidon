@@ -302,7 +302,7 @@ Restraints = Annotated[list[Restraint], BeforeValidator(_as_restraints), WithJso
 
 class Stage(_Strict):
     """One physical transition of the system, in physical terms only; what an engine reads
-    for it is compiled from these and the system (knowledge/stage.py)."""
+    for it is compiled from these and the system (execution/stage.py)."""
 
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
     kind: StageKind

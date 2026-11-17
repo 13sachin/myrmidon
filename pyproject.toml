@@ -119,7 +119,7 @@ layers = [
     "myrmidon.tools",
     "myrmidon.orchestration",
     "myrmidon.engines.gromacs : myrmidon.engines.mimic",
-    "myrmidon.execution : myrmidon.scripts",
+    "myrmidon.execution",
     "myrmidon.analysis : myrmidon.observables : myrmidon.viz",
     "myrmidon.engines.structure : myrmidon.engines.facts : myrmidon.engines.file_origin",
     "myrmidon.knowledge",
@@ -132,9 +132,7 @@ ignore_imports = [
     "myrmidon.engines.file_origin -> myrmidon.engines.gromacs.mdp",
     "myrmidon.engines.file_origin -> myrmidon.engines.mimic.cpmd_input",
     "myrmidon.engines.inputs -> myrmidon.execution.access",
-    "myrmidon.knowledge.stage -> myrmidon.observables.registry",
-    "myrmidon.knowledge.stage -> myrmidon.observables.resolve",
-    "myrmidon.knowledge.stage -> myrmidon.engines.facts",
+    "myrmidon.knowledge.methods -> myrmidon.execution.pace",
 ]
 
 # A module outside an engine reaches it through its adapter (engines/registry.py), never by
@@ -145,7 +143,7 @@ type = "forbidden"
 source_modules = [
     "myrmidon.__main__", "myrmidon.cli", "myrmidon.cli_call", "myrmidon.server",
     "myrmidon.agent", "myrmidon.endpoints", "myrmidon.bootstrap", "myrmidon.tools",
-    "myrmidon.orchestration", "myrmidon.execution", "myrmidon.scripts", "myrmidon.analysis",
+    "myrmidon.orchestration", "myrmidon.execution", "myrmidon.analysis",
     "myrmidon.observables", "myrmidon.viz", "myrmidon.knowledge", "myrmidon.core",
     "myrmidon.engines.structure", "myrmidon.engines.facts", "myrmidon.engines.file_origin",
     "myrmidon.engines.registry", "myrmidon.engines.reading", "myrmidon.engines.inputs",

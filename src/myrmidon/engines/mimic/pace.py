@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.backend import JobState
+from myrmidon.execution.pace import Pace
 
 
 def cpmd_pace(cpmd_out: Path, run_input: Path | None, resources, where: str

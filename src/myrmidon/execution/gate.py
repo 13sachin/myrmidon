@@ -91,13 +91,13 @@ def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
 def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
     """``expect(kind, stage)`` for the submission check: the keys a parameter file of that
     kind must hold for the researcher's locks on that stage, compiled from the mandate over
-    the facts its system files hold (knowledge/stage.py). None when nothing is locked."""
+    the facts its system files hold (execution/stage.py). None when nothing is locked."""
     if not any(d.locks for d in held.decisions.yours):
         return None
     from myrmidon.engines.registry import rendered_files
+    from myrmidon.execution.stage import expected_keys
     from myrmidon.knowledge.inputsets import rendering_engine
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
-    from myrmidon.knowledge.stage import expected_keys
 
     reading = mandate_facts(ctx, held)
     facts = reading.value

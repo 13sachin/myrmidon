@@ -210,7 +210,7 @@ SIZINGS = [
 def test_a_run_books_the_walltime_its_length_needs_at_the_measured_pace(
         ws_ctx, complex_system, stage, switches, paces, minutes):
     from myrmidon.execution.pace import record_pace
-    from myrmidon.knowledge.stage import Pace
+    from myrmidon.execution.stage import Pace
 
     compute = ws_ctx.config.compute
     compute.cores_per_node, compute.node_exclusive = 48, True

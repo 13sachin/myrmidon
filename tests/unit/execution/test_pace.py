@@ -8,7 +8,7 @@ def test_a_jobs_pace_is_read_by_the_adapter_of_its_kind(tmp_path, monkeypatch):
     from myrmidon.execution import jobs
     from myrmidon.execution.backend import JobState
     from myrmidon.execution.pace import study_paces
-    from myrmidon.knowledge.stage import Pace
+    from myrmidon.execution.stage import Pace
 
     expected = Pace(engine="new_engine", atoms=12, s_per_step=2.5)
     record = SimpleNamespace(meta={"kind": "new_job"}, state=JobState.COMPLETED,
@@ -29,9 +29,8 @@ def test_a_jobs_pace_is_read_by_the_adapter_of_its_kind(tmp_path, monkeypatch):
 
 
 def test_cached_pace_preserves_unread_evidence(tmp_path):
-    from myrmidon.core.pace import Pace
     from myrmidon.core.validation import Finding
-    from myrmidon.execution.pace import read_paces, record_pace
+    from myrmidon.execution.pace import Pace, read_paces, record_pace
 
     finding = Finding(id="READER_DATA_UNREAD", message="bad timing", details={"first_row": "bad"})
     pace = Pace(engine="cpmd", atoms=2, cores=1, s_per_step=2, cutoff_ry=80, findings=[finding])

@@ -3,10 +3,10 @@
 import re
 from pathlib import Path
 
-from myrmidon.core.pace import Pace
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.backend import JobState
+from myrmidon.execution.pace import Pace
 
 
 def gromacs_pace(log: Path, resources, where: str) -> tuple[Pace | None, list[Finding]]:

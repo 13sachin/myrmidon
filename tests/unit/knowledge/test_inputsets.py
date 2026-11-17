@@ -19,6 +19,7 @@ from myrmidon.engines.mimic.cpmd_input import (
     parse_cpmd,
     render_cpmd_from_values,
 )
+from myrmidon.execution.stage import compile_stage
 from myrmidon.knowledge.catalog import SystemFact, load, shipped_versions
 from myrmidon.knowledge.inputsets import InputSetStore, Source, resolve
 from myrmidon.knowledge.methods import (
@@ -29,7 +30,6 @@ from myrmidon.knowledge.methods import (
     templates_for,
     with_inherited,
 )
-from myrmidon.knowledge.stage import compile_stage
 
 ACETONE = Path(__file__).parents[2] / "fixtures" / "acetone"
 

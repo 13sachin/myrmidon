@@ -17,7 +17,7 @@ if AUTHORISED:
     # the test modules look for the engines on import: without the machine's env script a
     # real-engine run would skip every test instead of running it
     from myrmidon.config import MyrmidonConfig
-    from myrmidon.core.envscript import apply_env_script
+    from myrmidon.execution.envscript import apply_env_script
 
     apply_env_script(MyrmidonConfig.load().env_script)
 

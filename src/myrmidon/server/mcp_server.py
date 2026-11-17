@@ -49,7 +49,7 @@ def build_backend(config: MyrmidonConfig):
 def build_context(config: MyrmidonConfig | None = None) -> ToolContext:
     config = config or MyrmidonConfig.load()
     import myrmidon.tools as basic
-    from myrmidon.core.envscript import apply_env_script, ensure_own_bin_on_path
+    from myrmidon.execution.envscript import apply_env_script, ensure_own_bin_on_path
 
     basic.register_all()
     # the engines may come from module loads: source the machine's env script before

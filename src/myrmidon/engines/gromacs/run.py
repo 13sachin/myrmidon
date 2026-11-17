@@ -419,10 +419,9 @@ def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
                    ) -> tuple[int | None, str]:
     """(minutes, why) the run a .tpr carries needs here: a minimisation's fixed walltime
     from the stage templates, a dynamics run's length at the pace this study's runs, then
-    this machine's, measured (knowledge/stage.py); (None, "") when the .tpr says neither."""
-    from myrmidon.execution.pace import read_paces, study_paces
+    this machine's, measured (execution/pace.py); (None, "") when the .tpr says neither."""
+    from myrmidon.execution.pace import booked_minutes, read_paces, study_paces, walltime
     from myrmidon.knowledge.methods import TemplateStore
-    from myrmidon.knowledge.stage import booked_minutes, walltime
 
     facts = tpr_facts(ctx, tpr)
     fields = facts.value

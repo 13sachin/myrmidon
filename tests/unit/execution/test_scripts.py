@@ -1,7 +1,7 @@
 import re
 
 from myrmidon.execution.backend import JobState
-from myrmidon.scripts.collect import ScriptCollection, git_state, script_observation
+from myrmidon.execution.scripts import ScriptCollection, git_state, script_observation
 from myrmidon.tools.scripts import ScriptRunParams
 
 

@@ -97,7 +97,7 @@ class SlurmBackend(ExecutionBackend):
         if self.env_script and not any(
             self.env_script in ln for ln in self.defaults.extra_sbatch_lines
         ):
-            from myrmidon.core.envscript import source_line
+            from myrmidon.execution.envscript import source_line
 
             lines.append(source_line(self.env_script))
         lines.extend(self.defaults.extra_sbatch_lines)

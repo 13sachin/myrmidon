@@ -483,6 +483,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     engine the output's suffix names, compiled over the mandate and the system's facts."""
     from myrmidon.core.mandate import read_mandate
     from myrmidon.execution.gate import manifest_facts
+    from myrmidon.execution.stage import compile_stage, expected_keys
     from myrmidon.knowledge.methods import (
         MethodStore,
         TemplateStore,
@@ -491,7 +492,6 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
         templates_for,
         with_inherited,
     )
-    from myrmidon.knowledge.stage import compile_stage, expected_keys
 
     mandate = read_mandate(ctx.workspace)
     stage = mandate.method.stage(params.stage) if mandate is not None else None
@@ -616,7 +616,7 @@ def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, step: float | No
     from myrmidon.core.mandate import Ramp
     from myrmidon.core.stage_run import StageRun, StageRunError
     from myrmidon.engines.facts import run_facts
-    from myrmidon.knowledge.stage import ramp_started
+    from myrmidon.execution.stage import ramp_started
 
     ramp = stage.temperature_k
     if not isinstance(ramp, Ramp) or (ramp.start_k is not None

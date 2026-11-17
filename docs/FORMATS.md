@@ -84,7 +84,7 @@ optional `qm_region` (`components`, `charge`,
 `parameter_fit` moves: `both`, `charges` or `bonded`) and `parameters_from` (the parameter set
 the stage runs on: an earlier `parameter_fit` stage, whose collected run's candidate topology it
 is, or the path of a system file of kind `topology`; unset, the system's), compiled on the fly by
-`knowledge/stage.py`), `decisions` (`yours`: each `said`, the researcher's words, and
+`execution/stage.py`), `decisions` (`yours`: each `said`, the researcher's words, and
 `locks`, a mapping of `<stage>.<field>` or `*.<field>` paths — or a `target` and `keys` —
 to a scalar, a list of allowed values or `{min, max}`; `proposed`: each `what`, `locks` or
 `target`/`keys`, and `source`), `deliverables` (each `name`, `property` — compiled by

@@ -973,7 +973,7 @@ def record_charge_pace(ctx: ToolContext, n_atoms: int, seconds: float, run: Path
     """How long a charge calculation of so many atoms took here, kept as the machine's pace:
     the next molecule's is priced from it."""
     from myrmidon.execution.pace import record_pace
-    from myrmidon.knowledge.stage import Pace
+    from myrmidon.execution.stage import Pace
 
     if n_atoms > 0 and seconds > 0:
         record_pace(ctx.config.studies_root, Pace(
@@ -989,8 +989,7 @@ def charge_walltime(ctx: ToolContext, params) -> tuple[int, str]:
     twice the deposited heavy atoms."""
     import math
 
-    from myrmidon.execution.pace import read_paces
-    from myrmidon.knowledge.stage import MARGIN
+    from myrmidon.execution.pace import MARGIN, read_paces
 
     if params.charge_method != "bcc":
         return 1, "Gasteiger charges take no quantum calculation"

@@ -9,9 +9,9 @@ import yaml
 from myrmidon.core.mandate import Mandate, record_approval, write_mandate
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines import registry
+from myrmidon.execution.pace import price_stage
 from myrmidon.knowledge import catalog
 from myrmidon.knowledge.methods import Methods, TemplateStore
-from myrmidon.knowledge.stage import price_stage
 
 ADAPTER_SOURCE = '''
 from pathlib import Path

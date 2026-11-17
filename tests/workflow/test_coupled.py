@@ -45,7 +45,7 @@ def test_a_continuation_asks_only_what_is_left_of_the_stage(ws_ctx, monkeypatch)
 
     from myrmidon.core.lineage import stage_left
     from myrmidon.engines.mimic.cpmd_input import keyword_value
-    from myrmidon.knowledge import stage as pricing
+    from myrmidon.execution import pace as pricing
 
     booked: list[int] = []
     priced = pricing.qm_walltime

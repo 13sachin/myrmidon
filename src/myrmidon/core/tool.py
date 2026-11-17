@@ -140,7 +140,7 @@ class ToolContext:
     protocols: object = None  # ProtocolStore | None — the published pipelines
     # True when no human sees the tool calls (the unattended loop, the runner)
     unattended: bool = False
-    # how config.env_script went (core/envscript.EnvScriptStatus.as_dict()) — doctor shows it
+    # how config.env_script went (execution/envscript.EnvScriptStatus.as_dict()) — doctor shows it
     env_script: dict = field(default_factory=dict)
     # the person at the terminal, by name: set only by a command a person runs
     # (`myrmidon approve`), never by a server or a loop. The one thing a gate can ask for

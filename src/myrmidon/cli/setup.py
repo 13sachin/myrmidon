@@ -65,7 +65,7 @@ def serve(
     delivery_budget = (DeliveryBudget(limit=delivery_limit, unit=delivery_unit)
                        if delivery_limit is not None else None)
     if check:
-        from myrmidon.core.envscript import EnvScriptStatus
+        from myrmidon.execution.envscript import EnvScriptStatus
         from myrmidon.server.mcp_server import build_context
 
         ctx = build_context(config_file(config))
@@ -202,7 +202,7 @@ def _print_doctor(ctx) -> None:
     for line in _compute_drift(ctx):
         typer.echo(f"  ! {line}")
     from myrmidon.client_entries import describe
-    from myrmidon.core.envscript import EnvScriptStatus
+    from myrmidon.execution.envscript import EnvScriptStatus
 
     typer.echo("  " + (EnvScriptStatus(**obs.env_script).describe() if obs.env_script
                        else "env_script: not set"))
@@ -290,7 +290,6 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
         scratch_candidates,
     )
     from myrmidon.config import MyrmidonConfig
-    from myrmidon.core.envscript import apply_env_script
     from myrmidon.endpoints import (
         EndpointError,
         apply_secrets,
@@ -301,6 +300,7 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
         write_endpoint,
     )
     from myrmidon.errors import ConfigError
+    from myrmidon.execution.envscript import apply_env_script
     from myrmidon.server.launch import PREFERRED, wired_here
 
     def ask(prompt: str, default: str) -> str:

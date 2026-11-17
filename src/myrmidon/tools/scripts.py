@@ -49,7 +49,7 @@ from myrmidon.execution.collect import collector
 from myrmidon.execution.jobs import refresh, submit_job
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.execution.placement import Placement, place
-from myrmidon.scripts.collect import (
+from myrmidon.execution.scripts import (
     collect_outputs,
     collect_script_job,
     git_state,
@@ -195,7 +195,7 @@ def _resolve(ctx: ToolContext, path: str, operation: Operation = "read") -> Path
 def _resolve_input(ctx: ToolContext, path: str, cwd: str | None) -> Path:
     """An input, looked for under the script's cwd and then under the study root — the two
     places a path in a study is written relative to, in the order its outputs are looked
-    for (`scripts.collect`): what the script reads is what sits where it runs."""
+    for (`execution.scripts`): what the script reads is what sits where it runs."""
     at_root = _resolve(ctx, path)
     if cwd is None:
         return at_root

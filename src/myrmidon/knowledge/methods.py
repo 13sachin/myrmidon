@@ -620,11 +620,11 @@ class Protocol(BaseModel):
         return evaluate_invariants(self.invariants, values)
 
     def priced(self, compute, paces: list) -> dict[str, object]:
-        """Each stage, priced on this machine (``knowledge.stage.Price``) for a system the
+        """Each stage, priced on this machine (``execution.pace.Price``) for a system the
         protocol does not hold: its price wherever a length and a template price it, at the
         machine's measured paces or its unmeasured floor."""
         from myrmidon.core.mandate import Mandate, System
-        from myrmidon.knowledge.stage import price_stage
+        from myrmidon.execution.pace import price_stage
 
         mandate = Mandate(question=self.title, system=System(
             hamiltonian=self.hamiltonian or Hamiltonian()), method=Method(

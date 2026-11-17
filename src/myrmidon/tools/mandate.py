@@ -257,13 +257,13 @@ def _spent(ctx: ToolContext) -> mandates.Spend:
 
 
 def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = None):
-    """The mandate's stages compiled and priced (knowledge/stage.py) over the facts its
+    """The mandate's stages compiled and priced (execution/stage.py) over the facts its
     system files hold (read here unless given) and the paces measured on this machine."""
     from myrmidon.engines.structure import atom_count
     from myrmidon.execution.gate import mandate_facts
     from myrmidon.execution.pace import read_paces, study_paces
+    from myrmidon.execution.stage import MandateCompiled, compile_mandate
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
-    from myrmidon.knowledge.stage import MandateCompiled, compile_mandate
 
     if not mandate.method.stages and not mandate.deliverables:
         return MandateCompiled()
@@ -686,8 +686,8 @@ def _unread_dropped(mandate: mandates.Mandate) -> list[str]:
     """Drops each lock, or item of a locked mapping, that nothing the stages compile to
     reads, keeping the decision's words, and says so. Run once the locks are known to agree
     with the stages: a lock that contradicts its stage is refused, never dropped."""
+    from myrmidon.execution.stage import unread_locks
     from myrmidon.knowledge.methods import TemplateStore
-    from myrmidon.knowledge.stage import unread_locks
 
     said = []
     for at, path, item, _ in unread_locks(mandate, TemplateStore.default()):

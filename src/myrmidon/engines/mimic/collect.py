@@ -443,9 +443,8 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     steps its last run left, or those an extension adds) at the seconds per step measured
     here on the same QM region and cutoff, else at the machine's reference step."""
     from myrmidon.engines.mimic.cpmd_input import keyword_value, qm_geometry
-    from myrmidon.execution.pace import read_paces, study_paces
+    from myrmidon.execution.pace import booked_minutes, qm_walltime, read_paces, study_paces
     from myrmidon.knowledge.catalog import load
-    from myrmidon.knowledge.stage import booked_minutes, qm_walltime
 
     if "cpmd_input" not in inputs:
         return None, "no run input"
