@@ -13,7 +13,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.structure import PdbAtom
+from myrmidon.engines.structure.prepare import PdbAtom
 from myrmidon.knowledge.chemistry import water_names
 
 

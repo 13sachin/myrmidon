@@ -40,7 +40,7 @@ from myrmidon.engines.gromacs.prep import (
 from myrmidon.engines.gromacs.run import first_error
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.structure import SystemProfile, read_structure_atoms
+from myrmidon.engines.structure.prepare import SystemProfile, read_structure_atoms
 from myrmidon.knowledge.chemistry import solvent_template
 from myrmidon.text import tail
 

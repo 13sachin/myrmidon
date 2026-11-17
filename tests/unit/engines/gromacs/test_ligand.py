@@ -204,7 +204,7 @@ def deposited_with_entry(ws_ctx, engine, entry):
 
 def _placed(entry):
     from myrmidon.engines.gromacs.ligand import with_dictionary_hydrogens
-    from myrmidon.engines.structure import parse_pdb_atoms
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
     text = with_dictionary_hydrogens((CCD / "ibp_2bxg_A2001.pdb").read_text(), entry)
     return parse_pdb_atoms(text).value[0]
@@ -215,7 +215,7 @@ def test_the_dictionary_form_carries_the_dictionarys_hydrogens(entry):
 
 
 def test_the_dictionary_forms_heavy_atoms_keep_their_deposited_coordinates(entry):
-    from myrmidon.engines.structure import parse_pdb_atoms
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
     deposited = parse_pdb_atoms((CCD / "ibp_2bxg_A2001.pdb").read_text()).value[0]
     assert [a.xyz for a in _placed(entry) if a.element != "H"] == [a.xyz for a in deposited]
@@ -233,7 +233,7 @@ def test_each_dictionary_hydrogen_sits_a_bond_length_from_its_parent(entry):
 
 
 def test_a_bonded_sdf_states_the_dictionarys_bond_orders(entry):
-    from myrmidon.engines.gromacs.ligand import bonded_sdf
+    from myrmidon.engines.structure.protonation import bonded_sdf
 
     lines = bonded_sdf((CCD / "ibp_2bxg_A2001.pdb").read_text(), entry).splitlines()
     n_atoms, n_bonds = int(lines[3][:3]), int(lines[3][3:6])
@@ -272,8 +272,8 @@ def test_a_charge_other_than_the_reference_is_refused_in_dictionary_mode(deposit
 
 def test_a_bonded_sdf_states_the_formal_charges_of_the_dictionarys_atoms():
     """A nitro group's N+ and O- reach Open Babel, so it adds no hydrogen to either."""
-    from myrmidon.engines.gromacs.ligand import bonded_sdf
-    from myrmidon.engines.structure import pdb_atom_line
+    from myrmidon.engines.structure.prepare import pdb_atom_line
+    from myrmidon.engines.structure.protonation import bonded_sdf
 
     atoms = [("C1", "C", 0), ("N1", "N", 1), ("O1", "O", 0), ("O2", "O", -1)]
     deposited = "\n".join(pdb_atom_line(i, n, "NMX", "A", 1, "", (float(i), 0.0, 0.0), e,
@@ -355,28 +355,28 @@ ENTRY_CHARGES = [
 @pytest.mark.parametrize("charges,bonds,reference,holds", ENTRY_CHARGES)
 def test_dictionary_bond_orders_are_taken_only_when_no_charge_sets_the_protonation(
         charges, bonds, reference, holds):
-    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+    from myrmidon.engines.structure.protonation import bonds_without_protonation
 
     assert bonds_without_protonation(_entry(charges, bonds, reference)) is holds
 
 
 def test_dictionary_bond_orders_are_not_taken_when_its_charges_are_not_its_own():
     """Atom charges that do not add up to the entry's reference charge state another form."""
-    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+    from myrmidon.engines.structure.protonation import bonds_without_protonation
 
     assert not bonds_without_protonation(_entry({}, [["C1", "N1", 1], ["C1", "H1", 1]], 1))
 
 
 def test_dictionary_bond_orders_are_not_taken_from_a_charged_entry_listing_no_hydrogens():
     """Without its hydrogens an entry cannot say which of its cations is protonated."""
-    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+    from myrmidon.engines.structure.protonation import bonds_without_protonation
 
     assert not bonds_without_protonation(_entry({"N1": 1}, [["C1", "N1", 1]], 1))
 
 
 def test_dictionary_bond_orders_are_taken_from_an_uncharged_entry_listing_no_hydrogens():
     """With no charged atom there is no cation whose protonation the hydrogens would say."""
-    from myrmidon.engines.gromacs.ligand import bonds_without_protonation
+    from myrmidon.engines.structure.protonation import bonds_without_protonation
 
     assert bonds_without_protonation(_entry({}, [["C1", "O1", 2], ["C1", "C2", 1]], 0))
 
@@ -438,14 +438,14 @@ def test_restraint_atom_reader_retains_invalid_atom_numbers():
 def test_valence_form_reports_unavailable_engine(ws_ctx, tmp_path):
     from dataclasses import replace
 
-    from myrmidon.engines.gromacs.ligand import valence_form
+    from myrmidon.engines.structure.protonation import valence_form
 
     result = valence_form(replace(ws_ctx, engines={}), tmp_path / "ligand.pdb", {})
     assert (result.value, result.unread[0].reason) == (None, "acpype environment unavailable")
 
 
 def test_valence_form_retains_conversion_failure(ligand, monkeypatch):
-    from myrmidon.engines.gromacs import ligand as reader
+    from myrmidon.engines.structure import protonation as reader
 
     ctx, path = ligand
 
@@ -504,7 +504,7 @@ def test_ligand_precheck_refuses_unread_atom_records(ws_ctx):
 
 def test_ligand_count_refuses_partial_molecule_with_source(tmp_path):
     from myrmidon.core.tool import Refused
-    from myrmidon.engines.gromacs.ligand import hydrogen_count
+    from myrmidon.engines.structure.protonation import hydrogen_count
 
     source = tmp_path / "partial.pdb"
     source.write_text("HETATM  bad  C1  LIG A   1       1.000   2.000   3.000")
@@ -517,7 +517,7 @@ def test_a_ph_form_whose_electron_count_differs_from_the_valence_form_is_unread(
                                                                                  engine):
     """The pH form's charge is the filled form's plus the protons added; a pH form whose
     heavy atoms changed (an oxygen written as a nitrogen) counts other electrons at it."""
-    from myrmidon.engines.gromacs.ligand import valence_form
+    from myrmidon.engines.structure.protonation import valence_form
 
     ctx, path = ligand
     filled = (LIGAND / "jz4_obabel_h.pdb").read_text()
@@ -538,7 +538,7 @@ ONE_MORE = CHARGED.replace("CONECT", "HETATM   23  H   JZ4 A 167      25.000 -23
 
 
 def test_a_ph_form_takes_the_filled_charge_plus_the_protons_added(ligand, engine):
-    from myrmidon.engines.gromacs.ligand import valence_form
+    from myrmidon.engines.structure.protonation import valence_form
 
     ctx, path = ligand
     engine.answer("obabel", writes={"-O": FILLED})
@@ -549,7 +549,7 @@ def test_a_ph_form_takes_the_filled_charge_plus_the_protons_added(ligand, engine
 
 def test_a_ph_form_whose_written_charges_are_not_the_protons_added_is_unread(ligand, engine):
     """A formal charge written with no proton added: more than protons moved."""
-    from myrmidon.engines.gromacs.ligand import valence_form
+    from myrmidon.engines.structure.protonation import valence_form
 
     ctx, path = ligand
     engine.answer("obabel", writes={"-O": FILLED})
@@ -621,7 +621,7 @@ def test_a_state_that_is_none_of_those_computed_is_named_as_such(ligand):
 def test_open_babels_forms_state_the_hydrogens_on_each_heavy_atom(deposited_with_entry,
                                                                   engine, entry):
     """The recorded pH form of the deposited molecule: one oxygen without its hydrogen."""
-    from myrmidon.engines.gromacs.ligand import valence_form
+    from myrmidon.engines.structure.protonation import valence_form
 
     ctx, source = deposited_with_entry
     engine.then("obabel", writes={"-O": CCD / "ibp_obabel_p7.4.pdb"})
@@ -632,7 +632,7 @@ def test_open_babels_forms_state_the_hydrogens_on_each_heavy_atom(deposited_with
 
 def test_a_filled_form_with_an_odd_electron_count_states_no_charge(ligand, engine):
     """A hydrogen more than the valences hold, no formal charge written for it."""
-    from myrmidon.engines.gromacs.ligand import valence_form
+    from myrmidon.engines.structure.protonation import valence_form
 
     ctx, path = ligand
     extra = FILLED.replace("CONECT", "HETATM   23  H   JZ4 A 167      25.000 -23.000  -4.000"
@@ -656,7 +656,7 @@ WRITTEN = [
 
 @pytest.mark.parametrize("text,charge", WRITTEN)
 def test_the_formal_charges_open_babel_writes_are_read(text, charge):
-    from myrmidon.engines.gromacs.ligand import written_charge
+    from myrmidon.engines.structure.protonation import written_charge
 
     assert written_charge(text) == charge
 
@@ -664,7 +664,7 @@ def test_the_formal_charges_open_babel_writes_are_read(text, charge):
 def test_a_ph_form_whose_heavy_atoms_differ_from_the_valence_form_is_unread(ligand, engine):
     """The oxygen written as a carbon: the electron count keeps its parity, the heavy atoms
     are not the filled form's."""
-    from myrmidon.engines.gromacs.ligand import valence_form
+    from myrmidon.engines.structure.protonation import valence_form
 
     ctx, path = ligand
     other = "\n".join(ln[:76] + " C" + ln[78:] if " OAB " in ln else ln
@@ -677,7 +677,7 @@ def test_a_ph_form_whose_heavy_atoms_differ_from_the_valence_form_is_unread(liga
 
 def test_hydrogens_a_file_bonds_to_no_heavy_atom_are_placed_nowhere():
     """The recorded filled form with its bond records left out."""
-    from myrmidon.engines.gromacs.ligand import attached_hydrogens
+    from myrmidon.engines.structure.protonation import attached_hydrogens
 
     unbonded = "\n".join(ln for ln in FILLED.splitlines() if not ln.startswith("CONECT"))
     assert attached_hydrogens(unbonded) is None

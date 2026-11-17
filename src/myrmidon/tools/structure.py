@@ -20,7 +20,7 @@ from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding, ModelingChoice
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.registry import adapter_with
-from myrmidon.engines.structure import (
+from myrmidon.engines.structure.prepare import (
     apply_mutations,
     beyond_pdb_format,
     build_missing_atoms,

@@ -255,7 +255,7 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, li
             return (f"{run_input} was not compiled on the system the mandate's selections "
                     "were resolved in: its atoms are not known to be theirs"), []
         return "", []
-    from myrmidon.engines.structure import atom_count
+    from myrmidon.engines.structure.prepare import atom_count
 
     reading = atom_count(path)
     if reading.unread:

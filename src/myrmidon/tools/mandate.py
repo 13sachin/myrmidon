@@ -259,7 +259,7 @@ def _spent(ctx: ToolContext) -> mandates.Spend:
 def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = None):
     """The mandate's stages compiled and priced (execution/stage.py) over the facts its
     system files hold (read here unless given) and the paces measured on this machine."""
-    from myrmidon.engines.structure import atom_count
+    from myrmidon.engines.structure.prepare import atom_count
     from myrmidon.execution.gate import mandate_facts
     from myrmidon.execution.pace import read_paces, study_paces
     from myrmidon.execution.stage import MandateCompiled, compile_mandate

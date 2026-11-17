@@ -83,7 +83,7 @@ def test_gap_splitting_reaches_both_modelling_steps_with_default_atom_building(w
 
 
 def test_selection_names_a_discarded_internal_hetero_residue(ws_ctx):
-    from myrmidon.engines.structure import PdbAtom
+    from myrmidon.engines.structure.prepare import PdbAtom
 
     hetero = PdbAtom(record='HETATM', serial=999, name='CA', altloc='', resname='MSE',
                      chain='A', resseq=3, icode='', element='C')
@@ -95,7 +95,7 @@ def test_selection_names_a_discarded_internal_hetero_residue(ws_ctx):
 
 
 def test_selection_reports_a_bond_before_writing_separate_ligand_files(ws_ctx):
-    from myrmidon.engines.structure import parse_pdb_atoms
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
     atoms, _, _ = parse_pdb_atoms(EXCERPT).value
     protein = next(a for a in atoms if a.record == 'ATOM')

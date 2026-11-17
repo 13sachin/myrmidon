@@ -9,7 +9,7 @@ GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
 @pytest.fixture
 def link_products(tmp_path):
-    from myrmidon.engines.structure import PdbAtom
+    from myrmidon.engines.structure.prepare import PdbAtom
 
     pairs = [(PdbAtom(record='ATOM', serial=1, name='SG', altloc='', resname='CYS',
                       chain='A', resseq=6, icode='', element='S', x=1),
@@ -155,7 +155,7 @@ def test_ambiguous_tautomer_reports_are_not_assigned_to_the_processing_chain(rec
 
 def _answers(**overrides):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
-    from myrmidon.engines.structure import read_structure_atoms
+    from myrmidon.engines.structure.prepare import read_structure_atoms
 
     atoms, _ = read_structure_atoms(GMX / 'pdb2gmx_choices' / 'two_chains.pdb').value
     choices = dict(termini={'A': {'start': 'NH3+', 'end': 'COO-'},
@@ -167,7 +167,7 @@ def _answers(**overrides):
 @pytest.mark.parametrize(('chain', 'header'), [('A', " 'A'"), ('', '')])
 def test_each_segment_of_a_repeated_chain_id_has_its_own_termini(chain, header):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
-    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
 
     lines = []
     for serial, number, residue in [(1, 1, 'LYS'), (2, 2, 'GLY'),
@@ -191,7 +191,7 @@ def test_each_segment_of_a_repeated_chain_id_has_its_own_termini(chain, header):
 @pytest.mark.parametrize('chain', ['A', ''])
 def test_adjacent_segments_with_the_same_chain_id_can_be_merged(chain):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
-    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
 
     first = pdb_atom_line(1, 'CA', 'GLY', chain, 2, '', (0, 0, 0), 'C')
     second = pdb_atom_line(2, 'CA', 'ALA', chain, 5, '', (1, 0, 0), 'C')
@@ -208,7 +208,7 @@ def test_adjacent_segments_with_the_same_chain_id_can_be_merged(chain):
 @pytest.mark.parametrize('ignore_hydrogens', [False, True])
 def test_merge_endpoints_use_deposited_serials_after_hydrogen_filtering(ignore_hydrogens):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
-    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
 
     lines = [pdb_atom_line(9, 'H', 'GLY', 'A', 2, '', (0, 0, 0), 'H'),
              pdb_atom_line(10, 'CA', 'GLY', 'A', 2, '', (0, 0, 0), 'C'), 'TER',
@@ -222,7 +222,7 @@ def test_merge_endpoints_use_deposited_serials_after_hydrogen_filtering(ignore_h
 
 def test_blank_processing_headers_attribute_profile_reports_to_the_current_segment():
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
-    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
 
     lines = [pdb_atom_line(1, 'CA', 'HIS', '', 4, '', (0, 0, 0), 'C'), 'TER',
              pdb_atom_line(2, 'CA', 'HIS', '', 15, '', (1, 0, 0), 'C'), 'TER']
@@ -238,7 +238,7 @@ def test_blank_processing_headers_attribute_profile_reports_to_the_current_segme
 @pytest.mark.parametrize('water_chain', ['W', 'A', ''])
 def test_water_blocks_are_processed_after_polymer_without_terminus_expectations(water_chain):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
-    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
 
     lines = [pdb_atom_line(1, 'CA', 'GLY', 'A', 1, '', (0, 0, 0), 'C'),
              pdb_atom_line(2, 'OW', 'HOH', water_chain, 2, '', (1, 0, 0), 'O'),
@@ -256,7 +256,7 @@ def test_water_blocks_are_processed_after_polymer_without_terminus_expectations(
 @pytest.mark.parametrize('printed_chain', ['W', ' '])
 def test_merge_all_does_not_merge_a_water_block_into_a_polymer(printed_chain):
     from myrmidon.engines.gromacs.prep import Pdb2gmxAnswers
-    from myrmidon.engines.structure import parse_pdb_atoms, pdb_atom_line
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
 
     lines = [pdb_atom_line(1, 'OW', 'HOH', 'W', 2, '', (0, 0, 0), 'O'),
              pdb_atom_line(2, 'CA', 'GLY', 'B', 3, '', (1, 0, 0), 'C')]

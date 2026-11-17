@@ -16,7 +16,7 @@ from myrmidon.engines.gromacs.common import read_gro_info, stage_topology
 from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
 from myrmidon.engines.gromacs.system import coupling_groups, forcefield, restraint_defines
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
-from myrmidon.engines.structure import SystemProfile
+from myrmidon.engines.structure.prepare import SystemProfile
 from myrmidon.tools.system import COMPONENT_KINDS, ComponentIn
 
 

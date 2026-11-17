@@ -185,7 +185,7 @@ def system_manifest(ctx, files: dict, context=None, *, cached_only: bool = False
     """The manifest of the system ``files`` (kind -> path) holds, published by the engine
     that reads them, under ``context`` (core/manifest.Context; None adopts the recorded
     one); None when no engine here publishes one for these files."""
-    from myrmidon.engines.structure import RESIDUE_MAP_FILE, load_residue_map
+    from myrmidon.engines.structure.prepare import RESIDUE_MAP_FILE, load_residue_map
 
     ws = ctx.workspace
     top = files.get("topology")

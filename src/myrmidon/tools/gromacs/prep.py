@@ -94,7 +94,7 @@ def gmx_pdb2gmx(ctx: ToolContext, params: Pdb2gmxParams) -> Observation:
     n_atoms, box = read_gro_info(gro)
     charge = pdb2gmx_charge(proc.stderr + proc.stdout)
     from myrmidon.engines.gromacs.system import coupling_groups, restraint_defines
-    from myrmidon.engines.structure import SystemProfile
+    from myrmidon.engines.structure.prepare import SystemProfile
 
     gmx_info = ctx.engines.get("gromacs")
     search = [Path(gmx_info.data_dir)] if gmx_info and gmx_info.data_dir else []

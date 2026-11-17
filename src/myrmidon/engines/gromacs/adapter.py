@@ -28,6 +28,7 @@ from myrmidon.engines.gromacs.common import (
 )
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import EngineAdapter, InputCheck, ObservableReader
+from myrmidon.engines.structure import protonation
 from myrmidon.execution.collect import collector, progress
 
 collector("gromacs")(collect_run)
@@ -123,7 +124,7 @@ ADAPTER = EngineAdapter(
     input_findings=_input_findings,
     checks=mdp.CHECKS,
     parametrize_ligand=ligand.parametrize_ligand,
-    valence_form=ligand.valence_form,
+    valence_form=protonation.valence_form,
     charge_walltime=ligand.charge_walltime,
     ligand_findings=ligand.ligand_findings,
     build_system=build.build_system,

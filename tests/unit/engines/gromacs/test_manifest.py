@@ -8,7 +8,7 @@ from tests.conftest import planted_system
 from myrmidon.core.manifest import Context
 from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.manifest import _restraints, read_templates
-from myrmidon.engines.structure import RESIDUE_MAP_FILE
+from myrmidon.engines.structure.prepare import RESIDUE_MAP_FILE
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 

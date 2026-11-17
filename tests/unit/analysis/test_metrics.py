@@ -242,7 +242,7 @@ def test_frames_written_as_one_trajectory_keep_the_order_asked(rigid):
 
 
 def test_mindist_reports_minimum_and_contacts_maps_deposited_residues(ws_ctx):
-    from myrmidon.engines.structure import save_residue_map
+    from myrmidon.engines.structure.prepare import save_residue_map
 
     stage = ws_ctx.workspace.stage("input")
     (stage / "pair.pdb").write_text(PAIR_PDB)
@@ -388,7 +388,7 @@ def test_measurement_keeps_unread_bonded_conversion_evidence(ws_ctx):
 
 
 def test_contacts_preserve_unread_deposit_map(ws_ctx):
-    from myrmidon.engines.structure import RESIDUE_MAP_FILE
+    from myrmidon.engines.structure.prepare import RESIDUE_MAP_FILE
 
     stage = ws_ctx.workspace.stage("input")
     (stage / "pair.pdb").write_text(PAIR_PDB)

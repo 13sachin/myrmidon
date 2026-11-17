@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.structure import pdb_atom_line
+from myrmidon.engines.structure.prepare import pdb_atom_line
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
 LIGAND = FIXTURES / "ligand"

@@ -137,7 +137,7 @@ def bonded_structure(ctx: ToolContext, run_input: Path, structure: Path, out: Pa
 def _atoms_in(path: Path) -> Reading[int | None]:
     """Atom count of a structure or trajectory, with unread/unsupported evidence."""
     if path.suffix.lower() in (".pdb", ".ent"):
-        from myrmidon.engines.structure import atom_count
+        from myrmidon.engines.structure.prepare import atom_count
 
         return atom_count(path)
     read = Reading(None)

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.engines.reading import Reading, Unread
-from myrmidon.engines.structure import PdbAtom, write_instances
+from myrmidon.engines.structure.prepare import PdbAtom, write_instances
 
 
 class _TopologyRead(Exception):
@@ -15,9 +15,9 @@ class _TopologyRead(Exception):
 def modelling_input(monkeypatch):
     import pdbfixer
 
-    from myrmidon.engines.structure import parse_pdb_atoms
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
-    path = Path(__file__).parents[2] / 'fixtures' / 'ligand' / '3htb_excerpt.pdb'
+    path = Path(__file__).parents[3] / 'fixtures' / 'ligand' / '3htb_excerpt.pdb'
     atoms, _, _ = parse_pdb_atoms(path.read_text()).value
     polymer = [a for a in atoms if a.record == 'ATOM' and not a.altloc]
     real = pdbfixer.PDBFixer
@@ -34,7 +34,7 @@ def modelling_input(monkeypatch):
 
 
 def test_missing_atom_modelling_has_no_bond_across_a_requested_chain_end(modelling_input):
-    from myrmidon.engines.structure import build_missing_atoms
+    from myrmidon.engines.structure.prepare import build_missing_atoms
 
     polymer, observed = modelling_input
     with pytest.raises(_TopologyRead):
@@ -43,7 +43,7 @@ def test_missing_atom_modelling_has_no_bond_across_a_requested_chain_end(modelli
 
 
 def test_mutation_modelling_has_no_bond_across_a_requested_chain_end(modelling_input):
-    from myrmidon.engines.structure import apply_mutations
+    from myrmidon.engines.structure.prepare import apply_mutations
 
     polymer, observed = modelling_input
     with pytest.raises(_TopologyRead):
@@ -58,7 +58,7 @@ def _chain_atom(number, residue, record='ATOM', chain='A', icode='', serial=None
 
 @pytest.mark.parametrize('chain', ['A', ''])
 def test_ter_separates_chemical_segments_without_changing_author_chain_ids(chain):
-    from myrmidon.engines.structure import parse_pdb_atoms, pdb_records
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_records
 
     first = _chain_atom(1, 'ALA', chain=chain)
     second = _chain_atom(5, 'GLY', chain=chain)
@@ -70,7 +70,7 @@ def test_ter_separates_chemical_segments_without_changing_author_chain_ids(chain
 
 
 def test_a_hetero_residue_discarded_inside_a_chain_is_named_with_its_neighbours():
-    from myrmidon.engines.structure import discarded_chain_findings
+    from myrmidon.engines.structure.prepare import discarded_chain_findings
 
     left = _chain_atom(10, 'ALA')
     discarded = _chain_atom(10, 'MSE', 'HETATM', icode='A')
@@ -91,14 +91,14 @@ def test_a_hetero_residue_discarded_inside_a_chain_is_named_with_its_neighbours(
     _chain_atom(11, 'ZN', 'HETATM'),
 ])
 def test_discarded_residues_outside_the_polymer_interval_are_not_chain_breaks(middle):
-    from myrmidon.engines.structure import discarded_chain_findings
+    from myrmidon.engines.structure.prepare import discarded_chain_findings
 
     polymer = [_chain_atom(10, 'ALA'), _chain_atom(12, 'GLY')]
     assert discarded_chain_findings([*polymer, middle], polymer) == []
 
 
 def test_a_kept_hetero_residue_is_not_reported_as_discarded():
-    from myrmidon.engines.structure import discarded_chain_findings
+    from myrmidon.engines.structure.prepare import discarded_chain_findings
 
     atoms = [_chain_atom(10, 'ALA'), _chain_atom(11, 'MSE', 'HETATM'),
              _chain_atom(12, 'GLY')]
@@ -106,7 +106,7 @@ def test_a_kept_hetero_residue_is_not_reported_as_discarded():
 
 
 def test_a_chain_gap_is_a_finding():
-    from myrmidon.engines.structure import Deposit, chain_gap_findings
+    from myrmidon.engines.structure.prepare import Deposit, chain_gap_findings
 
     polymer = [_chain_atom(10, 'ALA'), _chain_atom(13, 'GLY')]
     deposit = Deposit(missing_residues=[('A', 11, '', 'SER'), ('A', 12, '', 'THR')])
@@ -120,7 +120,7 @@ def test_a_chain_gap_is_a_finding():
 
 
 def test_a_chain_is_ended_at_each_gap_on_request():
-    from myrmidon.engines.structure import pdb_records
+    from myrmidon.engines.structure.prepare import pdb_records
 
     polymer = [_chain_atom(10, 'ALA'), _chain_atom(13, 'GLY'), _chain_atom(17, 'SER')]
     text = pdb_records(polymer, [], {}, 'REMARK', end_after={('A', 10, ''), ('A', 13, '')})
@@ -134,7 +134,7 @@ def test_a_chain_is_ended_at_each_gap_on_request():
 def test_recorded_missing_residues_are_read(tmp_path, suffix):
     import gemmi
 
-    from myrmidon.engines.structure import read_structure_atoms
+    from myrmidon.engines.structure.prepare import read_structure_atoms
 
     pdb = 'REMARK 465     SER A  11\n' + _chain_atom(10, 'ALA').line + '\nEND\n'
     path = tmp_path / ('deposit' + suffix)
@@ -156,7 +156,7 @@ def test_recorded_missing_residues_are_read(tmp_path, suffix):
 def test_a_ligand_bonded_to_the_polymer_is_stated_with_both_atoms(tmp_path, suffix):
     import gemmi
 
-    from myrmidon.engines.structure import ligand_bond_findings, read_structure_atoms
+    from myrmidon.engines.structure.prepare import ligand_bond_findings, read_structure_atoms
 
     polymer = _chain_atom(10, 'CYS', icode='A')
     ligand = _chain_atom(20, 'LIG', 'HETATM', serial=20)
@@ -184,7 +184,7 @@ def test_a_ligand_bonded_to_the_polymer_is_stated_with_both_atoms(tmp_path, suff
 
 
 def test_a_conect_only_polymer_ligand_bond_is_reported_once(tmp_path):
-    from myrmidon.engines.structure import ligand_bond_findings, read_structure_atoms
+    from myrmidon.engines.structure.prepare import ligand_bond_findings, read_structure_atoms
 
     polymer = _chain_atom(10, 'CYS')
     ligand = _chain_atom(20, 'LIG', 'HETATM')
@@ -198,7 +198,12 @@ def test_a_conect_only_polymer_ligand_bond_is_reported_once(tmp_path):
 
 
 def test_a_link_to_an_unselected_alternate_is_not_reported():
-    from myrmidon.engines.structure import Deposit, DepositLink, LinkedAtom, ligand_bond_findings
+    from myrmidon.engines.structure.prepare import (
+        Deposit,
+        DepositLink,
+        LinkedAtom,
+        ligand_bond_findings,
+    )
 
     polymer = _chain_atom(10, 'CYS')
     ligand = _chain_atom(20, 'LIG', 'HETATM').model_copy(update={'altloc': 'A'})
@@ -221,7 +226,7 @@ def test_ligand_sidecar_keeps_unread_valence_evidence(tmp_path):
 
 
 def test_residue_map_keeps_valid_labels_and_unread_entries(tmp_path):
-    from myrmidon.engines.structure import RESIDUE_MAP_FILE, load_residue_map
+    from myrmidon.engines.structure.prepare import RESIDUE_MAP_FILE, load_residue_map
 
     path = tmp_path / RESIDUE_MAP_FILE
     path.parent.mkdir()
@@ -233,7 +238,7 @@ def test_residue_map_keeps_valid_labels_and_unread_entries(tmp_path):
 
 
 def test_malformed_residue_map_is_distinct_from_absent_map(tmp_path):
-    from myrmidon.engines.structure import RESIDUE_MAP_FILE, load_residue_map
+    from myrmidon.engines.structure.prepare import RESIDUE_MAP_FILE, load_residue_map
 
     assert not load_residue_map(tmp_path).unread
     path = tmp_path / RESIDUE_MAP_FILE
@@ -248,7 +253,7 @@ def test_malformed_residue_map_is_distinct_from_absent_map(tmp_path):
 def test_structure_metadata_failure_preserves_read_evidence(tmp_path, monkeypatch):
     import gemmi
 
-    from myrmidon.engines.structure import read_structure_atoms
+    from myrmidon.engines.structure.prepare import read_structure_atoms
 
     path = tmp_path / "structure.pdb"
     path.write_text("END\n")
@@ -266,7 +271,7 @@ def test_structure_metadata_failure_preserves_read_evidence(tmp_path, monkeypatc
 
 
 def test_pdb_reader_keeps_valid_atoms_and_reports_invalid_coordinates():
-    from myrmidon.engines.structure import parse_pdb_atoms
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
     atom = PdbAtom(record="ATOM", serial=1, name="CA", altloc="", resname="ALA",
                    chain="A", resseq=184, icode="A", element="C", x=1, y=2, z=3)
@@ -278,7 +283,7 @@ def test_pdb_reader_keeps_valid_atoms_and_reports_invalid_coordinates():
 
 
 def test_pdb_reader_does_not_silently_drop_invalid_identifiers():
-    from myrmidon.engines.structure import parse_pdb_atoms
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
     read = parse_pdb_atoms("ATOM    bad  CA  ALA A 184A      1.000   2.000   3.000")
     assert read.value[0] == []
@@ -286,7 +291,7 @@ def test_pdb_reader_does_not_silently_drop_invalid_identifiers():
 
 
 def test_numeric_fields_distinguish_absence_from_invalid_values():
-    from myrmidon.engines.structure import _number
+    from myrmidon.engines.structure.prepare import _number
 
     assert _number("", None).value is None
     assert not _number("", None).unread
@@ -298,7 +303,7 @@ def test_numeric_fields_distinguish_absence_from_invalid_values():
 
 
 def test_atom_count_distinguishes_empty_unread_and_unsupported(tmp_path):
-    from myrmidon.engines.structure import atom_count
+    from myrmidon.engines.structure.prepare import atom_count
 
     source = tmp_path / "system.gro"
     source.write_text("empty\n0\n1 1 1\n")
@@ -314,7 +319,7 @@ def test_atom_count_distinguishes_empty_unread_and_unsupported(tmp_path):
 
 
 def test_partial_pdb_has_no_asserted_atom_count(tmp_path):
-    from myrmidon.engines.structure import atom_count
+    from myrmidon.engines.structure.prepare import atom_count
 
     source = tmp_path / "system.pdb"
     source.write_text("ATOM    bad  CA  ALA A 184A      1.000   2.000   3.000")
@@ -324,10 +329,10 @@ def test_partial_pdb_has_no_asserted_atom_count(tmp_path):
 
 
 def test_a_components_ideal_coordinates_are_written_with_its_bonds(tmp_path):
-    from myrmidon.engines.structure import parse_pdb_atoms, write_component
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms, write_component
     from myrmidon.knowledge.databases import ccd_table
 
-    entry = (Path(__file__).parents[2] / "fixtures" / "ccd" / "IBP.cif").read_text()
+    entry = (Path(__file__).parents[3] / "fixtures" / "ccd" / "IBP.cif").read_text()
     table = ccd_table(entry)
     record = write_component(tmp_path, 'IBP', table)
     atoms, _, bonds = parse_pdb_atoms((tmp_path / record['file']).read_text()).value
@@ -344,10 +349,10 @@ def test_a_components_ideal_coordinates_are_written_with_its_bonds(tmp_path):
 def test_a_partly_missing_ideal_coordinate_table_cannot_write_a_component(tmp_path, missing):
     import gemmi
 
-    from myrmidon.engines.structure import write_component
+    from myrmidon.engines.structure.prepare import write_component
     from myrmidon.knowledge.databases import ccd_table
 
-    entry = (Path(__file__).parents[2] / "fixtures" / "ccd" / "IBP.cif").read_text()
+    entry = (Path(__file__).parents[3] / "fixtures" / "ccd" / "IBP.cif").read_text()
     block = gemmi.cif.read_string(entry).sole_block()
     block.find_values('_chem_comp_atom.pdbx_model_Cartn_x_ideal')[0] = missing
     table = ccd_table(block.as_string())
@@ -373,7 +378,7 @@ POCKET = [*POCKET_LIGAND,
 
 
 def test_pocket_contacts_lists_closest_polymer_heteroatoms_to_a_ligand():
-    from myrmidon.engines.structure import pocket_contacts
+    from myrmidon.engines.structure.prepare import pocket_contacts
 
     found = pocket_contacts(POCKET_LIGAND, POCKET)
     assert [(c["ligand_atom"], c["partner"], c["distance_a"]) for c in found] == [
@@ -381,7 +386,7 @@ def test_pocket_contacts_lists_closest_polymer_heteroatoms_to_a_ligand():
 
 
 def test_pocket_contacts_mark_partners_left_out_of_the_selection():
-    from myrmidon.engines.structure import pocket_contacts
+    from myrmidon.engines.structure.prepare import pocket_contacts
 
     found = pocket_contacts(POCKET_LIGAND, POCKET, kept={("A", 10, "")})
     assert [c["kept"] for c in found] == [True, True, False]

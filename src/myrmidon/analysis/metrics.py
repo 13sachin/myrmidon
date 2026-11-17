@@ -427,7 +427,7 @@ def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndar
     from MDAnalysis.lib import distances as libdist
 
     from myrmidon.core.artifacts import fresh_path
-    from myrmidon.engines.structure import load_residue_map
+    from myrmidon.engines.structure.prepare import load_residue_map
 
     map_read = load_residue_map(ctx.workspace.root if ctx.workspace else None)
     res_map = map_read.value

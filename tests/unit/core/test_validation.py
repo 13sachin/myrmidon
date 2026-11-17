@@ -117,7 +117,7 @@ def _choice_texts() -> list[str]:
     from myrmidon.core.mandate import derived_choice, proposal_lines
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.validation import NOBODY, ChoiceSettlement, ModelingChoice
-    from myrmidon.engines.structure import contact_facts
+    from myrmidon.engines.structure.prepare import contact_facts
     from myrmidon.knowledge.databases import candidate_states
 
     heavy = {"C1": "C", "N1": "N", "N2": "N"}
