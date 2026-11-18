@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.tools.system import BuildParams, ComponentIn
+from myrmidon.engines.structure.tools_system import BuildParams, ComponentIn
 
-FIXTURES = Path(__file__).parents[2] / "fixtures"
+FIXTURES = Path(__file__).parents[3] / "fixtures"
 GMX = FIXTURES / "gromacs"
 ACETONE = FIXTURES / "acetone"
 #: a force field's ions as its ions.itp names them

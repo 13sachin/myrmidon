@@ -9,8 +9,8 @@ from myrmidon.core.lineage import stage_runs
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
+from myrmidon.engines.inputs import system_file
 from myrmidon.engines.registry import DatasetRequest, fit_adapter
-from myrmidon.tools.inputsets import system_file
 
 
 class DatasetCollectParams(BaseModel):

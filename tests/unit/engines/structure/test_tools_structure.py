@@ -4,7 +4,7 @@ import pytest
 
 from myrmidon.core.tool import REGISTRY
 
-FIXTURES = Path(__file__).parents[2] / "fixtures"
+FIXTURES = Path(__file__).parents[3] / "fixtures"
 #: a deposited excerpt of 3HTB: three residues of chain A, nine atoms with a B location, the
 #: ligand JZ4, two phosphates, a buffer molecule, three crystal waters
 EXCERPT = (FIXTURES / "ligand" / "3htb_excerpt.pdb").read_text()
@@ -74,8 +74,8 @@ def test_gap_splitting_reaches_both_modelling_steps_with_default_atom_building(w
         observed.append(('missing_atoms', end_after))
         return polymer, {}
 
-    monkeypatch.setattr('myrmidon.tools.structure.apply_mutations', mutate)
-    monkeypatch.setattr('myrmidon.tools.structure.build_missing_atoms', build)
+    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.apply_mutations', mutate)
+    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.build_missing_atoms', build)
     sel = _select(ws_ctx, structure=_deposit(ws_ctx, 'REMARK 465     SER A   3\n' + EXCERPT),
                   chains=['A'], split_at_gaps=True, mutations=['A:THR21->ALA'])
     assert sel.ok
@@ -208,10 +208,11 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
     entry = {**ccd_table((FIXTURES / 'ccd' / 'IBP.cif').read_text()),
              'formula': 'C13 H18 O2', 'reference_charge': 0,
              'source': {'url': 'https://example.test/component.cif', 'sha256': 'abc'}}
-    monkeypatch.setattr('myrmidon.tools.structure.ccd_facts', lambda code: entry)
+    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.ccd_facts', lambda code: entry)
     # Isolate the writer/sidecar contract from the independent valence calculation.
     from types import SimpleNamespace
-    monkeypatch.setattr('myrmidon.tools.structure.adapter_with', lambda *args, **kw:
+    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.adapter_with',
+                        lambda *args, **kw:
                         SimpleNamespace(valence_form=lambda *args: Reading(None)))
     fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'ibp'})
     assert fetched.ok
@@ -231,7 +232,8 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
 
 
 def test_a_component_with_no_ideal_coordinates_is_refused(ws_ctx, monkeypatch):
-    monkeypatch.setattr('myrmidon.tools.structure.ccd_facts', lambda code: {'formula': 'C H4'})
+    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.ccd_facts',
+                        lambda code: {'formula': 'C H4'})
     fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'LIG'})
     assert not fetched.ok
     assert [f.id for f in fetched.findings] == ['COMPONENT_COORDINATES_ABSENT']
@@ -240,7 +242,7 @@ def test_a_component_with_no_ideal_coordinates_is_refused(ws_ctx, monkeypatch):
 
 @pytest.mark.parametrize('params', [{}, {'pdb_id': '1ABC', 'component': 'LIG'}])
 def test_fetch_requires_exactly_one_source(params):
-    from myrmidon.tools.structure import FetchPdbParams
+    from myrmidon.engines.structure.tools_structure import FetchPdbParams
 
     with pytest.raises(ValueError, match='exactly one'):
         FetchPdbParams(**params)
@@ -429,7 +431,8 @@ def test_a_selection_whose_two_computed_ways_gave_a_form_states_a_complete_choic
 
 def test_a_selection_with_no_engine_to_place_hydrogens_states_an_incomplete_choice(
         ws_ctx, monkeypatch):
-    monkeypatch.setattr("myrmidon.tools.structure.adapter_with", lambda name: None)
+    monkeypatch.setattr("myrmidon.engines.structure.tools_structure.adapter_with",
+                        lambda name: None)
     assert not _stated(_select(ws_ctx, chains=["A"], ligand="JZ4")).complete
 
 
@@ -444,7 +447,7 @@ def test_the_states_of_a_ligand_are_not_written_beside_its_file(ws_ctx):
 
 def test_ligand_read_findings_reach_the_selection_result():
     from myrmidon.engines.reading import Unread
-    from myrmidon.tools.structure import _ligand_findings
+    from myrmidon.engines.structure.tools_structure import _ligand_findings
 
     lig = {"label": "A:LIG1", "heavy_atoms": 1, "ccd_heavy_atoms": 1, "hydrogens": 1,
            "state": {"deposited": {"heavy_atoms": 1, "hydrogens": 1}},

@@ -13,12 +13,8 @@ from tests.conftest import (
     planted_complex,
     planted_system,
 )
-from tests.conftest import (
-    COMPLEX_LOCKS as LOCKS,
-)
-from tests.conftest import (
-    COMPLEX_STAGES as STAGES,
-)
+from tests.conftest import COMPLEX_LOCKS as LOCKS
+from tests.conftest import COMPLEX_STAGES as STAGES
 
 from myrmidon.analysis.selection import SelectionFinding, mandate_selection
 from myrmidon.core import mandate as mandates
@@ -459,13 +455,7 @@ def test_a_measurement_otherwise_than_the_deliverables_sharing_its_first_paramet
 def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, engine):
     """A multiplicity the selected electrons do not decide is not the default's: the mandate
     waits until a stage states it."""
-    from tests.conftest import (
-        GROMACS_FIXTURES,
-        QM_HAMILTONIAN,
-        REGION,
-        compiles,
-        prepqm_answers,
-    )
+    from tests.conftest import GROMACS_FIXTURES, QM_HAMILTONIAN, REGION, compiles, prepqm_answers
 
     stage = ws_ctx.workspace.stage("input")
     for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
@@ -814,7 +804,7 @@ def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp
     import yaml
 
     from myrmidon.knowledge.methods import MethodStore
-    from myrmidon.tools.mandate import MandateWriteParams, _method_evidence
+    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _method_evidence
 
     folder = tmp_path / "methods"
     folder.mkdir()
@@ -833,7 +823,7 @@ def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp
 
 
 def test_an_unchanged_automatic_method_proposal_survives_revision_once(ws_ctx):
-    from myrmidon.tools.mandate import MandateWriteParams, _method_evidence
+    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _method_evidence
 
     mandate = mandates.Mandate(question="q", system=mandates.System(hamiltonian="amber"))
     _method_evidence(ws_ctx, mandate, MandateWriteParams(), {})
@@ -853,7 +843,7 @@ def test_mandate_delivers_identifiable_method_sources_before_approval(study):
 
 
 def _deliverable_schema() -> str:
-    from myrmidon.tools.mandate import MandateWriteParams
+    from myrmidon.orchestration.tools_mandate import MandateWriteParams
 
     return MandateWriteParams.model_fields["deliverables"].description
 

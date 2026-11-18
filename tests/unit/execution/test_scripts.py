@@ -2,7 +2,7 @@ import re
 
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.scripts import ScriptCollection, git_state, script_observation
-from myrmidon.tools.scripts import ScriptRunParams
+from myrmidon.execution.tools_scripts import ScriptRunParams
 
 
 def test_a_script_no_repository_holds_has_no_commit(tmp_path):

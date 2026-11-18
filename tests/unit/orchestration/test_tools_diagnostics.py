@@ -1,6 +1,6 @@
 """tool_lookup names the tools the model is shown and those missing an engine."""
 
-from myrmidon.tools.diagnostics import ToolLookupParams, tool_lookup
+from myrmidon.orchestration.tools_diagnostics import ToolLookupParams, tool_lookup
 
 
 def test_tool_lookup_names_no_tool_the_profile_does_not_show(ctx):

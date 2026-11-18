@@ -371,7 +371,7 @@ def test_a_script_killed_at_the_session_limit_is_told_to_raise_its_walltime(ws_c
     from dataclasses import replace
     from subprocess import TimeoutExpired
 
-    from myrmidon.tools.scripts import ScriptRunParams, script_run
+    from myrmidon.execution.tools_scripts import ScriptRunParams, script_run
 
     def killed(engine, argv, cwd, stdin, env, timeout):
         raise TimeoutExpired(argv, timeout)

@@ -152,7 +152,7 @@ def test_absent_spin_review_is_unconfirmed_without_parse_failure(tmp_path):
 def test_scan_input_selection_retains_failed_trajectory_reads(ws_ctx, monkeypatch):
     from types import SimpleNamespace
 
-    from tests.unit.tools.test_snapshot import MINI_GRO, _write_trr
+    from tests.unit.analysis.test_tools_snapshot import MINI_GRO, _write_trr
 
     from myrmidon.core import lineage
     from myrmidon.engines.mimic.collect import stage_inputs

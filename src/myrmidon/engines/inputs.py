@@ -105,3 +105,10 @@ def stage_output(stage: Path, name: str) -> Path:
         raise MyrmidonError(f"output {name!r} would land on {stage.name}/{out.name}, which "
                             "exists; this tool writes into its own stage: name a new file")
     return out
+
+
+def system_file(ctx: ToolContext, mandate, kind: str, stage: str | None = None) -> str | None:
+    """The study's file of a system kind (``core.lineage.system_file``)."""
+    from myrmidon.core.lineage import system_file as study_file
+
+    return study_file(ctx.workspace, mandate, kind, stage)

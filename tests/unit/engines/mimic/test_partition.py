@@ -41,9 +41,9 @@ def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monk
 
     from tests.conftest import prepqm_answers
 
+    from myrmidon.analysis.tools_qm_region import QMRegionParams
     from myrmidon.core.manifest import Component, Manifest, TemplateAtom
     from myrmidon.engines.mimic import partition
-    from myrmidon.tools.qm_region import QMRegionParams
 
     manifest = Manifest(templates={"M": [
         TemplateAtom(name="A", resname="M", resnr=1, atom_type="c", element="N")]},

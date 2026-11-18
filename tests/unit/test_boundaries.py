@@ -13,8 +13,9 @@ TOOL_PLACES = {}
 #: where a file name of an engine's suffix still stands in engine-blind code: structure and
 #: coordinate files the shared readers and tools write or read by their format
 GRAMMAR_PLACES = {'analysis/metrics.py': 1, 'analysis/selection.py': 2,
-                  'analysis/trajectory.py': 3, 'tools/files.py': 2, 'tools/measure.py': 1,
-                  'tools/stage.py': 1, 'tools/structure.py': 1}
+                  'analysis/trajectory.py': 3, 'execution/tools_files.py': 2,
+                  'analysis/tools_measure.py': 1, 'execution/tools_stage.py': 1,
+                  'engines/structure/tools_structure.py': 1}
 
 
 def _strings(text, *, registry_calls=False):
@@ -45,7 +46,7 @@ def _engine_names():
 
 def _tool_names():
     names = set()
-    for path in (SRC / 'tools').rglob('*.py'):
+    for path in SRC.rglob('tools_*.py'):
         for node in ast.walk(ast.parse(path.read_text())):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                     and node.func.id == 'tool' and node.args
@@ -54,13 +55,18 @@ def _tool_names():
     return names
 
 
+def _blind_tool(relative, names):
+    """A tool module outside an engine's own package."""
+    return relative.name.startswith('tools_') and not (
+        relative.parts[0] == 'engines' and relative.parts[1] in names)
+
+
 def _engine_places():
     names = _engine_names()
     found = {}
     for path in sorted(SRC.rglob('*.py')):
         relative = path.relative_to(SRC)
-        if relative.parts[0] == 'engines' or (relative.parts[0] == 'tools'
-                                             and relative.parts[1] in names):
+        if relative.parts[0] == 'engines' and not _blind_tool(relative, names):
             continue
         count = sum(value in names for value in _strings(path.read_text()))
         if count:
@@ -72,7 +78,8 @@ def _tool_places():
     names = _tool_names()
     return {str(path.relative_to(SRC)): count
             for path in sorted((SRC / 'orchestration').rglob('*.py'))
-            if (count := sum(value in names for value in
+            if not path.name.startswith('tools_')
+            and (count := sum(value in names for value in
                              _strings(path.read_text(), registry_calls=True)))}
 
 
@@ -93,8 +100,7 @@ def _grammar_places():
     found = {}
     for path in sorted(SRC.rglob('*.py')):
         relative = path.relative_to(SRC)
-        if relative.parts[0] not in ('tools', 'observables', 'analysis') or (
-                relative.parts[0] == 'tools' and relative.parts[1] in names):
+        if not (_blind_tool(relative, names) or relative.parts[0] == 'analysis'):
             continue
         count = sum(value in terms or (' ' not in value
                                        and value.lower().endswith(tuple(suffixes)))
@@ -113,8 +119,8 @@ def test_no_engine_is_named_outside_its_owners():
 
 
 def test_no_engine_grammar_outside_the_engines():
-    """No engine's term label or file suffix in the engine-blind tools, the observables or
-    the analysis, beyond the places listed."""
+    """No engine's term label or file suffix in the engine-blind tools or the analysis,
+    beyond the places listed."""
     _assert_listed(_grammar_places(), GRAMMAR_PLACES)
 
 

@@ -238,7 +238,7 @@ def test_unread_frame_count_reaches_classical_scan_findings(ws_ctx):
 
 
 def test_classical_frame_count_reads_valid_trajectory(tmp_path):
-    from tests.unit.tools.test_snapshot import MINI_GRO, _write_trr
+    from tests.unit.analysis.test_tools_snapshot import MINI_GRO, _write_trr
 
     from myrmidon.engines.gromacs.run import _frames_in
 

@@ -48,7 +48,7 @@ def test_genion_given_neither_a_structure_nor_a_run_input_is_refused(solvated):
 
 
 def test_unread_density_is_not_reported_as_a_completed_solvation_check(ws_ctx):
-    from myrmidon.tools.gromacs.prep import SolvateParams, solvate_gate
+    from myrmidon.engines.gromacs.tools_prep import SolvateParams, solvate_gate
 
     path = ws_ctx.workspace.stage("input") / "box.gro"
     path.write_text("empty\n0\ninvalid\n")

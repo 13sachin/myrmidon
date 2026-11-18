@@ -205,7 +205,7 @@ def test_a_runs_ionic_temperature_is_what_the_next_stage_starts_from(ws_ctx):
 
 
 def test_a_stage_that_left_no_log_is_told_to_name_the_log(ws_ctx):
-    from myrmidon.tools.diagnose import RunDiagnoseParams, run_diagnose
+    from myrmidon.analysis.tools_diagnose import RunDiagnoseParams, run_diagnose
 
     obs = run_diagnose(ws_ctx, RunDiagnoseParams(stage="qmmm"))
     named = set(re.findall(r"\w+", obs.error.hint)) & set(RunDiagnoseParams.model_fields)

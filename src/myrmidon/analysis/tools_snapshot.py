@@ -15,8 +15,8 @@ from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
+from myrmidon.engines.inputs import system_file
 from myrmidon.engines.registry import adapters
-from myrmidon.tools.inputsets import system_file
 
 
 class SnapshotSelectParams(BaseModel):

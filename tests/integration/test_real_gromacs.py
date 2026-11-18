@@ -71,7 +71,7 @@ def test_a_solute_alone_is_built_in_the_force_field(real_ctx):
     """Component-only assembly produces a resolved system on the installed force field."""
     from myrmidon.engines.gromacs.build import build_system
     from myrmidon.engines.gromacs.complex import split_atomtypes
-    from myrmidon.tools.system import BuildParams, ComponentIn
+    from myrmidon.engines.structure.tools_system import BuildParams, ComponentIn
 
     call(real_ctx, 'study_create', name='solute-only', description='integration test')
     ws = real_ctx.workspace

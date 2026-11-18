@@ -188,7 +188,7 @@ def test_a_view_of_the_study_is_never_a_consumed_input(ws_ctx, view):
 
 
 def test_a_log_already_diagnosed_is_not_offered_again_after_a_look_at_its_directory(ws_ctx):
-    from myrmidon.tools.files import _parsers_for
+    from myrmidon.execution.tools_files import _parsers_for
 
     stage = ws_ctx.workspace.stage("qmmm")
     log = stage / "cpmd.out"

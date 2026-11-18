@@ -136,7 +136,7 @@ def test_the_sources_a_search_accepts_are_the_listed_ones(tmp_path, monkeypatch)
     from pydantic import ValidationError
 
     from myrmidon.knowledge import docs
-    from myrmidon.tools.knowledge import KnowledgeSearchParams
+    from myrmidon.knowledge.tools_knowledge import KnowledgeSearchParams
 
     monkeypatch.setattr(docs, "BUILTIN_DOCS", tmp_path)
     (tmp_path / "sources.yaml").write_text("new_manual:\n  follows_installed: false\n")

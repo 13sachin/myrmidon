@@ -51,7 +51,7 @@ TYPED = [("distance_nm=1.0384", "distance_nm", 1.0384), ("box_type=cubic", "box_
 @pytest.mark.parametrize("typed,key,value", TYPED)
 def test_a_typed_assignment_is_given_as_its_fields_type(typed, key, value):
     from myrmidon.cli_call import parse_assignments
-    from myrmidon.tools.gromacs.prep import EditconfParams
+    from myrmidon.engines.gromacs.tools_prep import EditconfParams
 
     assert parse_assignments([typed], EditconfParams, "gmx_editconf") == {key: value}
 

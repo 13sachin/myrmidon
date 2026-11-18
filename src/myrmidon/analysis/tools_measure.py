@@ -36,9 +36,8 @@ from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding
-from myrmidon.engines.inputs import resolve_in_ws
+from myrmidon.engines.inputs import resolve_in_ws, system_file
 from myrmidon.engines.registry import ObservableReader, adapter_with, observable_reader
-from myrmidon.tools.inputsets import system_file
 
 #: an Observable's field -> the call's own parameters it would contradict
 _STATED_TWICE = {"target": ("selection",), "reference_subsystem": ("selection2",),

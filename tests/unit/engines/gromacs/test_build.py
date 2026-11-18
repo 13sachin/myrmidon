@@ -152,7 +152,7 @@ def restored_ion_commands(ws_ctx, solvated, engine, monkeypatch):
     """Recorded quick-call outputs exercise command construction, not engine chemistry."""
     from myrmidon.core.manifest import Component, Manifest
     from myrmidon.engines.gromacs import build
-    from myrmidon.tools.system import BuildParams
+    from myrmidon.engines.structure.tools_system import BuildParams
 
     ws = ws_ctx.workspace
     ws.resolve(solvated["structure"]).write_bytes((GMX / "build_genion.gro").read_bytes())
@@ -259,7 +259,7 @@ def build_inputs(ws_ctx, engine):
 def test_every_engine_step_failure_carries_a_hint(ws_ctx, engine, build_inputs,
                                                  command, overrides, code):
     from myrmidon.engines.gromacs.build import build_system
-    from myrmidon.tools.system import BuildParams
+    from myrmidon.engines.structure.tools_system import BuildParams
 
     engine.answer('gromacs', command, returncode=1, stderr='Fatal error:\ninput rejected\n')
     result = build_system(ws_ctx, BuildParams(**{**build_inputs, **overrides}))
@@ -271,7 +271,7 @@ def _build_with_terminus(ws_ctx, engine, start):
     from dataclasses import replace
 
     from myrmidon.engines.gromacs.build import build_system
-    from myrmidon.tools.system import BuildParams
+    from myrmidon.engines.structure.tools_system import BuildParams
 
     recorded = GMX / 'pdb2gmx_choices'
     stage = ws_ctx.workspace.stage('input')
@@ -326,7 +326,7 @@ def test_a_terminus_the_engine_did_not_apply_is_stated(ws_ctx, engine):
 def test_a_failed_step_names_the_call_that_continues_from_the_completed_files(
         ws_ctx, engine, build_inputs):
     from myrmidon.engines.gromacs.build import build_system
-    from myrmidon.tools.system import BuildParams
+    from myrmidon.engines.structure.tools_system import BuildParams
 
     engine.answer('gromacs', 'grompp', returncode=1, stderr='Fatal error:\ninput rejected\n')
     result = build_system(ws_ctx, BuildParams(**build_inputs))
@@ -347,7 +347,7 @@ def test_a_failed_step_names_the_call_that_continues_from_the_completed_files(
 
 def test_a_concentration_of_zero_adds_no_salt(ws_ctx, engine, build_inputs):
     from myrmidon.engines.gromacs.build import build_system
-    from myrmidon.tools.system import BuildParams
+    from myrmidon.engines.structure.tools_system import BuildParams
 
     result = build_system(ws_ctx, BuildParams(**{**build_inputs, 'concentration_mol_l': 0}))
     assert result.ok
@@ -358,7 +358,7 @@ def test_a_concentration_of_zero_adds_no_salt(ws_ctx, engine, build_inputs):
 def test_solvation_without_a_water_definition_or_force_field_is_refused(
         ws_ctx, engine, build_inputs):
     from myrmidon.engines.gromacs.build import build_system
-    from myrmidon.tools.system import BuildParams
+    from myrmidon.engines.structure.tools_system import BuildParams
 
     top = ws_ctx.workspace.resolve(build_inputs['topology'])
     top.write_text(_moltype("LIG", 10) + "[ system ]\nx\n[ molecules ]\nLIG 1\n")
@@ -368,7 +368,7 @@ def test_solvation_without_a_water_definition_or_force_field_is_refused(
 
 def test_a_solute_alone_is_built_in_the_force_field(ws_ctx, engine, build_inputs, monkeypatch):
     from myrmidon.engines.gromacs import build
-    from myrmidon.tools.system import BuildParams, ComponentIn
+    from myrmidon.engines.structure.tools_system import BuildParams, ComponentIn
 
     # Manifest compilation has its own reader tests; this claim is component-only assembly.
     monkeypatch.setattr(build, 'system_manifest', lambda *a, **kw: None)
@@ -384,7 +384,7 @@ def test_a_solute_alone_is_built_in_the_force_field(ws_ctx, engine, build_inputs
 
 def test_component_build_reports_generated_includes(ws_ctx, engine, build_inputs, monkeypatch):
     from myrmidon.engines.gromacs import build
-    from myrmidon.tools.system import BuildParams, ComponentIn
+    from myrmidon.engines.structure.tools_system import BuildParams, ComponentIn
 
     monkeypatch.setattr(build, 'system_manifest', lambda *a, **kw: None)
     component = ComponentIn(structure=build_inputs['structure'], itp='01_input/acetone.itp')

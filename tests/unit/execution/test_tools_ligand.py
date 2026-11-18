@@ -75,7 +75,7 @@ NEUTRAL_BY_VALENCE = {"hydrogens": "add_by_valence", "net_charge": 0, **SAID}
 
 @pytest.mark.parametrize('keyword', ['x="AM1"', 'x=$(id)', 'x=`id`', 'x=1\ny=2', 'x=\\x'])
 def test_charge_keywords_cannot_escape_acpypes_quoted_argument(keyword):
-    from myrmidon.tools.ligand import LigandParams
+    from myrmidon.execution.tools_ligand import LigandParams
 
     with pytest.raises(ValueError, match='charge_keywords'):
         LigandParams(structure='ligand.pdb', net_charge=0, hydrogens='present',

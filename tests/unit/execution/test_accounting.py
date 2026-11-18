@@ -47,7 +47,7 @@ def test_the_budget_gate_names_cost_and_fit(request_, machine, backend, expected
 @pytest.mark.parametrize("cpmd_ranks,flagged", [(8, True), (3, False)])
 def test_a_coupled_run_asks_for_both_programs_ranks(ws_ctx, cpmd_ranks, flagged):
     from myrmidon.execution.gate import submission_gate
-    from myrmidon.tools.stage import StageRunParams
+    from myrmidon.orchestration.tools_stage_run import StageRunParams
 
     ws_ctx.config.compute.cores_per_node = 4
     ws_ctx.config.backend = "local"

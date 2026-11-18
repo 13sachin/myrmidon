@@ -2,10 +2,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from tests.conftest import (
-    REGION,
-    coupled_study,
-)
+from tests.conftest import REGION, coupled_study
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY

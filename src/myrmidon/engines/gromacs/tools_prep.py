@@ -15,12 +15,7 @@ from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.gromacs.build import gmx_error
-from myrmidon.engines.gromacs.common import (
-    read_gro_info,
-    run_gmx,
-    stage_topology,
-    tail,
-)
+from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topology, tail
 from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
     artifact,

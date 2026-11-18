@@ -14,10 +14,10 @@ from tests.conftest import (
 
 from myrmidon.analysis.registry import OBSERVABLES, offered
 from myrmidon.analysis.selection import index_selection
+from myrmidon.analysis.tools_measure import MeasureParams
 from myrmidon.core.mandate import pinned_selection
 from myrmidon.core.observable import Extracted
 from myrmidon.core.tool import REGISTRY
-from myrmidon.tools.measure import MeasureParams
 
 GMX = Path(__file__).parents[2] / "fixtures" / "gromacs"
 
@@ -199,15 +199,15 @@ FOUND_BY_STUB = Extracted(summary="read", value=1.0, frames=3)
 def every_extractor_stubbed(monkeypatch):
     """The trajectory extractor answering with one number, so the tool's own part of a
     measuring observation is what a test reads; readers are stubbed per call."""
-    from myrmidon.tools import measure
+    from myrmidon.analysis import tools_measure as measure
 
     monkeypatch.setattr(measure, "measure_trajectory", lambda ctx, params: FOUND_BY_STUB)
 
 
 def _measured_by_stub(name):
     from myrmidon.analysis.registry import reads_of
+    from myrmidon.analysis.tools_measure import observable_measure
     from myrmidon.engines.registry import ObservableReader
-    from myrmidon.tools.measure import observable_measure
 
     params = MeasureParams(
         property=name, structure="s", trajectory="t", energy_file="e", log_file="l",
@@ -231,7 +231,7 @@ def test_a_measurement_carries_the_digest_of_the_observable_it_is_of(every_extra
 
 
 def test_a_property_measured_over_no_file_is_told_which_to_name():
-    from myrmidon.tools.measure import observable_measure
+    from myrmidon.analysis.tools_measure import observable_measure
 
     obs = observable_measure(None, MeasureParams(property="potential_energy"))
     named = set(re.findall(r"\w+", obs.error.hint)) & set(MeasureParams.model_fields)
@@ -241,7 +241,12 @@ def test_a_property_measured_over_no_file_is_told_which_to_name():
 def test_unread_structure_count_is_exposed_on_measurement_refusal(ws_ctx):
     from types import SimpleNamespace
 
-    from myrmidon.tools.measure import MeasureParams, _held_to, _refused, observable_measure
+    from myrmidon.analysis.tools_measure import (
+        MeasureParams,
+        _held_to,
+        _refused,
+        observable_measure,
+    )
 
     path = ws_ctx.workspace.stage("input") / "broken.gro"
     path.write_text("structure\ninvalid\n")
@@ -257,7 +262,7 @@ def test_unread_structure_count_is_exposed_on_measurement_refusal(ws_ctx):
 
 def test_a_statistic_the_result_lacks_is_a_finding_on_an_adhoc_call(monkeypatch):
     """A radial distribution is a profile: its peak's height and position, no mean."""
-    from myrmidon.tools import measure
+    from myrmidon.analysis import tools_measure as measure
 
     monkeypatch.setattr(measure, "measure_trajectory", lambda ctx, params: Extracted(
         summary="read", profile={"peak_height": 2.0, "peak_position_a": 3.5}))

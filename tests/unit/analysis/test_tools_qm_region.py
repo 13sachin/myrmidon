@@ -134,7 +134,7 @@ def test_a_heavy_atom_left_at_lmax_s_is_said(acetone):
 @pytest.fixture
 def unresolved(selecting):
     """A region one of whose components resolves to no atoms of these files."""
-    from myrmidon.tools.qm_region import QMRegionParams, qm_region
+    from myrmidon.analysis.tools_qm_region import QMRegionParams, qm_region
 
     params = QMRegionParams(topology="01_prep/topol.top", coords="01_prep/conf.gro",
                             selections=["add resname is ACT"], padding_nm=0.4)
@@ -147,7 +147,7 @@ def test_a_component_that_resolves_to_no_atoms_fails_as_unresolved(unresolved):
 
 
 def test_an_unresolved_components_hint_names_a_parameter_of_the_call(unresolved):
-    from myrmidon.tools.qm_region import QMRegionParams
+    from myrmidon.analysis.tools_qm_region import QMRegionParams
 
     named = set(unresolved.error.hint.replace(",", " ").split())
     assert named & set(QMRegionParams.model_fields)
@@ -163,8 +163,8 @@ def test_a_skewed_periodic_box_is_refused_before_partition(selecting):
 def test_inline_qm_selection_is_sent_as_atom_ordinals(ws_ctx):
     from tests.conftest import planted_complex
 
+    from myrmidon.analysis.tools_qm_region import region_selections
     from myrmidon.core.manifest import SelectionDefinition
-    from myrmidon.tools.qm_region import region_selections
 
     files = planted_complex(ws_ctx)
     commands, errors, resolved = region_selections(ws_ctx, files["topology"],

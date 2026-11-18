@@ -26,11 +26,7 @@ from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.build import gmx_error
 from myrmidon.engines.gromacs.common import run_gmx, tail
-from myrmidon.engines.gromacs.index import (
-    ndx_groups,
-    rejected_ndx_commands,
-    resolve_repeated_names,
-)
+from myrmidon.engines.gromacs.index import ndx_groups, rejected_ndx_commands, resolve_repeated_names
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, molecule_of
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 

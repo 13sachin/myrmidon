@@ -19,7 +19,7 @@ from myrmidon.core.observation import (
 )
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.inputs import materialize_symlink, symlink_component
+from myrmidon.engines.inputs import materialize_symlink, symlink_component, system_file
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import rendered_files
 from myrmidon.knowledge.catalog import canonical
@@ -571,13 +571,6 @@ def _from_run_keys(template, store) -> set[str]:
 
     forms, _ = flattened(template, store)
     return {key for key, form in forms.items() if form.from_stage in FROM_RUN}
-
-
-def system_file(ctx: ToolContext, mandate, kind: str, stage: str | None = None) -> str | None:
-    """The study's file of a system kind (``core.lineage.system_file``)."""
-    from myrmidon.core.lineage import system_file as study_file
-
-    return study_file(ctx.workspace, mandate, kind, stage)
 
 
 def _starting_facts(ctx: ToolContext, mandate, stage, template) -> dict:

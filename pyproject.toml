@@ -154,7 +154,9 @@ ignore_imports = [
     "myrmidon.engines.facts -> myrmidon.engines.mimic.diagnostics",
     "myrmidon.engines.file_origin -> myrmidon.engines.gromacs.mdp",
     "myrmidon.engines.file_origin -> myrmidon.engines.mimic.cpmd_input",
-    "myrmidon.tools.gromacs -> myrmidon.engines.gromacs.**",
-    "myrmidon.tools.gromacs.** -> myrmidon.engines.gromacs.**",
+    "myrmidon.tools -> myrmidon.engines.gromacs.system",
+    "myrmidon.tools -> myrmidon.engines.gromacs.tools_prep",
+    "myrmidon.tools -> myrmidon.engines.gromacs.tools_index",
+    "myrmidon.tools -> myrmidon.engines.gromacs.tools_complex",
 ]
 allow_indirect_imports = true

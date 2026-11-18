@@ -7,10 +7,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import (
-    Observation,
-    failed,
-)
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.studies import (
     active_workspace,
     free_name,

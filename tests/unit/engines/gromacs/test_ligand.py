@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 
 from myrmidon.engines.gromacs.ligand import dictionary_electrons, parametrize_ligand
+from myrmidon.execution.tools_ligand import LigandParams
 from myrmidon.knowledge.databases import formula_counts
-from myrmidon.tools.ligand import LigandParams
 
 LIGAND = Path(__file__).parents[3] / "fixtures" / "ligand"
 #: what acpype 2023.10.27 wrote for the recorded ligand with Open Babel's hydrogens
