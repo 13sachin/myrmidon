@@ -9,10 +9,9 @@ from myrmidon.core.mandate import Mandate, Ramp, Stage
 from myrmidon.core.manifest import ResolvedSelection
 from myrmidon.engines.facts import system_facts
 from myrmidon.engines.mimic.diagnostics import seconds_per_step
-from myrmidon.execution.pace import booked_minutes, price_stage, qm_walltime
+from myrmidon.execution.pace import Pace, booked_minutes, price_stage, qm_walltime
 from myrmidon.execution.stage import (
     Frames,
-    Pace,
     Sampled,
     compile_mandate,
     compile_stage,
@@ -534,8 +533,7 @@ def test_a_coupled_stage_that_is_no_dynamics_states_no_frames_over_time(stage):
 
 def test_a_qm_step_is_not_priced_from_a_charge_calculations_pace():
     """A ligand's charge calculation of as many atoms is no measure of a coupled step."""
-    from myrmidon.execution.pace import measured_s_per_step
-    from myrmidon.execution.stage import Pace
+    from myrmidon.execution.pace import Pace, measured_s_per_step
 
     charges = Pace(engine="acpype", atoms=10, cores=1, s_per_step=40.0)
     assert measured_s_per_step([charges], 10, None, 1, engine="cpmd") == (None, 0.0)

@@ -1,6 +1,8 @@
-"""The documentation corpus: engine documentation, CLI tool reference, CPMD keywords and
-selection grammars the agent can query when it is not sure.
-Built by `scripts/build_docs_corpus.py`, read here.
+"""What the agent can read when it is not sure: the documentation corpus and its search, and
+the shipped skills.
+
+The corpus holds engine documentation, CLI tool reference, CPMD keywords and selection
+grammars, built by `scripts/build_docs_corpus.py` and read here.
 
 Every passage is a verbatim or catalog-derived excerpt with the page it came from, the
 section, the engine version it documents and the page's sha256, so a citation the agent
@@ -13,10 +15,8 @@ expansion: an exact hit on the option, keyword, or tool name asked about outrank
 and catalog aliases (`vdwtype` -> `vdw-type`, `nstxtcout` -> `nstxout-compressed`,
 `ANNEAL` -> `ANNEALING`) expand automatically.
 
-The shipped skills: their properties, how they are found, and the native
-loop's opening turn that offers them.
-
-A documentation query built from an engine version and a question.
+A query is built from an engine version and a question. The skills are read here too: their
+properties, how they are found, and the native loop's opening turn that offers them.
 """
 
 from __future__ import annotations

@@ -7,8 +7,7 @@ def test_a_jobs_pace_is_read_by_the_adapter_of_its_kind(tmp_path, monkeypatch):
     from myrmidon.engines import registry
     from myrmidon.execution import jobs
     from myrmidon.execution.backend import JobState
-    from myrmidon.execution.pace import study_paces
-    from myrmidon.execution.stage import Pace
+    from myrmidon.execution.pace import Pace, study_paces
 
     expected = Pace(engine="new_engine", atoms=12, s_per_step=2.5)
     record = SimpleNamespace(meta={"kind": "new_job"}, state=JobState.COMPLETED,

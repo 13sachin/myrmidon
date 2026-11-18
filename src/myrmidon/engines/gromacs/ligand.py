@@ -691,8 +691,7 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
 def record_charge_pace(ctx: ToolContext, n_atoms: int, seconds: float, run: Path) -> None:
     """How long a charge calculation of so many atoms took here, kept as the machine's pace:
     the next molecule's is priced from it."""
-    from myrmidon.execution.pace import record_pace
-    from myrmidon.execution.stage import Pace
+    from myrmidon.execution.pace import Pace, record_pace
 
     if n_atoms > 0 and seconds > 0:
         record_pace(ctx.config.studies_root, Pace(

@@ -566,7 +566,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
 
 
 def _from_run_keys(template, store) -> set[str]:
-    """The template's keys a render supplies from the run before (knowledge/stage.FROM_RUN)."""
+    """The template's keys a render supplies from the run before (knowledge/methods.FROM_RUN)."""
     from myrmidon.knowledge.methods import FROM_RUN, flattened
 
     forms, _ = flattened(template, store)

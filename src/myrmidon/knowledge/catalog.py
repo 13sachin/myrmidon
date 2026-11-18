@@ -1,20 +1,21 @@
-"""Every key GROMACS and CPMD read and the engine's own default for it.
+"""Where a value comes from: every key an engine reads and the engine's own default for it,
+the typed source of a value's authority, and the layered stores input sets and protocols
+are read from.
 
 A catalog is generated from the engine (scripts/build_key_catalog.py) and never edited.
 Which keys the harness reasons about is what its stage templates set
 (knowledge/methods.py `decided_keys`); every other key is the engine's default, and an input
 that sets one has stepped outside what the harness reasons about.
 
-Where a value's authority comes from: a typed source someone can follow.
+A ``Source`` is where a value's authority comes from: a typed source someone can follow.
 
-A layered YAML store: the shape input sets and protocols share.
-
-Three layers, read in order and merged by id — the package's own pack (``engine``), the
-machine's directory beside its config (``site``), and the project's (``project``); a later
-layer overrides an earlier one. Any layer may be absent. A file that does not claim a scope
-is claimed by the layer it sits in, and a file that does not parse names itself rather than
-vanishing. What differs between the two stores is only the model, the directory names and
-which fields a search weighs, so a subclass states those and nothing else.
+A layered YAML store is the shape input sets and protocols share. Three layers, read in
+order and merged by id — the package's own pack (``engine``), the machine's directory beside
+its config (``site``), and the project's (``project``); a later layer overrides an earlier
+one. Any layer may be absent. A file that does not claim a scope is claimed by the layer it
+sits in, and a file that does not parse names itself rather than vanishing. What differs
+between the two stores is only the model, the directory names and which fields a search
+weighs, so a subclass states those and nothing else.
 """
 
 from __future__ import annotations
