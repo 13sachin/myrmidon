@@ -111,8 +111,8 @@ def config_file(path: str):
 def agent_endpoint(endpoint: str) -> str | None:
     """The endpoint asked for, else the one used last (if still defined), else the only one
     defined; its key must be set now."""
-    from myrmidon.agent.session import default_endpoint, load_prefs
-    from myrmidon.endpoints import EndpointError, get_endpoint, load_endpoints
+    from myrmidon.server.agent.session import default_endpoint, load_prefs
+    from myrmidon.server.endpoints import EndpointError, get_endpoint, load_endpoints
 
     last = load_prefs().endpoint
     name = endpoint or (last if last in load_endpoints() else None) or default_endpoint()
@@ -224,7 +224,7 @@ def tool_context(workspace: str):
 
 def call_and_exit(tool: str, params: dict, workspace: str = "") -> None:
     """A named command that is one tool call: same registry, same rendering."""
-    from myrmidon.cli_call import render_observation
+    from myrmidon.cli.cli_call import render_observation
     from myrmidon.core.tool import REGISTRY
 
     obs = REGISTRY.call(tool, tool_context(workspace), params)

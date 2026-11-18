@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from myrmidon.agent.loop import AgentLoop, StopReason
+from myrmidon.server.agent.loop import AgentLoop, StopReason
 
 
 class FakeFunction:
@@ -93,7 +93,7 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
 def _events(episode):
     from pathlib import Path
 
-    from myrmidon.agent.transcript import Transcript
+    from myrmidon.server.agent.transcript import Transcript
 
     return Transcript(
         Path(episode.transcript_path).parent, episode_id=episode.episode_id
@@ -146,7 +146,7 @@ def test_an_old_tool_result_is_sent_in_brief(call, stubbed_now):
     a result cut at the size cap keeps them too."""
     import json
 
-    from myrmidon.agent.loop import brief, stubbed
+    from myrmidon.server.agent.loop import brief, stubbed
 
     whole = json.dumps({"ok": True, "summary": "Wrote nvt.mdp", "data": "x" * 9000})[:8000]
     messages = [{"role": "user", "content": "q"},

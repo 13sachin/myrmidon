@@ -443,7 +443,7 @@ def _never_make_the_checkout_a_project():
 @pytest.fixture(autouse=True)
 def _model_retries_without_waiting(monkeypatch):
     """A failing scripted model is retried as a real one would be, without the waits."""
-    monkeypatch.setattr("myrmidon.agent.loop.MODEL_RETRY_WAITS_S", (0.0, 0.0))
+    monkeypatch.setattr("myrmidon.server.agent.loop.MODEL_RETRY_WAITS_S", (0.0, 0.0))
 
 
 def _registry():

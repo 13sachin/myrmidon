@@ -9,7 +9,7 @@ answers in the shape the loop reads (``choices[0].message``, ``finish_reason``,
 replayed the same whatever answers it.
 
 No domain logic lives here: no tool is executed, nothing is validated, no number is
-judged. A named endpoint (``endpoints.py``) becomes PydanticAI's OpenAI-compatible
+judged. A named endpoint (``server/endpoints.py``) becomes PydanticAI's OpenAI-compatible
 provider; without one, the model string is PydanticAI's own (``anthropic:claude-sonnet-5-5``,
 ``openai:gpt-4o``; ``openai/gpt-4o`` is accepted).
 """
@@ -174,7 +174,7 @@ class PydanticCompletion:
             from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.openai import OpenAIProvider
 
-            from myrmidon.endpoints import served_model_id
+            from myrmidon.server.endpoints import served_model_id
 
             client = AsyncOpenAI(base_url=api_base, api_key=api_key, max_retries=CALL_RETRIES)
             self._built[key] = OpenAIChatModel(

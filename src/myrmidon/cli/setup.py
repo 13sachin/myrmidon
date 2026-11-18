@@ -239,7 +239,7 @@ def init(
     what init would write is printed instead."""
     from pathlib import Path
 
-    from myrmidon.bootstrap import discover_plan, init_config
+    from myrmidon.server.bootstrap import discover_plan, init_config
 
     if backend not in ("local", "slurm"):
         typer.echo("backend must be local or slurm")
@@ -281,7 +281,10 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
     import shutil
     from pathlib import Path
 
-    from myrmidon.bootstrap import (
+    from myrmidon.config import MyrmidonConfig
+    from myrmidon.errors import ConfigError
+    from myrmidon.execution.envscript import apply_env_script
+    from myrmidon.server.bootstrap import (
         config_path,
         default_account,
         discover_plan,
@@ -289,8 +292,7 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
         render_config,
         scratch_candidates,
     )
-    from myrmidon.config import MyrmidonConfig
-    from myrmidon.endpoints import (
+    from myrmidon.server.endpoints import (
         EndpointError,
         apply_secrets,
         endpoints_path,
@@ -299,8 +301,6 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
         secrets_path,
         write_endpoint,
     )
-    from myrmidon.errors import ConfigError
-    from myrmidon.execution.envscript import apply_env_script
     from myrmidon.server.launch import PREFERRED, wired_here
 
     def ask(prompt: str, default: str) -> str:
@@ -418,7 +418,7 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
     apply_secrets()
     import os
 
-    from myrmidon.endpoints import cached_models
+    from myrmidon.server.endpoints import cached_models
 
     for ep_name, ep in sorted(load_endpoints().items()):
         has_key = bool(os.environ.get(ep.key_env))

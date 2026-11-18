@@ -190,7 +190,7 @@ register(ClientDescriptor(
     state_env="PI_CODING_AGENT_DIR", state_dir=_pi_agent_dir,
     state_withheld=("auth.json", "models.json"),
     state_writes=("auth.json", "models-store.json"),
-    lock_dirs=(".pi",), loads=("clients/pi/extensions/myrmidon.ts",),
+    lock_dirs=(".pi",), loads=("server/clients/pi/extensions/myrmidon.ts",),
     # Pi compiles its extensions with jiti, which caches them under $TMPDIR
     confined_env={"JITI_FS_CACHE": "false"},
     next_hint=("Next: `myrmidon` here. The first time, trust the "

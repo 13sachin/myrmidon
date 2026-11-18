@@ -102,7 +102,7 @@ def plan_show(
 @protocol_app.command("list")
 def protocol_list() -> None:
     """Every input set this machine can see, with the layer it was found in."""
-    from myrmidon.cli_call import render_protocol_list
+    from myrmidon.cli.cli_call import render_protocol_list
     from myrmidon.core.tool import REGISTRY
 
     ctx = tool_context("")
@@ -117,7 +117,7 @@ def protocol_show(
 ) -> None:
     """One input set: every value, why it is that value, what it refuses to supply, and
     the sources behind it. Rendering it into a real file is `call inputset_apply`."""
-    from myrmidon.cli_call import render_protocol
+    from myrmidon.cli.cli_call import render_protocol
     from myrmidon.core.tool import REGISTRY
 
     ctx = tool_context("")

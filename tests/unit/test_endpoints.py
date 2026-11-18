@@ -7,7 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from myrmidon.cli import app
-from myrmidon.endpoints import EndpointError, load_endpoints
+from myrmidon.server.endpoints import EndpointError, load_endpoints
 
 KEY = "sk-test-0123456789-must-never-be-written"
 TOML = """
@@ -68,7 +68,7 @@ def test_the_endpoints_command_says_set_or_not_and_never_the_key(endpoints_file,
 
 
 def test_a_model_error_that_echoes_the_key_does_not_record_it(ctx, tmp_path):
-    from myrmidon.agent.loop import AgentLoop, StopReason
+    from myrmidon.server.agent.loop import AgentLoop, StopReason
 
     def failing(model, messages, tools, **kwargs):
         raise RuntimeError(f"401 Unauthorized: invalid key {kwargs['api_key']}")
@@ -86,8 +86,8 @@ def test_a_launch_reads_the_models_cache_and_never_the_network(endpoints_file, m
     make it wait on an endpoint that cannot be reached."""
     import json
 
-    from myrmidon import endpoints
-    from myrmidon.endpoints import MODELS_CACHE_NAME, cached_models
+    from myrmidon.server import endpoints
+    from myrmidon.server.endpoints import MODELS_CACHE_NAME, cached_models
 
     cache = endpoints_file.parent / MODELS_CACHE_NAME
     cache.write_text(json.dumps({"site-a": {"at": 0, "models": ["m-1"]}}))  # long stale
@@ -103,7 +103,7 @@ def test_a_launch_reads_the_models_cache_and_never_the_network(endpoints_file, m
 
 def test_an_endpoint_written_by_setup_keeps_the_others_context(endpoints_file):
     """`setup` rewrites endpoints.toml from what it holds: a context set by hand survives."""
-    from myrmidon.endpoints import write_endpoint
+    from myrmidon.server.endpoints import write_endpoint
 
     assert write_endpoint("site-c", "https://site-c.example/v1", "SITE_C_KEY",
                           endpoints_file) == "updated"

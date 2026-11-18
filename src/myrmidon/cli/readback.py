@@ -155,13 +155,8 @@ def call(
     import getpass
     import json as _json
 
+    from myrmidon.cli.cli_call import UsageError, parse_assignments, render_observation, tool_help
     from myrmidon.cli.loop import inside_agent
-    from myrmidon.cli_call import (
-        UsageError,
-        parse_assignments,
-        render_observation,
-        tool_help,
-    )
     from myrmidon.core.tool import REGISTRY
     from myrmidon.errors import UnknownToolError
     from myrmidon.server.mcp_server import build_context

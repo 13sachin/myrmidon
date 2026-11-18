@@ -102,7 +102,7 @@ def agent_run(
     Every call goes through the same registry a person types at, so the gates and the
     ledger apply unchanged — and `myrmidon watch` shows what it is doing.
     """
-    from myrmidon.agent.session import build_loop, run_transcripts
+    from myrmidon.server.agent.session import build_loop, run_transcripts
 
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
@@ -129,7 +129,7 @@ def agent_run(
 def run_exit_code(episode) -> int:
     """What `myrmidon run` exits with, so a script can tell an answer from a run that
     stopped short, and both from a model that could not be reached."""
-    from myrmidon.agent.loop import StopReason
+    from myrmidon.server.agent.loop import StopReason
 
     if episode.stop_reason == StopReason.MODEL_ERROR:
         return 3
@@ -139,7 +139,7 @@ def run_exit_code(episode) -> int:
 def agent_model(model: str, endpoint: str | None, remember: bool = True) -> str:
     """The model asked for, else the one used last on this endpoint. Remembered for next
     time unless ``remember`` is False (a tick's wake chooses nothing for the user)."""
-    from myrmidon.agent.session import load_prefs, save_prefs
+    from myrmidon.server.agent.session import load_prefs, save_prefs
 
     prefs = load_prefs()
     chosen = model or (prefs.model if prefs.endpoint == endpoint else None)
@@ -165,7 +165,7 @@ def endpoints_cmd(
     each one's key variable is set in this shell. Never prints a key."""
     import os
 
-    from myrmidon.endpoints import EndpointError, endpoints_path, load_endpoints
+    from myrmidon.server.endpoints import EndpointError, endpoints_path, load_endpoints
 
     path = endpoints_path()
     try:
@@ -176,7 +176,7 @@ def endpoints_cmd(
     if as_json:
         import json
 
-        from myrmidon.endpoints import apply_secrets, cached_models, secrets_path
+        from myrmidon.server.endpoints import apply_secrets, cached_models, secrets_path
 
         apply_secrets()  # this process only: the models list needs the key
         typer.echo(json.dumps({

@@ -5,10 +5,10 @@ import json
 import re
 from pathlib import Path
 
-from myrmidon.agent.transcript import TRANSCRIPT_FORMAT
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.workspace import FORMAT, META_FILENAME, Workspace
+from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = (ROOT / "docs" / "FORMATS.md").read_text()
@@ -82,9 +82,9 @@ def test_the_manifest_fields_are_the_ones_written(tmp_path):
 def test_a_run_writes_only_documented_fields(ws_ctx, tmp_path):
     """A run through every common event, and one ended by a model error: each record's keys
     are the ones its event documents."""
-    from tests.unit.agent.test_transcript import Recorder, reply
+    from tests.unit.server.agent.test_transcript import Recorder, reply
 
-    from myrmidon.agent.session import build_loop
+    from myrmidon.server.agent.session import build_loop
 
     first = Recorder([None, reply("Looking.", calls=[
         ("doctor", "{}"), ("doctor", "{bad"), ("nope", "{}")]),

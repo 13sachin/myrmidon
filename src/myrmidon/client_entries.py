@@ -1,7 +1,7 @@
 """Which agent clients on this machine point at a myrmidon MCP server.
 
 The code a client runs beside the person (Pi's extension, Hermes's plugins) lives under
-`clients/` and is never imported here: it runs in the client's own interpreter.
+`server/clients/` and is never imported here: it runs in the client's own interpreter.
 
 Read-only inspection for ``doctor``: every client in ``client_registry.REGISTRY``, at
 every scope it has (user config, project config), read by its config format. For every

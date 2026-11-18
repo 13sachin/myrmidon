@@ -87,7 +87,7 @@ def endpoints_path() -> Path:
     env = os.environ.get("MYRMIDON_ENDPOINTS")
     if env:
         return Path(env).expanduser()
-    from myrmidon.bootstrap import config_path
+    from myrmidon.server.bootstrap import config_path
 
     return config_path().parent / ENDPOINTS_NAME
 
@@ -132,7 +132,7 @@ def served_model_id(model: str) -> str:
 
 def secrets_path() -> Path:
     """The secrets file beside the machine config: `export NAME=value` per line, chmod 600."""
-    from myrmidon.bootstrap import SECRETS_NAME, config_path
+    from myrmidon.server.bootstrap import SECRETS_NAME, config_path
 
     return config_path().parent / SECRETS_NAME
 
@@ -201,7 +201,7 @@ def ensure_secret_line(key_env: str, path: Path | None = None) -> str:
     import re
     import stat
 
-    from myrmidon.bootstrap import SECRETS_TEMPLATE
+    from myrmidon.server.bootstrap import SECRETS_TEMPLATE
 
     path = path or secrets_path()
     created = not path.is_file()

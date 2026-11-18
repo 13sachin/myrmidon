@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from myrmidon.agent.loop import AgentLoop
-from myrmidon.agent.pydantic_adapter import _Function, _Message, _ToolCall
-from myrmidon.agent.transcript import TraceError, model_calls
+from myrmidon.server.agent.loop import AgentLoop
+from myrmidon.server.agent.pydantic_adapter import _Function, _Message, _ToolCall
+from myrmidon.server.agent.transcript import TraceError, model_calls
 
 
 class Recorder:

@@ -11,7 +11,7 @@ from myrmidon.core.workspace import Workspace
 
 ACTIVE_POINTER = ".active"  # under studies_root: path of the last opened workspace
 SCRATCH_DIRNAME = "_scratch"  # under studies_root: disposable test/smoke/debug runs
-SESSIONS_DIRNAME = ".sessions"  # under studies_root: native agent sessions (agent/session.py)
+SESSIONS_DIRNAME = ".sessions"  # under studies_root: native agent sessions (server/agent/)
 
 
 def workspace_strays(studies_root: Path) -> list[str]:

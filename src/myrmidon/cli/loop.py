@@ -161,8 +161,8 @@ def _agent_wake(ctx, model: str, endpoint: str):
     the agent tells the researcher instead."""
     if not model and not endpoint:
         return None
-    from myrmidon.agent.session import build_loop
     from myrmidon.orchestration.continuation import WakeResult
+    from myrmidon.server.agent.session import build_loop
 
     chosen = agent_endpoint(endpoint)
     name = agent_model(model, chosen, remember=False)

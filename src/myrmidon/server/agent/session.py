@@ -8,8 +8,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from myrmidon.agent.loop import AgentLoop
 from myrmidon.core.studies import SESSIONS_DIRNAME as SESSIONS_DIR
+from myrmidon.server.agent.loop import AgentLoop
 
 
 def sessions_root(studies_root: Path) -> Path:
@@ -39,12 +39,12 @@ def build_loop(ctx, model: str, endpoint=None, registry=None, completion_fn=None
     connection = name = None
     if endpoint:
         if isinstance(endpoint, str):
-            from myrmidon.endpoints import get_endpoint
+            from myrmidon.server.endpoints import get_endpoint
 
             endpoint = get_endpoint(endpoint)
         connection, name = endpoint.call_kwargs(), endpoint.name
     if completion_fn is None:
-        from myrmidon.agent.pydantic_adapter import CALL_TIMEOUT_S, PydanticCompletion
+        from myrmidon.server.agent.pydantic_adapter import CALL_TIMEOUT_S, PydanticCompletion
 
         completion_fn = PydanticCompletion(call_timeout_s=call_timeout_s or CALL_TIMEOUT_S)
     if "opening" not in loop_kwargs and (registry or REGISTRY) is REGISTRY:
@@ -59,7 +59,7 @@ def build_loop(ctx, model: str, endpoint=None, registry=None, completion_fn=None
 
 def default_endpoint() -> str | None:
     """The only endpoint defined, when there is exactly one."""
-    from myrmidon.endpoints import load_endpoints
+    from myrmidon.server.endpoints import load_endpoints
 
     endpoints = load_endpoints()
     return next(iter(endpoints)) if len(endpoints) == 1 else None
@@ -79,7 +79,7 @@ class AgentPrefs(BaseModel):
 
 
 def prefs_path() -> Path:
-    from myrmidon.bootstrap import config_path
+    from myrmidon.server.bootstrap import config_path
 
     return config_path().parent / PREFS_NAME
 

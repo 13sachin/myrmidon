@@ -14,11 +14,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.agent.prompts import default_system_prompt
-from myrmidon.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
 from myrmidon.core.observation import model_view
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
 from myrmidon.core.tool_profiles import exposed
+from myrmidon.server.agent.prompts import default_system_prompt
+from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
 
 _MAX_TOOL_RESULT_CHARS = 8000
 #: tool results this many model calls old are sent as their outcome and summary line: the
@@ -108,7 +108,7 @@ class Episode(BaseModel):
     error: str | None = None  # model/transport failure text (never graded as an answer)
     # the sampling parameters every model call carried (empty: provider defaults)
     sampling: dict = Field(default_factory=dict)
-    # the named endpoint that served it (endpoints.py); None: the provider's own server
+    # the named endpoint that served it (server/endpoints.py); None: the provider's own server
     endpoint: str | None = None
     # False when the driver reports no usage (Cursor): the totals are unknown, not zero
     tokens_known: bool = True
@@ -190,7 +190,7 @@ class AgentLoop:
         self.wall_clock_s = wall_clock_s
         self.transcript_dir = transcript_dir
         if completion_fn is None:
-            from myrmidon.agent.pydantic_adapter import PydanticCompletion
+            from myrmidon.server.agent.pydantic_adapter import PydanticCompletion
 
             completion_fn = PydanticCompletion()
         self.completion_fn = completion_fn

@@ -114,8 +114,8 @@ root_package = "myrmidon"
 name = "One import order"
 type = "layers"
 layers = [
-    "myrmidon.__main__ : myrmidon.cli : myrmidon.cli_call",
-    "myrmidon.server : myrmidon.agent : myrmidon.endpoints : myrmidon.bootstrap",
+    "myrmidon.__main__ : myrmidon.cli",
+    "myrmidon.server",
     "myrmidon.tools",
     "myrmidon.orchestration",
     "myrmidon.engines.gromacs : myrmidon.engines.mimic",
@@ -141,8 +141,7 @@ ignore_imports = [
 name = "Nothing outside an engine imports it"
 type = "forbidden"
 source_modules = [
-    "myrmidon.__main__", "myrmidon.cli", "myrmidon.cli_call", "myrmidon.server",
-    "myrmidon.agent", "myrmidon.endpoints", "myrmidon.bootstrap", "myrmidon.tools",
+    "myrmidon.__main__", "myrmidon.cli", "myrmidon.server", "myrmidon.tools",
     "myrmidon.orchestration", "myrmidon.execution", "myrmidon.analysis",
     "myrmidon.knowledge", "myrmidon.core",
     "myrmidon.engines.structure", "myrmidon.engines.facts", "myrmidon.engines.file_origin",

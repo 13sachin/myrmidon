@@ -45,9 +45,9 @@ def test_a_missing_config_file_is_an_error_not_the_defaults(tmp_path):
 
 def _scripted_run(monkeypatch, tmp_path, args, *replies):
     """`myrmidon run` with a scripted model, a config file and a fresh HOME."""
-    from tests.unit.agent.test_loop import FakeMessage, scripted
+    from tests.unit.server.agent.test_loop import FakeMessage, scripted
 
-    from myrmidon.agent import pydantic_adapter
+    from myrmidon.server.agent import pydantic_adapter
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("MYRMIDON_CONFIG", raising=False)
@@ -74,7 +74,7 @@ def test_run_writes_its_transcript_into_the_study(monkeypatch, tmp_path):
 
 
 def test_run_exits_by_how_it_ended(monkeypatch, tmp_path):
-    from tests.unit.agent.test_loop import FakeMessage, FakeToolCall
+    from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall
 
     def unreachable(**kw):
         raise ConnectionError("endpoint down")

@@ -25,7 +25,7 @@ def main(
     if ctx.invoked_subcommand is None:
         import sys
 
-        from myrmidon.bootstrap import config_path
+        from myrmidon.server.bootstrap import config_path
 
         if not config_path().is_file():
             if not sys.stdin.isatty():

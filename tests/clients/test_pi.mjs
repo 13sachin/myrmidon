@@ -41,7 +41,7 @@ async function setup(t) {
     return { ok: true, status: 0, stdout: request.argv.includes("open") ? state : "{}", stderr: "" };
   };
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const { default: register } = await import("../../src/myrmidon/clients/pi/extensions/myrmidon.ts");
+  const { default: register } = await import("../../src/myrmidon/server/clients/pi/extensions/myrmidon.ts");
   const hooks = new Map();
   const sessionEntries = [];
   const load = () => register({

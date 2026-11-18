@@ -291,7 +291,7 @@ again with `trace` and then `resumed`.
 ### The model's requests
 
 Every request to the model is recorded verbatim. `model_calls()` in
-`myrmidon.agent.transcript` rebuilds each one — the full message list, the tools, the
+`myrmidon.server.agent.transcript` rebuilds each one — the full message list, the tools, the
 settings — by concatenating `append`s and resolving schema hashes, and refuses a trace that
 does not add up.
 

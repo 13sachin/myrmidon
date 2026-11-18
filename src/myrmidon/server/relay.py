@@ -261,7 +261,7 @@ def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
 
 def main() -> int:
     """Read the settings, load the endpoints and their keys, listen, say where, serve."""
-    from myrmidon.endpoints import cached_models, load_endpoints, load_secrets
+    from myrmidon.server.endpoints import cached_models, load_endpoints, load_secrets
 
     settings = json.loads(sys.stdin.readline())
     parent = int(settings.get("parent") or os.getppid())

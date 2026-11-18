@@ -128,7 +128,7 @@ def test_no_finding_or_error_in_the_source_names_a_tool_the_model_is_not_shown(h
     named = []
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(SRC).as_posix()
-        if rel.startswith("cli/") or rel == "cli_call.py":
+        if rel.startswith("cli/"):
             continue
         for literal in _message_literals(ast.parse(path.read_text())):
             named += [f"{rel}:{literal.lineno} {m}" for m in hidden.findall(literal.value)]

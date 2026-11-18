@@ -18,7 +18,7 @@ from myrmidon.server import install
 
 
 def test_pi_server_entry_supplies_its_measured_transport_limit():
-    from myrmidon.clients.hermes._harness import cli
+    from myrmidon.server.clients.hermes._harness import cli
 
     entry = install.client_entry(client('pi'))
     args = entry['args']
@@ -73,7 +73,7 @@ LINES = [
 
 @pytest.mark.parametrize("args,command,expected", LINES)
 def test_a_view_runs_the_servers_own_program(args, command, expected):
-    from myrmidon.clients.hermes._harness import cli  # importable now that nothing shadows it
+    from myrmidon.server.clients.hermes._harness import cli
 
     assert cli({"command": "/env/bin/x", "args": args}, command) == ["/env/bin/x", *expected]
 
@@ -288,7 +288,7 @@ def test_hermes_resume_reference_is_retrievable_through_the_study_reader(
         hermes_home, monkeypatch, ws_ctx):
     from tests.unit.orchestration.test_position import _built_system
 
-    from myrmidon.cli_call import render_observation
+    from myrmidon.cli.cli_call import render_observation
     from myrmidon.core.tool import REGISTRY
 
     event = _built_system(ws_ctx.workspace)

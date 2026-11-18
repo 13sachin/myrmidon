@@ -269,7 +269,7 @@ def show(client: str, name: str = SERVER_NAME) -> str:
 # -- init-project: project-scoped server entry + the guidance block ---------------------------
 
 #: The client's own frame. The rules themselves are shared with the native loop, which
-#: states a different one — see `agent/prompts.LOOP_PREAMBLE`.
+#: states a different one — see `server/agent/prompts.LOOP_PREAMBLE`.
 CLIENT_PREAMBLE = (
     "This project uses the myrmidon MCP server, and a person is at the keyboard: put the "
     "researcher's decisions to them with their numbers; the mandate is theirs to "
@@ -522,7 +522,7 @@ def hermes_clients_dir() -> Path:
     """The harness's Hermes plugins, shipped inside this install: the session plugin (the
     approval gate, the study look and the study views, running beside the person in
     Hermes's process) and the provider plugin (the endpoints myrmidon names)."""
-    return Path(__file__).resolve().parents[1] / "clients" / "hermes"
+    return Path(__file__).resolve().parent / "clients" / "hermes"
 
 
 def _server_json() -> bytes:
@@ -535,7 +535,7 @@ def _endpoints_json() -> bytes:
     their keys live in. Holds no key itself. The models come from the listing cache alone
     (`myrmidon endpoints --json` fills it): this runs at every launch, and neither a launch
     nor a Hermes start waits on the network."""
-    from myrmidon.endpoints import cached_models, load_endpoints, secrets_path
+    from myrmidon.server.endpoints import cached_models, load_endpoints, secrets_path
 
     try:
         endpoints = list(load_endpoints().values())

@@ -218,7 +218,7 @@ PORT_ENV, TOKEN_ENV = "MYRMIDON_SERVER_PORT", "MYRMIDON_SERVER_TOKEN"
 def endpoint_keys() -> dict[str, str]:
     """The model endpoints' keys, taken out of this process's environment so that neither the
     server, its scripts, nor the client inherit them; the relay alone is handed them."""
-    from myrmidon.endpoints import load_endpoints
+    from myrmidon.server.endpoints import load_endpoints
 
     try:
         names = {ep.key_env for ep in load_endpoints().values()}
@@ -418,7 +418,7 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     (state / "sessions").mkdir(parents=True, exist_ok=True)
     listed = (tuple(Path(p).expanduser().resolve() for p in config.sandbox.read),
               tuple(Path(p).expanduser().resolve() for p in config.sandbox.write))
-    from myrmidon.endpoints import secrets_path
+    from myrmidon.server.endpoints import secrets_path
 
     kept = protected(secrets_path())
     for granted in (cwd, root, *listed[0], *listed[1]):

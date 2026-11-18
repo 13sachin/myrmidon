@@ -124,7 +124,7 @@ def test_resume_rechecks_prepared_files_instead_of_reading_status(ws_ctx):
 def test_resume_cli_context_keeps_position_freshness_and_evidence(ws_ctx):
     from tests.unit.orchestration.test_position import _built_system
 
-    from myrmidon.cli_call import render_observation
+    from myrmidon.cli.cli_call import render_observation
 
     event = _built_system(ws_ctx.workspace)
     opened = REGISTRY.call('study_open', ws_ctx, {})
