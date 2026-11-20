@@ -30,6 +30,7 @@ from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import EngineAdapter, InputCheck, ObservableReader
 from myrmidon.engines.structure import protonation
 from myrmidon.execution.collect import collector, progress
+from myrmidon.knowledge.catalog import canonical
 
 collector("gromacs")(collect_run)
 progress("gromacs")(mdrun_progress)
@@ -101,6 +102,8 @@ ADAPTER = EngineAdapter(
     write_restraints=restraints.write_restraints,
     renders={"mdp": ("mdp", ".mdp")},
     render=lambda values, origin, header: mdp.render_mdp(values, origin, header),
+    read_values=mdp.parse_mdp_file,
+    key_form=canonical,
     reads_key=lambda key: not key.startswith("&"),
     compile_run_input=run.compile_stage_run_input,
     is_log_text=parse.is_gromacs_text,

@@ -193,6 +193,10 @@ class EngineAdapter:
     renders: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     #: (values, origin of each, header lines) -> the file's text
     render: Callable[[dict, dict, list[str]], str] | None = None
+    #: a file it renders -> its values, keyed as the input set keys them
+    read_values: Callable[[Path], dict[str, str]] | None = None
+    #: a key as written -> the key as the engine reads it
+    key_form: Callable[[str], str] | None = None
     #: a stage's values -> its file, where the engine adds to them what the system holds
     stage_text: Callable[[StageRender], StageText] | None = None
     #: an engine key as a caller spells it -> whether this engine reads it
@@ -337,6 +341,13 @@ def rendered_files() -> dict[str, tuple[str, str]]:
 def adapter_rendering(renders: str) -> EngineAdapter | None:
     """The adapter that renders this kind of input file; None for a kind none renders."""
     return next((a for a in adapters() if renders in a.renders), None)
+
+
+def renderer_of(path: Path) -> str | None:
+    """The renderer whose files carry this file's suffix; None for a suffix no engine
+    renders."""
+    return next((name for a in adapters() for name, (_, suffix) in a.renders.items()
+                 if suffix == path.suffix), None)
 
 
 def adapter_running(engines: list[str]) -> EngineAdapter | None:

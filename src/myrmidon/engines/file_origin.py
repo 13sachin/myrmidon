@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.sourcing import ParameterSource, parameter_source
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import adapter_rendering, renderer_of
 
 UNCHANGED, CHANGED, ADDED, REMOVED = (
     "unchanged", "changed", "added", "removed"
@@ -110,19 +111,23 @@ def _same(a, b) -> bool:
         return False
 
 
-def _current_values(root: Path, relpath: str, renders: str | None) -> dict[str, str] | None:
-    """The file as it is now, keyed the way the input set keys it."""
-    path = root / relpath
-    if not path.is_file():
-        return None
-    kind = renders or ("cpmd_inp" if path.suffix == ".inp" else "mdp")
-    if kind == "mdp":
-        from myrmidon.engines.gromacs.mdp import parse_mdp_file
+def _kind(record: dict | None, path: Path) -> str | None:
+    """The renderer of a file: the one its sidecar records, else the one whose suffix the
+    file carries."""
+    return (record or {}).get("renders") or renderer_of(path)
 
-        return parse_mdp_file(path)
-    if kind == "cpmd_inp":
-        return cpmd_values(path.read_text())
-    return None
+
+def _current_values(root: Path, relpath: str, renders: str | None) -> dict[str, str] | None:
+    """The file as it is now, keyed the way the input set keys it, read back by the engine
+    that renders it; None when the file is absent or no engine renders it and reads it
+    back."""
+    path = root / relpath
+    if not path.is_file() or renders is None:
+        return None
+    engine = adapter_rendering(renders)
+    if engine is None or engine.read_values is None:
+        return None
+    return engine.read_values(path)
 
 
 def rewrite_for_run(source: Path, target: Path, text: str, by: str = "harness") -> Path:
@@ -133,7 +138,7 @@ def rewrite_for_run(source: Path, target: Path, text: str, by: str = "harness") 
     ``target`` may be ``source`` itself. Returns ``target``."""
     side = source.with_name(source.name + ".myrmidon.json")
     record = json.loads(side.read_text()) if side.is_file() else None
-    kind = (record or {}).get("renders") or ("cpmd_inp" if source.suffix == ".inp" else "mdp")
+    kind = _kind(record, source)
     before = _current_values(source.parent, source.name, kind) or {}
     target.write_text(text)
     if record is None:
@@ -153,43 +158,11 @@ def rewrite_for_run(source: Path, target: Path, text: str, by: str = "harness") 
     return target
 
 
-def cpmd_values(text: str) -> dict[str, str]:
-    """A CPMD input back as ``&SECTION/KEYWORD -> value`` — the inverse of the render.
-
-    CPMD carries a keyword's argument either on the keyword line or on the line after
-    it, and only the writer knows which; an indented line following a keyword is taken
-    as that keyword's value, which is how ``sections_from_values`` writes them.
-    """
-    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-
-    values: dict[str, str] = {}
-    for section, lines in parse_cpmd(text).items():
-        if section == "INFO":  # provenance the renderer wrote, not a parameter
-            continue
-        pending: str | None = None
-        for raw in lines:
-            line = raw.strip()
-            if not line:
-                continue
-            if pending is not None and not line[0].isalpha():
-                values[f"&{section}/{pending}"] = line
-                pending = None
-                continue
-            if pending is not None:
-                values[f"&{section}/{pending}"] = "True"
-            pending = line
-        if pending is not None:
-            values[f"&{section}/{pending}"] = "True"
-    return values
-
-
 def _normalize(key: str, kind: str) -> str:
-    """The key as the engine reads it. GROMACS treats '-' and '_' alike and ignores
-    case, so `DispCorr` and `dispcorr` are one parameter, not an addition and a
-    removal; CPMD keywords are case-insensitive and whitespace-separated."""
-    if kind == "mdp":
-        return key.strip().lower().replace("-", "_")
-    return " ".join(key.upper().split())
+    """The key as the engine that renders ``kind`` reads it, so two spellings of one
+    parameter (``DispCorr`` and ``dispcorr`` to GROMACS) are not an addition and a
+    removal."""
+    return adapter_rendering(kind).key_form(key)
 
 
 def _spec_of(ctx, protocol_id: str, key: str):
@@ -231,7 +204,7 @@ def file_origin(ctx, relpath: str) -> FileOrigin:
     written = data.get("values") or {}
     origins = data.get("origin") or {}
     protocol_id = data.get("inputset")
-    kind = data.get("renders") or ("cpmd_inp" if Path(relpath).suffix == ".inp" else "mdp")
+    kind = _kind(data, Path(relpath))
     current = _current_values(root, relpath, kind)
     if current is None:
         origin.detail += " — the file itself is gone"

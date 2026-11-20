@@ -115,6 +115,39 @@ def render_cpmd(sections: dict[str, list[str]]) -> str:
     return "\n".join(out)
 
 
+def cpmd_values(text: str) -> dict[str, str]:
+    """A CPMD input back as ``&SECTION/KEYWORD -> value`` — the inverse of the render.
+
+    CPMD carries a keyword's argument either on the keyword line or on the line after
+    it, and only the writer knows which; an indented line following a keyword is taken
+    as that keyword's value, which is how ``sections_from_values`` writes them.
+    """
+    values: dict[str, str] = {}
+    for section, lines in parse_cpmd(text).items():
+        if section == "INFO":  # provenance the renderer wrote, not a parameter
+            continue
+        pending: str | None = None
+        for raw in lines:
+            line = raw.strip()
+            if not line:
+                continue
+            if pending is not None and not line[0].isalpha():
+                values[f"&{section}/{pending}"] = line
+                pending = None
+                continue
+            if pending is not None:
+                values[f"&{section}/{pending}"] = "True"
+            pending = line
+        if pending is not None:
+            values[f"&{section}/{pending}"] = "True"
+    return values
+
+
+def key_form(key: str) -> str:
+    """A keyword as CPMD reads it: case-insensitive and whitespace-separated."""
+    return " ".join(key.upper().split())
+
+
 def get_keyword(lines: list[str], keyword: str) -> str | None:
     """Value on the line following `keyword` (CPMD convention)."""
     for i, line in enumerate(lines):
