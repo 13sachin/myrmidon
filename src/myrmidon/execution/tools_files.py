@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core.access import SessionPolicy, authorize, is_record
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.mandate import MANDATE_FILE
@@ -14,7 +15,6 @@ from myrmidon.core.tool import ToolContext, tool
 from myrmidon.core.validation import decide
 from myrmidon.engines.inputs import materialize_symlink, symlink_component
 from myrmidon.engines.registry import InputCheck, adapters
-from myrmidon.execution.access import SessionPolicy, authorize, is_record
 
 
 class FileWriteParams(BaseModel):

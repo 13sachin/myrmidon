@@ -30,6 +30,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
@@ -37,13 +38,7 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import STATE_DIRNAME
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
-from myrmidon.execution.access import (
-    Operation,
-    SessionPolicy,
-    authorize,
-    script_writes,
-    software_reads,
-)
+from myrmidon.execution.access import allowlist, script_writes, software_reads
 from myrmidon.execution.backend import JobSpec, JobState, Resources, confined
 from myrmidon.execution.collect import collector
 from myrmidon.execution.jobs import refresh, submit_job
@@ -187,7 +182,7 @@ def script_resources(params: ScriptRunParams) -> Resources:
 
 def _resolve(ctx: ToolContext, path: str, operation: Operation = "read") -> Path:
     """A path the call names, under the study when relative, held to what the session may
-    ``operation`` (``execution/access.py``)."""
+    ``operation`` (``core/access.py``)."""
     return authorize(SessionPolicy.of(ctx), ctx.workspace.root / Path(path).expanduser(),
                      operation, named=path)
 
@@ -233,7 +228,7 @@ def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, stage: 
     write = _script_writes(ctx, params, cwd, stage, token)
     for w in write:
         w.mkdir(parents=True, exist_ok=True)
-    allow = SYSTEM | SessionPolicy.of(ctx).allowlist() | Allowlist(
+    allow = SYSTEM | allowlist(SessionPolicy.of(ctx)) | Allowlist(
         read=software_reads(ctx.engines), write=(*write, Path("/dev/shm")))
     path = ws.state_dir / f"sandbox-{token}.json"
     path.write_text(allow.to_json())

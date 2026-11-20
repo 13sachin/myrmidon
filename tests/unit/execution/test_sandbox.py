@@ -15,9 +15,10 @@ from pathlib import Path
 
 import pytest
 
+from myrmidon.core.access import SessionPolicy
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution import sandbox
-from myrmidon.execution.access import SessionPolicy
+from myrmidon.execution.access import allowlist
 from myrmidon.execution.sandbox import SYSTEM, Allowlist, SandboxUnavailable
 
 kernel = pytest.mark.skipif(
@@ -73,7 +74,7 @@ def test_a_confined_child_writes_only_the_workspace(tmp_path):
     ws = Workspace.create(tmp_path / "studies" / "s1", "s1", origin=tmp_path)
     policy = SessionPolicy(study=ws.root, project=tmp_path.resolve(), studies=ws.root.parent)
     targets = [ws.workspace_dir / "script.py", ws.root / "notes.txt"]
-    found = confined(tmp_path, policy.allowlist(),
+    found = confined(tmp_path, allowlist(policy),
                      f"print(json.dumps([attempt(lambda: open(p, 'w').write('x')) "
                      f"for p in {[str(t) for t in targets]!r}]))")
     assert found == [0, errno.EACCES]
@@ -114,7 +115,7 @@ def test_a_confined_child_cannot_write_protected_records(tmp_path):
                  *_files(tmp_path, "config/myrmidon/config.toml",
                          "client/extensions/myrmidon.ts")]
     policy = SessionPolicy(study=ws.root, project=tmp_path.resolve(), studies=ws.root.parent)
-    allow = policy.allowlist() | Allowlist(read=(tmp_path / "config", tmp_path / "client"))
+    allow = allowlist(policy) | Allowlist(read=(tmp_path / "config", tmp_path / "client"))
     found = confined(tmp_path, allow,
                      f"print(json.dumps([attempt(lambda: open(p, 'a').write('x')) "
                      f"for p in {[str(p) for p in protected]!r}]))")

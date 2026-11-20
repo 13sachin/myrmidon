@@ -160,9 +160,9 @@ def project_files(ctx: ToolContext) -> list[dict]:
     """The project directory's files a session may read, two levels deep, each
     ``{path, kind}``: the relative path that reaches it from the study and the kind a tool
     reads it as (``file`` when no engine reads it by its suffix)."""
+    from myrmidon.core.access import SessionPolicy, authorize
     from myrmidon.engines.registry import kind_of_input
     from myrmidon.errors import MyrmidonError
-    from myrmidon.execution.access import SessionPolicy, authorize
 
     ws = ctx.workspace
     if not ws.origin:

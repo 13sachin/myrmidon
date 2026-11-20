@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from myrmidon.core.access import SessionPolicy, authorize
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.errors import MyrmidonError
@@ -17,10 +18,8 @@ from myrmidon.errors import MyrmidonError
 
 def resolve_in_ws(ctx: ToolContext, path: str, param: str = "path") -> Path:
     """``path`` as given if absolute, else under the study or its project directory
-    (``Workspace.resolve``), held to what the session may read (``execution/access.py``);
+    (``Workspace.resolve``), held to what the session may read (``core/access.py``);
     raises if it is outside or not there."""
-    from myrmidon.execution.access import SessionPolicy, authorize
-
     resolved = ctx.workspace.resolve(path)
     authorize(SessionPolicy.of(ctx), resolved, "read", named=path, param=param)
     if not resolved.exists():
@@ -53,9 +52,7 @@ def same_name(ctx: ToolContext, path: str, limit: int = 3) -> list[str]:
 def require_input(ctx: ToolContext, param: str, path: str, finding_id: str | None = None,
                   message: str | None = None) -> tuple[Path | None, Finding | None]:
     """The file a parameter names, or the blocking finding that says it is missing; a file
-    outside what the session may read is refused (``execution/access.py``)."""
-    from myrmidon.execution.access import SessionPolicy, authorize
-
+    outside what the session may read is refused (``core/access.py``)."""
     resolved = ctx.workspace.resolve(path)
     authorize(SessionPolicy.of(ctx), resolved, "read", named=path, param=param)
     if resolved.exists():

@@ -131,7 +131,6 @@ ignore_imports = [
     "myrmidon.engines.facts -> myrmidon.engines.mimic.diagnostics",
     "myrmidon.engines.file_origin -> myrmidon.engines.gromacs.mdp",
     "myrmidon.engines.file_origin -> myrmidon.engines.mimic.cpmd_input",
-    "myrmidon.engines.inputs -> myrmidon.execution.access",
 ]
 
 # A module outside an engine reaches it through its adapter (engines/registry.py), never by

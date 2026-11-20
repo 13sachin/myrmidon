@@ -399,9 +399,10 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
 
     import myrmidon
     from myrmidon.config import MyrmidonConfig
+    from myrmidon.core.access import SessionPolicy
     from myrmidon.core.workspace import META_FILENAME, Workspace, of_project
     from myrmidon.execution.access import (
-        SessionPolicy,
+        allowlist,
         exposes,
         protected,
         python_reads,
@@ -458,8 +459,8 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
         tcp=ports)
     for study in own:
         Workspace.open(study).workspace_dir  # noqa: B018 — made before the kernel grants it
-        allow |= SessionPolicy(study=study.resolve(), project=cwd, studies=root,
-                               read=listed[0], write=listed[1], temp=temp).allowlist()
+        allow |= allowlist(SessionPolicy(study=study.resolve(), project=cwd, studies=root,
+                                         read=listed[0], write=listed[1], temp=temp))
     return allow
 
 

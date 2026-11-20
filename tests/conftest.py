@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.config import MyrmidonConfig
+from myrmidon.core.access import SessionPolicy
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.process import Completed
@@ -600,3 +601,23 @@ def nvt_ran_once(ws_ctx, nvt_system):
     _, first = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_system["structure"]})
     assert wait_for(ws_ctx, first.job_id).ok
     return nvt_system
+
+
+SECRET = "API_KEY=never-shown\n"
+
+
+@pytest.fixture
+def session(tmp_path):
+    """A study, the project directory it was made from (a home directory, with its hidden
+    secrets), another directory the person listed to read, and one nobody listed."""
+    project, study, shared, elsewhere = (tmp_path / n for n in ("home", "studies/s1",
+                                                                 "shared", "elsewhere"))
+    for d in (project / ".config", study, shared, elsewhere):
+        d.mkdir(parents=True)
+    (project / ".config" / "secrets.env").write_text(SECRET)
+    for f in (project / "conf.gro", study / "topol.top", shared / "data.csv",
+              elsewhere / "other.gro"):
+        f.write_text("x\n")
+    policy = SessionPolicy(study=study.resolve(), project=project.resolve(),
+                           studies=study.parent.resolve(), read=(shared.resolve(),))
+    return policy, tmp_path

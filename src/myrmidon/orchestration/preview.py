@@ -20,10 +20,10 @@ import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from myrmidon.core.access import SessionPolicy
 from myrmidon.core.contracts import run_length
 from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.core.workspace import Workspace
-from myrmidon.execution.access import SessionPolicy
 
 PREVIEW_DIR = "preview"
 #: the system's files a stage is prepared on
