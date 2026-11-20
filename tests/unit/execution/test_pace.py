@@ -35,3 +35,13 @@ def test_cached_pace_preserves_unread_evidence(tmp_path):
     pace = Pace(engine="cpmd", atoms=2, cores=1, s_per_step=2, cutoff_ry=80, findings=[finding])
     record_pace(tmp_path, pace)
     assert read_paces(tmp_path)[0].findings[0].details == finding.details
+
+
+def test_a_protocols_stages_are_each_priced_or_say_why_not(ctx):
+    from myrmidon.execution.pace import price_protocol
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    protocol = ProtocolStore.default().get("mimic_qmmm_solvated_solute")
+    prices = price_protocol(protocol, ctx.config.compute, [])
+    assert list(prices) == [stage.name for stage in protocol.stages]
+    assert all(p.core_h is not None or p.basis for p in prices.values())

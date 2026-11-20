@@ -18,14 +18,17 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
-from myrmidon.core.mandate import Mandate, Stage
+from myrmidon.core.mandate import Hamiltonian, Mandate, Method, Stage, System
 from myrmidon.core.validation import Finding
 from myrmidon.knowledge.catalog import load
 from myrmidon.knowledge.methods import (
     Methods,
+    MethodStore,
+    Protocol,
     TemplateStore,
     derived,
     effective_step_ps,
+    methods_for,
     templates_for,
 )
 
@@ -288,3 +291,21 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
         price.walltime_min = billing.max_walltime_min
     price.core_h = round(price.walltime_min / 60 * billing.billed_per_node_h, 3)
     return price
+
+
+def price_protocol(protocol: Protocol, compute, paces: list) -> dict[str, Price]:
+    """Each stage, priced on this machine for a system the protocol does not hold: its price
+    wherever a length and a template price it, at the machine's measured paces or its
+    unmeasured floor."""
+    mandate = Mandate(question=protocol.title, system=System(
+        hamiltonian=protocol.hamiltonian or Hamiltonian()), method=Method(
+        protocol=protocol.ref, stages=protocol.stages))
+    methods = methods_for(mandate, MethodStore.default(), None)
+    out = {stage.name: price_stage(mandate, stage, templates=TemplateStore.default(),
+                                   methods=methods, atoms=None, paces=paces,
+                                   compute=compute) for stage in protocol.stages}
+    for stage in protocol.stages:  # a classical step is the force field's, which a system names
+        if out[stage.name].core_h is None and methods.step_ps(stage.regime) is None:
+            out[stage.name].basis = ("unpriced: its time step is its force field's, which "
+                                     "the built system names (protocol_preview prices it)")
+    return out

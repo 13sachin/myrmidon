@@ -619,26 +619,6 @@ class Protocol(BaseModel):
         stage not rendered yet is deferred."""
         return evaluate_invariants(self.invariants, values)
 
-    def priced(self, compute, paces: list) -> dict[str, object]:
-        """Each stage, priced on this machine (``execution.pace.Price``) for a system the
-        protocol does not hold: its price wherever a length and a template price it, at the
-        machine's measured paces or its unmeasured floor."""
-        from myrmidon.core.mandate import Mandate, System
-        from myrmidon.execution.pace import price_stage
-
-        mandate = Mandate(question=self.title, system=System(
-            hamiltonian=self.hamiltonian or Hamiltonian()), method=Method(
-            protocol=self.ref, stages=self.stages))
-        methods = methods_for(mandate, MethodStore.default(), None)
-        out = {stage.name: price_stage(mandate, stage, templates=TemplateStore.default(),
-                                       methods=methods, atoms=None, paces=paces,
-                                       compute=compute) for stage in self.stages}
-        for stage in self.stages:  # a classical step is the force field's, which a system names
-            if out[stage.name].core_h is None and methods.step_ps(stage.regime) is None:
-                out[stage.name].basis = ("unpriced: its time step is its force field's, which "
-                                         "the built system names (protocol_preview prices it)")
-        return out
-
     @model_validator(mode="after")
     def _holds_together(self) -> Protocol:
         """Its stages as a mandate's method would hold them (each named once, each starting

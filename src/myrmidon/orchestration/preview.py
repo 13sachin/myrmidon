@@ -7,10 +7,10 @@ stage for this system on this machine and checks the protocol's rules across its
 what it compiles. Each stage is then prepared on the built system as ``stage_prepare``
 compiles it (for a run input, the engine's own preprocessor); a stage that starts from what
 an earlier one leaves is prepared on the system's structure in its place. With no system, the
-stages are priced here for no system in particular (``Protocol.priced``). A length the study
-sets differently scales a stage's price by the steps it adds or takes away. What a stage
-could not render or build is said with it; a value only the researcher can state is asked
-for.
+stages are priced here for no system in particular (``execution/pace.py::price_protocol``).
+A length the study sets differently scales a stage's price by the steps it adds or takes
+away. What a stage could not render or build is said with it; a value only the researcher
+can state is asked for.
 """
 
 from __future__ import annotations
@@ -72,11 +72,11 @@ def stages(ctx: ToolContext, protocol, system: dict[str, str],
 
 
 def _stages(ctx, trial, protocol, system, overrides) -> list[Stage]:
-    from myrmidon.execution.pace import read_paces
+    from myrmidon.execution.pace import price_protocol, read_paces
 
     files = {k: str(ctx.workspace.resolve(v)) for k, v in system.items() if v} if trial else {}
-    prices = {name: price.model_dump() for name, price in protocol.priced(
-        ctx.config.compute, read_paces(ctx.config.studies_root)).items()}
+    prices = {name: price.model_dump() for name, price in price_protocol(
+        protocol, ctx.config.compute, read_paces(ctx.config.studies_root)).items()}
     unwritten = _mandate(trial, protocol, files, prices) if trial else {}
     common = {k: files[k] for k in SYSTEM_KINDS if k in files}
     out: list[Stage] = []

@@ -19,9 +19,9 @@ class ProtocolLookupParams(BaseModel):
 
 
 def _protocol_hit(ctx: ToolContext, w, *, full: bool = False) -> ProtocolHit:
-    from myrmidon.execution.pace import read_paces
+    from myrmidon.execution.pace import price_protocol, read_paces
 
-    prices = w.priced(ctx.config.compute, read_paces(ctx.config.studies_root))
+    prices = price_protocol(w, ctx.config.compute, read_paces(ctx.config.studies_root))
     return ProtocolHit(
         id=w.id,
         title=w.title,
