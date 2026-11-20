@@ -114,8 +114,8 @@ def run_reached(texts: list[str], unit: str, *, sources: list[str] | None = None
 def companion_values(log: Path) -> tuple[Reading[list], Path | None]:
     """What the engine that wrote ``log`` reads from the files beside it, as report values
     with what was not read, and the file they came from; an empty reading and no file when
-    its engine reads nothing beside its logs or no engine claims the log."""
-    engine = adapter_of_file(log)
+    its engine reads nothing beside its logs, or the log is absent or no engine claims it."""
+    engine = adapter_of_file(log) if log.is_file() else None
     if engine is None or engine.companion_values is None:
         return Reading([]), None
     return engine.companion_values(log)

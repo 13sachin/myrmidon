@@ -1,4 +1,5 @@
-"""Adapter dispatch and persistent measured rates."""
+"""Measured rates, their dispatch to the adapters and their cache, and the prices of a
+stage and of a protocol's stages."""
 
 import pytest
 from tests.conftest import FIXTURES, NVT_100PS, QMMM, _qmmm_stage

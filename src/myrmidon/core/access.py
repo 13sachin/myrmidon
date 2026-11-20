@@ -103,13 +103,6 @@ def is_record(study: Path, path: Path) -> bool:
     return any(target.is_relative_to(record) for record in records(study))
 
 
-def holds_no_record(study: Path, path: Path) -> bool:
-    """Whether a directory a confined process would write holds none of the study's records:
-    the study's root, every directory above it and its state directory hold them; a stage or
-    ``workspace/`` holds none."""
-    return not any(record.is_relative_to(path.resolve()) for record in records(study))
-
-
 def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:
     if operation == "write_workspace":
         return any(target.is_relative_to(root) for root in policy.roots(operation))

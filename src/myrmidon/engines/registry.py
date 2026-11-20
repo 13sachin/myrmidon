@@ -193,7 +193,8 @@ class EngineAdapter:
     renders: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     #: (values, origin of each, header lines) -> the file's text
     render: Callable[[dict, dict, list[str]], str] | None = None
-    #: a file it renders -> its values, keyed as the input set keys them
+    #: a file it renders -> its values, keyed as the input set keys them; an engine that
+    #: reads its files back states key_form too
     read_values: Callable[[Path], dict[str, str]] | None = None
     #: a key as written -> the key as the engine reads it
     key_form: Callable[[str], str] | None = None

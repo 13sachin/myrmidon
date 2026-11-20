@@ -398,6 +398,7 @@ def dipole_values(log: Path) -> tuple[Reading[list[tuple[str, object, str]]], Pa
     return Reading([(label, facts[key], unit) for key, (label, unit) in DIPOLE_FACTS.items()
                     if key in facts], reading.unread), dipole
 
+
 def parse_cpmd_output(text: str) -> dict:
     facts: dict = {}
     steps = [

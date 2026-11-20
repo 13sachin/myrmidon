@@ -85,7 +85,6 @@ def _boundary_atoms(system_input: Path) -> Reading[bool | None]:
 def _stage_text(request: StageRender) -> StageText:
     """A stage's run input: its purpose and method on the system the QM selection made once,
     with the stage's charge and spin; the template alone while no selection has run."""
-    from myrmidon.engines.mimic.cpmd_input import cpmd_values
     from myrmidon.knowledge.methods import spin_multiplicity
 
     stated = cpmd_input.render_cpmd_from_values(request.values, request.header)
@@ -110,7 +109,7 @@ def _stage_text(request: StageRender) -> StageText:
         "charge": charge, "multiplicity": multiplicity, "electrons": electrons,
         "electrons_all": total, "cut_bonds": region.value.get("cut_bonds"),
         "system_input": system_input.name,
-        "system_keys": sorted(k for k in cpmd_values(text)
+        "system_keys": sorted(k for k in cpmd_input.cpmd_values(text)
                               if " ".join(k.upper().split()) not in held)})
 
 
