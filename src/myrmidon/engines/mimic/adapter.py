@@ -173,6 +173,7 @@ ADAPTER = EngineAdapter(
     stage_text=_stage_text,
     log_names=("cpmd.out",),
     log_companions=("DIPOLE",),
+    companion_values=diagnostics.dipole_values,
     reads_key=lambda key: key.startswith("&"),
     is_log_text=diagnostics.is_cpmd_text,
     is_log=diagnostics.is_cpmd_output,

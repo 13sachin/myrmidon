@@ -111,19 +111,14 @@ def run_reached(texts: list[str], unit: str, *, sources: list[str] | None = None
     return Reading(sum(found) if found else None, unread)
 
 
-def dipole_values(log: Path) -> tuple[Reading[list[tuple[str, object, str]]], Path | None]:
-    """The dipole report values and unread evidence, with their source beside the log.
-    An absent DIPOLE file yields an empty reading and no source."""
-    from myrmidon.engines.mimic.diagnostics import DIPOLE_FACTS, dipole_facts
-
-    dipole = log.parent / "DIPOLE"
-    if not dipole.is_file():
+def companion_values(log: Path) -> tuple[Reading[list], Path | None]:
+    """What the engine that wrote ``log`` reads from the files beside it, as report values
+    with what was not read, and the file they came from; an empty reading and no file when
+    its engine reads nothing beside its logs or no engine claims the log."""
+    engine = adapter_of_file(log)
+    if engine is None or engine.companion_values is None:
         return Reading([]), None
-    reading = dipole_facts(log.read_text(errors="replace"), dipole.read_text(errors="replace"),
-                           source=str(dipole), log_source=str(log))
-    facts = reading.value
-    return Reading([(label, facts[key], unit) for key, (label, unit) in DIPOLE_FACTS.items()
-                    if key in facts], reading.unread), dipole
+    return engine.companion_values(log)
 
 
 class LogStatement(Extracted):

@@ -386,6 +386,18 @@ def dipole_facts(text: str, dipole: str, *, source: str | None = None,
     return reading
 
 
+def dipole_values(log: Path) -> tuple[Reading[list[tuple[str, object, str]]], Path | None]:
+    """The dipole report values and unread evidence, with their source beside the log.
+    An absent DIPOLE file yields an empty reading and no source."""
+    dipole = log.parent / "DIPOLE"
+    if not dipole.is_file():
+        return Reading([]), None
+    reading = dipole_facts(log.read_text(errors="replace"), dipole.read_text(errors="replace"),
+                           source=str(dipole), log_source=str(log))
+    facts = reading.value
+    return Reading([(label, facts[key], unit) for key, (label, unit) in DIPOLE_FACTS.items()
+                    if key in facts], reading.unread), dipole
+
 def parse_cpmd_output(text: str) -> dict:
     facts: dict = {}
     steps = [

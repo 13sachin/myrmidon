@@ -127,12 +127,10 @@ layers = [
     "myrmidon.core",
     "myrmidon.config : myrmidon.errors : myrmidon.text : myrmidon.client_registry : myrmidon.client_entries",
 ]
-ignore_imports = [
-    "myrmidon.engines.facts -> myrmidon.engines.mimic.diagnostics",
-]
 
 # A module outside an engine reaches it through its adapter (engines/registry.py), never by
-# importing the engine's package. tools.py imports the GROMACS tool modules to register them.
+# importing the engine's package. tools.py, the list of tool modules, imports the GROMACS tool
+# modules to register them: that is what it is for.
 [[tool.importlinter.contracts]]
 name = "Nothing outside an engine imports it"
 type = "forbidden"
@@ -148,7 +146,6 @@ source_modules = [
 ]
 forbidden_modules = ["myrmidon.engines.gromacs", "myrmidon.engines.mimic"]
 ignore_imports = [
-    "myrmidon.engines.facts -> myrmidon.engines.mimic.diagnostics",
     "myrmidon.tools -> myrmidon.engines.gromacs.system",
     "myrmidon.tools -> myrmidon.engines.gromacs.tools_prep",
     "myrmidon.tools -> myrmidon.engines.gromacs.tools_index",

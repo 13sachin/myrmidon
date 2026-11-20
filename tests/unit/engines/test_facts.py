@@ -92,7 +92,7 @@ def test_unread_dipole_reaches_observable_notes_and_report_values(ws_ctx):
     import shutil
     from pathlib import Path
 
-    from myrmidon.engines.facts import dipole_values, log_statement
+    from myrmidon.engines.facts import companion_values, log_statement
     from myrmidon.engines.mimic.adapter import _dipole_series
 
     log = ws_ctx.workspace.stage("run") / "cpmd.out"
@@ -102,10 +102,24 @@ def test_unread_dipole_reaches_observable_notes_and_report_values(ws_ctx):
     stated = log_statement(ws_ctx, log, _dipole_series)
     assert not stated.ok
     assert any(f.details.get("file") == str(dipole) for f in stated.notes)
-    read, source = dipole_values(log)
+    read, source = companion_values(log)
     assert read.value == []
     assert source == dipole
     assert read.unread[0].first_row == "bad row"
+
+
+def test_a_log_whose_engine_reads_nothing_beside_it_has_no_companion_values(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    from myrmidon.engines.facts import companion_values
+    from myrmidon.engines.reading import Reading
+
+    log = tmp_path / "md.log"
+    shutil.copy(Path(__file__).parents[2] / "fixtures" / "gromacs" / "mdrun_npt_completed.log",
+                log)
+    (tmp_path / "DIPOLE").write_text("1 0.1 0.2 0.3 0.4 0.5 0.6\n")
+    assert companion_values(log) == (Reading([]), None)
 
 
 def test_unread_averages_survive_report_extraction(ws_ctx, monkeypatch):

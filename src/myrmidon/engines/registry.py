@@ -210,6 +210,9 @@ class EngineAdapter:
     log_names: tuple[str, ...] = ()
     #: the files its log's reader takes from beside the log, by name
     log_companions: tuple[str, ...] = ()
+    #: a log it wrote -> (the report values read from the files beside it, with what was
+    #: not read; the file they came from, None when there is none)
+    companion_values: Callable[[Path], tuple] | None = None
     #: a log's text -> whether this engine wrote it
     is_log_text: Callable[[str], bool] | None = None
     #: a file -> whether it is this engine's log, read from its head

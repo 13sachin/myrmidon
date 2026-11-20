@@ -8,7 +8,7 @@ from myrmidon.core.observation import JobState
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
-from myrmidon.engines.facts import dipole_values, engine_log, is_run_log, run_values
+from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run_values
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution.simulated import SimulatedBackend
@@ -152,8 +152,8 @@ def collection_outputs(events, job_id: str) -> list:
 
 
 def run_values_of(ws, label: str, rec, event_id: str) -> Reading[list]:
-    """What one completed run's engine log states, as report values: its facts, and the QM
-    dipole beside a coupled run's log."""
+    """What one completed run's engine log states, as report values: its facts, and what its
+    engine reads from the files beside the log."""
     from myrmidon.core.observation import ReportValue
 
     out = engine_log(rec)
@@ -162,7 +162,7 @@ def run_values_of(ws, label: str, rec, event_id: str) -> Reading[list]:
     rel = ws.relpath(out)
     log_read = run_values(out.read_text(errors="replace"), source=str(out))
     found = [(name, value, unit, rel) for name, value, unit in log_read.value]
-    beside, read = dipole_values(out)
+    beside, read = companion_values(out)
     found += [(name, value, unit, ws.relpath(read)) for name, value, unit in beside.value]
     return Reading([ReportValue(step=label, label=name, value=value, unit=unit, event=event_id,
                                 file=file) for name, value, unit, file in found],
