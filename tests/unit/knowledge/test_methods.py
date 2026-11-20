@@ -1,7 +1,7 @@
 import re
-from pathlib import Path
 
 import pytest
+from tests.conftest import FIXTURES, NVT_100PS, QMMM, _qmmm_stage
 
 from myrmidon.core.mandate import Mandate
 from myrmidon.knowledge.methods import (
@@ -11,12 +11,6 @@ from myrmidon.knowledge.methods import (
     methods_for,
     templates_for,
 )
-
-FIXTURES = Path(__file__).parents[2] / "fixtures"
-
-
-NVT_100PS = {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
-             "duration_ps": 100}
 
 
 # decisions on one stage's step that cannot be applied: zero, a range, two values
@@ -60,16 +54,6 @@ def test_a_settled_timestep_of_a_coupled_stage_is_read_in_its_engines_unit():
     step, origin = effective_step_ps(mandate, mandate.method.stages[0], template,
                                      methods_for(mandate, MethodStore.builtin()), templates)
     assert (step, origin) == (4 * PS_PER["au"], "mandate:their step")
-
-
-QMMM = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
-                        "coupling": {"scheme": "mimic"}}}
-
-
-def _qmmm_stage(**over):
-    return {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
-            "temperature_k": 300, "steps": 1000,
-            "qm_region": {"components": ["solute"], "charge": 0}, **over}
 
 
 # (what the mandate names the MM Hamiltonian, the force field the topology includes, the

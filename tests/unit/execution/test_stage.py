@@ -1,7 +1,7 @@
 import shutil
-from pathlib import Path
 
 import pytest
+from tests.conftest import FIXTURES, NVT_100PS, QMMM, _qmmm_stage
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
@@ -26,8 +26,6 @@ from myrmidon.knowledge.methods import (
     methods_for,
     templates_for,
 )
-
-FIXTURES = Path(__file__).parents[2] / "fixtures"
 
 #: a protein and a ligand, each with the position restraints its own switch turns on
 COMPLEX_TOP = """#include "amber03.ff/forcefield.itp"
@@ -172,10 +170,6 @@ def _stepped(target: str, keys: dict, stage: dict, system: dict, engine: str):
                          methods=methods_for(mandate, MethodStore.builtin()))
 
 
-NVT_100PS = {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
-             "duration_ps": 100}
-
-
 # where the decision is held: on every parameter file, on the stage, on the stage's template
 @pytest.mark.parametrize("target", ["*", "nvt", "gromacs.dynamics"])
 def test_a_settled_timestep_renders_and_sets_the_steps_of_a_duration(target):
@@ -220,16 +214,6 @@ def test_a_timestep_settled_for_another_stage_leaves_the_methods():
     res = _stepped("production", {"dt": 0.001}, NVT_100PS, {"hamiltonian": {"mm": "amber"}},
                    "gromacs")
     assert (res.values["dt"], res.values["nsteps"]) == (0.002, 50000)
-
-
-QMMM = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
-                        "coupling": {"scheme": "mimic"}}}
-
-
-def _qmmm_stage(**over):
-    return {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
-            "temperature_k": 300, "steps": 1000,
-            "qm_region": {"components": ["solute"], "charge": 0}, **over}
 
 
 def _locked(system, stage, locks, engine, kinds):

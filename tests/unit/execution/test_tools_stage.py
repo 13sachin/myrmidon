@@ -2,74 +2,25 @@
 grompp answers with the -pp it wrote for the same stage (tests/fixtures/gromacs/README.md)."""
 
 import json
-from pathlib import Path
 
 import pytest
-from tests.conftest import COMPLEX_LOCKS as LOCKS
-from tests.conftest import COMPLEX_STAGES as STAGES
-from tests.conftest import GROMACS_FIXTURES, REGION, compiles, coupled_study, planted_complex
+from tests.conftest import (
+    REGION,
+    RENDERS,
+    RESTRAINED,
+    _approved,
+    _prepared,
+    _qmmm,
+    _restrained,
+    _select_on,
+    _study_before_selecting,
+    coupled_study,
+)
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd
-
-FIXTURES = Path(__file__).parents[2] / "fixtures"
-
-
-#: the complex's structure as a run leaves it: moving
-MOVING = "01_input/moving.gro"
-
-
-@pytest.fixture
-def complex_system(ws_ctx):
-    """The protein and ligand in the study, at rest and moving."""
-    system = planted_complex(ws_ctx)
-    conf = ws_ctx.workspace.resolve(system["structure"])
-    (conf.parent / "moving.gro").write_text("".join(
-        line + ("  0.1000  0.1000  0.1000" if line.startswith("    ") and "." in line else "")
-        + "\n" for line in conf.read_text().splitlines()))
-    return system
-
-
-def _approved(ws_ctx, nvt_system, stages=STAGES, locks=LOCKS):
-    written = REGISTRY.call("mandate_write", ws_ctx, {
-        "question": "Equilibrate the complex and run 1 ns of production at 300 K",
-        "ceiling_core_h": 500.0,
-        "system_files": [{"path": nvt_system["structure"], "kind": "structure"},
-                         {"path": nvt_system["topology"], "kind": "topology"}],
-        "stages": stages, "decisions_yours": locks})
-    assert written.ok and written.status == "ready", written.summary
-    mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
-                             approver="researcher", via="terminal")
-
-
-def _prepared(ws_ctx, nvt_system, switches: str, **call):
-    """The stage prepared on the nvt_system, grompp answering with the -pp it wrote for the
-    restraint ``switches`` that stage's mdp turns on."""
-    compiles(ws_ctx.process, GROMACS_FIXTURES / f"grompp_pp_complex_{switches}.top")
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {
-        "structure": nvt_system["structure"], "topology": nvt_system["topology"], **call})
-    assert prepared.ok, prepared.summary
-    return prepared
-
-
-# (the stage, what else the call says, the switches its mdp turns on, what its file holds,
-# whether the call breaks what the researcher locked). A stage's file is compiled from the
-# mandate; production continues a moving box under Parrinello-Rahman and from rest relaxes
-# first; a temperature is written per group, under any spelling of its key.
-RENDERS = [
-    ("production", {"structure": MOVING}, "none",
-     {"nsteps": 500000, "dt": 0.002, "pcoupl": "Parrinello-Rahman", "continuation": "yes"},
-     False),
-    ("production", {}, "none", {"pcoupl": "C-rescale", "gen-vel": "yes"}, False),
-    ("production", {"overrides": {"nsteps": 125000}}, "none", {"nsteps": 125000}, True),
-    ("nvt", {}, "posres_posres_lig", {"define": "-DPOSRES -DPOSRES_LIG", "nsteps": 50000},
-     False),
-    ("nvt", {"overrides": {"define": "-DPOSRES"}}, "posres", {"define": "-DPOSRES"}, True),
-    ("npt", {"overrides": {"ref-t": 310}}, "posres_posres_lig", {"ref-t": "310 310"}, True),
-    ("npt", {"overrides": {"ref_t": 310}}, "posres_posres_lig", {"ref-t": "310 310"}, True),
-]
 
 
 @pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
@@ -93,28 +44,6 @@ def test_a_stages_compile_is_recorded_as_that_stages(ws_ctx, complex_system):
     _prepared(ws_ctx, complex_system, "none", stage="production")
     event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "inputset_apply"][-1]
     assert "stage:production" in event.knowledge_refs
-
-
-# (what the stage restrains, the switches grompp's -pp was written under, the define its file
-# holds, how many atoms its run input restrains, whether rows were generated for it). The
-# switches the manifest verified hold exactly what is asked; atoms none holds get rows of
-# their own, in a topology derived beside the stage; the compile's own preprocessing is held
-# to the request, atom by atom.
-RESTRAINED = [
-    (["protein", "ligand"], "posres_posres_lig", "-DPOSRES -DPOSRES_LIG", 4, False),
-    ([{"target": "ligand", "atoms": "all"}], "posres_lig", "-DPOSRES_LIG", 2, False),
-    ([{"target": "protein", "atoms": "backbone"}], "generated_backbone", "-DMYRMIDON_POSRES",
-     1, True),
-    ([{"target": "protein", "atoms": "backbone", "k_kj_mol_nm2": 400}, "ligand"],
-     "posres_lig_generated_backbone_k400", "-DPOSRES_LIG -DMYRMIDON_POSRES", 3, True),
-]
-
-
-def _restrained(ws_ctx, nvt_system, restraints, switches):
-    targets = [r if isinstance(r, str) else r["target"] for r in restraints]
-    _approved(ws_ctx, nvt_system, stages=[STAGES[0], {**STAGES[1], "restraints": restraints}],
-              locks=[{"said": "held as asked", "locks": {"nvt.restraints": targets}}])
-    return _prepared(ws_ctx, nvt_system, switches, stage="nvt")
 
 
 @pytest.mark.parametrize("restraints,switches,define,held,generated", RESTRAINED)
@@ -179,18 +108,6 @@ def test_a_coupled_mandate_holds_the_selections_files_as_its_system(ws_ctx):
     assert {f.kind for f in held.system.files} >= {"cpmd_input", "index", "qm_selection"}
 
 
-#: a fit over a reference stage's dataset, for the anion the researcher locked
-FIT = [{"name": "reference", "kind": "single_point", "regime": "qmmm", "qm_region": REGION},
-       {"name": "fit", "kind": "parameter_fit", "qm_region": {**REGION, "charge": -1}}]
-
-
-@pytest.fixture
-def fitting(ws_ctx):
-    coupled_study(ws_ctx, FIT,
-                  decisions_yours=[{"said": "the anion", "locks": {"fit.qm_region.charge": -1}}])
-    return ws_ctx
-
-
 def test_a_fit_stage_with_no_dataset_waits_for_its_stride(fitting):
     assert REGISTRY.call("stage_prepare", fitting, {"stage": "fit"}).error.code \
         == "INPUTSET_REQUIRED_PARAM_MISSING"
@@ -203,34 +120,6 @@ def test_a_fit_stage_compiles_the_stride_it_is_given(fitting):
         "stage": "fit", "overrides": {"stride": "[0,10,1]"}})
     assert parse_fminput(fitting.workspace.resolve(given.files["fm_input"]))["stride"] \
         == "[0,10,1]"
-
-
-@pytest.fixture
-def collected(fitting, engine):
-    """A dataset of three frames registered for the fit, as h5info counts it."""
-    from pydantic import BaseModel
-
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.observation import Observation
-    from myrmidon.core.tool import ToolRegistry, tool
-
-    ws = fitting.workspace
-    stage = ws.stage("fm")
-    (stage / "reference.h5").write_text("dataset\n")
-    registry = ToolRegistry()
-
-    class _Nothing(BaseModel):
-        pass
-
-    @tool("collected_here", description="d", registry=registry)
-    def collected_here(ctx, params: _Nothing) -> Observation:
-        return Observation(ok=True, summary="a dataset", artifacts=[
-            ArtifactRef.from_path(stage / "reference.h5", "fm_dataset", root=ws.root)])
-
-    registry.call("collected_here", fitting, {})
-    engine.answer("mimicpy", "h5info",
-                  stdout=(FIXTURES / "fm" / "h5info_three_frames.txt").read_text())
-    return fitting
 
 
 def test_a_fit_stage_compiles_over_every_frame_of_the_collected_dataset(collected):
@@ -323,31 +212,6 @@ def test_a_stated_multiplicity_the_regions_electrons_cannot_have_is_said(ws_ctx)
     assert "QM_MULTIPLICITY_PARITY" in {f.id for f in prepared.findings}
 
 
-def _qmmm(name, **over):
-    from tests.conftest import REGION
-
-    return {"name": name, "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
-            "qm_region": REGION, **over}
-
-
-#: the recorded prepqm answer (tests/fixtures/mimicpy/) for each selection a test makes
-RECORDED = {("add resname is ACT",): "act", ("add-bound resname is ACT",): "act_bound",
-            ("add resname is ACT", "add resid is 2"): "act_and_water",
-            ("add id >= 1 and id <= 10",): "ids"}
-
-
-def _select_on(ctx, coords, selection="add resname is ACT", **over):
-    from tests.conftest import prepqm_answers
-
-    selections = over.get("selections") or [selection]
-    prepqm_answers(ctx.process, RECORDED.get(tuple(selections), "ids"))
-    selected = REGISTRY.call("qm_region", ctx, {
-        "topology": "01_input/acetone_equilibrated.top", "coords": coords,
-        "selections": [selection], "padding_nm": 0.4, **over})
-    assert selected.ok, selected.summary
-    return selected
-
-
 def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
     """Two selections a mandate holds, each read by the stage it was made for."""
     from myrmidon.analysis.tools_dataset import DatasetCollectParams
@@ -378,26 +242,6 @@ def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
         assert system_file(ws_ctx, held, "cpmd_input", name) == picks[name]["cpmd_input"]
         collecting = DatasetCollectParams(stage=name).sized(ws_ctx)
         assert collecting.selection == picks[name]["qm_selection"]
-
-
-def _study_before_selecting(ws_ctx, stages, **extra):
-    """Acetone in water under an approved mandate that was written before any selection."""
-    import shutil
-
-    from tests.conftest import ACETONE, GROMACS_FIXTURES, QM_HAMILTONIAN, compiles
-
-    from myrmidon.core import mandate as mandates
-
-    ws = ws_ctx.workspace
-    stage = ws.stage("input")
-    for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
-        (stage / name).write_text((ACETONE / name).read_text())
-    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
-    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
-    return {"question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
-            "system_files": [{"path": "01_input/acetone_equilibrated.gro", "kind": "structure"},
-                             {"path": "01_input/acetone_equilibrated.top", "kind": "topology"}],
-            "selections": {"solute": {"of": "ligand"}}, "stages": stages, **extra}, mandates
 
 
 def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
@@ -452,44 +296,10 @@ def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_set
     assert (prepared.error.code if prepared.error else None) == code
 
 
-FM = Path(__file__).parents[2] / "fixtures" / "fm"
-
-
-def _dataset_files(ws, stage="prep"):
-    s = ws.stage(stage)
-    for name in ("ref.h5", "traj.trr", "topol.top", "conf.gro", "sele.dat", "index.ndx"):
-        (s / name).write_text(f"planted {name}\n")
-    return {k: ws.relpath(s / v) for k, v in {
-        "fmdata": "ref.h5", "trajectory": "traj.trr", "topology": "topol.top",
-        "coords": "conf.gro", "selection": "sele.dat", "index": "index.ndx"}.items()}
-
-
-@pytest.fixture
-def fit_ready(ws_ctx):
-    """A coupled study of one fit, the dataset a collection registered for it: three frames
-    as h5info counted them, aligned with their trajectory as fmcheck found them."""
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION}])
-    _collected(ws_ctx)
-    return ws_ctx
-
-
-def _collected(ws_ctx):
-    engine = ws_ctx.process
-    engine.answer("mimicpy", "h5info", stdout=(FM / "h5info_three_frames.txt").read_text())
-    engine.answer("mimicpy", "fmcheck", stdout=(FM / "fmcheck_aligned.txt").read_text())
-    files = _dataset_files(ws_ctx.workspace)
-    collected = REGISTRY.call("dataset_collect", ws_ctx, {
-        "fmdata": files["fmdata"], "trajectory": files["trajectory"],
-        "topology": files["topology"], "coords": files["coords"],
-        "selection": files["selection"]})
-    assert collected.ok, collected.summary
-
-
 def test_a_fit_stage_renders_the_fits_input_and_its_classical_reruns(fit_ready):
     prepared = REGISTRY.call("stage_prepare", fit_ready, {"stage": "fit",
                                                           "overrides": {"stride": "[0,3,1]"}})
     assert set(prepared.files) == {"fm_input", "mdp"}
-
 
 
 def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
