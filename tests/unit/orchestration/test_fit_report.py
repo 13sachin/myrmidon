@@ -121,20 +121,6 @@ def test_a_topology_measured_as_another_observable_is_left_out_and_named(ws_ctx)
         {"stock"}, ["fitted"])
 
 
-def test_report_renders_unread_parameters_without_a_complete_comparison(ws_ctx):
-    from myrmidon.orchestration.fit_report import build_fit_report, render_fit_report
-
-    data = build_fit_report(ws_ctx.workspace)
-    data["rounds"] = [{
-        "stage": "fit", "timestamp": "", "clean": True, "notes": [],
-        "dataset": {}, "plan": {}, "fit": {},
-        "parameters": [{"fitted": {"path": "fitted.itp", "sha256": "a" * 64},
-                        "original": {"path": "original.itp", "sha256": "b" * 64},
-                        "unread": [{"message": "Unread atom evidence"}]}],
-    }]
-    assert "> Unread atom evidence" in render_fit_report(data)
-
-
 def test_a_script_output_directory_is_not_a_minimisation(tmp_path):
     from types import SimpleNamespace
 

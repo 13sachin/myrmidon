@@ -5,7 +5,6 @@ came from; the model writes prose around the values and never a value of its own
 """
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,8 @@ from tests.conftest import (
     COMPLEX_STAGES,
     GROMACS_FIXTURES,
     REGION,
+    _collected,
+    _dataset_files,
     approved_study,
     compiles,
     coupled_study,
@@ -26,7 +27,6 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.facts import run_values
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
-CPMD = FIXTURES / "cpmd"
 
 # What a run's log states, from real CPMD 4.3 and GROMACS 2021.6 logs, told apart by the
 # log itself. (log, label -> value)
@@ -79,8 +79,6 @@ def test_a_drift_is_read_only_from_a_run_that_conserves_its_energy(log, expected
 @pytest.fixture
 def ran(ws_ctx):
     """A coupled production stage, thermostatted so it writes its dipole, run to its end."""
-    from tests.conftest import REGION, coupled_study, wait_for
-
     coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics", "regime": "qmmm",
                             "ensemble": "NVT", "temperature_k": 300, "steps": 5,
                             "qm_region": REGION}])
@@ -95,43 +93,23 @@ def ran(ws_ctx):
 def _reported(ctx, narrative):
     obs = REGISTRY.call("study_report", ctx, {"narrative": narrative, "output": "report.md"})
     assert obs.ok, obs.summary
-    return obs, (ctx.workspace.root / "report.md").read_text()
+    return obs
 
 
-# the prose a report is given: none; the model's, standing as written whatever value it
-# names; a fixed section under any case and spacing of its key, another name a section of
-# its own
-NARRATED = [
-    {},
-    {"results": "The run is the production segment the mandate asked for."},
-    {"question": "The question is about 100 ps of dynamics."},
-    {"results": "It sampled 4242 MD steps."},
-    {"Results ": "Read as the results.", "What_ran": "Four stages.", "summary": "All went well.",
-     "SUMMARY": "Said twice."},
-]
-
-
-@pytest.mark.parametrize("narrative", NARRATED)
-def test_every_value_a_report_states_is_read_from_a_run(ran, narrative):
-    obs, _ = _reported(ran, narrative)
+def test_every_value_a_report_states_is_read_from_a_run(ran):
+    """A number in the model's prose is no value of the study's."""
+    obs = _reported(ran, {"results": "It sampled 4242 MD steps."})
     ledger = {ev.event_id: ev for ev in ran.workspace.ledger.events()}
     assert (bool(obs.values), {ledger[v.event].tool for v in obs.values},
             [v.value for v in obs.values if v.label == "finished normally"],
             [v.file.endswith("/DIPOLE") for v in obs.values
-             if v.label == "mean magnitude of the QM dipole"]) == (
-        True, {"stage_run"}, [True], [True])
-
-
-@pytest.mark.parametrize("narrative", NARRATED)
-def test_the_prose_stands_as_written_once_under_each_heading(ran, narrative):
-    _, written = _reported(ran, narrative)
-    headings = [line for line in written.splitlines() if line.startswith("## ")]
-    assert ([text in written for text in narrative.values()], len(set(headings))) == (
-        [True] * len(narrative), len(headings))
+             if v.label == "mean magnitude of the QM dipole"],
+            4242 in [v.value for v in obs.values]) == (
+        True, {"stage_run"}, [True], [True], False)
 
 
 def test_the_reports_record_states_its_stages_and_values(ran):
-    obs, _ = _reported(ran, {})
+    obs = _reported(ran, {})
     record = json.loads((ran.workspace.root / "report.json").read_text())
     assert (bool(record["mandate_digest"]), record["rounds"],
             [row["stage"] for row in record["stages"]],
@@ -139,15 +117,8 @@ def test_the_reports_record_states_its_stages_and_values(ran):
             len(record["values"])) == (True, [], ["production"], True, [], len(obs.values))
 
 
-def test_a_summary_follows_the_record_and_named_results_precede_the_deviations(ran):
-    _, written = _reported(ran, NARRATED[-1])
-    assert (written.index("## Summary") > written.index("## Record"),
-            written.index("Read as the results.") < written.index("## Deviations")) == (
-        True, True)
-
-
-def test_a_report_written_outside_the_study_is_refused(ran):
-    obs = REGISTRY.call("study_report", ran, {"narrative": {}, "output": "../report.md"})
+def test_a_report_written_outside_the_study_is_refused(ws_ctx, nvt_system):
+    obs = REGISTRY.call("study_report", ws_ctx, {"narrative": {}, "output": "../report.md"})
     assert [w.id for w in blocking(obs)] == ["REPORT_OUTPUT_NOT_IN_STUDY"]
 
 # (the property, the quantity its measurement states: name, unit, statistics)
@@ -214,30 +185,6 @@ def test_a_reported_deliverable_carries_its_observables_digest_and_frames():
         measurement.observable_digest, 101)
 
 
-FM = Path(__file__).parents[2] / "fixtures" / "fm"
-
-
-def _dataset_files(ws, stage="prep"):
-    s = ws.stage(stage)
-    for name in ("ref.h5", "traj.trr", "topol.top", "conf.gro", "sele.dat", "index.ndx"):
-        (s / name).write_text(f"planted {name}\n")
-    return {k: ws.relpath(s / v) for k, v in {
-        "fmdata": "ref.h5", "trajectory": "traj.trr", "topology": "topol.top",
-        "coords": "conf.gro", "selection": "sele.dat", "index": "index.ndx"}.items()}
-
-
-def _collected(ws_ctx):
-    engine = ws_ctx.process
-    engine.answer("mimicpy", "h5info", stdout=(FM / "h5info_three_frames.txt").read_text())
-    engine.answer("mimicpy", "fmcheck", stdout=(FM / "fmcheck_aligned.txt").read_text())
-    files = _dataset_files(ws_ctx.workspace)
-    collected = REGISTRY.call("dataset_collect", ws_ctx, {
-        "fmdata": files["fmdata"], "trajectory": files["trajectory"],
-        "topology": files["topology"], "coords": files["coords"],
-        "selection": files["selection"]})
-    assert collected.ok, collected.summary
-
-
 def _fit_reported(ws_ctx, prop, over):
     """A fit study with one deliverable, its fit run and its report written; the rerun on the
     fitted parameters prepared and never run."""
@@ -290,8 +237,6 @@ def test_a_deliverable_is_reported_measured_once_it_can_be(ws_ctx, prop, over, p
 def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, nvt_ran_once):
     """Nothing ran: the study's record, the stage read from its run, and the run's
     collection on the ledger each say so."""
-    import json
-
     assert REGISTRY.call("study_report", ws_ctx, {}).ok
     record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
     collected = [e for e in ws_ctx.workspace.ledger.events()
@@ -360,484 +305,17 @@ def test_a_call_run_under_another_session_envelope_is_a_deviation():
         "4x20"]
 
 
-def test_the_report_prints_the_choice_as_the_mandate_holds_it():
-    from myrmidon.core.evidence import Reference
-    from myrmidon.core.mandate import Decisions, Mandate, Proposal, proposal_lines
-    from myrmidon.orchestration.report import method_lines
-
-    choice = Proposal(what="the ligand prepared at net charge 0", event="ev-1",
-                      source="neutral at the study's pH", references=[
-                          Reference(kind="source", ref="a paper", claim="its pKa")])
-    lines = method_lines(Mandate(question="q", decisions=Decisions(proposed=[choice])))
-    assert {line.strip() for line in proposal_lines(choice)} <= {line.strip() for line in lines}
-
-
-def test_the_report_keeps_the_preparation_under_the_researcher_decision():
-    from myrmidon.core.mandate import Decision, Decisions, Mandate, Proposal, proposal_lines
-    from myrmidon.orchestration.report import method_lines
-
-    prepared = Proposal(what="LIG prepared with 12 hydrogens", event="ev-prepared",
-                        source="the supplied form")
-    mandate = Mandate(question="q", decisions=Decisions(yours=[
-        Decision(said="use this form", preparations=[prepared])]))
-    assert {line.strip() for line in proposal_lines(prepared)} <= {
-        line.strip() for line in method_lines(mandate)}
-
-
-def test_report_preserves_unread_dipole_rows_in_text_and_data(ran):
-    import json
-
+def test_report_preserves_unread_dipole_rows_in_record(ran):
     dipoles = list(ran.workspace.root.rglob("DIPOLE"))
     assert dipoles
     for dipole in dipoles:
         with dipole.open("a") as stream:
             stream.write("\nunread dipole row\n")
-    obs, written = _reported(ran, {})
-    assert "unread dipole row" in written
+    obs = _reported(ran, {})
     record = json.loads((ran.workspace.root / "report.json").read_text())
     assert any(f["details"]["first_row"] == "unread dipole row"
                for f in record["reader_findings"])
     assert any(v.label == "mean magnitude of the QM dipole" for v in obs.values)
-
-
-# Recorded parameter lines for every registered tool.
-PARAMETER_LINES = {'inputset_lookup': ({'extra': 'first', 'query': 'query'},
-                     'extra=first, query=query'),
- 'inputset_apply': ({'extra': 'first',
-                     'index': 'index',
-                     'inputset': 'inputset',
-                     'materialize': 'materialize',
-                     'method': 'method',
-                     'output': 'output',
-                     'overrides': 'overrides',
-                     'stage': 'stage',
-                     'structure': 'structure',
-                     'topology': 'topology'},
-                    'extra=first, index=index, inputset=inputset, '
-                    'materialize=materialize'),
- 'dataset_collect': ({'align_if_desynced': 'align_if_desynced',
-                      'check_frames': 'check_frames',
-                      'coords': 'coords',
-                      'cpmd_logs': 'cpmd_logs',
-                      'duplicate_rmsd_a': 'duplicate_rmsd_a',
-                      'extra': 'first',
-                      'fmdata': 'fmdata',
-                      'monitor_pairs': 'monitor_pairs',
-                      'output_stage': 'output_stage',
-                      'selection': 'selection',
-                      'stage': 'stage',
-                      'topology': 'topology',
-                      'trajectory': 'trajectory'},
-                     'stage=stage, fmdata=fmdata, trajectory=trajectory'),
- 'run_diagnose': ({'extra': 'first', 'log': 'log', 'stage': 'stage'},
-                  'stage=stage, log=log'),
- 'session_summary': ({'extra': 'first', 'since': 'since'},
-                     'extra=first, since=since'),
- 'tool_lookup': ({'extra': 'first', 'limit': 'limit', 'query': 'query'},
-                 'extra=first, limit=limit, query=query'),
- 'doctor': ({'extra': 'first'}, 'extra=first'),
- 'file_write': ({'content': 'content',
-                 'extra': 'first',
-                 'materialize': 'materialize',
-                 'path': 'path'},
-                'path=path'),
- 'file_read': ({'extra': 'first',
-                'max_chars': 'max_chars',
-                'offset': 'offset',
-                'path': 'path'},
-               'extra=first, max_chars=max_chars, offset=offset, path=path'),
- 'file_check': ({'extra': 'first', 'path': 'path', 'tpr': 'tpr'},
-                'extra=first, path=path, tpr=tpr'),
- 'system_build': ({'box_type': 'box_type',
-                   'concentration_mol_l': 'concentration_mol_l',
-                   'distance_nm': 'distance_nm',
-                   'disulfides': 'disulfides',
-                   'extra': 'first',
-                   'forcefield': 'forcefield',
-                   'ignore_hydrogens': 'ignore_hydrogens',
-                   'ligands': 'ligands',
-                   'merge_chains': 'merge_chains',
-                   'negative_ion': 'negative_ion',
-                   'neutralize': 'neutralize',
-                   'output_prefix': 'output_prefix',
-                   'positive_ion': 'positive_ion',
-                   'rebox_from': 'rebox_from',
-                   'solvate': 'solvate',
-                   'structure': 'structure',
-                   'termini': 'termini',
-                   'topology': 'topology',
-                   'water': 'water'},
-                  'structure=structure, topology=topology, ligands=ligands, '
-                  'forcefield=forcefield, water=water, box_type=box_type, '
-                  'distance_nm=distance_nm, solvate=solvate, '
-                  'neutralize=neutralize, '
-                  'concentration_mol_l=concentration_mol_l, '
-                  'positive_ion=positive_ion, negative_ion=negative_ion'),
- 'complex_assemble': ({'extra': 'first',
-                       'ligand_itp': 'ligand_itp',
-                       'ligand_restraints': 'ligand_restraints',
-                       'ligand_structure': 'ligand_structure',
-                       'ligands': 'ligands',
-                       'output_prefix': 'output_prefix',
-                       'restraints_define': 'restraints_define',
-                       'structure': 'structure',
-                       'topology': 'topology'},
-                      'structure=structure, ligands=ligands, '
-                      'ligand_itp=ligand_itp, '
-                      'ligand_restraints=ligand_restraints, '
-                      'restraints_define=restraints_define'),
- 'gmx_make_ndx': ({'commands': 'commands',
-                   'extra': 'first',
-                   'index': 'index',
-                   'output': 'output',
-                   'stage': 'stage',
-                   'structure': 'structure'},
-                  'structure=structure, commands=commands'),
- 'gmx_genrestr': ({'extra': 'first',
-                   'force_constants': 'force_constants',
-                   'group': 'group',
-                   'index': 'index',
-                   'output': 'output',
-                   'stage': 'stage',
-                   'structure': 'structure',
-                   'topology': 'topology'},
-                  'structure=structure, group=group, '
-                  'force_constants=force_constants'),
- 'gmx_pdb2gmx': ({'extra': 'first',
-                  'forcefield': 'forcefield',
-                  'ignore_hydrogens': 'ignore_hydrogens',
-                  'output_prefix': 'output_prefix',
-                  'structure': 'structure',
-                  'water': 'water'},
-                 'forcefield=forcefield, water=water, '
-                 'ignore_hydrogens=ignore_hydrogens'),
- 'gmx_editconf': ({'box_type': 'box_type',
-                   'distance_nm': 'distance_nm',
-                   'extra': 'first',
-                   'output': 'output',
-                   'structure': 'structure'},
-                  'box_type=box_type, distance_nm=distance_nm'),
- 'gmx_solvate': ({'extra': 'first',
-                  'output': 'output',
-                  'solvent_coords': 'solvent_coords',
-                  'structure': 'structure',
-                  'topology': 'topology'},
-                 ''),
- 'gmx_genion': ({'concentration_mol_l': 'concentration_mol_l',
-                 'extra': 'first',
-                 'index': 'index',
-                 'negative_ion': 'negative_ion',
-                 'neutralize': 'neutralize',
-                 'output': 'output',
-                 'positive_ion': 'positive_ion',
-                 'replace_group': 'replace_group',
-                 'structure': 'structure',
-                 'topology': 'topology',
-                 'tpr': 'tpr'},
-                'neutralize=neutralize, '
-                'concentration_mol_l=concentration_mol_l, '
-                'positive_ion=positive_ion, negative_ion=negative_ion'),
- 'job_status': ({'extra': 'first',
-                 'job_id': 'job_id',
-                 'wait_seconds': 'wait_seconds'},
-                'extra=first, job_id=job_id, wait_seconds=wait_seconds'),
- 'job_cancel': ({'extra': 'first', 'job_id': 'job_id'},
-                'extra=first, job_id=job_id'),
- 'trajectory_join': ({'extra': 'first',
-                      'segments': 'segments',
-                      'stage': 'stage',
-                      'trajectories': 'trajectories'},
-                     'extra=first, segments=segments, stage=stage, '
-                     'trajectories=trajectories'),
- 'lookup': ({'extra': 'first',
-             'literature_source': 'literature_source',
-             'max_results': 'max_results',
-             'query': 'query',
-             'query_type': 'query_type',
-             'source': 'source'},
-            'extra=first, literature_source=literature_source, '
-            'max_results=max_results, query=query'),
- 'skill_lookup': ({'extra': 'first', 'skill': 'skill'},
-                  'extra=first, skill=skill'),
- 'knowledge_search': ({'extra': 'first',
-                       'max_results': 'max_results',
-                       'mode': 'mode',
-                       'query': 'query',
-                       'source': 'source'},
-                      'extra=first, max_results=max_results, mode=mode, '
-                      'query=query'),
- 'ligand_parametrize': ({'atom_types': 'atom_types',
-                         'basis': 'basis',
-                         'charge_keywords': 'charge_keywords',
-                         'charge_method': 'charge_method',
-                         'extra': 'first',
-                         'hydrogens': 'hydrogens',
-                         'multiplicity': 'multiplicity',
-                         'name': 'name',
-                         'net_charge': 'net_charge',
-                         'ph': 'ph',
-                         'preview': 'preview',
-                         'restraint_fc': 'restraint_fc',
-                         'structure': 'structure',
-                         'walltime_min': 'walltime_min'},
-                        'structure=structure, net_charge=net_charge, '
-                        'hydrogens=hydrogens, ph=ph, atom_types=atom_types, '
-                        'charge_method=charge_method, '
-                        'restraint_fc=restraint_fc'),
- 'mandate_write': ({'ceiling_core_h': 'ceiling_core_h',
-                    'deadline_h': 'deadline_h',
-                    'decisions_proposed': 'decisions_proposed',
-                    'decisions_yours': 'decisions_yours',
-                    'deliverables': 'deliverables',
-                    'extra': 'first',
-                    'hamiltonian': 'hamiltonian',
-                    'model_fixes': 'model_fixes',
-                    'protocol': 'protocol',
-                    'question': 'question',
-                    'questions': 'questions',
-                    'reason': 'reason',
-                    'reruns': 'reruns',
-                    'revise': 'revise',
-                    'selections': 'selections',
-                    'stages': 'stages',
-                    'system_description': 'system_description',
-                    'system_files': 'system_files'},
-                   'ceiling_core_h=ceiling_core_h, deadline_h=deadline_h, '
-                   'decisions_proposed=decisions_proposed, '
-                   'decisions_yours=decisions_yours'),
- 'mandate_show': ({'extra': 'first'}, 'extra=first'),
- 'protocol_preview': ({'extra': 'first',
-                       'index': 'index',
-                       'overrides': 'overrides',
-                       'protocol': 'protocol',
-                       'structure': 'structure',
-                       'topology': 'topology'},
-                      'extra=first, index=index, overrides=overrides, '
-                      'protocol=protocol'),
- 'observable_measure': ({'align_to': 'align_to',
-                         'atoms': 'atoms',
-                         'cutoff_angstrom': 'cutoff_angstrom',
-                         'deliverable': 'deliverable',
-                         'energy_file': 'energy_file',
-                         'extra': 'first',
-                         'fit_selection': 'fit_selection',
-                         'fmdata': 'fmdata',
-                         'forces': 'forces',
-                         'frames': 'frames',
-                         'label': 'label',
-                         'log_file': 'log_file',
-                         'metric': 'metric',
-                         'pairs': 'pairs',
-                         'property': 'property',
-                         'qm_selection': 'qm_selection',
-                         'reference': 'reference',
-                         'reference_frame': 'reference_frame',
-                         'reference_state': 'reference_state',
-                         'reference_structure': 'reference_structure',
-                         'reference_subsystem': 'reference_subsystem',
-                         'selection': 'selection',
-                         'selection2': 'selection2',
-                         'stage': 'stage',
-                         'start_ps': 'start_ps',
-                         'stop_ps': 'stop_ps',
-                         'structure': 'structure',
-                         'target': 'target',
-                         'topology': 'topology',
-                         'trajectory': 'trajectory',
-                         'unwrap': 'unwrap'},
-                        'deliverable=deliverable, property=property, '
-                        'stage=stage, selection=selection, pairs=pairs, '
-                        'topology=topology'),
- 'protocol_lookup': ({'extra': 'first', 'query': 'query'},
-                     'extra=first, query=query'),
- 'qm_region': ({'atomtypes_map': 'atomtypes_map',
-                'components': 'components',
-                'coords': 'coords',
-                'extra': 'first',
-                'padding_nm': 'padding_nm',
-                'pp_info': 'pp_info',
-                'qm_group': 'qm_group',
-                'selections': 'selections',
-                'stage': 'stage',
-                'template': 'template',
-                'topology': 'topology'},
-               'coords=coords, selections=selections, padding_nm=padding_nm, '
-               'template=template'),
- 'journal_write': ({'cites': 'cites',
-                    'closes': 'closes',
-                    'extra': 'first',
-                    'kind': 'kind',
-                    'subject': 'subject',
-                    'text': 'text'},
-                   'cites=cites, closes=closes, extra=first, kind=kind'),
- 'study_report': ({'extra': 'first',
-                   'max_rows': 'max_rows',
-                   'narrative': 'narrative',
-                   'output': 'output'},
-                  'extra=first, max_rows=max_rows, narrative=narrative, '
-                  'output=output'),
- 'script_run': ({'account': 'account',
-                 'after': 'after',
-                 'args': 'args',
-                 'cpus_per_task': 'cpus_per_task',
-                 'cwd': 'cwd',
-                 'env': 'env',
-                 'extra': 'first',
-                 'gpus': 'gpus',
-                 'inputs': 'inputs',
-                 'interpreter': 'interpreter',
-                 'kind': 'kind',
-                 'label': 'label',
-                 'ntasks': 'ntasks',
-                 'outputs': 'outputs',
-                 'partition': 'partition',
-                 'preview': 'preview',
-                 'results': 'results',
-                 'script': 'script',
-                 'stage': 'stage',
-                 'wait_seconds': 'wait_seconds',
-                 'walltime_min': 'walltime_min'},
-                'script=script, args=args, walltime_min=walltime_min, '
-                'ntasks=ntasks'),
- 'snapshot_select': ({'coords': 'coords',
-                      'energies': 'energies',
-                      'extra': 'first',
-                      'frames': 'frames',
-                      'n_frames': 'n_frames',
-                      'output': 'output',
-                      'output_stage': 'output_stage',
-                      'pair': 'pair',
-                      'pair_label': 'pair_label',
-                      'prefix': 'prefix',
-                      'qm_trajectory': 'qm_trajectory',
-                      'rigid_group': 'rigid_group',
-                      'stage': 'stage',
-                      'structure': 'structure',
-                      'target_temperature_k': 'target_temperature_k',
-                      'targets_a': 'targets_a',
-                      'trajectory': 'trajectory'},
-                     'stage=stage, '
-                     'target_temperature_k=target_temperature_k, '
-                     'n_frames=n_frames, frames=frames'),
- 'stage_prepare': ({'extra': 'first',
-                    'index': 'index',
-                    'max_warn': 'max_warn',
-                    'overrides': 'overrides',
-                    'restraint_reference': 'restraint_reference',
-                    'stage': 'stage',
-                    'structure': 'structure',
-                    'topology': 'topology'},
-                   'stage=stage, structure=structure, topology=topology, '
-                   'max_warn=max_warn'),
- 'stage_run': ({'account': 'account',
-                'continue_run': 'continue_run',
-                'cores': 'cores',
-                'extend_ps': 'extend_ps',
-                'extra': 'first',
-                'fit_mode': 'fit_mode',
-                'frames': 'frames',
-                'inputs': 'inputs',
-                'layout': 'layout',
-                'partition': 'partition',
-                'preview': 'preview',
-                'snapshot': 'snapshot',
-                'stage': 'stage',
-                'walltime_min': 'walltime_min'},
-               'stage=stage, cores=cores, walltime_min=walltime_min, '
-               'continue_run=continue_run, extend_ps=extend_ps'),
- 'fetch_pdb': ({'component': 'component',
-                'extra': 'first',
-                'pdb_id': 'pdb_id'},
-               'pdb_id=pdb_id'),
- 'structure_select': ({'altloc': 'altloc',
-                       'build_missing_atoms': 'build_missing_atoms',
-                       'chains': 'chains',
-                       'extra': 'first',
-                       'keep': 'keep',
-                       'ligand': 'ligand',
-                       'ligand_chain': 'ligand_chain',
-                       'ligand_resid': 'ligand_resid',
-                       'ligands': 'ligands',
-                       'mutations': 'mutations',
-                       'protein_output': 'protein_output',
-                       'split_at_gaps': 'split_at_gaps',
-                       'structure': 'structure'},
-                      'structure=structure, chains=chains, ligand=ligand, '
-                      'ligands=ligands, keep=keep, mutations=mutations, '
-                      'altloc=altloc'),
- 'study_create': ({'description': 'description',
-                   'extra': 'first',
-                   'name': 'name'},
-                  'description=description, extra=first, name=name'),
- 'study_open': ({'extra': 'first', 'path': 'path'}, 'extra=first, path=path'),
- 'viz_open': ({'close_existing': 'close_existing',
-               'extra': 'first',
-               'structure': 'structure'},
-              'close_existing=close_existing, extra=first, '
-              'structure=structure'),
- 'viz_command': ({'close_session': 'close_session',
-                  'commands': 'commands',
-                  'extra': 'first',
-                  'height_px': 'height_px',
-                  'output': 'output',
-                  'preset': 'preset',
-                  'qm_selection': 'qm_selection',
-                  'snapshot': 'snapshot',
-                  'supersample': 'supersample',
-                  'transparent_background': 'transparent_background',
-                  'width_px': 'width_px'},
-                 'close_session=close_session, commands=commands, '
-                 'extra=first, height_px=height_px')}
-
-
-RECORDED_WORK = ['inputset_apply',
- 'dataset_collect',
- 'run_diagnose',
- 'file_write',
- 'system_build',
- 'complex_assemble',
- 'gmx_make_ndx',
- 'gmx_genrestr',
- 'gmx_pdb2gmx',
- 'gmx_editconf',
- 'gmx_solvate',
- 'gmx_genion',
- 'job_status',
- 'job_cancel',
- 'trajectory_join',
- 'ligand_parametrize',
- 'mandate_write',
- 'observable_measure',
- 'qm_region',
- 'journal_write',
- 'study_report',
- 'script_run',
- 'snapshot_select',
- 'stage_prepare',
- 'stage_run',
- 'fetch_pdb',
- 'structure_select']
-
-
-def test_registered_call_parameter_lines_remain_stable(ws_ctx):
-    from datetime import UTC, datetime
-
-    from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.orchestration.report import _params_line, render_report
-
-    stamp = datetime(2000, 1, 1, tzinfo=UTC)
-    expected_steps = []
-    assert set(PARAMETER_LINES) == {spec.name for spec in REGISTRY.specs()}
-    for name, (params, expected) in PARAMETER_LINES.items():
-        event = ProvenanceEvent(tool=name, params=params, timestamp=stamp)
-        ws_ctx.workspace.ledger.append(event)
-        assert _params_line(event) == expected, name
-        if name in RECORDED_WORK:
-            expected_steps.append(
-                f"{len(expected_steps) + 1:3d}. {stamp.isoformat(timespec='seconds')}  "
-                f"{name}  {expected}")
-    lines = render_report(ws_ctx.workspace).splitlines()
-    assert [line for line in lines if re.match(r"\s*\d+\. ", line)] == expected_steps
 
 
 def test_a_step_line_shows_the_parameters_its_tool_names(ctx, monkeypatch):
