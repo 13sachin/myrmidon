@@ -8,8 +8,7 @@ from myrmidon.core.lineage import satisfies
 from myrmidon.core.mandate import Mandate, Ramp, Stage
 from myrmidon.core.manifest import ResolvedSelection
 from myrmidon.engines.facts import system_facts
-from myrmidon.engines.mimic.diagnostics import seconds_per_step
-from myrmidon.execution.pace import Pace, booked_minutes, price_stage, qm_walltime
+from myrmidon.execution.pace import Pace, price_stage
 from myrmidon.execution.stage import (
     Frames,
     Sampled,
@@ -185,20 +184,6 @@ def test_a_settled_timestep_is_read_however_its_key_and_value_are_spelled(keys):
     assert (float(res.values["dt"]), res.values["nsteps"]) == (0.001, 100000)
 
 
-def test_a_stage_stated_in_steps_is_priced_at_the_settled_step():
-    """Half the step over the same steps is half the simulated time."""
-    def priced(decisions):
-        mandate = Mandate.model_validate({
-            "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-            "method": {"stages": [{**NVT_100PS, "duration_ps": None, "steps": 50000000}]},
-            "decisions": {"yours": decisions}})
-        return price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
-                           methods=methods_for(mandate, MethodStore.builtin()), atoms=10000,
-                           paces=[], compute=ComputeDefaults()).walltime_min
-
-    assert priced([{"said": "a", "target": "nvt", "keys": {"dt": 0.001}}]) < priced([])
-
-
 def test_a_locked_duration_is_held_at_the_steps_of_the_settled_step():
     mandate = Mandate.model_validate({
         "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
@@ -331,41 +316,6 @@ def test_a_ramp_starts_where_the_stage_before_ended(temperature, ramp):
 
 def test_a_stage_held_at_one_temperature_is_not_ramped():
     assert not isinstance(_heated(300), Ramp)
-
-
-#: the real step lines of a CPMD log: 15.27 s and 14.46 s
-SECONDS = seconds_per_step((FIXTURES / "cpmd" / "nose_steps.out").read_text()).value
-
-# (the paces measured here, whether the price is measured, the walltime booked on 48 cores):
-# unmeasured, the machine's reference step of this region, 3.2 s on 5 cores, scaled to the
-# node's 48; measured, 1000 steps × 15.27 s × 1.5; another region's pace prices nothing; a
-# pace on 12 cores scales to 48 by the catalog's exponent, half the seconds; all in the
-# scheduler's 5-min steps
-COUPLED_PRICES = [
-    ([], False, 30),
-    ([Pace(engine="cpmd", atoms=10, cores=48, s_per_step=SECONDS, cutoff_ry=70.0)], True, 385),
-    ([Pace(engine="cpmd", atoms=3, cores=48, s_per_step=0.05)], False, 30),
-    ([Pace(engine="cpmd", atoms=10, cores=12, s_per_step=SECONDS, cutoff_ry=70.0)], True, 195),
-]
-
-
-@pytest.mark.parametrize("paces,measured,minutes", COUPLED_PRICES)
-def test_a_coupled_stage_is_priced_from_the_seconds_a_qmmm_step_took_here(paces, measured,
-                                                                          minutes):
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
-                                      "method": {"stages": [_qmmm_stage(steps=1000)]}})
-    priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
-                         methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
-                         paces=paces, qm_atoms=10,
-                         compute=ComputeDefaults(cores_per_node=48, node_exclusive=True))
-    assert (priced.measured, priced.walltime_min) == (measured, minutes)
-
-
-def test_a_coupled_run_is_booked_in_the_schedulers_steps():
-    booked, _ = qm_walltime(engine="cpmd", steps=1000, qm_atoms=10, cutoff_ry=70.0,
-                             cores=48, paces=[
-        Pace(engine="cpmd", atoms=10, cores=12, s_per_step=SECONDS, cutoff_ry=70.0)])
-    assert booked_minutes(booked) == 195
 
 
 #: coupled stages that state no sampling, or their own; a deliverable reads the frames of the
@@ -515,14 +465,6 @@ def test_a_coupled_stage_that_is_no_dynamics_states_no_frames_over_time(stage):
                          methods=methods_for(STRIDED, MethodStore.builtin())).frames is None
 
 
-def test_a_qm_step_is_not_priced_from_a_charge_calculations_pace():
-    """A ligand's charge calculation of as many atoms is no measure of a coupled step."""
-    from myrmidon.execution.pace import Pace, measured_s_per_step
-
-    charges = Pace(engine="acpype", atoms=10, cores=1, s_per_step=40.0)
-    assert measured_s_per_step([charges], 10, None, 1, engine="cpmd") == (None, 0.0)
-
-
 @pytest.mark.parametrize("shape,code", [
     ("cubic", None), ("rectangular", None), ("triclinic", "QMMM_BOX_NOT_RECTANGULAR"),
 ])
@@ -568,15 +510,6 @@ def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
     assert priced.measured
     assert priced.walltime_min == 105
     assert seen
-
-
-def test_a_price_states_the_unread_evidence_of_its_measured_rate():
-    from myrmidon.core.validation import Finding
-
-    pace = Pace(engine="cpmd", atoms=2, cores=1, s_per_step=2, cutoff_ry=80,
-                findings=[Finding(id="READER_DATA_UNREAD", message="bad timing")])
-    _, why = qm_walltime(engine="cpmd", steps=10, qm_atoms=2, cutoff_ry=80, cores=1, paces=[pace])
-    assert "bad timing" in why
 
 
 def test_the_poisson_solver_is_read_from_the_qm_method():

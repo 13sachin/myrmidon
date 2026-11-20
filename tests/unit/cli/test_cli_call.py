@@ -7,11 +7,10 @@ terminal reaches the same registry, the same gate and the same ledger an agent d
 
 
 import pytest
+from tests.conftest import FIXTURES
 from typer.testing import CliRunner
 
 from myrmidon.cli import app
-
-FIXTURES = __import__("pathlib").Path(__file__).parent.parent / "fixtures"
 
 
 @pytest.fixture
