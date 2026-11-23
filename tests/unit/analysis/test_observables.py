@@ -69,3 +69,10 @@ def test_every_offered_observable_has_a_contract():
     from myrmidon.analysis.observables import observable_contracts
 
     assert sorted(c["name"] for c in observable_contracts()) == sorted(offered())
+
+
+def test_a_series_quantity_carries_progress_and_a_scalar_does_not():
+    series = Extracted(series={"": Series(time_ps=[0.0, 1.0, 2.0], values=[1.0, 2.0, 3.0])})
+    (over_time,), _ = build_quantities(OBSERVABLES["rmsd"], None, series, [])
+    (counted,), _ = build_quantities(OBSERVABLES["contacts"], None, Extracted(value=4.0), [])
+    assert (over_time.progress.points, counted.progress) == (3, None)

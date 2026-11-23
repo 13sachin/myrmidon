@@ -139,6 +139,22 @@ def test_a_model_is_shown_a_results_fields_under_data(field, value):
     assert shown["data"][field] == value
 
 
+def test_measurement_progress_fits_within_delivery_view():
+    """Four blocks of a series' progress are said whole within a client's budget."""
+    from myrmidon.analysis.series import series_progress
+    from myrmidon.core.observable import Series
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    progress = series_progress(Series(time_ps=[float(t) for t in range(1001)],
+                                      values=[float(t % 7) for t in range(1001)]))
+    measured = MEASUREMENT.model_copy(update={"quantities": [Quantity(
+        name="rmsd", unit="Å", statistics={"mean": 1.5}, progress=progress)]})
+    view = delivery_view(Observation(ok=True, summary="measured", result=measured),
+                         budget=DeliveryBudget(limit=8000, unit="characters"),
+                         detail={"path": "observations/x.json", "sha256": "a" * 64})
+    assert view["data"]["quantities"][0]["progress"] == progress.model_dump(mode="json")
+
+
 def test_what_the_ledger_keeps_of_a_measurement_is_its_view_of_the_result():
     kept = MEASUREMENT.measured()
     assert (kept["property"], kept["stage"], kept["frames"]) == ("rmsd", "production", 101)

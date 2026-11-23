@@ -140,7 +140,8 @@ def test_an_observe_event_keeps_only_the_inputs_its_observation_names(ws_ctx):
 #: below makes: a result that outgrows its row is a slower session, said here first
 RESULT_CEILINGS = {"file_write": 600, "journal_write": 450, "mandate_show": 2800,
                    "stage_prepare": 3200, "stage_run": 2200, "job_status": 2100,
-                   "run_diagnose": 1200, "file_read": 900, "study_open": 3200}
+                   "run_diagnose": 1200, "file_read": 900, "study_open": 3200,
+                   "observable_measure": 1800}
 
 
 def test_each_tools_result_on_the_repositorys_fixtures_stays_within_its_size(ws_ctx,
@@ -166,6 +167,7 @@ def test_each_tools_result_on_the_repositorys_fixtures_stays_within_its_size(ws_
     call("run_diagnose", {"stage": "nvt"})
     call("file_read", {"path": ""})
     call("study_open", {})
+    call("observable_measure", {"stage": "nvt", "property": "temperature"})
     assert {name: n for name, n in sizes.items() if n > RESULT_CEILINGS[name]} == {}
 
 

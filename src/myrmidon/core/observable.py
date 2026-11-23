@@ -35,6 +35,9 @@ AtomFilter = Literal["heavy", "backbone", "ca", "all"]
 Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
                     "effective_samples", "peak_position_a", "peak_height"]
 AtomPair = tuple[NamedAtom | PositiveInt, NamedAtom | PositiveInt]
+#: each atom filter as the researcher reads it
+ATOM_WORDS = {"heavy": "heavy atoms", "backbone": "backbone", "ca": "alpha carbons",
+              "all": "all atoms"}
 
 
 def pair_references(pairs: dict[str, AtomPair]) -> dict[str, SelectionDefinition | int]:
@@ -195,9 +198,30 @@ class Observable(_Strict):
         return hashlib.sha256(body.encode()).hexdigest()
 
     def words(self) -> str:
-        """The definition as a line, each field it states."""
-        stated = self.model_dump(mode="json", exclude_defaults=True)
-        return ", ".join(f"{k} {v!r}" for k, v in stated.items())
+        """The definition as the researcher reads it: the property of its subsystems and
+        their atoms, what it is superposed on and from which state, the stage and the part
+        of its run, the statistics asked."""
+        atoms = f" ({ATOM_WORDS[self.atoms or 'heavy']})" if self.target else ""
+        said = self.property
+        if self.target and self.reference:
+            said += f" between {self.target} and {self.reference}{atoms}"
+        elif self.target:
+            said += f" of {self.target}{atoms}"
+        if self.pairs:
+            said += " of " + ", ".join(self.pairs)
+        parts = [said]
+        if self.align_to is not None:
+            parts.append(f"superposed on {self.align_to.subsystem} "
+                         f"({ATOM_WORDS[self.align_to.atoms]})")
+        if self.reference_state is not None:
+            parts.append(f"from {self.reference_state.words()}")
+        if self.window is not None:
+            parts.append(self.window.words() + (f" of {self.over}" if self.over else ""))
+        elif self.over:
+            parts.append(f"over {self.over}")
+        if self.statistics:
+            parts.append("stating " + ", ".join(self.statistics))
+        return ", ".join(parts)
 
 
 class Quantity(_Strict):
@@ -209,11 +233,13 @@ class Quantity(_Strict):
     name: str
     unit: str = ""
     statistics: dict[str, float | int] = Field(default_factory=dict)
-    series: str = ""
+    series: str = Field(default="", exclude_if=lambda v: not v)
     read_as: str = Field(default="", exclude_if=lambda v: not v)
     #: the unit of each statistic stated in another unit than the quantity's (a drift per a
     #: time, a count of samples in none)
     units: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    #: how the series moved over the part of the run summarised; a series' quantity only
+    progress: SeriesProgress | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def words(self) -> str:
         """The quantity as a line: its statistics and its unit."""
@@ -292,11 +318,11 @@ class Measurement(Result):
                    if self.selections else {})}
 
     def shown(self) -> dict:
-        """The numbers as a model reads them: what the extractor states, the quantities,
-        and what identifies the measurement."""
-        return {**self.data,
-                "quantities": [q.model_dump(mode="json", exclude={"series"})
-                               for q in self.quantities],
+        """The numbers as a model reads them: what was measured, in words; what the
+        extractor states; the quantities, each with its progress over the run and the file
+        holding its whole series; and what identifies the measurement."""
+        return {"measured": self.observable.words(), **self.data,
+                "quantities": [q.model_dump(mode="json") for q in self.quantities],
                 "observable_digest": self.observable_digest,
                 **({"deliverable": self.deliverable} if self.deliverable else {}),
                 **({"frames": self.frames} if self.frames is not None else {})}

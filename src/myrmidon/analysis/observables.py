@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from myrmidon.analysis.series import (
     DEFAULT_STATISTICS,
     STATISTICS,
+    series_progress,
     statistic_unit,
     summarize_series,
 )
@@ -165,12 +166,13 @@ def reads_of(name: str) -> Reads:
     return found[0][1].reads if found else "trajectory"
 
 
-def build_quantities(definition: ObservableDef, reader: ObservableReader | None, found: Extracted,
-             statistics: list[str], window: Window | None = None
-             ) -> tuple[list[Quantity], list[Finding]]:
+def build_quantities(definition: ObservableDef, reader: ObservableReader | None,
+                     found: Extracted, statistics: list[str], window: Window | None = None
+                     ) -> tuple[list[Quantity], list[Finding]]:
     """The quantities a measurement states, built from the declaration: a series summarised
     (analysis/series.py) in the statistics asked (``DEFAULT_STATISTICS`` when none), over
-    ``window``; one number as ``value``; a profile's summary as its extractor gives it.
+    ``window``, with its progress over that window; one number as ``value``; a profile's
+    summary as its extractor gives it.
     Name and unit are the definition's for an extractor, the reader's for an engine's
     quantity, whose own term is ``read_as``. A statistic the series cannot give is a
     finding with its reason; nothing found is no quantity."""
@@ -186,7 +188,8 @@ def build_quantities(definition: ObservableDef, reader: ObservableReader | None,
         if values:
             units = {k: u for k in values if (u := statistic_unit(k, unit, drift_per)) != unit}
             out.append(Quantity(name=name, unit=unit, statistics=values,
-                                series=found.series_file, read_as=term, units=units))
+                                series=found.series_file, read_as=term, units=units,
+                                progress=series_progress(series, window)))
         notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
                   for stat, why in absent.items()]
     stated = ({"value": found.value} if found.value is not None else {}) | found.profile
