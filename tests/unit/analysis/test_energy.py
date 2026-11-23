@@ -45,10 +45,10 @@ def test_the_labels_the_energy_file_offers_come_back(spaced):
 def test_an_energy_series_mean_and_spread_are_those_gromacs_reports_for_the_file():
     """gmx energy's own summary of this file: average -61552.2, RMSD 715.861 over 1002
     frames spanning 1001 ps. Its RMSD is the population deviation; sd is the sample one."""
-    from myrmidon.analysis.reduce import reduce
+    from myrmidon.analysis.series import summarize_series
 
     (series,) = term_series((GMX / "energy_potential.xvg").read_text()).values()
-    stated, _ = reduce(series, ["mean", "sd"])
+    stated, _ = summarize_series(series, ["mean", "sd"])
     assert (round(stated["mean"], 1), round(stated["sd"] * (1001 / 1002) ** 0.5, 3)) == (
         -61552.2, 715.861)
 

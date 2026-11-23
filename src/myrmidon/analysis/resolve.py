@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.reduce import DEFAULT_STATISTICS, statistic_unit
 from myrmidon.analysis.registry import GROUPS, OBSERVABLES, offered, reads_of
 from myrmidon.analysis.selection import (
     SelectionFinding,
@@ -30,6 +29,7 @@ from myrmidon.analysis.selection import (
     structure_layout,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
+from myrmidon.analysis.series import DEFAULT_STATISTICS, statistic_unit
 from myrmidon.core.mandate import Deliverable, Mandate
 from myrmidon.core.manifest import Manifest, NamedAtom, ResolvedSelection, selection_key
 from myrmidon.core.observable import Observable, StateRef, Window, pair_references

@@ -30,11 +30,10 @@ if TYPE_CHECKING:
     from myrmidon.core.mandate import Mandate
 
 AtomFilter = Literal["heavy", "backbone", "ca", "all"]
-#: how a series is reduced to numbers (analysis/reduce.py states each one's meaning), and
+#: how a series is summarised in numbers (analysis/series.py states each one's meaning), and
 #: what a profile over distance states (its declaration in analysis/registry.py)
 Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
-                    "equilibrated_from_ps", "effective_samples", "peak_position_a",
-                    "peak_height"]
+                    "effective_samples", "peak_position_a", "peak_height"]
 AtomPair = tuple[NamedAtom | PositiveInt, NamedAtom | PositiveInt]
 
 
@@ -115,7 +114,7 @@ class StateRef(_Strict):
 
 
 class Window(_Strict):
-    """The part of a stage's run a series is reduced over: its closing ``last_ps``, or
+    """The part of a stage's run a series is summarised over: its closing ``last_ps``, or
     everything from ``from_ps``; one of the two."""
 
     last_ps: float | None = Field(default=None, gt=0)
@@ -142,6 +141,33 @@ class Series(_Strict):
     segments: list[int] = Field(default_factory=lambda: [0])
 
 
+class BlockSummary(_Strict):
+    """One contiguous block of a series: when it starts and ends (ps), its mean, and its
+    spread when it holds two values or more."""
+
+    start_ps: float
+    end_ps: float
+    mean: float
+    sd: float | None = None
+
+
+class SeriesProgress(_Strict):
+    """How a series moved over the part of the run summarised: how many values, when they
+    start and end, the first and final value, the extremes and when each fell, and the
+    mean of each contiguous block (analysis/series.py::series_progress)."""
+
+    points: int
+    start_ps: float
+    end_ps: float
+    first: float
+    final: float
+    min: float
+    min_at_ps: float
+    max: float
+    max_at_ps: float
+    blocks: list[BlockSummary] = Field(default_factory=list)
+
+
 class Observable(_Strict):
     """What is measured, in physical terms."""
 
@@ -154,7 +180,7 @@ class Observable(_Strict):
     over: str = ""  # the stage whose run is measured
     statistics: list[Statistic] = Field(default_factory=list)
     pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
-    #: the part of the stage's run reduced; the whole run when unset
+    #: the part of the stage's run summarised; the whole run when unset
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def digest(self) -> str:
@@ -186,7 +212,7 @@ class Quantity(_Strict):
     series: str = ""
     read_as: str = Field(default="", exclude_if=lambda v: not v)
     #: the unit of each statistic stated in another unit than the quantity's (a drift per a
-    #: time, an equilibration time in ps)
+    #: time, a count of samples in none)
     units: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     def words(self) -> str:

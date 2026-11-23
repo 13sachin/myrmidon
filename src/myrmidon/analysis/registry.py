@@ -4,7 +4,7 @@ trajectory's RMSD); or each engine that states it declares a reader in its adapt
 temperature of a run). A property no extractor and no registered engine states is not
 offered. The one builder, :func:`measured`, turns what a reader or an extractor found into
 the quantity, its name and unit taken from the declaration alone, its statistics from the
-one reduction (analysis/reduce.py). A new quantity is one entry here and, per engine that
+one summary of a series (analysis/series.py). A new quantity is one entry here and, per engine that
 states it, one reader."""
 
 from __future__ import annotations
@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from myrmidon.analysis.reduce import DEFAULT_STATISTICS, STATISTICS, reduce, statistic_unit
+from myrmidon.analysis.series import (
+    DEFAULT_STATISTICS,
+    STATISTICS,
+    statistic_unit,
+    summarize_series,
+)
 from myrmidon.core.observable import Extracted, Quantity, Window
 from myrmidon.core.validation import Finding
 
@@ -163,8 +168,8 @@ def reads_of(name: str) -> Reads:
 def measured(definition: ObservableDef, reader: ObservableReader | None, found: Extracted,
              statistics: list[str], window: Window | None = None
              ) -> tuple[list[Quantity], list[Finding]]:
-    """The quantities a measurement states, built from the declaration: a series reduced
-    (analysis/reduce.py) to the statistics asked (``DEFAULT_STATISTICS`` when none), over
+    """The quantities a measurement states, built from the declaration: a series summarised
+    (analysis/series.py) in the statistics asked (``DEFAULT_STATISTICS`` when none), over
     ``window``; one number as ``value``; a profile's summary as its extractor gives it.
     Name and unit are the definition's for an extractor, the reader's for an engine's
     quantity, whose own term is ``read_as``. A statistic the series cannot give is a
@@ -177,7 +182,7 @@ def measured(definition: ObservableDef, reader: ObservableReader | None, found: 
     notes: list[Finding] = []
     for label, series in found.series.items():
         name = label or definition.name
-        values, absent = reduce(series, asked, drift_per, window)
+        values, absent = summarize_series(series, asked, drift_per, window)
         if values:
             units = {k: u for k in values if (u := statistic_unit(k, unit, drift_per)) != unit}
             out.append(Quantity(name=name, unit=unit, statistics=values,
@@ -245,6 +250,6 @@ def schema_words() -> str:
                        for group, names in GROUPS.items() if any(n in here for n in names))
     stats = "; ".join(f"{name} ({meaning})" for name, meaning in STATISTICS.items())
     return (f"property, one physical quantity — {groups}. statistics, how its series is "
-            f"reduced — {stats}; unset: {', '.join(DEFAULT_STATISTICS)}. Which quantities a "
+            f"summarised — {stats}; unset: {', '.join(DEFAULT_STATISTICS)}. Which quantities a "
             "stage can give depends on the engine that runs it: the mandate states it per "
             "deliverable, and inputset_lookup with query 'observables' lists them")

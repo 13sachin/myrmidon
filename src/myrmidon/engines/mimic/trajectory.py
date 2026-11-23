@@ -78,7 +78,7 @@ def cut_snapshots(ctx, request):
     import MDAnalysis as mda
     from MDAnalysis.lib.formats.libmdaxdr import TRRFile
 
-    from myrmidon.analysis.trajectory import closest_settled, evenly_spaced
+    from myrmidon.analysis.trajectory import closest_to_target, evenly_spaced
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation, failed
     from myrmidon.engines.inputs import resolve_in_ws
@@ -96,8 +96,7 @@ def cut_snapshots(ctx, request):
                       "stage writes both at one stride unless its input was edited",
                       findings=findings)
     if request.target_temperature_k is not None:
-        picks = [closest_settled([float(s) for s in common], [temps[s] for s in common],
-                                 request.target_temperature_k)]
+        picks = [closest_to_target([temps[s] for s in common], request.target_temperature_k)]
     elif request.frames:
         picks = list(request.frames)
         past = [i for i in picks if not 0 <= i < len(common)]

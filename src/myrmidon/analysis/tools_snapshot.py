@@ -1,5 +1,5 @@
 """Starting configurations picked from what an earlier stage left, for a stage to start from: by
-temperature in its settled part, evenly spaced, by index, or displaced along a pair."""
+temperature in the second half of its run, evenly spaced, by index, or displaced along a pair."""
 
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ class SnapshotSelectParams(BaseModel):
     energies: str | None = Field(default=None, description="filled from the stage's run: the QM "
                                  "engine's temperatures by step")
     target_temperature_k: float | None = Field(
-        default=None, description="the settled frame of a coupled stage nearest this ionic "
-        "temperature, cut as a matched GEOMETRY and .gro")
+        default=None, description="the frame of a coupled stage nearest this ionic "
+        "temperature in the second half of its run, cut as a matched GEOMETRY and .gro")
     frames: list[int] = Field(default_factory=list, description="frame indices (0-based)")
     n_frames: int = Field(default=3, ge=1, description="evenly spaced frames, when no target or "
                           "indices are given")
@@ -73,9 +73,10 @@ class SnapshotSelectParams(BaseModel):
 @tool(
     "snapshot_select",
     report_params=('stage', 'target_temperature_k', 'n_frames', 'frames'),
-    description="Pick starting configurations from a stage's run or a trajectory: the settled "
-    "frame nearest a temperature, evenly spaced frames or indices, or a pair displaced to target "
-    "distances. A coupled stage's come as a matched GEOMETRY and .gro.",
+    description="Pick starting configurations from a stage's run or a trajectory: the frame "
+    "nearest a temperature in the second half of the run, evenly spaced frames or indices, "
+    "or a pair displaced to target distances. A coupled stage's come as a matched GEOMETRY "
+    "and .gro.",
     tags={"analysis"},
     contract=Contract(consumes={"structure": ("structure", "tpr"), "trajectory": "trajectory",
                                 "coords": "structure", "qm_trajectory": "qm_trajectory",

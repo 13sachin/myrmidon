@@ -111,9 +111,9 @@ compiles its run input, from the structure the stage it starts from left; `stage
 its ranks and walltime sized by the harness. Extending a finished run is `stage_run` with
 `continue_run: true`, never a fresh run. Then `observable_measure` with `deliverable=<name>` for
 each deliverable, with `stage=<name>` and a property such as `temperature`, `density` or
-`pressure` for the state of each equilibration stage, and the statistics `equilibrated_from_ps`
-and `standard_error` on the series the question is about, in the session and without being
-asked.
+`pressure` for each equilibration stage, unasked. Equilibration is read from how several
+thermodynamic and structural series move over time, with `standard_error` and
+`effective_samples` on the series the question is about.
 
 ## Stop
 

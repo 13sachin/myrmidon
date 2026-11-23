@@ -72,20 +72,12 @@ def evenly_spaced(n_total: int, k: int, start: int = 0) -> list[int]:
     return sorted({int(round(x)) for x in np.linspace(start, n_total - 1, k)}) if k > 0 else []
 
 
-def settled_from(times: list[float], series: list[float]) -> int:
-    """The index a series has settled from (Chodera 2016); the start for one too short to
-    tell."""
-    from myrmidon.analysis.convergence import equilibration_start
-
-    if len(series) < 4:
-        return 0
-    return equilibration_start(np.asarray(series, dtype=float))[0]
-
-
-def closest_settled(times: list[float], series: list[float], target: float) -> int:
-    """The index in a series' settled part nearest ``target``."""
-    start = settled_from(times, series)
-    return min(range(start, len(series)), key=lambda i: abs(series[i] - target))
+def closest_to_target(values: list[float], target: float, tail_fraction: float = 0.5) -> int:
+    """The index of the value nearest ``target`` in the closing ``tail_fraction`` of a
+    series of four values or more, so a ramp's pick falls after its approach; in the whole
+    of a shorter one. The earliest such index on a tie."""
+    start = int(len(values) * (1.0 - tail_fraction)) if len(values) >= 4 else 0
+    return min(range(start, len(values)), key=lambda i: abs(values[i] - target))
 
 
 def displaced_structure(lines: list[str], anchor: int, mobile: int, target_nm: float,

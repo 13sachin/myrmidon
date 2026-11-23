@@ -858,7 +858,7 @@ def test_the_deliverable_schema_lists_every_property_under_what_it_takes():
 
 
 def test_the_deliverable_schema_states_each_statistic_once():
-    from myrmidon.analysis.reduce import STATISTICS
+    from myrmidon.analysis.series import STATISTICS
 
     assert {name: _deliverable_schema().count(f"{name} (") for name in STATISTICS} == dict.fromkeys(
         STATISTICS, 1)

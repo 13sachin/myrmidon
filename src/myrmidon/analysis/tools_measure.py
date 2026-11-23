@@ -7,7 +7,6 @@ from __future__ import annotations
 from pydantic import Field, PrivateAttr
 
 from myrmidon.analysis.metrics import TrajParams, measure_trajectory
-from myrmidon.analysis.reduce import DEFAULT_STATISTICS
 from myrmidon.analysis.registry import (
     OBSERVABLES,
     measured,
@@ -19,6 +18,7 @@ from myrmidon.analysis.registry import (
 from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import mandate_manifest
+from myrmidon.analysis.series import DEFAULT_STATISTICS
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
 from myrmidon.core.lineage import latest_dataset, lineage
@@ -66,10 +66,10 @@ class MeasureParams(TrajParams):
                                  "to: stage_start, a stage's name, minimised, or a structure "
                                  "file; instead of `reference_frame`")
     statistics: list[Statistic] = Field(default_factory=list, description="how its series "
-                                        "is reduced, as a deliverable's are; unset: "
+                                        "is summarised, as a deliverable's are; unset: "
                                         + ", ".join(DEFAULT_STATISTICS))
     window: Window | None = Field(default=None, description="the part of the stage's run "
-                                  "reduced: {last_ps} or {from_ps}; unset: the whole run")
+                                  "summarised: {last_ps} or {from_ps}; unset: the whole run")
     energy_file: str | None = Field(default=None, description="a quantity a run's energy "
                                     "file states: that file; a stage's is what its run wrote")
     topology: str | None = Field(default=None, description="force_rmse: the topology whose "
@@ -88,7 +88,7 @@ class MeasureParams(TrajParams):
     #: what was set aside, the statistics asked for, the files found, or why it cannot be
     _said: list = PrivateAttr(default_factory=list)
     _statistics: list = PrivateAttr(default_factory=list)
-    #: the part of the stage's run the statistics reduce, the Observable's
+    #: the part of the stage's run the statistics summarise, the Observable's
     _window: Window | None = PrivateAttr(default=None)
     _read: list = PrivateAttr(default_factory=list)
     #: what the call joined of a stage's segments to read it: the file it wrote, how its

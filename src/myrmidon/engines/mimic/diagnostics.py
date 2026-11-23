@@ -270,7 +270,7 @@ def nve_drift(text: str) -> dict:
     """The energy-conservation facts of a BO-MD log: what controls the ionic temperature,
     read from the header before the MD table (an NVE log names Nose only in its end-of-run
     summary), how long the dynamics ran, and, only when the header says the ionic
-    temperature is not controlled, the drift of ECLASSIC (``reduce``) with its fluctuation
+    temperature is not controlled, the drift of ECLASSIC (``summarize_series``) with its fluctuation
     about that line."""
     table = _MD_TABLE_RE.search(text)
     if not table:
@@ -286,11 +286,11 @@ def nve_drift(text: str) -> dict:
         return facts
     import numpy as np
 
-    from myrmidon.analysis.reduce import reduce
+    from myrmidon.analysis.series import summarize_series
 
     t, e = np.array(energy.time_ps), np.array(energy.values)
     facts["md_time_ps"] = float(t[-1] - t[0])
-    stated, _ = reduce(energy, ("drift", "mean"), "ps")
+    stated, _ = summarize_series(energy, ("drift", "mean"), "ps")
     if control is None and "drift" in stated:
         facts["eclassic_drift_ha_per_ps"] = stated["drift"]
         line = stated["mean"] + stated["drift"] * (t - t.mean())
@@ -369,8 +369,8 @@ def dipole_series(text: str, dipole: str, *, source: str | None = None,
 def dipole_facts(text: str, dipole: str, *, source: str | None = None,
                  log_source: str | None = None) -> Reading[dict]:
     """The QM region's dipole moment as facts of the run: its magnitude in debye per step
-    (``_dipole_moments``) as mean, standard deviation and last (``reduce``)."""
-    from myrmidon.analysis.reduce import reduce
+    (``_dipole_moments``) as mean, standard deviation and last (``summarize_series``)."""
+    from myrmidon.analysis.series import summarize_series
 
     moments = _dipole_moments(text, dipole, source, log_source)
     reading = Reading({}, moments.unread)
@@ -378,8 +378,9 @@ def dipole_facts(text: str, dipole: str, *, source: str | None = None,
         return reading
     _, debye = moments.value
     # mean, spread and last need the order of the rows, not their times
-    stated, _ = reduce(Series(time_ps=[float(i) for i in range(len(debye))], values=debye),
-                       ("mean", "sd", "final"))
+    stated, _ = summarize_series(
+        Series(time_ps=[float(i) for i in range(len(debye))], values=debye),
+        ("mean", "sd", "final"))
     reading.value = {"dipole_steps": len(debye), "dipole_debye_mean": stated["mean"],
                      "dipole_debye_sd": stated.get("sd", 0.0),
                      "dipole_debye_last": stated["final"]}
@@ -465,18 +466,18 @@ def cpmd_facts(text: str) -> dict:
                 "eclassic_fluctuation_ha"):
         if parsed.get(key) is not None:
             facts[key] = parsed[key]
-    from myrmidon.analysis.reduce import reduce
+    from myrmidon.analysis.series import summarize_series
 
     temperature = log_series(text).get("temperature")
     if temperature is not None:
         n = len(temperature.values)
         facts["temperature_steps"] = n
-        stated, _ = reduce(temperature, ("mean", "sd", "final"))
+        stated, _ = summarize_series(temperature, ("mean", "sd", "final"))
         facts["final_temperature_k"] = stated["final"]
         # the last tenth of the steps, at least one
         tail = Series(time_ps=temperature.time_ps[-max(1, -(-n // 10)):],
                       values=temperature.values[-max(1, -(-n // 10)):])
-        facts["tail_mean_temperature_k"] = reduce(tail, ("mean",))[0]["mean"]
+        facts["tail_mean_temperature_k"] = summarize_series(tail, ("mean",))[0]["mean"]
         if n > 1:
             facts["mean_temperature_k"] = stated["mean"]
             facts["sd_temperature_k"] = stated["sd"]
