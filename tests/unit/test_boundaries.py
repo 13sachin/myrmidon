@@ -15,7 +15,7 @@ TOOL_PLACES = {}
 GRAMMAR_PLACES = {'analysis/trajectory.py': 1, 'analysis/selection.py': 2,
                   'analysis/snapshots.py': 3, 'execution/tools_files.py': 2,
                   'analysis/measure.py': 1, 'execution/tools_stage.py': 1,
-                  'engines/structure/tools_structure.py': 1}
+                  'engines/structure/tools_structure.py': 1, 'analysis/tools_viz.py': 1}
 
 
 def _strings(text, *, registry_calls=False):

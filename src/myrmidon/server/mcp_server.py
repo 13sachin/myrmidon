@@ -10,6 +10,7 @@ callers and the native agent loop.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import inspect
 import json
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ImageContent, TextContent
 from pydantic import Field
 
 from myrmidon.config import MyrmidonConfig
@@ -108,6 +110,37 @@ class Session:
                 session_end(self.event.params["session"], tokens))
 
 
+#: the largest image file a result carries inline; a larger one is named by its path alone
+INLINE_IMAGE_MAX_BYTES = 512_000
+#: the artifacts a result carries inline as images: a viewer's snapshots, a script's figures
+IMAGE_ROLES = ("snapshot", "figure")
+
+
+def deliverable_images(obs, workspace, text_len: int,
+                       budget: DeliveryBudget | None) -> list[ImageContent]:
+    """Each PNG snapshot or figure of ``obs`` as MCP image content: the file the ledger
+    recorded, at most ``INLINE_IMAGE_MAX_BYTES``, and only while the text (``text_len`` in
+    the budget's unit) and every image's base64 data together fit the client's budget. The
+    text names every artifact by its path, so an image left out is still reachable."""
+    if workspace is None:
+        return []
+    from myrmidon.core.artifacts import sha256_file
+
+    images, used = [], text_len
+    for artifact in obs.artifacts:
+        path = workspace.root / artifact.path
+        if (artifact.role not in IMAGE_ROLES or path.suffix.lower() != ".png"
+                or not path.is_file() or path.stat().st_size > INLINE_IMAGE_MAX_BYTES
+                or sha256_file(path) != artifact.sha256):
+            continue
+        data = base64.b64encode(path.read_bytes()).decode("ascii")
+        if budget is not None and used + len(data) > budget.limit:
+            continue  # base64 is ASCII: as many bytes as characters
+        used += len(data)
+        images.append(ImageContent(type="image", data=data, mime_type="image/png"))
+    return images
+
+
 def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
                   session: Session):
     """A handler whose signature is the params model's fields, one keyword argument
@@ -117,7 +150,7 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
     defaults = {name: field.get_default(call_default_factory=True)
                 for name, field in model.model_fields.items() if not field.is_required()}
 
-    def handler(**kwargs) -> str:
+    def handler(**kwargs) -> str | list[TextContent | ImageContent]:
         # the SDK passes every field, its default included: what the call left at its
         # default is passed as left out, so a tool can tell what the call stated
         stated = {k: v for k, v in kwargs.items() if k not in defaults or v != defaults[k]}
@@ -127,7 +160,11 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
         from myrmidon.server.delivery import prepare_delivery
 
         # the text is the server's own: handed on as a mapping, the conversion indents it
-        return delivered_text(prepare_delivery(obs, ctx.workspace, delivery_budget))
+        text = delivered_text(prepare_delivery(obs, ctx.workspace, delivery_budget))
+        size = (len(text.encode("utf-8")) if delivery_budget is not None
+                and delivery_budget.unit == "bytes" else len(text))
+        images = deliverable_images(obs, ctx.workspace, size, delivery_budget)
+        return [TextContent(type="text", text=text), *images] if images else text
 
     parameters = []
     for name, field in model.model_fields.items():

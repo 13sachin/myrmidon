@@ -167,3 +167,33 @@ def test_mcp_shortening_keeps_reader_availability_distinct(ws_ctx, monkeypatch, 
     assert bool(payload.get('findings')) == (state == 'unavailable')
     full = json.loads(ws_ctx.workspace.resolve(payload['detail']['path']).read_text())
     assert full == model_view(obs)
+
+
+@pytest.fixture
+def figured(ws_ctx, monkeypatch):
+    """A tool whose result carries a 2 kB PNG figure of the study, the handler serving it."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server import mcp_server
+
+    figure = ws_ctx.workspace.stage("scripts") / "plot.png"
+    figure.write_bytes(b"\x89PNG" + b"0" * 2000)
+    obs = Observation(ok=True, summary="drew it", artifacts=[
+        ArtifactRef.from_path(figure, "figure", root=ws_ctx.workspace.root)])
+    monkeypatch.setattr(REGISTRY, "call", lambda name, ctx, params: obs)
+
+    def handler(budget):
+        return mcp_server._make_handler(REGISTRY.get("file_check"), ws_ctx, budget,
+                                        mcp_server.Session())
+    return handler
+
+
+def test_mcp_handler_attaches_png_artifacts_within_budget(figured):
+    result = figured(DeliveryBudget(limit=20_000, unit="characters"))(path="x")
+    assert [part.type for part in result] == ["text", "image"]
+
+
+def test_mcp_handler_omits_inline_image_when_budget_is_tight(figured):
+    result = figured(DeliveryBudget(limit=1_500, unit="bytes"))(path="x")
+    assert (isinstance(result, str), json.loads(result)["artifacts"][0]["role"]) == (
+        True, "figure")

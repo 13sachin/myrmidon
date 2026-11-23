@@ -67,3 +67,24 @@ def test_commands_stop_at_the_first_that_fails(viz):
     obs = REGISTRY.call("viz_command", viz, {
         "commands": ["color /A red", "bogus_command_xyz", "lighting soft"]})
     assert (obs.ok, obs.executed) == (False, ["color /A red", "bogus_command_xyz"])
+
+
+def test_viz_open_superposes_multiple_structures_and_records_inputs(viz):
+    second = viz.workspace.stage("fetch") / "1l2y_end.pdb"
+    second.write_text("ATOM      1  N   ASN A   1\n")
+    obs = REGISTRY.call("viz_open", viz, {"structures": ["01_fetch/1l2y.pdb",
+                                                         "01_fetch/1l2y_end.pdb"]})
+    assert ("matchmaker #2-2 to #1" in obs.executed, [a.path for a in obs.inputs]) == (
+        True, ["01_fetch/1l2y.pdb", "01_fetch/1l2y_end.pdb"])
+
+
+def test_a_stages_frames_are_written_and_the_run_they_came_from_recorded(viz, nvt_system):
+    from tests.conftest import wait_for
+
+    REGISTRY.call("stage_prepare", viz, {"stage": "nvt", "structure": nvt_system["structure"]})
+    job = REGISTRY.call("stage_run", viz, {"stage": "nvt"}).job_id
+    wait_for(viz, job)
+    REGISTRY.call("job_status", viz, {"job_id": job})
+    obs = REGISTRY.call("viz_open", viz, {"stage": "nvt"})
+    assert ({a.role for a in obs.inputs} >= {"structure", "trajectory"},
+            [a.role for a in obs.artifacts]) == (True, ["structure", "snapshot"])

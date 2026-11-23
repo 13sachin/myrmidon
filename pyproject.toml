@@ -32,7 +32,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-analysis = ["MDAnalysis>=2.7"]
+# a script that reads the study draws its figures with matplotlib (analysis/study_sdk.py)
+analysis = ["MDAnalysis>=2.7", "matplotlib>=3.7"]
 # structure_select reads mmCIF with gemmi, and builds the heavy atoms a deposited residue
 # lacks and a mutated side chain with PDBFixer
 structure = ["pdbfixer>=1.10", "gemmi>=0.6"]

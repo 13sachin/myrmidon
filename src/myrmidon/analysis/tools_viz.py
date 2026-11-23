@@ -10,14 +10,18 @@ recorded so the exact view can be restored."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic import BaseModel, Field
 
 from myrmidon.analysis.viz import presets
 from myrmidon.analysis.viz.commands import cxc_quote, next_draft, session_notes, view_matrix
 from myrmidon.analysis.viz.session import CommandResult, VizSession
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.stage_run import StageRunError
 from myrmidon.core.tool import ToolContext, tool
+from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.errors import MyrmidonError
 
@@ -49,24 +53,80 @@ def _snapshot(ctx, session, stage, name: str, width: int, height: int | None,
 
 
 class VizOpenParams(BaseModel):
-    structure: str = Field(description="structure file (.pdb/.gro/.cif), workspace-relative")
+    structure: str = Field(default="", description="structure file (.pdb/.gro/.cif), "
+                           "workspace-relative")
+    structures: list[str] = Field(default_factory=list, description="several structure files "
+                                  "opened together, in order (an end state beside a start)")
+    stage: str = Field(default="", description="a collected stage: the frames of its run's "
+                       "trajectory given in `frames` are written as structures and opened")
+    frames: list[int] = Field(default_factory=list, description="0-based frames of the stage's "
+                              "trajectory, negative from its end; unset: the first and last")
+    align: bool = Field(default=True, description="with more than one model open, superpose "
+                        "each later one on the first (matchmaker) before the snapshot")
     close_existing: bool = Field(
         default=True, description="close previously opened models first"
     )
 
 
+def _stage_frames(ctx: ToolContext, params: VizOpenParams
+                  ) -> tuple[list[Path], list[ArtifactRef], list[ArtifactRef]]:
+    """(the frames of the stage's run written as .pdb files in viz/, the run's files they
+    were read from, the written files). StageRunError when the stage left no run."""
+    import MDAnalysis as mda
+
+    from myrmidon.core.stage_run import StageRun
+
+    run = StageRun.of(ctx.workspace, params.stage)
+    structure = run.artifact("structure")
+    trajectories = [run.verified(a) for a in run.files("trajectory")]
+    if not trajectories:
+        raise StageRunError(f"the run of stage {params.stage} left no trajectory")
+    root = ctx.workspace.root
+    u = mda.Universe(str(root / structure.path), [str(root / a.path) for a in trajectories])
+    n = len(u.trajectory)
+    asked = list(params.frames) or [0, -1]
+    past = [f for f in asked if not -n <= f < n]
+    if past:
+        raise StageRunError(f"frame index out of range {past}: the run of stage "
+                            f"{params.stage} has {n} frames")
+    stage = ctx.workspace.stage("viz")
+    written, made = [], []
+    for frame in dict.fromkeys(f % n for f in asked):
+        u.trajectory[frame]
+        out = fresh_path(stage / f"{params.stage}_frame{frame}.pdb")
+        u.atoms.write(str(out))
+        written.append(out)
+        made.append(ArtifactRef.from_path(out, "structure", root=root))
+    return written, [structure, *trajectories], made
+
+
 @tool(
     "viz_open",
     counts_as_work=False,
-    description="Open a structure in the live ChimeraX session (launching it on first "
-    "use — on macOS a window appears that the user can watch and rotate). Reports atom "
-    "count, chains, and non-polymer residues parsed from the file, plus a draft "
-    "snapshot; build all selections from these reported identifiers.",
+    description="Open structures in the live ChimeraX session: a file, several, or frames of "
+    "a stage's trajectory, superposed on the first. Reports atom count, chains and "
+    "non-polymer residues parsed from the files, plus a draft snapshot; build all "
+    "selections from these reported identifiers.",
     tags={"viz"},
     requires={"chimerax"},
 )
 def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:
-    structure = resolve_in_ws(ctx, params.structure)
+    named = [p for p in ([params.structure] if params.structure else []) + params.structures]
+    paths = [resolve_in_ws(ctx, p) for p in named]
+    read: list[ArtifactRef] = [ArtifactRef.from_path(p, "structure", root=ctx.workspace.root)
+                               for p in paths if p.is_file()]
+    made: list[ArtifactRef] = []
+    if params.stage:
+        try:
+            frames, of_run, made = _stage_frames(ctx, params)
+        except StageRunError as exc:
+            return failed("VIZ_STAGE_FRAMES_UNREAD", f"stage {params.stage}: {exc}",
+                          "run and collect the stage, or set frames within its run")
+        paths += frames
+        read += of_run
+    if not paths:
+        return failed("VIZ_NOTHING_TO_OPEN", "name a structure, structures, or a stage",
+                      "set structure, structures or stage")
     stage = ctx.workspace.stage("viz")
     session, started = _session(ctx)
     executed: list[str] = []
@@ -74,16 +134,24 @@ def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:
         session.run("close session")
         executed.append("close session")
 
-    opened = session.run(f"open {cxc_quote(str(structure))}")
-    executed.append(opened.command)
-    if not opened.ok:
-        return failed(
-            "VIZ_OPEN_FAILED", f"ChimeraX could not open {params.structure}: {opened.error}",
-            "set structure to a file ChimeraX reads (.pdb, .gro, .cif)",
-            session_started=started,
-            executed=executed,
-            log_tail=session_notes([opened]) or None,
-        )
+    for path in paths:
+        opened = session.run(f"open {cxc_quote(str(path))}")
+        executed.append(opened.command)
+        if not opened.ok:
+            return failed(
+                "VIZ_OPEN_FAILED", f"ChimeraX could not open {ctx.workspace.relpath(path)}: "
+                f"{opened.error}", "set structure to a file ChimeraX reads (.pdb, .gro, .cif)",
+                session_started=started,
+                executed=executed,
+                log_tail=session_notes([opened]) or None,
+            )
+    notes: list[Finding] = []
+    if params.align and len(paths) > 1:
+        matched = session.run(f"matchmaker #2-{len(paths)} to #1")
+        executed.append(matched.command)
+        if not matched.ok:
+            notes.append(Finding(id="VIZ_NOT_SUPERPOSED", message="the models are shown as "
+                                 f"their files place them: matchmaker said {matched.error}"))
 
     models = session.run("info models attribute num_atoms")
     n_models, n_atoms = 0, 0
@@ -113,9 +181,10 @@ def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:
 
     image, artifact = _snapshot(ctx, session, stage, next_draft(stage), 800, 600)
     chain_desc = ", ".join(f"{c} ({n} res)" for c, n in chains.items()) or "none parsed"
+    shown = ", ".join(ctx.workspace.relpath(p) for p in paths)
     return Observation(
         ok=True,
-        summary=f"Opened {params.structure}: {n_atoms or '?'} atoms, "
+        summary=f"Opened {shown}: {n_atoms or '?'} atoms, "
         f"chains {chain_desc}, {len(ligands)} ligand residue(s). "
         f"Draft snapshot at {image}.",
         session_started=started,
@@ -125,7 +194,9 @@ def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:
         ligands=ligands[:50],
         image=image,
         executed=executed,
-        artifacts=[artifact],
+        inputs=read,
+        findings=notes,
+        artifacts=[*made, artifact],
     )
 
 
