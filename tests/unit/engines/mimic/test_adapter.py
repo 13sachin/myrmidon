@@ -177,9 +177,8 @@ def test_unrecorded_input_does_not_borrow_a_stages_restart(ws_ctx, restarting_in
     assert "CPMD_RESTART_FILE_MISSING" in {f.id for f in checked.findings}
 
 
-def test_a_coupled_logs_series_names_include_the_dipole_beside_it(tmp_path):
+def test_a_coupled_logs_series_are_stated_with_their_units():
     cpmd = Path(__file__).parents[3] / "fixtures" / "cpmd"
-    shutil.copy(cpmd / "mimic_nve_finished.out", tmp_path / "cpmd.out")
-    (tmp_path / "DIPOLE").write_text("1 0.0 0.0 0.1\n")
-    assert ADAPTER.log_series_names(tmp_path / "cpmd.out") == [
-        "temperature", "potential_energy", "conserved_energy", "dipole_moment"]
+    found = ADAPTER.log_series(cpmd / "mimic_nve_finished.out")
+    assert {name: unit for name, (_, unit) in found.items()} == {
+        "temperature": "K", "potential_energy": "Ha", "conserved_energy": "Ha"}

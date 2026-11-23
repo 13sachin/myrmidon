@@ -170,3 +170,27 @@ def test_a_confined_child_makes_no_unix_domain_socket(tmp_path):
                          f"print(attempt(lambda: socket.socket(socket.AF_UNIX).connect("
                          f"{str(tmp_path / 'service.sock')!r})))")
     assert found == errno.EPERM
+
+
+@kernel
+def test_a_confined_script_imports_the_sdk_and_not_the_harness(tmp_path):
+    """The SDK copied beside a script is all of the harness a confined script reaches: its
+    interpreter's packages are granted, the harness's own are not."""
+    from myrmidon.analysis import study_sdk
+    from myrmidon.execution.access import python_reads
+
+    cwd = tmp_path / "call"
+    cwd.mkdir()
+    shutil.copy(study_sdk.__file__, cwd / "myrmidon_study.py")
+    allow = Allowlist(read=python_reads(Path(sys.executable), site=True), write=(cwd,))
+    found = confined(tmp_path, allow, f"""
+sys.path.insert(0, {str(cwd)!r})
+def imports(name):
+    try:
+        __import__(name)
+        return 0
+    except ImportError:
+        return 1
+print(json.dumps([imports("myrmidon_study"), imports("myrmidon")]))
+""")
+    assert found == [0, 1]

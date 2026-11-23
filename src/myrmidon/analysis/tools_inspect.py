@@ -107,8 +107,8 @@ def stage_inspect(ctx: ToolContext, params: StageInspectParams) -> Observation:
                       "set log to the log an engine's run wrote")
     obs = engine.diagnose(ctx, path)
     obs.summary = said + obs.summary
-    if engine.log_series_names is not None:
-        obs.available_log_series = engine.log_series_names(path)
+    if engine.log_series is not None:
+        obs.available_log_series = list(engine.log_series(path))
     if params.stage and not params.log:
         _over_segments(ctx, params.stage, obs)
         _stage_files(ctx, params.stage, obs)

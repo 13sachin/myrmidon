@@ -30,6 +30,8 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from myrmidon.analysis.study import CONTEXT, write_study_context
+from myrmidon.analysis.study_sdk import CONTEXT_ENV
 from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
@@ -52,6 +54,16 @@ from myrmidon.execution.scripts import (
 )
 
 _INTERPRETERS = {".py": "python", ".sh": "sh", ".bash": "bash"}
+#: the file a call's inline code is kept in, in the call's own directory
+INLINE = "analysis.py"
+
+
+def _study_env(cwd: Path, mpl: Path) -> dict[str, str]:
+    """What a Python script needs to read the study: the context file, the SDK beside it on
+    its import path, and matplotlib drawing to files with its cache where it may write."""
+    mpl.mkdir(parents=True, exist_ok=True)
+    return {CONTEXT_ENV: str(cwd / CONTEXT), "PYTHONPATH": str(cwd), "MPLBACKEND": "Agg",
+            "MPLCONFIGDIR": str(mpl)}
 
 
 class ScriptRunParams(BaseModel):
@@ -62,9 +74,16 @@ class ScriptRunParams(BaseModel):
     #: a call whose resources fit the session envelope runs in the session, not as a job
     SESSION_OK: ClassVar[bool] = True
 
-    script: str = Field(description="script path: workspace-relative or absolute (e.g. a "
-                        "file in the research repo)")
+    script: str = Field(default="", description="script path: workspace-relative or "
+                        "absolute (e.g. a file in the research repo); or give `code`")
+    code: str = Field(default="", description="a Python program to run as it stands, kept "
+                      "as analysis.py in the call's own directory; with "
+                      "`import myrmidon_study as study; s = study.open()` it reads the "
+                      "study: s.universe(stage), s.select(u, name), s.energy(stage, terms), "
+                      "s.qm_series(stage), s.decisions(), s.stage_settings(stage), "
+                      "s.record(**values), s.save_figure(fig)")
     kind: Literal["glue", "analysis", "physics"] = Field(
+        default="analysis",
         description="what the script is. 'glue': turns files into files and claims no "
         "number (declare `outputs`). 'analysis': computes numbers and writes them to "
         "`results`, a JSON object of name → value the harness reads back as the script's "
@@ -246,7 +265,17 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
             "is `analysis` with a `results` file",
             needs=["outputs"],
         ))
-    if params.kind == "analysis" and not params.results:
+    if not params.script and not params.code:
+        return [Precondition(
+            id="SCRIPT_SOURCE_MISSING", message="name the script to run, or give its code",
+            suggestion="set script to a file in the study, or code to the program",
+            needs=["script", "code"])], checked
+    if params.script and params.code:
+        return [Precondition(
+            id="SCRIPT_SOURCE_CONFLICT", message="a call runs one program: it names a "
+            "script and gives code", suggestion="keep script or code, not both",
+            needs=["script", "code"])], checked
+    if params.kind == "analysis" and not params.results and not params.code:
         warnings.append(Precondition(
             id="SCRIPT_ANALYSIS_NO_RESULTS",
             message="an analysis script's numbers exist only in its `results` file, and "
@@ -271,25 +300,17 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
             id="SCRIPT_NOT_A_PATH",
             message="script is a program's text, not a path to one: script_run runs a "
             "file in the study, so what it ran is kept on record",
-            suggestion="write the program to a file in the study with file_write, then "
-            "script_run that path",
-            needs=["script"],
+            suggestion="pass the program as `code`, which runs it and keeps it on record",
+            needs=["code"],
         )], checked
+    if params.code:
+        return _gated(ctx, params, warnings), checked
     script = _resolve(ctx, params.script, "execute")
     if not script.is_file():
         warnings.append(Precondition(
             id="SCRIPT_MISSING", message=f"script not found: {params.script}",
             needs=["script"],
         ))
-    for i, path in enumerate(params.inputs):
-        if not _resolve_input(ctx, path, params.cwd).exists():
-            looked = " and ".join(dict.fromkeys(
-                ([params.cwd] if params.cwd else []) + ["the study root"]))
-            warnings.append(Precondition(
-                id=f"INPUT_MISSING_{i}",
-                message=f"input not found: {path}, looked for under {looked}",
-                needs=["inputs"],
-            ))
     interp = script_interpreter(params, script)
     if interp is not None and shutil.which(interp) is None and not Path(interp).is_file():
         warnings.append(Precondition(
@@ -303,6 +324,21 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
             message=f"{params.script} is not executable and no interpreter was given",
             needs=["interpreter"],
         ))
+    return _gated(ctx, params, warnings), checked
+
+
+def _gated(ctx: ToolContext, params: ScriptRunParams, warnings: list) -> list:
+    """What holds of a call whatever program it runs: its inputs, its dependencies, the
+    sandbox it runs in, its working directory."""
+    for i, path in enumerate(params.inputs):
+        if not _resolve_input(ctx, path, params.cwd).exists():
+            looked = " and ".join(dict.fromkeys(
+                ([params.cwd] if params.cwd else []) + ["the study root"]))
+            warnings.append(Precondition(
+                id=f"INPUT_MISSING_{i}",
+                message=f"input not found: {path}, looked for under {looked}",
+                needs=["inputs"],
+            ))
     if params.after:
         store = open_jobstore(ctx.workspace)
         for job_id in params.after:
@@ -335,7 +371,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
                 "process sockets, which the sandbox refuses; it does not run unconfined",
                 suggestion="run it as one task (cpus_per_task for its threads), or run the "
                 "work as an engine stage",
-                needs=["ntasks"])], checked
+                needs=["ntasks"])]
         if not placement.in_session \
                 and ctx.config.sandbox.script_jobs == "refused":
             return [Precondition(
@@ -344,21 +380,21 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
                 "model-written script confined ([sandbox] script_jobs = \"refused\")",
                 suggestion="fit it in the session envelope (cores and walltime_min), where it "
                 "runs confined; or run the work as an engine stage",
-                needs=["walltime_min", "ntasks", "cpus_per_task"])], checked
+                needs=["walltime_min", "ntasks", "cpus_per_task"])]
         if placement.in_session and sandbox.abi() < sandbox.NEEDED_ABI:
             return [Precondition(
                 id=sandbox.CODE,
                 message="this kernel cannot confine a model-written script, and the "
                 "session's sandbox is enforced: it does not run unconfined",
                 suggestion="the researcher sets [sandbox] mode = \"off\" to run scripts "
-                "unconfined, a choice the ledger records")], checked
+                "unconfined, a choice the ledger records")]
     if params.cwd is not None and not is_inside(ctx.workspace.root, _resolve(ctx, params.cwd)):
         warnings.append(Finding(
             id="CWD_OUTSIDE_WORKSPACE",
             message=f"cwd {params.cwd} is outside the workspace: outputs will be hashed "
             "but recorded with absolute paths, and the workspace does not own them",
         ))
-    return warnings, checked
+    return warnings
 
 
 def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, argv: list,
@@ -385,7 +421,8 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
         killed = (f"killed at the session envelope's {limit} min: work of that size is a "
                   "job — state walltime_min above the envelope and it is submitted")
     collected = collect_outputs(cwd, params.outputs, spec.stdout, spec.stderr, exit_code,
-                                ws.root, results=params.results)
+                                ws.root, results=params.results,
+                                study=spec.env.get(CONTEXT_ENV) is not None)
     if killed:
         collected.diagnosis, collected.timed_out = killed, True
         collected.hint = "set walltime_min above the session envelope's minutes"
@@ -401,30 +438,40 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
 @tool(
     "script_run",
     report_params=('script', 'args', 'walltime_min', 'ntasks'),
-    description="Run a research script (python, sh, executable) with provenance: script hash and "
-                "git commit, declared inputs and outputs hashed, its kind (glue, analysis, "
-                "physics). Inside the session envelope it runs at once; above it, it books a job "
-                "under the mandate.",
+    description="Run Python `code`, or a script file, with provenance: the program and every "
+                "study file it is handed hashed before the run, its outputs after. In Python, "
+                "`import myrmidon_study` reads the study. Inside the session envelope it runs "
+                "at once; above it, it books a job under the mandate.",
     tags={"jobs", "scripts"},
     expensive=True,
 )
 def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     precheck(ctx, script_gate(ctx, params)[0])
     ws = ctx.workspace
-    script = _resolve(ctx, params.script, "execute")
     token = uuid.uuid4().hex[:6]
+    stem = Path(params.script).stem if params.script else INLINE.removesuffix(".py")
     stage = ws.stage(params.stage)
-    if _enforced(ctx):  # confined, a script writes a directory of its own call alone
-        stage = ws.run_dir(stage, f"{script.stem}-{token}")
+    if _enforced(ctx) or params.code:  # a directory of its own call alone
+        stage = ws.run_dir(stage, f"{stem}-{token}")
     cwd = _resolve(ctx, params.cwd) if params.cwd else stage
     cwd.mkdir(parents=True, exist_ok=True)
-    interp = script_interpreter(params, script)
+    if params.code:
+        script = cwd / INLINE
+        script.write_text(params.code)
+    else:
+        script = _resolve(ctx, params.script, "execute")
+    interp = sys.executable if params.code else script_interpreter(params, script)
+    reads_study = interp == sys.executable
+    # every file the study context names is an input, hashed before the run
+    handed = write_study_context(ctx, cwd) if reads_study else []
     argv = ([interp] if interp else []) + [str(script), *params.args]
+    tmp = stage / f".tmp-{token}"
     spec = JobSpec(
         argv=argv,
         cwd=cwd,
-        env={**params.env, **({"TMPDIR": str(stage / f".tmp-{token}")}
-                              if _enforced(ctx) else {})},
+        env={**params.env, **({"TMPDIR": str(tmp)} if _enforced(ctx) else {}),
+             **(_study_env(cwd, tmp if _enforced(ctx) else cwd / ".matplotlib")
+                if reads_study else {})},
         stdout=f"{script.stem}-{token}.out",
         stderr=f"{script.stem}-{token}.err",
         resources=script_resources(params),
@@ -435,9 +482,11 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         ArtifactRef.from_path(_resolve_input(ctx, p, params.cwd), "input", root=ws.root)
         for p in params.inputs
     ]
-    label = params.label or f"script:{script.stem}"
+    inputs = list({a.path: a for a in [*inputs, *handed]}.values())
+    label = params.label or f"script:{stem}"
     identity = dict(
-        script=params.script, interpreter=interp, git_commit=commit, git_dirty=dirty,
+        script=params.script or ws.relpath(script), interpreter=interp, git_commit=commit,
+        git_dirty=dirty,
         outputs_expected=params.outputs, script_kind=params.kind,
     )
     placement = _placement(ctx, params)
@@ -449,7 +498,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         ctx, spec, kind="script", label=label, after=params.after,
         meta={
             "script_kind": params.kind, "script": str(script),
-            "outputs": params.outputs, "results": params.results,
+            "outputs": params.outputs, "results": params.results, "study": reads_study,
             "git_commit": commit, "git_dirty": dirty,
         },
     )

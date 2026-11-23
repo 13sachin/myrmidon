@@ -1,0 +1,253 @@
+"""A study as a script reads it: the one file a script run by ``script_run`` imports as
+``myrmidon_study``.
+
+The harness writes what the script may use into a context file before the run (the stages
+and the files each run left, the subsystems as atom indices, the residues, the settled
+choices and decisions, each stage's settings with their sources, the energy terms, the
+series only the harness's readers read) and hashes every file it names into the call's
+ledger event. This module reads that file and nothing of the harness: a confined script
+cannot import the harness, and needs only numpy, and MDAnalysis and matplotlib where it
+asks for a universe or a figure.
+
+    import myrmidon_study as study
+
+    s = study.open()
+    u = s.universe("production")
+    ligand = s.select(u, "ligand")
+    s.record(mean_rmsd=1.2)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+
+#: the environment variable that names the context file
+CONTEXT_ENV = "MYRMIDON_STUDY_CONTEXT"
+#: what the script leaves for the harness to read back, beside the context
+RESULTS = "_myrmidon_results.json"
+FIGURES = "_myrmidon_figures.json"
+READS = "_myrmidon_reads.json"
+
+
+class SeriesData(NamedTuple):
+    """One series: the time of each value (ps), the values, and their unit."""
+
+    time_ps: np.ndarray
+    values: np.ndarray
+    unit: str
+
+
+class StudyError(LookupError):
+    """A name the study does not hold, with the names it does (``names``)."""
+
+    def __init__(self, message: str, names: list[str] | None = None):
+        super().__init__(message)
+        self.names = list(names or [])
+
+
+def open(path: str | os.PathLike | None = None) -> StudyView:  # noqa: A001 — study.open()
+    """The study the context file at ``path`` (``$MYRMIDON_STUDY_CONTEXT`` unset) states."""
+    where = Path(path or os.environ[CONTEXT_ENV])
+    return StudyView(json.loads(where.read_text()), where.parent)
+
+
+def _known(kind: str, name: str, names) -> StudyError:
+    held = sorted(names)
+    return StudyError(f"no {kind} {name!r}; the study holds: {', '.join(held) or 'none'}", held)
+
+
+class StudyView:
+    """The study a script was handed: its stages, their files and settings, the subsystems
+    as atoms, the choices it rests on; and the results and figures the script leaves."""
+
+    def __init__(self, context: dict, cwd: Path):
+        self.context = context
+        self.cwd = cwd
+        self.root = Path(context["root"])
+        self.name = context.get("study", "")
+        self.question = context.get("question", "")
+
+    # --- what the script opens is said back to the harness -----------------------------
+    def _opened(self, *paths) -> None:
+        log = self.cwd / READS
+        try:
+            held = json.loads(log.read_text())
+        except (OSError, ValueError):
+            held = []
+        held += [str(p) for p in paths if str(p) not in held]
+        log.write_text(json.dumps(held, indent=1))
+
+    def _stage(self, name: str) -> dict:
+        stages = self.context.get("stages", {})
+        if name not in stages:
+            raise _known("collected stage", name, stages)
+        return stages[name]
+
+    def _path(self, rel: str) -> Path:
+        return self.root / rel
+
+    # --- stages and their files ---------------------------------------------------------
+    def stages(self) -> list[str]:
+        """The stages whose runs the study collected, in the mandate's order."""
+        return list(self.context.get("stages", {}))
+
+    def stage(self, name: str) -> dict[str, Path]:
+        """Each file the stage's latest run left, by role (its last segment's)."""
+        return {role: self._path(paths[-1])
+                for role, paths in self._stage(name)["files"].items()}
+
+    def universe(self, stage: str, unwrap: bool = True):
+        """The stage's run as an MDAnalysis Universe: the run input with every segment's
+        trajectory in order; bonded molecules made whole across the box when ``unwrap`` and
+        the topology carries bonds."""
+        import MDAnalysis as mda
+
+        files = self._stage(stage)["files"]
+        topology = files.get("run_input") or files.get("structure")
+        if not topology or not files.get("trajectory"):
+            raise StudyError(f"stage {stage} left no run input and trajectory: it left "
+                             + ", ".join(files))
+        trajectories = [self._path(p) for p in files["trajectory"]]
+        self._opened(self._path(topology[-1]), *trajectories)
+        u = mda.Universe(str(self._path(topology[-1])), [str(p) for p in trajectories])
+        if unwrap:
+            try:
+                bonded = len(u.bonds) > 0
+            except Exception:  # noqa: BLE001 — MDAnalysis raises its own NoDataError
+                bonded = False
+            if bonded:
+                from MDAnalysis import transformations
+
+                u.trajectory.add_transformations(transformations.unwrap(u.atoms))
+        return u
+
+    # --- atoms ----------------------------------------------------------------------------
+    def subsystems(self) -> list[str]:
+        """The names ``select`` takes: the system's components, groups and selections."""
+        return sorted(self.context.get("selections", {}))
+
+    def select(self, u, name: str | None = None, *, residue: str | None = None,
+               atoms: str = "heavy"):
+        """The atoms of a subsystem the study names (``name``), or of a deposited residue
+        (``residue``, as ``A:ASN140``), held to ``atoms``: heavy, backbone, ca or all. The
+        indices are the ones the harness resolved; nothing is guessed from a serial."""
+        if residue is not None:
+            residues = self.context.get("residues", {})
+            if residue not in residues:
+                raise _known("residue", residue, list(residues)[:20])
+            group = u.residues[residues[residue]["residue_index"]].atoms
+            filters = {"heavy": "not name H*", "backbone": "backbone", "ca": "name CA",
+                       "all": "all"}
+            return group.select_atoms(filters[atoms])
+        held = self.context.get("selections", {})
+        if name not in held:
+            raise _known("subsystem", str(name), held)
+        if atoms not in held[name]:
+            raise _known(f"atom filter of {name}", atoms, held[name])
+        return u.select_atoms(held[name][atoms])
+
+    def residues(self) -> dict[str, dict]:
+        """Each deposited residue label (``A:ASN140``) and where it stands in the system."""
+        return dict(self.context.get("residues", {}))
+
+    # --- series ---------------------------------------------------------------------------
+    def energy_terms(self, stage: str) -> list[str]:
+        """The terms the stage's energy file holds, as its engine lists them."""
+        return list(self._stage(stage).get("energy_terms", []))
+
+    def _series_file(self, stage: str) -> dict:
+        rel = self._stage(stage).get("series")
+        if not rel:
+            return {}
+        path = self.cwd / rel
+        self._opened(path)
+        with np.load(path) as held:
+            return {k: held[k] for k in held.files}
+
+    def energy(self, stage: str, terms: list[str]) -> dict[str, SeriesData]:
+        """Each term of the stage's energy file asked, over the run's time, as the engine
+        wrote them for the harness before the run; its unit where the file states one unit
+        for all its terms, else ""."""
+        menu = self._stage(stage).get("energy_terms", [])
+        absent = [t for t in terms if t not in menu]
+        if absent:
+            raise _known("energy term", ", ".join(absent), menu)
+        extracted = self._series_file(stage)
+        unread = [t for t in terms if f"energy:{t}:values" not in extracted]
+        if unread:
+            raise StudyError(f"the engine wrote no series of {', '.join(unread)} for the "
+                             f"harness from stage {stage}'s energy file")
+        return {t: SeriesData(extracted[f"energy:{t}:time_ps"], extracted[f"energy:{t}:values"],
+                              str(extracted[f"energy:{t}:unit"])) for t in terms}
+
+    def qm_series(self, stage: str) -> dict[str, SeriesData]:
+        """The per-step series the stage's coupled log states (temperature, the Kohn-Sham
+        and conserved energies, the subsystem temperatures and dipole where stated), as the
+        harness read them before the run."""
+        extracted = self._series_file(stage)
+        names = sorted({k.split(":")[1] for k in extracted if k.startswith("log:")})
+        if not names:
+            raise StudyError(f"stage {stage} states no per-step log series")
+        return {n: SeriesData(extracted[f"log:{n}:time_ps"], extracted[f"log:{n}:values"],
+                              str(extracted.get(f"log:{n}:unit", ""))) for n in names}
+
+    # --- what the study rests on ----------------------------------------------------------
+    def decisions(self) -> dict:
+        """The modeling choices the study settled (``choices``: each with its statement, the
+        state taken and who settled it), and the mandate's decisions: the researcher's own
+        (``yours``) and the ones proposed for them (``proposed``)."""
+        return dict(self.context.get("decisions", {}))
+
+    def stage_settings(self, stage: str) -> dict[str, dict]:
+        """Each key the stage's rendered input files set: its value, who owns it (method,
+        system, researcher, purpose), where it came from, and whether it was edited."""
+        settings = self.context.get("settings", {})
+        if stage not in settings:
+            raise _known("stage with rendered settings", stage, settings)
+        return dict(settings[stage])
+
+    # --- what the script leaves ---------------------------------------------------------
+    def record(self, **values) -> dict:
+        """Add JSON values to the results the harness reads back as the script's own."""
+        path = self.cwd / RESULTS
+        try:
+            held = json.loads(path.read_text())
+        except (OSError, ValueError):
+            held = {}
+
+        def plain(v):
+            if isinstance(v, np.generic):
+                return v.item()
+            if isinstance(v, np.ndarray):
+                return v.tolist()
+            return v
+
+        held.update({k: plain(v) for k, v in values.items()})
+        path.write_text(json.dumps(held, indent=1))
+        return held
+
+    def save_figure(self, figure, name: str = "plot.png", dpi: int = 120) -> Path:
+        """A matplotlib figure saved in the script's directory as ``name`` (or a PNG already
+        written, by its path), listed for the harness to keep as a figure of the call."""
+        path = self.cwd / name
+        if isinstance(figure, (str, os.PathLike)):
+            path = Path(figure) if Path(figure).is_absolute() else self.cwd / figure
+        else:
+            figure.savefig(path, dpi=dpi, bbox_inches="tight")
+        listed = self.cwd / FIGURES
+        try:
+            held = json.loads(listed.read_text())
+        except (OSError, ValueError):
+            held = []
+        if str(path) not in held:
+            held.append(str(path))
+        listed.write_text(json.dumps(held, indent=1))
+        return path
+
+
+__all__ = ["CONTEXT_ENV", "SeriesData", "StudyError", "StudyView", "open"]

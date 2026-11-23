@@ -42,6 +42,9 @@ class ScriptCollection:
     hint: str = ""  # the one move that changes a failed script's outcome, where it is known
     timed_out: bool = False  # stopped at the session envelope's minutes
     looked_in: list[str] = field(default_factory=list)  # where the outputs were looked for
+    stdout_tail: str | None = None  # the last lines a script that read the study printed
+    #: the files a script that read the study says it opened, of those it was handed
+    opened: list[str] | None = None
 
 
 def _tail(path: Path, n: int = 20) -> str:
@@ -96,9 +99,11 @@ def _matches(pattern: str, base: Path) -> list[Path]:
 
 def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
                     exit_code: int | None, root: Path,
-                    results: str | None = None) -> ScriptCollection:
+                    results: str | None = None, study: bool = False) -> ScriptCollection:
     """The declared outputs, each looked for under the script's cwd and then under the
-    study root — the two places a path in a study is written relative to."""
+    study root — the two places a path in a study is written relative to. A script that
+    read the study (``study``) also leaves the values it recorded, the figures it saved,
+    what it printed and the files it says it opened (analysis/study_sdk.py)."""
     out = ScriptCollection()
     out.looked_in = [where(d, root) for d in dict.fromkeys((cwd, root))]
     for pattern in patterns:
@@ -108,9 +113,13 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         out.artifacts += [ArtifactRef.from_path(p, "output", root=root) for p in matches]
     if results:
         _read_results(cwd, results, out, root)
+    if study:
+        _study_left(cwd, root, results, out)
 
     stdout_tail = _tail(cwd / stdout)
     stderr_tail = _tail(cwd / stderr)
+    if study:
+        out.stdout_tail = stdout_tail or None
     text = stdout_tail + "\n" + stderr_tail
     if exit_code not in (0, None) or out.missing:
         out.log_tail = "\n".join(s for s in (stdout_tail, stderr_tail) if s) or None
@@ -125,10 +134,31 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
     return out
 
 
+def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollection) -> None:
+    """What a script that read the study left beside it: the values it recorded, where no
+    results file was declared; each figure it saved, as a figure of the call; the tail of
+    what it printed; the files it says it opened."""
+    from myrmidon.analysis import study_sdk
+    from myrmidon.analysis.study import opened
+
+    if not results and (cwd / study_sdk.RESULTS).is_file():
+        _read_results(cwd, study_sdk.RESULTS, out, root)
+    try:
+        figures = json.loads((cwd / study_sdk.FIGURES).read_text())
+    except (OSError, ValueError):
+        figures = []
+    for path in figures if isinstance(figures, list) else []:
+        figure = Path(path)
+        if figure.is_file() and figure.resolve().is_relative_to(cwd.resolve()):
+            out.artifacts.append(ArtifactRef.from_path(figure, "figure", root=root))
+    out.opened = opened(cwd, root)
+
+
 def collect_script_job(record: JobRecord, root: Path) -> ScriptCollection:
     return collect_outputs(Path(record.spec.cwd), record.meta.get("outputs", []),
                            record.spec.stdout, record.spec.stderr, record.exit_code, root,
-                           results=record.meta.get("results"))
+                           results=record.meta.get("results"),
+                           study=bool(record.meta.get("study")))
 
 
 def script_observation(label: str, state: JobState, exit_code: int | None,
@@ -138,9 +168,11 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     submission that waited and for the job_status that collected it."""
     from myrmidon.core.observation import Observation, failed
 
+    said = {k: v for k, v in (("stdout_tail", collected.stdout_tail),
+                              ("opened", collected.opened)) if v is not None}
     if state == JobState.COMPLETED and not collected.missing:
         return Observation(ok=True, summary=done, artifacts=collected.artifacts,
-                                 results=collected.results, **fields)
+                           results=collected.results, **said, **fields)
     why = (
         f"{state.value.lower()} (exit {exit_code})" if state != JobState.COMPLETED
         else f"completed but {len(collected.missing)} declared output(s) missing: "
@@ -160,7 +192,7 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
         code, f"{label} {why}" + (f" — {collected.diagnosis}" if collected.diagnosis else ""),
         hint, artifacts=collected.artifacts, outputs_missing=collected.missing,
         results=collected.results, diagnosis=collected.diagnosis, log_tail=collected.log_tail,
-        **fields,
+        **said, **fields,
     )
 
 

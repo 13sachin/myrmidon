@@ -130,11 +130,15 @@ def _dipole_series(log: Path) -> Reading:
                                      log_source=str(log))
 
 
-def _log_series_names(log: Path) -> list[str]:
-    """The per-step series a coupled run's log states, and the dipole where the DIPOLE file
-    stands beside it."""
-    names = list(diagnostics.log_series(log.read_text(errors="replace")))
-    return names + (["dipole_moment"] if (log.parent / "DIPOLE").is_file() else [])
+def _log_series_of(log: Path) -> dict:
+    """Each per-step series a coupled run's log states with its unit, and the QM region's
+    dipole where the DIPOLE file stands beside it."""
+    found = diagnostics.log_series(log.read_text(errors="replace"))
+    out = {name: (series, diagnostics.LOG_SERIES[name][1]) for name, series in found.items()}
+    dipole = _dipole_series(log).value
+    if dipole is not None:
+        out["dipole_moment"] = (dipole, "D")
+    return out
 
 
 def _from_log(read):
@@ -170,7 +174,7 @@ ADAPTER = EngineAdapter(
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
-    log_series_names=_log_series_names,
+    log_series=_log_series_of,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
     input_suffixes={".inp": "cpmd_input"},

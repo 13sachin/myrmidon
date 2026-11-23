@@ -60,8 +60,8 @@ def test_a_script_is_placed_by_what_it_asks_and_books_accordingly(ws_ctx, extra,
 def test_a_script_run_records_what_it_read_and_wrote(ws_ctx, extra, placement, core_h):
     obs = _sum(ws_ctx, extra)
     event = ws_ctx.workspace.ledger.get(obs.provenance_id)
-    assert (event.kind, {a.role for a in event.inputs}, event.outputs[0].role) == (
-        "call", {"script", "input"}, "output")
+    assert (event.kind, {"script", "input"} <= {a.role for a in event.inputs},
+            event.outputs[0].role) == ("call", True, "output")
 
 
 def test_a_session_runs_output_is_collected_from_where_it_ran(ws_ctx):
@@ -471,3 +471,48 @@ def test_a_script_named_into_an_engine_stage_cannot_rewrite_its_input(confined_c
                                                      "stage": "nvt", "results": "tried.json",
                                                      "walltime_min": 2})
     assert (obs.results, mdp.read_text()) == ({"code": errno.EACCES}, "nsteps = 5000\n")
+
+
+@pytest.fixture
+def nvt_ran(ws_ctx, nvt_system):
+    """A simulated NVT stage, prepared, run and collected."""
+    from tests.conftest import wait_for
+
+    REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": nvt_system["structure"]})
+    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"}).job_id
+    wait_for(ws_ctx, job)
+    REGISTRY.call("job_status", ws_ctx, {"job_id": job})
+    return ws_ctx
+
+
+def _inline(ctx, opened: list[str]):
+    """Inline code run in the session; its run answered as a script that opened ``opened``
+    through the study view and recorded one value."""
+    import json
+
+    ctx.process.answer("script", writes={"_myrmidon_reads.json": json.dumps(opened),
+                                         "_myrmidon_results.json": '{"n": 1}'})
+    return REGISTRY.call("script_run", ctx, {"code": "import myrmidon_study\n",
+                                             "walltime_min": 2})
+
+
+def test_inline_code_hashes_the_handed_out_files_before_the_run(nvt_ran):
+    obs = _inline(nvt_ran, [])
+    event = nvt_ran.workspace.ledger.get(obs.provenance_id)
+    assert {"script", "study_sdk", "study_context", "trajectory"} <= {
+        a.role for a in event.inputs}
+
+
+def test_a_file_the_script_does_not_report_is_still_an_input(nvt_ran):
+    obs = _inline(nvt_ran, [])
+    event = nvt_ran.workspace.ledger.get(obs.provenance_id)
+    assert (obs.opened, any(a.path.endswith("nvt.xtc") for a in event.inputs)) == ([], True)
+
+
+def test_inline_code_returns_the_values_it_recorded(nvt_ran):
+    assert _inline(nvt_ran, []).results == {"n": 1}
+
+
+def test_giving_both_script_and_code_is_refused(ws_ctx):
+    obs = REGISTRY.call("script_run", ws_ctx, {"script": "a.py", "code": "print(1)"})
+    assert (obs.ok, blocking(obs)[0].id) == (False, "SCRIPT_SOURCE_CONFLICT")

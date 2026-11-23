@@ -80,3 +80,9 @@
    files and claims no number, `analysis` writes its numbers to a results file, `physics`
    reimplements what an engine computes and the report says so. A script whose resources
    fit the session envelope runs in the session; above it, it books a job.
+7. After a stage's run: `stage_inspect` with `stage=<name>` first (what its engine says of
+   the run, the parameters it ran with, its warnings, the files it left, its energy terms),
+   `observable_measure` for the deliverables and the series a question names, and
+   `script_run` with `code` for any other look: `import myrmidon_study as study`,
+   `s = study.open()`, then `s.universe`, `s.select`, `s.energy`, `s.qm_series`,
+   `s.decisions`, `s.stage_settings`, and `s.record` for the numbers it reports.

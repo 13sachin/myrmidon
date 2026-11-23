@@ -16,7 +16,7 @@ from functools import cache
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Extracted
+from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
@@ -260,9 +260,9 @@ class EngineAdapter:
     #: (ctx, an energy file) -> the labels of the terms it holds, in the engine's order, with
     #: what could not be read
     energy_terms: Callable[..., Reading[list[str]]] | None = None
-    #: (a log it wrote) -> the names of the per-step series its log, and the files its
-    #: reader takes beside it, state
-    log_series_names: Callable[[Path], list[str]] | None = None
+    #: (a log it wrote) -> each per-step series its log, and the files its reader takes
+    #: beside it, state: name -> (the series, its unit)
+    log_series: Callable[[Path], dict[str, tuple[Series, str]]] | None = None
     #: (ctx, an input file as the call named it, the file, the run input it pairs with) -> what
     #: the engine says of it as it is on disk; None for a file that is not its own
     input_findings: Callable[..., InputCheck | None] | None = None
