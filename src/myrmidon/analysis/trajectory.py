@@ -5,8 +5,9 @@ statistics the harness computed from them, and the choices that define the metri
 the frames were superposed on and to, how periodic boundaries were treated, which frames
 were analysed. A fluctuation is internal only after the rigid-body motion is removed, so
 ``rmsd`` and ``rmsf`` superpose every frame on the fit selection before measuring; a
-molecule split across the box is made whole only when asked, since that needs bonds, and
-the tool refuses rather than guess when the structure file carries none."""
+bonded molecule split across the box is made whole first, which needs the bonds a run
+input or a .pdb with CONECT records carries: a structure file with none is measured as the
+box split it, and that is said."""
 
 from __future__ import annotations
 
@@ -63,53 +64,35 @@ class PairDistances(TrajectoryMetric):
     mae: float | None = None
 
 
-class TrajParams(BaseModel):
-    deliverable: str | None = Field(
-        default=None, description="a deliverable the mandate names: measured as approved — "
-        "its selections, superposition and statistics compiled from the mandate, over the "
-        "trajectory its stage's run wrote and that run's .tpr, found in the ledger")
-    structure: str | None = Field(default=None, description="topology-bearing file "
-                                  "(.tpr/.gro/.pdb); a deliverable's is its run's .tpr")
-    trajectory: str | None = Field(default=None, description="trajectory file (.xtc/.trr); "
-                                   "a deliverable's is its stage's run's")
+class TrajectoryRequest(BaseModel):
+    """What the extractor is asked: the files, the extractor's metric, its MDAnalysis
+    selections (``selection``, the second side ``selection2``, the superposition
+    ``fit_selection``), the reference (a frame or a structure), the frames analysed, the
+    pairs and a second trajectory to compare them with. Built from a resolved measurement
+    (analysis/measure.py), never stated by a caller: the tool's schema names subsystems."""
+
+    structure: str | None = None
+    trajectory: str | None = None
     metric: Literal["rmsd", "rmsf", "rg", "rdf", "mindist", "pair_distance", "contacts"] | None \
-        = Field(default=None, description="what to measure; a deliverable's is its own")
-    selection: str = Field(
-        default="protein",
-        description="MDAnalysis selection the metric is computed over (e.g. 'protein and "
-        "backbone' or 'resname LIG and not name H*'; never use 'heavy')",
-    )
-    selection2: str = Field(
-        default="", description="second selection (rdf, mindist and contacts)"
-    )
-    cutoff_angstrom: float = Field(
-        default=4.0, gt=0.0,
-        description="contacts: heavy-atom or atom-pair distance cutoff in Å (default 4.0 Å)",
-    )
-    fit_selection: str = Field(
-        default="", description="rmsd/rmsf: the atoms every frame is superposed on before "
-        "measuring (default: the selection itself); the fluctuation reported is internal to "
-        "this superposition")
-    reference_frame: int = Field(
-        default=0, ge=0, description="rmsd/rmsf: the frame the others are superposed to")
-    reference_structure: str | None = Field(
-        default=None, description="rmsd/rmsf: a structure file of the same atoms the frames "
-        "are superposed to and measured from, instead of a frame of the trajectory")
-    unwrap: bool = Field(
-        default=False, description="make molecules whole across periodic boundaries before "
-        "the metric (needs bonds: a .tpr or a .pdb with CONECT records; refused otherwise). "
-        "Without it a molecule split by the box is measured as split.")
-    pairs: dict[str, tuple[int, int]] = Field(
-        default_factory=dict,
-        description="pair_distance: label -> (atom, atom), 1-based serials as in the structure "
-        "file, e.g. {'C1-O1': [1, 2]}")
-    reference: str | None = Field(
-        default=None,
-        description="pair_distance: a second trajectory of the same atoms (a reference "
-        "ensemble); each pair's mean there, the difference, and the mean absolute difference "
-        "over the pairs are reported beside this trajectory's")
-    start_ps: float | None = Field(default=None, description="analyse frames from this time")
-    stop_ps: float | None = Field(default=None, description="analyse frames up to this time")
+        = None
+    selection: str = "protein"
+    selection2: str = ""
+    #: contacts: the heavy-atom or atom-pair distance cutoff in Å
+    cutoff_angstrom: float = Field(default=4.0, gt=0.0)
+    #: rmsd, rmsf: the atoms every frame is superposed on (the selection itself, unset)
+    fit_selection: str = ""
+    #: rmsd, rmsf: the frame the others are superposed to, or a structure of the same atoms
+    reference_frame: int = Field(default=0, ge=0)
+    reference_structure: str | None = None
+    #: make bonded molecules whole across the box before the metric, where the structure
+    #: carries bonds; measured as the box split them, and said, where it carries none
+    unwrap: bool = True
+    #: pair_distance: label -> (atom, atom), 1-based serials as in the structure file
+    pairs: dict[str, tuple[int, int]] = Field(default_factory=dict)
+    #: pair_distance: a second trajectory of the same atoms, a reference ensemble
+    reference: str | None = None
+    start_ps: float | None = None
+    stop_ps: float | None = None
 
 
 def has_bonds(u) -> bool:
@@ -191,7 +174,7 @@ def _with_bonds(ctx: ToolContext, run_input, trajectory, stage):
                                    fresh_path(stage / f"{run_input.stem}_bonded.pdb"))
 
 
-def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
+def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     try:
         import MDAnalysis as mda
     except ImportError:
@@ -266,10 +249,16 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
     if params.unwrap and not unwrap:
         transformations.append("no unwrap: a minimum distance is taken under the minimum "
                                "image, whatever the box split")
+    unbonded: list[Finding] = []
     if unwrap and not has_bonds(u):
-        return refuse(f"unwrap needs bonds and {params.structure} carries none: give the "
-                      "run's .tpr (or a .pdb with CONECT records) as structure, or "
-                      "unwrap=false to measure molecules as the box split them")
+        unwrap = False
+        transformations.append(f"no unwrap: {params.structure} carries no bonds, so "
+                               "molecules are measured as the box split them")
+        unbonded.append(Finding(
+            id="TRAJECTORY_NOT_MADE_WHOLE",
+            message=f"{params.structure} carries no bonds: a molecule split across the box "
+            "is measured split; name the run's .tpr (or a .pdb with CONECT records) as "
+            "structure to make it whole", details={"structure": params.structure}))
     # the molecules measured, and those the fit is on: made whole, and — for a fit — the
     # fit group centred with the other molecules wrapped around it as whole molecules, so
     # a ligand is measured against the pocket it sits in, not a periodic image of it
@@ -316,7 +305,7 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
     if metric == "contacts":
         found = _contacts(ctx, params, u, atoms, g2, times, start, stop, stage, trajectory,
                           transformations)
-        return found.model_copy(update=facts)
+        return found.model_copy(update={**facts, "notes": [*found.notes, *unbonded]})
 
     x: np.ndarray
     y: np.ndarray
@@ -422,11 +411,12 @@ def _analyze(ctx: ToolContext, params: TrajParams) -> TrajectoryMetric:
         fit_selection=fit_selection,
         reference=reference,
         transformations=transformations,
+        notes=unbonded,
         **facts,
     )
 
 
-def _contacts(ctx: ToolContext, params: TrajParams, u, atoms, g2, times: np.ndarray,
+def _contacts(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, times: np.ndarray,
               start: int, stop: int, stage, trajectory, transformations: list[str]
               ) -> Contacts:
     """Per-residue contact fraction between `atoms` and `g2` within `cutoff_angstrom`."""
@@ -521,7 +511,7 @@ def _pair_series(u, pairs: dict[str, tuple[int, int]], start: int = 0, stop: int
     return np.array(times), np.array(rows).reshape(len(rows), len(pairs))
 
 
-def _pair_distance(ctx: ToolContext, params: TrajParams, u, structure, trajectory
+def _pair_distance(ctx: ToolContext, params: TrajectoryRequest, u, structure, trajectory
                    ) -> PairDistances:
     """Named atom pairs per frame, and against a reference ensemble when one is given."""
     import MDAnalysis as mda

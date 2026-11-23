@@ -18,7 +18,7 @@ from myrmidon.analysis.observables import (
 from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import mandate_manifest
-from myrmidon.analysis.trajectory import measure_trajectory
+from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.lineage import latest_dataset, lineage
 from myrmidon.core.mandate import read_mandate
@@ -34,9 +34,7 @@ if TYPE_CHECKING:
     from myrmidon.analysis.tools_measure import MeasureParams
 
 #: an Observable's field -> the call's own parameters it would contradict
-_STATED_TWICE = {"target": ("selection",), "reference_subsystem": ("selection2",),
-                 "align_to": ("fit_selection",),
-                 "reference_state": ("reference_frame", "reference_structure")}
+_STATED_TWICE = {"target": ("selection",), "reference_state": ("reference_structure",)}
 #: what a deliverable's Observable alone decides of the call
 _GOVERNED = tuple(own for owns in _STATED_TWICE.values() for own in owns)
 
@@ -108,10 +106,13 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     if resolved.problems:
         return _refused(params, "MEASURE_OBSERVABLE_UNRESOLVED", "; ".join(resolved.problems))
     what = params.deliverable or params.property
+    # what the call's schema states, and what only the extractor is asked
+    fields = type(params).model_fields
+    stated = {k: v for k, v in resolved.params.items() if k in fields}
+    request = {k: v for k, v in resolved.params.items() if k not in fields}
     if params.deliverable:
         # the atoms and the reference are the approved Observable's alone
-        approved = {**{k: type(params).model_fields[k].default for k in _GOVERNED},
-                    **resolved.params}
+        approved = {**{k: fields[k].default for k in _GOVERNED}, **stated}
         said = [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
                         message=f"{key} {getattr(params, key)!r} set aside: {found.name} is "
                         f"measured with {key} {value!r}, as the mandate states")
@@ -121,13 +122,14 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         said += [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
                          message=f"{field} {getattr(params, field)!r} set aside: {found.name} "
                          "is measured on the subsystems the mandate states")
-                 for field in (*_STATED_TWICE, "atoms") if getattr(params, field)]
+                 for field in (*_STATED_TWICE, "reference_subsystem", "align_to", "atoms")
+                 if getattr(params, field)]
     else:
         said = []
         # what is measured is the property's own; the call's choices stand where it made them
-        out = params.model_copy(update={k: v for k, v in resolved.params.items()
-                                        if k in ("property", "metric")
-                                        or k not in params.model_fields_set})
+        out = params.model_copy(update={k: v for k, v in stated.items()
+                                        if k == "property" or k not in params.model_fields_set})
+    out._request = request
     said += [Finding(id="OBSERVABLE_NOTE", message=m) for m in resolved.notes]
     if not observable.over and resolved.reader is not None:
         # files named without a stage: the reader of the file named
@@ -394,7 +396,7 @@ def execute_measurement(ctx: ToolContext, params: MeasureParams) -> Observation:
     if definition.stated_by == "engine" and reader is None:
         return failed("MEASURE_NO_READER", f"no engine here states {params.property} of the "
                       "files named", "measure it over a stage, whose engine states it")
-    found = (measure_trajectory(ctx, params) if reader is None
+    found = (measure_trajectory(ctx, _trajectory_request(params, definition)) if reader is None
              else reader.series(ctx, params))
     code, hint = _FAILED[reads]
     obs = Observation(ok=found.ok, summary=found.summary,
@@ -420,3 +422,14 @@ def execute_measurement(ctx: ToolContext, params: MeasureParams) -> Observation:
         obs.summary = (f"{params.deliverable}: " + "; ".join(q.words() for q in quantities)
                        + ". " + obs.summary)
     return obs
+
+
+def _trajectory_request(params: MeasureParams, definition) -> TrajectoryRequest:
+    """What the extractor is asked of the call: its files, its pairs, the selection it
+    names, and what its subsystems and superposition resolved to."""
+    return TrajectoryRequest(**{
+        "metric": definition.extractor,
+        **params.model_dump(include={"structure", "trajectory", "reference_structure",
+                                     "reference", "pairs", "cutoff_angstrom"}),
+        **({"selection": params.selection} if params.selection else {}),
+        **params._request})

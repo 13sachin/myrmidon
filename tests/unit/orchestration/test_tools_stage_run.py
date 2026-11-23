@@ -408,7 +408,7 @@ def test_minimised_frames_are_measured_against_the_reference(ws_ctx, frames):
     done = _ran_runs(ws_ctx, frames, "frames")
     minimised = next(a.path for a in done.artifacts if a.role == "trajectory")
     geometry = REGISTRY.call("observable_measure", ws_ctx, {
-        "structure": frames["structure"], "trajectory": minimised, "metric": "pair_distance",
+        "structure": frames["structure"], "trajectory": minimised, "property": "pair_distance",
         "pairs": {"CA-CB": [1, 2]}, "reference": "01_input/ref.trr"})
     data = geometry.result.data
     assert (geometry.ok, data["n_frames"], data["mae"] is not None) == (True, 3, True)

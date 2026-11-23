@@ -245,8 +245,6 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
                 f"change of {o.target}'s shape, not where it sits; its pose in a binding site "
                 "is measured after superposing the macromolecule (align_to a protein or "
                 "nucleic subsystem)")
-    if o.target:  # a ligand is measured against the pocket it sits in, not a periodic image
-        out.params["unwrap"] = True
     if state is None:
         return out
     if state.kind == "stage_start":

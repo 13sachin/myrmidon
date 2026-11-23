@@ -415,7 +415,7 @@ def test_a_settlement_on_a_key_no_render_reads_is_refused(box):
 
 def test_a_deliverables_parameter_its_tool_does_not_take_is_refused(box):
     refused = _box(box, deliverables=[{"name": "ligand RMSD", "tool": "observable_measure",
-                                       "params": {"metric": "rmsd", "fit": "x"}}])
+                                       "params": {"property": "rmsd", "fit": "x"}}])
     assert refused.ok is False
 
 
@@ -424,9 +424,9 @@ def two_rmsds(box):
     """An approved mandate measuring RMSD two ways, and a count with no parameters."""
     _box(box, deliverables=[
         {"name": "ligand RMSD", "tool": "observable_measure",
-         "params": {"metric": "rmsd", "fit_selection": "backbone"}},
+         "params": {"property": "rmsd", "selection": "backbone"}},
         {"name": "backbone RMSD", "tool": "observable_measure",
-         "params": {"metric": "rmsd", "fit_selection": "name CA"}},
+         "params": {"property": "rmsd", "selection": "name CA"}},
         {"name": "the count"}])
     _sign(box)
     return box.workspace
@@ -438,9 +438,9 @@ def test_a_deliverable_written_without_parameters_keeps_its_digest(two_rmsds):
 
 # a call that matches a deliverable wholly, or shares no first parameter with any, is told
 # nothing
-@pytest.mark.parametrize("params", [{"metric": "rmsd", "fit_selection": "backbone"},
-                                    {"metric": "rmsd", "fit_selection": "name CA"},
-                                    {"metric": "mindist"}])
+@pytest.mark.parametrize("params", [{"property": "rmsd", "selection": "backbone"},
+                                    {"property": "rmsd", "selection": "name CA"},
+                                    {"property": "min_distance"}])
 def test_a_measurement_as_a_deliverable_states_it_is_told_nothing(two_rmsds, params):
     assert mandates.deliverable_findings(two_rmsds, "observable_measure", params) == []
 
@@ -448,7 +448,7 @@ def test_a_measurement_as_a_deliverable_states_it_is_told_nothing(two_rmsds, par
 def test_a_measurement_otherwise_than_the_deliverables_sharing_its_first_parameter_is_said(
         two_rmsds):
     said = mandates.deliverable_findings(two_rmsds, "observable_measure",
-                                         {"metric": "rmsd", "fit_selection": "protein"})
+                                         {"property": "rmsd", "selection": "protein"})
     assert [f.id for f in said] == ["DELIVERABLE_MEASURED_OTHERWISE"] * 2
 
 

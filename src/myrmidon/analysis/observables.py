@@ -149,9 +149,9 @@ def property_named(name: str) -> str:
 
 
 def measured_property(params: dict) -> str:
-    """The property a measuring call is of, by what it names: its property, a metric, or the
-    rerun forces only a force comparison reads."""
-    return property_named(params.get("property") or params.get("metric")
+    """The property a measuring call is of, by what it names: its property, or the rerun
+    forces only a force comparison reads."""
+    return property_named(params.get("property")
                           or ("force_rmse" if params.get("forces") else ""))
 
 

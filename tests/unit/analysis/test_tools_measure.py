@@ -177,8 +177,28 @@ def test_an_ad_hoc_target_the_mandate_does_not_name_is_read_in_its_manifest(
     assert sized.selection == "index 2:3 and not name H*"
 
 
-def test_a_calls_metric_never_overrides_the_property_it_measures(ws_ctx, complex_system):
-    assert _ad_hoc(ws_ctx, complex_system, metric="rg").metric == "rmsd"
+#: the extractor's own spellings of what the schema names physically: the metric of the
+#: property, the second subsystem, the superposition, the reference frame, the frames read
+#: and whether molecules are made whole
+EXTRACTOR_SPELLINGS = {"metric", "selection2", "fit_selection", "reference_frame",
+                       "start_ps", "stop_ps", "unwrap"}
+
+
+def test_the_measure_schema_names_each_quantity_once():
+    assert EXTRACTOR_SPELLINGS & set(MeasureParams.model_fields) == set()
+
+
+def test_a_spelling_the_schema_does_not_have_is_refused(ws_ctx):
+    obs = REGISTRY.call("observable_measure", ws_ctx, {"property": "rmsd",
+                                                       "fit_selection": "backbone"})
+    assert (obs.ok, obs.error.code) == (False, "INVALID_PARAMS")
+
+
+def test_the_extractor_is_asked_the_superposition_the_call_named(ws_ctx, complex_system):
+    sized = _ad_hoc(ws_ctx, complex_system, target="ligand",
+                    align_to={"subsystem": "ligand", "atoms": "heavy"},
+                    topology=complex_system["topology"])
+    assert sized._request["fit_selection"] == "index 2:3 and not name H*"
 
 
 def test_a_deliverable_is_measured_from_its_approved_reference_alone(ws_ctx, complex_system):

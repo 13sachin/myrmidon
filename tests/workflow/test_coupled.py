@@ -136,7 +136,7 @@ def _measured_over_both_segments(ctx, stage):
     ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
         FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
     measured = REGISTRY.call("observable_measure", ctx, {
-        "stage": stage, "property": "rmsd", "selection": "resname ACT", "unwrap": False})
+        "stage": stage, "property": "rmsd", "selection": "resname ACT"})
     assert measured.ok, measured.summary
     # a run input the reader cannot take is measured on the structure the stage was prepared on
     assert "DELIVERABLE_STRUCTURE_FOR_TPR" in {f.id for f in measured.findings}

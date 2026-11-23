@@ -203,7 +203,7 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
         ctx, "observable_measure",
         structure=next(a.path for a in results.artifacts if a.role == "structure"),
         trajectory=next(a.path for a in results.artifacts if a.role == "trajectory"),
-        metric="rmsd", selection="protein",
+        property="rmsd", selection="protein",
     )
     assert rmsd.n_frames >= 2
     assert 0 <= rmsd.final < 5.0, f"RMSD suspicious: {rmsd.final} Å over 10 ps"

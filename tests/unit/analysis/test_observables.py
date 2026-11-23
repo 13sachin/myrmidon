@@ -20,7 +20,7 @@ def test_a_property_named_by_an_alias_is_the_one_meant(name, meant):
 
 # (a call's parameters, the property it measures): named, or by the file only one reads
 @pytest.mark.parametrize("params,meant", [
-    ({"property": "rmsd"}, "rmsd"), ({"metric": "mindist"}, "min_distance"),
+    ({"property": "rmsd"}, "rmsd"), ({"property": "mindist"}, "min_distance"),
     ({"forces": "rerun.trr"}, "force_rmse"), ({}, "")])
 def test_a_calls_property_is_the_one_its_parameters_name(params, meant):
     assert measured_property(params) == meant
@@ -29,9 +29,9 @@ def test_a_calls_property_is_the_one_its_parameters_name(params, meant):
 def test_every_property_is_stated_by_an_extractor_or_a_registered_engine():
     from typing import get_args
 
-    from myrmidon.analysis.trajectory import TrajParams
+    from myrmidon.analysis.trajectory import TrajectoryRequest
 
-    literal, _ = get_args(TrajParams.model_fields["metric"].annotation)  # Literal | None
+    literal, _ = get_args(TrajectoryRequest.model_fields["metric"].annotation)  # Literal | None
     metrics = set(get_args(literal))
     unstated = [name for name, d in OBSERVABLES.items()
                 if (d.stated_by == "extractor" and d.extractor not in metrics)
