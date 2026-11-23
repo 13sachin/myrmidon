@@ -12,9 +12,9 @@ ENGINE_PLACES = {}
 TOOL_PLACES = {}
 #: where a file name of an engine's suffix still stands in engine-blind code: structure and
 #: coordinate files the shared readers and tools write or read by their format
-GRAMMAR_PLACES = {'analysis/metrics.py': 1, 'analysis/selection.py': 2,
-                  'analysis/trajectory.py': 3, 'execution/tools_files.py': 2,
-                  'analysis/tools_measure.py': 1, 'execution/tools_stage.py': 1,
+GRAMMAR_PLACES = {'analysis/trajectory.py': 1, 'analysis/selection.py': 2,
+                  'analysis/snapshots.py': 3, 'execution/tools_files.py': 2,
+                  'analysis/measure.py': 1, 'execution/tools_stage.py': 1,
                   'engines/structure/tools_structure.py': 1}
 
 
@@ -86,7 +86,7 @@ def _tool_places():
 def _engine_grammar():
     """(each term an engine's observable reader reads by, each input suffix an engine
     declares)."""
-    from myrmidon.analysis.registry import OBSERVABLES
+    from myrmidon.analysis.observables import OBSERVABLES
     from myrmidon.engines.registry import adapters
 
     terms = {r.term for a in adapters() if a.observable_reader for name in OBSERVABLES

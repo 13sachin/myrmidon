@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 AtomFilter = Literal["heavy", "backbone", "ca", "all"]
 #: how a series is summarised in numbers (analysis/series.py states each one's meaning), and
-#: what a profile over distance states (its declaration in analysis/registry.py)
+#: what a profile over distance states (its declaration in analysis/observables.py)
 Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
                     "effective_samples", "peak_position_a", "peak_height"]
 AtomPair = tuple[NamedAtom | PositiveInt, NamedAtom | PositiveInt]
@@ -204,7 +204,7 @@ class Quantity(_Strict):
     """One physical quantity a measurement states: its name, its unit, its statistics, the
     series file they summarise, and what the engine called it where an engine stated it
     (``read_as``). Built from the observable's declaration alone
-    (``analysis/registry.py::measured``)."""
+    (``analysis/observables.py::build_quantities``)."""
 
     name: str
     unit: str = ""

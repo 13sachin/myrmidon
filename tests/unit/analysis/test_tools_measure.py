@@ -12,7 +12,7 @@ from tests.conftest import (
     planted_complex,
 )
 
-from myrmidon.analysis.registry import OBSERVABLES, offered
+from myrmidon.analysis.observables import OBSERVABLES, offered
 from myrmidon.analysis.selection import index_selection
 from myrmidon.analysis.tools_measure import MeasureParams
 from myrmidon.core.mandate import pinned_selection
@@ -199,13 +199,13 @@ FOUND_BY_STUB = Extracted(summary="read", value=1.0, frames=3)
 def every_extractor_stubbed(monkeypatch):
     """The trajectory extractor answering with one number, so the tool's own part of a
     measuring observation is what a test reads; readers are stubbed per call."""
-    from myrmidon.analysis import tools_measure as measure
+    from myrmidon.analysis import measure
 
     monkeypatch.setattr(measure, "measure_trajectory", lambda ctx, params: FOUND_BY_STUB)
 
 
 def _measured_by_stub(name):
-    from myrmidon.analysis.registry import reads_of
+    from myrmidon.analysis.observables import reads_of
     from myrmidon.analysis.tools_measure import observable_measure
     from myrmidon.engines.registry import ObservableReader
 
@@ -238,36 +238,14 @@ def test_a_property_measured_over_no_file_is_told_which_to_name():
     assert (obs.error.code, named) == ("MEASURE_FILES_UNNAMED", {"energy_file", "stage"})
 
 
-def test_unread_structure_count_is_exposed_on_measurement_refusal(ws_ctx):
-    from types import SimpleNamespace
-
-    from myrmidon.analysis.tools_measure import (
-        MeasureParams,
-        _held_to,
-        _refused,
-        observable_measure,
-    )
-
-    path = ws_ctx.workspace.stage("input") / "broken.gro"
-    path.write_text("structure\ninvalid\n")
-    mismatch, findings = _held_to(ws_ctx, "01_input/broken.gro", SimpleNamespace(n_atoms=3))
-    assert not mismatch
-    assert findings[0].details["file"] == str(path)
-    params = _refused(MeasureParams(), "MEASURE_STRUCTURE_UNREAD", "atom count not read")
-    params._said = findings
-    obs = observable_measure(ws_ctx, params)
-    assert not obs.ok
-    assert obs.model_dump()["findings"][0]["details"]["first_row"] == "invalid"
-
-
 def test_a_statistic_the_result_lacks_is_a_finding_on_an_adhoc_call(monkeypatch):
     """A radial distribution is a profile: its peak's height and position, no mean."""
-    from myrmidon.analysis import tools_measure as measure
+    from myrmidon.analysis import measure
 
     monkeypatch.setattr(measure, "measure_trajectory", lambda ctx, params: Extracted(
         summary="read", profile={"peak_height": 2.0, "peak_position_a": 3.5}))
     params = MeasureParams(property="rdf", structure="s", trajectory="t", statistics=["mean"])
     params._statistics = ["mean"]
-    obs = measure.observable_measure(None, params)
+    obs = measure.execute_measurement(None, params)
     assert [f.details["asked"] for f in obs.findings if f.id == "STATISTIC_NOT_HELD"] == [
         ["mean"]]

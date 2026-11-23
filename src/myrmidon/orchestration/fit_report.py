@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from myrmidon.analysis.registry import measured_property
+from myrmidon.analysis.observables import measured_property
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.lineage import kind_read, named_stage
 from myrmidon.core.observable import Measurement, incomparable

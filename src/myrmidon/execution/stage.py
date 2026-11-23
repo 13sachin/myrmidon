@@ -35,7 +35,7 @@ from typing import Any, get_origin
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.registry import OBSERVABLES
+from myrmidon.analysis.observables import OBSERVABLES
 from myrmidon.analysis.resolve import reads_over, resolve_deliverable
 from myrmidon.core.mandate import (
     Mandate,

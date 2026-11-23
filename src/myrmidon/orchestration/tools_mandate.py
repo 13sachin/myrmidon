@@ -13,7 +13,7 @@ from difflib import get_close_matches
 
 from pydantic import BaseModel, Field, ValidationError
 
-from myrmidon.analysis.registry import property_named, schema_words
+from myrmidon.analysis.observables import property_named, schema_words
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import SelectionDefinition, selection_key

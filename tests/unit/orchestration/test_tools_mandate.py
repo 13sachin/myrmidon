@@ -849,7 +849,7 @@ def _deliverable_schema() -> str:
 
 
 def test_the_deliverable_schema_lists_every_property_under_what_it_takes():
-    from myrmidon.analysis.registry import GROUPS, offered
+    from myrmidon.analysis.observables import GROUPS, offered
 
     text = _deliverable_schema()
     unlisted = [name for group, names in GROUPS.items() for name in names

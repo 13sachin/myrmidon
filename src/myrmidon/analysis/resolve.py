@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.registry import GROUPS, OBSERVABLES, offered, reads_of
+from myrmidon.analysis.observables import GROUPS, OBSERVABLES, offered, reads_of
 from myrmidon.analysis.selection import (
     SelectionFinding,
     atom_words,

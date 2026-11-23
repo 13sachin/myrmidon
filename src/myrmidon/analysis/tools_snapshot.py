@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.trajectory import PickedFrames, displaced_structures, picked_frames
+from myrmidon.analysis.snapshots import PickedFrames, displaced_structures, picked_frames
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract
 from myrmidon.core.mandate import read_mandate

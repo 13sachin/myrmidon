@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from myrmidon.analysis.metrics import TrajParams, measure_trajectory
+from myrmidon.analysis.trajectory import TrajParams, measure_trajectory
 from myrmidon.core.tool import REGISTRY
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
@@ -144,7 +144,7 @@ DECLARED = [("rmsd", "rmsd"), ("radius_of_gyration", "rg"), ("rmsf", "rmsf")]
 @pytest.mark.parametrize("name,metric", DECLARED)
 def test_a_trajectory_quantity_is_found_as_declared(rigid, name, metric):
     """A series where the registry declares one, a profile where it declares that."""
-    from myrmidon.analysis.registry import OBSERVABLES
+    from myrmidon.analysis.observables import OBSERVABLES
 
     found = measure_trajectory(rigid, TrajParams(
         structure="01_input/rigid.gro", trajectory="01_input/rigid.trr", metric=metric,

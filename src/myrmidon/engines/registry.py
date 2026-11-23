@@ -117,7 +117,7 @@ class ObservableReader:
     reads, the engine's own term for it (provenance, never a name a caller writes), its unit,
     the time unit its drift is per, and (the context, the measuring call) -> what it found:
     the quantity's series over the run, or its one number (``core/observable.py::Extracted``).
-    The observable registry's ``measured`` names and reduces it."""
+    The observable registry's ``build_quantities`` names and summarises it."""
 
     #: what of the run it reads: its energy file, its log, a fit's forces
     reads: str

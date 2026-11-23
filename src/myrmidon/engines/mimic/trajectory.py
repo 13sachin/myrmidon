@@ -78,7 +78,7 @@ def cut_snapshots(ctx, request):
     import MDAnalysis as mda
     from MDAnalysis.lib.formats.libmdaxdr import TRRFile
 
-    from myrmidon.analysis.trajectory import closest_to_target, evenly_spaced
+    from myrmidon.analysis.snapshots import closest_to_target, evenly_spaced
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation, failed
     from myrmidon.engines.inputs import resolve_in_ws

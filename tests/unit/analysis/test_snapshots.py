@@ -1,0 +1,33 @@
+import pytest
+
+from myrmidon.analysis.snapshots import closest_to_target, displaced_structure, evenly_spaced
+
+# (frames in the trajectory, frames asked, the indices picked)
+SPACED = [(10, 3, [0, 4, 9]), (5, 1, [0]), (2, 5, [0, 1]), (0, 3, [])]
+
+
+@pytest.mark.parametrize("n_total,k,expected", SPACED)
+def test_evenly_spaced_frames_span_the_trajectory(n_total, k, expected):
+    assert evenly_spaced(n_total, k) == expected
+
+
+# (the series, the target, the index picked): in the closing half of four values or more,
+# in the whole of a shorter one
+CLOSEST = [([300.0, 310.0, 330.0, 320.0], 300.0, 3), ([300.0, 340.0, 320.0], 300.0, 0),
+           ([290.0, 300.0, 305.0, 300.0, 302.0, 299.0], 300.0, 3)]
+
+
+@pytest.mark.parametrize("values,target,expected", CLOSEST)
+def test_the_frame_nearest_a_target_is_read_from_the_closing_half(values, target, expected):
+    assert closest_to_target(values, target) == expected
+
+
+def _gro(*xyz):
+    atoms = [f"    1MOL     C{i}{i:5d}{x:8.3f}{y:8.3f}{z:8.3f}"
+             for i, (x, y, z) in enumerate(xyz, 1)]
+    return ["two atoms", f"{len(xyz):5d}", *atoms, "   3.00000   3.00000   3.00000"]
+
+
+def test_a_displaced_atom_stands_at_the_target_distance_on_its_axis():
+    moved = displaced_structure(_gro((0.0, 0.0, 0.0), (0.1, 0.0, 0.0)), 1, 2, 0.25, [])
+    assert float(moved[3][20:28]) == pytest.approx(0.25)

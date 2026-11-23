@@ -2,7 +2,7 @@
 names it, stated one of two ways. An extractor measures it from any engine's files (a
 trajectory's RMSD); or each engine that states it declares a reader in its adapter (the
 temperature of a run). A property no extractor and no registered engine states is not
-offered. The one builder, :func:`measured`, turns what a reader or an extractor found into
+offered. The one builder, :func:`build_quantities`, turns what a reader or an extractor found into
 the quantity, its name and unit taken from the declaration alone, its statistics from the
 one summary of a series (analysis/series.py). A new quantity is one entry here and, per engine that
 states it, one reader."""
@@ -165,7 +165,7 @@ def reads_of(name: str) -> Reads:
     return found[0][1].reads if found else "trajectory"
 
 
-def measured(definition: ObservableDef, reader: ObservableReader | None, found: Extracted,
+def build_quantities(definition: ObservableDef, reader: ObservableReader | None, found: Extracted,
              statistics: list[str], window: Window | None = None
              ) -> tuple[list[Quantity], list[Finding]]:
     """The quantities a measurement states, built from the declaration: a series summarised
