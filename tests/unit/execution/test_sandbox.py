@@ -194,3 +194,26 @@ def imports(name):
 print(json.dumps([imports("myrmidon_study"), imports("myrmidon")]))
 """)
     assert found == [0, 1]
+
+
+@kernel
+def test_a_confined_script_runs_an_mdanalysis_transformation_through_the_sdk(tmp_path):
+    """A confined process may not read its memory map, which MDAnalysis's thread-pool limit
+    reads even when it limits nothing: through the SDK, such a limit does nothing there."""
+    from myrmidon.analysis import study_sdk
+    from myrmidon.execution.access import python_reads
+
+    cwd = tmp_path / "call"
+    cwd.mkdir()
+    shutil.copy(study_sdk.__file__, cwd / "myrmidon_study.py")
+    allow = Allowlist(read=python_reads(Path(sys.executable), site=True), write=(cwd,))
+    found = confined(tmp_path, allow, f"""
+sys.path.insert(0, {str(cwd)!r})
+import myrmidon_study
+from MDAnalysis.transformations import base
+myrmidon_study._confined_transformations()
+with base.threadpool_limits(None):
+    pass
+print(json.dumps(attempt(lambda: open("/proc/self/maps").read())))
+""")
+    assert found == errno.EACCES

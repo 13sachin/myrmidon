@@ -26,7 +26,9 @@ def test_the_sdk_imports_nothing_of_the_harness():
 
 
 @pytest.fixture
-def view(tmp_path):
+def view(tmp_path, monkeypatch):
+    """A script's view of a study, run in ``tmp_path``."""
+    monkeypatch.chdir(tmp_path)
     (tmp_path / "three.pdb").write_text(PDB)
     context = {"root": str(tmp_path), "study": "s",
                "selections": {"ligand": {"heavy": "index 2:3 and not name H*",

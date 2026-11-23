@@ -58,11 +58,11 @@ _INTERPRETERS = {".py": "python", ".sh": "sh", ".bash": "bash"}
 INLINE = "analysis.py"
 
 
-def _study_env(cwd: Path, mpl: Path) -> dict[str, str]:
+def _study_env(study: Path, mpl: Path) -> dict[str, str]:
     """What a Python script needs to read the study: the context file, the SDK beside it on
     its import path, and matplotlib drawing to files with its cache where it may write."""
     mpl.mkdir(parents=True, exist_ok=True)
-    return {CONTEXT_ENV: str(cwd / CONTEXT), "PYTHONPATH": str(cwd), "MPLBACKEND": "Agg",
+    return {CONTEXT_ENV: str(study / CONTEXT), "PYTHONPATH": str(study), "MPLBACKEND": "Agg",
             "MPLCONFIGDIR": str(mpl)}
 
 
@@ -228,12 +228,13 @@ def _enforced(ctx: ToolContext) -> bool:
 def _script_writes(ctx: ToolContext, params: ScriptRunParams, cwd: Path,
                    stage: Path, token: str) -> tuple[Path, ...]:
     """What a script may write: its working directory, the directories of its declared
-    outputs and results, and a temporary directory in its stage, each held to the call's
+    outputs and results, a temporary directory in its stage and the directory the study's
+    context is written to, each held to the call's
     stage and the session's workspace (``execution/access.py::script_writes``)."""
     named = [*params.outputs, *([params.results] if params.results else [])]
     return script_writes(SessionPolicy.of(ctx),
-                         [cwd, stage / f".tmp-{token}", *((cwd / n).parent for n in named)],
-                         stage)
+                         [cwd, stage / f".tmp-{token}", stage / f".study-{token}",
+                          *((cwd / n).parent for n in named)], stage)
 
 
 def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, stage: Path,
@@ -422,11 +423,12 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
                   "job — state walltime_min above the envelope and it is submitted")
     collected = collect_outputs(cwd, params.outputs, spec.stdout, spec.stderr, exit_code,
                                 ws.root, results=params.results,
-                                study=spec.env.get(CONTEXT_ENV) is not None)
+                                study=CONTEXT_ENV in spec.env)
     if killed:
         collected.diagnosis, collected.timed_out = killed, True
         collected.hint = "set walltime_min above the session envelope's minutes"
     label = common.pop("label")
+    collected.artifacts = [*collected.artifacts, *common.pop("wrote")]
     return script_observation(
         label, state, exit_code, collected,
         f"{label} ran in the session: {len(collected.artifacts)} output artifact(s) in "
@@ -462,15 +464,20 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         script = _resolve(ctx, params.script, "execute")
     interp = sys.executable if params.code else script_interpreter(params, script)
     reads_study = interp == sys.executable
-    # every file the study context names is an input, hashed before the run
-    handed = write_study_context(ctx, cwd) if reads_study else []
+    # every file the study context names is an input, hashed before the run; what the
+    # harness writes for the script, in a directory of the call's own, is its output too
+    study = stage / f".study-{token}"
+    handed = write_study_context(ctx, study) if reads_study else []
+    wrote = [a for a in handed if (ws.root / a.path).resolve().is_relative_to(study.resolve())]
+    if params.code:  # the program the call was given, kept as the file it ran
+        wrote.insert(0, ArtifactRef.from_path(script, "script", root=ws.root))
     argv = ([interp] if interp else []) + [str(script), *params.args]
     tmp = stage / f".tmp-{token}"
     spec = JobSpec(
         argv=argv,
         cwd=cwd,
         env={**params.env, **({"TMPDIR": str(tmp)} if _enforced(ctx) else {}),
-             **(_study_env(cwd, tmp if _enforced(ctx) else cwd / ".matplotlib")
+             **(_study_env(study, tmp if _enforced(ctx) else study / ".matplotlib")
                 if reads_study else {})},
         stdout=f"{script.stem}-{token}.out",
         stderr=f"{script.stem}-{token}.err",
@@ -492,13 +499,14 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     placement = _placement(ctx, params)
     if placement.in_session:
         return _run_in_session(ctx, params, spec, argv, inputs, placement, label=label,
-                               **identity)
+                               wrote=wrote, **identity)
 
     job_id, est = submit_job(
         ctx, spec, kind="script", label=label, after=params.after,
         meta={
             "script_kind": params.kind, "script": str(script),
-            "outputs": params.outputs, "results": params.results, "study": reads_study,
+            "outputs": params.outputs, "results": params.results,
+            "study": reads_study,
             "git_commit": commit, "git_dirty": dirty,
         },
     )
@@ -523,7 +531,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     )
     if not state.terminal:
         return Observation(
-            ok=True,
+            ok=True, artifacts=wrote,
             summary=f"{label} submitted via {ctx.backend.name} as {job_id}{version}; "
             f"est. {est} core-h; cwd {where}. Poll with job_status; once it has ended the "
             "same call collects the declared outputs.",
@@ -531,6 +539,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         )
     store = open_jobstore(ws)
     collected = collect_script_job(store.get(job_id), ws.root)
+    collected.artifacts = [*collected.artifacts, *wrote]
     # collected here, with this call's ledger event: job_status will not collect it again
     store.set_meta(job_id, collected=True)
     return script_observation(

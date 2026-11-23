@@ -73,14 +73,13 @@ def _selections(ctx: ToolContext, mandate) -> tuple[dict[str, dict[str, str]], l
     return out, [p for p in pinned if p.is_file()]
 
 
-def _residues(root: Path) -> tuple[dict[str, dict], list[Path]]:
-    """Each deposited residue label and its place in the system (0-based residue index)."""
-    from myrmidon.engines.structure.prepare import RESIDUE_MAP_FILE, load_residue_map
+def _residues(root: Path) -> dict[str, dict]:
+    """Each deposited residue label and its place in the system (0-based residue index),
+    as the context states it to the script."""
+    from myrmidon.engines.structure.prepare import load_residue_map
 
-    labels = load_residue_map(root).value
-    held = root / RESIDUE_MAP_FILE
-    return ({label: {"residue_index": index - 1} for index, label in labels.items()},
-            [held] if held.is_file() else [])
+    return {label: {"residue_index": index - 1}
+            for index, label in load_residue_map(root).value.items()}
 
 
 def _decisions(ws, mandate) -> dict:
@@ -149,14 +148,16 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path) -> Pat
 def write_study_context(ctx: ToolContext, cwd: Path) -> list[ArtifactRef]:
     """The study as a script in ``cwd`` reads it: the SDK copied beside it, the context file
     and the series extracted for it written there, and the ArtifactRef of every file the
-    context names, for the call to hash as its inputs before the run."""
+    context names, for the call to hash as its inputs before the run. The files written in
+    ``cwd`` are the call's own outputs too."""
     ws = ctx.workspace
     root = ws.root
     mandate = read_mandate(ws)
     handed: list[ArtifactRef] = []
+    cwd.mkdir(parents=True, exist_ok=True)
     shutil.copy(study_sdk.__file__, cwd / SDK)
     selections, pinned = _selections(ctx, mandate)
-    residues, residue_files = _residues(root)
+    residues = _residues(root)
     stages: dict[str, dict] = {}
     settings: dict[str, dict] = {}
     names = [s.name for s in mandate.method.stages] if mandate is not None else []
@@ -205,7 +206,7 @@ def write_study_context(ctx: ToolContext, cwd: Path) -> list[ArtifactRef]:
     (cwd / CONTEXT).write_text(json.dumps(context, indent=1))
     mandate_file = root / "mandate.yaml"
     handed += [_ref(root, cwd / SDK, "study_sdk"), _ref(root, cwd / CONTEXT, "study_context"),
-               *(_ref(root, p, "system") for p in [*pinned, *residue_files]),
+               *(_ref(root, p, "system") for p in pinned),
                *([_ref(root, mandate_file, "mandate")] if mandate_file.is_file() else [])]
     return list({a.path: a for a in handed}.values())
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+from builtins import open as builtins_open
 from pathlib import Path
 from typing import NamedTuple
 
@@ -53,7 +54,31 @@ class StudyError(LookupError):
 def open(path: str | os.PathLike | None = None) -> StudyView:  # noqa: A001 — study.open()
     """The study the context file at ``path`` (``$MYRMIDON_STUDY_CONTEXT`` unset) states."""
     where = Path(path or os.environ[CONTEXT_ENV])
-    return StudyView(json.loads(where.read_text()), where.parent)
+    return StudyView(json.loads(where.read_text()), Path.cwd(), where.parent)
+
+
+def _confined_transformations() -> None:
+    """MDAnalysis runs every on-the-fly transformation under a thread-pool limit, and
+    threadpoolctl reads ``/proc/self/maps`` to find the pools even when the limit is none
+    (``max_threads=None``, which changes nothing). A confined process may not read its
+    memory map: there, a limit of none is a context that does nothing, as it does anyway."""
+    import contextlib
+
+    try:
+        with builtins_open("/proc/self/maps"):
+            return
+    except OSError:
+        pass
+    from MDAnalysis.transformations import base
+
+    limited = base.threadpool_limits
+
+    def limits(limits=None, *args, **kwargs):
+        if limits is None and not args and not kwargs:
+            return contextlib.nullcontext()
+        return limited(limits, *args, **kwargs)
+
+    base.threadpool_limits = limits
 
 
 def _known(kind: str, name: str, names) -> StudyError:
@@ -63,11 +88,13 @@ def _known(kind: str, name: str, names) -> StudyError:
 
 class StudyView:
     """The study a script was handed: its stages, their files and settings, the subsystems
-    as atoms, the choices it rests on; and the results and figures the script leaves."""
+    as atoms, the choices it rests on; and the results and figures the script leaves in its
+    working directory ``cwd``. ``handed`` is the directory the context was written to."""
 
-    def __init__(self, context: dict, cwd: Path):
+    def __init__(self, context: dict, cwd: Path, handed: Path | None = None):
         self.context = context
         self.cwd = cwd
+        self.handed = handed or cwd
         self.root = Path(context["root"])
         self.name = context.get("study", "")
         self.question = context.get("question", "")
@@ -107,6 +134,7 @@ class StudyView:
         the topology carries bonds."""
         import MDAnalysis as mda
 
+        _confined_transformations()
         files = self._stage(stage)["files"]
         topology = files.get("run_input") or files.get("structure")
         if not topology or not files.get("trajectory"):
@@ -164,7 +192,7 @@ class StudyView:
         rel = self._stage(stage).get("series")
         if not rel:
             return {}
-        path = self.cwd / rel
+        path = self.handed / rel
         self._opened(path)
         with np.load(path) as held:
             return {k: held[k] for k in held.files}

@@ -41,8 +41,10 @@ def test_session_summary_counts_everything_that_went_through(ws_ctx):
     assert len(obs.jobs) == 1 and obs.jobs[0].state == "COMPLETED"
     assert obs.core_h_submitted == 0.5
     assert obs.core_h_consumed is not None and obs.core_h_consumed >= 0
-    assert obs.n_artifacts == 2  # notes/a.txt + r.txt
-    assert obs.artifacts_by_role == {"file": 1, "output": 1}
+    # notes/a.txt, r.txt, and the study's context the harness wrote for the Python script
+    assert obs.n_artifacts == 4
+    assert obs.artifacts_by_role == {"file": 1, "output": 1, "study_sdk": 1,
+                                     "study_context": 1}
     assert obs.scripts and obs.scripts[0].endswith("ok.py")
     assert "not here" in obs.summary  # the bypass caveat is always stated
 

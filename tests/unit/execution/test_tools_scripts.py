@@ -71,7 +71,8 @@ def test_a_session_runs_output_is_collected_from_where_it_ran(ws_ctx):
 
 def test_an_analysis_results_file_is_read_back_as_its_numbers(ws_ctx):
     obs = _sum(ws_ctx, PLACEMENTS[2][0])
-    assert ([a.role for a in obs.artifacts], obs.results) == (["output", "data"], {"sum": 7})
+    assert ([a.role for a in obs.artifacts if a.role in ("output", "data")], obs.results) == (
+        ["output", "data"], {"sum": 7})
 
 
 def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx, engine):
@@ -100,7 +101,7 @@ def test_inputs_and_outputs_resolve_against_cwd_and_the_study_root_alike(ws_ctx,
     obs = REGISTRY.call("script_run", ws_ctx, {
         "script": script, "kind": "glue", "cwd": rel, "inputs": ["protein.pdb"],
         "outputs": [f"{rel}/protein.pdb"], "walltime_min": 2, "wait_seconds": 20})
-    assert (obs.ok, [a.path for a in obs.artifacts],
+    assert (obs.ok, [a.path for a in obs.artifacts if a.role == "output"],
             any(a.path == f"{rel}/protein.pdb" and a.role == "input" for a in obs.inputs)) == (
         True, [f"{rel}/protein.pdb"], True)
 
