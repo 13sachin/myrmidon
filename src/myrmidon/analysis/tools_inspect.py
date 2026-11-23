@@ -59,10 +59,12 @@ def _located(ctx: ToolContext, params: StageInspectParams) -> tuple[Path | None,
 def _uncollected(ctx: ToolContext, stage: str):
     """The latest submission of ``stage`` when no collection of it is on the ledger yet: its
     job is running, or ended and is not read; None when its latest run is collected."""
-    events = [ev for ev in ctx.workspace.ledger.events() if ev.kind == "call" and ev.ok]
-    collected = {ref[len(COLLECTS):] for ev in events for ref in ev.knowledge_refs
+    calls = [ev for ev in ctx.workspace.ledger.events() if ev.kind == "call"]
+    # a run that failed, was cancelled or stopped at its walltime is collected all the same
+    collected = {ref[len(COLLECTS):] for ev in calls for ref in ev.knowledge_refs
                  if ref.startswith(COLLECTS)}
-    submissions = [ev for ev in events if named_stage(ev) == stage and _submits(ev.tool)]
+    submissions = [ev for ev in calls
+                   if ev.ok and named_stage(ev) == stage and _submits(ev.tool)]
     latest = submissions[-1] if submissions else None
     return latest if latest is not None and latest.event_id not in collected else None
 

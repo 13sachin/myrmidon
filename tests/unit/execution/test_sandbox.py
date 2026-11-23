@@ -212,8 +212,9 @@ sys.path.insert(0, {str(cwd)!r})
 import myrmidon_study
 from MDAnalysis.transformations import base
 myrmidon_study._confined_transformations()
-with base.threadpool_limits(None):
-    pass
-print(json.dumps(attempt(lambda: open("/proc/self/maps").read())))
+def limited():
+    with base.threadpool_limits(None):
+        pass
+print(json.dumps([attempt(limited), attempt(lambda: open("/proc/self/maps").read())]))
 """)
-    assert found == errno.EACCES
+    assert found == [0, errno.EACCES]

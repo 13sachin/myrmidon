@@ -60,7 +60,7 @@ def test_lincs_and_pressure_scaling_warnings_are_counted():
 
     text = (GMX / "mdrun_settle_crash.err").read_text() + (
         GMX / "mdrun_pressure_scaling.log").read_text()
-    assert warning_counts(text) == {"lincs_warnings": 2, "pressure_scaling_warnings": 2}
+    assert warning_counts(text) == {"lincs_warnings": 2, "pressure_scaling_warnings": 3}
 
 
 # (a fact of the parameters mdrun dumped into its log, its value): the step, the thermostat's

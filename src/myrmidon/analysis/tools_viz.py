@@ -61,8 +61,9 @@ class VizOpenParams(BaseModel):
                        "trajectory given in `frames` are written as structures and opened")
     frames: list[int] = Field(default_factory=list, description="0-based frames of the stage's "
                               "trajectory, negative from its end; unset: the first and last")
-    align: bool = Field(default=True, description="with more than one model open, superpose "
-                        "each later one on the first (matchmaker) before the snapshot")
+    align: bool = Field(default=True, description="with more than one model opened afresh, "
+                        "superpose each later one on the first (matchmaker) before the "
+                        "snapshot")
     close_existing: bool = Field(
         default=True, description="close previously opened models first"
     )
@@ -146,7 +147,7 @@ def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:
                 log_tail=session_notes([opened]) or None,
             )
     notes: list[Finding] = []
-    if params.align and len(paths) > 1:
+    if params.align and params.close_existing and len(paths) > 1:  # models #1..#n
         matched = session.run(f"matchmaker #2-{len(paths)} to #1")
         executed.append(matched.command)
         if not matched.ok:

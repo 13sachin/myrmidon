@@ -56,14 +56,18 @@ from myrmidon.execution.scripts import (
 _INTERPRETERS = {".py": "python", ".sh": "sh", ".bash": "bash"}
 #: the file a call's inline code is kept in, in the call's own directory
 INLINE = "analysis.py"
+#: the module a script imports to read the study
+SDK_MODULE = "myrmidon_study"
 
 
-def _study_env(study: Path, mpl: Path) -> dict[str, str]:
-    """What a Python script needs to read the study: the context file, the SDK beside it on
-    its import path, and matplotlib drawing to files with its cache where it may write."""
+def _study_env(study: Path, mpl: Path, path: str) -> dict[str, str]:
+    """What a Python script needs to read the study: the context file, the SDK's directory
+    first on its import path (``path``, the one it had, after it), no bytecode written into
+    that directory, and matplotlib drawing to files with its cache where it may write."""
     mpl.mkdir(parents=True, exist_ok=True)
-    return {CONTEXT_ENV: str(study / CONTEXT), "PYTHONPATH": str(study), "MPLBACKEND": "Agg",
-            "MPLCONFIGDIR": str(mpl)}
+    return {CONTEXT_ENV: str(study / CONTEXT),
+            "PYTHONPATH": os.pathsep.join(p for p in (str(study), path) if p),
+            "PYTHONDONTWRITEBYTECODE": "1", "MPLBACKEND": "Agg", "MPLCONFIGDIR": str(mpl)}
 
 
 class ScriptRunParams(BaseModel):
@@ -228,13 +232,13 @@ def _enforced(ctx: ToolContext) -> bool:
 def _script_writes(ctx: ToolContext, params: ScriptRunParams, cwd: Path,
                    stage: Path, token: str) -> tuple[Path, ...]:
     """What a script may write: its working directory, the directories of its declared
-    outputs and results, a temporary directory in its stage and the directory the study's
-    context is written to, each held to the call's
+    outputs and results, and a temporary directory in its stage (not the directory the
+    study's context was written to, which it reads as it was hashed), each held to the call's
     stage and the session's workspace (``execution/access.py::script_writes``)."""
     named = [*params.outputs, *([params.results] if params.results else [])]
     return script_writes(SessionPolicy.of(ctx),
-                         [cwd, stage / f".tmp-{token}", stage / f".study-{token}",
-                          *((cwd / n).parent for n in named)], stage)
+                         [cwd, stage / f".tmp-{token}", *((cwd / n).parent for n in named)],
+                         stage)
 
 
 def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, stage: Path,
@@ -463,7 +467,9 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     else:
         script = _resolve(ctx, params.script, "execute")
     interp = sys.executable if params.code else script_interpreter(params, script)
-    reads_study = interp == sys.executable
+    # a Python program that imports the study's SDK is handed the study; any other, nothing
+    reads_study = interp == sys.executable and SDK_MODULE in (
+        params.code or script.read_text(errors="replace"))
     # every file the study context names is an input, hashed before the run; what the
     # harness writes for the script, in a directory of the call's own, is its output too
     study = stage / f".study-{token}"
@@ -477,8 +483,8 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         argv=argv,
         cwd=cwd,
         env={**params.env, **({"TMPDIR": str(tmp)} if _enforced(ctx) else {}),
-             **(_study_env(study, tmp if _enforced(ctx) else study / ".matplotlib")
-                if reads_study else {})},
+             **(_study_env(study, tmp, params.env.get("PYTHONPATH")
+                           or os.environ.get("PYTHONPATH", "")) if reads_study else {})},
         stdout=f"{script.stem}-{token}.out",
         stderr=f"{script.stem}-{token}.err",
         resources=script_resources(params),

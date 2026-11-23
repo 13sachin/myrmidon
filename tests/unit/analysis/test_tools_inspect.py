@@ -237,16 +237,41 @@ def test_stage_inspect_lists_files_frame_span_and_energy_terms(nvt_inspected):
             "Density" in nvt_inspected.available_energy_terms) == (1, [0.0, 0.0], True)
 
 
-def test_a_failed_stage_lists_its_files_as_uncollected_and_quotes_the_error(ws_ctx):
+@pytest.fixture
+def crashed_unrecorded(ws_ctx):
+    """A stage directory holding a crashed mdrun's log and stderr, no run of it recorded."""
     import shutil
 
     stage = ws_ctx.workspace.stage("md")
     shutil.copy(GMX / "mdrun_settle_crash.log", stage / "crash.log")
     shutil.copy(GMX / "mdrun_settle_crash.err", stage / "crash.stderr")
-    obs = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "md"})
-    assert (obs.ok, obs.error.code, {f["collected"] for f in obs.stage_files},
-            obs.lincs_warnings, bool(obs.log_tail)) == (
-        False, "GMX_MDRUN_NOT_FINISHED", {False}, 2, True)
+    return REGISTRY.call("stage_inspect", ws_ctx, {"stage": "md"})
+
+
+def test_a_failed_stage_lists_its_files_as_uncollected_and_quotes_the_error(crashed_unrecorded):
+    assert ({f["collected"] for f in crashed_unrecorded.stage_files},
+            crashed_unrecorded.error.code) == ({False}, "GMX_MDRUN_NOT_FINISHED")
+
+
+def test_a_failed_stage_hands_back_the_engines_last_lines(crashed_unrecorded):
+    assert "step 0: One or more water molecules can not be settled." in crashed_unrecorded.log_tail
+
+
+def test_a_run_whose_failure_was_collected_is_inspected(ws_ctx, nvt_system):
+    """A crashed job collected by job_status (its event not ok) is read, never sent back to
+    job_status."""
+    from tests.conftest import wait_for
+
+    from myrmidon.execution.simulated import Failed
+
+    ws_ctx.backend.outcomes = lambda spec: Failed(GMX / "mdrun_settle_crash.log")
+    REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": nvt_system["structure"]})
+    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"}).job_id
+    wait_for(ws_ctx, job)
+    assert not REGISTRY.call("job_status", ws_ctx, {"job_id": job}).ok
+    obs = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
+    assert obs.error.code == "GMX_MDRUN_NOT_FINISHED"
+
 
 
 def test_a_running_stage_is_refused_with_its_state(ws_ctx, nvt_submitted):

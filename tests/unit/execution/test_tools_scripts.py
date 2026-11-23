@@ -517,3 +517,17 @@ def test_inline_code_returns_the_values_it_recorded(nvt_ran):
 def test_giving_both_script_and_code_is_refused(ws_ctx):
     obs = REGISTRY.call("script_run", ws_ctx, {"script": "a.py", "code": "print(1)"})
     assert (obs.ok, blocking(obs)[0].id) == (False, "SCRIPT_SOURCE_CONFLICT")
+
+
+def test_a_script_that_does_not_import_the_sdk_is_handed_nothing(nvt_ran):
+    nvt_ran.process.answer("script")
+    obs = REGISTRY.call("script_run", nvt_ran, {"code": "print(1)\n", "walltime_min": 2})
+    event = nvt_ran.workspace.ledger.get(obs.provenance_id)
+    assert {a.role for a in event.inputs} == {"script"}
+
+
+def test_a_script_handed_the_study_keeps_the_import_path_it_was_given(tmp_path):
+    from myrmidon.execution.tools_scripts import _study_env
+
+    env = _study_env(tmp_path / "study", tmp_path / "mpl", "/lib/x")
+    assert env["PYTHONPATH"] == f"{tmp_path / 'study'}:/lib/x"

@@ -137,13 +137,17 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
 
 def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollection) -> None:
     """What a script handed the study left in its working directory ``cwd``: the values it
-    recorded, where no results file was declared; each figure it saved, as a figure of the
+    recorded, beside a declared results file's; each figure it saved, as a figure of the
     call; the files it says it opened."""
     from myrmidon.analysis import study_sdk
     from myrmidon.analysis.study import opened
 
-    if not results and (cwd / study_sdk.RESULTS).is_file():
+    if (cwd / study_sdk.RESULTS).is_file():
+        declared = dict(out.results)
         _read_results(cwd, study_sdk.RESULTS, out, root)
+        # what the script recorded beside a results file it declared: the declared file's
+        # values stand where both name one
+        out.results = {**out.results, **declared}
     try:
         figures = json.loads((cwd / study_sdk.FIGURES).read_text())
     except (OSError, ValueError):

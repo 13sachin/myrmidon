@@ -60,3 +60,22 @@ def test_a_simulated_energy_file_is_extracted_for_the_script(context, nvt_ran):
     series = nvt_ran.workspace.stage("scripts") / held["stages"]["nvt"]["series"]
     with np.load(series) as arrays:
         assert "energy:Density:values" in arrays.files
+
+
+def test_a_continued_runs_energy_is_extracted_over_its_segments(nvt_ran):
+    import numpy as np
+    from tests.conftest import planted_segments
+
+    from myrmidon.engines.synthetic import mark
+
+    ws = nvt_ran.workspace
+    spans = ([0.0, 1.0, 2.0], [2.0, 3.0, 4.0])  # the continuation starts where the first ended
+    rels = [f"{ws.relpath(ws.stage('nvt'))}/{n}/nvt.edr" for n in range(len(spans))]
+    planted_segments(nvt_ran, "nvt", [{"energy": (rel, f"energy file {rel}")} for rel in rels])
+    for rel, times in zip(rels, spans, strict=True):
+        mark(ws.root / rel, time_ps=times, terms={"Density": [1000.0] * len(times)})
+    cwd = ws.stage("scripts")
+    write_study_context(nvt_ran, cwd)
+    held = json.loads((cwd / CONTEXT).read_text())
+    with np.load(cwd / held["stages"]["nvt"]["series"]) as arrays:
+        assert list(arrays["energy:Density:time_ps"]) == [0.0, 1.0, 2.0, 3.0, 4.0]

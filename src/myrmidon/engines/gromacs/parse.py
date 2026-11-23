@@ -97,9 +97,10 @@ _COLUMN = 15  # mdrun prints its energy tables in %15s / %15.5e columns
 _MINIMISERS = ("steep", "cg", "l-bfgs")
 #: mdrun's warning lines (GROMACS 2021.6): a constraint deviation, written to stderr
 #: (mdlib/lincs.cpp), and a pressure-coupling step scaling the box by more than 1%, written
-#: to the log (mdlib/coupling.cpp)
+#: to the log (mdlib/coupling.cpp): "Pressure scaling" by Parrinello-Rahman, "pressure
+#: scaling ..., mu:" by Berendsen and C-rescale
 _LINCS_WARNING = re.compile(r"^Step \d+, time \S+ \(ps\)\s+LINCS WARNING", re.MULTILINE)
-_PRESSURE_SCALING = re.compile(r"^Step \S+\s+Warning: Pressure scaling more than 1%",
+_PRESSURE_SCALING = re.compile(r"^Step \S+\s+Warning: [Pp]ressure scaling more than 1%",
                                re.MULTILINE)
 
 

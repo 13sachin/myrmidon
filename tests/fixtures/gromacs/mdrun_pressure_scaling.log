@@ -12,3 +12,8 @@ equilibration can lead to simulation instability, and is discouraged.
            Step           Time
            1300        2.60000
 
+
+Step 1350  Warning: pressure scaling more than 1%, mu: 1.012 1.012 1.012
+           Step           Time
+           1400        2.80000
+

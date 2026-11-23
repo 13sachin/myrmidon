@@ -112,6 +112,8 @@ class Session:
 
 #: the largest image file a result carries inline; a larger one is named by its path alone
 INLINE_IMAGE_MAX_BYTES = 512_000
+#: the most images one result carries inline, whatever the budget
+INLINE_IMAGES = 4
 #: the artifacts a result carries inline as images: a viewer's snapshots, a script's figures
 IMAGE_ROLES = ("snapshot", "figure")
 
@@ -119,21 +121,25 @@ IMAGE_ROLES = ("snapshot", "figure")
 def deliverable_images(obs, workspace, text_len: int,
                        budget: DeliveryBudget | None) -> list[ImageContent]:
     """Each PNG snapshot or figure of ``obs`` as MCP image content: the file the ledger
-    recorded, at most ``INLINE_IMAGE_MAX_BYTES``, and only while the text (``text_len`` in
-    the budget's unit) and every image's base64 data together fit the client's budget. The
-    text names every artifact by its path, so an image left out is still reachable."""
+    recorded, at most ``INLINE_IMAGE_MAX_BYTES`` and ``INLINE_IMAGES`` of them, and only
+    while the text (``text_len`` in the budget's unit) and every image's base64 data together
+    fit the client's budget. The text names every artifact by its path, so an image left out
+    is still reachable."""
     if workspace is None:
         return []
-    from myrmidon.core.artifacts import sha256_file
+    import hashlib
 
     images, used = [], text_len
     for artifact in obs.artifacts:
         path = workspace.root / artifact.path
-        if (artifact.role not in IMAGE_ROLES or path.suffix.lower() != ".png"
-                or not path.is_file() or path.stat().st_size > INLINE_IMAGE_MAX_BYTES
-                or sha256_file(path) != artifact.sha256):
+        if (len(images) >= INLINE_IMAGES or artifact.role not in IMAGE_ROLES
+                or path.suffix.lower() != ".png" or not path.is_file()
+                or path.stat().st_size > INLINE_IMAGE_MAX_BYTES):
             continue
-        data = base64.b64encode(path.read_bytes()).decode("ascii")
+        raw = path.read_bytes()  # the bytes sent are the bytes checked against the ledger
+        if hashlib.sha256(raw).hexdigest() != artifact.sha256:
+            continue
+        data = base64.b64encode(raw).decode("ascii")
         if budget is not None and used + len(data) > budget.limit:
             continue  # base64 is ASCII: as many bytes as characters
         used += len(data)

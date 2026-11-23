@@ -20,6 +20,7 @@ import numpy as np
 
 from myrmidon.analysis import study_sdk
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
+from myrmidon.analysis.segments import merged_series
 from myrmidon.analysis.selection import (
     FILTERS,
     index_selection,
@@ -112,24 +113,29 @@ def _settings(ctx: ToolContext, stage: str) -> tuple[dict[str, dict], list[Path]
 
 def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path) -> Path | None:
     """What a run's files state that only an engine's reader reads, as arrays a script
-    loads: every term of its energy file, as the engine writes them, and the per-step series
-    of its log. None when there is none."""
+    loads: every term of its energy files over every segment, joined as a measurement joins
+    them, and the per-step series of its last segment's log. None when there is none."""
     arrays: dict[str, np.ndarray] = {}
-    energy = run.file("energy")
     engine = adapter_with("energy_series")
-    if energy is not None and terms and engine is not None:
+    parts: dict[str, list[np.ndarray]] = {}
+    units: set[str] = set()
+    for energy in run.files("energy") if terms and engine is not None else ():
         out.parent.mkdir(parents=True, exist_ok=True)
         xvg, _ = engine.energy_series(ctx, ctx.workspace.resolve(energy.path), terms,
                                       out.parent)
         if xvg.is_file():
             text = xvg.read_text()
-            # one unit on the value axis is every term's; several are no term's alone
-            unit = parse_xvg_unit(text)
-            unit = "" if "," in unit else unit
+            # the value axis states one unit only where every term asked has it
+            units.add(parse_xvg_unit(text))
             for name, series in term_series(text, terms).items():
-                arrays[f"energy:{name}:time_ps"] = np.asarray(series.time_ps)
-                arrays[f"energy:{name}:values"] = np.asarray(series.values)
-                arrays[f"energy:{name}:unit"] = np.asarray(unit)
+                parts.setdefault(name, []).append(
+                    np.column_stack([series.time_ps, series.values]))
+    unit = units.pop() if len(units) == 1 else ""
+    for name, segments in parts.items():
+        joined = merged_series(segments)
+        arrays[f"energy:{name}:time_ps"] = joined[:, 0]
+        arrays[f"energy:{name}:values"] = joined[:, 1]
+        arrays[f"energy:{name}:unit"] = np.asarray(unit)
     log = run.file("qm_log") or run.file("log")
     path = ctx.workspace.resolve(log.path) if log is not None else None
     engine = adapter_of_file(path) if path is not None and path.is_file() else None

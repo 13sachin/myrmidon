@@ -97,6 +97,8 @@ def summarize_series(series: Series, statistics: Sequence[str], drift_per: str =
     if not len(y):
         return {}, {s: "the window holds no value of the series" for s in statistics}
     span = float(t[-1] - t[0])
+    g = statistical_inefficiency(y) if len(y) >= FEWEST and {
+        "standard_error", "effective_samples"} & set(statistics) else None
     for stat in statistics:
         if stat == "mean":
             values[stat] = float(np.mean(y))
@@ -125,7 +127,6 @@ def summarize_series(series: Series, statistics: Sequence[str], drift_per: str =
                 absent[stat] = (f"{len(y)} values: a statistical inefficiency needs at least "
                                 f"{FEWEST}")
             else:
-                g = statistical_inefficiency(y)
                 values[stat] = (float(np.std(y, ddof=1) * np.sqrt(g / len(y)))
                                 if stat == "standard_error" else float(len(y) / g))
         else:

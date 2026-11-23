@@ -198,9 +198,9 @@ class StudyView:
             return {k: held[k] for k in held.files}
 
     def energy(self, stage: str, terms: list[str]) -> dict[str, SeriesData]:
-        """Each term of the stage's energy file asked, over the run's time, as the engine
-        wrote them for the harness before the run; its unit where the file states one unit
-        for all its terms, else ""."""
+        """Each term of the stage's energy files asked, over every segment of the run, as the
+        engine wrote them for the harness before the run; its unit where the engine states
+        one unit for all the terms, else "" (the engine names each distinct unit once)."""
         menu = self._stage(stage).get("energy_terms", [])
         absent = [t for t in terms if t not in menu]
         if absent:
@@ -215,8 +215,8 @@ class StudyView:
 
     def qm_series(self, stage: str) -> dict[str, SeriesData]:
         """The per-step series the stage's coupled log states (temperature, the Kohn-Sham
-        and conserved energies, the subsystem temperatures and dipole where stated), as the
-        harness read them before the run."""
+        and conserved energies, the subsystem temperatures and dipole where stated), of its
+        last segment's log, as the harness read them before the run."""
         extracted = self._series_file(stage)
         names = sorted({k.split(":")[1] for k in extracted if k.startswith("log:")})
         if not names:
