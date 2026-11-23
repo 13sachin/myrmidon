@@ -130,6 +130,13 @@ def _dipole_series(log: Path) -> Reading:
                                      log_source=str(log))
 
 
+def _log_series_names(log: Path) -> list[str]:
+    """The per-step series a coupled run's log states, and the dipole where the DIPOLE file
+    stands beside it."""
+    names = list(diagnostics.log_series(log.read_text(errors="replace")))
+    return names + (["dipole_moment"] if (log.parent / "DIPOLE").is_file() else [])
+
+
 def _from_log(read):
     """(the context, a measuring call) -> what the call's QM log states, read by ``read``."""
     def found(ctx, params):
@@ -141,12 +148,15 @@ def _from_log(read):
 
 
 #: each physical quantity a coupled run's QM log states: its per-step table (TEMPP, the
-#: ionic temperature; ECLASSIC, the conserved energy) and the DIPOLE file beside it, for the
-#: quantum region
+#: ionic temperature; EKS, the Kohn-Sham energy; ECLASSIC, the conserved energy) and the
+#: DIPOLE file beside it, for the quantum region
 OBSERVABLE_READERS = {
     "temperature": ObservableReader(
         reads="run_log", term="TEMPP (ionic temperature)", unit="K",
         series=_from_log(_log_series("temperature"))),
+    "potential_energy": ObservableReader(
+        reads="run_log", term="EKS (the Kohn-Sham energy)", unit="Ha", drift_per="ps",
+        series=_from_log(_log_series("potential_energy"))),
     "conserved_energy": ObservableReader(
         reads="run_log", term="ECLASSIC", unit="Ha", drift_per="ps",
         series=_from_log(_log_series("conserved_energy")), over_segments=False),
@@ -160,6 +170,7 @@ ADAPTER = EngineAdapter(
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
+    log_series_names=_log_series_names,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
     input_suffixes={".inp": "cpmd_input"},

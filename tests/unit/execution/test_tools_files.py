@@ -194,6 +194,6 @@ def test_a_log_already_diagnosed_is_not_offered_again_after_a_look_at_its_direct
     log = stage / "cpmd.out"
     log.write_text((FIXTURES / "cpmd" / "mimic_nve_finished.out").read_text())
     rel = ws_ctx.workspace.relpath(log)
-    REGISTRY.call("run_diagnose", ws_ctx, {"log": rel})
+    REGISTRY.call("stage_inspect", ws_ctx, {"log": rel})
     REGISTRY.call("file_read", ws_ctx, {"path": ws_ctx.workspace.relpath(stage)})
     assert _parsers_for([log], ws_ctx.workspace.root.resolve(), ws_ctx.workspace.ledger) == []

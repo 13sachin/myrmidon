@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Make me QM/MM reference forces for these frames."
-  myrmidon-tools: "study_open protocol_lookup protocol_preview mandate_write mandate_show inputset_lookup knowledge_search snapshot_select stage_prepare stage_run run_diagnose dataset_collect job_status file_write study_report"
+  myrmidon-tools: "study_open protocol_lookup protocol_preview mandate_write mandate_show inputset_lookup knowledge_search snapshot_select stage_prepare stage_run stage_inspect dataset_collect job_status file_write study_report"
   myrmidon-protocols: "fm_reference_singlepoint"
   myrmidon-stages: "cpmd.single_point gromacs.mimic"
 ---
@@ -49,7 +49,7 @@ as the probe, the rest's resources from what the probe measured.
 2. `stage_prepare` with `stage=<the reference>` once: it partitions the region on the
    system's structure and writes the method's CPMD input and the compiled MM half; review its
    `partition`. Each frame is partitioned by prepqm on its own coordinates inside the job.
-3. The probe: `stage_run` with `frames=[<the first frame>]`; when it lands, `run_diagnose`:
+3. The probe: `stage_run` with `frames=[<the first frame>]`; when it lands, `stage_inspect`:
    `wavefunction_converged`, `gemax_last` against `gemax_criterion`, `scf_iterations` against
    `scf_max_iterations`, `energy_total`.
 4. The rest: `stage_run` with no `frames`, one job over every frame no run has computed, its
@@ -63,7 +63,7 @@ as the probe, the rest's resources from what the probe measured.
 - `needs_input` from `mandate_write`, or a multiplicity `qm_region` leaves open: ask.
 - After each submission: the job id and the core-hours, then stop.
 - The probe's wavefunction did not converge: submit nothing more.
-- No log, or nothing `run_diagnose` can read: report `cpmd_error` and the scheduler's
+- No log, or nothing `stage_inspect` can read: report `cpmd_error` and the scheduler's
   word from `job_status`; do not guess.
 - A submission the gate did not make: say what it named.
 - Dropped or misaligned frames: report them before anything is fitted.

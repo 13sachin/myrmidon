@@ -10,7 +10,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Study this system with QM/MM and report the observables."
-  myrmidon-tools: "study_open protocol_lookup protocol_preview mandate_write mandate_show inputset_lookup knowledge_search system_build qm_region stage_prepare stage_run run_diagnose observable_measure job_status study_report"
+  myrmidon-tools: "study_open protocol_lookup protocol_preview mandate_write mandate_show inputset_lookup knowledge_search system_build qm_region stage_prepare stage_run stage_inspect observable_measure job_status study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
   myrmidon-stages: "cpmd.minimize cpmd.dynamics gromacs.mimic"
 ---
@@ -56,7 +56,7 @@ different system.
    and pseudopotential table from the stage's method. It preserves expert partitions,
    derives the stage index, and resolves coordinates or restart inputs from the system
    and preceding stages. Review the returned partition and findings. Use `job_status`
-   and `run_diagnose` to inspect completion, wavefunction convergence and run findings.
+   and `stage_inspect` to inspect completion, wavefunction convergence and run findings.
 6. `observable_measure` reads the mandate's deliverables. Use the NVE diagnostic and
    heating measurements to judge whether proceeding is supported. Changed stage lengths
    or methods require a revised mandate and approval.

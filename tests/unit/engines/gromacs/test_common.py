@@ -99,3 +99,26 @@ def test_bonded_structure_refuses_pdb_serial_overflow(tmp_path, engine):
                               tmp_path / 'bonded.pdb')
     assert result.value is None and engine.calls == []
     assert result.unread[0].reason == 'atom count exceeds PDB serial capacity'
+
+
+def test_an_energy_files_terms_are_its_menu_as_gmx_energy_lists_it(ws_ctx, engine):
+    from dataclasses import replace
+
+    from myrmidon.engines.gromacs.common import energy_terms
+
+    (ws_ctx.workspace.root / "md.edr").write_bytes(b"energy file")
+    engine.answer("gromacs", "energy", returncode=1,
+                  stderr=(GMX / "energy_npt_menu.err").read_text())
+    terms = energy_terms(replace(ws_ctx, process=engine), ws_ctx.workspace.root / "md.edr")
+    assert ({"Density", "Volume", "T-Water_and_ions"} <= set(terms.value), terms.unread) == (
+        True, [])
+
+
+def test_a_simulated_runs_energy_terms_are_what_it_stated(ws_ctx, engine):
+    from myrmidon.engines.gromacs.common import energy_terms
+    from myrmidon.engines.synthetic import mark
+
+    edr = ws_ctx.workspace.root / "md.edr"
+    edr.write_bytes(b"energy file")
+    mark(edr, terms={"Potential": [-1.0], "Density": [1000.0]}, time_ps=[0.0])
+    assert energy_terms(ws_ctx, edr).value == ["Potential", "Density"]

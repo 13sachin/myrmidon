@@ -100,6 +100,25 @@ def extract_energy_series(ctx: ToolContext, edr: Path, terms: list[str], stage: 
     return xvg, proc
 
 
+def energy_terms(ctx: ToolContext, edr: Path) -> Reading[list[str]]:
+    """The labels of the terms an energy file holds, as ``gmx energy`` lists them when asked
+    for none (its menu); a simulated run's from its sidecar."""
+    from myrmidon.analysis.energy import energy_menu
+    from myrmidon.engines.synthetic import written
+
+    held = written(edr)
+    if held is not None:
+        return Reading(list(held.get("terms", {})))
+    stage = ctx.workspace.stage("analysis")
+    proc = run_gmx(ctx, ["energy", "-f", str(edr), "-o", str(stage / f"{edr.stem}_menu.xvg")],
+                   cwd=stage, stdin="0\n")
+    menu = energy_menu(proc.stderr + "\n" + proc.stdout)
+    read = Reading(menu)
+    if not menu:
+        read.skip("energy menu", str(edr), f"gmx energy listed no term (exit {proc.returncode})")
+    return read
+
+
 def join_trajectories(ctx: ToolContext, paths: list[Path], out: Path, continuous: bool = False
                       ) -> Completed:
     """``gmx trjcat``: the trajectories one after another in the order given; the joined file

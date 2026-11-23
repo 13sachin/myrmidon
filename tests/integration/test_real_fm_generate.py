@@ -115,7 +115,7 @@ def test_generate_reference_pair(ctx, approve_mandate):
     job = call(ctx, "stage_run", stage="reference", cores=CPMD_RANKS + 1)
     done = wait_job(ctx, job.job_id)
     assert done.state == "COMPLETED", f"{done.summary}\n{done.log_tail or ''}"
-    diag = call(ctx, "run_diagnose", stage="reference")
+    diag = call(ctx, "stage_inspect", stage="reference")
     assert diag.md_steps_completed == STEPS
 
     ds = call(ctx, "dataset_collect", stage="reference")

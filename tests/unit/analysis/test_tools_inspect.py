@@ -25,7 +25,7 @@ def _text(s):
     return lambda: s
 
 
-def _diagnose(ws_ctx, cpmd_out, err=None, local_error=None, dipole=None):
+def _inspect(ws_ctx, cpmd_out, err=None, local_error=None, dipole=None):
     stage = Path(ws_ctx.workspace.stage("qmmm"))
     (stage / "cpmd.out").write_text(cpmd_out())
     if dipole:
@@ -34,7 +34,7 @@ def _diagnose(ws_ctx, cpmd_out, err=None, local_error=None, dipole=None):
         (stage / "cpmd.err").write_text(err())
     if local_error:
         (stage / "LocalError-0-0-0.log").write_text(local_error())
-    return REGISTRY.call("run_diagnose", ws_ctx, {"stage": "qmmm"})
+    return REGISTRY.call("stage_inspect", ws_ctx, {"stage": "qmmm"})
 
 
 # (cpmd.out, stderr, LocalError log, the engine's words the reader finds in log_tail,
@@ -63,7 +63,7 @@ FAILED = [
 @pytest.mark.parametrize("cpmd_out,err,local_error,words,error", FAILED)
 def test_a_failed_run_returns_the_engines_own_words(ws_ctx, cpmd_out, err, local_error,
                                                      words, error):
-    obs = _diagnose(ws_ctx, cpmd_out, err, local_error)
+    obs = _inspect(ws_ctx, cpmd_out, err, local_error)
     assert (obs.ok, words in obs.log_tail, "--- stderr ---" in obs.log_tail) == (
         False, True, bool(err))
 
@@ -72,7 +72,7 @@ def test_a_failed_run_returns_the_engines_own_words(ws_ctx, cpmd_out, err, local
                          [row for row in FAILED if row[4]])
 def test_a_run_cpmd_aborted_says_cpmds_own_message(ws_ctx, cpmd_out, err, local_error, words,
                                                    error):
-    obs = _diagnose(ws_ctx, cpmd_out, err, local_error)
+    obs = _inspect(ws_ctx, cpmd_out, err, local_error)
     assert (error in obs.cpmd_error, obs.diagnosis.startswith("CPMD aborted")) == (True, True)
 
 
@@ -80,7 +80,7 @@ def test_a_run_cpmd_aborted_says_cpmds_own_message(ws_ctx, cpmd_out, err, local_
                          [row for row in FAILED if not row[4]])
 def test_a_run_that_left_no_message_of_its_own_is_not_given_one(ws_ctx, cpmd_out, err,
                                                                 local_error, words, error):
-    obs = _diagnose(ws_ctx, cpmd_out, err, local_error)
+    obs = _inspect(ws_ctx, cpmd_out, err, local_error)
     assert (obs.cpmd_error, obs.diagnosis) == (None, None)
 
 FINISHED = _fixture(CPMD / "mimic_nve_finished.out")  # a real 1000-step coupled NVE run
@@ -112,7 +112,7 @@ COMPLETED = [
                               "witnessed_by_local_error"])
 def test_a_completed_run_is_judged_by_its_facts_and_cpmds_error_file(
         ws_ctx, cpmd_out, local_error, dipole, ok, diagnosis, debye):
-    obs = _diagnose(ws_ctx, cpmd_out, local_error=local_error, dipole=dipole)
+    obs = _inspect(ws_ctx, cpmd_out, local_error=local_error, dipole=dipole)
     assert getattr(obs, "dipole_debye_mean", None) == (
         pytest.approx(debye, abs=1e-3) if debye else None)
     assert obs.mean_temperature_k is not None
@@ -136,7 +136,7 @@ def test_a_running_bomd_log_reads_its_energies_and_timings():
 
 def test_a_converged_single_point_reads_as_a_run_that_worked(ws_ctx):
     """A converged single point's numbers, parsed from its log."""
-    obs = _diagnose(ws_ctx, _fixture(SINGLEPOINT / "converged.out"))
+    obs = _inspect(ws_ctx, _fixture(SINGLEPOINT / "converged.out"))
     assert obs.ok, obs.summary
     assert obs.wavefunction_converged is True
     assert obs.scf_iterations == 24
@@ -147,7 +147,7 @@ def test_a_converged_single_point_reads_as_a_run_that_worked(ws_ctx):
 
 
 def test_the_step_cap_is_seen_though_the_run_finished(ws_ctx):
-    obs = _diagnose(ws_ctx, _fixture(SINGLEPOINT / "unconverged.out"))
+    obs = _inspect(ws_ctx, _fixture(SINGLEPOINT / "unconverged.out"))
     assert obs.finished_normally and not obs.ok  # finishing is not the test
     assert obs.wavefunction_converged is False
     assert obs.scf_iterations == 1 and obs.scf_max_iterations == 1
@@ -157,7 +157,7 @@ def test_the_step_cap_is_seen_though_the_run_finished(ws_ctx):
 def test_an_md_log_still_parses_as_dynamics(ws_ctx):
     """The wavefunction-optimisation parser must not touch a BO-MD log: its table is
     `NFI TEMPP EKS ...`, not `NFI GEMAX CNORM ETOT DETOT`."""
-    obs = _diagnose(ws_ctx, _text(
+    obs = _inspect(ws_ctx, _text(
         "     NFI    TEMPP       EKS      ECLASSIC          DIS     TCPU\n"
         "       1   300.00   -36.5177   -44.9391   0.000E+00     1.00\n"
         "       2   299.10   -36.5180   -44.9390   1.000E-04     1.00\n"
@@ -169,7 +169,7 @@ def test_an_md_log_still_parses_as_dynamics(ws_ctx):
 def test_a_log_nothing_can_be_read_from_is_not_a_run_that_worked(ws_ctx):
     """A log that ended normally but holds no step table is not a run that worked: a
     verdict of "finished, nothing parsed" would send a person to read the log by hand."""
-    obs = _diagnose(ws_ctx, _text(
+    obs = _inspect(ws_ctx, _text(
         "PROGRAM CPMD STARTED AT: x\n CPU TIME : 0 HOURS 0 MINUTES 1.00 SECONDS\n"
         " PROGRAM CPMD ENDED AT: x\n"))
     assert not obs.ok
@@ -199,14 +199,56 @@ def test_the_conserved_energys_drift_is_read_only_where_energy_is_conserved(log,
 def test_a_runs_ionic_temperature_is_what_the_next_stage_starts_from(ws_ctx):
     """A heating run's final and tail-mean ionic temperature, as its log states them: the
     numbers a following stage's ramp starts from."""
-    obs = _diagnose(ws_ctx, _fixture(CPMD / "mimic_heating_berendsen.out"))
+    obs = _inspect(ws_ctx, _fixture(CPMD / "mimic_heating_berendsen.out"))
     assert obs.final_temperature_k == pytest.approx(95.5, rel=1e-3)
     assert obs.tail_mean_temperature_k == pytest.approx(95.1667, rel=1e-3)
 
 
 def test_a_stage_that_left_no_log_is_told_to_name_the_log(ws_ctx):
-    from myrmidon.analysis.tools_diagnose import RunDiagnoseParams, run_diagnose
+    from myrmidon.analysis.tools_inspect import StageInspectParams, stage_inspect
 
-    obs = run_diagnose(ws_ctx, RunDiagnoseParams(stage="qmmm"))
-    named = set(re.findall(r"\w+", obs.error.hint)) & set(RunDiagnoseParams.model_fields)
-    assert (obs.error.code, named) == ("DIAGNOSE_NO_LOG", {"log"})
+    obs = stage_inspect(ws_ctx, StageInspectParams(stage="qmmm"))
+    named = set(re.findall(r"\w+", obs.error.hint)) & set(StageInspectParams.model_fields)
+    assert (obs.error.code, named) == ("INSPECT_NO_LOG", {"log"})
+
+
+GMX = FIXTURES / "gromacs"
+
+
+@pytest.fixture
+def nvt_submitted(ws_ctx, nvt_system):
+    """A stage of a simulated NVT run, prepared and submitted: the job it booked."""
+    REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": nvt_system["structure"]})
+    return REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"}).job_id
+
+
+@pytest.fixture
+def nvt_inspected(ws_ctx, nvt_submitted):
+    from tests.conftest import wait_for
+
+    wait_for(ws_ctx, nvt_submitted)
+    REGISTRY.call("job_status", ws_ctx, {"job_id": nvt_submitted})
+    return REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
+
+
+def test_stage_inspect_lists_files_frame_span_and_energy_terms(nvt_inspected):
+    trajectory = next(f for f in nvt_inspected.stage_files if f["path"].endswith(".xtc"))
+    assert (trajectory["frames"], trajectory["time_span_ps"],
+            "Density" in nvt_inspected.available_energy_terms) == (1, [0.0, 0.0], True)
+
+
+def test_a_failed_stage_lists_its_files_as_uncollected_and_quotes_the_error(ws_ctx):
+    import shutil
+
+    stage = ws_ctx.workspace.stage("md")
+    shutil.copy(GMX / "mdrun_settle_crash.log", stage / "crash.log")
+    shutil.copy(GMX / "mdrun_settle_crash.err", stage / "crash.stderr")
+    obs = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "md"})
+    assert (obs.ok, obs.error.code, {f["collected"] for f in obs.stage_files},
+            obs.lincs_warnings, bool(obs.log_tail)) == (
+        False, "GMX_MDRUN_NOT_FINISHED", {False}, 2, True)
+
+
+def test_a_running_stage_is_refused_with_its_state(ws_ctx, nvt_submitted):
+    obs = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
+    assert (obs.ok, obs.error.code) == (False, "INSPECT_RUN_NOT_COLLECTED")

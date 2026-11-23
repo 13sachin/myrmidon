@@ -251,19 +251,27 @@ def _times(steps: list[int], dt_ps: float) -> tuple[list[float], list[int]]:
     return times, starts
 
 
+#: each per-step series a BO-MD log states: its column (parse_cpmd_series) and its unit
+LOG_SERIES = {"temperature": ("temp_k", "K"), "potential_energy": ("eks", "Ha"),
+              "conserved_energy": ("eclassic", "Ha"), "qm_temperature": ("t_qm", "K"),
+              "mm_temperature": ("t_mm", "K")}
+
+
 def log_series(text: str) -> dict[str, Series]:
-    """The per-step table of a BO-MD log as series: ``temperature`` (TEMPP, K) and
-    ``conserved_energy`` (ECLASSIC, Ha), each over the ions' time (ps) from the header's
-    time step, with the start of each segment of logs joined; none without a time step."""
+    """The per-step table of a BO-MD log as series: ``temperature`` (TEMPP, K),
+    ``potential_energy`` (EKS, the Kohn-Sham energy, Ha), ``conserved_energy`` (ECLASSIC,
+    Ha), and the subsystem temperatures ``qm_temperature`` and ``mm_temperature`` (T(QM),
+    T(MM), K) where the build prints them for every step; each over the ions' time (ps) from
+    the header's time step, with the start of each segment of logs joined; none without a
+    time step."""
     dt_ps = _step_ps(text)
     steps = parse_cpmd_series(text)
     if dt_ps is None or not steps:
         return {}
     times, starts = _times([s["nfi"] for s in steps], dt_ps)
-    return {"temperature": Series(time_ps=times, values=[s["temp_k"] for s in steps],
-                                  segments=starts),
-            "conserved_energy": Series(time_ps=times, values=[s["eclassic"] for s in steps],
-                                       segments=starts)}
+    return {name: Series(time_ps=times, values=[s[column] for s in steps], segments=starts)
+            for name, (column, _unit) in LOG_SERIES.items()
+            if all(s.get(column) is not None for s in steps)}
 
 
 def nve_drift(text: str) -> dict:

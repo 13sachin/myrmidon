@@ -25,6 +25,8 @@ class EnergyTerms(Extracted):
 
     time_span_ps: float | None = None
     available_terms: list[str] = Field(default_factory=list)
+    #: the unit the series file states on its value axis, "" where it states none
+    file_unit: str = ""
 
 
 def parse_xvg(text: str) -> tuple[np.ndarray, list[str]]:
@@ -42,6 +44,13 @@ def parse_xvg(text: str) -> tuple[np.ndarray, list[str]]:
             continue
         rows.append([float(x) for x in line.split()])
     return np.array(rows), legends
+
+
+def parse_xvg_unit(text: str) -> str:
+    """The unit an .xvg states on its value axis: ``@ yaxis label "(kJ/mol)"`` is kJ/mol;
+    "" when it states none."""
+    found = re.search(r'^@\s+yaxis\s+label\s+"[^"(]*\(([^)]*)\)"', text, re.MULTILINE)
+    return found.group(1).strip() if found else ""
 
 
 def term_series(text: str, wanted: list[str] = ()) -> dict[str, Series]:
@@ -96,7 +105,8 @@ def energy_term(ctx: ToolContext, params, term: str) -> EnergyTerms:
 def term_found(ctx: ToolContext, xvg: Path, term: str, command: list[str] | None
                ) -> EnergyTerms:
     """The one term a series file written for ``term`` holds, as its series."""
-    found = term_series(xvg.read_text(), [term])
+    text = xvg.read_text()
+    found = term_series(text, [term])
     if not found:
         return EnergyTerms(ok=False, summary=f"no data rows in {ctx.workspace.relpath(xvg)}",
                            command=command)
@@ -106,4 +116,4 @@ def term_found(ctx: ToolContext, xvg: Path, term: str, command: list[str] | None
         summary=f"{term} over {span:.1f} ps, {len(series.values)} values", command=command,
         artifacts=[ArtifactRef.from_path(xvg, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(xvg), frames=len(series.values),
-        series={"": series}, time_span_ps=span)
+        series={"": series}, time_span_ps=span, file_unit=parse_xvg_unit(text))

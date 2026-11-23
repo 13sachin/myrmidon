@@ -622,7 +622,7 @@ def test_a_walk_called_again_attaches_to_the_running_job_and_submits_nothing_twi
 def test_one_stage_run_without_through_returns_at_submission(ws_ctx, nvt_system):
     REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": nvt_system["structure"]})
     submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
-    assert (submitted.state, _calls(ws_ctx, "run_diagnose")) == ("QUEUED", [])
+    assert (submitted.state, _calls(ws_ctx, "stage_inspect")) == ("QUEUED", [])
 
 
 def test_a_walk_is_not_a_preview_of_one_stage():
@@ -675,7 +675,7 @@ def test_a_run_collected_outside_the_walk_is_diagnosed_by_it(two_stages, monkeyp
         job = REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "wait_seconds": 1}).job_id
     wait_for(two_stages, job)
     REGISTRY.call("stage_run", two_stages, {"stage": "nvt", "through": "nvt"})
-    assert _calls(two_stages, "run_diagnose") == [("run_diagnose", "nvt")]
+    assert _calls(two_stages, "stage_inspect") == [("stage_inspect", "nvt")]
 
 
 def test_a_deliverable_already_measured_is_not_measured_again_by_the_walk(two_stages):

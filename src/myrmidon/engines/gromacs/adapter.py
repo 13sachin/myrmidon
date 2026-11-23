@@ -23,6 +23,7 @@ from myrmidon.engines.gromacs.collect import collect_run, diagnose_log
 from myrmidon.engines.gromacs.collect import run_progress as mdrun_progress
 from myrmidon.engines.gromacs.common import (
     bonded_structure,
+    energy_terms,
     extract_energy_series,
     join_trajectories,
 )
@@ -122,6 +123,7 @@ ADAPTER = EngineAdapter(
     diagnose=diagnose_log,
     join_trajectories=join_trajectories,
     energy_series=extract_energy_series,
+    energy_terms=energy_terms,
     bonded_structure=bonded_structure,
     forcefield=system.forcefield,
     input_findings=_input_findings,

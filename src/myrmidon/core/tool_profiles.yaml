@@ -24,7 +24,7 @@ study:
   - stage_run
   - job_status
   - job_cancel
-  - run_diagnose
+  - stage_inspect
   # measuring
   - observable_measure
   # fitting and QM/MM
@@ -65,7 +65,7 @@ qmmm:
   - stage_run
   - job_status
   - job_cancel
-  - run_diagnose
+  - stage_inspect
   - observable_measure
   - qm_region
   - snapshot_select

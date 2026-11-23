@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
-  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build observable_measure job_status study_report stage_prepare stage_run"
+  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build stage_inspect observable_measure job_status study_report stage_prepare stage_run"
   myrmidon-protocols: "mimic_qmmm_solvated_solute protein_ligand_complex_in_water"
   myrmidon-stages: "gromacs.minimize gromacs.dynamics"
 ---
@@ -109,11 +109,11 @@ turn.
 Under the approved mandate, per stage: `stage_prepare` with `stage=<name>` writes its `.mdp` and
 compiles its run input, from the structure the stage it starts from left; `stage_run` books it,
 its ranks and walltime sized by the harness. Extending a finished run is `stage_run` with
-`continue_run: true`, never a fresh run. Then `observable_measure` with `deliverable=<name>` for
-each deliverable, with `stage=<name>` and a property such as `temperature`, `density` or
-`pressure` for each equilibration stage, unasked. Equilibration is read from how several
-thermodynamic and structural series move over time, with `standard_error` and
-`effective_samples` on the series the question is about.
+`continue_run: true`, never a fresh run. Then `stage_inspect` with `stage=<name>` (the step,
+thermostat and barostat it ran with, its warnings, its files and energy terms), and
+`observable_measure` with `deliverable=<name>` for each deliverable, with `stage=<name>` and a
+property such as `temperature`, `density` or `pressure` for each equilibration stage, unasked.
+Equilibration is read from each series' `progress` block by block, several together.
 
 ## Stop
 

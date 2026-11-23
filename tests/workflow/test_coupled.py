@@ -145,7 +145,7 @@ def _measured_over_both_segments(ctx, stage):
     joined = next(o for o in measure.outputs if o.role == "trajectory")
     assert lineage(ctx.workspace).stages_behind(joined.sha256) == {stage}
     logs = [a.path for a in run.files("log")]
-    diagnosed = REGISTRY.call("run_diagnose", ctx, {"stage": stage})
+    diagnosed = REGISTRY.call("stage_inspect", ctx, {"stage": stage})
     assert (diagnosed.segments, diagnosed.stage_md_steps) == (2, sum(
         cpmd_facts(ctx.workspace.resolve(log).read_text())["md_steps_completed"]
         for log in logs))

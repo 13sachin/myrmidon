@@ -16,6 +16,7 @@ from myrmidon.engines.gromacs.parse import (
     parse_progress,
     run_facts,
     walltime_diagnosis,
+    warning_counts,
 )
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.jobstore import JobRecord
@@ -43,13 +44,19 @@ def spec_deffnm(record: JobRecord) -> str:
 
 
 def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
-    """An mdrun log's own account: how far it got and whether it finished."""
+    """An mdrun log's own account: how far it got and whether it finished, with the LINCS
+    warnings of the stderr mdrun wrote beside it (``<name>.stderr``, as a stage runs it);
+    none stated where there is no such file."""
     from myrmidon.engines.gromacs.run import grompp_errors
 
     text = path.read_text(errors="replace")
     reading = run_facts(text)
     facts = reading.value
     findings = reading.findings(str(path))
+    stderr = path.with_suffix(".stderr")
+    if stderr.is_file() and "md_steps_completed" in facts:
+        facts["lincs_warnings"] = warning_counts(
+            stderr.read_text(errors="replace"))["lincs_warnings"]
     ok = bool(facts.get("finished_normally"))
     summary = (("Run finished normally: " if ok else "Run NOT clean: ")
                + ", ".join(f"{k} {v}" for k, v in facts.items() if k != "finished_normally"))

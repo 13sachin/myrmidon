@@ -280,7 +280,7 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
     by_stage = REGISTRY.call("observable_measure", ws_ctx,
                              {"stage": "prod", "property": "dipole_moment"})
     assert by_stage.ok, by_stage.summary
-    diagnosed = {stage: REGISTRY.call("run_diagnose", ws_ctx, {"stage": stage})
+    diagnosed = {stage: REGISTRY.call("stage_inspect", ws_ctx, {"stage": stage})
                  for stage in ("md", "hot")}
     assert diagnosed["md"].finished_normally is True, diagnosed["md"].summary
     assert diagnosed["hot"].finished_normally is True, diagnosed["hot"].summary
@@ -300,3 +300,16 @@ def test_collected_classical_coordinates_recover_the_prepared_topology(ws_ctx, c
     coordinates = StageRun.of(ws, "production").artifact("structure")
     assert StageRun.input_for(ws, ws.resolve(coordinates.path), "topology").path == (
         complex_system["topology"])
+
+
+def test_a_walk_includes_each_stages_inspected_summary(ws_ctx, complex_system):
+    """A walk through the stages says, on each stage's line, what its run's inspection said
+    of it: whether it finished, how far it got, any warnings."""
+    approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
+                   [COMPLEX_STAGES[0], COMPLEX_STAGES[-1]])
+    walked = REGISTRY.call("stage_run", ws_ctx, {"stage": "em", "through": "production",
+                                                 **complex_system})
+    said = [REGISTRY.call("stage_inspect", ws_ctx, {"stage": s}).headline
+            for s in ("em", "production")]
+    assert [f"({headline})" in line for line, headline in zip(walked.walked, said,
+                                                              strict=True)] == [True] * 2

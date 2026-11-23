@@ -253,7 +253,7 @@ def test_a_measurement_carries_the_digest_of_the_observable_it_is_of(every_extra
 def test_a_property_measured_over_no_file_is_told_which_to_name():
     from myrmidon.analysis.tools_measure import observable_measure
 
-    obs = observable_measure(None, MeasureParams(property="potential_energy"))
+    obs = observable_measure(None, MeasureParams(property="density"))
     named = set(re.findall(r"\w+", obs.error.hint)) & set(MeasureParams.model_fields)
     assert (obs.error.code, named) == ("MEASURE_FILES_UNNAMED", {"energy_file", "stage"})
 

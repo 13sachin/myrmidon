@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from myrmidon.engines.gromacs.parse import parse_averages, run_facts, walltime_diagnosis
@@ -48,3 +50,35 @@ def test_failed_collection_keeps_unread_averages(ws_ctx):
     obs = collect_run(ws_ctx, record, JobState.FAILED, 1)
     assert not obs.ok
     assert obs.findings[0].details["file"] == str(log)
+
+
+GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
+
+
+def test_lincs_and_pressure_scaling_warnings_are_counted():
+    from myrmidon.engines.gromacs.parse import warning_counts
+
+    text = (GMX / "mdrun_settle_crash.err").read_text() + (
+        GMX / "mdrun_pressure_scaling.log").read_text()
+    assert warning_counts(text) == {"lincs_warnings": 2, "pressure_scaling_warnings": 2}
+
+
+# (a fact of the parameters mdrun dumped into its log, its value): the step, the thermostat's
+# reference temperature of its two groups, the barostat's reference pressure
+INPUT_PARAMETERS = [("dt_ps", 0.002), ("ref_t_k", 300.0), ("ref_p_bar", 1.0)]
+
+
+@pytest.mark.parametrize("fact,value", INPUT_PARAMETERS)
+def test_the_run_parameters_are_read_from_mdruns_dump(fact, value):
+    facts = run_facts((GMX / "mdrun_npt_input_parameters.log").read_text()).value
+    assert facts[fact] == value
+
+
+def test_a_run_without_a_barostat_states_no_reference_pressure():
+    facts = run_facts((GMX / "mdrun_settle_crash.log").read_text()).value
+    assert ("dt_ps" in facts, "ref_p_bar" in facts) == (True, False)
+
+
+def test_the_log_alone_states_no_lincs_count():
+    facts = run_facts((GMX / "mdrun_pressure_scaling.log").read_text()).value
+    assert "lincs_warnings" not in facts

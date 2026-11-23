@@ -1,6 +1,6 @@
 """Configurations picked from a trajectory for a stage to start from: frames by index, evenly
 spaced or nearest a target value of a series, and structures with a pair of atoms displaced
-to target distances."""
+to target distances; and how many frames a trajectory holds over what time."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.engines.reading import Reading
 
 
 class Snapshots(BaseModel):
@@ -160,3 +161,23 @@ def displaced_structures(ctx, request) -> DisplacedStructures:
         + ", ".join(f"{t:g}" for t in request.targets_a) + " Å",
         artifacts=artifacts, windows=windows, pair=request.pair,
         original_distance_a=round(original * 10, 4))
+
+
+def trajectory_span(path) -> Reading[dict | None]:
+    """How many frames a trajectory file holds and the times of its first and last, read
+    from the file by MDAnalysis without a topology; None, with why, for one it cannot read."""
+    read = Reading(None)
+    try:
+        from MDAnalysis.coordinates.core import get_reader_for
+
+        reader = get_reader_for(str(path))(str(path))
+        try:
+            n = reader.n_frames
+            first, last = float(reader[0].time), float(reader[n - 1].time)
+        finally:
+            reader.close()
+    except Exception as exc:  # noqa: BLE001 — any reader failure is a file it cannot take
+        read.skip("trajectory header", str(path), f"{type(exc).__name__}: {exc}")
+        return read
+    read.value = {"frames": n, "time_span_ps": [first, last]}
+    return read

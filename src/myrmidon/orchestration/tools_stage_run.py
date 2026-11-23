@@ -37,7 +37,7 @@ class StageRunParams(BaseModel):
     through: str | None = Field(
         default=None, description="run from `stage` through this stage in the mandate's "
         "order, preparing, submitting, collecting and measuring each stage's deliverables "
-        "until a finding, refusal or abnormal diagnosis stops the walk")
+        "until a finding, refusal or a run that did not finish stops the walk")
     wait_seconds: int | None = Field(
         default=None, ge=0, le=WALK_SECONDS, description="seconds this call waits in all; "
         f"unset, none for one stage and {WALK_SECONDS} through several")
@@ -267,7 +267,7 @@ def _source_findings(ctx: ToolContext, params: StageRunParams, files: dict) -> l
     report_params=('stage', 'cores', 'walltime_min', 'continue_run', 'extend_ps'),
     description="Submit a mandate stage's run under the approved mandate (inputs and starting "
     "state from the ledger, ranks and walltime sized); returns a job_id for job_status. With "
-    "through: walk the stages in order, each prepared, run, collected, diagnosed, measured.",
+    "through: walk the stages in order, each prepared, run, collected, inspected, measured.",
     tags={"mandate", "run"},
     expensive=True,
     contract=Contract(by_kind="inputs", consumes={"snapshot": "geometry"}),
@@ -307,12 +307,12 @@ def _stop(code: str, message: str, hint: str) -> Observation:
                        error=ToolError(code=code, message=message, hint=hint))
 
 
-def _diagnosed(ctx: ToolContext, stage: str, submission: str) -> bool:
-    """Whether the stage's run was diagnosed since the call that submitted it."""
+def _inspected(ctx: ToolContext, stage: str, submission: str) -> bool:
+    """Whether the stage's run was inspected since the call that submitted it."""
     after = False
     for ev in ctx.workspace.ledger.events():
         after = after or ev.event_id == submission
-        if after and ev.tool == "run_diagnose" and ev.params.get("stage") == stage:
+        if after and ev.tool == "stage_inspect" and ev.params.get("stage") == stage:
             return True
     return False
 
@@ -328,7 +328,7 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
     under this mandate is not run again; one that failed, or was made under an earlier
     mandate, stops the walk, for the model to say whether it runs again. Any other stage
     is prepared, unless it is for this mandate, and submitted through its own calls, each
-    held at the gate. A run is diagnosed once, whoever collected it, and the stage's
+    held at the gate. A run is inspected once, whoever collected it, and the stage's
     deliverables not yet measured are measured."""
     from myrmidon.orchestration.position import position
 
@@ -354,7 +354,7 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
         return f"{name}: its run failed", _stop(
             "STAGE_RUN_FAILED", f"stage {name}'s run failed and is collected: the walk does "
             "not run it again by itself",
-            f"run_diagnose stage={name} for the cause; then stage_run stage={name} alone, "
+            f"stage_inspect stage={name} for the cause; then stage_run stage={name} alone, "
             "with continue_run where it left a restart"), None
     job_id, submission = (run.job_id, run.submission) if current else (None, None)
     if not current:
@@ -373,10 +373,12 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
             return f"{name}: its job {job_id} did not end as a run", status, None
         if status.state in ("QUEUED", "RUNNING", "UNKNOWN"):
             return f"{name}: job {job_id} {str(status.state).lower()}", None, job_id
-    if not _diagnosed(ctx, name, submission):
-        diagnosed = REGISTRY.call("run_diagnose", ctx, {"stage": name})
-        if _stopping(diagnosed):
-            return f"{name}: stopped at its diagnosis", diagnosed, None
+    said = ""
+    if not _inspected(ctx, name, submission):
+        inspected = REGISTRY.call("stage_inspect", ctx, {"stage": name})
+        if _stopping(inspected):
+            return f"{name}: stopped at its inspection", inspected, None
+        said = getattr(inspected, "headline", "") or ""
     measured = []
     done = set(run.measured) if current else set()
     for deliverable in mandate.deliverables:
@@ -387,6 +389,7 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
             return f"{name}: stopped measuring {deliverable.name}", result, None
         measured.append(deliverable.name)
     return (f"{name}: " + (f"job {job_id} collected" if job_id else "collected")
+            + (f" ({said})" if said else "")
             + (f", measured {', '.join(measured)}" if measured else "")), None, None
 
 

@@ -75,6 +75,11 @@ GROMACS_FACTS = {
     "averaged_over_frames": ("energy frames the averages are over", ""),
     "atoms": ("atoms", ""),
     "performance_ns_per_day": ("performance", "ns/day"),
+    "dt_ps": ("time step the run integrated with", "ps"),
+    "ref_t_k": ("thermostat reference temperature of each coupling group", "K"),
+    "ref_p_bar": ("barostat reference pressure", "bar"),
+    "lincs_warnings": ("LINCS warnings: constraint deviations past the warning angle", ""),
+    "pressure_scaling_warnings": ("steps whose pressure scaling exceeded 1%", ""),
     "finished_normally": ("finished normally", ""),
 }
 #: what says a run of each stage kind did what it asks: a minimisation's last force and whether
@@ -90,6 +95,45 @@ HEADLINE = {
 PROGRESS = {"ps": ("md_time_ps",), "steps": ("md_steps_completed", "minimisation_steps")}
 _COLUMN = 15  # mdrun prints its energy tables in %15s / %15.5e columns
 _MINIMISERS = ("steep", "cg", "l-bfgs")
+#: mdrun's warning lines (GROMACS 2021.6): a constraint deviation, written to stderr
+#: (mdlib/lincs.cpp), and a pressure-coupling step scaling the box by more than 1%, written
+#: to the log (mdlib/coupling.cpp)
+_LINCS_WARNING = re.compile(r"^Step \d+, time \S+ \(ps\)\s+LINCS WARNING", re.MULTILINE)
+_PRESSURE_SCALING = re.compile(r"^Step \S+\s+Warning: Pressure scaling more than 1%",
+                               re.MULTILINE)
+
+
+def warning_counts(text: str) -> dict[str, int]:
+    """How many LINCS warnings and pressure-scaling warnings mdrun wrote into ``text``."""
+    return {"lincs_warnings": len(_LINCS_WARNING.findall(text)),
+            "pressure_scaling_warnings": len(_PRESSURE_SCALING.findall(text))}
+
+
+def _one_or_each(values: list[float]) -> float | list[float]:
+    """One value where every group or axis states the same, else each in order."""
+    return values[0] if len(set(values)) == 1 else values
+
+
+def input_parameters(text: str) -> dict:
+    """What mdrun's dump of its input parameters into the log states of the dynamics: the
+    time step, each coupling group's reference temperature where a thermostat couples, and
+    the reference pressure (the diagonal of ref-p) where a barostat does."""
+    facts: dict = {}
+    found = {key: re.search(rf"^\s*{key}\s*=\s*(\S+)", text, re.MULTILINE)
+             for key in ("integrator", "dt", "tcoupl", "pcoupl")}
+    if found["integrator"] is None or found["integrator"].group(1).lower() in _MINIMISERS:
+        return facts
+    if found["dt"] is not None:
+        facts["dt_ps"] = float(found["dt"].group(1))
+    ref_t = re.search(r"^\s*ref-t:((?:\s+[\d.eE+-]+)+)\s*$", text, re.MULTILINE)
+    if ref_t and found["tcoupl"] is not None and found["tcoupl"].group(1).lower() != "no":
+        facts["ref_t_k"] = _one_or_each([float(v) for v in ref_t.group(1).split()])
+    rows = re.findall(r"^\s*ref-p\[\s*(\d)\]=\{([^}]*)\}", text, re.MULTILINE)
+    if len(rows) == 3 and found["pcoupl"] is not None \
+            and found["pcoupl"].group(1).lower() != "no":
+        diagonal = [float(row.split(",")[int(i)]) for i, row in rows]
+        facts["ref_p_bar"] = _one_or_each(diagonal)
+    return facts
 
 
 def is_gromacs_text(text: str) -> bool:
@@ -194,6 +238,11 @@ def run_facts(text: str) -> Reading[dict]:
         found = re.search(r"Statistics over (\d+) steps using (\d+) frames", text)
         if found:
             facts["averaged_over_frames"] = int(found.group(2))
+    if not minimiser:
+        facts.update(input_parameters(text))
+        # the log holds the pressure-scaling warnings; the LINCS ones are in the run's stderr,
+        # which the diagnosis of a run reads beside its log
+        facts["pressure_scaling_warnings"] = warning_counts(text)["pressure_scaling_warnings"]
     facts["finished_normally"] = bool(re.search(r"^Finished mdrun on rank", text, re.MULTILINE))
     return reading
 

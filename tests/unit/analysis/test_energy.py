@@ -57,3 +57,22 @@ def test_an_energy_term_is_read_as_a_series():
     (name, series), = term_series((GMX / "energy_potential.xvg").read_text()).items()
     assert (name, len(series.values), series.time_ps[-1] - series.time_ps[0]) == (
         "Potential", 1002, 1001.0)
+
+
+# (an .xvg's value axis line, the unit it states)
+XVG_UNITS = [('@    yaxis  label "(kJ/mol)"', "kJ/mol"),
+             ('@    yaxis  label "Density (kg/m^3)"', "kg/m^3"),
+             ('@    yaxis  label "Energy"', ""), ("# no axis", "")]
+
+
+@pytest.mark.parametrize("line,unit", XVG_UNITS)
+def test_parse_xvg_unit_reads_yaxis_label(line, unit):
+    from myrmidon.analysis.energy import parse_xvg_unit
+
+    assert parse_xvg_unit(line + "\n0.0 1.0\n") == unit
+
+
+def test_the_unit_gromacs_wrote_on_the_axis_is_read():
+    from myrmidon.analysis.energy import parse_xvg_unit
+
+    assert parse_xvg_unit((GMX / "energy_total.xvg").read_text()) == "kJ/mol"

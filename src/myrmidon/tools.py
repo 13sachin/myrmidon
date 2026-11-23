@@ -23,7 +23,7 @@ def register_all() -> None:
     # isort: off
     from myrmidon.execution import tools_inputsets
     from myrmidon.analysis import tools_dataset
-    from myrmidon.analysis import tools_diagnose
+    from myrmidon.analysis import tools_inspect
     from myrmidon.orchestration import tools_diagnostics
     from myrmidon.execution import tools_files
     from myrmidon.engines.gromacs import system

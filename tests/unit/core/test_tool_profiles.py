@@ -20,7 +20,7 @@ STUDY = {
     "study_create", "study_open", "study_report", "journal_write",
     "fetch_pdb", "structure_select", "ligand_parametrize", "system_build",
     "protocol_lookup", "protocol_preview", "mandate_write", "mandate_show",
-    "stage_prepare", "stage_run", "job_status", "job_cancel", "run_diagnose",
+    "stage_prepare", "stage_run", "job_status", "job_cancel", "stage_inspect",
     "observable_measure", "qm_region", "snapshot_select", "dataset_collect",
     "skill_lookup", "inputset_lookup", "knowledge_search", "lookup", "tool_lookup",
     "file_read", "file_write", "file_check", "script_run", "doctor",

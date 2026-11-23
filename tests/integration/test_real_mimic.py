@@ -127,7 +127,7 @@ def test_acetone_qmmm_chain(ctx, approve_mandate):
     assert done.state == "COMPLETED", f"{done.summary}\n{done.log_tail or ''}"
 
     # --- diagnostics are parsed from CPMD output, never asserted by the LLM ---
-    diag = call(ctx, "run_diagnose", stage="cool")
+    diag = call(ctx, "stage_inspect", stage="cool")
     assert diag.finished_normally
     assert diag.md_steps_completed == MAXSTEPS
     assert diag.energy_last is not None and diag.energy_last < -30  # acetone/BLYP ≈ -36 a.u.
@@ -167,7 +167,7 @@ def _stopped_and_continued(ctx):
     for submission, _, _ in segments:
         run_input = next(a.path for a in submission.outputs if a.role == "cpmd_input")
         assert edit_findings(ctx, run_input) == [], run_input
-    diagnosed = call(ctx, "run_diagnose", stage="hot")
+    diagnosed = call(ctx, "stage_inspect", stage="hot")
     assert diagnosed.segments == 2 and diagnosed.stage_md_steps > diagnosed.md_steps_completed
     measured = call(ctx, "observable_measure", stage="hot", property="rmsd",
                     selection="resname ACT")

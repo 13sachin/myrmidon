@@ -76,3 +76,18 @@ def test_a_coupled_log_is_read_as_series_with_segment_starts():
     one = (CPMD / "mimic_nve_finished.out").read_text()
     joined = log_series(one + one)["conserved_energy"]
     assert (joined.segments, joined.time_ps[6] > joined.time_ps[5]) == ([0, 6], True)
+
+
+def test_a_coupled_log_states_its_kohn_sham_energy_per_step():
+    from myrmidon.engines.mimic.diagnostics import log_series
+
+    energy = log_series((CPMD / "mimic_nve_finished.out").read_text())["potential_energy"]
+    assert (len(energy.values), energy.values[0]) == (6, -59.172)
+
+
+def test_subsystem_temperatures_printed_at_one_step_are_no_series():
+    """This build prints T(QM) and T(MM) after the first step only (cpmd/README.md)."""
+    from myrmidon.engines.mimic.diagnostics import log_series
+
+    held = log_series((CPMD / "mimic_nve_finished.out").read_text())
+    assert {"qm_temperature", "mm_temperature"} & set(held) == set()
