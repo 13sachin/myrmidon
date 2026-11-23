@@ -305,6 +305,66 @@ def test_a_call_run_under_another_session_envelope_is_a_deviation():
         "4x20"]
 
 
+def _a_proposed_choice():
+    from myrmidon.core.evidence import Reference
+    from myrmidon.core.mandate import Decisions, Mandate, Proposal
+
+    choice = Proposal(what="the ligand prepared at net charge 0", event="ev-1",
+                      source="neutral at the study's pH", references=[
+                          Reference(kind="source", ref="a paper", claim="its pKa")])
+    return Mandate(question="q", decisions=Decisions(proposed=[choice])), choice
+
+
+def _a_preparation_under_a_decision():
+    from myrmidon.core.mandate import Decision, Decisions, Mandate, Proposal
+
+    prepared = Proposal(what="LIG prepared with 12 hydrogens", event="ev-prepared",
+                        source="the supplied form")
+    return Mandate(question="q", decisions=Decisions(yours=[
+        Decision(said="use this form", preparations=[prepared])])), prepared
+
+
+@pytest.mark.parametrize("held", [_a_proposed_choice, _a_preparation_under_a_decision])
+def test_the_methods_hold_each_choice_as_the_mandate_holds_it(held):
+    from myrmidon.core.mandate import proposal_lines
+    from myrmidon.orchestration.report import method_lines
+
+    mandate, choice = held()
+    assert {line.strip() for line in proposal_lines(choice)} <= {
+        line.strip() for line in method_lines(mandate)}
+
+
+# (the prose given, the fixed sections and the model's own sections it is read into)
+NARRATIVES = [
+    ({}, {}, {}),
+    ({"results": "R."}, {"results": "R."}, {}),
+    ({"Results ": "R.", "What_ran": "W."}, {"results": "R.", "stages": "W."}, {}),
+    ({"summary": "S.", "SUMMARY": "T."}, {}, {"Summary": "S.\n\nT."}),
+    ({"methods": "  "}, {}, {}),
+]
+
+
+@pytest.mark.parametrize("narrative,fixed,own", NARRATIVES)
+def test_each_piece_of_prose_is_read_into_one_section(narrative, fixed, own):
+    from myrmidon.orchestration.report import narrative_sections
+
+    assert narrative_sections(narrative) == (fixed, own)
+
+
+def test_the_steps_are_the_successful_work_calls_in_ledger_order(ws_ctx):
+    import re
+
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.report import render_report
+
+    for tool, ok in (("stage_prepare", True), ("file_check", True), ("stage_run", False),
+                     ("stage_run", True)):
+        ws_ctx.workspace.ledger.append(ProvenanceEvent(tool=tool, ok=ok, params={}))
+    steps = [line.split()[2] for line in render_report(ws_ctx.workspace).splitlines()
+             if re.match(r"\s*\d+\. ", line)]
+    assert steps == ["stage_prepare", "stage_run"]
+
+
 def test_report_preserves_unread_dipole_rows_in_record(ran):
     dipoles = list(ran.workspace.root.rglob("DIPOLE"))
     assert dipoles

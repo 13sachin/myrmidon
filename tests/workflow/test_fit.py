@@ -4,42 +4,10 @@ simulated and whose dataset is answered as a real one was (tests/fixtures/fm/REA
 from pathlib import Path
 
 import pytest
-from tests.conftest import REGION, coupled_study, wait_for
+from tests.conftest import FM, REGION, _collected, coupled_study, wait_for
 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.execution.simulated import Failed
-
-FM = Path(__file__).parents[1] / "fixtures" / "fm"
-
-
-def _dataset_files(ws, stage="prep"):
-    s = ws.stage(stage)
-    for name in ("ref.h5", "traj.trr", "topol.top", "conf.gro", "sele.dat", "index.ndx"):
-        (s / name).write_text(f"planted {name}\n")
-    return {k: ws.relpath(s / v) for k, v in {
-        "fmdata": "ref.h5", "trajectory": "traj.trr", "topology": "topol.top",
-        "coords": "conf.gro", "selection": "sele.dat", "index": "index.ndx"}.items()}
-
-
-@pytest.fixture
-def fit_ready(ws_ctx):
-    """A coupled study of one fit, the dataset a collection registered for it: three frames
-    as h5info counted them, aligned with their trajectory as fmcheck found them."""
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION}])
-    _collected(ws_ctx)
-    return ws_ctx
-
-
-def _collected(ws_ctx):
-    engine = ws_ctx.process
-    engine.answer("mimicpy", "h5info", stdout=(FM / "h5info_three_frames.txt").read_text())
-    engine.answer("mimicpy", "fmcheck", stdout=(FM / "fmcheck_aligned.txt").read_text())
-    files = _dataset_files(ws_ctx.workspace)
-    collected = REGISTRY.call("dataset_collect", ws_ctx, {
-        "fmdata": files["fmdata"], "trajectory": files["trajectory"],
-        "topology": files["topology"], "coords": files["coords"],
-        "selection": files["selection"]})
-    assert collected.ok, collected.summary
 
 
 def test_a_fit_that_fails_is_reported_from_its_own_words(fit_ready):
