@@ -359,7 +359,7 @@ declare_choice_kind(ChoiceKind(
     name="ligand_state", group="the system's chemistry",
     asks=lambda subject: f"Which state of {subject} do I simulate?", label=state_label,
     protocols=("dimorphite_dl",),
-    offers=f"Name one of these states, or say that Dimorphite-DL at pH {PROBE_PH:g} decides.",
+    offers="Name one of these states.",
     delegated=ligand_state_delegated))
 
 

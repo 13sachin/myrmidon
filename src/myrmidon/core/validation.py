@@ -257,9 +257,9 @@ class ChoiceSettlement(BaseModel):
     ``chosen`` is a candidate's key, ``custom`` for a state outside the computed candidates,
     or empty for a requirement that has no statement. ``by`` is the researcher (``said``:
     their words, as reported), the model where they delegated it (``said``: the delegating
-    words; ``basis``: why this candidate), a named ``protocol`` they delegated it to
-    (``said``: their words; ``settings``: what the protocol was run with), or the method,
-    which is the harness's alone."""
+    words; ``basis``: why this candidate), a named ``protocol`` (``settings``: what it was
+    run with; ``said``: words the call gave, often none), or the method, which is the
+    harness's alone."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -294,9 +294,8 @@ class ChoiceSettlement(BaseModel):
         if self.by == "model" and not (self.said.strip() and self.basis.strip()):
             raise ValueError("a delegated choice carries the delegating words in said and "
                              "why this state in basis")
-        if self.by == "protocol" and not (self.said.strip() and self.protocol):
-            raise ValueError("a choice delegated to a protocol carries the delegating words "
-                             "in said and the protocol's name")
+        if self.by == "protocol" and not self.protocol:
+            raise ValueError("a choice a protocol settled carries the protocol's name")
         return self
 
     @classmethod

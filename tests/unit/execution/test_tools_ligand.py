@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.core.validation import NOBODY
 from myrmidon.engines.structure.prepare import pdb_atom_line
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
@@ -245,6 +244,7 @@ DELEGATED = {"by": "protocol", "protocol": "dimorphite_dl", "said": "your call"}
     ({**DELEGATED, "state": "x", "hydrogens": "add_at_ph", "ph": 7.4, "net_charge": 0}, True),
     ({"by": "researcher", "state": "x"}, False),
     ({"by": "model", "said": "you decide", "state": "x"}, False),
+    ({"by": "protocol", "protocol": "dimorphite_dl"}, True),
 ])
 def test_ligand_params_enforces_protocol_and_researcher_settlement_schema(params, valid):
     from pydantic import ValidationError
@@ -301,15 +301,14 @@ def test_an_unattended_run_takes_the_protocols_state(parametrising, monkeypatch)
     structure = _jz4(parametrising)
     made = _parametrise(replace(parametrising, unattended=True), structure)
     (settled,) = _event(parametrising, made).choices_settled
-    assert (settled.by, settled.chosen, settled.said) == ("protocol", NEUTRAL, NOBODY)
+    assert (settled.by, settled.chosen, settled.said) == ("protocol", NEUTRAL, "")
 
 
 @pytest.mark.parametrize("databases, named, refused", [
     ({"record": None, "cif": PHENOLATE_CIF, "charge": -1}, {},
      "LIGAND_STATE_NEEDS_RESEARCHER"),
-    ({"record": PHENOLATE}, {"state": ANION}, "CHOICE_STATE_CONFLICT"),
-    ({"record": PHENOLATE}, {"hydrogens": "from_record", "net_charge": -1},
-     "CHOICE_STATE_CONFLICT"),
+    ({"record": PHENOLATE}, {"state": ANION}, "CHOICE_OPEN"),
+    ({"record": PHENOLATE}, {"hydrogens": "from_record", "net_charge": -1}, "CHOICE_OPEN"),
 ])
 def test_unattended_ligand_state_uses_delegated_protocol_or_stops(parametrising, monkeypatch,
                                                                    databases, named, refused):
@@ -390,3 +389,58 @@ def test_a_state_given_by_the_ph_model_that_also_gives_it_is_that_state(two_stat
     made = _parametrise(ctx, structure, hydrogens="add_at_ph", ph=7.4, net_charge=0, **SAID)
     (settled,) = _event(ctx, made).choices_settled
     assert (made.ok, settled.chosen) == (True, NEUTRAL)
+
+
+def _near_its_pka(monkeypatch):
+    """Dimorphite-DL answering for JZ4 as it answers at pH 10, near a phenol's pKa: the
+    phenol and the phenolate."""
+    import dimorphite_dl
+
+    real = dimorphite_dl.protonate_smiles
+    monkeypatch.setattr(dimorphite_dl, "protonate_smiles",
+                        lambda smiles, **kw: real(smiles, ph_min=10.0, ph_max=10.0))
+
+
+def test_an_attended_call_naming_no_state_takes_the_protocols_one_state_without_words(
+        two_states):
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure)
+    (settled,) = _event(ctx, made).choices_settled
+    assert (made.ok, settled.by, settled.protocol, settled.chosen, settled.said) == (
+        True, "protocol", "dimorphite_dl", NEUTRAL, "")
+
+
+def test_an_attended_call_waits_with_the_reason_where_the_protocol_gives_several_states(
+        parametrising, monkeypatch, engine):
+    _near_its_pka(monkeypatch)
+    waits = _parametrise(parametrising, _jz4(parametrising))
+    (found,) = waits.findings
+    assert (waits.failure, found.id, found.details["reason"], len(found.details["states"]),
+            engine.calls) == ("waiting_on_researcher", "CHOICE_OPEN",
+                              "LIGAND_STATE_NEEDS_RESEARCHER", 2, [])
+
+
+def test_an_unattended_call_is_refused_where_the_protocol_gives_several_states(
+        parametrising, monkeypatch, engine):
+    _near_its_pka(monkeypatch)
+    structure = _jz4(parametrising)
+    refused = _parametrise(replace(parametrising, unattended=True), structure)
+    assert (refused.ok, refused.error.code, engine.calls) == (
+        False, "LIGAND_STATE_NEEDS_RESEARCHER", [])
+
+
+def test_a_state_the_researcher_named_is_taken_over_the_protocols(two_states):
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure, state=ANION, **SAID)
+    event = _event(ctx, made)
+    (settled,) = event.choices_settled
+    assert (settled.by, settled.chosen, event.params["net_charge"]) == (
+        "researcher", ANION, -1)
+
+
+def test_a_protocol_settlement_recorded_without_words_validates_again(two_states):
+    ctx, structure = two_states
+    made = _parametrise(ctx, structure)
+    again = REGISTRY.call("ligand_parametrize", ctx, dict(_event(ctx, made).params))
+    (settled,) = _event(ctx, again).choices_settled
+    assert (again.ok, settled.by, settled.said) == (True, "protocol", "")

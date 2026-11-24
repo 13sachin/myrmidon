@@ -41,17 +41,19 @@ class LigandParams(BaseModel):
         "harness fills in how its hydrogens are placed and its net charge")
     by: Literal["researcher", "protocol"] | None = Field(
         default=None,
-        description="who decided the state where more than one is possible: 'researcher' "
-        "with their words in said; 'protocol' where they left it to the named pKa model or "
-        "named it, with their words in said and the protocol in protocol, and no state: the "
-        "harness takes the protocol's state. Words that only say to go on choose nothing")
+        description="'researcher', only to report a state the researcher named (in the "
+        "goal or an answer), with state and their words in said. Otherwise leave state, by, "
+        "said and protocol out: the harness takes the state the pKa model gives (protocol), "
+        "or the call waits and its result is the question to put to the researcher. Words "
+        "that only say to go on name no state")
     protocol: Literal["dimorphite_dl"] | None = Field(
         default=None,
-        description="with by='protocol': 'dimorphite_dl', Dimorphite-DL's pKa rules at pH "
-        "7.4 on the compound as PubChem registers it; where it gives no state, several, or "
-        "has no compound record, the call goes back to the researcher")
-    said: str = Field(default="", description="the researcher's deciding or delegating "
-                      "words, as they wrote them")
+        description="with by='protocol', as the harness records the state it took: "
+        "'dimorphite_dl', Dimorphite-DL's pKa rules at pH 7.4 on the compound as PubChem "
+        "registers it; where it gives no state, several, or has no compound record, the "
+        "researcher is asked")
+    said: str = Field(default="", description="with by='researcher': the researcher's words "
+                      "naming the state, as they wrote them")
     net_charge: int | None = Field(
         default=None, description="chemical state, only for a state that is not among "
         "those computed (no state): its net charge, with hydrogens")
@@ -126,8 +128,8 @@ class LigandParams(BaseModel):
             raise ValueError("give smiles exactly when hydrogens is 'from_smiles'")
         if (self.by == "protocol") != (self.protocol is not None):
             raise ValueError("give protocol exactly when by is 'protocol'")
-        if self.by is not None and not self.said.strip():
-            raise ValueError("give said, the researcher's words, with by")
+        if self.by == "researcher" and not self.said.strip():
+            raise ValueError("give said, the researcher's words, with by='researcher'")
         named = [f for f in ("state", *self.STATE_FIELDS) if getattr(self, f) is not None]
         # a call the protocol settled is recorded with its state filled in, and is made again
         # so; the harness holds such fields to the protocol's own state
