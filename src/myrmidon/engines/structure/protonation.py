@@ -1,18 +1,17 @@
-"""A deposited molecule's protonation: its hydrogens and charges as stated, as the
-chemical component dictionary bonds them, and as Open Babel completes them by valence or
-for a pH."""
+"""A deposited molecule's protonation: its hydrogens and charges as a file states them, and
+the states of it laid on the deposit from the chemical component dictionary's drawing, from a
+compound record, and from Dimorphite-DL's pKa rules at a pH."""
 
 from __future__ import annotations
 
 import os
-import re
 import shutil
 from pathlib import Path
 
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.engines import process
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
+from myrmidon.engines.structure.prepare import parse_pdb_atoms
 from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS
 from myrmidon.text import tail
 
@@ -66,247 +65,12 @@ def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
     return sorted(deposited - named), sorted(named - deposited)
 
 
-def bonds_without_protonation(entry: dict) -> bool:
-    """Whether the dictionary's bond orders hold whatever the protonation: the entry states
-    every bond's order, its reference charge and every atom's charge, and its hydrogens when
-    it has charged atoms (without them it cannot say which cation is protonated), its atoms'
-    charges add up to that charge, and none of them sets the protonation
-    (``knowledge.databases.protonation_charges``, which looks one bond away)."""
-    from myrmidon.knowledge.databases import atom_charges_account, protonation_charges
-
-    atoms = entry.get("atoms", [])
-    charged = any(a[2] for a in atoms)
-    if any(order is None for _, _, order in entry.get("bonds", [])) or (
-            charged and not any(a[1] in ("H", "D") for a in atoms)):
-        return False
-    return atom_charges_account(entry) == "yes" and not protonation_charges(entry)
-
-
-def bonded_sdf(text: str, entry: dict, *, source: str = "PDB structure") -> str:
-    """A deposited molecule's heavy atoms in an SDF that states the dictionary's bond orders
-    and its atoms' formal charges, in the deposit's atom order: what Open Babel completes by
-    valence or for a pH, for an entry whose charges set no protonation
-    (``bonds_without_protonation``)."""
-    atoms, _, _ = _complete_pdb(text, source)
-    heavy = [a for a in atoms if a.element not in ("H", "D")]
-    index = {a.name.strip(): i for i, a in enumerate(heavy, start=1)}
-    bonds = [(index[x], index[y], order) for x, y, order in entry["bonds"]
-             if x in index and y in index]
-    rows = [f"{a.x:10.4f}{a.y:10.4f}{a.z:10.4f} {a.element.capitalize():<3s} 0  0  0  0  0  0"
-            for a in heavy]
-    charged = [(index[a[0]], int(a[2])) for a in entry["atoms"] if a[0] in index and a[2]]
-    charges = [f"M  CHG{len(chunk):3d}" + "".join(f"{i:4d}{q:4d}" for i, q in chunk)
-               for chunk in (charged[k:k + 8] for k in range(0, len(charged), 8))]
-    return "\n".join([heavy[0].resname, "  myrmidon", "",
-                       f"{len(heavy):3d}{len(bonds):3d}  0  0  0  0  0  0  0  0999 V2000",
-                       *rows, *(f"{i:3d}{j:3d}{o:3d}  0" for i, j, o in bonds),
-                       *charges, "M  END", "$$$$"]) + "\n"
-
-
-def named_as_deposited(text: str, deposited: str, *, source: str = "PDB structure",
-                       deposited_source: str = "deposited PDB structure") -> str:
-    """Open Babel's output from a bonded SDF, its heavy atoms (first, in the deposit's order)
-    given back the deposit's names and residue; as written when its heavy atoms are not the
-    deposit's elements in order."""
-    atoms, _, _ = _complete_pdb(deposited, deposited_source)
-    heavy = [a for a in atoms if a.element not in ("H", "D")]
-    made, _, _ = _complete_pdb(text, source)
-    if [a.element for a in made[:len(heavy)]] != [a.element for a in heavy]:
-        return text  # not the deposit's order: its own names, rather than another atom's
-    first = heavy[0]
-    out = []
-    for i, a in enumerate(made):
-        name = heavy[i].name.strip() if i < len(heavy) else a.name
-        out.append(pdb_atom_line(i + 1, name, first.resname, first.chain, first.resseq,
-                                 first.icode, a.xyz, a.element, record="HETATM"))
-    return "\n".join([*out, "END"]) + "\n"
-
-
 def _session_env(ctx: ToolContext, info) -> dict[str, str]:
     """The environment a quick call of acpype's tools runs in: their directory first on the
     PATH, threads held to the session's cores."""
     return {**os.environ,
             "PATH": str(Path(info.path).parent) + os.pathsep + os.environ.get("PATH", ""),
             "OMP_NUM_THREADS": str(ctx.config.session.max_cores)}
-
-
-def open_babel_hydrogens(ctx: ToolContext, given: Path, entry: dict, out: Path,
-                         ph: float | None, env: dict[str, str], timeout: float):
-    """Open Babel's hydrogens for a molecule, written to ``out``: every valence filled, or
-    for a pH. It reads the dictionary's bond orders and charges when the entry's atoms are the
-    deposit's and its reference form sets no protonation (``bonds_without_protonation``): a
-    deposit states none, and Open Babel guessing them from geometry can misread a double
-    bond. (the call's outcome, its argv, the file it read, the charge of the formal charges
-    it was given, the sum of the formal charges it wrote: ``written_charge``, and the
-    hydrogens it bonded to each heavy atom, in the order written: ``attached_hydrogens``)."""
-    deposited = given.read_text(errors="replace")
-    read, charge = given, 0
-    if (given.suffix.lower() == ".pdb" and entry.get("atoms")
-            and bonds_without_protonation(entry)
-            and not any(atoms_differ(_complete_pdb(deposited, str(given))[0], entry))):
-        read = out.with_name(f"{out.stem}_bonds.sdf")
-        read.write_text(bonded_sdf(deposited, entry, source=str(given)))
-        charge = sum(a[2] for a in entry["atoms"] if a[1] not in ("H", "D"))
-    obabel = shutil.which("obabel", path=env["PATH"]) or "obabel"
-    argv = [obabel, str(read), "-O", str(out)]
-    argv += ["-p", f"{ph:g}"] if ph is not None else ["-h"]
-    proc = process.run(ctx, "obabel", argv, out.parent, env=env, timeout=timeout)
-    written = attached = None
-    if proc.returncode == 0 and out.is_file():
-        made = out.read_text(errors="replace")
-        written, attached = written_charge(made), attached_hydrogens(made)
-        if read != given:
-            out.write_text(named_as_deposited(made, deposited, source=str(out),
-                                              deposited_source=str(given)))
-    return proc, argv, read, charge, written, attached
-
-
-def attached_hydrogens(text: str) -> list[int] | None:
-    """The hydrogens bonded to each heavy atom of a PDB molecule, in the order its heavy
-    atoms are written, from its CONECT records; None when a record is unread or a hydrogen
-    is bonded to no heavy atom or to several there (the file states no such bonds)."""
-    reading = parse_pdb_atoms(text)
-    if reading.unread:
-        return None
-    atoms = reading.value[0]
-    heavy = {a.serial: i for i, a in enumerate(a for a in atoms if a.element not in ("H", "D"))}
-    hydrogens = {a.serial for a in atoms if a.element in ("H", "D")}
-    bonded: dict[int, set[int]] = {serial: set() for serial in hydrogens}
-    for ln in text.splitlines():
-        if not ln.startswith("CONECT"):
-            continue
-        ids = [int(ln[i:i + 5]) for i in range(6, len(ln.rstrip()), 5)
-               if ln[i:i + 5].strip().isdigit()]
-        for other in ids[1:]:
-            for h, x in ((ids[0], other), (other, ids[0])):
-                if h in hydrogens and x in heavy:
-                    bonded[h].add(x)
-    if any(len(partners) != 1 for partners in bonded.values()):
-        return None
-    counts = [0] * len(heavy)
-    for partners in bonded.values():
-        counts[heavy[next(iter(partners))]] += 1
-    return counts
-
-
-def written_charge(text: str) -> int | None:
-    """The sum of the formal charges a PDB file's atom records state in columns 79-80
-    (``1+``, ``2-``; blank is 0); None when one of them is not a charge."""
-    total = 0
-    for ln in text.splitlines():
-        if not ln.startswith(("ATOM", "HETATM")):
-            continue
-        field = ln[78:80].strip()
-        if not field:
-            continue
-        m = re.fullmatch(r"(\d)([+-])", field)
-        if m is None:
-            return None
-        total += int(m.group(1)) * (1 if m.group(2) == "+" else -1)
-    return total
-
-
-def _open_babel_form(ctx: ToolContext, path: Path, entry: dict, ph: float | None, info,
-                     reading: Reading, section: str) -> dict | None:
-    """Open Babel's hydrogens on a deposited molecule, every valence filled (``ph`` None) or
-    for a pH: ``hydrogens``, ``nuclear_charge`` of the output, ``given`` (the formal charges
-    it was given), ``written`` (those it wrote) and ``by``; None, with the reason skipped on
-    ``reading``, when it fails."""
-    import tempfile
-
-    flag = f"-p {ph:g}" if ph is not None else "-h"
-    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-        out = Path(tmp) / path.name
-        try:
-            proc, _, read, charge, written, attached = open_babel_hydrogens(
-                ctx, path, entry, out, ph, _session_env(ctx, info),
-                ctx.config.session.max_minutes * 60)
-        except (OSError, process.TimeoutExpired) as exc:
-            reading.skip(section, str(path), str(exc))
-            return None
-        if proc.returncode != 0 or not out.is_file():
-            reading.skip(section, tail(proc.stderr, 3),
-                         f"conversion produced no readable structure (exit {proc.returncode})")
-            return None
-        names = [a.name.strip() for a in _complete_pdb(out.read_text(errors="replace"),
-                                                       str(out))[0]
-                 if a.element not in ("H", "D")]
-        return {"hydrogens": hydrogen_count(out), "nuclear_charge": nuclear_charge(out),
-                "given": charge, "written": written,
-                "attached": dict(zip(names, attached, strict=True))
-                if attached is not None and len(attached) == len(names)
-                and len(set(names)) == len(names) else None,
-                "by": f"Open Babel {flag} on the dictionary's bond orders and charges"
-                if read != path else
-                f"Open Babel {flag} on bond orders it perceives from the deposited geometry"}
-
-
-def _closed_shell_charge(form: dict, charge: int | None) -> str | None:
-    """Why a form's charge cannot stand: unstated hydrogens or elements, or an odd number of
-    electrons at that charge (a group whose charge Open Babel did not state); None when it
-    is a closed shell."""
-    if charge is None or form["hydrogens"] is None or form["nuclear_charge"] is None:
-        return "the formal charges, hydrogens or elements of the form are not stated"
-    if (form["nuclear_charge"] - charge) % 2:
-        return (f"{form['hydrogens']} hydrogens at charge {charge:+d} leave an odd number of "
-                "electrons: a group's charge is not stated")
-    return None
-
-
-def valence_form(ctx: ToolContext, path: Path, entry: dict,
-                 ph: float | None = None) -> Reading[dict | None]:
-    """The deposited heavy atoms of a molecule as Open Babel completes them, from the same
-    bond orders (``by`` says which it read): ``by_valence``, every valence filled, as
-    hydrogens 'add_by_valence' fills them; and with a ``ph``, ``at_ph``, Open Babel's pH
-    model at that pH, as 'add_at_ph' does (with its ``ph``). Each form's ``hydrogens`` are
-    counted in Open Babel's output and its ``charge`` is the formal charges Open Babel wrote
-    there (those it was given, for a filled form whose written charges are not readable),
-    held to a closed shell. The pH form's charge is also the filled form's plus the protons
-    the model added, when the filled form's charge stands: its heavy atoms are the filled
-    form's and it moved protons only. A charge that does not stand is None with its
-    ``reason``; a pH form that does not is unread (section ``ph_form``, ``at_ph`` None).
-    None where the filled form cannot be computed here: no acpype (whose Open Babel it is),
-    a file that is not PDB, Open Babel failing."""
-    reading = Reading(None)
-    info = ctx.engines.get("acpype")
-    if info is None or not info.available:
-        reading.skip("valence_form", str(path), "acpype environment unavailable")
-        return reading
-    if path.suffix.lower() != ".pdb":
-        reading.skip("valence_form", str(path), "unsupported structure format")
-        return reading
-    filled = _open_babel_form(ctx, path, entry, None, info, reading, "valence_form")
-    if filled is None:
-        return reading
-    charge = filled["given"] if filled["written"] is None else filled["written"]
-    why = _closed_shell_charge(filled, charge)
-    reading.value = {"by_valence": {"hydrogens": filled["hydrogens"],
-                                    "attached": filled["attached"],
-                                    "charge": None if why else charge, "by": filled["by"],
-                                    **({"reason": why} if why else {})},
-                     "at_ph": None}
-    if ph is None:
-        return reading
-    at_ph = _open_babel_form(ctx, path, entry, ph, info, reading, "ph_form")
-    if at_ph is None:
-        return reading
-    problem = _closed_shell_charge(at_ph, at_ph["written"])
-    if problem is None and why is None:
-        added = at_ph["hydrogens"] - filled["hydrogens"]
-        if at_ph["nuclear_charge"] - added != filled["nuclear_charge"]:
-            problem = ("its heavy atoms are not the filled form's: the pH model changed more "
-                       "than protons")
-        elif at_ph["written"] != charge + added:
-            problem = (f"its formal charges sum to {at_ph['written']:+d} and the {added:+d} "
-                       f"protons it added give {charge + added:+d}: the pH model changed more "
-                       "than protons")
-    if problem is not None:
-        reading.skip("ph_form", at_ph["by"], f"the pH form: {problem}")
-    else:
-        reading.value["at_ph"] = {"ph": ph, "hydrogens": at_ph["hydrogens"],
-                                  "attached": at_ph["attached"],
-                                  "charge": at_ph["written"], "by": at_ph["by"]}
-    return reading
 
 
 # ---------------------------------------------------------------------------------------
@@ -372,7 +136,7 @@ def _place(graph, reference, resname: str):
     each named atom the same hydrogens, and the deposited coordinates must give the stereo
     the graph specifies. Returns the graph's heavy atoms, named, at the deposited
     coordinates; its ``tautomer_atoms`` property names atoms whose hydrogens the map
-    numbers alone fixed."""
+    numbers alone fixed. Its atoms are in the reference's order."""
     from rdkit import Chem
     from rdkit.Geometry import Point3D
 
@@ -414,9 +178,36 @@ def _place(graph, reference, resname: str):
     placed.AddConformer(conformer, assignId=True)
     made = placed.GetMol()
     _same_stereo(state, made)
+    made = _ordered(Chem.RenumberAtoms(made, sorted(range(len(matches[0])),
+                                                    key=lambda i: matches[0][i])))
     if kept:
         made.SetProp("tautomer_atoms", ",".join(_varying(
             {_signature(state, reference, m) for m in free})))
+    return made
+
+
+def _ordered(mol):
+    """``mol`` with its bonds in one order (by the atoms they join) and its stereo read from
+    its coordinates: one state laid on the deposit is one molecule, atom for atom and bond
+    for bond, whichever graph it came from, so its hydrogens are placed alike."""
+    from rdkit import Chem
+
+    rebuilt = Chem.RWMol()
+    for atom in mol.GetAtoms():
+        rebuilt.AddAtom(atom)
+    for bond in sorted(mol.GetBonds(), key=lambda b: sorted((b.GetBeginAtomIdx(),
+                                                             b.GetEndAtomIdx()))):
+        i, j = sorted((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
+        rebuilt.AddBond(i, j, bond.GetBondType())
+        rebuilt.GetBondBetweenAtoms(i, j).SetIsAromatic(bond.GetIsAromatic())
+    rebuilt.AddConformer(Chem.Conformer(mol.GetConformer()), assignId=True)
+    made = rebuilt.GetMol()
+    for atom in made.GetAtoms():
+        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    Chem.SanitizeMol(made)
+    Chem.AssignStereochemistryFrom3D(made)
+    if mol.HasProp("tautomer_atoms"):
+        made.SetProp("tautomer_atoms", mol.GetProp("tautomer_atoms"))
     return made
 
 
@@ -502,7 +293,7 @@ def state_mol(graph, deposited: Path, entry: dict):
         for a in reference.GetAtoms():
             _named(a, atom_name(a), resname)
         _same_stereo(Chem.RemoveHs(graph), reference)
-        return reference
+        return _ordered(reference)
     return _place(graph, reference, resname)
 
 
@@ -528,6 +319,24 @@ def with_hydrogens(mol):
         _named(atom, f"H{k}", resname)
         taken.add(f"H{k}")
     return made
+
+
+def with_names(mol, resname: str):
+    """``mol`` with every atom named and of residue ``resname``: a name it carries is kept,
+    an atom without one is named by its element and a count (C1, C2, ...)."""
+    from rdkit import Chem
+
+    named = Chem.Mol(mol)
+    taken = {atom_name(a) for a in named.GetAtoms()} - {""}
+    counts: dict[str, int] = {}
+    for atom in named.GetAtoms():
+        name, symbol = atom_name(atom), atom.GetSymbol()
+        while not name or name in taken and not atom_name(atom):
+            counts[symbol] = counts.get(symbol, 0) + 1
+            name = f"{symbol}{counts[symbol]}"[:4]
+        taken.add(name)
+        _named(atom, name, resname)
+    return named
 
 
 def state_signature(mol) -> dict[str, int]:
@@ -631,3 +440,65 @@ def read_bonded(path: Path):
         if a.HasProp(key):
             _named(a, a.GetProp(key), "UNL")
     return mol
+
+
+def _form(mol) -> dict:
+    """What a state laid on the deposit says of itself: its hydrogens, net charge, the
+    hydrogens and formal charge on each named heavy atom, and its SMILES."""
+    from rdkit import Chem
+
+    return {"hydrogens": sum(state_signature(mol).values()), "charge": Chem.GetFormalCharge(mol),
+            "attached": state_signature(mol),
+            "charges": {atom_name(a): a.GetFormalCharge() for a in mol.GetAtoms()},
+            "smiles": Chem.MolToSmiles(mol)}
+
+
+def state_forms(ctx: ToolContext, path: Path, entry: dict, ph: float,
+                record: dict | None = None) -> Reading[dict]:
+    """The states of a deposited ligand (a ``.pdb`` of its heavy atoms) a selection states,
+    by the value of ``hydrogens`` that gives each: ``from_dictionary``, the dictionary's
+    drawing laid by name; ``from_record``, the compound record's graph (``record``, from
+    ``knowledge.databases.compound_record``) laid by graph match; ``add_at_ph``,
+    Dimorphite-DL's states at ``ph`` started from the record's graph where it was laid,
+    else the dictionary's (``started_from``). A form that cannot be laid states its
+    ``reason``; a pH state that cannot is in ``add_at_ph``'s ``unread``."""
+    from rdkit import Chem
+
+    from myrmidon.knowledge.databases import ccd_rdkit_mol
+
+    read: Reading[dict] = Reading({})
+    if path.suffix.lower() != ".pdb":
+        read.skip("state_forms", str(path), "unsupported structure format")
+        return read
+    laid: dict[str, object] = {}
+    drawn = ccd_rdkit_mol(entry)
+    graphs = {"from_dictionary": (drawn.value, "; ".join(u.reason for u in drawn.unread)
+                                  or "no dictionary entry"),
+              "from_record": (Chem.MolFromSmiles(record["smiles"]) if record else None,
+                              "no compound record")}
+    for mode, (graph, why) in graphs.items():
+        if graph is None:
+            read.value[mode] = {"reason": why}
+            continue
+        try:
+            laid[mode] = state_mol(graph, path, entry)
+        except Refused as exc:
+            # No data lost: why the graph does not lie on the deposit is the form's reason
+            read.value[mode] = {"reason": exc.findings[0].message}
+            continue
+        read.value[mode] = {**_form(laid[mode]),
+                            **({"cid": record.get("cid")} if mode == "from_record" else {})}
+    started = next((m for m in ("from_record", "from_dictionary") if m in laid), None)
+    if started is None:
+        read.value["add_at_ph"] = {"ph": ph, "states": [],
+                                   "unread": ["no state of the molecule is laid on the deposit "
+                                              "to start from"]}
+        return read
+    origin = {"from_record": "compound_record", "from_dictionary": "reference_drawing"}[started]
+    states = ph_states(laid[started], ph)
+    read.value["add_at_ph"] = {
+        "ph": ph, "started_from": origin, "unread": [u.reason for u in states.unread],
+        "states": [{**_form(m), "started_from": origin,
+                    "tautomer_atoms": m.GetProp("tautomer_atoms")
+                    if m.HasProp("tautomer_atoms") else ""} for m in states.value]}
+    return read

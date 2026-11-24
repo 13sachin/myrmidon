@@ -467,7 +467,8 @@ def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
 
 
 def write_component(stage: Path, code: str, entry: dict,
-                    valence: Callable[[Path, dict], Reading[dict | None]] | None = None
+                    forms: Callable[..., Reading[dict]] | None = None,
+                    record_of: Callable[[dict], Reading[dict | None]] | None = None
                     ) -> dict | None:
     """Write one complete dictionary reference form through the ligand sidecar writer."""
     rows = entry.get("atoms") or []
@@ -493,9 +494,11 @@ def write_component(stage: Path, code: str, entry: dict,
     conect = ["CONECT" + "".join(f"{i:5d}" for i in [first, *neighbours])
               for first, neighbours in adjacency.items()]
     return write_instances(stage, [atoms], conect, {code: entry}, f"ccd:{code}:ideal",
-                           valence=valence, written_by="fetch_pdb")[0]
+                           forms=forms, record_of=record_of, written_by="fetch_pdb")[0]
 
 
+#: said after a ligand's deposited contacts: what a distance does not show
+CONTACTS_ARE_NOT_STATES = "A distance is not evidence for a protonation state."
 #: the distance within which a ligand's deposited contacts are listed, and how many
 POCKET_CUTOFF_A = 3.5
 POCKET_CONTACTS = 6
@@ -513,7 +516,8 @@ def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
     carbon and those of the residues around it (polymer, cofactors and ions; neither water
     nor the copy itself): up to ``POCKET_CONTACTS`` pairs within ``cutoff_a`` angstrom,
     nearest first, each with ``kept``, whether the selection keeps the partner's residue
-    (``kept`` holds residue keys). Geometry only: no interaction type is named."""
+    (``kept`` holds residue keys). Geometry only: a distance is not evidence for a
+    protonation state."""
     import numpy as np
 
     mine = [a for a in ligand_atoms if heteroatom(a)]
@@ -536,7 +540,8 @@ def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
 def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
                     facts: dict[str, dict], source: str,
                     chain_ids: dict[str, str] | None = None,
-                    valence: Callable[..., Reading[dict | None]] | None = None,
+                    forms: Callable[..., Reading[dict]] | None = None,
+                    record_of: Callable[[dict], Reading[dict | None]] | None = None,
                     *, written_by: str = "structure_select",
                     deposit_atoms: list[PdbAtom] | None = None,
                     kept: Collection[tuple[str, int, str]] = ()
@@ -547,21 +552,18 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
     one record per copy: its label, file, atom and hydrogen counts, its heavy atoms beside
     the dictionary's, and what its ``state`` says of the file itself: its atoms as deposited
     and, given the deposit's atoms, the copy's ``pocket_contacts`` there (``kept``: the
-    residue keys the selection keeps). The physical states possible for the copy are not
-    written beside it: each record returned carries them as ``choice`` (``candidates``: the
-    dictionary's reference form, its heavy atoms with every valence filled and as Open
-    Babel's pH model gives them at ``PROBE_PH``, collapsed into distinct states by
-    ``knowledge.databases.candidate_states``, from ``valence`` of the written file, its
-    entry and the pH; ``facts``: what was read, each with its source), for the caller to
-    state in the study's ledger."""
+    residue keys the selection keeps), and the compound ``record_of`` gives of the residue's
+    dictionary entry (``compound_record``, None with no record). The physical states possible
+    for the copy are not written beside it: each record returned carries them as ``choice``
+    (``candidates``: the dictionary's drawing, the compound record's state and
+    Dimorphite-DL's states at ``PROBE_PH``, laid on the written file by ``forms`` and
+    collapsed into distinct states by ``knowledge.databases.candidate_states``; ``facts``:
+    what was read, each with its source), for the caller to state in the study's ledger;
+    where the dictionary and the record differ, the finding
+    ``LIGAND_DICTIONARY_DIFFERS_FROM_COMPOUND_RECORD`` states both and ranks neither."""
     from collections import Counter
 
-    from myrmidon.knowledge.databases import (
-        PROBE_PH,
-        candidate_states,
-        formula_counts,
-        reference_form,
-    )
+    from myrmidon.knowledge.databases import PROBE_PH, candidate_states, formula_counts
 
     out = []
     for inst in instances:
@@ -589,19 +591,18 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             "heavy_atoms": sum(heavy.values()),
             "ccd_heavy_atoms": sum(n for el, n in dictionary.items() if el not in ("H", "D")),
             "ccd": ccd}
-        reference = reference_form(ccd)
-        reading = valence(stage / name, ccd, PROBE_PH) if valence else Reading(None)
-        if valence is None:
-            reading.skip("valence_form", name, "no engine supports valence-form calculation")
+        found = record_of(ccd) if record_of and ccd else Reading(None)
+        if record_of is None or not ccd:
+            found.skip("compound_record", name, "no dictionary entry to look the compound up by"
+                       if record_of else "no compound database is reachable here")
+        record["compound_record"] = found.value
+        reading = forms(stage / name, ccd, PROBE_PH, found.value) if forms else Reading({})
+        if forms is None:
+            reading.skip("state_forms", name, "no engine lays states on a deposited ligand")
         record["findings"] = [f.model_dump(mode="json") for f in reading.findings(name)]
-        forms = reading.value or {}
-        why = [u.reason for u in reading.unread if u.section == "ph_form"] or [
-            u.reason for u in reading.unread] or ["not computed"]
-        at_ph = forms.get("at_ph") or {"ph": PROBE_PH, "hydrogens": None, "charge": None,
-                                       "reason": why[0]}
         stated = candidate_states(
             {a.name.strip(): a.element for a in inst if a.element not in ("H", "D")},
-            reference, forms.get("by_valence"), at_ph)
+            reading.value or {})
         record["state"] = {
             "deposited": {"heavy_atoms": record["heavy_atoms"], "hydrogens": record["hydrogens"],
                           "source": source}}
@@ -609,7 +610,28 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
                       f"heavy atoms, {record['hydrogens']} hydrogens."]
         if ccd.get("name"):
             facts_read.append(f"The PDB's chemical dictionary names {a0.resname}: "
-                              f"{ccd['name']}.")
+                              f"{ccd['name']}, {ccd.get('formula')}, charge "
+                              f"{ccd.get('reference_charge')} as it draws it.")
+        compound = found.value
+        if compound is None:
+            facts_read.append("No compound record: " + "; ".join(
+                u.reason for u in found.unread) + ".")
+        else:
+            facts_read.append(f"PubChem registers the compound as CID {compound['cid']}: "
+                              f"{compound.get('name')}, {compound.get('formula')}, charge "
+                              f"{compound.get('charge')}.")
+            differs = _record_differs(ccd, compound, stated["candidates"])
+            if differs:
+                record["findings"].append(Finding(
+                    id="LIGAND_DICTIONARY_DIFFERS_FROM_COMPOUND_RECORD",
+                    message=f"the dictionary draws {a0.resname} as {ccd.get('formula')}, "
+                    f"charge {ccd.get('reference_charge')}; PubChem registers CID "
+                    f"{compound['cid']} as {compound.get('formula')}, charge "
+                    f"{compound.get('charge')}: they differ in {', '.join(differs)}",
+                    means="two drawings of one compound; neither is its state in this system",
+                    sources=[s for s in ((ccd.get("source") or {}).get("url"),
+                                         compound.get("source")) if s],
+                    details={"differ": differs}).model_dump(mode="json"))
         if deposit_atoms is not None:
             record["state"]["pocket_contacts"] = {
                 "cutoff_a": POCKET_CUTOFF_A,
@@ -624,18 +646,36 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
     return out
 
 
+def _record_differs(ccd: dict, compound: dict, candidates) -> list[str]:
+    """Where the dictionary's drawing and the compound record differ: formula, charge, or
+    the state laid on the deposit (one candidate holds both, or not)."""
+    from myrmidon.knowledge.databases import formula_counts
+
+    out = []
+    if formula_counts(ccd.get("formula") or "") != formula_counts(compound.get("formula") or ""):
+        out.append("formula")
+    if ccd.get("reference_charge") is not None and compound.get("charge") is not None \
+            and int(ccd["reference_charge"]) != int(compound["charge"]):
+        out.append("charge")
+    if not any({"reference_drawing", "supplied_state"} <= set(c.provenance)
+               for c in candidates):
+        out.append("state")
+    return out
+
+
 def contact_facts(pocket: dict, source: str) -> list[str]:
     """A ligand copy's deposited contacts as sentences of fact, each a distance between two
-    named atoms and whether the selection keeps the partner; geometry only, no verdict."""
+    named atoms and whether the selection keeps the partner, ending with
+    ``CONTACTS_ARE_NOT_STATES``; geometry only, no verdict."""
     if not pocket["looked_for"]:
         return [f"In {source} no contacts were looked for: the copy has no atom other than "
                 "carbon."]
     if not pocket["contacts"]:
         return [f"In {source} no atom other than carbon of another residue lies within "
                 f"{pocket['cutoff_a']:g} Å of the copy's."]
-    return [f"In {source}, as bound, {c['ligand_atom']} lies {c['distance_a']:.2f} Å from "
-            f"{c['partner']}" + ("." if c["kept"] else ", which the selection does not keep.")
-            for c in pocket["contacts"]]
+    return [*(f"In {source}, as bound, {c['ligand_atom']} lies {c['distance_a']:.2f} Å from "
+              f"{c['partner']}" + ("." if c["kept"] else ", which the selection does not keep.")
+              for c in pocket["contacts"]), CONTACTS_ARE_NOT_STATES]
 
 
 def ligand_bond_findings(polymer: list[PdbAtom], ligands: list[PdbAtom],

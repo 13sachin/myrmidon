@@ -28,11 +28,12 @@ class LigandParams(BaseModel):
     SESSION_OK: ClassVar[bool] = True
     #: the parameters a state's candidate fills in; given by hand, they state a state that
     #: is not among those computed
-    STATE_FIELDS: ClassVar[tuple[str, ...]] = ("hydrogens", "ph", "net_charge")
+    STATE_FIELDS: ClassVar[tuple[str, ...]] = ("hydrogens", "ph", "smiles", "net_charge")
 
     preview: bool = Field(default=False, description=PREVIEW_HELP)
-    structure: str = Field(description="the ligand's coordinates (.pdb or .mol2), one "
-                           "molecule; one of structure_select's ligand files for a deposited one")
+    structure: str = Field(description="the ligand's coordinates, one molecule: one of "
+                           "structure_select's ligand files (.pdb, heavy atoms) for a deposited "
+                           "one, or a bonded .sdf or .mol2 that states its bonds and charges")
     state: str | None = Field(
         default=None,
         description="chemical state: the key of the state taken, exactly as the selection "
@@ -55,13 +56,19 @@ class LigandParams(BaseModel):
         description="force field and charges: sqm charge-program keywords as one string, "
         "passed through ACPYPE -k; replaces its default keyword string, so include the "
         "settings the calculation needs")
-    hydrogens: Literal["present", "add_by_valence", "add_at_ph", "from_dictionary"] | None = (
+    hydrogens: Literal["present", "add_by_valence", "add_at_ph", "from_dictionary",
+                       "from_record", "from_smiles"] | None = (
         Field(default=None,
               description="chemical state, only for a state that is not among those "
-              "computed (no state): how its hydrogens are placed. 'present': the structure "
-              "carries every hydrogen; 'add_at_ph': Open Babel's pH model at the pH given in "
-              "ph; 'add_by_valence': Open Babel completes every valence; 'from_dictionary': "
-              "the dictionary's own hydrogens at its reference charge"))
+              "computed (no state): where the molecule's state comes from. 'from_record': the "
+              "compound as PubChem registers it (the selection's record); 'from_smiles': the "
+              "SMILES given in smiles; 'from_dictionary': the dictionary's drawing at its "
+              "reference charge; 'add_at_ph': Dimorphite-DL's pKa rules at the pH given in "
+              "ph; 'present': a bonded .sdf/.mol2 that carries every hydrogen; "
+              "'add_by_valence': a bonded .sdf/.mol2 filled as drawn. A .pdb states no bond "
+              "orders or charges: 'present' and 'add_by_valence' need a bonded file"))
+    smiles: str | None = Field(default=None, min_length=1, description="chemical state: the "
+                               "state as a SMILES of this molecule, with from_smiles")
     ph: float | None = Field(default=None, description="chemical state: the pH, with "
                              "add_at_ph")
     atom_types: Literal["gaff2", "gaff"] = Field(description="force field: the atom-type "
@@ -107,6 +114,8 @@ class LigandParams(BaseModel):
             raise ValueError("give hydrogens and net_charge together")
         if (self.hydrogens == "add_at_ph") != (self.ph is not None):
             raise ValueError("give ph exactly when hydrogens is 'add_at_ph'")
+        if (self.hydrogens == "from_smiles") != (self.smiles is not None):
+            raise ValueError("give smiles exactly when hydrogens is 'from_smiles'")
         if self.charge_keywords is not None:
             # ACPYPE puts these inside double quotes in its Antechamber shell command.
             if any(c in self.charge_keywords for c in ('"', '$', '`', '\\')) or any(

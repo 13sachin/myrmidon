@@ -136,7 +136,7 @@ def find_chimerax(config: MyrmidonConfig) -> EngineInfo:
     )
 
 
-#: what the ligand tool runs beside acpype: Open Babel, which adds hydrogens
+#: what the ligand tool runs beside acpype: Open Babel, which converts the bonded file it reads
 ACPYPE_NEEDS = ("obabel",)
 
 

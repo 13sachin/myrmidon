@@ -80,6 +80,7 @@ markers = [
     "gromacs: requires a real GROMACS installation (auto-skipped otherwise)",
     "slurm: requires a real SLURM scheduler (auto-skipped otherwise)",
     "mimic: requires real CPMD + MiMiC-enabled GROMACS + mimicpy (auto-skipped otherwise)",
+    "acpype: requires a real acpype (AmberTools) and Open Babel (auto-skipped otherwise)",
 ]
 timeout = 120
 

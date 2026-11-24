@@ -213,15 +213,15 @@ def test_a_link_to_an_unselected_alternate_is_not_reported():
     assert ligand_bond_findings([polymer], [ligand], deposit) == []
 
 
-def test_ligand_sidecar_keeps_unread_valence_evidence(tmp_path):
+def test_ligand_sidecar_keeps_unread_state_evidence(tmp_path):
     atom = PdbAtom(record="HETATM", serial=1, name="C", altloc="", resname="LIG",
                    chain="A", resseq=1, icode="", element="C")
-    result = Reading(None, [Unread("valence_form", 1, "row", "conversion failed")])
+    result = Reading({}, [Unread("state_forms", 1, "row", "conversion failed")])
     records = write_instances(tmp_path, [[atom]], [], {}, "deposit.pdb",
-                              valence=lambda path, entry, ph=None: result)
+                              forms=lambda path, entry, ph, record: result)
     sidecar = json.loads((tmp_path / (records[0]["file"] + ".myrmidon.json")).read_text())
     assert sidecar["findings"][0]["details"] == {
-        "file": "LIG_A1.pdb", "section": "valence_form", "count": 1,
+        "file": "LIG_A1.pdb", "section": "state_forms", "count": 1,
         "first_row": "row", "reason": "conversion failed"}
 
 

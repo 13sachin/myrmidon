@@ -18,3 +18,6 @@ deposit resolves it (heavy atoms only), with what Open Babel 3.2.1 made of it.
 | `jq1_3mxf_A1.pdb` | the heavy atoms of JQ1 A1 of `https://files.rcsb.org/download/3MXF.pdb`, as `structure_select` writes the copy |
 | `IMD.cif` | `curl -o IMD.cif https://files.rcsb.org/ligands/view/IMD.cif` (imidazolium, charge +1) |
 | `imd_model.pdb` | the heavy atoms of `IMD.cif` at its model coordinates (`_chem_comp_atom.model_Cartn_*`), written with `engines.structure.prepare.pdb_atom_line` |
+| `JZ4.cif` | `curl -o JZ4.cif https://files.rcsb.org/ligands/view/JZ4.cif` (2-propylphenol, charge 0) |
+| `BEZ.cif`, `DIF.cif`, `PEP.cif` | `curl -o <CODE>.cif https://files.rcsb.org/ligands/view/<CODE>.cif` (benzoic acid, diclofenac, phosphoenolpyruvate) |
+| `bez_model.pdb`, `dif_model.pdb`, `pep_model.pdb` | the heavy atoms of each entry at its model coordinates, written as `imd_model.pdb` is |

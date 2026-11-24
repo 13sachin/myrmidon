@@ -164,7 +164,8 @@ class Candidate(BaseModel):
     unique within its choice; ``label`` is what a researcher reads; ``obtained_by`` says how
     the harness arrived at it, in plain notes; ``realised_by`` holds the call parameters
     that produce it, which the harness fills in from the candidate chosen; ``ways`` holds
-    the parameters of every way that gives it, any of which, given by hand, is this state."""
+    the parameters of every way that gives it, any of which, given by hand, is this state;
+    ``provenance``, ``protocol`` and ``started_from`` say where it came from."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -173,6 +174,13 @@ class Candidate(BaseModel):
     obtained_by: tuple[str, ...] = ()
     realised_by: dict[str, Any] = Field(default_factory=dict)
     ways: tuple[dict[str, Any], ...] = ()
+    #: where the state came from: ``reference_drawing``, ``supplied_state``,
+    #: ``method_generated``, one per way that gives it
+    provenance: tuple[str, ...] = ()
+    #: the named method that generated it, when one did
+    protocol: str | None = None
+    #: the graph that method started from: ``compound_record`` or ``reference_drawing``
+    started_from: str | None = None
 
 
 class ModelingChoice(BaseModel):

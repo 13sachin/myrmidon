@@ -1,14 +1,14 @@
 """Ligand parameters from acpype: GAFF or GAFF2 atom types and AM1-BCC or Gasteiger
 charges, as a GROMACS molecule with its heavy atoms' position restraints.
 
-The force-field family, the protonation and the net charge are the researcher's. A
-deposited ligand carries no hydrogens, and AM1-BCC charges computed for a molecule without
-them describe a radical: hydrogens are added by Open Babel only when asked, and a ligand
-said to carry its hydrogens that has none is refused before sqm runs. The charges are read
-back from the written topology and must sum to the net charge stated. acpype writes the
-restraints of the molecule's heavy atoms, numbered within it; they are checked against the
-molecule's atoms, and their force constant set when another is asked (acpype has no flag
-for it)."""
+The force-field family, the state and the net charge are the researcher's. The molecule
+handed to acpype is one RDKit molecule built from the source of its state (the dictionary's
+drawing, a compound record, a SMILES, Dimorphite-DL at a pH, or a bonded file), laid on the
+deposited atoms and written as a bonded .mol2 (``engines.structure.protonation``): acpype
+never guesses a bond. The written topology is held to that molecule (one piece, its elements,
+heavy bonds and hydrogens), its charges must sum to the net charge stated, and its heavy-atom
+restraints are checked against its atoms, their force constant set when another is asked
+(acpype has no flag for it)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm
 from myrmidon.core.lineage import choice_met
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.engines.file_origin import sidecar_path
@@ -34,7 +34,7 @@ from myrmidon.engines.gromacs.itp import (
 )
 from myrmidon.engines.inputs import require_input, resolve_in_ws
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
+from myrmidon.engines.structure.prepare import parse_pdb_atoms
 from myrmidon.engines.structure.protonation import (
     ATOMIC_NUMBER,
     _complete_pdb,
@@ -42,8 +42,12 @@ from myrmidon.engines.structure.protonation import (
     _stated_elements,
     atoms_differ,
     hydrogen_count,
-    nuclear_charge,
-    open_babel_hydrogens,
+    ph_states,
+    read_bonded,
+    state_mol,
+    with_hydrogens,
+    with_names,
+    write_bonded,
 )
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.execution.placement import place
@@ -61,9 +65,6 @@ def _charge_label(method: str, keywords: str | None) -> str:
 
 #: what acpype writes when a run fails without a non-zero exit
 _ACPYPE_ERROR = re.compile(r"^\s*(?:ERROR|Error)\b.*$", re.MULTILINE)
-
-#: Open Babel's error: a header naming the routine, then the error's own line
-_OBABEL_ERROR = re.compile(r"\*\*\* Open Babel Error.*\n\s*(.+)")
 
 
 def residue_name(path: Path) -> str | None:
@@ -130,15 +131,6 @@ def dictionary_electrons(counts: dict[str, int], reference_charge: int) -> int |
     return sum(ATOMIC_NUMBER[el] * n for el, n in counts.items()) - reference_charge
 
 
-def closed_shell(h: int, z: int, net_charge: int) -> str:
-    """Which net charges leave a molecule of nuclear charge ``z`` closed-shell, as said of
-    the stated one."""
-    if (z - net_charge) % 2 == 0:
-        return f"with these {h} hydrogens net charge {net_charge} is a closed shell"
-    return (f"with these {h} hydrogens net charge {net_charge} leaves an odd number of "
-            f"electrons; a closed shell has net charge {net_charge - 1} or {net_charge + 1}")
-
-
 def _selection_record(source: Path, key: str) -> Reading[dict]:
     """One selection metadata section, with unread data separate from absent metadata."""
     path = sidecar_path(source.parent, source.name)
@@ -151,7 +143,8 @@ def _selection_record(source: Path, key: str) -> Reading[dict]:
         data = json.loads(text)
         if not isinstance(data, dict):
             raise ValueError("selection metadata must be an object")
-        found = data.get(key, {})
+        found = data.get(key)
+        found = {} if found is None else found
         if not isinstance(found, dict):
             raise ValueError(f"{key} must be an object")
         read.value = found
@@ -208,9 +201,9 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
         return [*reading.findings(str(sidecar_path(source.parent, source.name))), Precondition(
             id="LIGAND_DICTIONARY_ABSENT",
             message=f"{params.structure} has no dictionary entry with its atoms beside it",
-            suggestion="take another of the states computed for it (state); or give its "
-            "own hydrogens ('add_by_valence' or 'add_at_ph') and net_charge without state, "
-            "with by and said", needs=["state", "hydrogens"])]
+            suggestion="take another of the states computed for it (state); or give the "
+            "state's source without state ('from_record', 'from_smiles' with its SMILES, or "
+            "'add_at_ph') and its net_charge, with by and said", needs=["state", "hydrogens"])]
     reference = int(entry["reference_charge"])
     if params.net_charge != reference:
         return [Precondition(
@@ -218,7 +211,7 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
             message=f"from_dictionary gives the dictionary's reference form, at net charge "
             f"{reference}; net charge {params.net_charge} is another form",
             suggestion=f"set net_charge to {reference} for the reference form, or hydrogens "
-            "'add_by_valence' or 'add_at_ph' with the charge of the form meant",
+            "'from_record', 'from_smiles' or 'add_at_ph' with the charge of the state meant",
             needs=["net_charge", "hydrogens"])]
     atoms, _, _ = _complete_pdb(source.read_text(errors="replace"), str(source))
     extra, missing = atoms_differ(atoms, entry)
@@ -228,7 +221,7 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
             message=f"the deposit's heavy atoms {', '.join(extra) or 'none'} are not the "
             f"dictionary's, and its {', '.join(missing) or 'none'} are not deposited",
             suggestion="complete or rename the molecule's atoms as the dictionary names them, "
-            "or hydrogens 'add_by_valence' or 'add_at_ph'", needs=["structure", "hydrogens"])]
+            "or give a bonded .sdf or .mol2 of it ('present')", needs=["structure", "hydrogens"])]
     return []
 
 
@@ -236,18 +229,20 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
 _IDENTITY_CHECKS = ("elements", "heavy_bonds", "hydrogens")
 
 
-def dictionary_graph(entry: dict) -> dict | None:
-    """The molecule a dictionary entry draws, as a written topology is held to it: its heavy
-    atoms by name with their elements and its heavy-heavy bonds. It states no hydrogens per
-    atom: which hydrogens a ligand carries is its state, not its identity. None for an entry
-    without atoms."""
-    heavy = {a[0].upper(): a[1].upper() for a in entry.get("atoms") or []
-             if a[1] not in ("H", "D")}
-    if not heavy:
-        return None
-    return {"atoms": heavy, "hydrogens": None,
-            "bonds": [[x.upper(), y.upper()] for x, y, _ in entry.get("bonds") or []
-                      if x.upper() in heavy and y.upper() in heavy]}
+def bonded_graph(mol) -> dict:
+    """The molecule handed to acpype, as a written topology is held to it
+    (``topology_identity``): its heavy atoms by name with their elements, its heavy-heavy
+    bonds, and the hydrogens on each heavy atom."""
+    from myrmidon.engines.structure.protonation import atom_name
+
+    heavy = {atom_name(a).upper(): a.GetSymbol().upper() for a in mol.GetAtoms()
+             if a.GetAtomicNum() > 1}
+    return {"atoms": heavy,
+            "bonds": [[atom_name(b.GetBeginAtom()).upper(), atom_name(b.GetEndAtom()).upper()]
+                      for b in mol.GetBonds() if b.GetBeginAtom().GetAtomicNum() > 1
+                      and b.GetEndAtom().GetAtomicNum() > 1],
+            "hydrogens": {atom_name(a).upper(): a.GetTotalNumHs(includeNeighbors=True)
+                          for a in mol.GetAtoms() if a.GetAtomicNum() > 1}}
 
 
 def topology_identity(text: str, oracle: dict | None, why: str = "") -> list[Finding]:
@@ -350,124 +345,36 @@ def _identity_against(index: dict[str, int], element: dict[int, str],
     return found
 
 
-def _kabsch(moving, fixed):
-    """(rotation, translation) taking the points ``moving`` onto ``fixed``, least squares."""
-    import numpy as np
-
-    mc, fc = moving.mean(axis=0), fixed.mean(axis=0)
-    u, _, vt = np.linalg.svd((moving - mc).T @ (fixed - fc))
-    d = np.sign(np.linalg.det(vt.T @ u.T))
-    rot = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
-    return rot, fc - rot @ mc
-
-
-def with_dictionary_hydrogens(text: str, entry: dict, *, source: str = "PDB structure") -> str:
-    """A deposited molecule's heavy atoms, unmoved, and the dictionary's hydrogens: each turned
-    as the superposition of the entry's ideal coordinates of its parent atom and the parent's
-    heavy neighbours (and theirs, until three points) onto the deposited ones turns them, at
-    the dictionary's distance from its deposited parent."""
-    import numpy as np
-
-    atoms, _, _ = _complete_pdb(text, source)
-    heavy = [a for a in atoms if a.element not in ("H", "D")]
-    where = {a.name.strip(): np.array(a.xyz) for a in heavy}
-    ideal = {a[0]: np.array(a[3:6], dtype=float) for a in entry["atoms"]}
-    element = {a[0]: a[1] for a in entry["atoms"]}
-    bonded: dict[str, set[str]] = {}
-    for x, y, _ in entry["bonds"]:
-        bonded.setdefault(x, set()).add(y)
-        bonded.setdefault(y, set()).add(x)
-    lines = [a.model_copy(update={"serial": i}).line for i, a in enumerate(heavy, start=1)]
-    first = heavy[0]
-    for name in (n for n in ideal if element[n] in ("H", "D")):
-        parent = next(n for n in bonded.get(name, ()) if n in where)
-        points = [parent, *sorted(n for n in bonded[parent] if n in where)]
-        for n in list(points[1:]):
-            if len(points) >= 3:
-                break
-            points += sorted(m for m in bonded[n] if m in where and m not in points)
-        if len(points) < 3:
-            points = sorted(where)
-        rot, _ = _kabsch(np.array([ideal[n] for n in points]),
-                         np.array([where[n] for n in points]))
-        # turned as the neighbourhood is, and held to its parent at the dictionary's length
-        xyz = tuple(float(v) for v in rot @ (ideal[name] - ideal[parent]) + where[parent])
-        lines.append(pdb_atom_line(len(lines) + 1, name, first.resname, first.chain,
-                                   first.resseq, first.icode, xyz, "H", record="HETATM"))
-    return "\n".join([*lines, "END"]) + "\n"
-
-
-def shifted_hydrogens(entry: dict, net_charge: int) -> int | None:
-    """The hydrogens of the dictionary's molecule at ``net_charge``: its formula's, shifted by
-    one per unit the charge differs from the reference charge. Only a reference charge that
-    is all protonation (``knowledge.databases.reference_charge_is_protons``) differs from
-    another by protons; for any other, and for an entry stating no formula or reference
-    charge, None (the stated charge itself is the reference charge's form: its formula's)."""
-    from myrmidon.knowledge.databases import formula_counts, reference_charge_is_protons
-
-    counts = formula_counts(entry.get("formula") or "")
-    if not counts or entry.get("reference_charge") is None:
-        return None
-    reference = int(entry["reference_charge"])
-    if net_charge != reference and not reference_charge_is_protons(entry):
-        return None
-    return counts.get("H", 0) + net_charge - reference
-
-
-def formula_finding(ctx: ToolContext, source: Path, structure: Path,
-                    net_charge: int) -> Finding | None:
-    """The molecule about to be parametrised beside its residue code's dictionary form, when
-    its selection wrote one beside it: two facts, the dictionary's formula and hydrogens at
-    its reference charge and the structure's heavy atoms and hydrogens at the stated charge,
-    and the hydrogens expected at the stated charge where the reference form's charge is
-    protons (``shifted_hydrogens``). A difference is a fact for the researcher, not a
-    refusal: which form the molecule takes in this system the difference does not
-    establish. None when they agree or there is nothing to compare with."""
-    from myrmidon.knowledge.databases import formula_counts
+def formula_finding(source: Path, mol, net_charge: int) -> Finding | None:
+    """The molecule about to be parametrised beside its residue code's dictionary drawing,
+    when its selection wrote one beside it: the state's own formula at its net charge and
+    the dictionary's at its reference charge, two facts. A difference is a fact for the
+    researcher, not a refusal: which state the molecule takes in this system the dictionary
+    does not establish. None when they agree or there is nothing to compare with."""
+    from myrmidon.knowledge.databases import formula_counts, hill_formula
 
     reading = dictionary_entry(source)
     if reading.unread:
         return reading.findings(str(sidecar_path(source.parent, source.name)))[0]
     ccd = reading.value
     counts = formula_counts(ccd.get("formula") or "")
-    if not counts or structure.suffix.lower() != ".pdb" or ccd.get("reference_charge") is None:
+    if not counts or ccd.get("reference_charge") is None:
         return None
-    atoms, _, _ = _complete_pdb(structure.read_text(errors="replace"), str(structure))
-    h = sum(a.element in ("H", "D") for a in atoms)
-    heavy = len(atoms) - h
+    mine: dict[str, int] = {}
+    for a in mol.GetAtoms():
+        mine[a.GetSymbol().upper()] = mine.get(a.GetSymbol().upper(), 0) + 1
     reference = int(ccd["reference_charge"])
-    want_h = shifted_hydrogens(ccd, net_charge)
-    want_heavy = sum(n for el, n in counts.items() if el not in ("H", "D"))
-    if (h, heavy) == (want_h, want_heavy):
+    if (mine, net_charge) == (counts, reference):
         return None
-    said = []
-    if heavy != want_heavy:
-        said.append(f"the structure holds {heavy} heavy atoms and the dictionary's molecule "
-                    f"{want_heavy}: atoms the deposit does not resolve, or another molecule")
-    if want_h is None:
-        said.append(f"the dictionary's reference charge {reference} is not all protonation "
-                    "(or its atoms' charges are not stated), so the hydrogens of its form at "
-                    f"net charge {net_charge} are not derived from it")
-    entry = dictionary_electrons(counts, reference)
-    if entry is not None and entry % 2:
-        said.append(f"the dictionary's formula at its reference charge {reference} counts "
-                    f"{entry} electrons, an odd number: it states no closed-shell form")
-    z = nuclear_charge(structure)
-    if z is not None:
-        said.append(closed_shell(h, z, net_charge))
-    said += _states_said(ctx, source)
     source_url = (ccd.get("source") or {}).get("url")
     return Finding(
         id="LIGAND_FORMULA_DIFFERS_FROM_CCD",
-        message=f"the structure: {heavy} heavy atoms and {h} hydrogens at net charge "
-        f"{net_charge}; the dictionary's {ccd['formula']}: {want_heavy} heavy atoms and "
-        f"{counts.get('H', 0)} hydrogens at its reference charge {reference}"
-        + (f", {want_h} hydrogens at net charge {net_charge}"
-           if want_h is not None and net_charge != reference else ""),
-        means="; ".join(said) or None, sources=[source_url] if source_url else [],
-        suggestion="hydrogens 'from_dictionary' gives the dictionary's reference form at its "
-        "reference charge, when that form is the one meant; else state the charge and the "
-        "hydrogens of the form meant")
+        message=f"the molecule parametrised: {hill_formula(mine)} at net charge {net_charge}; "
+        f"the dictionary draws {ccd['formula']} at its reference charge {reference}",
+        means="the dictionary's drawing is one form of the compound, not its state in "
+        "this system", sources=[source_url] if source_url else [],
+        details={"formula": hill_formula(mine), "net_charge": net_charge,
+                 "dictionary_formula": ccd["formula"], "reference_charge": reference})
 
 
 def _states_said(ctx: ToolContext, source: Path) -> list[str]:
@@ -479,8 +386,9 @@ def _states_said(ctx: ToolContext, source: Path) -> list[str]:
 
 
 def ligand_findings(ctx: ToolContext, params) -> list:
-    """What stops a ligand's parametrisation before anything runs: no structure, a structure
-    said to carry hydrogens that has none, an element GAFF has no type for."""
+    """What stops a ligand's parametrisation before anything runs: no structure, an
+    unreadable one, an element GAFF has no type for, a dictionary form the dictionary does
+    not give."""
     structure, missing = require_input(ctx, "structure", params.structure)
     if missing:
         return [missing]
@@ -500,22 +408,8 @@ def ligand_findings(ctx: ToolContext, params) -> list:
             suggestion="bring the component's parameters built outside (its structure, .itp "
             "and restraints) as one of system_build's ligands",
             needs=["structure"])]
-    if params.hydrogens == "present" and hydrogen_count(structure) == 0:
-        return [Precondition(
-            id="LIGAND_HYDROGENS_ABSENT",
-            message=f"{params.structure} carries no hydrogens, and charges computed for it "
-            "would be a radical's",
-            suggestion="state the protonation: hydrogens 'add_by_valence', 'add_at_ph' or "
-            "'from_dictionary', or give a structure that carries them",
-            needs=["hydrogens"])]
     found = dictionary_findings(structure, params)
-    unchecked = []
-    if hydrogen_count(structure) is None:
-        unchecked.append("hydrogens_present")
-    if _stated_elements(structure) is None:
-        unchecked.append("elements_supported")
-    if nuclear_charge(structure) is None:
-        unchecked.append("electron_parity")
+    unchecked = ["elements_supported"] if _stated_elements(structure) is None else []
     if unchecked:
         found.append(Finding(
             id="LIGAND_CHECKS_NOT_RUN",
@@ -540,6 +434,111 @@ def ligand_findings(ctx: ToolContext, params) -> list:
     return found
 
 
+def _underspecified(message: str, **details) -> Refused:
+    return Refused([Precondition(
+        id="LIGAND_STATE_UNDERSPECIFIED", message=message,
+        suggestion="name one of the states computed for it (state); or give the state as a "
+        "SMILES of this molecule (hydrogens 'from_smiles'); or give a bonded .sdf or .mol2 "
+        "('present' with its hydrogens, 'add_by_valence' filled as drawn)",
+        needs=["state", "hydrogens", "smiles", "structure"], details=details)])
+
+
+def state_of(params, given: Path, source: Path, entry: dict):
+    """The molecule a parametrisation hands acpype: every atom named, its hydrogens as atoms,
+    at its coordinates, built from the source of its state (``params.hydrogens``): the
+    dictionary's drawing, the compound record beside the structure, the researcher's SMILES
+    or Dimorphite-DL's one state at ``params.ph``, each laid on the deposited heavy atoms; or
+    a bonded .sdf/.mol2 as given ('present') or filled as drawn ('add_by_valence'). Refused
+    (``Refused``) when the source states no state, the pH gives several, or the state's
+    charge is not ``params.net_charge``. No step changes a charge, a hydrogen or a bond
+    order of the graph it was given."""
+    from rdkit import Chem
+
+    from myrmidon.knowledge.databases import ccd_rdkit_mol
+
+    mode = params.hydrogens
+    if mode in ("present", "add_by_valence"):
+        if given.suffix.lower() == ".pdb":
+            raise _underspecified(f"'{mode}' on a .pdb: the file states no bond orders or "
+                                  "charges, so the molecule's state is not in it")
+        try:
+            drawn = read_bonded(given)
+        except ValueError as exc:
+            raise Refused([Precondition(id="LIGAND_STRUCTURE_UNREAD", message=str(exc),
+                                        needs=["structure"])]) from exc
+        if mode == "present" and not any(a.GetAtomicNum() == 1 for a in drawn.GetAtoms()):
+            raise Refused([Precondition(
+                id="LIGAND_HYDROGENS_ABSENT",
+                message=f"{params.structure} carries no hydrogens, and charges computed for "
+                "it would be a radical's", suggestion="'add_by_valence' fills them as drawn",
+                needs=["hydrogens"])])
+        mol = with_names(drawn if mode == "present" else with_hydrogens(drawn),
+                         params.name or "LIG")
+    elif mode == "from_dictionary":
+        graph = ccd_rdkit_mol(entry)
+        if graph.value is None:
+            raise _underspecified("the dictionary's molecule cannot be read: "
+                                  + "; ".join(u.reason for u in graph.unread))
+        mol = with_hydrogens(state_mol(graph.value, given, entry))
+    elif mode in ("from_record", "from_smiles"):
+        smiles = (params.smiles if mode == "from_smiles" else
+                  _selection_record(source, "compound_record").value.get("smiles"))
+        graph = Chem.MolFromSmiles(smiles) if smiles else None
+        if graph is None:
+            raise _underspecified("no compound record beside the structure" if not smiles
+                                  else f"RDKit cannot read the SMILES {smiles}")
+        mol = with_hydrogens(state_mol(graph, given, entry))
+    else:
+        mol = with_hydrogens(_one_ph_state(given, source, entry, params.ph))
+    if Chem.GetFormalCharge(mol) != params.net_charge:
+        raise Refused([Precondition(
+            id="LIGAND_CHARGE_NOT_THE_STATES",
+            message=f"the state '{mode}' gives is at net charge "
+            f"{Chem.GetFormalCharge(mol)}, not {params.net_charge}",
+            suggestion=f"set net_charge to {Chem.GetFormalCharge(mol)} for this state, or "
+            "give the state meant", needs=["net_charge", "hydrogens", "smiles"],
+            details={"charge": Chem.GetFormalCharge(mol)})])
+    return mol
+
+
+def _one_ph_state(given: Path, source: Path, entry: dict, ph: float):
+    """Dimorphite-DL's state at ``ph``, started from the compound record's graph laid on the
+    deposit where it lays there, else from the dictionary's; refused when it gives none or
+    several (``LIGAND_PH_STATES_SEVERAL``, each with its SMILES for 'from_smiles')."""
+    from rdkit import Chem
+
+    from myrmidon.knowledge.databases import ccd_rdkit_mol
+
+    starts = [Chem.MolFromSmiles(s) for s in
+              [_selection_record(source, "compound_record").value.get("smiles")] if s]
+    if (drawn := ccd_rdkit_mol(entry).value) is not None:
+        starts.append(drawn)
+    start = None
+    for graph in starts:
+        try:
+            start = state_mol(graph, given, entry)
+            break
+        except Refused:
+            # No data lost: the next graph is tried, and none laid is refused below
+            continue
+    if start is None:
+        raise _underspecified("no state of the molecule lies on the deposit for Dimorphite-DL "
+                              "to start from")
+    states = ph_states(start, ph)
+    if len(states.value) == 1:
+        return states.value[0]
+    if not states.value:
+        raise _underspecified(f"Dimorphite-DL gives no state at pH {ph:g} that lies on the "
+                              "deposit: " + "; ".join(u.reason for u in states.unread))
+    smiles = [Chem.MolToSmiles(m) for m in states.value]
+    raise Refused([Precondition(
+        id="LIGAND_PH_STATES_SEVERAL",
+        message=f"at pH {ph:g} Dimorphite-DL gives {len(smiles)} states (a group's pKa is "
+        "near this pH): " + "; ".join(smiles),
+        suggestion="name the one meant: hydrogens 'from_smiles' with its SMILES",
+        needs=["hydrogens", "smiles"], details={"smiles": smiles})])
+
+
 def parametrize_ligand(ctx: ToolContext, params):
     """acpype on one molecule: its .gro, .itp, topology and heavy-atom restraints, with the
     charge calculation in the session when it fits there; else the job (a ``StageJob``) its
@@ -557,37 +556,28 @@ def parametrize_ligand(ctx: ToolContext, params):
     envelope = ctx.config.session
     env, timeout = _session_env(ctx, info), envelope.max_minutes * 60
 
-    structure, added = given, None
     entry_reading = dictionary_entry(source)
     entry = entry_reading.value
-    deposited = given.read_text(errors="replace")
-    if params.hydrogens == "from_dictionary":
-        structure = run / f"{name}_h.pdb"
-        structure.write_text(with_dictionary_hydrogens(deposited, entry, source=str(given)))
-        added = (hydrogen_count(structure) or 0) - (hydrogen_count(given) or 0)
-    elif params.hydrogens != "present":
-        structure = run / f"{name}_h{source.suffix.lower()}"
-        proc, argv, *_ = open_babel_hydrogens(ctx, given, entry, structure, params.ph,
-                                              env, timeout)
-        if proc.returncode != 0 or not structure.is_file():
-            said = _OBABEL_ERROR.search(proc.stderr + proc.stdout)
-            return failed("OBABEL_HYDROGENS_FAILED",
-                          said.group(1).strip() if said else f"exit {proc.returncode}",
-                          summary=f"Open Babel could not add hydrogens to "
-                          f"{params.structure} (exit {proc.returncode})", molecule=name,
-                          command=argv, log_tail=tail(proc.stderr + proc.stdout),
-                          findings=entry_reading.findings(
-                              str(sidecar_path(source.parent, source.name))))
-        before, after = hydrogen_count(given), hydrogen_count(structure)
-        added = after - before if before is not None and after is not None else None
+    try:
+        mol = state_of(params, given, source, entry)
+    except Refused as exc:
+        # No data lost: the refusal's findings are the observation's
+        return refused([*exc.findings, *entry_reading.findings(
+            str(sidecar_path(source.parent, source.name)))], molecule=name,
+            summary=f"{name}: {exc.findings[0].message}")
+    structure = run / f"{name}_h.mol2"
+    why = write_bonded(ctx, mol, structure, env, timeout)
+    if why is not None:
+        return failed("LIGAND_BONDED_FILE_UNWRITTEN", why,
+                      summary=f"the bonded file acpype reads could not be written for {name}: "
+                      f"{why}", molecule=name)
+    h = sum(a.GetAtomicNum() == 1 for a in mol.GetAtoms())
+    added = h - (hydrogen_count(given) or 0) if params.hydrogens != "present" else 0
 
-    differs = [f for f in [formula_finding(ctx, source, structure, params.net_charge)] if f]
-    z = nuclear_charge(structure)
-    electrons = z - params.net_charge if z is not None else None
+    differs = [f for f in [formula_finding(source, mol, params.net_charge)] if f]
+    electrons = sum(a.GetAtomicNum() for a in mol.GetAtoms()) - params.net_charge
     unpaired = params.multiplicity - 1
-    if params.charge_method == "bcc" and electrons is not None and (
-            electrons < unpaired or (electrons - unpaired) % 2):
-        h = hydrogen_count(structure)
+    if params.charge_method == "bcc" and (electrons < unpaired or (electrons - unpaired) % 2):
         choice = stated_choice(ctx, source)
         return refused(
             [Precondition(
@@ -602,8 +592,7 @@ def parametrize_ligand(ctx: ToolContext, params):
                 needs=["net_charge", "hydrogens", "multiplicity"],
                 details={"hydrogens": h, "states": [
                     c.key for c in (choice.candidates if choice else ())]}), *differs],
-            molecule=name, hydrogens=h, hydrogens_added=added,
-            electrons=z - params.net_charge,
+            molecule=name, hydrogens=h, hydrogens_added=added, electrons=electrons,
             summary=f"{name} with {h} hydrogens and net charge {params.net_charge} has "
             f"{electrons} electrons: incompatible with multiplicity {params.multiplicity}")
 
@@ -617,9 +606,9 @@ def parametrize_ligand(ctx: ToolContext, params):
              "multiplicity": params.multiplicity, "charge_keywords": params.charge_keywords,
              "net_charge": params.net_charge, "charge_method": params.charge_method,
              "atom_types": params.atom_types, "restraint_fc": params.restraint_fc,
-             "hydrogens": params.hydrogens, "ph": params.ph, "hydrogens_added": added,
+             "hydrogens": params.hydrogens, "ph": params.ph, "smiles": params.smiles,
+             "hydrogens_added": added,
              "differs": [f.model_dump() for f in differs],
-             "oracle": dictionary_graph(entry),
              "basis": params.basis.model_dump() if params.basis else None}
     resources = params.resources()
     placement = place(resources, envelope)
@@ -696,8 +685,8 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     """What acpype wrote for a molecule, checked: its charges sum to the net charge stated,
     its coordinates are its topology's atoms, sqm completed, its restraints are its heavy
     atoms, and its bonds hold it in one piece and are the molecule's (``topology_identity``
-    against ``facts["oracle"]``); the files the study builds on, at the top of the ligand's
-    directory."""
+    against the bonded ``<name>_h.sdf`` beside the ``.mol2`` acpype read); the files the
+    study builds on, at the top of the ligand's directory."""
     name, method_key = facts["molecule"], facts["charge_method"]
     differs = [Finding.read(f) for f in facts.get("differs", [])]
     added = facts.get("hydrogens_added")
@@ -775,9 +764,13 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             suggestion="the parametrisation's own files disagree: bring the molecule's "
             "parameters built outside as one of system_build's ligands, or another "
             "structure of it", needs=["structure"]))
-    identity = topology_identity(text, facts.get("oracle"),
-                                 "" if facts.get("oracle") else
-                                 "no dictionary entry with atoms beside the structure")
+    bonded = run / f"{name}_h.sdf"
+    try:
+        oracle, why = bonded_graph(read_bonded(bonded)), ""
+    except (OSError, ValueError) as exc:
+        # No data lost: the gate says which checks did not run, and why
+        oracle, why = None, f"the bonded file handed to acpype is not read: {exc}"
+    identity = topology_identity(text, oracle, why)
     findings += [f for f in identity if f.severity == "block"]
     differs += [f for f in identity if f.severity != "block"]
     if findings:
@@ -794,11 +787,12 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     root = ctx.workspace.root
     ph = facts.get("ph")
     hydro = {"present": "hydrogens as given",
-             "add_by_valence": f"{added} hydrogens added by valence with Open Babel",
-             "add_at_ph": f"{added} hydrogens added for pH {ph:g} with Open Babel"
+             "add_by_valence": f"{added} hydrogens filling the drawn valences",
+             "add_at_ph": f"{added} hydrogens of Dimorphite-DL's state at pH {ph:g}"
              if ph is not None else "",
-             "from_dictionary": f"{added} hydrogens of the dictionary's reference form"
-             }[facts["hydrogens"]]
+             "from_dictionary": f"{added} hydrogens of the dictionary's drawing",
+             "from_record": f"{added} hydrogens of the compound as PubChem registers it",
+             "from_smiles": f"{added} hydrogens of the SMILES given"}[facts["hydrogens"]]
     return Observation(
         ok=True,
         summary=f"{name} parametrised: {facts['atom_types'].upper()} atom types, {method} "

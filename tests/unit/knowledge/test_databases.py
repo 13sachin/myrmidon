@@ -2,12 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.knowledge.databases import (
-    atom_charges_account,
-    candidate_states,
-    ccd_table,
-    reference_charge_is_protons,
-)
+from myrmidon.knowledge.databases import candidate_states, ccd_table
 
 #: the dictionary's ibuprofen (ccd/README.md)
 IBP = (Path(__file__).parents[2] / "fixtures" / "ccd" / "IBP.cif").read_text()
@@ -28,100 +23,43 @@ def test_an_unstated_bond_order_stays_unknown():
     assert table["bonds"][0][2] is None
 
 
-def test_an_entry_whose_atom_charges_miss_its_reference_charge_says_so():
-    assert atom_charges_account({**ccd_table(IBP), "reference_charge": 1}) == "no"
-
-
-#: three and two deposited heavy atoms, by name
-CCN = {"C1": "C", "C2": "C", "N1": "N"}
+#: methylamine's deposited heavy atoms, and its states laid on them
 CN = {"C1": "C", "N1": "N"}
+NEUTRAL = {"hydrogens": 5, "charge": 0, "attached": {"C1": 3, "N1": 2}, "smiles": "CN"}
+CATION = {"hydrogens": 6, "charge": 1, "attached": {"C1": 3, "N1": 3}, "smiles": "C[NH3+]"}
 
-# (the reference form, the filled valences, the deposited heavy atoms, the keys of the
-# states): one proton more at +1; agreeing; two hydrogens more at charge 0; the filled form
-# not computed; a deposit missing a heavy atom of the dictionary's molecule
+# (the forms laid on the deposit, each candidate's key, provenance and the parameters that
+# realise it, whether the pH model's states are complete): the record neutral, the drawing
+# and the pH model's one state cationic; no record and two states at the pH, each given by
+# its SMILES; the pH model unread
 FORMS = [
-    ({"formula": "C2 H8 N", "hydrogens": 8, "reference_charge": 1},
-     {"hydrogens": 7, "charge": 0}, CCN, ["C2H8N charge +1", "C2H7N charge 0"]),
-    ({"formula": "C2 H7 N", "hydrogens": 7, "reference_charge": 0},
-     {"hydrogens": 7, "charge": 0}, CCN, ["C2H7N charge 0"]),
-    ({"formula": "C2 H9 N", "hydrogens": 9, "reference_charge": 0},
-     {"hydrogens": 7, "charge": 0}, CCN, ["C2H9N charge 0", "C2H7N charge 0"]),
-    ({"formula": "C2 H8 N", "hydrogens": 8, "reference_charge": 1}, None, CCN,
-     ["C2H8N charge +1"]),
-    ({"formula": "C2 H8 N", "hydrogens": 8, "reference_charge": 1},
-     {"hydrogens": 5, "charge": 0}, CN, ["CH5N charge 0"]),
+    ({"from_record": {**NEUTRAL, "cid": 6329}, "from_dictionary": CATION,
+      "add_at_ph": {"ph": 7.4, "started_from": "compound_record", "unread": [],
+                    "states": [{**CATION, "started_from": "compound_record"}]}},
+     [("CH5N charge 0", ("supplied_state",), {"hydrogens": "from_record", "net_charge": 0}),
+      ("CH6N charge +1, H on N1", ("reference_drawing", "method_generated"),
+       {"hydrogens": "add_at_ph", "net_charge": 1, "ph": 7.4})], True),
+    ({"from_record": {"reason": "no compound record"}, "from_dictionary": CATION,
+      "add_at_ph": {"ph": 7.4, "started_from": "reference_drawing", "unread": [],
+                    "states": [{**NEUTRAL, "started_from": "reference_drawing"},
+                               {**CATION, "started_from": "reference_drawing"}]}},
+     [("CH6N charge +1", ("reference_drawing", "method_generated"),
+       {"hydrogens": "from_smiles", "smiles": "C[NH3+]", "net_charge": 1}),
+      ("CH5N charge 0, H off N1", ("method_generated",),
+       {"hydrogens": "from_smiles", "smiles": "CN", "net_charge": 0})], True),
+    ({"from_record": {**NEUTRAL, "cid": 6329}, "from_dictionary": {"reason": "no entry"},
+      "add_at_ph": {"ph": 7.4, "states": [], "unread": ["the state lies on no atoms"]}},
+     [("CH5N charge 0", ("supplied_state",), {"hydrogens": "from_record", "net_charge": 0})],
+     False),
 ]
 
 
-@pytest.mark.parametrize("reference,valence,heavy,keys", FORMS)
-def test_the_states_of_a_molecule_are_its_distinct_formulas_and_charges(reference, valence,
-                                                                         heavy, keys):
-    assert [c.key for c in candidate_states(heavy, reference, valence)["candidates"]] == keys
-
-
-def _entry(charges: dict, bonds: list, reference: int) -> dict:
-    """An entry of the atoms its bonds name, each atom's element the first letter of its
-    name, the charges given."""
-    names = sorted({n for b in bonds for n in b[:2]})
-    return {"atoms": [[n, n[0], charges.get(n, 0), 0.0, 0.0, 0.0] for n in names],
-            "bonds": bonds, "reference_charge": reference}
-
-
-# (an entry, whether its reference charge is all protonation): an ammonium's N+ carrying a
-# hydrogen; a quaternary N+ carrying none; atom charges that miss the reference charge
-PROTONS = [
-    (_entry({"N1": 1}, [["C1", "N1", 1], ["N1", "H1", 1]], 1), True),
-    (_entry({"N1": 1}, [["C1", "N1", 1], ["C2", "N1", 1], ["C3", "N1", 1], ["C4", "N1", 1]],
-            1), False),
-    (_entry({}, [["C1", "N1", 1], ["N1", "H1", 1]], 1), False),
-]
-
-
-@pytest.mark.parametrize("entry,protons", PROTONS)
-def test_a_reference_charge_is_protons_only_where_protonation_sets_it(entry, protons):
-    assert reference_charge_is_protons(entry) is protons
-
-
-#: a basic group's dictionary entry stored neutral: its reference form, the form with every
-#: valence filled, and a pH model protonating it at the reference pH
-CCNN = {"C1": "C", "C2": "C", "N1": "N", "N2": "N"}
-NEUTRAL_BASE = {"formula": "C2 H6 N2", "hydrogens": 6, "reference_charge": 0}
-FILLED = {"hydrogens": 6, "charge": 0}
-PROTONATED = {"ph": 7.4, "hydrogens": 7, "charge": 1}
-
-
-def test_a_way_that_gives_another_state_is_a_candidate_of_its_own():
-    found = candidate_states(CCNN, NEUTRAL_BASE, FILLED, PROTONATED)["candidates"]
-    assert [(c.key, len(c.obtained_by)) for c in found] == [
-        ("C2H6N2 charge 0", 2), ("C2H7N2 charge +1", 1)]
-
-
-def test_a_state_holds_the_parameters_of_every_way_that_gives_it():
-    found = candidate_states(CCNN, NEUTRAL_BASE, FILLED, PROTONATED)["candidates"]
-    assert [len(c.ways) for c in found] == [2, 1]
-
-
-def test_a_state_is_realised_by_a_way_computed_on_the_file_itself():
-    found = candidate_states(CCNN, NEUTRAL_BASE, FILLED, PROTONATED)["candidates"]
-    assert [c.realised_by for c in found] == [
-        {"hydrogens": "add_by_valence", "net_charge": 0},
-        {"hydrogens": "add_at_ph", "net_charge": 1, "ph": 7.4}]
-
-
-def test_a_way_that_was_not_computed_is_said_and_gives_no_state():
-    unread = {"ph": 7.4, "hydrogens": None, "charge": None, "reason": "Open Babel failed"}
-    found = candidate_states(CCNN, NEUTRAL_BASE, FILLED, unread)
-    assert (len(found["candidates"]), len(found["not_computed"])) == (1, 1)
-
-
-def test_an_unknown_dictionary_form_is_said_and_leaves_the_choice_complete():
-    found = candidate_states(CCNN, None, FILLED, PROTONATED)
-    assert (len(found["not_computed"]), found["complete"]) == (1, True)
-
-
-def test_a_ph_form_that_was_not_computed_leaves_the_choice_incomplete():
-    unread = {"ph": 7.4, "hydrogens": None, "charge": None, "reason": "Open Babel failed"}
-    assert not candidate_states(CCNN, NEUTRAL_BASE, FILLED, unread)["complete"]
+@pytest.mark.parametrize("forms, candidates, complete", FORMS)
+def test_candidate_states_merges_equivalent_signatures_with_provenance(forms, candidates,
+                                                                       complete):
+    found = candidate_states(CN, forms)
+    assert ([(c.key, c.provenance, c.realised_by) for c in found["candidates"]],
+            found["complete"]) == (candidates, complete)
 
 
 def test_a_state_two_hydrogens_from_the_filled_form_on_one_atom_says_how_many():

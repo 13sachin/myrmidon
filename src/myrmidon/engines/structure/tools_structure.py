@@ -41,7 +41,7 @@ from myrmidon.engines.structure.prepare import (
     write_instances,
 )
 from myrmidon.knowledge.chemistry import water_names
-from myrmidon.knowledge.databases import ccd_facts
+from myrmidon.knowledge.databases import ccd_facts, compound_record
 
 _NO_GEMMI = "reading mmCIF needs gemmi (pip install 'myrmidon[structure]')"
 
@@ -76,11 +76,11 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
             return failed("CCD_COMPONENT_UNAVAILABLE", f"could not read component {code}",
                           "check the component code and dictionary availability")
         stage = ctx.workspace.stage("fetch")
-        filler = adapter_with("valence_form")
+        layer = adapter_with("state_forms")
         try:
             lig = write_component(stage, code, entry, (
-                lambda path, facts, ph=None: filler.valence_form(ctx, path, facts, ph))
-                if filler else None)
+                lambda path, facts, ph, record: layer.state_forms(ctx, path, facts, ph, record))
+                if layer else None, compound_record)
         except ValueError as exc:
             return refused([selection_finding("STRUCTURE_EXCEEDS_PDB_FORMAT", str(exc),
                                                "supply a supported structure file", ["component"])])
@@ -341,11 +341,11 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     # one file per copy, each with its dictionary facts beside it: advisory, so an offline
     # selection still succeeds, and checked against the copy's own heavy atoms
     facts = {name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
-    filler = adapter_with("valence_form")
+    layer = adapter_with("state_forms")
     ligands = write_instances(stage, instances, deposit.conect, facts, source.name, chain_ids,
-                              (lambda path, entry, ph=None: filler.valence_form(
-                                  ctx, path, entry, ph)) if filler else None,
-                              deposit_atoms=atoms, kept=kept_residues)
+                              (lambda path, entry, ph, record: layer.state_forms(
+                                  ctx, path, entry, ph, record)) if layer else None,
+                              compound_record, deposit_atoms=atoms, kept=kept_residues)
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
     advisory += _ligand_findings(ligands)

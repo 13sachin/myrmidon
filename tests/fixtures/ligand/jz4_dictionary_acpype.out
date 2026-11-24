@@ -1,0 +1,22 @@
+============================================================================
+| ACPYPE: AnteChamber PYthon Parser interfacE v. 2023.10.27 (c) 2026 AWSdS |
+============================================================================
+==> ... charge set to 0
+==> Executing Antechamber...
+==> * Antechamber OK *
+==> * Parmchk OK *
+==> Executing Tleap...
+==> * Tleap OK *
+==> Removing temporary files...
+==> Using OpenBabel v.3.2.1
+
+==> Writing GROMACS files
+
+==> Disambiguating lower and uppercase atomtypes in GMX top file, even if identical.
+
+==> Writing GMX dihedrals for GMX 4.5 and higher.
+
+==> Writing pickle file JZ4.pkl
+==> Removing temporary files...
+Total time of execution: 2s
+

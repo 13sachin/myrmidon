@@ -12,13 +12,6 @@ EXCERPT = (FIXTURES / "ligand" / "3htb_excerpt.pdb").read_text()
 LYSOZYME = (FIXTURES / "structure" / "1hel_excerpt.pdb").read_text()
 
 
-@pytest.fixture(autouse=True)
-def open_babel(engine):
-    """A selection fills each ligand copy's valences with Open Babel: answered with what it
-    made of the excerpt's JZ4, twelve hydrogens (ligand/README.md)."""
-    engine.answer("obabel", writes={"-O": FIXTURES / "ligand" / "jz4_obabel_h.pdb"})
-
-
 def _deposit(ctx, text=EXCERPT, name="3htb.pdb") -> str:
     pdb = ctx.workspace.stage("fetch") / name
     pdb.write_text(text)
@@ -209,11 +202,13 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
              'formula': 'C13 H18 O2', 'reference_charge': 0,
              'source': {'url': 'https://example.test/component.cif', 'sha256': 'abc'}}
     monkeypatch.setattr('myrmidon.engines.structure.tools_structure.ccd_facts', lambda code: entry)
-    # Isolate the writer/sidecar contract from the independent valence calculation.
+    # Isolate the writer/sidecar contract from the states laid on the component.
     from types import SimpleNamespace
     monkeypatch.setattr('myrmidon.engines.structure.tools_structure.adapter_with',
                         lambda *args, **kw:
-                        SimpleNamespace(valence_form=lambda *args: Reading(None)))
+                        SimpleNamespace(state_forms=lambda *args: Reading({})))
+    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.compound_record',
+                        lambda entry: Reading(None))
     fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'ibp'})
     assert fetched.ok
     path = ws_ctx.workspace.resolve(fetched.artifacts[0].path)
@@ -314,25 +309,43 @@ def test_a_mutation_of_a_residue_the_deposit_does_not_have_is_refused(ws_ctx):
 CCD = {"JZ4": ("2-propylphenol", "C9 H12 O"), "BME": ("BETA-MERCAPTOETHANOL", "C2 H6 O S")}
 
 
-def _dictionary(monkeypatch, entries):
+#: 2-propylphenol as PubChem registers it, and its phenolate
+PHENOL = {"CID": 69302, "MolecularFormula": "C9H12O", "Charge": 0,
+          "SMILES": "CCCC1=CC=CC=C1O", "IUPACName": "2-propylphenol"}
+PHENOLATE = {**PHENOL, "MolecularFormula": "C9H11O-", "Charge": -1,
+             "SMILES": "CCCC1=CC=CC=C1[O-]"}
+
+
+def _dictionary(monkeypatch, entries, record=None):
+    """The databases a selection asks: the dictionary's summary of each code in ``entries``,
+    JZ4's CIF (no other code's), and PubChem answering with ``record`` (not found: None)."""
     import httpx
 
     class Answer:
-        status_code = 200
-
-        def __init__(self, code):
-            name, formula, *charge = entries[code]
-            self.data = {"chem_comp": {"id": code, "name": name, "formula": formula,
-                                       "pdbx_formal_charge": charge[0] if charge else 0},
-                         "rcsb_chem_comp_descriptor": {"SMILES": "C"}}
+        def __init__(self, url):
+            code = url.rsplit("/", 1)[-1].removesuffix(".cif")
+            self.status_code = 200
+            if "pubchem" in url:
+                self.status_code = 200 if record else 404
+                self.data = {"PropertyTable": {"Properties": [record]}}
+            elif url.endswith(".cif"):
+                self.status_code = 200 if code == "JZ4" else 404
+                self.text = (FIXTURES / "ccd" / "JZ4.cif").read_text()
+            else:
+                name, formula, *charge = entries[code]
+                self.data = {"chem_comp": {"id": code, "name": name, "formula": formula,
+                                           "pdbx_formal_charge": charge[0] if charge else 0},
+                             "rcsb_chem_comp_descriptor": {"SMILES": "C"}}
 
         def raise_for_status(self):
-            return None
+            if self.status_code != 200:
+                raise httpx.HTTPStatusError("not found", request=httpx.Request("GET", "x"),
+                                            response=httpx.Response(self.status_code))
 
         def json(self):
             return self.data
 
-    monkeypatch.setattr(httpx, "get", lambda url, **kw: Answer(url.rsplit("/", 1)[-1]))
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: Answer(url))
 
 
 def test_two_ligands_are_each_written_from_their_own_copy_with_the_dictionarys_formula(
@@ -353,8 +366,6 @@ def test_a_ligand_the_deposit_resolves_in_part_is_said(ws_ctx, monkeypatch, jz4,
     assert ("STRUCTURE_LIGAND_ATOMS_MISSING" in {f.id for f in sel.findings}) is missing
 
 
-#: the dictionary's JZ4 one proton above its filled valences
-PROTONATED_JZ4 = {"JZ4": ("2-propylphenol, protonated", "C9 H13 O", 1)}
 #: a serine of the kept chain whose hydroxyl stands 2.84 A from the excerpt's JZ4 oxygen
 SERINE_BY_LIGAND = ("ATOM    999  OG  SER A  99      23.412 -23.536  -1.500  1.00 10.00"
                     "           O  \n")
@@ -366,74 +377,33 @@ def _stated(sel):
     return choice
 
 
-def test_two_ways_of_adding_hydrogens_that_give_one_state_are_one_candidate(ws_ctx):
-    """Every valence filled and the pH model give the excerpt's JZ4 twelve hydrogens at 0."""
-    (candidate,) = _stated(_select(ws_ctx, chains=["A"], ligand="JZ4")).candidates
-    assert len(candidate.obtained_by) == 2
-
-
-def test_a_ligand_of_one_possible_state_is_stated_with_one_candidate(ws_ctx):
-    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
-    choice = _stated(sel)
-    assert (choice.about, [c.key for c in choice.candidates]) == (
-        sel.artifacts[1].path, ["C9H12O charge 0"])
-
-
-def test_a_ligand_of_two_possible_states_is_stated_with_both(ws_ctx, monkeypatch):
-    _dictionary(monkeypatch, PROTONATED_JZ4)
-    choice = _stated(_select(ws_ctx, chains=["A"], ligand="JZ4"))
-    assert [c.key for c in choice.candidates] == ["C9H13O charge +1", "C9H12O charge 0"]
-
-
-#: an amidine's heavy atoms and the hydrogens on each with every valence filled, and the
-#: states a proton on either nitrogen gives
-AMIDINE = {"C1": "C", "N1": "N", "N2": "N"}
-FILLED = {"hydrogens": 4, "charge": 0, "attached": {"C1": 1, "N1": 1, "N2": 2}}
-
-
-def _states(at_ph: dict, reference: dict | None = None):
-    from myrmidon.knowledge.databases import candidate_states
-
-    return candidate_states(AMIDINE, reference, FILLED, at_ph)["candidates"]
-
-
-def test_a_candidate_is_labelled_by_its_formula_charge_and_protonated_atom():
-    cation = {"ph": 7.4, "hydrogens": 5, "charge": 1,
-              "attached": {"C1": 1, "N1": 2, "N2": 2}}
-    assert [(c.key, c.label) for c in _states(cation)] == [
-        ("CH4N2 charge 0", "neutral: CH4N2, net charge 0"),
-        ("CH5N2 charge +1, H on N1",
-         "one more hydrogen, on nitrogen N1: CH5N2, net charge +1")]
-
-
-def test_two_states_of_one_formula_and_charge_have_different_keys():
-    """A tautomer: the dictionary draws the hydrogens on the other nitrogen."""
-    drawn = {"formula": "C H4 N2", "hydrogens": 4, "reference_charge": 0,
-             "attached": {"C1": 1, "N1": 2, "N2": 1}}
-    unread = {"ph": 7.4, "hydrogens": None, "charge": None}
-    assert [c.key for c in _states(unread, drawn)] == [
-        "CH4N2 charge 0, H on N1, H off N2", "CH4N2 charge 0"]
-
-
 def test_a_selection_states_the_deposited_contacts_as_facts(ws_ctx, monkeypatch):
-    _dictionary(monkeypatch, PROTONATED_JZ4)
+    _dictionary(monkeypatch, CCD, PHENOL)
     text = EXCERPT.replace("HETATM 1366", SERINE_BY_LIGAND + "HETATM 1366", 1)
     sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=["A"], ligand="JZ4")
     (facts,) = [f.details for f in sel.findings if f.id == "LIGAND_STATE_FACTS"]
-    assert (facts["states"], [(c["ligand_atom"], c["partner"], c["kept"])
-                              for c in facts["pocket_contacts"]]) == (
-        ["C9H13O charge +1", "C9H12O charge 0"], [("OAB", "A:SER99:OG", True)])
+    assert [(c["ligand_atom"], c["partner"], c["kept"]) for c in facts["pocket_contacts"]] == [
+        ("OAB", "A:SER99:OG", True)]
 
 
-def test_a_selection_whose_two_computed_ways_gave_a_form_states_a_complete_choice(ws_ctx):
-    assert _stated(_select(ws_ctx, chains=["A"], ligand="JZ4")).complete
+@pytest.mark.parametrize("record, states, differ, cid", [
+    (PHENOL, ["C9H12O charge 0"], None, 69302),
+    (PHENOLATE, ["C9H11O charge -1", "C9H12O charge 0, H on OAB"], [["formula", "charge",
+                                                                     "state"]], 69302),
+    (None, ["C9H12O charge 0"], None, None),
+])
+def test_selection_records_compound_record_facts_and_dictionary_disagreement(
+        ws_ctx, monkeypatch, record, states, differ, cid):
+    import json
 
-
-def test_a_selection_with_no_engine_to_place_hydrogens_states_an_incomplete_choice(
-        ws_ctx, monkeypatch):
-    monkeypatch.setattr("myrmidon.engines.structure.tools_structure.adapter_with",
-                        lambda name: None)
-    assert not _stated(_select(ws_ctx, chains=["A"], ligand="JZ4")).complete
+    _dictionary(monkeypatch, CCD, record)
+    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
+    beside = ws_ctx.workspace.resolve(sel.artifacts[1].path)
+    stored = json.loads(beside.with_name(beside.name + ".myrmidon.json").read_text())
+    found = [f.details["differ"] for f in sel.findings
+             if f.id == "LIGAND_DICTIONARY_DIFFERS_FROM_COMPOUND_RECORD"]
+    assert ([c.key for c in _stated(sel).candidates], found or None,
+            (stored["compound_record"] or {}).get("cid")) == (states, differ, cid)
 
 
 def test_the_states_of_a_ligand_are_not_written_beside_its_file(ws_ctx):
@@ -452,10 +422,10 @@ def test_ligand_read_findings_reach_the_selection_result():
     lig = {"label": "A:LIG1", "heavy_atoms": 1, "ccd_heavy_atoms": 1, "hydrogens": 1,
            "state": {"deposited": {"heavy_atoms": 1, "hydrogens": 1}},
            "choice": {"candidates": (), "facts": (), "complete": False},
-           "findings": [Unread("valence_form", 1, "row", "unavailable")
+           "findings": [Unread("state_forms", 1, "row", "unavailable")
                                        .finding("ligand.pdb").model_dump(mode="json")]}
     assert [f.details["section"] for f in _ligand_findings([lig])
-            if f.id == "READER_DATA_UNREAD"] == ["valence_form"]
+            if f.id == "READER_DATA_UNREAD"] == ["state_forms"]
 
 
 def test_structure_selection_refusal_keeps_unread_metadata(ws_ctx, monkeypatch):

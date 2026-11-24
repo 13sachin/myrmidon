@@ -121,16 +121,18 @@ def _choice_texts() -> list[str]:
     from myrmidon.knowledge.databases import candidate_states
 
     heavy = {"C1": "C", "N1": "N", "N2": "N"}
-    filled = {"hydrogens": 4, "charge": 0, "attached": {"C1": 1, "N1": 1, "N2": 2}}
-    drawn = {"formula": "C H4 N2", "hydrogens": 4, "reference_charge": 0,
-             "attached": {"C1": 1, "N1": 1, "N2": 2}}
-    cation = {"ph": 7.4, "hydrogens": 5, "charge": 1, "attached": {"C1": 1, "N1": 2, "N2": 2}}
-    unread = {"ph": 7.4, "hydrogens": None, "charge": None, "reason": "the model failed"}
+    drawn = {"hydrogens": 4, "charge": 0, "attached": {"C1": 1, "N1": 1, "N2": 2}}
+    record = {**drawn, "cid": 1}
+    cation = {"hydrogens": 5, "charge": 1, "attached": {"C1": 1, "N1": 2, "N2": 2},
+              "started_from": "compound_record", "tautomer_atoms": "N1,N2"}
+    computed = {"ph": 7.4, "started_from": "compound_record", "states": [cation], "unread": []}
+    unread = {"ph": 7.4, "states": [], "unread": ["the model failed"]}
     pocket = {"cutoff_a": 3.5, "looked_for": True, "contacts": [
         {"ligand_atom": "N1", "partner": "A:ASP10:OD1", "distance_a": 2.9, "kept": False}]}
     texts = []
-    for at_ph in (cation, unread):
-        found = candidate_states(heavy, drawn, filled, at_ph)
+    for at_ph in (computed, unread):
+        found = candidate_states(heavy, {"from_dictionary": drawn, "from_record": record,
+                                         "add_at_ph": at_ph})
         choice = ModelingChoice(
             id="ligand_state:LIG", kind="ligand_state", subject="LIG", about="LIG.pdb",
             candidates=found["candidates"],
