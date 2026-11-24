@@ -46,13 +46,19 @@ from myrmidon.core.manifest import (
     spans,
     write_atomically,
 )
+from myrmidon.core.validation import Check, Finding
 from myrmidon.engines.gromacs.index import ndx_groups
-from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
+from myrmidon.engines.gromacs.itp import (
+    connectivity,
+    itp_rows,
+    molecule_components,
+    molecule_layout,
+)
 from myrmidon.engines.reading import Reading, Unread
 from myrmidon.knowledge.chemistry import element_from_mass
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/8"
+EXTRACTOR = "gromacs-manifest/9"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
 
@@ -62,6 +68,18 @@ DEFAULT_INDEX_GROUPS = frozenset({
     "System", "Protein", "Protein-H", "C-alpha", "Backbone", "MainChain", "MainChain+Cb",
     "MainChain+H", "SideChain", "SideChain-H", "Prot-Masses", "non-Protein", "Non-Protein",
     "Water", "SOL", "non-Water", "Ion", "Water_and_ions", "Other"})
+
+_TOPOLOGY_FILE = ("https://manual.gromacs.org/2021.6/reference-manual/topologies/"
+                  "topology-file-formats.html")
+#: a molecule whose [ bonds ] leave atoms apart: a ligand antechamber typed from guessed
+#: bonds runs with its methyls drifting through the box, and grompp says nothing
+MOLECULE_FRAGMENTED = Check(
+    id="TOPOLOGY_MOLECULE_FRAGMENTED", stops=True,
+    sources=("tests/fixtures/ligand/jq1_fragmented_GMX.itp", _TOPOLOGY_FILE),
+    sha256="74b08c9f3022326feaeac7c33c4f663246f708a751b6df10a2d898fc17245c39")
+CONNECTIVITY_NOT_CHECKED = Check(id="TOPOLOGY_CONNECTIVITY_NOT_CHECKED",
+                                 sources=(_TOPOLOGY_FILE,))
+CHECKS = (MOLECULE_FRAGMENTED, CONNECTIVITY_NOT_CHECKED)
 
 _INCLUDE = re.compile(r'^\s*#\s*include\s+(["<])([^">]+)[">]')
 _DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\s*(\S*)")
@@ -258,6 +276,38 @@ def _instantiated_unread(text: str) -> list[Unread]:
     if not layout:
         return read_templates(text).unread
     return read_templates(text, {mol for mol, copies, _ in layout if copies > 0}).unread
+
+
+def molecule_pieces(text: str, templates: dict[str, list[TemplateAtom]]) -> list[Finding]:
+    """Each moleculetype the system places, of more than one atom, held to be one covalent
+    piece: its bonds, constraints and settles, and each virtual site with the atoms it is
+    built from, join its atoms (``itp.connectivity``). A molecule of several pieces stops a
+    run of it; a directive of it the reading does not know is said, and the count stands."""
+    found: list[Finding] = []
+    for mol in dict.fromkeys(m for m, copies, _ in molecule_layout(text) if copies > 0):
+        atoms = templates.get(mol, [])
+        if len(atoms) < 2:
+            continue
+        pairs, unread = connectivity((s, f) for m, s, f in itp_rows(text) if m == mol)
+        if unread:
+            found.append(CONNECTIVITY_NOT_CHECKED.finding(
+                f"{mol}: {', '.join(unread)} not read for which atoms it joins; its pieces "
+                "are counted without them"))
+        pieces = molecule_components(len(atoms), pairs)
+        if len(pieces) > 1:
+            apart = [[atoms[i - 1].name for i in p] for p in pieces[1:]]
+            finding = MOLECULE_FRAGMENTED.finding(
+                f"{mol}: its {len(atoms)} atoms are {len(pieces)} pieces of "
+                f"{', '.join(str(len(p)) for p in pieces)} atoms; apart from the largest: "
+                + "; ".join(", ".join(a) for a in apart),
+                means="the pieces move as separate molecules: a molecule's bonds were lost, "
+                "or one moleculetype holds parts that are not bonded",
+                suggestion="build the molecule's topology again from its bonded structure; "
+                "parts that are not bonded go in moleculetypes of their own")
+            finding.details = {"molecule": mol, "pieces": [len(p) for p in pieces],
+                               "apart": apart}
+            found.append(finding)
+    return found
 
 
 def _restraints(text: str) -> dict[str, list[tuple[int, list[str]]]]:
@@ -703,6 +753,7 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
     made.findings += parts_read.findings(str(top))
     made.findings += structure_reading.findings(str(structure))
     made.findings += capability_reading.findings(str(top))
+    made.findings += molecule_pieces(text, templates)
     made.findings += [f"the index group {name} has another group's name and other atoms: "
                       f"{name} names the system's group" for name in shadowed]
     if unknown:

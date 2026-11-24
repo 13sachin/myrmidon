@@ -413,3 +413,23 @@ def test_unpartitioned_stage_waits_for_its_predecessors_coordinates(ws_ctx):
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "coupled"})
     assert not prepared.ok
     assert prepared.error.code == "STAGE_RUN_INPUT_LATER"
+
+
+def test_fragmented_instantiated_moleculetype_blocks_stage_prepare(ws_ctx, complex_system,
+                                                                     monkeypatch):
+    from myrmidon.analysis import selection
+    from myrmidon.core.validation import Precondition
+
+    _approved(ws_ctx, complex_system)
+    held = selection.mandate_manifest
+
+    def fragmented(ctx, mandate):
+        made = held(ctx, mandate)
+        apart = Precondition(id="TOPOLOGY_MOLECULE_FRAGMENTED", message="LIG: 2 pieces")
+        return made.model_copy(update={"findings": [*made.findings, apart]})
+
+    monkeypatch.setattr(selection, "mandate_manifest", fragmented)
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {
+        "structure": complex_system["structure"], "topology": complex_system["topology"],
+        "stage": "nvt"})
+    assert (prepared.ok, prepared.error.code) == (False, "TOPOLOGY_MOLECULE_FRAGMENTED")

@@ -139,7 +139,7 @@ def test_a_formula_that_differs_from_the_dictionary_is_a_finding_on_a_completed_
     ctx, source = ligand
     _dictionary(source, "C9 H11 O")
     made = parametrize_ligand(ctx, _params(ctx, source))
-    assert (made.ok, [f.id for f in made.findings]) == (
+    assert (made.ok, [f.id for f in made.findings if f.id != "LIGAND_GRAPH_NOT_CHECKED"]) == (
         True, ["LIGAND_FORMULA_DIFFERS_FROM_CCD"])
 
 
@@ -164,7 +164,7 @@ def test_a_structure_missing_atoms_of_the_dictionarys_molecule_is_a_finding(liga
     ctx, source = ligand
     _dictionary(source, "C10 H14 O")
     made = parametrize_ligand(ctx, _params(ctx, source))
-    assert (made.ok, [f.id for f in made.findings]) == (
+    assert (made.ok, [f.id for f in made.findings if f.id != "LIGAND_GRAPH_NOT_CHECKED"]) == (
         True, ["LIGAND_FORMULA_DIFFERS_FROM_CCD"])
 
 
@@ -681,3 +681,52 @@ def test_hydrogens_a_file_bonds_to_no_heavy_atom_are_placed_nowhere():
 
     unbonded = "\n".join(ln for ln in FILLED.splitlines() if not ln.startswith("CONECT"))
     assert attached_hydrogens(unbonded) is None
+
+
+@pytest.fixture
+def jq1_oracle():
+    """The dictionary's JQ1 as a topology is held to it, with the hydrogens on each heavy
+    atom of the neutral molecule: the dictionary's, less the one its cation draws on NAP."""
+    from myrmidon.engines.gromacs.ligand import dictionary_graph
+
+    entry = json.loads((LIGAND / "jq1_ccd.json").read_text())["ccd"]
+    element = {a[0]: a[1] for a in entry["atoms"]}
+    hydrogens = {n.upper(): 0 for n, el in element.items() if el != "H"}
+    for x, y, _ in entry["bonds"]:
+        for a, b in ((x, y), (y, x)):
+            if element[a] != "H" and element[b] == "H":
+                hydrogens[a.upper()] += 1
+    return {**dictionary_graph(entry), "hydrogens": {**hydrogens, "NAP": 0}}
+
+
+def test_fragmented_ligand_topology_is_refused_with_detached_atoms(jq1_oracle):
+    from myrmidon.engines.gromacs.ligand import topology_identity
+
+    found = topology_identity((LIGAND / "jq1_fragmented_GMX.itp").read_text(), jq1_oracle)
+    fragmented = next(f for f in found if f.id == "LIGAND_TOPOLOGY_FRAGMENTED")
+    assert (fragmented.severity, fragmented.details) == ("block", {
+        "pieces": [49, 4, 4], "detached": [["CAE", "HAE", "HAEA", "HAEB"],
+                                           ["CAF", "HAF", "HAFA", "HAFB"]]})
+
+
+@pytest.mark.parametrize("patch, refused", [
+    ({}, []),
+    ({"atoms": {"CLAH": "BR"}}, ["LIGAND_ELEMENT_ALTERED"]),
+    ({"bonds": [["CAE", "CAF"]]}, ["LIGAND_BONDS_ALTERED"]),
+    ({"hydrogens": {"CAA": 2}}, ["LIGAND_HYDROGENS_ALTERED"]),
+])
+def test_an_altered_element_heavy_bond_or_hydrogen_is_refused(jq1_oracle, patch, refused):
+    from myrmidon.engines.gromacs.ligand import topology_identity
+
+    oracle = {"atoms": {**jq1_oracle["atoms"], **patch.get("atoms", {})},
+              "bonds": [*jq1_oracle["bonds"], *patch.get("bonds", [])],
+              "hydrogens": {**jq1_oracle["hydrogens"], **patch.get("hydrogens", {})}}
+    found = topology_identity((LIGAND / "jq1_intact_GMX.itp").read_text(), oracle)
+    assert [f.id for f in found if f.severity == "block"] == refused
+
+
+def test_a_check_without_an_oracle_is_reported_and_does_not_refuse(ws_ctx):
+    made = _collected(ws_ctx)
+    assert (made.ok, [f.details["checks"] for f in made.findings
+                      if f.id == "LIGAND_GRAPH_NOT_CHECKED"]) == (
+                          True, [["elements", "heavy_bonds", "hydrogens"]])

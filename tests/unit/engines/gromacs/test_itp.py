@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.gromacs.itp import molecule_layout, molecule_of
+from myrmidon.engines.gromacs.itp import (
+    connectivity,
+    itp_rows,
+    molecule_components,
+    molecule_layout,
+    molecule_of,
+)
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
@@ -129,3 +135,39 @@ def test_conditional_bonds_are_unverified_without_preprocessing():
                              '#ifdef LINK\n1 2 1\n#else\n1 3 1\n#endif\n2 3 1\n')
     assert read.value == {'Protein': {(2, 3)}}
     assert [(u.section, u.count) for u in read.unread] == [('bonds', 2)]
+
+
+FIXTURES = Path(__file__).parents[3] / "fixtures"
+
+
+def _pieces(text: str, mol: str) -> list[int]:
+    pairs, _ = connectivity((s, f) for m, s, f in itp_rows(text) if m == mol)
+    n = sum(1 for m, s, _ in itp_rows(text) if m == mol and s == "atoms")
+    return [len(c) for c in molecule_components(n, pairs)]
+
+
+def test_molecule_components_detects_detached_methyl_fragments():
+    text = (FIXTURES / "ligand" / "jq1_fragmented_GMX.itp").read_text()
+    assert _pieces(text, "JQ1") == [49, 4, 4]
+
+
+def test_a_virtual_site_water_is_one_molecule():
+    text = ("[ moleculetype ]\nSOL 2\n[ atoms ]\n1 OW 1 SOL OW 1 0\n2 HW 1 SOL HW1 1 0.52\n"
+            "3 HW 1 SOL HW2 1 0.52\n4 MW 1 SOL MW 1 -1.04\n"
+            "[ settles ]\n1 1 0.09572 0.15139\n"
+            "[ virtual_sites3 ]\n4 1 2 3 1 0.128 0.128\n"
+            "[ exclusions ]\n1 2 3 4\n2 1 3 4\n3 1 2 4\n4 1 2 3\n")
+    assert _pieces(text, "SOL") == [4]
+
+
+def test_a_constraints_only_molecule_is_one_molecule():
+    text = ("[ moleculetype ]\nN2 1\n[ atoms ]\n1 N 1 N2 N1 1 0\n2 N 1 N2 N2 1 0\n"
+            "[ constraints ]\n1 2 1 0.11\n")
+    assert _pieces(text, "N2") == [2]
+
+
+def test_an_unrecognised_directive_is_named_as_not_checked():
+    text = ("[ moleculetype ]\nX 1\n[ atoms ]\n1 C 1 X C1 1 0\n2 C 1 X C2 1 0\n"
+            "[ bonds ]\n1 2 1\n[ thole_polarization ]\n1 2 1 2 2.6 0.001 0.001\n")
+    _, unread = connectivity((s, f) for m, s, f in itp_rows(text) if m == "X")
+    assert unread == ["thole_polarization"]

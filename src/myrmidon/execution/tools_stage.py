@@ -260,12 +260,19 @@ def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, s
     restraints hold, None when a define of the caller's own replaces them —, the topology it
     is compiled from, why the stage cannot be): the switches the manifest verified for its
     restraints, and where none holds an atom asked, a topology derived beside the stage that
-    includes rows generated for it."""
+    includes rows generated for it. A finding of the manifest that stops a run of the
+    system (a molecule of several pieces) stops the stage."""
     from myrmidon.analysis.selection import SelectionFinding, mandate_manifest, stage_restraints
     from myrmidon.engines.facts import data_dir_of
     from myrmidon.knowledge.catalog import canonical
 
     manifest = mandate_manifest(ctx, mandate)
+    stopping = [f for f in (manifest.findings if manifest is not None else [])
+                if isinstance(f, Finding) and f.severity == "block"]
+    if stopping:
+        return None, topology, _refused(
+            f"stage {stage.name}'s system cannot run: {stopping[0].message}", stopping[0].id,
+            stopping, stopping[0].suggestion or "")
     if manifest is None or manifest.status != "resolved" or not topology:
         return None, topology, None
     if any(canonical(k) == "define" for k in params.overrides):

@@ -26,7 +26,12 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.engines.file_origin import sidecar_path
-from myrmidon.engines.gromacs.itp import itp_rows, parse_itp_atoms
+from myrmidon.engines.gromacs.itp import (
+    connectivity,
+    itp_rows,
+    molecule_components,
+    parse_itp_atoms,
+)
 from myrmidon.engines.inputs import require_input, resolve_in_ws
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure.prepare import parse_pdb_atoms, pdb_atom_line
@@ -225,6 +230,124 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
             suggestion="complete or rename the molecule's atoms as the dictionary names them, "
             "or hydrogens 'add_by_valence' or 'add_at_ph'", needs=["structure", "hydrogens"])]
     return []
+
+
+#: the checks of a written ligand topology that need the molecule meant to compare with
+_IDENTITY_CHECKS = ("elements", "heavy_bonds", "hydrogens")
+
+
+def dictionary_graph(entry: dict) -> dict | None:
+    """The molecule a dictionary entry draws, as a written topology is held to it: its heavy
+    atoms by name with their elements and its heavy-heavy bonds. It states no hydrogens per
+    atom: which hydrogens a ligand carries is its state, not its identity. None for an entry
+    without atoms."""
+    heavy = {a[0].upper(): a[1].upper() for a in entry.get("atoms") or []
+             if a[1] not in ("H", "D")}
+    if not heavy:
+        return None
+    return {"atoms": heavy, "hydrogens": None,
+            "bonds": [[x.upper(), y.upper()] for x, y, _ in entry.get("bonds") or []
+                      if x.upper() in heavy and y.upper() in heavy]}
+
+
+def topology_identity(text: str, oracle: dict | None, why: str = "") -> list[Finding]:
+    """A written ligand topology held to the molecule meant. Its ``[ bonds ]`` must join its
+    atoms into one piece. Against ``oracle`` (``atoms``: heavy atom name -> element;
+    ``bonds``: heavy-heavy pairs by name; ``hydrogens``: heavy atom name -> hydrogens bonded
+    to it, or None when the molecule meant states none), each atom keeps its element, the
+    heavy-heavy bonds are the same, and each heavy atom carries as many hydrogens. Atoms
+    are mapped by name, case aside: acpype keeps its input's names and order. A check with
+    no oracle, or whose atoms cannot be mapped, is said as not run, with ``why``; it never
+    passes and never refuses."""
+    from myrmidon.engines.gromacs.manifest import read_templates
+
+    templates = read_templates(text).value
+    mol = next(iter(templates), None)
+    atoms = templates.get(mol, [])
+    pairs, _ = connectivity((s, f) for m, s, f in itp_rows(text) if m == mol)
+    names = [a.name.upper() for a in atoms]
+    found: list[Finding] = []
+    pieces = molecule_components(len(atoms), pairs)
+    if len(pieces) > 1:
+        detached = [[names[i - 1] for i in piece] for piece in pieces[1:]]
+        found.append(Precondition(
+            id="LIGAND_TOPOLOGY_FRAGMENTED",
+            message=f"the topology's bonds join its {len(atoms)} atoms into {len(pieces)} "
+            f"pieces of {', '.join(str(len(p)) for p in pieces)} atoms; apart from the "
+            "largest: " + "; ".join(", ".join(d) for d in detached),
+            means="the molecule's bonds were lost before acpype typed it: the detached atoms "
+            "would drift through the box as molecules of their own",
+            suggestion="give the molecule its bonds: a bonded .mol2 with hydrogens "
+            "('present'), or another way of placing them", needs=["structure", "hydrogens"],
+            details={"pieces": [len(p) for p in pieces], "detached": detached}))
+    unchecked = list(_IDENTITY_CHECKS)
+    if oracle is None:
+        why = why or "no molecule to compare with"
+    elif len(set(names)) != len(names):
+        why = "the topology names two atoms alike"
+    elif any(a.element is None for a in atoms):
+        why = "an atom's mass gives no element"
+    else:
+        index = {name: i + 1 for i, name in enumerate(names)}
+        element = {i + 1: a.element.upper() for i, a in enumerate(atoms)}
+        heavy = oracle["atoms"]
+        extra = sorted(n for n, i in index.items() if n not in heavy and element[i] != "H")
+        missing = sorted(set(heavy) - set(index))
+        if extra or missing:
+            why = (f"the topology's heavy atoms {', '.join(extra) or 'none'} are not the "
+                   f"molecule's, and its {', '.join(missing) or 'none'} are not in the topology")
+        else:
+            found += _identity_against(index, element, pairs, oracle)
+            unchecked = [] if oracle.get("hydrogens") is not None else ["hydrogens"]
+            why = why or "the molecule meant states no hydrogens per atom"
+    if unchecked:
+        found.append(Finding(
+            id="LIGAND_GRAPH_NOT_CHECKED",
+            message=f"not checked against the molecule meant: {', '.join(unchecked)} ({why})",
+            details={"checks": unchecked, "why": why}))
+    return found
+
+
+def _identity_against(index: dict[str, int], element: dict[int, str],
+                      pairs: set[tuple[int, int]], oracle: dict) -> list[Finding]:
+    """The elements, heavy-heavy bonds and hydrogens per heavy atom of a topology whose
+    atoms map onto ``oracle``'s by name (``topology_identity``)."""
+    heavy = oracle["atoms"]
+    name = {i: n for n, i in index.items()}
+    found: list[Finding] = []
+    altered = sorted(n for n, el in heavy.items() if element[index[n]] != el)
+    if altered:
+        found.append(Precondition(
+            id="LIGAND_ELEMENT_ALTERED",
+            message="the topology's masses give other elements than the molecule's for "
+            + ", ".join(f"{n} ({element[index[n]]}, meant {heavy[n]})" for n in altered),
+            needs=["structure"], details={"atoms": altered}))
+    written = {frozenset((name[a], name[b])) for a, b in pairs
+               if name[a] in heavy and name[b] in heavy}
+    meant = {frozenset(b) for b in oracle["bonds"]}
+    lost, added = sorted(map(sorted, meant - written)), sorted(map(sorted, written - meant))
+    if lost or added:
+        found.append(Precondition(
+            id="LIGAND_BONDS_ALTERED",
+            message="the topology's heavy-atom bonds are not the molecule's: missing "
+            + (", ".join("-".join(b) for b in lost) or "none") + "; not in the molecule "
+            + (", ".join("-".join(b) for b in added) or "none"),
+            needs=["structure", "hydrogens"], details={"missing": lost, "added": added}))
+    if oracle.get("hydrogens") is not None:
+        carried = {n: 0 for n in heavy}
+        for a, b in pairs:
+            for x, y in ((a, b), (b, a)):
+                if name[x] in heavy and element[y] == "H":
+                    carried[name[x]] += 1
+        differ = sorted(n for n in heavy if carried[n] != oracle["hydrogens"].get(n, 0))
+        if differ:
+            found.append(Precondition(
+                id="LIGAND_HYDROGENS_ALTERED",
+                message="the topology's hydrogens are not the molecule's on "
+                + ", ".join(f"{n} ({carried[n]}, meant {oracle['hydrogens'].get(n, 0)})"
+                            for n in differ),
+                needs=["structure", "hydrogens"], details={"atoms": differ}))
+    return found
 
 
 def _kabsch(moving, fixed):
@@ -496,6 +619,7 @@ def parametrize_ligand(ctx: ToolContext, params):
              "atom_types": params.atom_types, "restraint_fc": params.restraint_fc,
              "hydrogens": params.hydrogens, "ph": params.ph, "hydrogens_added": added,
              "differs": [f.model_dump() for f in differs],
+             "oracle": dictionary_graph(entry),
              "basis": params.basis.model_dump() if params.basis else None}
     resources = params.resources()
     placement = place(resources, envelope)
@@ -571,7 +695,9 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             argv: list[str]) -> Observation:
     """What acpype wrote for a molecule, checked: its charges sum to the net charge stated,
     its coordinates are its topology's atoms, sqm completed, its restraints are its heavy
-    atoms; the files the study builds on, at the top of the ligand's directory."""
+    atoms, and its bonds hold it in one piece and are the molecule's (``topology_identity``
+    against ``facts["oracle"]``); the files the study builds on, at the top of the ligand's
+    directory."""
     name, method_key = facts["molecule"], facts["charge_method"]
     differs = [Finding.read(f) for f in facts.get("differs", [])]
     added = facts.get("hydrogens_added")
@@ -649,6 +775,11 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             suggestion="the parametrisation's own files disagree: bring the molecule's "
             "parameters built outside as one of system_build's ligands, or another "
             "structure of it", needs=["structure"]))
+    identity = topology_identity(text, facts.get("oracle"),
+                                 "" if facts.get("oracle") else
+                                 "no dictionary entry with atoms beside the structure")
+    findings += [f for f in identity if f.severity == "block"]
+    differs += [f for f in identity if f.severity != "block"]
     if findings:
         return refused([*findings, *differs], summary=f"{name}: {findings[0].message}",
                        log_tail=tail(log, 30), **base)

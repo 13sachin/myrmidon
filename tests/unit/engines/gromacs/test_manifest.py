@@ -311,7 +311,7 @@ def test_manifest_keeps_structure_read_failure_and_does_not_shift_residue_labels
     from myrmidon.engines.gromacs.manifest import Closure, _read
 
     text = ("[ moleculetype ]\nPeptide 3\n[ atoms ]\n"
-            "1 N 1 GLY N 1 0 14\n2 C 2 ALA CA 2 0 12\n"
+            "1 N 1 GLY N 1 0 14\n2 C 2 ALA CA 2 0 12\n[ bonds ]\n1 2 1\n"
             "[ molecules ]\nPeptide 1\n")
     top, gro = tmp_path / "system.top", tmp_path / "system.gro"
     top.write_text(text)
@@ -554,3 +554,26 @@ def test_uninstantiated_pseudo_ion_does_not_unresolve_restraint_switches(
             "#ifdef POSRES\n[ position_restraints ]\n1 1 1000 1000 1000\n#endif\n", ""),
         [], tmp_path, None, None)
     assert result.value["gromacs:define:POSRES"].status == status
+
+
+_JQ1 = (Path(__file__).parents[3] / "fixtures" / "ligand" / "jq1_fragmented_GMX.itp")
+
+
+@pytest.mark.parametrize("copies, stopping", [(1, [("JQ1", [49, 4, 4])]), (0, [])])
+def test_a_placed_moleculetype_of_several_pieces_stops_a_run(copies, stopping):
+    from myrmidon.engines.gromacs.manifest import molecule_pieces
+
+    text = _JQ1.read_text() + f"[ system ]\nx\n[ molecules ]\nJQ1 {copies}\n"
+    found = molecule_pieces(text, read_templates(text).value)
+    assert [(f.details["molecule"], f.details["pieces"]) for f in found
+            if f.severity == "block"] == stopping
+
+
+def test_a_directive_the_piece_count_does_not_read_is_said():
+    from myrmidon.engines.gromacs.manifest import molecule_pieces
+
+    text = ("[ moleculetype ]\nX 1\n[ atoms ]\n1 C 1 X C1 1 0 12.011\n2 C 1 X C2 1 0 12.011\n"
+            "[ bonds ]\n1 2 1\n[ thole_polarization ]\n1 2 1 2 2.6 0.001 0.001\n"
+            "[ system ]\nx\n[ molecules ]\nX 1\n")
+    assert [f.id for f in molecule_pieces(text, read_templates(text).value)] == [
+        "TOPOLOGY_CONNECTIVITY_NOT_CHECKED"]

@@ -8,8 +8,10 @@ so there is one idea of where a section ends.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+
+import networkx
 
 from myrmidon.engines.reading import Reading
 
@@ -51,6 +53,66 @@ def _rows_with_conditions(text: str):
             mol_guarded = bool(depth) or section_guarded
             continue
         yield mol, section, fields, bool(depth) or section_guarded or mol_guarded
+
+
+#: directives whose rows join a molecule's atoms, by the atoms one row names before its
+#: function column (None: a ``virtual_sitesn`` row, its site then its function, then every
+#: constructing atom); ``settles`` names the oxygen, and the two hydrogens follow it
+_JOINING = {"bonds": 2, "constraints": 2, "settles": 1, "virtual_sites1": 2,
+            "virtual_sites2": 3, "virtual_sites3": 4, "virtual_sites4": 5, "dummies2": 3,
+            "dummies3": 4, "dummies4": 5, "virtual_sitesn": None}
+#: directives of a molecule that state no connectivity of its own
+_NOT_JOINING = frozenset({
+    "atoms", "pairs", "pairs_nb", "angles", "dihedrals", "cmap", "exclusions",
+    "polarization", "position_restraints", "distance_restraints", "dihedral_restraints",
+    "orientation_restraints", "angle_restraints", "angle_restraints_z"})
+#: directives after which no row belongs to a moleculetype
+_SYSTEM = frozenset({"system", "molecules", "intermolecular_interactions"})
+
+
+def molecule_components(n_atoms: int, pairs: Iterable[tuple[int, int]]) -> list[list[int]]:
+    """The covalent pieces of a molecule of atoms 1..``n_atoms`` joined by ``pairs``: each
+    piece's atom numbers sorted, the largest piece first."""
+    graph = networkx.Graph()
+    graph.add_nodes_from(range(1, n_atoms + 1))
+    graph.add_edges_from(pairs)
+    return sorted((sorted(c) for c in networkx.connected_components(graph)),
+                  key=lambda c: (-len(c), c[0]))
+
+
+def connectivity(bonded: Iterable[tuple[str | None, list[str]]]
+                 ) -> tuple[set[tuple[int, int]], list[str]]:
+    """(atom pairs joined, directives not read for it) over the (section, fields) rows of
+    one moleculetype: ``bonds``, ``constraints`` and ``settles`` join their atoms, a virtual
+    site joins each atom it is built from. A directive outside both lists, or a row of a
+    joining one that cannot be read, is named as not read: the pieces counted without it may
+    be too many."""
+    pairs: set[tuple[int, int]] = set()
+    unread: list[str] = []
+    for section, f in bonded:
+        if section in _SYSTEM:
+            break
+        if section is None or section in _NOT_JOINING:
+            continue
+        if section not in _JOINING:
+            unread.append(section)
+            continue
+        n = _JOINING[section]
+        try:
+            if section == "settles":
+                first = int(f[0])
+                joined = [(first, first + 1), (first, first + 2)]
+            elif n is None:
+                joined = [(int(f[0]), int(a)) for a in f[2:]]
+            else:
+                site, *rest = (int(x) for x in f[:n])
+                joined = [(site, a) for a in rest]
+        except (IndexError, ValueError):
+            # No data lost: the directive is returned among those not read
+            unread.append(section)
+            continue
+        pairs.update(tuple(sorted(p)) for p in joined if p[0] != p[1])
+    return pairs, list(dict.fromkeys(unread))
 
 
 def parse_itp_atoms(text: str) -> Reading[dict[str, list[dict]]]:

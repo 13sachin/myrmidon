@@ -557,6 +557,10 @@ def build_system(ctx: ToolContext, p) -> Observation:
     final = [(final_gro, "structure"), (final_top, "topology"), (ndx, "index")]
     manifest = system_manifest(ctx, {"topology": final_top, "structure": final_gro,
                                      "index": ndx}, Context())
+    apart = [f for f in (manifest.findings if manifest is not None else [])
+             if isinstance(f, Finding) and f.severity == "block"]
+    if apart:
+        return stop("manifest", apart[0].message, found=apart)
     mapping_input = []
     if replacement is not None:
         for path, role in [*final, *written]:

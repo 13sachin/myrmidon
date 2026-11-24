@@ -1,0 +1,506 @@
+; JQ1_GMX.itp created by acpype (v: 2023.10.27) on Fri Nov 20 14:09:26 2026
+
+[ atomtypes ]
+;name   bond_type     mass     charge   ptype   sigma         epsilon       Amb
+ c3       c3          0.00000  0.00000   A     3.39771e-01   4.51035e-01 ; 1.91  0.1078
+ c2       c2          0.00000  0.00000   A     3.31521e-01   4.13379e-01 ; 1.86  0.0988
+ o        o           0.00000  0.00000   A     3.04812e-01   6.12119e-01 ; 1.71  0.1463
+ cl       cl          0.00000  0.00000   A     3.46595e-01   1.10374e+00 ; 1.95  0.2638
+ ca       ca          0.00000  0.00000   A     3.31521e-01   4.13379e-01 ; 1.86  0.0988
+ n2       n2          0.00000  0.00000   A     3.38417e-01   3.93714e-01 ; 1.90  0.0941
+ na       na          0.00000  0.00000   A     3.20581e-01   8.54373e-01 ; 1.80  0.2042
+ os       os          0.00000  0.00000   A     3.15610e-01   3.03758e-01 ; 1.77  0.0726
+ ss       ss          0.00000  0.00000   A     3.53241e-01   1.18156e+00 ; 1.98  0.2824
+ c        c           0.00000  0.00000   A     3.31521e-01   4.13379e-01 ; 1.86  0.0988
+ ce       ce          0.00000  0.00000   A     3.31521e-01   4.13379e-01 ; 1.86  0.0988
+ cc       cc          0.00000  0.00000   A     3.31521e-01   4.13379e-01 ; 1.86  0.0988
+ c1       c1          0.00000  0.00000   A     3.47896e-01   6.67766e-01 ; 1.95  0.1596
+ hc       hc          0.00000  0.00000   A     2.60018e-01   8.70272e-02 ; 1.46  0.0208
+ ha       ha          0.00000  0.00000   A     2.62548e-01   6.73624e-02 ; 1.47  0.0161
+ hn       hn          0.00000  0.00000   A     1.10650e-01   4.18400e-02 ; 0.62  0.0100
+ h1       h1          0.00000  0.00000   A     2.42200e-01   8.70272e-02 ; 1.36  0.0208
+
+[ moleculetype ]
+;name            nrexcl
+ JQ1              3
+
+[ atoms ]
+;   nr  type  resi  res  atom  cgnr     charge      mass       ; qtot   bond_type
+     1   c3     1   JQ1   CAA    1    -0.152400     12.01000 ; qtot -0.152
+     2   c3     1   JQ1   CAB    2    -0.045800     12.01000 ; qtot -0.198
+     3   c3     1   JQ1   CAC    3    -0.050800     12.01000 ; qtot -0.249
+     4   c3     1   JQ1   CAD    4    -0.151000     12.01000 ; qtot -0.400
+     5   c2     1   JQ1   CAE    5    -0.229000     12.01000 ; qtot -0.629
+     6   c2     1   JQ1   CAF    6    -0.229000     12.01000 ; qtot -0.858
+     7    o     1   JQ1   OAG    7    -0.504000     16.00000 ; qtot -1.362
+     8   cl     1   JQ1  CLAH    8    -0.050400     35.45000 ; qtot -1.412
+     9   ca     1   JQ1   CAI    9    -0.128000     12.01000 ; qtot -1.540
+    10   ca     1   JQ1   CAJ   10    -0.128000     12.01000 ; qtot -1.668
+    11   ca     1   JQ1   CAK   11    -0.083000     12.01000 ; qtot -1.751
+    12   ca     1   JQ1   CAL   12    -0.083000     12.01000 ; qtot -1.834
+    13   c3     1   JQ1   CAM   13    -0.135400     12.01000 ; qtot -1.970
+    14   n2     1   JQ1   NAN   14    -0.585900     14.01000 ; qtot -2.556
+    15   n2     1   JQ1   NAO   15    -0.448800     14.01000 ; qtot -3.005
+    16   na     1   JQ1   NAP   16     0.029400     14.01000 ; qtot -2.975
+    17   os     1   JQ1   OAQ   17    -0.417700     16.00000 ; qtot -3.393
+    18   ss     1   JQ1   SAR   18     0.160200     32.06000 ; qtot -3.233
+    19    c     1   JQ1   CAS   19     0.656102     12.01000 ; qtot -2.576
+    20   ce     1   JQ1   CAT   20     0.592500     12.01000 ; qtot -1.984
+    21   ca     1   JQ1   CAU   21     0.044400     12.01000 ; qtot -1.940
+    22   cc     1   JQ1   CAV   22     0.466800     12.01000 ; qtot -1.473
+    23   ca     1   JQ1   CAW   23    -0.173900     12.01000 ; qtot -1.647
+    24   c2     1   JQ1   CAX   24    -0.085400     12.01000 ; qtot -1.732
+    25   c2     1   JQ1   CAY   25    -0.054300     12.01000 ; qtot -1.786
+    26   c2     1   JQ1   CAZ   26     0.029100     12.01000 ; qtot -1.757
+    27   c2     1   JQ1   CBA   27    -0.168900     12.01000 ; qtot -1.926
+    28   c2     1   JQ1   CBB   28    -0.142300     12.01000 ; qtot -2.068
+    29   c3     1   JQ1   CBC   29     0.201800     12.01000 ; qtot -1.867
+    30   na     1   JQ1   NBD   30    -0.062000     14.01000 ; qtot -1.929
+    31   c1     1   JQ1   CBE   31     0.160500     12.01000 ; qtot -1.768
+    32   hc     1   JQ1   HAA   32     0.098700      1.00800 ; qtot -1.669
+    33   hc     1   JQ1  HAAA   33     0.098700      1.00800 ; qtot -1.571
+    34   hc     1   JQ1  HAAB   34     0.098700      1.00800 ; qtot -1.472
+    35   hc     1   JQ1   HAB   35     0.072700      1.00800 ; qtot -1.399
+    36   hc     1   JQ1  HABA   36     0.072700      1.00800 ; qtot -1.327
+    37   hc     1   JQ1  HABB   37     0.072700      1.00800 ; qtot -1.254
+    38   hc     1   JQ1   HAC   38     0.068367      1.00800 ; qtot -1.186
+    39   hc     1   JQ1  HACA   39     0.068367      1.00800 ; qtot -1.117
+    40   hc     1   JQ1  HACB   40     0.068367      1.00800 ; qtot -1.049
+    41   hc     1   JQ1   HAD   41     0.057033      1.00800 ; qtot -0.992
+    42   hc     1   JQ1  HADA   42     0.057033      1.00800 ; qtot -0.935
+    43   hc     1   JQ1  HADB   43     0.057033      1.00800 ; qtot -0.878
+    44   ha     1   JQ1   HAE   44     0.094333      1.00800 ; qtot -0.783
+    45   ha     1   JQ1  HAEA   45     0.094333      1.00800 ; qtot -0.689
+    46   ha     1   JQ1  HAEB   46     0.094333      1.00800 ; qtot -0.595
+    47   ha     1   JQ1   HAF   47     0.094333      1.00800 ; qtot -0.500
+    48   ha     1   JQ1  HAFA   48     0.094333      1.00800 ; qtot -0.406
+    49   ha     1   JQ1  HAFB   49     0.094333      1.00800 ; qtot -0.312
+    50   ha     1   JQ1   HAI   50     0.163500      1.00800 ; qtot -0.148
+    51   ha     1   JQ1   HAJ   51     0.163500      1.00800 ; qtot 0.015
+    52   ha     1   JQ1   HAK   52     0.146500      1.00800 ; qtot 0.162
+    53   ha     1   JQ1   HAL   53     0.146500      1.00800 ; qtot 0.308
+    54   hc     1   JQ1   HAM   54     0.090200      1.00800 ; qtot 0.398
+    55   hc     1   JQ1  HAMA   55     0.090200      1.00800 ; qtot 0.489
+    56   hn     1   JQ1  HNAP   56     0.386700      1.00800 ; qtot 0.875
+    57   h1     1   JQ1   HBC   57     0.124700      1.00800 ; qtot 1.000
+
+[ bonds ]
+;   ai     aj funct   r             k
+     1     22   1    1.5002e-01    2.1350e+05 ;    CAA - CAV   
+     1     32   1    1.0962e-01    2.8891e+05 ;    CAA - HAA   
+     1     33   1    1.0962e-01    2.8891e+05 ;    CAA - HAAA  
+     1     34   1    1.0962e-01    2.8891e+05 ;    CAA - HAAB  
+     2     24   1    1.5088e-01    2.0786e+05 ;    CAB - CAX   
+     2     35   1    1.0962e-01    2.8891e+05 ;    CAB - HAB   
+     2     36   1    1.0962e-01    2.8891e+05 ;    CAB - HABA  
+     2     37   1    1.0962e-01    2.8891e+05 ;    CAB - HABB  
+     3     25   1    1.5088e-01    2.0786e+05 ;    CAC - CAY   
+     3     38   1    1.0962e-01    2.8891e+05 ;    CAC - HAC   
+     3     39   1    1.0962e-01    2.8891e+05 ;    CAC - HACA  
+     3     40   1    1.0962e-01    2.8891e+05 ;    CAC - HACB  
+     4     31   1    1.4656e-01    2.3814e+05 ;    CAD - CBE   
+     4     41   1    1.0962e-01    2.8891e+05 ;    CAD - HAD   
+     4     42   1    1.0962e-01    2.8891e+05 ;    CAD - HADA  
+     4     43   1    1.0962e-01    2.8891e+05 ;    CAD - HADB  
+     5     44   1    1.0882e-01    2.9898e+05 ;    CAE - HAE   
+     5     45   1    1.0882e-01    2.9898e+05 ;    CAE - HAEA  
+     5     46   1    1.0882e-01    2.9898e+05 ;    CAE - HAEB  
+     6     47   1    1.0882e-01    2.9898e+05 ;    CAF - HAF   
+     6     48   1    1.0882e-01    2.9898e+05 ;    CAF - HAFA  
+     6     49   1    1.0882e-01    2.9898e+05 ;    CAF - HAFB  
+     7     19   1    1.2190e-01    4.9421e+05 ;    OAG - CAS   
+     8     21   1    1.7572e-01    1.5730e+05 ;   CLAH - CAU   
+     9     11   1    1.3986e-01    2.9644e+05 ;    CAI - CAK   
+     9     21   1    1.3986e-01    2.9644e+05 ;    CAI - CAU   
+     9     50   1    1.0860e-01    3.0183e+05 ;    CAI - HAI   
+    10     12   1    1.3986e-01    2.9644e+05 ;    CAJ - CAL   
+    10     21   1    1.3986e-01    2.9644e+05 ;    CAJ - CAU   
+    10     51   1    1.0860e-01    3.0183e+05 ;    CAJ - HAJ   
+    11     23   1    1.3986e-01    2.9644e+05 ;    CAK - CAW   
+    11     52   1    1.0860e-01    3.0183e+05 ;    CAK - HAK   
+    12     23   1    1.3986e-01    2.9644e+05 ;    CAL - CAW   
+    12     53   1    1.0860e-01    3.0183e+05 ;    CAL - HAL   
+    13     19   1    1.5270e-01    1.9652e+05 ;    CAM - CAS   
+    13     29   1    1.5354e-01    1.9154e+05 ;    CAM - CBC   
+    13     54   1    1.0962e-01    2.8891e+05 ;    CAM - HAM   
+    13     55   1    1.0962e-01    2.8891e+05 ;    CAM - HAMA  
+    14     20   1    1.2878e-01    3.8843e+05 ;    NAN - CAT   
+    14     29   1    1.4566e-01    2.1825e+05 ;    NAN - CBC   
+    15     16   1    1.3674e-01    2.3449e+05 ;    NAO - NAP   
+    15     22   1    1.2914e-01    3.8338e+05 ;    NAO - CAV   
+    16     26   1    1.4106e-01    2.5362e+05 ;    NAP - CAZ   
+    16     56   1    1.0095e-01    4.0315e+05 ;    NAP - HNAP  
+    17     19   1    1.3621e-01    2.9398e+05 ;    OAQ - CAS   
+    17     31   1    1.3141e-01    3.4772e+05 ;    OAQ - CBE   
+    18     24   1    1.7842e-01    1.7887e+05 ;    SAR - CAX   
+    18     28   1    1.7842e-01    1.7887e+05 ;    SAR - CBB   
+    20     23   1    1.4800e-01    2.2748e+05 ;    CAT - CAW   
+    20     27   1    1.3457e-01    3.5505e+05 ;    CAT - CBA   
+    22     30   1    1.3803e-01    2.8075e+05 ;    CAV - NBD   
+    24     25   1    1.3379e-01    3.6484e+05 ;    CAX - CAY   
+    25     27   1    1.3379e-01    3.6484e+05 ;    CAY - CBA   
+    26     29   1    1.5088e-01    2.0786e+05 ;    CAZ - CBC   
+    26     30   1    1.4106e-01    2.5362e+05 ;    CAZ - NBD   
+    27     28   1    1.3379e-01    3.6484e+05 ;    CBA - CBB   
+    28     30   1    1.4106e-01    2.5362e+05 ;    CBB - NBD   
+    29     57   1    1.0969e-01    2.8804e+05 ;    CBC - HBC   
+
+[ pairs ]
+;   ai     aj    funct
+     1     16      1 ;    CAA - NAP   
+     1     26      1 ;    CAA - CAZ   
+     1     28      1 ;    CAA - CBB   
+     2      3      1 ;    CAB - CAC   
+     2     27      1 ;    CAB - CBA   
+     2     28      1 ;    CAB - CBB   
+     3     18      1 ;    CAC - SAR   
+     3     20      1 ;    CAC - CAT   
+     3     28      1 ;    CAC - CBB   
+     4     19      1 ;    CAD - CAS   
+     7     29      1 ;    OAG - CBC   
+     7     31      1 ;    OAG - CBE   
+     7     54      1 ;    OAG - HAM   
+     7     55      1 ;    OAG - HAMA  
+     8     11      1 ;   CLAH - CAK   
+     8     12      1 ;   CLAH - CAL   
+     8     50      1 ;   CLAH - HAI   
+     8     51      1 ;   CLAH - HAJ   
+     9     12      1 ;    CAI - CAL   
+     9     20      1 ;    CAI - CAT   
+     9     51      1 ;    CAI - HAJ   
+    10     11      1 ;    CAJ - CAK   
+    10     20      1 ;    CAJ - CAT   
+    10     50      1 ;    CAJ - HAI   
+    11     14      1 ;    CAK - NAN   
+    11     27      1 ;    CAK - CBA   
+    11     53      1 ;    CAK - HAL   
+    12     14      1 ;    CAL - NAN   
+    12     27      1 ;    CAL - CBA   
+    12     52      1 ;    CAL - HAK   
+    13     16      1 ;    CAM - NAP   
+    13     20      1 ;    CAM - CAT   
+    13     30      1 ;    CAM - NBD   
+    13     31      1 ;    CAM - CBE   
+    14     16      1 ;    NAN - NAP   
+    14     19      1 ;    NAN - CAS   
+    14     25      1 ;    NAN - CAY   
+    14     28      1 ;    NAN - CBB   
+    14     30      1 ;    NAN - NBD   
+    14     54      1 ;    NAN - HAM   
+    14     55      1 ;    NAN - HAMA  
+    15     28      1 ;    NAO - CBB   
+    15     29      1 ;    NAO - CBC   
+    16     28      1 ;    NAP - CBB   
+    16     57      1 ;    NAP - HBC   
+    17     29      1 ;    OAQ - CBC   
+    17     41      1 ;    OAQ - HAD   
+    17     42      1 ;    OAQ - HADA  
+    17     43      1 ;    OAQ - HADB  
+    17     54      1 ;    OAQ - HAM   
+    17     55      1 ;    OAQ - HAMA  
+    18     20      1 ;    SAR - CAT   
+    18     22      1 ;    SAR - CAV   
+    18     26      1 ;    SAR - CAZ   
+    18     35      1 ;    SAR - HAB   
+    18     36      1 ;    SAR - HABA  
+    18     37      1 ;    SAR - HABB  
+    19     26      1 ;    CAS - CAZ   
+    19     57      1 ;    CAS - HBC   
+    20     24      1 ;    CAT - CAX   
+    20     26      1 ;    CAT - CAZ   
+    20     30      1 ;    CAT - NBD   
+    20     52      1 ;    CAT - HAK   
+    20     53      1 ;    CAT - HAL   
+    20     57      1 ;    CAT - HBC   
+    21     23      1 ;    CAU - CAW   
+    21     52      1 ;    CAU - HAK   
+    21     53      1 ;    CAU - HAL   
+    22     27      1 ;    CAV - CBA   
+    22     29      1 ;    CAV - CBC   
+    22     56      1 ;    CAV - HNAP  
+    23     25      1 ;    CAW - CAY   
+    23     28      1 ;    CAW - CBB   
+    23     29      1 ;    CAW - CBC   
+    23     50      1 ;    CAW - HAI   
+    23     51      1 ;    CAW - HAJ   
+    24     30      1 ;    CAX - NBD   
+    24     38      1 ;    CAX - HAC   
+    24     39      1 ;    CAX - HACA  
+    24     40      1 ;    CAX - HACB  
+    25     30      1 ;    CAY - NBD   
+    25     35      1 ;    CAY - HAB   
+    25     36      1 ;    CAY - HABA  
+    25     37      1 ;    CAY - HABB  
+    26     27      1 ;    CAZ - CBA   
+    26     54      1 ;    CAZ - HAM   
+    26     55      1 ;    CAZ - HAMA  
+    27     29      1 ;    CBA - CBC   
+    27     38      1 ;    CBA - HAC   
+    27     39      1 ;    CBA - HACA  
+    27     40      1 ;    CBA - HACB  
+    28     29      1 ;    CBB - CBC   
+    29     56      1 ;    CBC - HNAP  
+    30     56      1 ;    NBD - HNAP  
+    30     57      1 ;    NBD - HBC   
+    32     15      1 ;    HAA - NAO   
+    32     30      1 ;    HAA - NBD   
+    33     15      1 ;   HAAA - NAO   
+    33     30      1 ;   HAAA - NBD   
+    34     15      1 ;   HAAB - NAO   
+    34     30      1 ;   HAAB - NBD   
+    50     52      1 ;    HAI - HAK   
+    51     53      1 ;    HAJ - HAL   
+    54     57      1 ;    HAM - HBC   
+    55     57      1 ;   HAMA - HBC   
+
+[ angles ]
+;   ai     aj     ak    funct   theta         cth
+     1     22     15      1    1.2327e+02    5.5304e+02 ;    CAA - CAV    - NAO   
+     1     22     30      1    1.2296e+02    5.4074e+02 ;    CAA - CAV    - NBD   
+     2     24     18      1    1.1821e+02    5.2233e+02 ;    CAB - CAX    - SAR   
+     2     24     25      1    1.2495e+02    5.0944e+02 ;    CAB - CAX    - CAY   
+     3     25     24      1    1.2495e+02    5.0944e+02 ;    CAC - CAY    - CAX   
+     3     25     27      1    1.2495e+02    5.0944e+02 ;    CAC - CAY    - CBA   
+     4     31     17      1    1.8000e+02    5.3232e+02 ;    CAD - CBE    - OAQ   
+     7     19     13      1    1.2290e+02    6.3973e+02 ;    OAG - CAS    - CAM   
+     7     19     17      1    1.2320e+02    8.4734e+02 ;    OAG - CAS    - OAQ   
+     8     21      9      1    1.1938e+02    5.3605e+02 ;   CLAH - CAU    - CAI   
+     8     21     10      1    1.1938e+02    5.3605e+02 ;   CLAH - CAU    - CAJ   
+     9     11     23      1    1.2002e+02    5.3279e+02 ;    CAI - CAK    - CAW   
+     9     11     52      1    1.1988e+02    3.7572e+02 ;    CAI - CAK    - HAK   
+     9     21     10      1    1.2002e+02    5.3279e+02 ;    CAI - CAU    - CAJ   
+    10     12     23      1    1.2002e+02    5.3279e+02 ;    CAJ - CAL    - CAW   
+    10     12     53      1    1.1988e+02    3.7572e+02 ;    CAJ - CAL    - HAL   
+    11      9     21      1    1.2002e+02    5.3279e+02 ;    CAK - CAI    - CAU   
+    11      9     50      1    1.1988e+02    3.7572e+02 ;    CAK - CAI    - HAI   
+    11     23     12      1    1.2002e+02    5.3279e+02 ;    CAK - CAW    - CAL   
+    11     23     20      1    1.2079e+02    5.1530e+02 ;    CAK - CAW    - CAT   
+    12     10     21      1    1.2002e+02    5.3279e+02 ;    CAL - CAJ    - CAU   
+    12     10     51      1    1.1988e+02    3.7572e+02 ;    CAL - CAJ    - HAJ   
+    12     23     20      1    1.2079e+02    5.1530e+02 ;    CAL - CAW    - CAT   
+    13     19     17      1    1.1080e+02    6.5245e+02 ;    CAM - CAS    - OAQ   
+    13     29     14      1    1.1017e+02    5.5112e+02 ;    CAM - CBC    - NAN   
+    13     29     26      1    1.1258e+02    5.0543e+02 ;    CAM - CBC    - CAZ   
+    13     29     57      1    1.0959e+02    3.6217e+02 ;    CAM - CBC    - HBC   
+    14     20     23      1    1.2060e+02    5.6476e+02 ;    NAN - CAT    - CAW   
+    14     20     27      1    1.2908e+02    5.7873e+02 ;    NAN - CAT    - CBA   
+    14     29     26      1    1.0778e+02    5.6266e+02 ;    NAN - CBC    - CAZ   
+    14     29     57      1    1.1066e+02    4.0074e+02 ;    NAN - CBC    - HBC   
+    15     16     26      1    1.2500e+02    6.9036e+02 ;    NAO - NAP    - CAZ   
+    15     16     56      1    1.1506e+02    5.1882e+02 ;    NAO - NAP    - HNAP  
+    15     22     30      1    1.1962e+02    6.2827e+02 ;    NAO - CAV    - NBD   
+    16     15     22      1    1.0945e+02    7.6885e+02 ;    NAP - NAO    - CAV   
+    16     26     29      1    1.1517e+02    5.5195e+02 ;    NAP - CAZ    - CBC   
+    16     26     30      1    1.1443e+02    6.0969e+02 ;    NAP - CAZ    - NBD   
+    18     24     25      1    1.2219e+02    5.2752e+02 ;    SAR - CAX    - CAY   
+    18     28     27      1    1.2219e+02    5.2752e+02 ;    SAR - CBB    - CBA   
+    18     28     30      1    1.1246e+02    5.8057e+02 ;    SAR - CBB    - NBD   
+    19     13     29      1    1.1143e+02    5.0509e+02 ;    CAS - CAM    - CBC   
+    19     13     54      1    1.0895e+02    3.6510e+02 ;    CAS - CAM    - HAM   
+    19     13     55      1    1.0895e+02    3.6510e+02 ;    CAS - CAM    - HAMA  
+    19     17     31      1    1.1787e+02    7.7354e+02 ;    CAS - OAQ    - CBE   
+    20     14     29      1    1.1939e+02    6.6785e+02 ;    CAT - NAN    - CBC   
+    20     27     25      1    1.0547e+02    5.9245e+02 ;    CAT - CBA    - CAY   
+    20     27     28      1    1.0547e+02    5.9245e+02 ;    CAT - CBA    - CBB   
+    21      9     50      1    1.1988e+02    3.7572e+02 ;    CAU - CAI    - HAI   
+    21     10     51      1    1.1988e+02    3.7572e+02 ;    CAU - CAJ    - HAJ   
+    22      1     32      1    1.1036e+02    3.6853e+02 ;    CAV - CAA    - HAA   
+    22      1     33      1    1.1036e+02    3.6853e+02 ;    CAV - CAA    - HAAA  
+    22      1     34      1    1.1036e+02    3.6853e+02 ;    CAV - CAA    - HAAB  
+    22     30     26      1    1.2676e+02    6.4208e+02 ;    CAV - NBD    - CAZ   
+    22     30     28      1    1.2676e+02    6.4208e+02 ;    CAV - NBD    - CBB   
+    23     11     52      1    1.1988e+02    3.7572e+02 ;    CAW - CAK    - HAK   
+    23     12     53      1    1.1988e+02    3.7572e+02 ;    CAW - CAL    - HAL   
+    23     20     27      1    1.2298e+02    5.1873e+02 ;    CAW - CAT    - CBA   
+    24      2     35      1    1.1065e+02    3.6618e+02 ;    CAX - CAB    - HAB   
+    24      2     36      1    1.1065e+02    3.6618e+02 ;    CAX - CAB    - HABA  
+    24      2     37      1    1.1065e+02    3.6618e+02 ;    CAX - CAB    - HABB  
+    24     18     28      1    9.9700e+01    7.9981e+02 ;    CAX - SAR    - CBB   
+    24     25     27      1    1.2408e+02    5.4785e+02 ;    CAX - CAY    - CBA   
+    25      3     38      1    1.1065e+02    3.6618e+02 ;    CAY - CAC    - HAC   
+    25      3     39      1    1.1065e+02    3.6618e+02 ;    CAY - CAC    - HACA  
+    25      3     40      1    1.1065e+02    3.6618e+02 ;    CAY - CAC    - HACB  
+    25     27     28      1    1.2408e+02    5.4785e+02 ;    CAY - CBA    - CBB   
+    26     16     56      1    1.1928e+02    3.9915e+02 ;    CAZ - NAP    - HNAP  
+    26     29     57      1    1.0996e+02    3.6727e+02 ;    CAZ - CBC    - HBC   
+    26     30     28      1    1.1037e+02    5.7990e+02 ;    CAZ - NBD    - CBB   
+    27     28     30      1    1.2355e+02    5.6660e+02 ;    CBA - CBB    - NBD   
+    29     13     54      1    1.0968e+02    3.6208e+02 ;    CBC - CAM    - HAM   
+    29     13     55      1    1.0968e+02    3.6208e+02 ;    CBC - CAM    - HAMA  
+    29     26     30      1    1.1517e+02    5.5195e+02 ;    CBC - CAZ    - NBD   
+    31      4     41      1    1.0945e+02    3.7765e+02 ;    CBE - CAD    - HAD   
+    31      4     42      1    1.0945e+02    3.7765e+02 ;    CBE - CAD    - HADA  
+    31      4     43      1    1.0945e+02    3.7765e+02 ;    CBE - CAD    - HADB  
+    32      1     33      1    1.0773e+02    2.9957e+02 ;    HAA - CAA    - HAAA  
+    32      1     34      1    1.0773e+02    2.9957e+02 ;    HAA - CAA    - HAAB  
+    33      1     34      1    1.0773e+02    2.9957e+02 ;   HAAA - CAA    - HAAB  
+    35      2     36      1    1.0773e+02    2.9957e+02 ;    HAB - CAB    - HABA  
+    35      2     37      1    1.0773e+02    2.9957e+02 ;    HAB - CAB    - HABB  
+    36      2     37      1    1.0773e+02    2.9957e+02 ;   HABA - CAB    - HABB  
+    38      3     39      1    1.0773e+02    2.9957e+02 ;    HAC - CAC    - HACA  
+    38      3     40      1    1.0773e+02    2.9957e+02 ;    HAC - CAC    - HACB  
+    39      3     40      1    1.0773e+02    2.9957e+02 ;   HACA - CAC    - HACB  
+    41      4     42      1    1.0773e+02    2.9957e+02 ;    HAD - CAD    - HADA  
+    41      4     43      1    1.0773e+02    2.9957e+02 ;    HAD - CAD    - HADB  
+    42      4     43      1    1.0773e+02    2.9957e+02 ;   HADA - CAD    - HADB  
+    44      5     45      1    1.1666e+02    2.9003e+02 ;    HAE - CAE    - HAEA  
+    44      5     46      1    1.1666e+02    2.9003e+02 ;    HAE - CAE    - HAEB  
+    45      5     46      1    1.1666e+02    2.9003e+02 ;   HAEA - CAE    - HAEB  
+    47      6     48      1    1.1666e+02    2.9003e+02 ;    HAF - CAF    - HAFA  
+    47      6     49      1    1.1666e+02    2.9003e+02 ;    HAF - CAF    - HAFB  
+    48      6     49      1    1.1666e+02    2.9003e+02 ;   HAFA - CAF    - HAFB  
+    54     13     55      1    1.0773e+02    2.9957e+02 ;    HAM - CAM    - HAMA  
+
+[ dihedrals ] ; propers
+; for gromacs 4.5 or higher, using funct 9
+;    i      j      k      l   func   phase     kd      pn
+     1     22     15     16      9   180.00  19.87400   2 ;    CAA-   CAV-   NAO-   NAP
+     1     22     30     26      9   180.00   7.11280   2 ;    CAA-   CAV-   NBD-   CAZ
+     1     22     30     28      9   180.00   7.11280   2 ;    CAA-   CAV-   NBD-   CBB
+     2     24     18     28      9   180.00   4.60240   2 ;    CAB-   CAX-   SAR-   CBB
+     2     24     25      3      9     0.00   0.62760   1 ;    CAB-   CAX-   CAY-   CAC
+     2     24     25      3      9   180.00   5.56472   3 ;    CAB-   CAX-   CAY-   CAC
+     2     24     25      3      9   180.00  24.18352   2 ;    CAB-   CAX-   CAY-   CAC
+     2     24     25     27      9   180.00  27.82360   2 ;    CAB-   CAX-   CAY-   CBA
+     3     25     24     18      9   180.00  27.82360   2 ;    CAC-   CAY-   CAX-   SAR
+     3     25     27     20      9   180.00  27.82360   2 ;    CAC-   CAY-   CBA-   CAT
+     3     25     27     28      9   180.00  27.82360   2 ;    CAC-   CAY-   CBA-   CBB
+     4     31     17     19      9   180.00   0.00000   2 ;    CAD-   CBE-   OAQ-   CAS
+     7     19     13     29      9     0.00   2.84512   1 ;    OAG-   CAS-   CAM-   CBC
+     7     19     13     29      9   180.00   0.83680   2 ;    OAG-   CAS-   CAM-   CBC
+     7     19     13     29      9   180.00   1.84096   3 ;    OAG-   CAS-   CAM-   CBC
+     7     19     13     54      9     0.00  16.86152   1 ;    OAG-   CAS-   CAM-   HAM
+     7     19     13     54      9   180.00  15.31344   2 ;    OAG-   CAS-   CAM-   HAM
+     7     19     13     55      9     0.00  16.86152   1 ;    OAG-   CAS-   CAM-  HAMA
+     7     19     13     55      9   180.00  15.31344   2 ;    OAG-   CAS-   CAM-  HAMA
+     7     19     17     31      9   180.00  11.29680   2 ;    OAG-   CAS-   OAQ-   CBE
+     8     21      9     11      9   180.00  15.16700   2 ;   CLAH-   CAU-   CAI-   CAK
+     8     21      9     50      9   180.00  15.16700   2 ;   CLAH-   CAU-   CAI-   HAI
+     8     21     10     12      9   180.00  15.16700   2 ;   CLAH-   CAU-   CAJ-   CAL
+     8     21     10     51      9   180.00  15.16700   2 ;   CLAH-   CAU-   CAJ-   HAJ
+     9     11     23     12      9   180.00  15.16700   2 ;    CAI-   CAK-   CAW-   CAL
+     9     11     23     20      9   180.00  15.16700   2 ;    CAI-   CAK-   CAW-   CAT
+     9     21     10     12      9   180.00  15.16700   2 ;    CAI-   CAU-   CAJ-   CAL
+     9     21     10     51      9   180.00  15.16700   2 ;    CAI-   CAU-   CAJ-   HAJ
+    10     12     23     11      9   180.00  15.16700   2 ;    CAJ-   CAL-   CAW-   CAK
+    10     12     23     20      9   180.00  15.16700   2 ;    CAJ-   CAL-   CAW-   CAT
+    10     21      9     11      9   180.00  15.16700   2 ;    CAJ-   CAU-   CAI-   CAK
+    10     21      9     50      9   180.00  15.16700   2 ;    CAJ-   CAU-   CAI-   HAI
+    11     23     12     53      9   180.00  15.16700   2 ;    CAK-   CAW-   CAL-   HAL
+    11     23     20     14      9   180.00   3.13800   3 ;    CAK-   CAW-   CAT-   NAN
+    11     23     20     14      9   180.00   3.43088   1 ;    CAK-   CAW-   CAT-   NAN
+    11     23     20     14      9   180.00   4.18400   2 ;    CAK-   CAW-   CAT-   NAN
+    11     23     20     27      9   180.00   2.44764   2 ;    CAK-   CAW-   CAT-   CBA
+    12     23     11     52      9   180.00  15.16700   2 ;    CAL-   CAW-   CAK-   HAK
+    12     23     20     14      9   180.00   3.13800   3 ;    CAL-   CAW-   CAT-   NAN
+    12     23     20     14      9   180.00   3.43088   1 ;    CAL-   CAW-   CAT-   NAN
+    12     23     20     14      9   180.00   4.18400   2 ;    CAL-   CAW-   CAT-   NAN
+    12     23     20     27      9   180.00   2.44764   2 ;    CAL-   CAW-   CAT-   CBA
+    13     19     17     31      9   180.00  11.29680   2 ;    CAM-   CAS-   OAQ-   CBE
+    13     29     14     20      9     0.00   0.00000   0 ;    CAM-   CBC-   NAN-   CAT
+    13     29     26     16      9     0.00   0.00000   0 ;    CAM-   CBC-   CAZ-   NAP
+    13     29     26     30      9     0.00   0.00000   0 ;    CAM-   CBC-   CAZ-   NBD
+    14     20     27     25      9   180.00  27.82360   2 ;    NAN-   CAT-   CBA-   CAY
+    14     20     27     28      9   180.00  27.82360   2 ;    NAN-   CAT-   CBA-   CBB
+    14     29     13     19      9     0.00   0.65084   3 ;    NAN-   CBC-   CAM-   CAS
+    14     29     13     54      9     0.00   0.65084   3 ;    NAN-   CBC-   CAM-   HAM
+    14     29     13     55      9     0.00   0.65084   3 ;    NAN-   CBC-   CAM-  HAMA
+    14     29     26     16      9     0.00   0.00000   0 ;    NAN-   CBC-   CAZ-   NAP
+    14     29     26     30      9     0.00   0.00000   0 ;    NAN-   CBC-   CAZ-   NBD
+    15     16     26     29      9   180.00   2.61500   2 ;    NAO-   NAP-   CAZ-   CBC
+    15     16     26     30      9   180.00   2.61500   2 ;    NAO-   NAP-   CAZ-   NBD
+    15     22     30     26      9   180.00   7.11280   2 ;    NAO-   CAV-   NBD-   CAZ
+    15     22     30     28      9   180.00   7.11280   2 ;    NAO-   CAV-   NBD-   CBB
+    16     15     22     30      9   180.00  19.87400   2 ;    NAP-   NAO-   CAV-   NBD
+    16     26     29     57      9     0.00   0.00000   0 ;    NAP-   CAZ-   CBC-   HBC
+    16     26     30     22      9   180.00   2.61500   2 ;    NAP-   CAZ-   NBD-   CAV
+    16     26     30     28      9   180.00   2.61500   2 ;    NAP-   CAZ-   NBD-   CBB
+    17     19     13     29      9   180.00   0.00000   2 ;    OAQ-   CAS-   CAM-   CBC
+    17     19     13     54      9   180.00   0.00000   2 ;    OAQ-   CAS-   CAM-   HAM
+    17     19     13     55      9   180.00   0.00000   2 ;    OAQ-   CAS-   CAM-  HAMA
+    17     31      4     41      9   180.00   0.00000   2 ;    OAQ-   CBE-   CAD-   HAD
+    17     31      4     42      9   180.00   0.00000   2 ;    OAQ-   CBE-   CAD-  HADA
+    17     31      4     43      9   180.00   0.00000   2 ;    OAQ-   CBE-   CAD-  HADB
+    18     24      2     35      9     0.00   0.00000   0 ;    SAR-   CAX-   CAB-   HAB
+    18     24      2     36      9     0.00   0.00000   0 ;    SAR-   CAX-   CAB-  HABA
+    18     24      2     37      9     0.00   0.00000   0 ;    SAR-   CAX-   CAB-  HABB
+    18     24     25     27      9   180.00  27.82360   2 ;    SAR-   CAX-   CAY-   CBA
+    18     28     27     20      9   180.00  27.82360   2 ;    SAR-   CBB-   CBA-   CAT
+    18     28     27     25      9   180.00  27.82360   2 ;    SAR-   CBB-   CBA-   CAY
+    18     28     30     22      9   180.00   2.61500   2 ;    SAR-   CBB-   NBD-   CAV
+    18     28     30     26      9   180.00   2.61500   2 ;    SAR-   CBB-   NBD-   CAZ
+    19     13     29     26      9     0.00   0.65084   3 ;    CAS-   CAM-   CBC-   CAZ
+    19     13     29     57      9     0.00   0.65084   3 ;    CAS-   CAM-   CBC-   HBC
+    20     14     29     26      9     0.00   0.00000   0 ;    CAT-   NAN-   CBC-   CAZ
+    20     14     29     57      9     0.00   0.00000   0 ;    CAT-   NAN-   CBC-   HBC
+    20     23     11     52      9   180.00  15.16700   2 ;    CAT-   CAW-   CAK-   HAK
+    20     23     12     53      9   180.00  15.16700   2 ;    CAT-   CAW-   CAL-   HAL
+    20     27     25     24      9   180.00  27.82360   2 ;    CAT-   CBA-   CAY-   CAX
+    20     27     28     30      9   180.00  27.82360   2 ;    CAT-   CBA-   CBB-   NBD
+    21      9     11     23      9   180.00  15.16700   2 ;    CAU-   CAI-   CAK-   CAW
+    21      9     11     52      9   180.00  15.16700   2 ;    CAU-   CAI-   CAK-   HAK
+    21     10     12     23      9   180.00  15.16700   2 ;    CAU-   CAJ-   CAL-   CAW
+    21     10     12     53      9   180.00  15.16700   2 ;    CAU-   CAJ-   CAL-   HAL
+    22     15     16     26      9   180.00   7.11280   2 ;    CAV-   NAO-   NAP-   CAZ
+    22     15     16     56      9   180.00   7.11280   2 ;    CAV-   NAO-   NAP-  HNAP
+    22     30     26     29      9   180.00   5.20908   2 ;    CAV-   NBD-   CAZ-   CBC
+    22     30     28     27      9   180.00   3.21331   2 ;    CAV-   NBD-   CBB-   CBA
+    23     11      9     50      9   180.00  15.16700   2 ;    CAW-   CAK-   CAI-   HAI
+    23     12     10     51      9   180.00  15.16700   2 ;    CAW-   CAL-   CAJ-   HAJ
+    23     20     14     29      9   180.00   3.34720   2 ;    CAW-   CAT-   NAN-   CBC
+    23     20     27     25      9   180.00  27.82360   2 ;    CAW-   CAT-   CBA-   CAY
+    23     20     27     28      9   180.00  27.82360   2 ;    CAW-   CAT-   CBA-   CBB
+    24     18     28     27      9   180.00   4.60240   2 ;    CAX-   SAR-   CBB-   CBA
+    24     18     28     30      9   180.00   4.60240   2 ;    CAX-   SAR-   CBB-   NBD
+    24     25      3     38      9   180.00   1.08784   3 ;    CAX-   CAY-   CAC-   HAC
+    24     25      3     39      9   180.00   1.08784   3 ;    CAX-   CAY-   CAC-  HACA
+    24     25      3     40      9   180.00   1.08784   3 ;    CAX-   CAY-   CAC-  HACB
+    24     25     27     28      9   180.00  27.82360   2 ;    CAX-   CAY-   CBA-   CBB
+    25     24      2     35      9   180.00   1.08784   3 ;    CAY-   CAX-   CAB-   HAB
+    25     24      2     36      9   180.00   1.08784   3 ;    CAY-   CAX-   CAB-  HABA
+    25     24      2     37      9   180.00   1.08784   3 ;    CAY-   CAX-   CAB-  HABB
+    25     24     18     28      9   180.00   4.60240   2 ;    CAY-   CAX-   SAR-   CBB
+    25     27     28     30      9   180.00  27.82360   2 ;    CAY-   CBA-   CBB-   NBD
+    26     29     13     54      9     0.00   0.65084   3 ;    CAZ-   CBC-   CAM-   HAM
+    26     29     13     55      9     0.00   0.65084   3 ;    CAZ-   CBC-   CAM-  HAMA
+    26     30     28     27      9   180.00   2.61500   2 ;    CAZ-   NBD-   CBB-   CBA
+    27     20     14     29      9   180.00   3.34720   2 ;    CBA-   CAT-   NAN-   CBC
+    27     25      3     38      9   180.00   1.08784   3 ;    CBA-   CAY-   CAC-   HAC
+    27     25      3     39      9   180.00   1.08784   3 ;    CBA-   CAY-   CAC-  HACA
+    27     25      3     40      9   180.00   1.08784   3 ;    CBA-   CAY-   CAC-  HACB
+    28     30     26     29      9   180.00   2.61500   2 ;    CBB-   NBD-   CAZ-   CBC
+    29     26     16     56      9   180.00   2.61500   2 ;    CBC-   CAZ-   NAP-  HNAP
+    30     26     16     56      9   180.00   2.61500   2 ;    NBD-   CAZ-   NAP-  HNAP
+    30     26     29     57      9     0.00   0.00000   0 ;    NBD-   CAZ-   CBC-   HBC
+    32      1     22     15      9     0.00   0.00000   0 ;    HAA-   CAA-   CAV-   NAO
+    32      1     22     30      9     0.00   0.00000   0 ;    HAA-   CAA-   CAV-   NBD
+    33      1     22     15      9     0.00   0.00000   0 ;   HAAA-   CAA-   CAV-   NAO
+    33      1     22     30      9     0.00   0.00000   0 ;   HAAA-   CAA-   CAV-   NBD
+    34      1     22     15      9     0.00   0.00000   0 ;   HAAB-   CAA-   CAV-   NAO
+    34      1     22     30      9     0.00   0.00000   0 ;   HAAB-   CAA-   CAV-   NBD
+    50      9     11     52      9   180.00  15.16700   2 ;    HAI-   CAI-   CAK-   HAK
+    51     10     12     53      9   180.00  15.16700   2 ;    HAJ-   CAJ-   CAL-   HAL
+    54     13     29     57      9     0.00   0.65084   3 ;    HAM-   CAM-   CBC-   HBC
+    55     13     29     57      9     0.00   0.65084   3 ;   HAMA-   CAM-   CBC-   HBC
+
+[ dihedrals ] ; impropers
+; treated as propers in GROMACS to use correct AMBER analytical function
+;    i      j      k      l   func   phase     kd      pn
+     1     15     22     30      4   180.00  43.93200   2 ;    CAA-   NAO-   CAV-   NBD
+     9     10     21      8      4   180.00   4.60240   2 ;    CAI-   CAJ-   CAU-  CLAH
+     9     23     11     52      4   180.00   4.60240   2 ;    CAI-   CAW-   CAK-   HAK
+    10     23     12     53      4   180.00   4.60240   2 ;    CAJ-   CAW-   CAL-   HAL
+    11     12     23     20      4   180.00   4.60240   2 ;    CAK-   CAL-   CAW-   CAT
+    11     21      9     50      4   180.00   4.60240   2 ;    CAK-   CAU-   CAI-   HAI
+    12     21     10     51      4   180.00   4.60240   2 ;    CAL-   CAU-   CAJ-   HAJ
+    13      7     19     17      4   180.00   4.60240   2 ;    CAM-   OAG-   CAS-   OAQ
+    24     27     25      3      4   180.00   4.60240   2 ;    CAX-   CBA-   CAY-   CAC
+    25      2     24     18      4   180.00  43.93200   2 ;    CAY-   CAB-   CAX-   SAR
+    25     28     27     20      4   180.00   4.60240   2 ;    CAY-   CBB-   CBA-   CAT
+    26     28     30     22      4   180.00   4.60240   2 ;    CAZ-   CBB-   NBD-   CAV
+    26     56     16     15      4   180.00   4.60240   2 ;    CAZ-  HNAP-   NAP-   NAO
+    27     23     20     14      4   180.00  43.93200   2 ;    CBA-   CAW-   CAT-   NAN
+    27     30     28     18      4   180.00  43.93200   2 ;    CBA-   NBD-   CBB-   SAR
+    29     16     26     30      4   180.00  43.93200   2 ;    CBC-   NAP-   CAZ-   NBD
+    44     45      5     46      4   180.00  43.93200   2 ;    HAE-  HAEA-   CAE-  HAEB
+    47     48      6     49      4   180.00  43.93200   2 ;    HAF-  HAFA-   CAF-  HAFB
