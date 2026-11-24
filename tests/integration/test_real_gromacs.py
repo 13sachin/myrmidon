@@ -188,30 +188,29 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
     assert {"log", "energy", "trajectory"} <= roles
 
     # --- analysis: numbers come from the harness, sanity-checked here ---
-    energy = call(
-        ctx, "observable_measure",
-        edr=next(a.path for a in results.artifacts if a.role == "energy"),
-        terms=["Potential", "Temperature"],
-    )
-    temp = energy.terms["Temperature"]
-    assert 250 < temp.mean < 350, f"temperature off: {temp.mean} K"
-    pot = energy.terms["Potential"]
-    assert pot.mean < 0, "solvated system potential must be negative"
+    def stated(made, statistic):
+        return made.result.quantities[0].statistics[statistic]
+
+    temp = call(ctx, "observable_measure", stage="nvt", property="temperature",
+                statistics=["mean"])
+    assert 250 < stated(temp, "mean") < 350, f"temperature off: {temp.summary}"
+    pot = call(ctx, "observable_measure", stage="nvt", property="potential_energy",
+               statistics=["mean"])
+    assert stated(pot, "mean") < 0, "solvated system potential must be negative"
 
     # topology from .gro, not .tpr: MDAnalysis lags new GROMACS tpx versions
     rmsd = call(
         ctx, "observable_measure",
         structure=next(a.path for a in results.artifacts if a.role == "structure"),
         trajectory=next(a.path for a in results.artifacts if a.role == "trajectory"),
-        property="rmsd", selection="protein",
+        property="rmsd", selection="protein", statistics=["max"],
     )
-    assert rmsd.n_frames >= 2
-    assert 0 <= rmsd.final < 5.0, f"RMSD suspicious: {rmsd.final} Å over 10 ps"
-    # the deliverable as approved: the protein's pinned atoms by index on the real
-    # trajectory, its backbone held in place, so it barely moves
+    assert rmsd.result.frames >= 2
+    assert 0 <= stated(rmsd, "max") < 5.0, f"RMSD suspicious: {rmsd.summary}"
+    # the deliverable as approved: the protein's pinned atoms on the real trajectory, its
+    # backbone held in place, so it barely moves
     measured = call(ctx, "observable_measure", deliverable="backbone RMSD")
-    assert measured.selection.startswith("index 0:")
-    assert measured.n_frames >= 2 and 0 <= measured.largest < 1.0, measured.summary
+    assert measured.result.frames >= 2 and 0 <= stated(measured, "max") < 1.0, measured.summary
     pinned = read_mandate(ws).system
     event = ws.ledger.get(measured.provenance_id)
     assert event.measured["selections"]["protein"] == {
