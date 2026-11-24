@@ -1,0 +1,107 @@
+"""A state graph laid on a deposited ligand, its hydrogens, its pH states and the bonded file
+acpype reads: the mapping, round-trip and reader contracts the harness owns."""
+
+from pathlib import Path
+
+import pytest
+from rdkit import Chem
+
+from myrmidon.core.tool import Refused
+from myrmidon.engines.structure.protonation import (
+    atom_name,
+    ph_states,
+    read_bonded,
+    state_mol,
+    state_signature,
+    with_hydrogens,
+    write_bonded,
+)
+from myrmidon.knowledge.databases import ccd_rdkit_mol, ccd_table
+
+FIXTURES = Path(__file__).parents[3] / "fixtures"
+JQ1 = ccd_table((FIXTURES / "ccd" / "JQ1.cif").read_text())
+IMD = ccd_table((FIXTURES / "ccd" / "IMD.cif").read_text())
+#: (+)-JQ1 as PubChem registers it (CID 46907787): neutral, its stereo centre S
+NEUTRAL_JQ1 = "CC1=C(SC2=C1C(=N[C@H](C3=NN=C(N32)C)CC(=O)OC(C)(C)C)C4=CC=C(C=C4)Cl)C"
+
+
+@pytest.fixture
+def jq1_swapped(tmp_path) -> Path:
+    """The 3MXF copy of JQ1 with two of its tert-butyl methyls named the other way round
+    from the sense the dictionary's ideal coordinates give them."""
+    text = (FIXTURES / "ccd" / "jq1_3mxf_A1.pdb").read_text()
+    path = tmp_path / "JQ1_A1.pdb"
+    path.write_text(text.replace(" CAE ", " TMP ").replace(" CAF ", " CAE ")
+                    .replace(" TMP ", " CAF "))
+    return path
+
+
+def _graph(source: str):
+    return ccd_rdkit_mol(JQ1).value if source == "dictionary" else Chem.MolFromSmiles(source)
+
+
+@pytest.mark.parametrize("source, charge, atoms, bonds", [
+    ("dictionary", 1, 57, 60),
+    (NEUTRAL_JQ1, 0, 56, 59),
+])
+def test_state_mol_maps_dictionary_and_smiles_preserving_deposit_coords_and_symmetric_bonds(
+        jq1_swapped, source, charge, atoms, bonds):
+    placed = with_hydrogens(state_mol(_graph(source), jq1_swapped, JQ1))
+    deposited = {ln[12:16].strip(): tuple(float(ln[i:i + 8]) for i in (30, 38, 46))
+                 for ln in jq1_swapped.read_text().splitlines() if ln.startswith("HETATM")}
+    at = placed.GetConformer().GetPositions()
+    moved = max(abs(a - b) for atom in placed.GetAtoms() if atom.GetAtomicNum() > 1
+                for a, b in zip(at[atom.GetIdx()], deposited[atom_name(atom)], strict=True))
+    tert_butyl = sorted(atom_name(n) for a in placed.GetAtoms() if atom_name(a) == "CBE"
+                        for n in a.GetNeighbors() if n.GetAtomicNum() == 6)
+    names = [atom_name(a) for a in placed.GetAtoms()]
+    assert (Chem.GetFormalCharge(placed), placed.GetNumAtoms(), placed.GetNumBonds(),
+            len(Chem.GetMolFrags(placed)), round(moved, 6), tert_butyl,
+            len(set(names)) == len(names)) == (
+                charge, atoms, bonds, 1, 0.0, ["CAD", "CAE", "CAF"], True)
+
+
+@pytest.mark.parametrize("entry, deposit, smiles, refused", [
+    (JQ1, "jq1_3mxf_A1.pdb", NEUTRAL_JQ1.replace("OC(C)(C)C", "OC(C)C"),
+     "LIGAND_ATOMS_NOT_THE_STATES"),
+    (JQ1, "jq1_3mxf_A1.pdb", NEUTRAL_JQ1.replace("[C@H]", "[C@@H]"), "LIGAND_STEREO_DIFFERS"),
+    (IMD, "imd_model.pdb", "c1c[nH]cn1", "LIGAND_MAPPING_AMBIGUOUS"),
+])
+def test_state_mol_refuses_mismatched_ambiguous_or_inverted_graph(entry, deposit, smiles,
+                                                                  refused):
+    with pytest.raises(Refused) as stopped:
+        state_mol(Chem.MolFromSmiles(smiles), FIXTURES / "ccd" / deposit, entry)
+    assert stopped.value.findings[0].id == refused
+
+
+def test_ph_states_places_output_using_retained_atom_maps_and_graph_match():
+    """Neutral imidazole laid on the deposit is ambiguous by graph alone (which nitrogen
+    carries the hydrogen); from the imidazolium laid by name, the map numbers the pH model
+    keeps place its neutral state once, and the placement says which atoms it fixed."""
+    start = state_mol(ccd_rdkit_mol(IMD).value, FIXTURES / "ccd" / "imd_model.pdb", IMD)
+    states = ph_states(start, 7.4)
+    assert ([(Chem.GetFormalCharge(s), sum(state_signature(s).values()),
+              s.GetProp("tautomer_atoms")) for s in states.value], states.unread) == (
+                [(0, 4, "N1,N3")], [])
+
+
+def test_write_and_read_bonded_round_trip_elements_orders_charges_and_names(ws_ctx, engine,
+                                                                              tmp_path):
+    engine.answer("obabel", writes={"-O": FIXTURES / "ligand" / "jq1_cation_obabel.mol2"})
+    mol = with_hydrogens(state_mol(ccd_rdkit_mol(JQ1).value,
+                                   FIXTURES / "ccd" / "jq1_3mxf_A1.pdb", JQ1))
+    path = tmp_path / "JQ1_h.mol2"
+    why = write_bonded(ws_ctx, mol, path, {"PATH": ""}, 60)
+    back = read_bonded(path.with_suffix(".sdf"))
+
+    def described(m):
+        return ([(atom_name(a), a.GetSymbol(), a.GetFormalCharge()) for a in m.GetAtoms()],
+                sorted((b.GetBeginAtomIdx(), b.GetEndAtomIdx(), b.GetBondTypeAsDouble())
+                       for b in m.GetBonds()))
+
+    Chem.Kekulize(kekule := Chem.Mol(mol), clearAromaticFlags=True)
+    Chem.Kekulize(kekule_back := Chem.Mol(back), clearAromaticFlags=True)
+    written = [ln.split()[1] for ln in path.read_text().split("@<TRIPOS>ATOM")[1]
+               .split("@<TRIPOS>")[0].splitlines() if ln.strip()]
+    assert (why, described(kekule_back), written) == (
+        None, described(kekule), [atom_name(a) for a in mol.GetAtoms()])

@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING
 
 import httpx
 from pydantic import BaseModel, Field
@@ -22,6 +23,10 @@ from pydantic import BaseModel, Field
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import CHOICE_KINDS, Candidate, ChoiceKind, declare_choice_kind
+from myrmidon.engines.reading import Reading
+
+if TYPE_CHECKING:
+    from rdkit import Chem
 
 _RCSB_SEARCH = "https://search.rcsb.org/rcsbsearch/v2/query"
 
@@ -156,8 +161,9 @@ def ccd_table_of(code: str, timeout: float = 30) -> dict:
 def ccd_table(text: str) -> dict:
     """The atoms and bonds of a dictionary entry's CIF: ``atoms`` as [name, element, formal
     charge, x, y, z] at the entry's ideal coordinates (Å), ``bonds`` as [name, name, order]
-    (``BOND_ORDERS``); a charge or an order the entry does not state is None, never 0 or a
-    single bond. Empty when the text holds no atom table."""
+    (``BOND_ORDERS``), and its ``inchikey`` descriptor (None when it states none); a charge
+    or an order the entry does not state is None, never 0 or a single bond. Empty when the
+    text holds no atom table."""
     import gemmi
 
     def stated(value: str) -> str | None:
@@ -174,8 +180,62 @@ def ccd_table(text: str) -> dict:
               BOND_ORDERS.get(r[2].upper())]
              for r in block.find("_chem_comp_bond.", ["atom_id_1", "atom_id_2",
                                                       "value_order"])]
-    return {"atoms": atoms, "bonds": bonds,
+    inchikey = next((gemmi.cif.as_string(r[1]) for r in block.find(
+        "_pdbx_chem_comp_descriptor.", ["type", "descriptor"])
+        if gemmi.cif.as_string(r[0]) == "InChIKey"), None)
+    return {"atoms": atoms, "bonds": bonds, "inchikey": inchikey,
             "ideal_coordinates_complete": len(atoms) == len(rows)} if atoms else {}
+
+
+def ccd_rdkit_mol(entry: dict) -> Reading[Chem.Mol | None]:
+    """The molecule a dictionary entry draws, as RDKit holds it: every atom with its formal
+    charge and its name (``AtomPDBResidueInfo``), every bond with its order, the ideal
+    conformer, and the stereo the ideal coordinates give. None, with the reason unread,
+    for an entry without atoms, with an atom, a charge or a bond order it does not state,
+    or one RDKit cannot sanitize."""
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+
+    read: Reading[Chem.Mol | None] = Reading(None)
+    atoms, bonds = entry.get("atoms") or [], entry.get("bonds") or []
+    source = (entry.get("source") or {}).get("url") or "dictionary entry"
+    if not atoms or entry.get("ideal_coordinates_complete") is False:
+        read.skip("ccd_mol", source, "the entry does not state every atom at ideal coordinates")
+        return read
+    if any(a[2] is None for a in atoms) or any(o is None for _, _, o in bonds):
+        read.skip("ccd_mol", source, "the entry does not state every atom charge and bond order")
+        return read
+    orders = {1: Chem.BondType.SINGLE, 2: Chem.BondType.DOUBLE, 3: Chem.BondType.TRIPLE,
+              4: Chem.BondType.AROMATIC}
+    mol = Chem.RWMol()
+    index = {}
+    for name, element, charge, *_ in atoms:
+        atom = Chem.Atom(element.capitalize())
+        atom.SetFormalCharge(int(charge))
+        atom.SetNoImplicit(True)
+        info = Chem.AtomPDBResidueInfo()
+        info.SetName(name)
+        info.SetIsHeteroAtom(True)
+        atom.SetMonomerInfo(info)
+        index[name] = mol.AddAtom(atom)
+    try:
+        for x, y, order in bonds:
+            mol.AddBond(index[x], index[y], orders[order])
+            if order == 4:
+                for n in (x, y):
+                    mol.GetAtomWithIdx(index[n]).SetIsAromatic(True)
+        conformer = Chem.Conformer(mol.GetNumAtoms())
+        for i, (_, _, _, *xyz) in enumerate(atoms):
+            conformer.SetAtomPosition(i, Point3D(*map(float, xyz[:3])))
+        mol.AddConformer(conformer)
+        made = mol.GetMol()
+        Chem.SanitizeMol(made)
+        Chem.AssignStereochemistryFrom3D(made)
+    except (KeyError, ValueError, RuntimeError) as exc:
+        read.skip("ccd_mol", source, f"RDKit cannot hold the entry's molecule: {exc}")
+        return read
+    read.value = made
+    return read
 
 
 def protonation_charges(entry: dict) -> list[str]:
@@ -440,7 +500,57 @@ def formula_counts(formula: str) -> dict[str, int]:
 
 _PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
 
-_PROPS = "MolecularFormula,MolecularWeight,Charge,CanonicalSMILES,IUPACName"
+_PROPS = "MolecularFormula,MolecularWeight,Charge,SMILES,IUPACName"
+
+#: what a compound record holds: PubChem's ``SMILES`` carries the compound's stereo
+_RECORD_PROPS = "MolecularFormula,Charge,SMILES,InChIKey,IUPACName"
+
+
+def _pubchem_properties(query_type: str, query: str, props: str, timeout: float = 30
+                        ) -> tuple[str, list[dict]]:
+    """(the URL asked, PubChem's property rows for a compound query); raises httpx's errors,
+    and KeyError or ValueError for an answer without a property table."""
+    url = f"{_PUG}/compound/{query_type}/{query}/property/{props}/JSON"
+    resp = httpx.get(url, timeout=timeout)
+    resp.raise_for_status()
+    return url, resp.json()["PropertyTable"]["Properties"]
+
+
+def compound_record(entry: dict, timeout: float = 30) -> Reading[dict | None]:
+    """The compound a dictionary entry draws, as PubChem registers it, independent of the
+    deposit and of the dictionary's drawing of its charge: looked up by the entry's InChIKey
+    with its protonation flag (the last character) set to ``N``, the lowest CID where
+    several share the key. ``source`` (the URL), ``cid``, ``smiles`` (with stereo),
+    ``formula``, ``charge``, ``name`` (the IUPAC name) and ``inchikey``. None, with the
+    reason unread, when the entry states no InChIKey, PubChem holds no such compound or the
+    request fails: nothing is assumed in its place."""
+    read: Reading[dict | None] = Reading(None)
+    key = entry.get("inchikey")
+    if not key or len(key) < 2:
+        read.skip("compound_record", str(key), "the dictionary entry states no InChIKey")
+        return read
+    query = key[:-1] + "N"
+    try:
+        url, rows = _pubchem_properties("inchikey", query, _RECORD_PROPS, timeout)
+    except httpx.HTTPStatusError as exc:
+        reason = ("PubChem registers no compound with this InChIKey"
+                  if exc.response.status_code == 404 else f"PubChem request failed: {exc}")
+        read.skip("compound_record", query, reason)
+        return read
+    except httpx.HTTPError as exc:
+        read.skip("compound_record", query, f"PubChem request failed: {exc}")
+        return read
+    except (KeyError, IndexError, ValueError):
+        read.skip("compound_record", query, "PubChem's answer holds no property table")
+        return read
+    row = min(rows, key=lambda r: r.get("CID", math.inf))
+    if not row.get("SMILES"):
+        read.skip("compound_record", query, f"PubChem CID {row.get('CID')} states no SMILES")
+        return read
+    read.value = {"source": url, "cid": row.get("CID"), "smiles": row["SMILES"],
+                  "formula": row.get("MolecularFormula"), "charge": row.get("Charge"),
+                  "name": row.get("IUPACName"), "inchikey": row.get("InChIKey")}
+    return read
 
 
 class PubchemParams(BaseModel):
@@ -452,11 +562,9 @@ class PubchemParams(BaseModel):
 
 
 def lookup_pubchem(ctx: ToolContext, params: PubchemParams) -> Observation:
-    url = f"{_PUG}/compound/{params.query_type}/{params.query}/property/{_PROPS}/JSON"
     try:
-        resp = httpx.get(url, timeout=30)
-        resp.raise_for_status()
-        props = resp.json()["PropertyTable"]["Properties"][0]
+        _, rows = _pubchem_properties(params.query_type, params.query, _PROPS)
+        props = rows[0]
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             return failed("PUBCHEM_NOT_FOUND", f"PubChem holds no compound "
@@ -483,7 +591,7 @@ def lookup_pubchem(ctx: ToolContext, params: PubchemParams) -> Observation:
         formula=formula,
         molecular_weight=weight,
         charge=charge,
-        smiles=props.get("CanonicalSMILES"),
+        smiles=props.get("SMILES"),
         iupac_name=props.get("IUPACName"),
     )
 

@@ -307,3 +307,327 @@ def valence_form(ctx: ToolContext, path: Path, entry: dict,
                                   "attached": at_ph["attached"],
                                   "charge": at_ph["written"], "by": at_ph["by"]}
     return reading
+
+
+# ---------------------------------------------------------------------------------------
+# One molecule object from a state graph to the bonded file acpype reads. RDKit holds the
+# chemistry (atoms, formal charges, bond orders, stereo); the deposit gives only coordinates,
+# atom names and the residue name. No function here removes a formal charge, moves a
+# hydrogen or changes a bond order of a graph it is given.
+
+#: how many graph matches a mapping considers: every symmetry of a drug-sized molecule
+_MAX_MATCHES = 100_000
+
+
+def atom_name(atom) -> str:
+    """An RDKit atom's name, as its residue information holds it; empty when it has none."""
+    info = atom.GetPDBResidueInfo()
+    return info.GetName().strip() if info is not None else ""
+
+
+def _named(atom, name: str, resname: str) -> None:
+    from rdkit import Chem
+
+    info = Chem.AtomPDBResidueInfo()
+    info.SetName(name)
+    info.SetResidueName(resname)
+    info.SetIsHeteroAtom(True)
+    atom.SetMonomerInfo(info)
+
+
+def _skeleton(mol):
+    """Elements and connectivity alone: every bond single, no charge, no aromaticity."""
+    from rdkit import Chem
+
+    bare = Chem.RWMol()
+    for a in mol.GetAtoms():
+        atom = Chem.Atom(a.GetAtomicNum())
+        atom.SetNoImplicit(True)
+        bare.AddAtom(atom)
+    for b in mol.GetBonds():
+        bare.AddBond(b.GetBeginAtomIdx(), b.GetEndAtomIdx(), Chem.BondType.SINGLE)
+    return bare.GetMol()
+
+
+def _signature(state, reference, match) -> tuple[tuple[str, int], ...]:
+    return tuple(sorted((atom_name(reference.GetAtomWithIdx(j)),
+                         state.GetAtomWithIdx(i).GetTotalNumHs()) for i, j in enumerate(match)))
+
+
+def _refused(id: str, message: str, details: dict | None = None):
+    from myrmidon.core.validation import Precondition
+
+    return Refused([Precondition(
+        id=id, message=message, needs=["state", "hydrogens", "smiles", "structure"],
+        suggestion="name another of the states computed for it (state), give the state as "
+        "a SMILES of this molecule (hydrogens 'from_smiles'), or give a bonded .sdf or .mol2 "
+        "with its hydrogens and coordinates (hydrogens 'present')", details=details or {})])
+
+
+def _place(graph, reference, resname: str):
+    """``graph`` (a state: its heavy atoms, formal charges and hydrogens) on ``reference``
+    (heavy atoms named and at the deposited coordinates): matched exactly (same charge and
+    hydrogens on each atom), else on elements and connectivity alone; matches restricted
+    to the atom-map numbers ``graph`` carries (reference index + 1). Every match must give
+    each named atom the same hydrogens, and the deposited coordinates must give the stereo
+    the graph specifies. Returns the graph's heavy atoms, named, at the deposited
+    coordinates; its ``tautomer_atoms`` property names atoms whose hydrogens the map
+    numbers alone fixed."""
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+
+    state = Chem.RemoveHs(graph)
+    kept = {a.GetIdx(): a.GetAtomMapNum() - 1 for a in state.GetAtoms() if a.GetAtomMapNum()}
+    for a in state.GetAtoms():
+        a.SetAtomMapNum(0)
+    if state.GetNumAtoms() != reference.GetNumAtoms():
+        raise _refused("LIGAND_ATOMS_NOT_THE_STATES",
+                       f"the state has {state.GetNumAtoms()} heavy atoms and the deposited "
+                       f"molecule {reference.GetNumAtoms()}: another molecule")
+    exact = [m for m in reference.GetSubstructMatches(state, uniquify=False,
+                                                      maxMatches=_MAX_MATCHES)
+             if all(reference.GetAtomWithIdx(j).GetFormalCharge()
+                    == state.GetAtomWithIdx(i).GetFormalCharge()
+                    and reference.GetAtomWithIdx(j).GetTotalNumHs()
+                    == state.GetAtomWithIdx(i).GetTotalNumHs() for i, j in enumerate(m))]
+    free = exact or list(_skeleton(reference).GetSubstructMatches(
+        _skeleton(state), uniquify=False, maxMatches=_MAX_MATCHES))
+    matches = [m for m in free if all(m[i] == j for i, j in kept.items())]
+    if not matches:
+        raise _refused("LIGAND_ATOMS_NOT_THE_STATES",
+                       "the state's atoms and bonds are not the deposited molecule's: "
+                       "another molecule")
+    signatures = {_signature(state, reference, m) for m in matches}
+    if len(signatures) > 1:
+        varies = _varying(signatures)
+        raise _refused("LIGAND_MAPPING_AMBIGUOUS",
+                       "which deposited atoms carry the state's hydrogens depends on how it "
+                       f"is laid on them: {', '.join(varies)}; a SMILES does not say which "
+                       "atom of the pose is which", {"atoms": varies})
+    placed = Chem.RWMol(state)
+    conformer = Chem.Conformer(placed.GetNumAtoms())
+    position = reference.GetConformer()
+    for i, j in enumerate(matches[0]):
+        _named(placed.GetAtomWithIdx(i), atom_name(reference.GetAtomWithIdx(j)), resname)
+        conformer.SetAtomPosition(i, Point3D(*position.GetAtomPosition(j)))
+    placed.RemoveAllConformers()
+    placed.AddConformer(conformer, assignId=True)
+    made = placed.GetMol()
+    _same_stereo(state, made)
+    if kept:
+        made.SetProp("tautomer_atoms", ",".join(_varying(
+            {_signature(state, reference, m) for m in free})))
+    return made
+
+
+def _varying(signatures) -> list[str]:
+    seen: dict[str, set[int]] = {}
+    for signature in signatures:
+        for name, h in signature:
+            seen.setdefault(name, set()).add(h)
+    return sorted(n for n, hs in seen.items() if len(hs) > 1)
+
+
+def _same_stereo(state, placed) -> None:
+    """Refused unless the deposited coordinates give every stereo centre and double bond
+    the state specifies as the state specifies it; centres it leaves open are not
+    compared."""
+    from rdkit import Chem
+
+    meant = Chem.Mol(state)
+    Chem.AssignStereochemistry(meant, cleanIt=True, force=True)
+    seen = Chem.Mol(placed)
+    Chem.AssignStereochemistryFrom3D(seen)
+    for a, b in zip(meant.GetAtoms(), seen.GetAtoms(), strict=True):
+        if a.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED:
+            b.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    for a, b in zip(meant.GetBonds(), seen.GetBonds(), strict=True):
+        if a.GetStereo() == Chem.BondStereo.STEREONONE:
+            b.SetStereo(Chem.BondStereo.STEREONONE)
+    if Chem.MolToSmiles(seen) != Chem.MolToSmiles(meant):
+        raise _refused("LIGAND_STEREO_DIFFERS",
+                       f"the deposited coordinates give {Chem.MolToSmiles(seen)} and the "
+                       f"state is {Chem.MolToSmiles(meant)}: another stereoisomer")
+
+
+def _deposit(deposited: Path) -> tuple[list, str]:
+    atoms, _, _ = _complete_pdb(deposited.read_text(errors="replace"), str(deposited))
+    heavy = [a for a in atoms if a.element not in ("H", "D")]
+    return heavy, (heavy[0].resname if heavy else "UNL")
+
+
+def state_mol(graph, deposited: Path, entry: dict):
+    """A state graph laid on a deposited ligand (heavy atoms, atom names): its heavy atoms
+    named and at the deposited coordinates, its formal charges and hydrogens its own. A
+    graph whose atoms carry names (the dictionary's) is laid by name; any other is matched
+    onto the dictionary's heavy-atom graph (``_place``). Refused (``Refused``) as
+    ``LIGAND_ATOMS_NOT_THE_STATES``, ``LIGAND_MAPPING_AMBIGUOUS`` or
+    ``LIGAND_STEREO_DIFFERS``; a deposit whose heavy atoms are not the dictionary's by name
+    as ``LIGAND_ATOMS_DIFFER_FROM_CCD``."""
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+
+    from myrmidon.knowledge.databases import ccd_rdkit_mol
+
+    heavy, resname = _deposit(deposited)
+    where = {a.name.strip(): (a.x, a.y, a.z) for a in heavy}
+    by_name = all(atom_name(a) for a in graph.GetAtoms())
+    if by_name:
+        reference = Chem.RemoveHs(graph)
+    else:
+        drawn = ccd_rdkit_mol(entry)
+        if drawn.value is None:
+            raise _refused("LIGAND_ATOMS_NOT_THE_STATES", "no dictionary molecule to lay the "
+                           "state on the deposited atoms by: " + "; ".join(
+                               u.reason for u in drawn.unread))
+        reference = Chem.RemoveHs(drawn.value)
+    names = [atom_name(a) for a in reference.GetAtoms()]
+    extra, missing = sorted(set(where) - set(names)), sorted(set(names) - set(where))
+    if extra or missing:
+        from myrmidon.core.validation import Precondition
+
+        raise Refused([Precondition(
+            id="LIGAND_ATOMS_DIFFER_FROM_CCD",
+            message=f"the deposit's heavy atoms {', '.join(extra) or 'none'} are not the "
+            f"dictionary's, and its {', '.join(missing) or 'none'} are not deposited",
+            suggestion="complete or rename the molecule's atoms as the dictionary names them, "
+            "or give a bonded .sdf or .mol2 of it (hydrogens 'present')",
+            needs=["structure", "hydrogens"], details={"extra": extra, "missing": missing})])
+    conformer = Chem.Conformer(reference.GetNumAtoms())
+    for i, name in enumerate(names):
+        conformer.SetAtomPosition(i, Point3D(*where[name]))
+    reference.RemoveAllConformers()
+    reference.AddConformer(conformer, assignId=True)
+    if by_name:
+        for a in reference.GetAtoms():
+            _named(a, atom_name(a), resname)
+        _same_stereo(Chem.RemoveHs(graph), reference)
+        return reference
+    return _place(graph, reference, resname)
+
+
+def with_hydrogens(mol):
+    """``mol`` with its hydrogens as atoms (``Chem.AddHs`` with coordinates): the heavy
+    atoms unmoved, each new hydrogen named uniquely (H1, H2, ... past the names taken)."""
+    import numpy as np
+    from rdkit import Chem
+
+    made = Chem.AddHs(mol, addCoords=True)
+    n = mol.GetNumAtoms()
+    before = mol.GetConformer().GetPositions()
+    if not np.allclose(made.GetConformer().GetPositions()[:n], before, atol=1e-6):
+        raise ValueError("placing hydrogens moved a heavy atom")
+    taken = {atom_name(a) for a in mol.GetAtoms()}
+    resname = next((a.GetPDBResidueInfo().GetResidueName() for a in mol.GetAtoms()
+                    if a.GetPDBResidueInfo() is not None), "UNL")
+    k = 0
+    for atom in list(made.GetAtoms())[n:]:
+        k += 1
+        while f"H{k}" in taken:
+            k += 1
+        _named(atom, f"H{k}", resname)
+        taken.add(f"H{k}")
+    return made
+
+
+def state_signature(mol) -> dict[str, int]:
+    """Each named heavy atom's hydrogens: two graphs are one state when these agree."""
+    return {atom_name(a): a.GetTotalNumHs(includeNeighbors=True)
+            for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
+
+
+def ph_states(start, ph: float) -> Reading[list]:
+    """Dimorphite-DL's states of ``start`` (a state laid on the deposit, ``state_mol``) at
+    ``ph``, at its default precision: every state it gives, each laid on the deposit by the
+    atom-map numbers it keeps and the graph together (``_place``). A state that cannot be
+    laid there is unread with the reason."""
+    import dimorphite_dl
+    from rdkit import Chem
+
+    read: Reading[list] = Reading([])
+    heavy = Chem.RemoveHs(start)
+    tagged = Chem.Mol(heavy)
+    for a in tagged.GetAtoms():
+        a.SetAtomMapNum(a.GetIdx() + 1)
+    resname = next((a.GetPDBResidueInfo().GetResidueName() for a in start.GetAtoms()
+                    if a.GetPDBResidueInfo() is not None), "UNL")
+    for smiles in dimorphite_dl.protonate_smiles(Chem.MolToSmiles(tagged), ph_min=ph,
+                                                 ph_max=ph):
+        graph = Chem.MolFromSmiles(smiles)
+        if graph is None:
+            read.skip("ph_states", smiles, "RDKit cannot read the state Dimorphite-DL gave")
+            continue
+        try:
+            read.value.append(_place(graph, heavy, resname))
+        except Refused as exc:
+            read.skip("ph_states", smiles, exc.findings[0].message)
+    return read
+
+
+def write_bonded(ctx: ToolContext, mol, path: Path, env: dict[str, str],
+                 timeout: float) -> str | None:
+    """``mol`` (every atom named, hydrogens as atoms, coordinates) as a bonded ``.mol2`` at
+    ``path``, for acpype: RDKit writes its bonds, orders and charges as an ``.sdf`` beside it
+    (its atom names as a property list), Open Babel converts that to Sybyl types and bond
+    types, and ParmEd gives the atoms their names and residue. The conversion is checked
+    before the file is written: the same element at each position, coordinates within
+    2e-4 Å, the same bonds. None when written; else why not."""
+    import numpy as np
+    import parmed
+    from rdkit import Chem
+
+    sdf, raw = path.with_suffix(".sdf"), path.with_suffix(".obabel.mol2")
+    named = Chem.Mol(mol)
+    for a in named.GetAtoms():
+        a.SetProp("name", atom_name(a))
+    Chem.CreateAtomStringPropertyList(named, "name")
+    with Chem.SDWriter(str(sdf)) as writer:
+        writer.SetKekulize(True)
+        writer.write(named)
+    obabel = shutil.which("obabel", path=env["PATH"]) or "obabel"
+    try:
+        proc = process.run(ctx, "obabel", [obabel, str(sdf), "-O", str(raw)], path.parent,
+                           env=env, timeout=timeout)
+    except (OSError, process.TimeoutExpired) as exc:
+        # No data lost: why the conversion did not run is returned to the caller
+        return f"Open Babel did not run: {exc}"
+    if proc.returncode != 0 or not raw.is_file():
+        return f"Open Babel exited {proc.returncode}: {tail(proc.stderr, 3)}"
+    made = parmed.load_file(str(raw), structure=True)
+    elements = [a.type.split(".")[0].upper() for a in made.atoms]
+    if elements != [a.GetSymbol().upper() for a in mol.GetAtoms()]:
+        return "Open Babel's atoms are not the molecule's elements in its order"
+    if np.abs(np.asarray(made.coordinates) - mol.GetConformer().GetPositions()).max() > 2e-4:
+        return "Open Babel moved the molecule's atoms"
+    bonds = {frozenset((b.atom1.idx, b.atom2.idx)) for b in made.bonds}
+    if bonds != {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in mol.GetBonds()}:
+        return "Open Babel's bonds are not the molecule's"
+    resname = next((a.GetPDBResidueInfo().GetResidueName() for a in mol.GetAtoms()
+                    if a.GetPDBResidueInfo() is not None), "UNL")
+    for atom, rd in zip(made.atoms, mol.GetAtoms(), strict=True):
+        atom.name = atom_name(rd)
+    for residue in made.residues:
+        residue.name = resname
+    made.save(str(path), overwrite=True)
+    raw.unlink()
+    return None
+
+
+def read_bonded(path: Path):
+    """The molecule a bonded file states, its hydrogens as atoms and its atom names kept:
+    an ``.sdf`` (with a ``name`` atom property list, as ``write_bonded`` writes) or a
+    ``.mol2``. Raises ValueError when RDKit cannot read it."""
+    from rdkit import Chem
+
+    if path.suffix.lower() == ".sdf":
+        mol = next(iter(Chem.SDMolSupplier(str(path), removeHs=False)), None)
+        key = "name"
+    else:
+        mol = Chem.MolFromMol2File(str(path), removeHs=False)
+        key = "_TriposAtomName"
+    if mol is None:
+        raise ValueError(f"RDKit cannot read {path.name}")
+    for a in mol.GetAtoms():
+        if a.HasProp(key):
+            _named(a, a.GetProp(key), "UNL")
+    return mol

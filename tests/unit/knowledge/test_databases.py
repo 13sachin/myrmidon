@@ -128,3 +128,58 @@ def test_a_state_two_hydrogens_from_the_filled_form_on_one_atom_says_how_many():
     from myrmidon.knowledge.databases import state_key
 
     assert state_key("CH6N2", 2, {"N1": 2}) == "CH6N2 charge +2, H on N1 (2)"
+
+
+class _Answer:
+    """What PubChem answers: a status and, for 200, its property rows."""
+
+    def __init__(self, status: int, rows: list | None = None):
+        self.status_code, self._rows = status, rows
+
+    def raise_for_status(self):
+        import httpx
+
+        if self.status_code != 200:
+            request = httpx.Request("GET", "https://pubchem.ncbi.nlm.nih.gov")
+            raise httpx.HTTPStatusError("not found", request=request,
+                                        response=httpx.Response(self.status_code))
+
+    def json(self):
+        return {"PropertyTable": {"Properties": self._rows}}
+
+
+_JQ1_ROWS = [
+    {"CID": 66577024, "MolecularFormula": "C23H25ClN4O2S", "Charge": 0, "SMILES": "C"},
+    {"CID": 46907787, "MolecularFormula": "C23H25ClN4O2S", "Charge": 0,
+     "SMILES": "CC1=C(SC2=C1C(=N[C@H](C3=NN=C(N32)C)CC(=O)OC(C)(C)C)C4=CC=C(C=C4)Cl)C",
+     "InChIKey": "DNVXATUJJDPFDM-KRWDZBQOSA-N", "IUPACName": "tert-butyl ..."}]
+
+
+@pytest.mark.parametrize("inchikey, answer, record, asked", [
+    ("DNVXATUJJDPFDM-KRWDZBQOSA-O", _Answer(200, _JQ1_ROWS),
+     (46907787, _JQ1_ROWS[1]["SMILES"], 0, []), ["DNVXATUJJDPFDM-KRWDZBQOSA-N"]),
+    ("DNVXATUJJDPFDM-KRWDZBQOSA-O", _Answer(404), (None, None, None, ["compound_record"]),
+     ["DNVXATUJJDPFDM-KRWDZBQOSA-N"]),
+    ("DNVXATUJJDPFDM-KRWDZBQOSA-O", "offline", (None, None, None, ["compound_record"]),
+     ["DNVXATUJJDPFDM-KRWDZBQOSA-N"]),
+    (None, _Answer(200, _JQ1_ROWS), (None, None, None, ["compound_record"]), []),
+])
+def test_compound_record_resolves_stereo_smiles_or_reports_unread(monkeypatch, inchikey,
+                                                                  answer, record, asked):
+    import httpx
+
+    from myrmidon.knowledge.databases import compound_record
+
+    queried = []
+
+    def get(url, **kw):
+        queried.append(url.split("/inchikey/")[1].split("/")[0])
+        if answer == "offline":
+            raise httpx.ConnectError("no network")
+        return answer
+
+    monkeypatch.setattr(httpx, "get", get)
+    read = compound_record({"inchikey": inchikey})
+    found = read.value or {}
+    assert ((found.get("cid"), found.get("smiles"), found.get("charge"),
+             [u.section for u in read.unread]), queried) == (record, asked)
