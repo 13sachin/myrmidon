@@ -439,6 +439,8 @@ def test_an_unattended_call_is_refused_where_the_protocol_gives_several_states(
 def test_a_state_the_researcher_named_is_taken_over_the_protocols(two_states, unattended):
     ctx, structure = two_states
     made = _parametrise(replace(ctx, unattended=unattended), structure, state=ANION, **SAID)
+    # the stubbed Open Babel answers with the neutral molecule, so only the settlement and
+    # the parameters it fills in are read
     event = _event(ctx, made)
     (settled,) = event.choices_settled
     assert (settled.by, settled.chosen, event.params["net_charge"]) == (
@@ -451,3 +453,10 @@ def test_a_protocol_settlement_recorded_without_words_validates_again(two_states
     again = REGISTRY.call("ligand_parametrize", ctx, dict(_event(ctx, made).params))
     (settled,) = _event(ctx, again).choices_settled
     assert (again.ok, settled.by, settled.said) == (True, "protocol", "")
+
+
+def test_a_protocol_call_does_not_override_a_state_the_researcher_named(two_states):
+    ctx, structure = two_states
+    _parametrise(ctx, structure, state=NEUTRAL, **SAID)
+    refused = _parametrise(ctx, structure, **DELEGATED)
+    assert (refused.ok, refused.error.code) == (False, "CHOICE_STATE_CONFLICT")

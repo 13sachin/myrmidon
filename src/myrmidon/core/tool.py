@@ -650,6 +650,14 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         delegated = kind_of.delegated if protocol_kind and choice is not None else None
         by = getattr(params, "by", None)
         protocol, reason = None, None
+        if delegated is not None and by == "protocol" and prior is not None \
+                and prior.by == "researcher":
+            raise Refused([Precondition(
+                id="CHOICE_STATE_CONFLICT",
+                message=f"the researcher named '{prior.chosen}' for {choice.subject}: a "
+                "protocol does not override a state the researcher named",
+                suggestion="make the call without state, by, said and protocol: the state "
+                "the researcher named stands", needs=["by", "protocol"])])
         if delegated is not None and by == "protocol":
             protocol = getattr(params, "protocol", None)
         elif (delegated is not None and by is None and params.state is None and not explicit
@@ -691,7 +699,7 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
             pass
         elif candidate is not None and candidate is only and by is None:
             who = {"by": "method", "basis": "one state is possible for it"}
-        elif same and (by is None or ctx.unattended):
+        elif same and (by is None or (ctx.unattended and not protocol_kind)):
             # the state an earlier call settled stands, whoever makes the call again
             who = {"by": prior.by, "said": prior.said, "basis": prior.basis,
                    "references": prior.references, "protocol": prior.protocol,
@@ -754,8 +762,10 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
     plain = ("make this call without state, by and said: the harness takes the state the "
              "protocol gives, where it gives one" if delegable and choice is not None
              and choice.candidates and reason is None else "")
-    named = ("give the state the researcher named (in the goal or an answer) with "
-             "by='researcher' and said (their words)")
+    named = ("give the state the researcher named (in the goal or an answer)"
+             + (" by its key in state" if choice is not None and choice.candidates else
+                f" by its own parameters ({', '.join(fields)})")
+             + " with by='researcher' and said (their words)")
     if choice is not None and choice.candidates:
         question = choice.question()
         suggestion = ("put this question to the researcher, then make this call with state "
@@ -769,9 +779,6 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
         found = {"id": "CHOICE_OPEN", "needs": ["state", "by", "said"],
                  "details": {"choice": choice_id, "kind": kind, "states": [
                      {"key": c.key, "label": c.label} for c in choice.candidates]}}
-        if reason is not None:
-            question = f"{reason.message}.\n{question}"
-            found["details"]["reason"] = reason.id
     elif choice is not None:
         question, suggestion = choice.question(), by_hand
         found = {"id": "CHOICE_OPEN", "needs": [*fields, "by", "said"],
@@ -783,6 +790,9 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
                       "states are computed and stated; or " + by_hand)
         found = {"id": "CHOICE_NOT_STATED", "needs": [*fields, "by", "said"],
                  "details": {"choice": choice_id, "kind": kind}}
+    if reason is not None:
+        question = f"{reason.message}.\n{question}"
+        found["details"]["reason"] = reason.id
     if unattended and delegable:
         raise Refused([Precondition(
             message=question, suggestion="nobody can be asked in this session: "

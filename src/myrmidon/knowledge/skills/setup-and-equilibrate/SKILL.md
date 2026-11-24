@@ -67,7 +67,7 @@ A system is built in a few calls, each taking the files the one before returned:
   and the crystallisation pH: name in the report what it built or changed.
 - `ligand_parametrize` once per organic species, without a state (Dimorphite-DL's is taken
   or the call waits with the question) or with the researcher's `state`, `by='researcher'`,
-  `said`: coordinates, .itp, restraints. A metal centre or a heme comes built outside.
+  `said`: coordinates, .itp, heavy-atom restraints; a metal centre or a heme is refused.
 - `system_build`: the polymer's structure, `ligands` (each `structure`, `itp`,
   `restraints`), the force field, the water model, the box type and clearance, salt beyond
   neutrality. It runs pdb2gmx, places the components, boxes, solvates, neutralises and
