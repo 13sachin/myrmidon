@@ -671,6 +671,10 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         # a candidate is realised as the call gave it, where it gave one of its ways
         state = (explicit or dict(candidate.realised_by)) if candidate else explicit or (
             dict(prior.params) if prior else {})
+        if (prior is not None and candidate is not None and prior.chosen == chosen
+                and not explicit and _realises(candidate, prior.params)):
+            # the way an earlier call settled it (a protocol's own) is the way it is taken
+            state = dict(prior.params)
         same = prior is not None and (prior.chosen, prior.params) == (chosen, state)
         who: dict = {}
         if not chosen or (choice is None and not explicit):

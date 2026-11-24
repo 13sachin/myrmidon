@@ -282,6 +282,20 @@ def test_by_protocol_settles_the_delegated_state_and_records_provenance(
         [other])
 
 
+@pytest.mark.parametrize("unattended", [False, True])
+def test_a_protocols_settlement_stands_for_the_next_call_on_the_ligand(parametrising,
+                                                                       monkeypatch, unattended):
+    """The JQ1 shape: the record's state is the one the protocol gives, realised from the
+    record; a later call naming nothing takes the protocol's settlement again."""
+    _dictionary(monkeypatch, record=PHENOL, cif=PHENOLATE_CIF, charge=-1)
+    structure = _jz4(parametrising)
+    _parametrise(parametrising, structure, **DELEGATED)
+    again = _parametrise(replace(parametrising, unattended=unattended), structure,
+                         charge_method="gas")
+    (settled,) = _event(parametrising, again).choices_settled
+    assert (again.ok, settled.by, settled.chosen) == (True, "protocol", "C9H12O charge 0")
+
+
 def test_an_unattended_run_takes_the_protocols_state(parametrising, monkeypatch):
     _dictionary(monkeypatch, record=PHENOLATE)
     structure = _jz4(parametrising)

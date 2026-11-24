@@ -74,7 +74,9 @@ class LigandParams(BaseModel):
               "'add_by_valence': a bonded .sdf/.mol2 filled as drawn. A .pdb states no bond "
               "orders or charges: 'present' and 'add_by_valence' need a bonded file"))
     smiles: str | None = Field(default=None, min_length=1, description="chemical state: the "
-                               "state as a SMILES of this molecule, with from_smiles")
+                               "state as a SMILES of this molecule, with from_smiles; atom-map "
+                               "numbers in it are read as the dictionary's heavy-atom "
+                               "positions (index + 1), as a computed state's SMILES carries them")
     ph: float | None = Field(default=None, description="chemical state: the pH, with "
                              "add_at_ph")
     atom_types: Literal["gaff2", "gaff"] = Field(description="force field: the atom-type "
