@@ -168,9 +168,11 @@ def stated_choice(ctx: ToolContext, source: Path):
 
 def form_taken_finding(ctx: ToolContext, source: Path, params) -> Finding:
     """The state a parametrisation takes beside each computed state it does not take, by
-    their labels, as the statement about the file names them. A fact: it names no state as
-    preferred. ``taken`` is the key of the candidate taken, None for a state that is not
-    among those computed or a file no selection stated."""
+    their labels, as the statement about the file names them, with where the state taken
+    came from (``provenance``) and, where a protocol settled it, the protocol, its version,
+    the pH and the graph it started from. A fact: it names no state as preferred. ``taken``
+    is the key of the candidate taken, None for a state that is not among those computed or
+    a file no selection stated."""
     choice = stated_choice(ctx, source)
     taken = choice.candidate(params.state) if choice else None
     others = [c for c in (choice.candidates if choice else ()) if c is not taken]
@@ -183,10 +185,21 @@ def form_taken_finding(ctx: ToolContext, source: Path, params) -> Finding:
         said = f"{taken.label}, the one state computed for it"
     else:
         said = f"{taken.label}; not taken: " + "; ".join(c.label for c in others)
-    return Finding(
-        id="LIGAND_FORM_TAKEN", message=f"taken: {said}",
-        details={"taken": taken.key if taken else None,
-                 "not_taken": [c.key for c in others]})
+    details = {"taken": taken.key if taken else None, "not_taken": [c.key for c in others]}
+    if taken is not None:
+        details["provenance"] = list(taken.provenance)
+        said += f" (from: {', '.join(p.replace('_', ' ') for p in taken.provenance)})"
+    by = getattr(params, "by", None)
+    if taken is not None and taken.protocol and (
+            by == "protocol" or (by is None and ctx.unattended and len(choice.candidates) > 1)):
+        from importlib.metadata import version
+
+        details |= {"protocol": taken.protocol, "version": version("dimorphite_dl"),
+                    "ph": taken.realised_by.get("ph"), "started_from": taken.started_from}
+        said += (f"; settled by Dimorphite-DL {details['version']} at pH "
+                 f"{details['ph']:g}, started from the "
+                 f"{taken.started_from.replace('_', ' ')}")
+    return Finding(id="LIGAND_FORM_TAKEN", message=f"taken: {said}", details=details)
 
 
 def dictionary_findings(source: Path, params) -> list[Finding]:

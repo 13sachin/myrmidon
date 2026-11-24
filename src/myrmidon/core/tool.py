@@ -39,7 +39,14 @@ from myrmidon.core.provenance import (
     ProvenanceEvent,
     new_event_id,
 )
-from myrmidon.core.validation import NOBODY, ChoiceSettlement, Finding, Precondition, decide
+from myrmidon.core.validation import (
+    CHOICE_KINDS,
+    NOBODY,
+    ChoiceSettlement,
+    Finding,
+    Precondition,
+    decide,
+)
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
@@ -586,9 +593,13 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
     (``core/lineage.py::choice_met``). The state taken is the candidate the call names by
     its key, or the one its hand-given parameters are those of. A statement of one
     candidate whose every way was computed asks nothing and is settled by the method.
-    Any other is settled by the researcher's words (``by='researcher'``, ``said``), by the
-    model where they delegated it (``by='model'``, ``said``, ``basis``), by the model with a
-    basis where nobody is reachable, or as an earlier call settled the same state. A file
+    Any other is settled by the researcher's words (``by='researcher'``, ``said``); for a
+    kind a named protocol can settle (``ChoiceKind.delegated``), by that protocol where they
+    delegated it (``by='protocol'``, ``said``, ``protocol``: the state is the protocol's,
+    never the model's) or where nobody is reachable (its first protocol); for any other
+    kind by the model where they delegated it (``by='model'``, ``said``, ``basis``) or with a
+    basis where nobody is reachable; or as an earlier call settled the same state. The
+    researcher's words are recorded, never read. A file
     of the study no statement is about takes its state's own parameters with who decided
     it, and is recorded as not among the states computed. What is left to the tool's own
     check, which names what is wrong: a ``state`` that is no candidate's key, and a
@@ -628,6 +639,18 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         if candidate is None and explicit:  # a computed state, given by its parameters
             candidate = next((c for c in states if _realises(c, explicit)), None)
         only = states[0] if len(states) == 1 and choice.complete else None
+        said, basis = (params.said or "").strip(), params.basis
+        kind_of = CHOICE_KINDS.get(kind)
+        delegated = kind_of.delegated if kind_of is not None and choice is not None else None
+        by = getattr(params, "by", None)
+        protocol = (getattr(params, "protocol", None) if by == "protocol" and said else
+                    kind_of.protocols[0] if delegated and ctx.unattended and kind_of.protocols
+                    and candidate is None and only is None and not explicit else None)
+        if delegated is not None and protocol:
+            taken = delegated(choice, protocol)
+            if isinstance(taken, Precondition):
+                raise Refused([taken])
+            candidate = taken
         if candidate is None and not explicit:
             candidate = only or (choice.candidate(prior.chosen) if prior and choice
                                  else None)
@@ -635,22 +658,27 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         # a candidate is realised as the call gave it, where it gave one of its ways
         state = (explicit or dict(candidate.realised_by)) if candidate else explicit or (
             dict(prior.params) if prior else {})
-        said, basis = (params.said or "").strip(), params.basis
         same = prior is not None and (prior.chosen, prior.params) == (chosen, state)
         who: dict = {}
         if not chosen or (choice is None and not explicit):
             pass
-        elif candidate is not None and candidate is only and params.by is None:
+        elif candidate is not None and candidate is only and by is None:
             who = {"by": "method", "basis": "one state is possible for it"}
-        elif same and (params.by is None or ctx.unattended):
+        elif same and (by is None or ctx.unattended):
             # the state an earlier call settled stands, whoever makes the call again
             who = {"by": prior.by, "said": prior.said, "basis": prior.basis,
-                   "references": prior.references}
+                   "references": prior.references, "protocol": prior.protocol,
+                   "settings": prior.settings}
+        elif delegated is not None and protocol:
+            # the protocol named the state; the researcher's words are recorded, not read
+            who = {"by": "protocol", "said": said or NOBODY, "protocol": protocol,
+                   "settings": {**candidate.realised_by,
+                                "started_from": candidate.started_from}}
         elif ctx.unattended:
             who = {"by": "model", "said": NOBODY} if basis is not None else {}
-        elif params.by == "researcher" and said:
+        elif by == "researcher" and said:
             who = {"by": "researcher", "said": said}
-        elif params.by == "model" and said and basis is not None:
+        elif by == "model" and said and basis is not None and delegated is None:
             who = {"by": "model", "said": said}
         if not who:
             return params, [], _waits(name, kind, choice, choice_id, str(value), params,
@@ -680,12 +708,18 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
     fields = list(getattr(params, "STATE_FIELDS", ()))
     by_hand = (f"put the question to the researcher and make this call with "
                f"{', '.join(fields)} (the state's own parameters), by and said")
+    kind_of = CHOICE_KINDS.get(kind)
     if choice is not None and choice.candidates:
         question = choice.question()
         suggestion = ("put this question to the researcher, then make this call with state "
                       "(the key of the state they name), by='researcher' and said (their "
-                      "words); where they leave it to you: by='model', said (their words), "
-                      "state and basis (why this state)")
+                      "words); " + (
+                          f"where they leave it to you or name the pH model: by='protocol', "
+                          f"protocol='{kind_of.protocols[0]}', said (their words). Words "
+                          "that only say to go on ('continue', 'ok', an approval) choose "
+                          "nothing: ask again" if kind_of is not None and kind_of.delegated
+                          else "where they leave it to you: by='model', said (their words), "
+                          "state and basis (why this state)"))
         found = {"id": "CHOICE_OPEN", "needs": ["state", "by", "said"],
                  "details": {"choice": choice_id, "kind": kind, "states": [
                      {"key": c.key, "label": c.label} for c in choice.candidates]}}

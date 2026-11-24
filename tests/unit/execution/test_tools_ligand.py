@@ -19,25 +19,36 @@ ACPYPE_WROTE = {"JZ4.acpype/JZ4_GMX.itp": LIGAND / "jz4_dictionary_GMX.itp",
 PHENOL, PHENOLATE = ("CCCC1=CC=CC=C1O", 0), ("CCCC1=CC=CC=C1[O-]", -1)
 
 
-def _dictionary(monkeypatch, record=PHENOL):
+#: JZ4's dictionary entry, and the same entry drawing the phenolate (its hydroxyl hydrogen
+#: gone, the oxygen's charge -1)
+JZ4_CIF = (FIXTURES / "ccd" / "JZ4.cif").read_text()
+PHENOLATE_CIF = "\n".join(
+    ln.replace("JZ4 OAB  OAB  O 0", "JZ4 OAB  OAB  O -1") for ln in JZ4_CIF.splitlines()
+    if not ln.startswith(("JZ4 HOAB", "JZ4 OAB HOAB"))) + "\n"
+
+
+def _dictionary(monkeypatch, record=PHENOL, cif=JZ4_CIF, charge=0):
     """The databases a selection asks, answering for JZ4: the dictionary's entry (its
-    summary and its CIF, neutral 2-propylphenol) and PubChem's ``record`` (SMILES, charge)."""
+    summary at ``charge`` and its ``cif``) and PubChem's ``record`` (SMILES, charge; None:
+    PubChem registers none)."""
     import httpx
 
     class Answer:
-        status_code = 200
-
         def __init__(self, url):
-            self.text = (FIXTURES / "ccd" / "JZ4.cif").read_text()
+            self.status_code = 404 if "pubchem" in url and record is None else 200
+            self.text = cif
             self.data = ({"PropertyTable": {"Properties": [{
                 "CID": 69302, "MolecularFormula": "C9H12O", "Charge": record[1],
-                "SMILES": record[0], "IUPACName": "2-propylphenol"}]}} if "pubchem" in url
-                else {"chem_comp": {"id": "JZ4", "name": "2-propylphenol",
-                                    "formula": "C9 H12 O", "pdbx_formal_charge": 0},
-                      "rcsb_chem_comp_descriptor": {"SMILES": "CCCc1ccccc1O"}})
+                "SMILES": record[0], "IUPACName": "2-propylphenol"}]}}
+                if "pubchem" in url and record else
+                {"chem_comp": {"id": "JZ4", "name": "2-propylphenol",
+                               "formula": "C9 H12 O", "pdbx_formal_charge": charge},
+                 "rcsb_chem_comp_descriptor": {"SMILES": "CCCc1ccccc1O"}})
 
         def raise_for_status(self):
-            return None
+            if self.status_code != 200:
+                raise httpx.HTTPStatusError("not found", request=httpx.Request("GET", "x"),
+                                            response=httpx.Response(self.status_code))
 
         def json(self):
             return self.data
@@ -220,14 +231,56 @@ def test_a_state_is_taken_by_its_candidate_and_the_harness_fills_the_parameters(
     assert (made.ok, params["hydrogens"], params["net_charge"]) == (True, "add_at_ph", 0)
 
 
-def test_a_delegated_state_is_settled_with_its_basis_beside_the_states_not_taken(two_states):
+DELEGATED = {"by": "protocol", "protocol": "dimorphite_dl", "said": "your call"}
+
+
+@pytest.mark.parametrize("params, valid", [
+    (DELEGATED, True),
+    ({"by": "researcher", "said": "the neutral one", "state": "x"}, True),
+    ({"by": "protocol", "said": "your call"}, False),
+    ({"protocol": "dimorphite_dl", "said": "your call"}, False),
+    ({**DELEGATED, "state": "x"}, False),
+    ({**DELEGATED, "hydrogens": "add_at_ph", "ph": 7.4, "net_charge": 0}, False),
+    ({"by": "researcher", "state": "x"}, False),
+    ({"by": "model", "said": "you decide", "state": "x"}, False),
+])
+def test_ligand_params_enforces_protocol_and_researcher_settlement_schema(params, valid):
+    from pydantic import ValidationError
+
+    from myrmidon.execution.tools_ligand import LigandParams
+
+    try:
+        LigandParams(structure="ligand.pdb", atom_types="gaff2", charge_method="bcc", **params)
+        made = True
+    except ValidationError:
+        made = False
+    assert made is valid
+
+
+def test_by_protocol_settles_the_delegated_state_and_records_provenance(two_states):
     ctx, structure = two_states
-    made = _parametrise(ctx, structure, state=NEUTRAL, by="model", said="you decide",
-                        basis={"says": "a phenol is neutral in water"})
+    made = _parametrise(ctx, structure, **DELEGATED)
     (settled,) = _event(ctx, made).choices_settled
-    (taken,) = [f for f in made.findings if f.id == "LIGAND_FORM_TAKEN"]
-    assert (settled.by, settled.chosen, settled.basis, taken.details["not_taken"]) == (
-        "model", NEUTRAL, "a phenol is neutral in water", [ANION])
+    (taken,) = [f.details for f in made.findings if f.id == "LIGAND_FORM_TAKEN"]
+    assert (made.ok, settled.by, settled.chosen, settled.protocol, taken["provenance"],
+            taken["started_from"], taken["not_taken"]) == (
+        True, "protocol", NEUTRAL, "dimorphite_dl", ["reference_drawing", "method_generated"],
+        "compound_record", [ANION])
+
+
+@pytest.mark.parametrize("databases, settled", [
+    ({"record": PHENOLATE}, ("protocol", NEUTRAL)),
+    ({"record": None, "cif": PHENOLATE_CIF, "charge": -1}, "LIGAND_STATE_NEEDS_RESEARCHER"),
+])
+def test_unattended_ligand_state_uses_delegated_protocol_or_stops(parametrising, monkeypatch,
+                                                                   databases, settled):
+    _dictionary(monkeypatch, **databases)
+    structure = _jz4(parametrising)
+    made = _parametrise(replace(parametrising, unattended=True), structure)
+    outcome = ((_event(parametrising, made).choices_settled[0].by,
+                _event(parametrising, made).choices_settled[0].chosen)
+               if made.ok else made.error.code)
+    assert outcome == settled
 
 
 def test_a_state_outside_the_candidates_is_recorded_as_not_computed(two_states):

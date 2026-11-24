@@ -141,12 +141,19 @@ Locks = Annotated[dict[str, Any], BeforeValidator(_locks)]
 class ChoiceKind:
     """One kind of modeling choice the harness states: the group a list of a study's choices
     files it under, the question it puts for a subject, and the one builder of its
-    candidates' labels, which states computed facts and no more."""
+    candidates' labels, which states computed facts and no more. A kind a named scientific
+    protocol can settle names its ``protocols`` (the first is the one an unattended run
+    takes), the sentence that ends its question by offering them (``offers``), and
+    ``delegated``: the candidate a protocol takes from a statement of the choice, or the
+    precondition that sends it back to the researcher."""
 
     name: str
     group: str
     asks: Callable[[str], str]
     label: Callable[..., str]
+    protocols: tuple[str, ...] = ()
+    offers: str = ""
+    delegated: Callable[[ModelingChoice, str], Candidate | Precondition] | None = None
 
 
 #: said of a choice settled in a session where no researcher could be asked
@@ -241,7 +248,8 @@ class ModelingChoice(BaseModel):
         for n, c in enumerate(self.candidates, start=1):
             lines.append(f"  {n}. {c.label}")
             lines += [f"       {note}" for note in c.obtained_by]
-        return "\n".join([*lines, *(f"  {fact}" for fact in self.facts)])
+        closing = [kind.offers] if kind and kind.offers and self.candidates else []
+        return "\n".join([*lines, *(f"  {fact}" for fact in self.facts), *closing])
 
 
 class ChoiceSettlement(BaseModel):
@@ -249,16 +257,20 @@ class ChoiceSettlement(BaseModel):
     ``chosen`` is a candidate's key, ``custom`` for a state outside the computed candidates,
     or empty for a requirement that has no statement. ``by`` is the researcher (``said``:
     their words, as reported), the model where they delegated it (``said``: the delegating
-    words; ``basis``: why this candidate), or the method, which is the harness's alone."""
+    words; ``basis``: why this candidate), a named ``protocol`` they delegated it to
+    (``said``: their words; ``settings``: what the protocol was run with), or the method,
+    which is the harness's alone."""
 
     model_config = ConfigDict(extra="forbid")
 
     choice_id: str
     event: str = ""
     chosen: str = ""
-    by: Literal["researcher", "model", "method"]
+    by: Literal["researcher", "model", "protocol", "method"]
     said: str = ""
     basis: str = ""
+    protocol: str = ""
+    settings: dict[str, Any] = Field(default_factory=dict)
     references: list[Any] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
     locks: Locks = Field(default_factory=dict)
@@ -282,6 +294,9 @@ class ChoiceSettlement(BaseModel):
         if self.by == "model" and not (self.said.strip() and self.basis.strip()):
             raise ValueError("a delegated choice carries the delegating words in said and "
                              "why this state in basis")
+        if self.by == "protocol" and not (self.said.strip() and self.protocol):
+            raise ValueError("a choice delegated to a protocol carries the delegating words "
+                             "in said and the protocol's name")
         return self
 
     @classmethod

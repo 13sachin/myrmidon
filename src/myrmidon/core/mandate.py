@@ -464,6 +464,9 @@ def derived_choice(event: ProvenanceEvent, form: PreparedForm,
                  "model": " (chosen by the agent: no researcher was reachable)"
                  if settled.said == NOBODY else
                  f' (chosen by the agent, as delegated: "{settled.said}")',
+                 "protocol": " (decided by the named protocol: no researcher was reachable)"
+                 if settled.said == NOBODY else
+                 f' (decided by the named protocol, as delegated: "{settled.said}")',
                  "method": ""}[settled.by]
     others = [c.label for c in (stated.candidates if stated else ()) if c is not taken]
     if others:

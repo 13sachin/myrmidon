@@ -22,7 +22,14 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext
-from myrmidon.core.validation import CHOICE_KINDS, Candidate, ChoiceKind, declare_choice_kind
+from myrmidon.core.validation import (
+    CHOICE_KINDS,
+    Candidate,
+    ChoiceKind,
+    ModelingChoice,
+    Precondition,
+    declare_choice_kind,
+)
 from myrmidon.engines.reading import Reading
 
 if TYPE_CHECKING:
@@ -320,9 +327,38 @@ def state_label(formula: str, charge: int, changed: dict[str, int],
     return ("; ".join(said) + ": " if said else "") + f"{formula}, net charge {signed(charge)}"
 
 
+def ligand_state_delegated(choice: ModelingChoice, protocol: str) -> Candidate | Precondition:
+    """The state a delegated protocol takes for a ligand: identity first, then protonation.
+    The one candidate ``protocol`` generated, started from the compound record (the compound
+    PubChem registers, independent of the deposit); else back to the researcher: the
+    protocol gave no state, gave several (a group's pKa is near the pH), or had no compound
+    record to start from. The record and the protocol's state are never compared."""
+    made = [c for c in choice.candidates if c.protocol == protocol]
+
+    def back(why: str) -> Precondition:
+        return Precondition(
+            id="LIGAND_STATE_NEEDS_RESEARCHER", message=f"{choice.subject}: {why}",
+            suggestion="put the question to the researcher and take the state they name "
+            "(state, by='researcher', said)", needs=["state", "by", "said"],
+            details={"protocol": protocol, "states": [c.key for c in made]})
+
+    if not made:
+        said = [f for f in choice.facts if f.startswith("Dimorphite-DL")]
+        return back("Dimorphite-DL gave no state" + (f": {said[0]}" if said else ""))
+    if len(made) > 1:
+        return back(f"at pH {PROBE_PH:g} Dimorphite-DL gives {len(made)} states: "
+                    + "; ".join(c.label for c in made) + "; a group's pKa is near this pH")
+    if made[0].started_from != "compound_record":
+        return back("Dimorphite-DL had no independent compound record to start from")
+    return made[0]
+
+
 declare_choice_kind(ChoiceKind(
     name="ligand_state", group="the system's chemistry",
-    asks=lambda subject: f"Which state of {subject} do I simulate?", label=state_label))
+    asks=lambda subject: f"Which state of {subject} do I simulate?", label=state_label,
+    protocols=("dimorphite_dl",),
+    offers=f"Name one of these states, or say that Dimorphite-DL at pH {PROBE_PH:g} decides.",
+    delegated=ligand_state_delegated))
 
 
 def candidate_states(heavy: dict[str, str], forms: dict) -> dict:

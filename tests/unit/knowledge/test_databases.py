@@ -121,3 +121,32 @@ def test_compound_record_resolves_stereo_smiles_or_reports_unread(monkeypatch, i
     found = read.value or {}
     assert ((found.get("cid"), found.get("smiles"), found.get("charge"),
              [u.section for u in read.unread]), queried) == (record, asked)
+
+
+def _candidate(key: str, protocol: str | None = None, started_from: str | None = None):
+    from myrmidon.core.validation import Candidate
+
+    return Candidate(key=key, label=key, protocol=protocol, started_from=started_from)
+
+
+# (the states a selection stated, what a delegation to Dimorphite-DL takes): its one state
+# started from the compound record; none of its own; two of its own; one started from the
+# dictionary's drawing
+DELEGATIONS = [
+    ([_candidate("A"), _candidate("B", "dimorphite_dl", "compound_record")], "B"),
+    ([_candidate("A")], "LIGAND_STATE_NEEDS_RESEARCHER"),
+    ([_candidate("A", "dimorphite_dl", "compound_record"),
+      _candidate("B", "dimorphite_dl", "compound_record")], "LIGAND_STATE_NEEDS_RESEARCHER"),
+    ([_candidate("A"), _candidate("B", "dimorphite_dl", "reference_drawing")],
+     "LIGAND_STATE_NEEDS_RESEARCHER"),
+]
+
+
+@pytest.mark.parametrize("candidates, taken", DELEGATIONS)
+def test_ligand_state_delegated_accepts_single_record_ph_state_or_refuses(candidates, taken):
+    from myrmidon.core.validation import CHOICE_KINDS, ModelingChoice
+
+    choice = ModelingChoice(id="ligand_state:LIG", kind="ligand_state", subject="LIG",
+                            candidates=tuple(candidates))
+    got = CHOICE_KINDS["ligand_state"].delegated(choice, "dimorphite_dl")
+    assert (got.key if hasattr(got, "key") else got.id) == taken

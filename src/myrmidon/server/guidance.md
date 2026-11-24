@@ -29,8 +29,12 @@
    (`choices_stated`). Where there is more than one, the call that depends on it waits and
    its result is the question: put it to the researcher as worded, with every state, and
    end the turn. Then make the same call with `state` (the key of the state they name),
-   `by` and `said` (their words); where they leave it to you, `by='model'`, their words in
-   `said`, and why this state in `basis`. A result that waits is not an error. Then
+   `by` and `said` (their words). For a ligand's state, where they leave it to you or name
+   the pH model: `by='protocol'`, `protocol='dimorphite_dl'`, `said` (their words), and no
+   state: the harness takes the protocol's state. A goal that states the protocol ("the
+   ligand at physiological pH") is such a delegation; its words go in `said`. Words that
+   only say to go on ('continue', 'ok', an approval) choose nothing: ask again. A result
+   that waits is not an error. Then
    `mandate_write` states the question; the files that are the system
    (what a topology includes joins them), whose manifest names every component and group
    by id — a part it has no id for is a named selection (`selections`); the method's stages

@@ -39,11 +39,17 @@ class LigandParams(BaseModel):
         description="chemical state: the key of the state taken, exactly as the selection "
         "that wrote the structure states it among the molecule's possible states; the "
         "harness fills in how its hydrogens are placed and its net charge")
-    by: Literal["researcher", "model"] | None = Field(
+    by: Literal["researcher", "protocol"] | None = Field(
         default=None,
         description="who decided the state where more than one is possible: 'researcher' "
-        "with their words in said; 'model' where they left it to you, with their words in "
-        "said and why this state in basis")
+        "with their words in said; 'protocol' where they left it to the named pKa model or "
+        "named it, with their words in said and the protocol in protocol, and no state: the "
+        "harness takes the protocol's state. Words that only say to go on choose nothing")
+    protocol: Literal["dimorphite_dl"] | None = Field(
+        default=None,
+        description="with by='protocol': 'dimorphite_dl', Dimorphite-DL's pKa rules at pH "
+        "7.4 on the compound as PubChem registers it; where it gives no state, several, or "
+        "has no compound record, the call goes back to the researcher")
     said: str = Field(default="", description="the researcher's deciding or delegating "
                       "words, as they wrote them")
     net_charge: int | None = Field(
@@ -87,8 +93,8 @@ class LigandParams(BaseModel):
     basis: Basis | None = Field(
         default=None,
         description="chemical state: why this state: one sentence and what it rests on "
-        "(events or files of this study, sources as cited); required where the researcher "
-        "left the choice to you, recorded with the result and shown at approval")
+        "(events or files of this study, sources as cited), recorded with the result and "
+        "shown at approval")
 
     walltime_min: int | None = Field(
         default=None, ge=1,
@@ -116,6 +122,14 @@ class LigandParams(BaseModel):
             raise ValueError("give ph exactly when hydrogens is 'add_at_ph'")
         if (self.hydrogens == "from_smiles") != (self.smiles is not None):
             raise ValueError("give smiles exactly when hydrogens is 'from_smiles'")
+        if (self.by == "protocol") != (self.protocol is not None):
+            raise ValueError("give protocol exactly when by is 'protocol'")
+        if self.by is not None and not self.said.strip():
+            raise ValueError("give said, the researcher's words, with by")
+        named = [f for f in ("state", *self.STATE_FIELDS) if getattr(self, f) is not None]
+        if self.by == "protocol" and named:
+            raise ValueError(f"a protocol names the state: leave {', '.join(named)} unset "
+                             "with by='protocol'")
         if self.charge_keywords is not None:
             # ACPYPE puts these inside double quotes in its Antechamber shell command.
             if any(c in self.charge_keywords for c in ('"', '$', '`', '\\')) or any(
