@@ -530,3 +530,27 @@ def test_unknown_element_does_not_invalidate_structural_identity(ws_ctx, engine,
     assert made.components[0].elements is None
     assert any(getattr(f, "details", {}).get("section") == "atomic mass"
                for f in made.findings)
+
+
+_PSEUDO_ION = ("[ atomtypes ]\nIB 0 131.0 0.0 A 0.89 0.42\n"
+               "[ moleculetype ]\nPeptide 3\n[ atoms ]\n1 N 1 GLY N 1 0 14.007\n"
+               "#ifdef POSRES\n[ position_restraints ]\n1 1 1000 1000 1000\n#endif\n"
+               "[ moleculetype ]\nIB+ 1\n[ atoms ]\n1 IB 1 IB+ IB 1 1.0\n"
+               "[ system ]\nx\n[ molecules ]\nPeptide 1\n")
+
+
+@pytest.mark.parametrize("placed, status", [("", "resolved"), ("IB+ 1\n", "unresolved")])
+def test_uninstantiated_pseudo_ion_does_not_unresolve_restraint_switches(
+        tmp_path, monkeypatch, placed, status):
+    from myrmidon.engines.gromacs import manifest
+
+    text = _PSEUDO_ION + placed
+    top = tmp_path / "system.top"
+    top.write_text(text)
+    monkeypatch.setattr(manifest, "_preprocess", lambda *args: (
+        text.replace("#ifdef POSRES\n", "").replace("#endif\n", ""), [], []))
+    result = manifest._capabilities(None, top, tmp_path / "system.gro", Context(),
+        manifest.Closure(top, [], []), text.replace(
+            "#ifdef POSRES\n[ position_restraints ]\n1 1 1000 1000 1000\n#endif\n", ""),
+        [], tmp_path, None, None)
+    assert result.value["gromacs:define:POSRES"].status == status

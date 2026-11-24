@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -52,7 +52,7 @@ from myrmidon.engines.reading import Reading, Unread
 from myrmidon.knowledge.chemistry import element_from_mass
 
 #: this reader's version: a manifest another version wrote is produced again
-EXTRACTOR = "gromacs-manifest/7"
+EXTRACTOR = "gromacs-manifest/8"
 #: the kinds a [ molecules ] row is laid out as one population of copies
 POPULATIONS = {"solvent", "ions"}
 
@@ -212,11 +212,13 @@ def _type_masses(text: str) -> Reading[dict[str, float | None]]:
     return read
 
 
-def read_templates(text: str) -> Reading[dict[str, list[TemplateAtom]]]:
+def read_templates(text: str, only: Collection[str] | None = None
+                   ) -> Reading[dict[str, list[TemplateAtom]]]:
+    """Every moleculetype's atoms, or those of the moleculetypes in ``only``."""
     masses = _type_masses(text)
     read = Reading({}, masses.unread)
     for mol, section, f in itp_rows(text):
-        if section != "atoms":
+        if section != "atoms" or (only is not None and mol not in only):
             continue
         row = " ".join(f)
         if mol is None or len(f) < 5:
@@ -245,6 +247,17 @@ def read_templates(text: str) -> Reading[dict[str, list[TemplateAtom]]]:
             TemplateAtom(name=f[4], resname=f[3], resnr=resnr, charge=charge, element=element,
                          atom_type=f[1]))
     return read
+
+
+def _instantiated_unread(text: str) -> list[Unread]:
+    """The unread template rows of the moleculetypes ``[ molecules ]`` places. A force
+    field's spare template (a pseudo-ion no system holds) has no atom in the system, so its
+    unread rows cannot change the system's layout. Rows outside any moleculetype always
+    count, and a text without ``[ molecules ]`` places nothing to exclude by."""
+    layout = molecule_layout(text)
+    if not layout:
+        return read_templates(text).unread
+    return read_templates(text, {mol for mol, copies, _ in layout if copies > 0}).unread
 
 
 def _restraints(text: str) -> dict[str, list[tuple[int, list[str]]]]:
@@ -505,8 +518,8 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
         residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
         caps["gromacs:tc-grps"] = Capability(
             context=context, value=coupling_groups(top, search, ndx, residuetypes).value)
-    base_reading = read_templates(base_text)
-    base_layout = (molecule_layout(base_text), base_reading.value)
+    base_layout = (molecule_layout(base_text), read_templates(base_text).value)
+    base_unread = _instantiated_unread(base_text)
     switches = list(dict.fromkeys(name for name, _ in guarded_restraints(closure.raw)))
     for i, name in enumerate(switches):
         flag = f"-D{name}"
@@ -521,10 +534,11 @@ def _capabilities(ctx, top, structure, context, closure: Closure, base_text: str
                                                         finding="; ".join(stopped))
             continue
         other_reading = read_templates(text)
+        other_unread = _instantiated_unread(text)
         reading.unread.extend(replace(u, section=f"{u.section} (defines: "
                                       f"{' '.join(other.defines) or 'none'})")
-                              for u in other_reading.unread)
-        if base_reading.unread or other_reading.unread:
+                              for u in other_unread)
+        if base_unread or other_unread:
             caps[f"gromacs:define:{name}"] = Capability(
                 context=under, status="unresolved",
                 finding="the atom layout cannot be compared because topology rows are unread")
