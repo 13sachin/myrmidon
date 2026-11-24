@@ -130,6 +130,9 @@ class LigandParams(BaseModel):
             raise ValueError("give protocol exactly when by is 'protocol'")
         if self.by == "researcher" and not self.said.strip():
             raise ValueError("give said, the researcher's words, with by='researcher'")
+        if self.by == "researcher" and self.state is None and self.hydrogens is None:
+            raise ValueError("by='researcher' reports a state the researcher named: give "
+                             "state, or the state's own hydrogens and net_charge")
         named = [f for f in ("state", *self.STATE_FIELDS) if getattr(self, f) is not None]
         # a call the protocol settled is recorded with its state filled in, and is made again
         # so; the harness holds such fields to the protocol's own state

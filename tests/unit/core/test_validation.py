@@ -142,6 +142,7 @@ def _choice_texts() -> list[str]:
         for who in ({"by": "researcher", "said": "the cation"},
                     {"by": "model", "said": "you decide", "basis": "its contacts"},
                     {"by": "model", "said": NOBODY, "basis": "its contacts"},
+                    {"by": "protocol", "protocol": "dimorphite_dl"},
                     {"by": "method"}):
             event = ProvenanceEvent(tool="t", choices_settled=[ChoiceSettlement.by_harness(
                 choice_id=choice.id, chosen=choice.candidates[-1].key, **who)])

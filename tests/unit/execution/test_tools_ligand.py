@@ -245,6 +245,7 @@ DELEGATED = {"by": "protocol", "protocol": "dimorphite_dl", "said": "your call"}
     ({"by": "researcher", "state": "x"}, False),
     ({"by": "model", "said": "you decide", "state": "x"}, False),
     ({"by": "protocol", "protocol": "dimorphite_dl"}, True),
+    ({"by": "researcher", "said": "ok"}, False),
 ])
 def test_ligand_params_enforces_protocol_and_researcher_settlement_schema(params, valid):
     from pydantic import ValidationError
@@ -276,10 +277,11 @@ def test_by_protocol_settles_the_delegated_state_and_records_provenance(
     made = _parametrise(parametrising, _jz4(parametrising), **DELEGATED)
     (settled,) = _event(parametrising, made).choices_settled
     (taken,) = [f.details for f in made.findings if f.id == "LIGAND_FORM_TAKEN"]
-    assert (made.ok, settled.by, settled.chosen, settled.protocol, settled.settings["ph"],
-            taken["provenance"], taken["started_from"], taken["ph"], taken["not_taken"]) == (
-        True, "protocol", chosen, "dimorphite_dl", 7.4, provenance, "compound_record", 7.4,
-        [other])
+    assert (made.ok, settled.by, settled.said, settled.chosen, settled.protocol,
+            settled.settings["ph"], taken["provenance"], taken["started_from"], taken["ph"],
+            taken["not_taken"]) == (
+        True, "protocol", "", chosen, "dimorphite_dl", 7.4, provenance, "compound_record",
+        7.4, [other])
 
 
 @pytest.mark.parametrize("unattended", [False, True])
@@ -294,14 +296,6 @@ def test_a_protocols_settlement_stands_for_the_next_call_on_the_ligand(parametri
                          charge_method="gas")
     (settled,) = _event(parametrising, again).choices_settled
     assert (again.ok, settled.by, settled.chosen) == (True, "protocol", "C9H12O charge 0")
-
-
-def test_an_unattended_run_takes_the_protocols_state(parametrising, monkeypatch):
-    _dictionary(monkeypatch, record=PHENOLATE)
-    structure = _jz4(parametrising)
-    made = _parametrise(replace(parametrising, unattended=True), structure)
-    (settled,) = _event(parametrising, made).choices_settled
-    assert (settled.by, settled.chosen, settled.said) == ("protocol", NEUTRAL, "")
 
 
 @pytest.mark.parametrize("databases, named, refused", [
@@ -350,6 +344,17 @@ def test_a_structure_no_selection_wrote_waits_until_its_state_and_who_decided_it
         "waiting_on_researcher", None, "CHOICE_NOT_STATED", [])
 
 
+def test_an_unattended_call_on_a_file_no_selection_wrote_is_not_the_models_to_settle(
+        parametrising, engine):
+    own = parametrising.workspace.stage("input") / "own.pdb"
+    own.write_text((LIGAND / "jz4_obabel_h.pdb").read_text())
+    refused = _parametrise(replace(parametrising, unattended=True),
+                           parametrising.workspace.relpath(own), hydrogens="present",
+                           net_charge=0, basis={"says": "the model's own reading"})
+    assert (refused.error.code, refused.findings[0].needs, engine.calls) == (
+        "CHOICE_NOT_STATED", ["hydrogens", "ph", "smiles", "net_charge", "by", "said"], [])
+
+
 def test_the_candidates_are_read_from_the_statement_and_not_from_the_record_beside_the_file(
         two_states):
     ctx, structure = two_states
@@ -361,10 +366,9 @@ def test_the_candidates_are_read_from_the_statement_and_not_from_the_record_besi
         "LIGAND_STATE_UNDERSPECIFIED"]
 
 
-@pytest.mark.parametrize("call", [{"state": NEUTRAL, **SAID}, DELEGATED])
-def test_a_recorded_parametrisation_can_be_made_again_as_recorded(two_states, call):
+def test_a_recorded_parametrisation_can_be_made_again_as_recorded(two_states):
     ctx, structure = two_states
-    made = _parametrise(ctx, structure, **call)
+    made = _parametrise(ctx, structure, state=NEUTRAL, **SAID)
     assert REGISTRY.call("ligand_parametrize", ctx, dict(_event(ctx, made).params)).ok
 
 
@@ -401,10 +405,12 @@ def _near_its_pka(monkeypatch):
                         lambda smiles, **kw: real(smiles, ph_min=10.0, ph_max=10.0))
 
 
+@pytest.mark.parametrize("unattended", [False, True])
 def test_an_attended_call_naming_no_state_takes_the_protocols_one_state_without_words(
-        two_states):
+        two_states, unattended):
+    """And an unattended one alike: whether anyone can be asked does not decide the state."""
     ctx, structure = two_states
-    made = _parametrise(ctx, structure)
+    made = _parametrise(replace(ctx, unattended=unattended), structure)
     (settled,) = _event(ctx, made).choices_settled
     assert (made.ok, settled.by, settled.protocol, settled.chosen, settled.said) == (
         True, "protocol", "dimorphite_dl", NEUTRAL, "")
@@ -429,9 +435,10 @@ def test_an_unattended_call_is_refused_where_the_protocol_gives_several_states(
         False, "LIGAND_STATE_NEEDS_RESEARCHER", [])
 
 
-def test_a_state_the_researcher_named_is_taken_over_the_protocols(two_states):
+@pytest.mark.parametrize("unattended", [False, True])
+def test_a_state_the_researcher_named_is_taken_over_the_protocols(two_states, unattended):
     ctx, structure = two_states
-    made = _parametrise(ctx, structure, state=ANION, **SAID)
+    made = _parametrise(replace(ctx, unattended=unattended), structure, state=ANION, **SAID)
     event = _event(ctx, made)
     (settled,) = event.choices_settled
     assert (settled.by, settled.chosen, event.params["net_charge"]) == (

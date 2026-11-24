@@ -646,7 +646,8 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         only = states[0] if len(states) == 1 and choice.complete else None
         said, basis = (params.said or "").strip(), params.basis
         kind_of = CHOICE_KINDS.get(kind)
-        delegated = kind_of.delegated if kind_of is not None and choice is not None else None
+        protocol_kind = kind_of is not None and kind_of.delegated is not None
+        delegated = kind_of.delegated if protocol_kind and choice is not None else None
         by = getattr(params, "by", None)
         protocol, reason = None, None
         if delegated is not None and by == "protocol":
@@ -696,18 +697,21 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
                    "references": prior.references, "protocol": prior.protocol,
                    "settings": prior.settings}
         elif delegated is not None and protocol:
-            # the protocol named the state and realises it its own way; words a call gives
-            # are recorded, not read
-            who = {"by": "protocol", "said": said, "protocol": protocol,
+            # the protocol named the state and realises it its own way: nobody's words
+            who = {"by": "protocol", "said": "", "protocol": protocol,
                    "settings": {**candidate.realised_by,
                                 "started_from": candidate.started_from}}
+        elif by == "researcher" and said and protocol_kind:
+            # a state the researcher named, in the goal or an answer: whether anyone can be
+            # asked now does not decide the state of a kind a protocol settles
+            who = {"by": "researcher", "said": said}
         elif ctx.unattended:
             # a kind a protocol settles is never the model's to settle
             who = ({"by": "model", "said": NOBODY}
-                   if basis is not None and delegated is None else {})
+                   if basis is not None and not protocol_kind else {})
         elif by == "researcher" and said:
             who = {"by": "researcher", "said": said}
-        elif by == "model" and said and basis is not None and delegated is None:
+        elif by == "model" and said and basis is not None and not protocol_kind:
             who = {"by": "model", "said": said}
         if not who:
             return params, [], _waits(name, kind, choice, choice_id, str(value), params,
@@ -736,23 +740,29 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
     """The result of a call that meets an open choice it does not settle: not an error, the
     question to put to the researcher and the call that would then be accepted, with
     ``reason`` (why a protocol that settles the kind did not) as why it is asked. Where
-    nobody can be asked it is a refusal naming what the model must state itself."""
+    nobody can be asked it is a refusal naming the call that goes on: for a kind a protocol
+    settles, the call naming no state (where the statement gives the protocol its states)
+    or the researcher's named state; for any other, the state the model takes, with
+    why."""
     fields = list(getattr(params, "STATE_FIELDS", ()))
     by_hand = (f"put the question to the researcher and make this call with "
                f"{', '.join(fields)} (the state's own parameters), by and said")
     kind_of = CHOICE_KINDS.get(kind)
     delegable = kind_of is not None and kind_of.delegated is not None
-    # a kind a protocol settles: a call that names no state takes the protocol's, where
-    # the protocol gives one
+    # a kind a protocol settles, on a statement with states: a call that names no state
+    # takes the protocol's, where the protocol gives one
     plain = ("make this call without state, by and said: the harness takes the state the "
-             "protocol gives, where it gives one")
+             "protocol gives, where it gives one" if delegable and choice is not None
+             and choice.candidates and reason is None else "")
+    named = ("give the state the researcher named (in the goal or an answer) with "
+             "by='researcher' and said (their words)")
     if choice is not None and choice.candidates:
         question = choice.question()
         suggestion = ("put this question to the researcher, then make this call with state "
                       "(the key of the state they name), by='researcher' and said (their "
                       "words); " + (
                           "words that only say to go on ('continue', 'ok', an approval) "
-                          "choose nothing: ask again" + ("" if reason else f"; or {plain}")
+                          "choose nothing: ask again" + (f"; or {plain}" if plain else "")
                           if delegable
                           else "where they leave it to you: by='model', said (their words), "
                           "state and basis (why this state)"))
@@ -773,11 +783,15 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
                       "states are computed and stated; or " + by_hand)
         found = {"id": "CHOICE_NOT_STATED", "needs": [*fields, "by", "said"],
                  "details": {"choice": choice_id, "kind": kind}}
+    if unattended and delegable:
+        raise Refused([Precondition(
+            message=question, suggestion="nobody can be asked in this session: "
+            + (f"{plain}; or {named}" if plain else named) + "; else the run stops here",
+            **found)])
     if unattended:
         raise Refused([Precondition(
-            message=question, suggestion=f"nobody can be asked in this session: {plain}; "
-            "else the run stops here" if delegable else
-            "nobody can be asked in this session: name the state taken and state why in basis",
+            message=question, suggestion="nobody can be asked in this session: name the "
+            "state taken and state why in basis",
             **(found | {"needs": ["state", *fields, "basis"]}))])
     return Observation(
         ok=False, failure=WAITING,
