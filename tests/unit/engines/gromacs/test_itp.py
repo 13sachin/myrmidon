@@ -171,3 +171,8 @@ def test_an_unrecognised_directive_is_named_as_not_checked():
             "[ bonds ]\n1 2 1\n[ thole_polarization ]\n1 2 1 2 2.6 0.001 0.001\n")
     _, unread = connectivity((s, f) for m, s, f in itp_rows(text) if m == "X")
     assert unread == ["thole_polarization"]
+
+
+def test_a_centre_of_weights_site_joins_its_atoms_not_its_weights():
+    rows = [("virtual_sitesn", ["4", "3", "1", "2", "2", "1", "3", "1"])]
+    assert connectivity(rows) == ({(1, 4), (2, 4), (3, 4)}, [])

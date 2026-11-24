@@ -92,9 +92,9 @@ class LigandParams(BaseModel):
         "kJ/mol/nm²")
     basis: Basis | None = Field(
         default=None,
-        description="chemical state: why this state: one sentence and what it rests on "
-        "(events or files of this study, sources as cited), recorded with the result and "
-        "shown at approval")
+        description="what the state taken rests on, as the researcher or the sources "
+        "state it: one sentence and its references (events or files of this study, sources "
+        "as cited), recorded with the result and shown at approval; it settles no state")
 
     walltime_min: int | None = Field(
         default=None, ge=1,
@@ -127,7 +127,10 @@ class LigandParams(BaseModel):
         if self.by is not None and not self.said.strip():
             raise ValueError("give said, the researcher's words, with by")
         named = [f for f in ("state", *self.STATE_FIELDS) if getattr(self, f) is not None]
-        if self.by == "protocol" and named:
+        # a call the protocol settled is recorded with its state filled in, and is made again
+        # so; the harness holds such fields to the protocol's own state
+        recorded = None not in (self.state, self.hydrogens, self.net_charge)
+        if self.by == "protocol" and named and not recorded:
             raise ValueError(f"a protocol names the state: leave {', '.join(named)} unset "
                              "with by='protocol'")
         if self.charge_keywords is not None:

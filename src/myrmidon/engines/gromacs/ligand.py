@@ -42,6 +42,7 @@ from myrmidon.engines.structure.protonation import (
     _stated_elements,
     atoms_differ,
     hydrogen_count,
+    mapped_smiles,
     ph_states,
     read_bonded,
     state_mol,
@@ -123,14 +124,6 @@ def with_force_constant(text: str, fc: float) -> str:
     return "\n".join(out) + "\n"
 
 
-def dictionary_electrons(counts: dict[str, int], reference_charge: int) -> int | None:
-    """The electrons a dictionary formula counts at its reference charge; None when an
-    element of it is outside ATOMIC_NUMBER."""
-    if any(el not in ATOMIC_NUMBER for el in counts):
-        return None
-    return sum(ATOMIC_NUMBER[el] * n for el, n in counts.items()) - reference_charge
-
-
 def _selection_record(source: Path, key: str) -> Reading[dict]:
     """One selection metadata section, with unread data separate from absent metadata."""
     path = sidecar_path(source.parent, source.name)
@@ -189,13 +182,12 @@ def form_taken_finding(ctx: ToolContext, source: Path, params) -> Finding:
     if taken is not None:
         details["provenance"] = list(taken.provenance)
         said += f" (from: {', '.join(p.replace('_', ' ') for p in taken.provenance)})"
-    by = getattr(params, "by", None)
-    if taken is not None and taken.protocol and (
-            by == "protocol" or (by is None and ctx.unattended and len(choice.candidates) > 1)):
+    if taken is not None and getattr(params, "by", None) == "protocol":
         from importlib.metadata import version
 
-        details |= {"protocol": taken.protocol, "version": version("dimorphite_dl"),
-                    "ph": taken.realised_by.get("ph"), "started_from": taken.started_from}
+        # the harness writes the protocol's settlement onto the call: its own way, at its pH
+        details |= {"protocol": params.protocol, "version": version("dimorphite_dl"),
+                    "ph": params.ph, "started_from": taken.started_from}
         said += (f"; settled by Dimorphite-DL {details['version']} at pH "
                  f"{details['ph']:g}, started from the "
                  f"{taken.started_from.replace('_', ' ')}")
@@ -543,7 +535,7 @@ def _one_ph_state(given: Path, source: Path, entry: dict, ph: float):
     if not states.value:
         raise _underspecified(f"Dimorphite-DL gives no state at pH {ph:g} that lies on the "
                               "deposit: " + "; ".join(u.reason for u in states.unread))
-    smiles = [Chem.MolToSmiles(m) for m in states.value]
+    smiles = [mapped_smiles(m) for m in states.value]
     raise Refused([Precondition(
         id="LIGAND_PH_STATES_SEVERAL",
         message=f"at pH {ph:g} Dimorphite-DL gives {len(smiles)} states (a group's pKa is "

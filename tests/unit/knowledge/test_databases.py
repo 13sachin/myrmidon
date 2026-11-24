@@ -62,7 +62,7 @@ def test_candidate_states_merges_equivalent_signatures_with_provenance(forms, ca
             found["complete"]) == (candidates, complete)
 
 
-def test_a_state_two_hydrogens_from_the_filled_form_on_one_atom_says_how_many():
+def test_a_state_two_hydrogens_from_the_reference_state_on_one_atom_says_how_many():
     from myrmidon.knowledge.databases import state_key
 
     assert state_key("CH6N2", 2, {"N1": 2}) == "CH6N2 charge +2, H on N1 (2)"
@@ -129,24 +129,42 @@ def _candidate(key: str, protocol: str | None = None, started_from: str | None =
     return Candidate(key=key, label=key, protocol=protocol, started_from=started_from)
 
 
-# (the states a selection stated, what a delegation to Dimorphite-DL takes): its one state
-# started from the compound record; none of its own; two of its own; one started from the
-# dictionary's drawing
-DELEGATIONS = [
-    ([_candidate("A"), _candidate("B", "dimorphite_dl", "compound_record")], "B"),
-    ([_candidate("A")], "LIGAND_STATE_NEEDS_RESEARCHER"),
+def _choice(candidates, complete=True):
+    from myrmidon.core.validation import ModelingChoice
+
+    return ModelingChoice(id="ligand_state:LIG", kind="ligand_state", subject="LIG",
+                          candidates=tuple(candidates), complete=complete)
+
+
+def test_a_delegation_takes_dimorphite_dls_one_state_by_its_own_way():
+    from myrmidon.core.validation import CHOICE_KINDS, Candidate
+
+    state = Candidate(key="B", label="B", protocol="dimorphite_dl",
+                      started_from="compound_record",
+                      realised_by={"hydrogens": "from_record", "net_charge": 0},
+                      ways=({"hydrogens": "from_record", "net_charge": 0},
+                            {"hydrogens": "add_at_ph", "net_charge": 0, "ph": 7.4}))
+    got = CHOICE_KINDS["ligand_state"].delegated(_choice([_candidate("A"), state]),
+                                                 "dimorphite_dl")
+    assert (got.key, got.realised_by) == (
+        "B", {"hydrogens": "add_at_ph", "net_charge": 0, "ph": 7.4})
+
+
+# (the states a selection stated, whether every pH state was laid on the deposit): none of
+# the protocol's own; two of its own; one started from the dictionary's drawing; one, with
+# another the protocol gave that was not laid on the deposit
+REFUSED = [
+    ([_candidate("A")], True),
     ([_candidate("A", "dimorphite_dl", "compound_record"),
-      _candidate("B", "dimorphite_dl", "compound_record")], "LIGAND_STATE_NEEDS_RESEARCHER"),
-    ([_candidate("A"), _candidate("B", "dimorphite_dl", "reference_drawing")],
-     "LIGAND_STATE_NEEDS_RESEARCHER"),
+      _candidate("B", "dimorphite_dl", "compound_record")], True),
+    ([_candidate("A"), _candidate("B", "dimorphite_dl", "reference_drawing")], True),
+    ([_candidate("A"), _candidate("B", "dimorphite_dl", "compound_record")], False),
 ]
 
 
-@pytest.mark.parametrize("candidates, taken", DELEGATIONS)
-def test_ligand_state_delegated_accepts_single_record_ph_state_or_refuses(candidates, taken):
-    from myrmidon.core.validation import CHOICE_KINDS, ModelingChoice
+@pytest.mark.parametrize("candidates, complete", REFUSED)
+def test_ligand_state_delegated_accepts_single_record_ph_state_or_refuses(candidates, complete):
+    from myrmidon.core.validation import CHOICE_KINDS
 
-    choice = ModelingChoice(id="ligand_state:LIG", kind="ligand_state", subject="LIG",
-                            candidates=tuple(candidates))
-    got = CHOICE_KINDS["ligand_state"].delegated(choice, "dimorphite_dl")
-    assert (got.key if hasattr(got, "key") else got.id) == taken
+    got = CHOICE_KINDS["ligand_state"].delegated(_choice(candidates, complete), "dimorphite_dl")
+    assert got.id == "LIGAND_STATE_NEEDS_RESEARCHER"

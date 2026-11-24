@@ -105,3 +105,18 @@ def test_write_and_read_bonded_round_trip_elements_orders_charges_and_names(ws_c
                .split("@<TRIPOS>")[0].splitlines() if ln.strip()]
     assert (why, described(kekule_back), written) == (
         None, described(kekule), [atom_name(a) for a in mol.GetAtoms()])
+
+
+def test_a_ph_state_given_back_by_its_mapped_smiles_lies_on_the_same_atoms():
+    """Phosphoenolpyruvate at pH 7.4: Dimorphite-DL gives two states, and which phosphate
+    oxygen carries the hydrogen is fixed by its atom maps alone; the SMILES a candidate
+    holds lays the state on the same atoms again."""
+    from myrmidon.engines.structure.protonation import mapped_smiles
+
+    pep = ccd_table((FIXTURES / "ccd" / "PEP.cif").read_text())
+    deposit = FIXTURES / "ccd" / "pep_model.pdb"
+    start = state_mol(Chem.MolFromSmiles("C=C(C(=O)O)OP(=O)(O)O"), deposit, pep)
+    states = ph_states(start, 7.4).value
+    again = [state_signature(state_mol(Chem.MolFromSmiles(mapped_smiles(s)), deposit, pep))
+             for s in states]
+    assert (len(states), again) == (2, [state_signature(s) for s in states])

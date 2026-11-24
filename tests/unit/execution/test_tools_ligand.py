@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
+from myrmidon.core.validation import NOBODY
 from myrmidon.engines.structure.prepare import pdb_atom_line
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
@@ -241,6 +242,7 @@ DELEGATED = {"by": "protocol", "protocol": "dimorphite_dl", "said": "your call"}
     ({"protocol": "dimorphite_dl", "said": "your call"}, False),
     ({**DELEGATED, "state": "x"}, False),
     ({**DELEGATED, "hydrogens": "add_at_ph", "ph": 7.4, "net_charge": 0}, False),
+    ({**DELEGATED, "state": "x", "hydrogens": "add_at_ph", "ph": 7.4, "net_charge": 0}, True),
     ({"by": "researcher", "state": "x"}, False),
     ({"by": "model", "said": "you decide", "state": "x"}, False),
 ])
@@ -257,30 +259,51 @@ def test_ligand_params_enforces_protocol_and_researcher_settlement_schema(params
     assert made is valid
 
 
-def test_by_protocol_settles_the_delegated_state_and_records_provenance(two_states):
-    ctx, structure = two_states
-    made = _parametrise(ctx, structure, **DELEGATED)
-    (settled,) = _event(ctx, made).choices_settled
-    (taken,) = [f.details for f in made.findings if f.id == "LIGAND_FORM_TAKEN"]
-    assert (made.ok, settled.by, settled.chosen, settled.protocol, taken["provenance"],
-            taken["started_from"], taken["not_taken"]) == (
-        True, "protocol", NEUTRAL, "dimorphite_dl", ["reference_drawing", "method_generated"],
-        "compound_record", [ANION])
+# (the databases' answers, the state the protocol takes, its provenance, the state not
+# taken): the record the phenolate and the pH model's the dictionary's phenol; the record
+# the phenol, which the pH model also gives, and the dictionary drawing the phenolate
+DELEGATIONS = [
+    ({"record": PHENOLATE}, NEUTRAL, ["reference_drawing", "method_generated"], ANION),
+    ({"record": PHENOL, "cif": PHENOLATE_CIF, "charge": -1}, "C9H12O charge 0",
+     ["supplied_state", "method_generated"], "C9H11O charge -1, H off OAB"),
+]
 
 
-@pytest.mark.parametrize("databases, settled", [
-    ({"record": PHENOLATE}, ("protocol", NEUTRAL)),
-    ({"record": None, "cif": PHENOLATE_CIF, "charge": -1}, "LIGAND_STATE_NEEDS_RESEARCHER"),
-])
-def test_unattended_ligand_state_uses_delegated_protocol_or_stops(parametrising, monkeypatch,
-                                                                   databases, settled):
+@pytest.mark.parametrize("databases, chosen, provenance, other", DELEGATIONS)
+def test_by_protocol_settles_the_delegated_state_and_records_provenance(
+        parametrising, monkeypatch, databases, chosen, provenance, other):
     _dictionary(monkeypatch, **databases)
+    made = _parametrise(parametrising, _jz4(parametrising), **DELEGATED)
+    (settled,) = _event(parametrising, made).choices_settled
+    (taken,) = [f.details for f in made.findings if f.id == "LIGAND_FORM_TAKEN"]
+    assert (made.ok, settled.by, settled.chosen, settled.protocol, settled.settings["ph"],
+            taken["provenance"], taken["started_from"], taken["ph"], taken["not_taken"]) == (
+        True, "protocol", chosen, "dimorphite_dl", 7.4, provenance, "compound_record", 7.4,
+        [other])
+
+
+def test_an_unattended_run_takes_the_protocols_state(parametrising, monkeypatch):
+    _dictionary(monkeypatch, record=PHENOLATE)
     structure = _jz4(parametrising)
     made = _parametrise(replace(parametrising, unattended=True), structure)
-    outcome = ((_event(parametrising, made).choices_settled[0].by,
-                _event(parametrising, made).choices_settled[0].chosen)
-               if made.ok else made.error.code)
-    assert outcome == settled
+    (settled,) = _event(parametrising, made).choices_settled
+    assert (settled.by, settled.chosen, settled.said) == ("protocol", NEUTRAL, NOBODY)
+
+
+@pytest.mark.parametrize("databases, named, refused", [
+    ({"record": None, "cif": PHENOLATE_CIF, "charge": -1}, {},
+     "LIGAND_STATE_NEEDS_RESEARCHER"),
+    ({"record": PHENOLATE}, {"state": ANION}, "CHOICE_STATE_CONFLICT"),
+    ({"record": PHENOLATE}, {"hydrogens": "from_record", "net_charge": -1},
+     "CHOICE_STATE_CONFLICT"),
+])
+def test_unattended_ligand_state_uses_delegated_protocol_or_stops(parametrising, monkeypatch,
+                                                                   databases, named, refused):
+    _dictionary(monkeypatch, **databases)
+    structure = _jz4(parametrising)
+    made = _parametrise(replace(parametrising, unattended=True), structure, **named,
+                        basis={"says": "the model's own reading"})
+    assert (made.ok, made.error.code) == (False, refused)
 
 
 def test_a_state_outside_the_candidates_is_recorded_as_not_computed(two_states):
@@ -325,9 +348,10 @@ def test_the_candidates_are_read_from_the_statement_and_not_from_the_record_besi
         "LIGAND_STATE_UNDERSPECIFIED"]
 
 
-def test_a_recorded_parametrisation_can_be_made_again_as_recorded(two_states):
+@pytest.mark.parametrize("call", [{"state": NEUTRAL, **SAID}, DELEGATED])
+def test_a_recorded_parametrisation_can_be_made_again_as_recorded(two_states, call):
     ctx, structure = two_states
-    made = _parametrise(ctx, structure, state=NEUTRAL, **SAID)
+    made = _parametrise(ctx, structure, **call)
     assert REGISTRY.call("ligand_parametrize", ctx, dict(_event(ctx, made).params)).ok
 
 

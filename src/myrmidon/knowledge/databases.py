@@ -330,9 +330,10 @@ def state_label(formula: str, charge: int, changed: dict[str, int],
 def ligand_state_delegated(choice: ModelingChoice, protocol: str) -> Candidate | Precondition:
     """The state a delegated protocol takes for a ligand: identity first, then protonation.
     The one candidate ``protocol`` generated, started from the compound record (the compound
-    PubChem registers, independent of the deposit); else back to the researcher: the
-    protocol gave no state, gave several (a group's pKa is near the pH), or had no compound
-    record to start from. The record and the protocol's state are never compared."""
+    PubChem registers, independent of the deposit), realised the protocol's own way; else
+    back to the researcher: the protocol's states are not all laid on the deposit (or it
+    gave none), it gave several (a group's pKa is near the pH), or it had no compound record
+    to start from. The record and the protocol's state are never compared."""
     made = [c for c in choice.candidates if c.protocol == protocol]
 
     def back(why: str) -> Precondition:
@@ -342,15 +343,16 @@ def ligand_state_delegated(choice: ModelingChoice, protocol: str) -> Candidate |
             "(state, by='researcher', said)", needs=["state", "by", "said"],
             details={"protocol": protocol, "states": [c.key for c in made]})
 
-    if not made:
-        said = [f for f in choice.facts if f.startswith("Dimorphite-DL")]
-        return back("Dimorphite-DL gave no state" + (f": {said[0]}" if said else ""))
+    if not choice.complete or not made:
+        return back("Dimorphite-DL's states are not all laid on the deposit, or it gave "
+                    "none: the question's facts say why")
     if len(made) > 1:
         return back(f"at pH {PROBE_PH:g} Dimorphite-DL gives {len(made)} states: "
                     + "; ".join(c.label for c in made) + "; a group's pKa is near this pH")
     if made[0].started_from != "compound_record":
         return back("Dimorphite-DL had no independent compound record to start from")
-    return made[0]
+    own = next(w for w in made[0].ways if w.get("hydrogens") == "add_at_ph")
+    return made[0].model_copy(update={"realised_by": own})
 
 
 declare_choice_kind(ChoiceKind(

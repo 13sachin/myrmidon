@@ -102,8 +102,8 @@ def connectivity(bonded: Iterable[tuple[str | None, list[str]]]
             if section == "settles":
                 first = int(f[0])
                 joined = [(first, first + 1), (first, first + 2)]
-            elif n is None:
-                joined = [(int(f[0]), int(a)) for a in f[2:]]
+            elif n is None:  # funct 3 (centre of weights) pairs each atom with a weight
+                joined = [(int(f[0]), int(a)) for a in (f[2::2] if f[1] == "3" else f[2:])]
             else:
                 site, *rest = (int(x) for x in f[:n])
                 joined = [(site, a) for a in rest]

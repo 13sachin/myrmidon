@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.gromacs.ligand import dictionary_electrons, parametrize_ligand
+from myrmidon.engines.gromacs.ligand import parametrize_ligand
 from myrmidon.execution.tools_ligand import LigandParams
-from myrmidon.knowledge.databases import ccd_table, formula_counts
+from myrmidon.knowledge.databases import ccd_table
 
 LIGAND = Path(__file__).parents[3] / "fixtures" / "ligand"
 CCD = Path(__file__).parents[3] / "fixtures" / "ccd"
@@ -176,17 +176,6 @@ def test_a_structure_missing_atoms_of_the_dictionarys_molecule_is_a_finding(liga
         True, ["LIGAND_FORMULA_DIFFERS_FROM_CCD"])
 
 
-# (a dictionary formula, its reference charge, the electrons they count): an entry may count
-# an odd number, which states no closed-shell form; an element outside GAFF counts none
-ENTRIES = [("C9 H12 O", 0, 74), ("C9 H11 O", 0, 73), ("C7 H9 N2", 1, 64), ("C2 H6 Zn", 0, None)]
-
-
-@pytest.mark.parametrize("formula,reference,electrons", ENTRIES)
-def test_a_dictionary_entry_counts_its_electrons_at_its_reference_charge(formula, reference,
-                                                                         electrons):
-    assert dictionary_electrons(formula_counts(formula), reference) == electrons
-
-
 @pytest.fixture
 def entry():
     """The dictionary's ibuprofen: its formula, reference charge, atoms and bonds."""
@@ -197,10 +186,9 @@ def entry():
 
 
 @pytest.fixture
-def deposited_with_entry(ws_ctx, engine, entry):
+def deposited_with_entry(ws_ctx, entry):
     """A deposited copy of the molecule in the study, its dictionary entry beside it as a
-    selection writes it, and Open Babel answering with what it made of it."""
-    engine.answer("obabel", writes={"-O": CCD / "ibp_obabel_h.pdb"})
+    selection writes it."""
     source = ws_ctx.workspace.stage("select") / "IBP_A2001.pdb"
     source.write_text((CCD / "ibp_2bxg_A2001.pdb").read_text())
     source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"ccd": entry}))

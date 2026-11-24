@@ -596,7 +596,10 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
     Any other is settled by the researcher's words (``by='researcher'``, ``said``); for a
     kind a named protocol can settle (``ChoiceKind.delegated``), by that protocol where they
     delegated it (``by='protocol'``, ``said``, ``protocol``: the state is the protocol's,
-    never the model's) or where nobody is reachable (its first protocol); for any other
+    never the model's, realised the protocol's own way and written onto the call) or where
+    nobody is reachable and no earlier call settled it (its first protocol); a state the
+    call names that is not the protocol's is refused, and such a kind is never the
+    model's to settle; for any other
     kind by the model where they delegated it (``by='model'``, ``said``, ``basis``) or with a
     basis where nobody is reachable; or as an earlier call settled the same state. The
     researcher's words are recorded, never read. A file
@@ -643,13 +646,23 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         kind_of = CHOICE_KINDS.get(kind)
         delegated = kind_of.delegated if kind_of is not None and choice is not None else None
         by = getattr(params, "by", None)
-        protocol = (getattr(params, "protocol", None) if by == "protocol" and said else
-                    kind_of.protocols[0] if delegated and ctx.unattended and kind_of.protocols
-                    and candidate is None and only is None and not explicit else None)
+        protocol = None
+        if delegated is not None and by == "protocol" and said:
+            protocol = getattr(params, "protocol", None)
+        elif delegated is not None and ctx.unattended and prior is None and only is None:
+            protocol = kind_of.protocols[0] if kind_of.protocols else None
         if delegated is not None and protocol:
             taken = delegated(choice, protocol)
             if isinstance(taken, Precondition):
                 raise Refused([taken])
+            if (candidate is not None and candidate.key != taken.key) or (
+                    explicit and not _realises(taken, explicit)):
+                raise Refused([Precondition(
+                    id="CHOICE_STATE_CONFLICT",
+                    message=f"the state given is not '{taken.key}', the one the protocol "
+                    "takes: a protocol's state is its own",
+                    suggestion="make the call with by, protocol and said alone",
+                    needs=["state", *explicit])])
             candidate = taken
         if candidate is None and not explicit:
             candidate = only or (choice.candidate(prior.chosen) if prior and choice
@@ -670,12 +683,15 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
                    "references": prior.references, "protocol": prior.protocol,
                    "settings": prior.settings}
         elif delegated is not None and protocol:
-            # the protocol named the state; the researcher's words are recorded, not read
+            # the protocol named the state and realises it its own way; the researcher's
+            # words are recorded, not read
             who = {"by": "protocol", "said": said or NOBODY, "protocol": protocol,
                    "settings": {**candidate.realised_by,
                                 "started_from": candidate.started_from}}
         elif ctx.unattended:
-            who = {"by": "model", "said": NOBODY} if basis is not None else {}
+            # a kind a protocol settles is never the model's to settle
+            who = ({"by": "model", "said": NOBODY}
+                   if basis is not None and delegated is None else {})
         elif by == "researcher" and said:
             who = {"by": "researcher", "said": said}
         elif by == "model" and said and basis is not None and delegated is None:
@@ -689,7 +705,9 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         settled.append(ChoiceSettlement.by_harness(
             choice_id=choice_id, event=event, chosen=chosen, params=state, **who))
         params = params.model_copy(update={**state, **(
-            {"state": candidate.key} if candidate else {})})
+            {"state": candidate.key} if candidate else {}), **(
+            {"by": "protocol", "protocol": who["protocol"], "said": who["said"]}
+            if who["by"] == "protocol" else {})})
     return params, settled, None
 
 
@@ -714,8 +732,9 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
         suggestion = ("put this question to the researcher, then make this call with state "
                       "(the key of the state they name), by='researcher' and said (their "
                       "words); " + (
-                          f"where they leave it to you or name the pH model: by='protocol', "
-                          f"protocol='{kind_of.protocols[0]}', said (their words). Words "
+                          f"where they leave it to you or name the protocol the question "
+                          f"offers: by='protocol', protocol='{kind_of.protocols[0]}', said "
+                          "(their words). Words "
                           "that only say to go on ('continue', 'ok', an approval) choose "
                           "nothing: ask again" if kind_of is not None and kind_of.delegated
                           else "where they leave it to you: by='model', said (their words), "
@@ -734,10 +753,12 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
                       "states are computed and stated; or " + by_hand)
         found = {"id": "CHOICE_NOT_STATED", "needs": [*fields, "by", "said"],
                  "details": {"choice": choice_id, "kind": kind}}
+    delegable = kind_of is not None and kind_of.delegated is not None
     if unattended:
         raise Refused([Precondition(
-            message=question, suggestion="nobody can be asked in this session: name the "
-            "state taken and state why in basis",
+            message=question, suggestion="nobody can be asked in this session and the state "
+            "is the researcher's or a named protocol's: the run stops here" if delegable else
+            "nobody can be asked in this session: name the state taken and state why in basis",
             **(found | {"needs": ["state", *fields, "basis"]}))])
     return Observation(
         ok=False, failure=WAITING,

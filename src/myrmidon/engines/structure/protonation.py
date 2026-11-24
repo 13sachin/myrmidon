@@ -48,15 +48,6 @@ def _stated_elements(path: Path) -> list[str] | None:
     return elements if atoms and None not in elements else None
 
 
-def nuclear_charge(path: Path) -> int | None:
-    """The sum of a PDB molecule's atomic numbers: its electron count when neutral. None
-    when its elements are not all stated, or one is outside ATOMIC_NUMBER."""
-    elements = _stated_elements(path)
-    if elements is None or any(e not in ATOMIC_NUMBER for e in elements):
-        return None
-    return sum(ATOMIC_NUMBER[e] for e in elements)
-
-
 def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
     """(the deposit's heavy atoms the dictionary does not name, the dictionary's heavy atoms
     the deposit lacks), by atom name."""
@@ -148,15 +139,18 @@ def _place(graph, reference, resname: str):
         raise _refused("LIGAND_ATOMS_NOT_THE_STATES",
                        f"the state has {state.GetNumAtoms()} heavy atoms and the deposited "
                        f"molecule {reference.GetNumAtoms()}: another molecule")
+    def agree(found) -> list:
+        return [m for m in found if all(m[i] == j for i, j in kept.items())]
+
     exact = [m for m in reference.GetSubstructMatches(state, uniquify=False,
                                                       maxMatches=_MAX_MATCHES)
              if all(reference.GetAtomWithIdx(j).GetFormalCharge()
                     == state.GetAtomWithIdx(i).GetFormalCharge()
                     and reference.GetAtomWithIdx(j).GetTotalNumHs()
                     == state.GetAtomWithIdx(i).GetTotalNumHs() for i, j in enumerate(m))]
-    free = exact or list(_skeleton(reference).GetSubstructMatches(
+    free = exact if agree(exact) else list(_skeleton(reference).GetSubstructMatches(
         _skeleton(state), uniquify=False, maxMatches=_MAX_MATCHES))
-    matches = [m for m in free if all(m[i] == j for i, j in kept.items())]
+    matches = agree(free)
     if not matches:
         raise _refused("LIGAND_ATOMS_NOT_THE_STATES",
                        "the state's atoms and bonds are not the deposited molecule's: "
@@ -380,7 +374,8 @@ def write_bonded(ctx: ToolContext, mol, path: Path, env: dict[str, str],
     (its atom names as a property list), Open Babel converts that to Sybyl types and bond
     types, and ParmEd gives the atoms their names and residue. The conversion is checked
     before the file is written: the same element at each position, coordinates within
-    2e-4 Å, the same bonds. None when written; else why not."""
+    2e-4 Å, the same bonded pairs (the orders acpype reads from the Sybyl bond types Open
+    Babel wrote from RDKit's). None when written; else why not."""
     import numpy as np
     import parmed
     from rdkit import Chem
@@ -403,6 +398,7 @@ def write_bonded(ctx: ToolContext, mol, path: Path, env: dict[str, str],
     if proc.returncode != 0 or not raw.is_file():
         return f"Open Babel exited {proc.returncode}: {tail(proc.stderr, 3)}"
     made = parmed.load_file(str(raw), structure=True)
+    raw.unlink()
     elements = [a.type.split(".")[0].upper() for a in made.atoms]
     if elements != [a.GetSymbol().upper() for a in mol.GetAtoms()]:
         return "Open Babel's atoms are not the molecule's elements in its order"
@@ -418,7 +414,6 @@ def write_bonded(ctx: ToolContext, mol, path: Path, env: dict[str, str],
     for residue in made.residues:
         residue.name = resname
     made.save(str(path), overwrite=True)
-    raw.unlink()
     return None
 
 
@@ -442,15 +437,27 @@ def read_bonded(path: Path):
     return mol
 
 
+def mapped_smiles(mol) -> str:
+    """A state laid on the deposit as a SMILES whose atom-map numbers are its atoms' places
+    in the dictionary's heavy-atom order (index + 1): given back as 'from_smiles', it is laid
+    on the same atoms where the graph alone would leave the placement open."""
+    from rdkit import Chem
+
+    tagged = Chem.RemoveHs(mol)
+    for a in tagged.GetAtoms():
+        a.SetAtomMapNum(a.GetIdx() + 1)
+    return Chem.MolToSmiles(tagged)
+
+
 def _form(mol) -> dict:
     """What a state laid on the deposit says of itself: its hydrogens, net charge, the
-    hydrogens and formal charge on each named heavy atom, and its SMILES."""
+    hydrogens and formal charge on each named heavy atom, and its SMILES (``mapped_smiles``)."""
     from rdkit import Chem
 
     return {"hydrogens": sum(state_signature(mol).values()), "charge": Chem.GetFormalCharge(mol),
             "attached": state_signature(mol),
             "charges": {atom_name(a): a.GetFormalCharge() for a in mol.GetAtoms()},
-            "smiles": Chem.MolToSmiles(mol)}
+            "smiles": mapped_smiles(mol)}
 
 
 def state_forms(ctx: ToolContext, path: Path, entry: dict, ph: float,
