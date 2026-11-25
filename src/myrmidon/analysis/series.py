@@ -51,8 +51,12 @@ IRREGULAR = "SERIES_IRREGULAR_OR_GAPPED"
 def irregular(time_ps: np.ndarray) -> str:
     """Why the values at ``time_ps`` are not one equally spaced series, which an error of the
     mean from their autocorrelation assumes: a gap or an uneven step; "" when they are."""
-    d = np.diff(np.asarray(time_ps, dtype=float))
-    if len(d) and d.max() - d.min() > 1e-3 * abs(float(np.median(d))):
+    t = np.asarray(time_ps, dtype=float)
+    d = np.diff(t)
+    # times a trajectory stores in single precision are resolved to a few ulps of the
+    # largest: a spread within that is no uneven step
+    stored = 4 * float(np.spacing(np.float32(np.abs(t).max()))) if len(t) else 0.0
+    if len(d) and d.max() - d.min() > max(1e-3 * abs(float(np.median(d))), stored):
         return (f"{IRREGULAR}: the times step from {d.min():g} to {d.max():g} ps, so the "
                 "values are not one equally spaced series")
     return ""

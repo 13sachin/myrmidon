@@ -117,8 +117,9 @@ class StageRun:
     def all(cls, ws, stage: str | None = None, include_failed: bool = False
             ) -> list[StageRun]:
         """Every run of ``stage`` (of every stage, unset), oldest first: a fresh submission
-        starts a run, its continuations extend it. A run with no collected segment is listed
-        only with ``include_failed``, as what its segments left."""
+        starts a run, its continuations extend it. A run's segments are those up to its last
+        that succeeded; with ``include_failed``, every segment it has, the ones that failed
+        too, and a run none of whose segments succeeded is listed as well."""
         events = list(ws.ledger.events())
         order = {ev.event_id: n for n, ev in enumerate(events)}
         stages = [stage] if stage else list(dict.fromkeys(
@@ -137,7 +138,7 @@ class StageRun:
                 found.append(cls(
                     stage=name, root=Path(ws.root),
                     segments=tuple(Segment(sub.event_id, tuple(ev.outputs), tuple(sub.inputs))
-                                   for sub, ev in (kept or segments)),
+                                   for sub, ev in (segments if include_failed else kept)),
                     run_id=f"{name}@{root}", status=status, root_submission=root))
         return sorted(found, key=lambda r: order.get(r.root_submission, -1))
 

@@ -81,7 +81,6 @@ def test_a_saved_figure_is_listed_for_the_harness(view, tmp_path):
     assert json.loads((tmp_path / study_sdk.FIGURES).read_text()) == [str(tmp_path / "drawn.png")]
 
 
-
 def _refusal(act) -> str:
     """The code a call of the study view is refused with; "" when it is not."""
     try:
@@ -115,3 +114,17 @@ def test_sdk_select_and_unwrap_enforce_topology_identity_and_bond_presence(
     s = study_sdk.open(tmp_path / "_myrmidon_study.json")
     assert _refusal(lambda: s.select(s.universe("md", unwrap=unwrap), "ligand",
                                      atoms="all")) == code
+
+
+@pytest.mark.parametrize(("run", "opened"), [
+    (None, "md@ev-2"), ("md@ev-1", "md@ev-1"), ("ev-1", "md@ev-1"), ("ev-2", "md@ev-2")])
+def test_a_replica_of_a_stage_is_opened_by_its_run(tmp_path, monkeypatch, run, opened):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "three.pdb").write_text(PDB)
+    files = {"run_input": ["three.pdb"], "trajectory": ["three.pdb"]}
+    context = {"root": str(tmp_path), "stages": {"md": {"run_id": "md@ev-2", "files": files}},
+               "runs": {"md@ev-1": {"stage": "md", "files": files},
+                        "md@ev-2": {"stage": "md", "files": files}}}
+    (tmp_path / "_myrmidon_study.json").write_text(json.dumps(context))
+    s = study_sdk.open(tmp_path / "_myrmidon_study.json")
+    assert s.universe("md", run=run, unwrap=False)._myrmidon_run_id == opened

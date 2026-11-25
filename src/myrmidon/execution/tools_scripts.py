@@ -213,6 +213,11 @@ def _resolve(ctx: ToolContext, path: str, operation: Operation = "read") -> Path
                      operation, named=path)
 
 
+def _handed_context(inputs: list[ArtifactRef]) -> str:
+    """The sha256 of the study context the script was handed, as its call hashed it."""
+    return next((a.sha256 for a in inputs if a.role == "study_context"), "")
+
+
 def _siblings(ctx: ToolContext, names: list[str]) -> dict[str, Path]:
     """Each study named, as another study of this one's project beside it
     (core/workspace.py::sibling_file); a name that resolves to none refuses the call."""
@@ -448,7 +453,7 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
                                 ws.root, results=params.results,
                                 study=CONTEXT_ENV in spec.env,
                                 context=Path(spec.env[CONTEXT_ENV]) if CONTEXT_ENV in spec.env
-                                else None)
+                                else None, context_sha=_handed_context(inputs))
     if killed:
         collected.diagnosis, collected.timed_out = killed, True
         collected.hint = "set walltime_min above the session envelope's minutes"
@@ -535,7 +540,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         meta={
             "script_kind": params.kind, "script": str(script),
             "outputs": params.outputs, "results": params.results,
-            "study": reads_study,
+            "study": reads_study, "context_sha256": _handed_context(inputs),
             "git_commit": commit, "git_dirty": dirty,
         },
     )

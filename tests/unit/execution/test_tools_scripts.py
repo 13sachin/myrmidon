@@ -555,3 +555,20 @@ def test_cross_study_script_inputs_hash_authorized_siblings_only(ws_ctx):
     inputs = ws.ledger.get(ran.provenance_id).inputs
     assert ([a.path for a in inputs if a.role == "study:neighbour"], refused.error.code) == (
         [str(neighbour.root / "md/md.xtc")], "SCRIPT_STUDY_UNKNOWN")
+
+
+def test_a_measurement_a_script_records_is_on_the_calls_ledger_event(nvt_ran):
+    import json
+
+    from myrmidon.core.stage_run import StageRun
+
+    run = StageRun.of(nvt_ran.workspace, "nvt")
+    trajectory = run.artifact("trajectory").path
+    nvt_ran.process.answer("script", writes={"_myrmidon_measurements.json": json.dumps([{
+        "name": "rg", "statistics": {"mean": 1.0}, "unit": "nm", "stage": "nvt",
+        "run": run.run_id, "reference": None, "transforms": [], "sources": [trajectory]}])})
+    obs = REGISTRY.call("script_run", nvt_ran, {"code": "import myrmidon_study\n",
+                                                "walltime_min": 2})
+    held = nvt_ran.workspace.ledger.get(obs.provenance_id).measured["measurements"]
+    assert [(m["name"], m["context"]["provenance"], m["context"]["run_id"]) for m in held] == [
+        ("rg", "script_declared", run.run_id)]

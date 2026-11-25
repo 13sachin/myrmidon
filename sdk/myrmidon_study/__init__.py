@@ -153,9 +153,13 @@ class StudyView:
 
         _confined_transformations()
         held = self._stage(stage)
-        mine = held.get("run_id", "")
-        if run is not None and run not in (mine, mine.partition("@")[2]):
-            raise _known(f"run of stage {stage}", run, [mine])
+        if run is not None and run not in (held.get("run_id"), held.get("run_id", "")
+                                           .partition("@")[2]):
+            held = {"run_id": self._run(run), **self.context["runs"][self._run(run)]}
+            if held.get("stage") != stage:
+                raise _known(f"run of stage {stage}", run,
+                             [r for r, v in self.context.get("runs", {}).items()
+                              if v.get("stage") == stage])
         files = held["files"]
         topology = files.get("run_input") or files.get("structure")
         if not topology or not files.get("trajectory"):
@@ -278,8 +282,19 @@ class StudyView:
         return dict(self.context.get("studies", {}))
 
     def runs(self) -> list[str]:
-        """Every run of the study's stages (``<stage>@<event>``), oldest first."""
-        return list(self.context.get("runs", []))
+        """Every collected run of the study's stages (``<stage>@<event>``), oldest first; each
+        is a ``run`` that ``universe`` opens."""
+        return list(self.context.get("runs", {}))
+
+    def _run(self, run: str) -> str:
+        """A run's id, given whole or as the event it started with."""
+        held = self.context.get("runs", {})
+        if run in held:
+            return run
+        found = [r for r in held if r.partition("@")[2] == run]
+        if len(found) != 1:
+            raise _known("run", run, held)
+        return found[0]
 
     def measurements(self) -> list[dict]:
         """The measurements the study records: each its event, stage, quantity and how it
@@ -306,10 +321,11 @@ class StudyView:
         apart = [s for s in series if f"{s}:values" not in extracted
                  and f"{s}:0:values" in extracted]
         if apart:
+            why = self.coverage(stage).get(apart[0], {}).get("reason_code",
+                                                             "SEGMENT_TIME_OFFSET_UNKNOWN")
             raise StudyError(f"{', '.join(apart)} of stage {stage} are kept segment by segment "
                              f"(coverage('{stage}') says why); each is in the series file as "
-                             "<series>:<segment>:time_ps and :values", apart,
-                             code="SEGMENT_TIME_OFFSET_UNKNOWN")
+                             "<series>:<segment>:time_ps and :values", apart, code=why)
 
     # --- what the study rests on ----------------------------------------------------------
     def decisions(self) -> dict:

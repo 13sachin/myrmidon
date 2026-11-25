@@ -34,7 +34,7 @@ from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files, study_choices
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.manifest import ResolvedSelection, read_manifest
-from myrmidon.core.observable import MeasurementContext
+from myrmidon.core.observable import MeasurementContext, measurement_records
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
@@ -157,7 +157,12 @@ def _joined(arrays: dict, coverage: dict, stream: str, name: str,
     the join covers into ``coverage``."""
     merged = continued([p for p, _ in parts], [s for _, s in parts])
     held = merged.availability
-    if len(parts) < of:
+    if apart:
+        held = EvidenceAvailability(
+            state="partial", reason_code="SEGMENT_TOPOLOGY_DIFFERS", sources=held.sources,
+            coverage=held.coverage, reason="the run's segments ran on systems of different "
+            "manifests: each segment's series is kept apart")
+    elif len(parts) < of and held.state == "available":
         held = EvidenceAvailability(
             state="partial", reason_code="TERM_MISSING_IN_SEGMENT", sources=held.sources,
             coverage=held.coverage, reason=f"{name} is in {len(parts)} of the run's {of} "
@@ -224,6 +229,32 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
     return out, coverage
 
 
+def _run_files(root: Path, run: StageRun) -> dict[str, list[str]]:
+    """The files a run left that are on disk, by role, oldest segment first, with the run
+    input and topology it read."""
+    files: dict[str, list[str]] = {}
+    for segment in run.segments:
+        for artifact in segment.outputs:
+            held = files.setdefault(artifact.role, [])
+            if artifact.path not in held:
+                held.append(artifact.path)
+    for role in ("run_input", "topology"):  # what the run read that a script reads too
+        found = run.file(role)
+        if found is not None and role not in files:
+            files[role] = [found.path]
+    present = {role: [p for p in paths if (root / p).is_file()]
+               for role, paths in files.items()}
+    return {role: paths for role, paths in present.items() if paths}
+
+
+def _runs(ws) -> dict[str, dict]:
+    """Every collected run of the study's stages by its run_id: its stage, status, manifest
+    and files, so a script reaches a replica as it reaches the latest run."""
+    return {run.run_id: {"stage": run.stage, "status": run.status,
+                         "manifest": run_manifest(ws, run), "files": _run_files(ws.root, run)}
+            for run in StageRun.all(ws)}
+
+
 def _comparisons(ctx: ToolContext) -> tuple[list[dict], dict[str, dict]]:
     """The measurements the ledger records (each its event, stage, quantity and context),
     and the comparison of each two of one quantity and of each two runs of one stage, keyed
@@ -231,7 +262,10 @@ def _comparisons(ctx: ToolContext) -> tuple[list[dict], dict[str, dict]]:
     from itertools import combinations
 
     ws = ctx.workspace
-    recorded = [(ev.event_id, ev.measured) for ev in ws.ledger.events() if ev.ok and ev.measured]
+    recorded = [(f"{ev.event_id}:{n}" if len(held) > 1 else ev.event_id, m)
+                for ev in ws.ledger.events() if ev.ok
+                for held in [measurement_records(ev.measured or {})]
+                for n, m in enumerate(held)]
     measurements = [{"event": e, "stage": m.get("stage", ""),
                      "measured": m.get("deliverable") or m.get("property", ""),
                      "context": MeasurementContext.of_measured(m).model_dump(mode="json")}
@@ -302,19 +336,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
             run = StageRun.of(ws, name)
         except StageRunError:
             continue
-        files: dict[str, list[str]] = {}
-        for segment in run.segments:
-            for artifact in segment.outputs:
-                held = files.setdefault(artifact.role, [])
-                if artifact.path not in held:
-                    held.append(artifact.path)
-        for role in ("run_input", "topology"):  # what the run read that a script reads too
-            found = run.file(role)
-            if found is not None and role not in files:
-                files[role] = [found.path]
-        present = {role: [p for p in paths if (root / p).is_file()]
-                   for role, paths in files.items()}
-        present = {role: paths for role, paths in present.items() if paths}
+        present = _run_files(root, run)
         manifest = run_manifest(ws, run)
         entry: dict = {"files": present, "run_id": run.run_id, "manifest": manifest,
                        "system": system_view(ws, run).model_dump(mode="json")}
@@ -341,7 +363,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
         "mandate": mandate.digest if mandate is not None else "",
         "stages": stages, "selections": selections, "selections_manifest": resolved_in,
         "run_selections": run_selections, "residues": residues,
-        "runs": [r.run_id for r in StageRun.all(ws)],
+        "runs": (runs := _runs(ws)),
         "decisions": _decisions(ws, mandate), "settings": settings,
     }
     mandate_file = root / "mandate.yaml"
@@ -349,6 +371,9 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
                *([_ref(root, mandate_file, "mandate")] if mandate_file.is_file() else [])]
     # what the script was handed, as its call hashes it: what a measurement or a figure
     # it records may cite
+    seen = {a.path for a in handed}
+    handed += [_ref(root, root / p, role) for held in runs.values()
+               for role, paths in held["files"].items() for p in paths if p not in seen]
     context["measurements"], context["comparisons"] = _comparisons(ctx)
     context["studies"], others = _siblings(ctx, studies or {})
     handed += others

@@ -46,7 +46,8 @@ def spec_deffnm(record: JobRecord) -> str:
 def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     """An mdrun log's own account: how far it got and whether it finished, with the LINCS
     warnings of the stderr mdrun wrote beside it (``<name>.stderr``, as a stage runs it);
-    none stated where there is no such file."""
+    where a dynamics run has no such file, ``warnings_unread`` says so, rather than a
+    count."""
     from myrmidon.engines.gromacs.run import grompp_errors
 
     text = path.read_text(errors="replace")
@@ -57,9 +58,12 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     if stderr.is_file() and "md_steps_completed" in facts:
         facts["lincs_warnings"] = warning_counts(
             stderr.read_text(errors="replace"))["lincs_warnings"]
+    elif "md_steps_completed" in facts:
+        facts["warnings_unread"] = {"lincs_warnings": f"no {stderr.name} beside the log"}
     ok = bool(facts.get("finished_normally"))
     summary = (("Run finished normally: " if ok else "Run NOT clean: ")
-               + ", ".join(f"{k} {v}" for k, v in facts.items() if k != "finished_normally"))
+               + ", ".join(f"{k} {v}" for k, v in facts.items()
+                           if k not in ("finished_normally", "warnings_unread")))
     if ok:
         return Observation(ok=True, summary=summary, findings=findings, **facts)
     # mdrun's own words when it stopped on a fatal error; the log's tail holds the rest

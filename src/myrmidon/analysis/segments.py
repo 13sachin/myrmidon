@@ -218,6 +218,13 @@ def _energy(ctx: ToolContext, run: StageRun, out: Joined, terms: list[str]) -> J
                              f"{legends}: they are no one series")
                 return out
             series, legends = [*series, data], named
+    held = [d for d in series if d.size]
+    starts = [float(d[0, 0]) for d in held]
+    if any(b <= a for a, b in zip(starts, starts[1:], strict=False)):
+        out.error = (f"{OFFSET_UNKNOWN}: a segment's energy times start no later than the "
+                     f"one before ({starts} ps), so they do not join into one series; "
+                     "a script reads each segment's series (s.energy is refused the same way)")
+        return out
     data = merged_series(series)
     lines = [*(f'@ s{i} legend "{name}"' for i, name in enumerate(legends or terms)),
              *("  ".join(f"{v:.6f}" for v in row) for row in data)]

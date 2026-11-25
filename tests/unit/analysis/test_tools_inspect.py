@@ -241,11 +241,13 @@ def test_brief_stays_within_size_ceiling_and_retrieves_full_view(nvt_inspected, 
 
     brief = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
     (view,) = [a for a in brief.artifacts if a.role == "inspection"]
-    full = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt", "detail": "full"})
     held = json.loads((ws_ctx.workspace.root / view.path).read_text())
+    full = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt", "detail": "full"})
+    spans = [f for f in full.stage_files if "frames" in f]
     assert len(delivered_text(model_view(brief))) <= BRIEF_MAX_CHARS
-    assert (held["stage_files"], held["available_energy_terms"]) == (
-        full.stage_files, full.available_energy_terms)
+    assert (held["available_energy_terms"], [f["path"] for f in held["stage_files"]],
+            bool(spans)) == (full.available_energy_terms,
+                             [f["path"] for f in full.stage_files], True)
 
 
 def test_stage_inspect_lists_files_frame_span_and_energy_terms(nvt_inspected):

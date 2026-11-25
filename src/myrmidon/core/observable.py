@@ -382,6 +382,36 @@ class Measurement(Result):
                 **({"frames": self.frames} if self.frames is not None else {})}
 
 
+class ScriptMeasurements(Result):
+    """The measurements a script made and the harness kept as its word (``script_declared``):
+    each its name, statistics, unit, stage, sources and resolved context."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    result_type: Literal["script_measurements"] = "script_measurements"
+    measurements: list[dict] = Field(default_factory=list)
+
+    def measured(self) -> dict:
+        return {"measurements": self.measurements}
+
+    def shown(self) -> dict:
+        return {"measurements": self.measurements}
+
+
+def measurement_records(measured: dict) -> list[dict]:
+    """The measurements a ledger event's ``measured`` holds, each as one record: a measuring
+    tool's own, or each a script declared, in the measuring tool's shape (``property``,
+    ``stage``, ``quantities``, ``context``)."""
+    if not measured:
+        return []
+    if "measurements" not in measured:
+        return [measured]
+    return [{"property": m.get("name", ""), "stage": m.get("stage", ""),
+             "quantities": [{"name": m.get("name", ""), "unit": m.get("unit", ""),
+                             "statistics": m.get("statistics", {})}],
+             "context": m.get("context")} for m in measured["measurements"]]
+
+
 def incomparable(first: Measurement, second: Measurement) -> str:
     """Why two measurements are not set side by side: the digests of their Observables
     differ, each definition shown. "" when they are of one question, whatever stage each

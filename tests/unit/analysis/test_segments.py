@@ -133,3 +133,14 @@ def test_continuation_merge_handles_overlap_gaps_and_unknown_offsets(times, stat
     assert (merged.availability.state, merged.overlaps_ps, merged.gaps_ps,
             0 if merged.series is None else len(merged.series), len(merged.parts)) == (
         state, overlaps, gaps, rows, len(times))
+
+
+def test_energy_segments_whose_times_restart_are_not_joined_as_one_series(ws_ctx):
+    from myrmidon.engines.synthetic import mark
+
+    rels = ["md/0/md.edr", "md/1/md.edr"]
+    run = _run(ws_ctx, [{"energy": (rel, f"energy {rel}")} for rel in rels])
+    for rel in rels:  # each segment counts its time from zero
+        mark(ws_ctx.workspace.root / rel, time_ps=[0.0, 1.0], terms={"Density": [1.0, 1.0]})
+    out = joined(ws_ctx, run, "energy", ("Density",))
+    assert (out.joined, out.error.split(":")[0]) == (False, "SEGMENT_TIME_OFFSET_UNKNOWN")

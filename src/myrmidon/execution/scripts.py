@@ -104,7 +104,7 @@ def _matches(pattern: str, base: Path) -> list[Path]:
 def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
                     exit_code: int | None, root: Path,
                     results: str | None = None, study: bool = False,
-                    context: Path | None = None) -> ScriptCollection:
+                    context: Path | None = None, context_sha: str = "") -> ScriptCollection:
     """The declared outputs, each looked for under the script's cwd and then under the
     study root — the two places a path in a study is written relative to. A script handed
     the study (``study``) also leaves in its cwd the values it recorded, the figures it
@@ -121,7 +121,7 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
     if results:
         _read_results(cwd, results, out, root)
     if study:
-        _study_left(cwd, root, results, out, context)
+        _study_left(cwd, root, results, out, context, context_sha)
 
     stdout_tail = _tail(cwd / stdout)
     stderr_tail = _tail(cwd / stderr)
@@ -150,8 +150,9 @@ def _not_handed(cited: dict, handed: dict, runs: set[str], root: Path) -> str:
     handed, unchanged; "" when it is."""
     from myrmidon.core.artifacts import sha256_file
 
-    if cited.get("run") and cited["run"] not in runs:
-        return f"run {cited['run']} is none the script was handed: {sorted(runs)}"
+    run = cited.get("run")
+    if run and run not in runs and not any(r.partition("@")[2] == run for r in runs):
+        return f"run {run} is none the script was handed: {sorted(runs)}"
     for path in [*cited.get("sources", []), *([cited["reference"]]
                                               if cited.get("reference") else [])]:
         if path not in handed:
@@ -162,10 +163,11 @@ def _not_handed(cited: dict, handed: dict, runs: set[str], root: Path) -> str:
 
 
 def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection,
-              figures: list[Path]) -> None:
+              figures: list[Path], context_sha: str = "") -> None:
     """The measurements the script recorded and its figures' evidence, each kept where the
     run and the files it cites are the ones it was handed, unchanged; refused otherwise."""
     import myrmidon_study as study_sdk
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.observable import MeasurementContext
     from myrmidon.core.validation import Finding
 
@@ -173,8 +175,12 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
         held = json.loads(context.read_text()) if context is not None else {}
     except (OSError, ValueError):
         held = {}
+    if context_sha and (context is None or not context.is_file()
+                        or sha256_file(context) != context_sha):
+        held = {}  # the script changed what it was handed: nothing it cites is held to it
     handed = held.get("handed", {})
-    runs = {s.get("run_id") for s in held.get("stages", {}).values()} - {None, ""}
+    runs = ({s.get("run_id") for s in held.get("stages", {}).values()}
+            | set(held.get("runs", {}))) - {None, ""}
     try:
         recorded = json.loads((cwd / study_sdk.MEASUREMENTS).read_text())
     except (OSError, ValueError):
@@ -186,8 +192,10 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
                                         f"{m.get('name')!r} not kept: {why}"))
             continue
         reference = m.get("reference")
+        run = m.get("run", "")
+        run = next((r for r in runs if run and (r == run or r.partition("@")[2] == run)), run)
         context_of = MeasurementContext(
-            run_id=m.get("run", ""), provenance="script_declared",
+            run_id=run, provenance="script_declared",
             reference_artifact=(ArtifactRef(path=reference, role="reference",
                                             sha256=handed[reference],
                                             size_bytes=(root / reference).stat().st_size)
@@ -212,7 +220,7 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
 
 
 def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollection,
-                context: Path | None = None) -> None:
+                context: Path | None = None, context_sha: str = "") -> None:
     """What a script handed the study left in its working directory ``cwd``: the values it
     recorded, beside a declared results file's; each figure it saved, as a figure of the
     call; the measurements it made and its figures' evidence, held to what it was handed
@@ -236,7 +244,7 @@ def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollectio
         if figure.is_file() and figure.resolve().is_relative_to(cwd.resolve()):
             out.artifacts.append(ArtifactRef.from_path(figure, "figure", root=root))
             kept.append(figure)
-    _evidence(cwd, root, context, out, kept)
+    _evidence(cwd, root, context, out, kept, context_sha)
     out.opened = opened(cwd, root)
 
 
@@ -248,7 +256,8 @@ def collect_script_job(record: JobRecord, root: Path) -> ScriptCollection:
                            record.spec.stdout, record.spec.stderr, record.exit_code, root,
                            results=record.meta.get("results"),
                            study=bool(record.meta.get("study")),
-                           context=Path(context) if context else None)
+                           context=Path(context) if context else None,
+                           context_sha=record.meta.get("context_sha256", ""))
 
 
 def script_observation(label: str, state: JobState, exit_code: int | None,
@@ -259,13 +268,16 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     from myrmidon.core.observation import Observation, failed
 
     said = {k: v for k, v in (("stdout_tail", collected.stdout_tail),
-                              ("opened", collected.opened),
-                              ("measurements", collected.measurements or None)) if v is not None}
+                              ("opened", collected.opened)) if v is not None}
     if collected.findings:
         fields = {**fields, "findings": [*fields.get("findings", []), *collected.findings]}
     if state == JobState.COMPLETED and not collected.missing:
+        from myrmidon.core.observable import ScriptMeasurements
+
+        kept = (ScriptMeasurements(measurements=collected.measurements)
+                if collected.measurements else None)
         return Observation(ok=True, summary=done, artifacts=collected.artifacts,
-                           results=collected.results, **said, **fields)
+                           results=collected.results, result=kept, **said, **fields)
     why = (
         f"{state.value.lower()} (exit {exit_code})" if state != JobState.COMPLETED
         else f"completed but {len(collected.missing)} declared output(s) missing: "

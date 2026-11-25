@@ -41,3 +41,17 @@ def test_comparison_classifies_reference_system_coverage_and_replica_boundaries(
     assert (found.numeric_delta_eligible, found.reason_code,
             [d["what"] for d in found.definition_diffs],
             [d["what"] for d in found.coverage_diffs]) == (eligible, why, definition, coverage)
+
+
+def test_two_runs_of_one_stage_are_replicas_kept_apart(ws_ctx):
+    from tests.conftest import planted_segments
+
+    import myrmidon.engines.registry  # noqa: F401 — the engines declare a run's roles
+    from myrmidon.analysis.comparison import compare_runs
+
+    runs = [planted_segments(ws_ctx, "md", [{"trajectory": (f"md/{n}/md.xtc", f"frames {n}")}])
+            for n in range(2)]
+    found = compare_runs(ws_ctx, [f"md@{r[0]}" for r in runs])
+    assert (found.numeric_delta_eligible, [(d["what"], d.get("replicas"))
+                                           for d in found.coverage_diffs]) == (
+        True, [("run", True)])

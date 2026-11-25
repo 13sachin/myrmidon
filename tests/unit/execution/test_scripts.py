@@ -62,3 +62,25 @@ def test_script_declared_measurements_and_figure_sidecars_validate_sources(tmp_p
     assert ([m["context"]["provenance"] for m in out.measurements],
             "figure_evidence" in {a.role for a in out.artifacts},
             [f.id for f in out.findings]) == kept
+
+
+def test_evidence_is_refused_where_the_script_rewrote_its_context(tmp_path):
+    import json
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.execution.scripts import collect_outputs
+
+    root, cwd = tmp_path / "study", tmp_path / "study" / "scripts"
+    cwd.mkdir(parents=True)
+    (root / "md.xtc").write_text("frames")
+    context = cwd / "_myrmidon_study.json"
+    context.write_text(json.dumps({"stages": {"md": {"run_id": "md@ev-1"}}, "handed": {}}))
+    handed = sha256_file(context)
+    context.write_text(json.dumps({"stages": {"md": {"run_id": "md@ev-1"}},
+                                   "handed": {"md.xtc": sha256_file(root / "md.xtc")}}))
+    (cwd / "_myrmidon_measurements.json").write_text(json.dumps([{
+        "name": "rmsd", "statistics": {}, "run": "md@ev-1", "sources": ["md.xtc"]}]))
+    out = collect_outputs(cwd, [], "o", "e", 0, root, study=True, context=context,
+                          context_sha=handed)
+    assert ([f.id for f in out.findings], out.measurements) == (
+        ["SCRIPT_EVIDENCE_NOT_OF_THIS_STUDY"], [])
