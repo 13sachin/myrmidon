@@ -53,3 +53,38 @@ def test_a_knowledge_reference_without_a_resolver_is_unresolved(study):
     basis = Basis(says="the method", references=[Reference(
         kind="knowledge", ref="method:light@v1", claim="the method")])
     assert [f.id for f in unresolved(basis, study)] == ["BASIS_REFERENCE_UNRESOLVED"]
+
+
+def _valid(**fields) -> bool:
+    from pydantic import ValidationError
+
+    from myrmidon.core.evidence import EvidenceAvailability
+
+    try:
+        EvidenceAvailability(**fields)
+    except ValidationError:
+        return False
+    return True
+
+
+LOG = {"path": "md/md.log", "role": "log", "sha256": "0" * 64, "size_bytes": 1}
+
+# (the record, whether it stands): a zero read from a file is available; nothing read is
+# not; every state but available says why, as a code and in words
+AVAILABILITY = [
+    ({"state": "available", "sources": [LOG]}, True),
+    ({"state": "available"}, False),
+    ({"state": "available", "sources": [LOG], "reason_code": "X", "reason": "x"}, False),
+    ({"state": "not_inspected", "reason_code": "WARNING_STREAM_ABSENT",
+      "reason": "the run left no stderr"}, True),
+    ({"state": "not_inspected"}, False),
+    ({"state": "stale", "reason_code": "ARTIFACT_BYTES_CHANGED"}, False),
+    ({"state": "partial", "reason_code": "TERM_MISSING_IN_SEGMENT", "reason": "segment 2",
+      "coverage": {"segments": 2, "omitted": ["segment 2"]}}, True),
+]
+
+
+@pytest.mark.parametrize(("fields", "stands"), AVAILABILITY)
+def test_evidence_availability_enforces_reason_and_distinguishes_uninspected_from_zero(
+        fields, stands):
+    assert _valid(**fields) == stands

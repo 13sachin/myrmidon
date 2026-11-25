@@ -11,10 +11,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Result
 from myrmidon.core.validation import Precondition
 
@@ -53,6 +54,56 @@ class SelectedLigand(BaseModel):
     label: str
     path: str
     sha256: str
+
+
+#: how far a reader got with a body of evidence
+AvailabilityState = Literal[
+    "available", "partial", "not_inspected", "unavailable", "unsupported", "stale",
+    "not_applicable"]
+
+
+class CoverageSpan(BaseModel):
+    """How much of what was asked a body of evidence covers: the span asked, the span
+    observed and its unique length, the steps and frames, over how many segments, and what
+    was left out."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requested_ps: float | None = None
+    observed_start_ps: float | None = None
+    observed_end_ps: float | None = None
+    unique_ps: float | None = None
+    executed_steps: int | None = None
+    frames: int | None = None
+    segments: int = 1
+    omitted: list[str] = Field(default_factory=list)
+
+
+class EvidenceAvailability(BaseModel):
+    """Whether a body of evidence was read, and why not where it was not. ``available``
+    names the files it was read from, so an empty result read from a file (no warnings in
+    a log that was read) is told apart from one never read (no log); every other state
+    names its reason, as a code and in words."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: AvailabilityState
+    reason_code: str = ""
+    reason: str = ""
+    sources: list[ArtifactRef] = Field(default_factory=list)
+    coverage: CoverageSpan | None = None
+    next_call: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _accounted(self) -> EvidenceAvailability:
+        if self.state == "available":
+            if self.reason_code:
+                raise ValueError("available evidence states no reason code")
+            if not self.sources:
+                raise ValueError("available evidence names the files it was read from")
+        elif not (self.reason_code and self.reason):
+            raise ValueError(f"{self.state} evidence states its reason_code and reason")
+        return self
 
 
 class StructurePreparation(Result):

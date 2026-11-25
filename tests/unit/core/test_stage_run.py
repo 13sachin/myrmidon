@@ -180,3 +180,32 @@ def test_submission_and_preparation_with_the_same_parameters_agree(source_run):
     ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
         outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
     assert StageRun.input_for(ws, coordinates, "topology").path == ws.relpath(topology)
+
+
+# (how the run is named, {0} and {1} the first and the second run's first submission; which
+# run that is): a run is named by the submission it started with, alone or after its stage,
+# and holds that run's segments only; the stage alone is its latest run
+RESOLVED = [
+    ({"stage": "md"}, 1),
+    ({"run": "md@{0}"}, 0),
+    ({"run": "{0}"}, 0),
+    ({"stage": "md", "run": "{0}"}, 0),
+    ({"run": "md@{1}"}, 1),
+]
+
+
+@pytest.mark.parametrize(("named", "which"), RESOLVED)
+def test_stage_run_resolve_selects_immutable_run_chain_or_latest_shorthand(ws_ctx, named,
+                                                                          which):
+    runs = [planted_segments(ws_ctx, "md", [_segment(0), _segment(1)]),
+            planted_segments(ws_ctx, "md", [_segment(2)])]
+    roots = [submitted[0] for submitted in runs]
+    run = StageRun.resolve(ws_ctx.workspace, **{k: v.format(*roots) for k, v in named.items()})
+    assert ([s.submission for s in run.segments], run.run_id, run.status) == (
+        runs[which], f"md@{roots[which]}", "collected")
+
+
+def test_a_run_no_submission_started_is_refused(ws_ctx):
+    planted_segments(ws_ctx, "md", [_segment(0)])
+    with pytest.raises(StageRunError):
+        StageRun.resolve(ws_ctx.workspace, run="md@ev-none")

@@ -1,8 +1,9 @@
 """What a stage's run produced, read from the ledger.
 
 A stage runs as one segment, or as several when a run stopped at its walltime is continued
-or a finished one is extended. A :class:`StageRun` is the latest collected run of a stage as
-the ledger holds it: its segments in order, each with what it was submitted on and what it
+or a finished one is extended. A :class:`StageRun` is one run of a stage as the ledger holds
+it, named by the submission it started with (``<stage>@<event>``; the latest collected run
+unless one is named): its segments in order, each with what it was submitted on and what it
 wrote, and the file of a role (:data:`ROLES`) that run left, held to the bytes the ledger
 recorded. Which files a role names is the engines' to declare. It holds facts and writes
 nothing; one file for a role over every segment is analysis/segments.py's.
@@ -10,11 +11,12 @@ nothing; one file for a role over every segment is analysis/segments.py's.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
-from myrmidon.core.lineage import stage_left, stage_run, stage_segments
+from myrmidon.core.lineage import collection_chains, named_stage, stage_left, stage_run
 
 #: a role of a run -> (where it stands: what the run wrote or what it was submitted on, the
 #: roles the ledger records it under in the order they are read, the suffix preferred among
@@ -28,6 +30,10 @@ def declare_role(role: str, where: str, recorded: tuple[str, ...], prefer: str =
     submitted on (``inputs``), under the ledger roles ``recorded``, the one ending in
     ``prefer`` first."""
     ROLES[role] = (where, recorded, prefer)
+
+
+#: the run of a stage a collection no submission names belongs to
+UNRECORDED = "unrecorded"
 
 
 class StageRunError(ValueError):
@@ -56,7 +62,7 @@ class Segment:
 
 @dataclass(frozen=True)
 class StageRun:
-    """The latest run of a stage: its segments, oldest first."""
+    """A run of a stage: its segments, oldest first, and which run it is."""
 
     stage: str
     root: Path
@@ -64,18 +70,76 @@ class StageRun:
     #: how many collected runs of the stage there are, a continued one counted once
     runs: int = 1
 
+    #: ``<stage>@<root submission>``: which run of the stage this is, whatever came after
+    run_id: str = ""
+    #: "failed" when the run's last collection did not succeed
+    status: Literal["collected", "failed"] = "collected"
+    #: the event of the submission the run started with ("" where none names the stage)
+    root_submission: str = ""
+
     @classmethod
     def of(cls, ws, stage: str) -> StageRun:
         """The latest collected run of ``stage``; StageRunError when none was collected."""
-        run = stage_run(ws, stage)
-        if run is None:
+        return cls.resolve(ws, stage=stage)
+
+    @classmethod
+    def resolve(cls, ws, stage: str = "", run: str = "") -> StageRun:
+        """The run ``run`` names (``<stage>@<event>`` or ``<event>``, the submission it
+        started with): that run's segments and nothing after it, however it ended. With
+        ``stage`` alone, the stage's latest collected run. StageRunError when nothing
+        matches, naming the runs there are."""
+        if run:
+            named, _, event = run.rpartition("@")
+            stage = named or stage
+            if event == UNRECORDED and stage:
+                return cls.resolve(ws, stage=stage)
+            runs = cls.all(ws, stage or None, include_failed=True)
+            found = [r for r in runs if r.root_submission == event]
+            if not found:
+                raise StageRunError(f"no run {run}: the runs are "
+                                    + (", ".join(r.run_id for r in runs) or "none"))
+            return found[0]
+        if not stage:
+            raise StageRunError("name a stage or a run")
+        recorded = stage_run(ws, stage)
+        if recorded is None:
             raise StageRunError(f"no run of stage {stage} has been collected: stage_prepare "
                                 f"stage={stage}, stage_run it, collect it")
-        outputs, inputs, runs = run
-        segments = tuple(Segment(sub.event_id, tuple(written), tuple(read))
-                         for sub, written, read in stage_segments(ws, stage))
-        return cls(stage=stage, root=Path(ws.root), runs=runs,
-                   segments=segments or (Segment("", tuple(outputs), tuple(inputs)),))
+        outputs, inputs, runs = recorded
+        named = cls.all(ws, stage)
+        if not named:  # collected, though no submission names the stage
+            return cls(stage=stage, root=Path(ws.root), runs=runs,
+                       segments=(Segment("", tuple(outputs), tuple(inputs)),),
+                       run_id=f"{stage}@{UNRECORDED}")
+        return replace(named[-1], runs=runs)
+
+    @classmethod
+    def all(cls, ws, stage: str | None = None, include_failed: bool = False
+            ) -> list[StageRun]:
+        """Every run of ``stage`` (of every stage, unset), oldest first: a fresh submission
+        starts a run, its continuations extend it. A run with no collected segment is listed
+        only with ``include_failed``, as what its segments left."""
+        events = list(ws.ledger.events())
+        order = {ev.event_id: n for n, ev in enumerate(events)}
+        stages = [stage] if stage else list(dict.fromkeys(
+            s for ev in events if ev.kind == "call" and (s := named_stage(ev))))
+        found = []
+        for name in stages:
+            for chain in collection_chains(events, name):
+                segments = list(chain.values())
+                status = "collected" if segments[-1][1].ok else "failed"
+                kept = list(segments)
+                while kept and not kept[-1][1].ok:
+                    kept.pop()
+                if not kept and not include_failed:
+                    continue
+                root = next(iter(chain))
+                found.append(cls(
+                    stage=name, root=Path(ws.root),
+                    segments=tuple(Segment(sub.event_id, tuple(ev.outputs), tuple(sub.inputs))
+                                   for sub, ev in (kept or segments)),
+                    run_id=f"{name}@{root}", status=status, root_submission=root))
+        return sorted(found, key=lambda r: order.get(r.root_submission, -1))
 
     @classmethod
     def input_for(cls, ws, output: Path, role: str) -> ArtifactRef:
