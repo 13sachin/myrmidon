@@ -80,3 +80,38 @@ def test_a_saved_figure_is_listed_for_the_harness(view, tmp_path):
     view.save_figure("drawn.png")
     assert json.loads((tmp_path / study_sdk.FIGURES).read_text()) == [str(tmp_path / "drawn.png")]
 
+
+
+def _refusal(act) -> str:
+    """The code a call of the study view is refused with; "" when it is not."""
+    try:
+        act()
+    except StudyError as exc:
+        return exc.code
+    return ""
+
+
+#: (the manifest the run's atoms are, the selections resolved for another manifest, unwrap,
+#: the code the selection is refused with): a Universe is selected in by the selections of
+#: its own atoms; one with no bonds is not made whole
+TOPOLOGY = [
+    ("m1", {}, False, ""),
+    ("m2", {"m2": {"ligand": {"all": "index 2:3"}}}, False, ""),
+    ("m2", {}, False, "UNIVERSE_TOPOLOGY_MISMATCH"),
+    ("m1", {}, True, "UNWRAP_BONDS_ABSENT"),
+]
+
+
+@pytest.mark.parametrize(("manifest", "others", "unwrap", "code"), TOPOLOGY)
+def test_sdk_select_and_unwrap_enforce_topology_identity_and_bond_presence(
+        tmp_path, monkeypatch, manifest, others, unwrap, code):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "three.pdb").write_text(PDB)
+    context = {"root": str(tmp_path), "selections_manifest": "m1", "run_selections": others,
+               "selections": {"ligand": {"all": "index 2:3"}},
+               "stages": {"md": {"run_id": "md@ev-1", "manifest": manifest, "files": {
+                   "run_input": ["three.pdb"], "trajectory": ["three.pdb"]}}}}
+    (tmp_path / "_myrmidon_study.json").write_text(json.dumps(context))
+    s = study_sdk.open(tmp_path / "_myrmidon_study.json")
+    assert _refusal(lambda: s.select(s.universe("md", unwrap=unwrap), "ligand",
+                                     atoms="all")) == code

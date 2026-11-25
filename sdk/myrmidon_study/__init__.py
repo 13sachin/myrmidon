@@ -44,11 +44,13 @@ class SeriesData(NamedTuple):
 
 
 class StudyError(LookupError):
-    """A name the study does not hold, with the names it does (``names``)."""
+    """A name the study does not hold, with the names it does (``names``); ``code`` names
+    a refusal that is not a missing name."""
 
-    def __init__(self, message: str, names: list[str] | None = None):
+    def __init__(self, message: str, names: list[str] | None = None, code: str = ""):
         super().__init__(message)
         self.names = list(names or [])
+        self.code = code
 
 
 def open(path: str | os.PathLike | None = None) -> StudyView:  # noqa: A001 — study.open()
@@ -131,14 +133,29 @@ class StudyView:
         return {role: self._path(paths[-1])
                 for role, paths in self._stage(name)["files"].items()}
 
-    def universe(self, stage: str, unwrap: bool = True):
+    def run_id(self, stage: str) -> str:
+        """Which run of the stage the study's files are (``<stage>@<event>``)."""
+        return self._stage(stage).get("run_id", "")
+
+    def system(self, stage: str) -> dict:
+        """What the stage's run simulated and how its system was prepared, read from that
+        run's own inputs; each part says how much of it the run's records hold."""
+        return dict(self._stage(stage).get("system", {}))
+
+    def universe(self, stage: str, *, run: str | None = None, unwrap: bool = True):
         """The stage's run as an MDAnalysis Universe: the run input with every segment's
-        trajectory in order; bonded molecules made whole across the box when ``unwrap`` and
-        the topology carries bonds."""
+        trajectory in order; bonded molecules made whole across the box when ``unwrap``.
+        ``run`` names the run expected (the stage's run is the one the study's files are).
+        The Universe carries the run and the manifest its atoms are, which ``select`` holds
+        it to. A topology without bonds cannot be made whole: ``unwrap=False`` reads it."""
         import MDAnalysis as mda
 
         _confined_transformations()
-        files = self._stage(stage)["files"]
+        held = self._stage(stage)
+        mine = held.get("run_id", "")
+        if run is not None and run not in (mine, mine.partition("@")[2]):
+            raise _known(f"run of stage {stage}", run, [mine])
+        files = held["files"]
         topology = files.get("run_input") or files.get("structure")
         if not topology or not files.get("trajectory"):
             raise StudyError(f"stage {stage} left no run input and trajectory: it left "
@@ -146,15 +163,20 @@ class StudyView:
         trajectories = [self._path(p) for p in files["trajectory"]]
         self._opened(self._path(topology[-1]), *trajectories)
         u = mda.Universe(str(self._path(topology[-1])), [str(p) for p in trajectories])
+        u._myrmidon_run_id = held.get("run_id", "")
+        u._myrmidon_manifest = held.get("manifest", "")
         if unwrap:
             try:
                 bonded = len(u.bonds) > 0
             except Exception:  # noqa: BLE001 — MDAnalysis raises its own NoDataError
                 bonded = False
-            if bonded:
-                from MDAnalysis import transformations
+            if not bonded:
+                raise StudyError(f"{topology[-1]} holds no bonds, so its molecules cannot be "
+                                 "made whole; universe(..., unwrap=False) reads it as written",
+                                 code="UNWRAP_BONDS_ABSENT")
+            from MDAnalysis import transformations
 
-                u.trajectory.add_transformations(transformations.unwrap(u.atoms))
+            u.trajectory.add_transformations(transformations.unwrap(u.atoms))
         return u
 
     # --- atoms ----------------------------------------------------------------------------
@@ -175,12 +197,26 @@ class StudyView:
             filters = {"heavy": "not name H*", "backbone": "backbone", "ca": "name CA",
                        "all": "all"}
             return group.select_atoms(filters[atoms])
-        held = self.context.get("selections", {})
+        held = self._selections_of(u)
         if name not in held:
             raise _known("subsystem", str(name), held)
         if atoms not in held[name]:
             raise _known(f"atom filter of {name}", atoms, held[name])
         return u.select_atoms(held[name][atoms])
+
+    def _selections_of(self, u) -> dict:
+        """The selections resolved in the manifest ``u``'s atoms are; a Universe that says
+        no manifest takes the study's."""
+        manifest = getattr(u, "_myrmidon_manifest", "")
+        mine = self.context.get("selections_manifest", "")
+        if not manifest or manifest == mine:
+            return self.context.get("selections", {})
+        runs = self.context.get("run_selections", {})
+        if manifest not in runs:
+            raise StudyError(f"the Universe's atoms are manifest {manifest[:12]}, and the "
+                             f"study's selections were resolved in {mine[:12] or 'none'}",
+                             [mine, *runs], code="UNIVERSE_TOPOLOGY_MISMATCH")
+        return runs[manifest]
 
     def residues(self) -> dict[str, dict]:
         """Each deposited residue label (``A:ASN140``) and where it stands in the system."""

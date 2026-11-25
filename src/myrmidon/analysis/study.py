@@ -27,10 +27,11 @@ from myrmidon.analysis.selection import (
     mandate_selection,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
+from myrmidon.analysis.system_view import run_manifest, system_view
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.lineage import stage_files, study_choices
 from myrmidon.core.mandate import read_mandate
-from myrmidon.core.manifest import ResolvedSelection
+from myrmidon.core.manifest import ResolvedSelection, read_manifest
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
@@ -52,13 +53,14 @@ def _ref(root: Path, path: Path, role: str) -> ArtifactRef:
                        size_bytes=path.stat().st_size)
 
 
-def _selections(ctx: ToolContext, mandate) -> tuple[dict[str, dict[str, str]], list[Path]]:
+def _selections(ctx: ToolContext, mandate
+                ) -> tuple[dict[str, dict[str, str]], list[Path], str]:
     """Each subsystem the study names (the mandate's pinned references, its selections, the
     manifest's components and groups) as an MDAnalysis selection of its atoms per filter;
-    the files they were read from."""
+    the files they were read from; the digest of the manifest they were resolved in."""
     manifest = mandate_manifest(ctx, mandate) if mandate is not None else None
     if manifest is None:
-        return {}, []
+        return {}, [], ""
     names = [*mandate.system.resolved, *mandate.system.selections,
              *(c.id for c in manifest.components), *manifest.groups, *manifest.index_groups]
     out: dict[str, dict[str, str]] = {}
@@ -70,7 +72,22 @@ def _selections(ctx: ToolContext, mandate) -> tuple[dict[str, dict[str, str]], l
         if isinstance(held, ResolvedSelection):
             out[name] = {f: index_selection(held.spans, f) for f in FILTERS}
     pinned = [ctx.workspace.root / pin.path for pin in mandate.system.pins()]
-    return out, [p for p in pinned if p.is_file()]
+    return out, [p for p in pinned if p.is_file()], manifest.digest
+
+
+def _run_selections(ctx: ToolContext, digest: str) -> dict[str, dict[str, str]] | None:
+    """The components and groups of the manifest a run was compiled against, as
+    MDAnalysis selections per filter; None when the study holds no such manifest."""
+    manifest = read_manifest(ctx.workspace.root / "system" / f"{digest}.system.json")
+    if manifest is None:
+        return None
+    out: dict[str, dict[str, str]] = {}
+    for name in dict.fromkeys([*(c.id for c in manifest.components), *manifest.groups,
+                               *manifest.index_groups]):
+        held = resolve_reference(manifest, name, {}, ctx.workspace)
+        if isinstance(held, ResolvedSelection):
+            out[name] = {f: index_selection(held.spans, f) for f in FILTERS}
+    return out
 
 
 def _residues(root: Path) -> dict[str, dict]:
@@ -161,7 +178,8 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[Artifact
     mandate = read_mandate(ws)
     handed: list[ArtifactRef] = []
     cwd.mkdir(parents=True, exist_ok=True)
-    selections, pinned = _selections(ctx, mandate)
+    selections, pinned, resolved_in = _selections(ctx, mandate)
+    run_selections: dict[str, dict] = {}
     residues = _residues(root)
     stages: dict[str, dict] = {}
     settings: dict[str, dict] = {}
@@ -189,7 +207,15 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[Artifact
         present = {role: [p for p in paths if (root / p).is_file()]
                    for role, paths in files.items()}
         present = {role: paths for role, paths in present.items() if paths}
-        entry: dict = {"files": present}
+        manifest = run_manifest(ws, run)
+        entry: dict = {"files": present, "run_id": run.run_id, "manifest": manifest,
+                       "system": system_view(ws, run).model_dump(mode="json")}
+        if manifest and manifest != resolved_in and manifest not in run_selections:
+            held = _run_selections(ctx, manifest)
+            if held is not None:
+                run_selections[manifest] = held
+                handed.append(_ref(root, root / "system" / f"{manifest}.system.json",
+                                   "system"))
         handed += [_ref(root, root / p, role) for role, paths in present.items()
                    for p in paths]
         if "energy" in present and energy_reader is not None:
@@ -205,7 +231,8 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[Artifact
         "root": str(root), "study": root.name,
         "question": mandate.question if mandate is not None else "",
         "mandate": mandate.digest if mandate is not None else "",
-        "stages": stages, "selections": selections, "residues": residues,
+        "stages": stages, "selections": selections, "selections_manifest": resolved_in,
+        "run_selections": run_selections, "residues": residues,
         "decisions": _decisions(ws, mandate), "settings": settings,
     }
     (cwd / CONTEXT).write_text(json.dumps(context, indent=1))
