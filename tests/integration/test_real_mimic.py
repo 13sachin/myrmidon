@@ -219,3 +219,59 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
     assert len(partitions) == 1 and partitions[0].params["components"] == ["solute"]
     # the region by its atoms' ids, which the real prepqm read in every frame's job
     assert partitions[0].params["selections"] == ["add id >= 1 and id <= 10"]
+
+
+AWKWARD = Path(__file__).parent.parent / "fixtures" / "awkward_system" / "1kli_excerpt.pdb"
+
+
+def test_an_awkward_system_prepares_for_every_engine(ctx, approve_mandate):
+    """Two chains, insertion codes beside the plain number they follow (184A, 184), an ion
+    and a ligand, through every engine's preparation and no dynamics: the build, a
+    classical stage's grompp, a coupled stage's prepqm and MiMiC grompp. The QM region is
+    the ligand's atoms, elements and charge as the system's manifest holds them, and no
+    file of the system is changed (tests/fixtures/awkward_system/README.md)."""
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.manifest import manifest_location, read_manifest
+    from myrmidon.engines.gromacs.index import ndx_groups
+    from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd
+    from myrmidon.engines.mimic.system import qm_elements
+
+    call(ctx, "study_create", name="awkward-system", description="integration test")
+    ws = ctx.workspace
+    fetched = ws.stage("fetch") / "deposit.pdb"
+    shutil.copy(AWKWARD, fetched)
+    sel = call(ctx, "structure_select", structure=ws.relpath(fetched), chains=["L", "H"],
+               ligand="BEN", keep=["CA"])
+    par = call(ctx, "ligand_parametrize", structure=sel.artifacts[1].path, net_charge=1,
+               hydrogens="add_at_ph", ph=7.4, atom_types="gaff2", charge_method="bcc",
+               name="BEN", state="C7H9N2 charge +1, H on N1", by="researcher",
+               said="the benzamidinium cation")
+    made = {a.role: a.path for a in par.artifacts}
+    built = call(ctx, "system_build", structure=sel.artifacts[0].path, forcefield="amber99sb-ildn",
+                 water="tip3p", box_type="cubic", distance_nm=1.0, ignore_hydrogens=True,
+                 ligands=[{"structure": made["structure"], "itp": made["itp"],
+                           "restraints": made["position_restraints"]}])
+    system = ws.resolve(built.topology).parent
+    held = {p: sha256_file(p) for p in sorted(system.iterdir())
+            if p.suffix in (".top", ".itp", ".gro")}
+    approve_mandate(
+        ctx, "Prepare the classical and the coupled stage of the built system", 16.0,
+        stages=[{"name": "em", "kind": "minimize", "steps": 10},
+                {"name": "qm", "kind": "minimize", "regime": "qmmm", "steps": 10,
+                 "temperature_k": 300, "qm_region": {"components": ["BEN#1"], "charge": 1}}],
+        hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
+                     "coupling": {"scheme": "mimic"}},
+        structure=built.structure, topology=built.topology)
+    assert "tpr" in call(ctx, "stage_prepare", stage="em").files
+    coupled = call(ctx, "stage_prepare", stage="qm", structure=built.structure)
+    assert {"cpmd_input", "tpr"} <= set(coupled.files)
+
+    manifest = read_manifest(manifest_location(ws, ws.resolve(built.topology)))
+    ligand = next(c for c in manifest.components if c.id == "BEN#1")
+    sections = parse_cpmd(ws.resolve(coupled.files["cpmd_input"]).read_text())
+    index = ws.resolve(coupled.files["cpmd_input"]).with_name("index.ndx")
+    assert (dict(ndx_groups(index.read_text()))["QMatoms"], qm_elements(sections),
+            get_keyword(sections["SYSTEM"], "CHARGE")) == (
+        list(range(ligand.start, ligand.start + ligand.atoms_per_copy)), ligand.elements,
+        str(round(ligand.charge)))
+    assert {p: sha256_file(p) for p in held} == held
