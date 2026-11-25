@@ -36,6 +36,8 @@ LISTED_FILES = 40
 #: the most characters a brief is delivered in: the size, on a production stage, of the
 #: result it replaced
 BRIEF_MAX_CHARS = 3500
+#: what the envelope of a delivered result (its study, its freshness) takes of the ceiling
+ENVELOPE_CHARS = 1300
 #: why a warning stream the engine reads is not counted: the run left no such file
 WARNING_STREAM_ABSENT = "WARNING_STREAM_ABSENT"
 
@@ -99,13 +101,16 @@ def inspect_run(ctx: ToolContext, stage: str = "", run: str = "", log: str = "",
                                [{k: v for k, v in f.items() if k != "size_bytes"}
                                 for f in obs.stage_files])
             if chosen is not None:
-                said: dict[str, list[str]] = {}
-                for m in obs.measurements:
-                    said.setdefault(m["measured"], []).append(m["provenance"] + (
-                        f", against {m['reference']}" if m.get("reference") else ""))
-                obs.measurements = {name: ways[-1] + (f" ({len(ways)} times)"
-                                                      if len(ways) > 1 else "")
-                                    for name, ways in said.items()}
+                said: dict[str, dict[str, int]] = {}
+                for m in obs.measurements:  # by provenance: each quantity, and how often
+                    way = m["provenance"] + (f" against {m['reference']}"
+                                             if m.get("reference") else "")
+                    held = said.setdefault(way, {})
+                    held[m["measured"]] = held.get(m["measured"], 0) + 1
+                obs.measurements = {way: [f"{n} x{k}" if k > 1 else n for n, k in held.items()]
+                                    for way, held in said.items()}
+        if not full:
+            _held_to_ceiling(obs)
         obs.next_call = [{"stage_inspect": {"stage": stage, "detail": "full",
                                             **({"run": run} if run else {})}},
                          {"observable_measure": {"stage": stage}},
@@ -162,9 +167,31 @@ def _bound(ctx: ToolContext, run: StageRun, obs: Observation, full: bool) -> Non
         "states": [{k: s[k] for k in ("choice_id", "chosen", "by")}
                    for s in view.intended_states],
         "unchecked": sorted({d for p in view.preparation for d in p["unchecked_domains"]}),
-        "simulated": {k: v for k, v in view.simulated.items() if k != "components"}}
+        "simulated": {k: _rounded(v) for k, v in view.simulated.items() if k != "components"}}
     obs.settings_delta = _delta(ws, run, view)
     obs.measurements = _measured(ws, run)
+
+
+def _held_to_ceiling(obs: Observation) -> None:
+    """A brief past what it may take of BRIEF_MAX_CHARS states its measurements as counts
+    and its changed settings by key; the full view holds both whole."""
+    if len(json.dumps(obs.model_extra or {}, default=str)) <= BRIEF_MAX_CHARS - ENVELOPE_CHARS:
+        return
+    if isinstance(getattr(obs, "measurements", None), dict):
+        obs.measurements = {way: len(names) for way, names in obs.measurements.items()}
+    if getattr(obs, "settings_delta", None):
+        obs.settings_delta = sorted(obs.settings_delta)
+
+
+def _rounded(value):
+    """A number as a brief states it: to the precision its files state it, at most."""
+    if isinstance(value, float):
+        return round(value, 4)
+    if isinstance(value, dict):
+        return {k: _rounded(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rounded(v) for v in value]
+    return value
 
 
 def _delta(ws, run: StageRun, view) -> dict[str, list]:
