@@ -120,3 +120,21 @@ def test_qm_series_and_energy_report_coverage_across_all_segments(nvt_ran):
         "log:temperature": ("partial", "SEGMENT_TIME_OFFSET_UNKNOWN")}
     with np.load(cwd / held["series"]) as arrays:
         assert [len(arrays[f"log:temperature:{n}:values"]) for n in range(2)] == [30, 6]
+
+
+# (the legends an energy file states, the menu labels asked, the names its series are kept
+# under): a script asks for a term by the label the menu lists
+LEGENDS = [
+    (["Proper Dih.", "LJ (SR)", "Temperature"], ["Proper-Dih.", "LJ-(SR)", "Temperature"],
+     ["Proper-Dih.", "LJ-(SR)", "Temperature"]),
+    (["Bond", "Angle"], ["Bond", "Angle"], ["Bond", "Angle"]),
+    (["a", "b"], ["first", "second"], ["first", "second"]),
+    (["a"], ["first", "second"], ["a"]),
+]
+
+
+@pytest.mark.parametrize(("legends", "asked", "kept"), LEGENDS)
+def test_energy_series_are_kept_under_the_labels_asked(legends, asked, kept):
+    from myrmidon.analysis.study import as_asked
+
+    assert list(as_asked({n: n for n in legends}, asked)) == kept

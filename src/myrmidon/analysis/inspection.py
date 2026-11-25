@@ -14,6 +14,7 @@ energy term and file, without the trajectories' spans).
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from myrmidon.analysis.snapshots import trajectory_span
@@ -112,7 +113,8 @@ def inspect_run(ctx: ToolContext, stage: str = "", run: str = "", log: str = "",
                                     for way, held in ways.items()}
         if not full:
             _held_to_ceiling(obs)
-        obs.next_call = [{"stage_inspect": {"detail": "full", **({"run": run} if run else {})}},
+        obs.next_call = [{"stage_inspect": {"stage": stage, "detail": "full",
+                                            **({"run": run} if run else {})}},
                          {"observable_measure": {"stage": stage}},
                          {"script_run": {"code": "import myrmidon_study"}}]
     elif series:
@@ -155,7 +157,8 @@ def _bound(ctx: ToolContext, run: StageRun, obs: Observation, full: bool) -> Non
     record = run_input_record(ws, run.segments[0].file("run_input")).get("run_input") or {}
     try:  # the run input's steps are the run's only where its step is the one the log states
         asked = (float(record["nsteps"]) * float(record["dt"])
-                 if float(record["dt"]) == facts.get("dt_ps") else None)
+                 if facts.get("dt_ps") is not None
+                 and math.isclose(float(record["dt"]), facts["dt_ps"]) else None)
     except (KeyError, ValueError, TypeError):
         asked = None
     steps = getattr(obs, "stage_md_steps", None) or facts.get("md_steps_completed")
@@ -169,10 +172,10 @@ def _bound(ctx: ToolContext, run: StageRun, obs: Observation, full: bool) -> Non
     ).model_dump(mode="json", exclude_none=True)
     view = system_view(ws, run)
     unchecked = sorted({d for p in view.preparation for d in p["unchecked_domains"]})
-    obs.system = view.model_dump(mode="json") if full else {
-        "states": [{k: s[k] for k in ("choice_id", "chosen", "by")}
-                   for s in view.intended_states],
-        **({"unchecked": unchecked} if unchecked else {})}
+    states = [{k: s[k] for k in ("choice_id", "chosen", "by")} for s in view.intended_states]
+    brief = {**({"states": states} if states else {}),
+             **({"unchecked": unchecked} if unchecked else {})}
+    obs.system = view.model_dump(mode="json") if full else (brief or None)
     obs.settings_delta = _delta(ws, run, view)
     obs.measurements = _measured(ws, run)
 
@@ -199,13 +202,32 @@ def _delta(ws, run: StageRun, view) -> dict[str, list]:
         previous = system_view(ws, StageRun.of(ws, before.name))
     except StageRunError:
         return {}
-    mine = {k: v["rendered"] for k, v in view.settings.items() if v["rendered"] is not None}
-    theirs = {k: v["rendered"] for k, v in previous.settings.items()
-              if v["rendered"] is not None}
-    # a key both rendered: one that only one of them has (another engine's input, a row of
-    # data read as a key) is no setting that changed
-    return {k: [theirs[k], mine[k]] for k in sorted(mine.keys() & theirs.keys())
-            if theirs[k] != mine[k]}
+    return settings_changed(
+        {k: v["rendered"] for k, v in previous.settings.items() if v["rendered"] is not None},
+        {k: v["rendered"] for k, v in view.settings.items() if v["rendered"] is not None})
+
+
+def _section(key: str) -> str:
+    """The section of the input a key is in: ``&CPMD`` for ``&CPMD/MAXSTEP``, "" for a key
+    of a flat input (an mdp's)."""
+    return key.split("/", 1)[0] if key.startswith("&") and "/" in key else ""
+
+
+def _is_setting(key: str) -> bool:
+    """Whether a rendered key names a setting: a keyword, not a row of data read as one
+    (a line of coordinates, a directory)."""
+    name = key.split("/", 1)[1] if _section(key) else key
+    return any(c.isalpha() for c in name) and not name.startswith("/")
+
+
+def settings_changed(before: dict[str, str], after: dict[str, str]) -> dict[str, list]:
+    """Each setting the later stage renders otherwise than the one it continues, as [that
+    stage's, this one's], None where one renders it not at all (the engine's default then
+    applies, or, for a keyword, its absence is the setting), over the input sections both
+    render: another engine's input is not compared key by key."""
+    shared = {_section(k) for k in before} & {_section(k) for k in after}
+    keys = sorted(k for k in {*before, *after} if _section(k) in shared and _is_setting(k))
+    return {k: [before.get(k), after.get(k)] for k in keys if before.get(k) != after.get(k)}
 
 
 def _measured(ws, run: StageRun) -> list[dict]:

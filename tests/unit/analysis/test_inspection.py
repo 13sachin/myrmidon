@@ -38,6 +38,7 @@ def test_brief_reports_coverage_warnings_predecessor_deltas_without_trajectory_s
 
     monkeypatch.setattr(inspection, "trajectory_span", scanned)
     brief = inspection.inspect_run(ws_ctx, stage="hot")
+    assert brief.next_call[0] == {"stage_inspect": {"stage": "hot", "detail": "full"}}
     assert (brief.run_id.startswith("hot@"), brief.md_steps_completed,
             brief.warnings_not_inspected, sorted(brief.settings_delta)) == (
         True, 1000, ["lincs_warnings: WARNING_STREAM_ABSENT"], ["gen_temp", "nsteps", "ref_t"])
@@ -100,3 +101,26 @@ def test_a_requested_time_is_stated_only_where_the_logs_step_is_the_run_inputs(
         tool="job_status", outputs=[ArtifactRef.from_path(written, "log", root=ws.root)],
         knowledge_refs=[f"collects:{submitted}"]))
     assert inspection.inspect_run(ws_ctx, stage="md").coverage.get("requested_ps") == asked
+
+
+# (the stage before's settings, this stage's, what the brief states changed): a key one
+# stage renders and the other does not is a change; a section only one renders (another
+# engine's input), and rows of data read as keys, are not compared
+CHANGED = [
+    ({"define": "-DPOSRES", "nsteps": "50000"}, {"nsteps": "500000"},
+     {"define": ["-DPOSRES", None], "nsteps": ["50000", "500000"]}),
+    ({"&CPMD/BERENDSEN IONS": "True", "&CPMD/MAXSTEP": "400"},
+     {"&CPMD/NOSE IONS": "True", "&CPMD/MAXSTEP": "200"},
+     {"&CPMD/BERENDSEN IONS": ["True", None], "&CPMD/MAXSTEP": ["400", "200"],
+      "&CPMD/NOSE IONS": [None, "True"]}),
+    ({"nsteps": "10000", "tcoupl": "V-rescale"}, {"&CPMD/MAXSTEP": "100", "nsteps": "100"},
+     {"nsteps": ["10000", "100"], "tcoupl": ["V-rescale", None]}),
+    ({"&ATOMS/1.0 2.0 3.0": "True", "&MIMIC//scratch/run": "True"},
+     {"&ATOMS/1.5 2.0 3.0": "True", "&MIMIC/PATHS": "1"}, {"&MIMIC/PATHS": [None, "1"]}),
+]
+
+
+@pytest.mark.parametrize(("before", "after", "changed"), CHANGED)
+def test_the_settings_a_stage_changes_are_those_both_render_or_one_drops(before, after,
+                                                                         changed):
+    assert inspection.settings_changed(before, after) == changed

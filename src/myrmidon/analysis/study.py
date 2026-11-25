@@ -130,6 +130,19 @@ def _settings(ctx: ToolContext, stage: str) -> tuple[dict[str, dict], list[Path]
     return out, [p for p in read if p.is_file()]
 
 
+def as_asked(found: dict, terms: list[str]) -> dict:
+    """The series an energy file holds, by the names they were asked by: the engine's menu
+    labels (``Proper-Dih.``) where its file's legends spell them with spaces (``Proper
+    Dih.``), else, the series being written in the order asked, by position; as the file
+    names them where it holds another number of them."""
+    asked = set(terms)
+    named = {(n.replace(" ", "-") if n not in asked and n.replace(" ", "-") in asked else n): v
+             for n, v in found.items()}
+    if set(named) <= asked or len(found) != len(terms):
+        return named
+    return dict(zip(terms, found.values(), strict=True))
+
+
 def _segment_topologies(ws, run: StageRun) -> EvidenceAvailability | None:
     """Whether a run's segments ran on one system, by the manifest each segment's run
     input record names: None when they did; partial when a segment's record names none;
@@ -202,7 +215,7 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
             text = xvg.read_text()
             # the value axis states one unit only where every term asked has it
             units.add(parse_xvg_unit(text))
-            for name, series in term_series(text, terms).items():
+            for name, series in as_asked(term_series(text, terms), terms).items():
                 parts.setdefault(name, []).append(
                     (np.column_stack([series.time_ps, series.values]), energy))
     unit = units.pop() if len(units) == 1 else ""
