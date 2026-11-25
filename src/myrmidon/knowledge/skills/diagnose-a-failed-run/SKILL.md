@@ -43,7 +43,9 @@ or a cause ruled out, in `journal_write`.
    `eclassic_drift_ha_per_ps` against `eclassic_fluctuation_ha`; how much is too much is the
    researcher's.
 4. Name the cause, quoting the line, and `file_check` the input it lives in. A cause in the
-   method changes an input; a cause in the machine changes the resources.
+   method changes an input; a cause in the machine changes the resources. A cause in the
+   harness (a tool could not take the system as built, a code beginning `HARNESS_`) is
+   Myrmidon's: report it with its cause, and do not repair the system's files.
 5. `knowledge_search` for the keyword the cause names, cited for the installed version.
 6. A run cut by the time limit continues, when asked: `stage_run` on its stage with
    `continue_run: true`, from what that run left.

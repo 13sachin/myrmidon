@@ -122,9 +122,9 @@ Equilibration is read from each series' `progress` block by block, several toget
 - A submission: say the job id and the core-hours booked, then stop.
 - A submission the gate did not make: say what it named; a different system or a bigger
   ceiling is `mandate_write` with `revise=true` and the reason.
-- A refusal from `system_build` or `stage_prepare` that no file
-  of the study answers: the system is not what the sequence assumed; say what the engine
-  said.
+- A refusal from `system_build` or `stage_prepare` that no file of the study answers: the
+  system is not what the sequence assumed; say what the engine said. A code beginning
+  `HARNESS_` is Myrmidon's to fix: report it with its cause, never rewrite the system.
 - Another segment past the ceiling, or "equilibrated" with no criterion stated: theirs.
 
 ## Report

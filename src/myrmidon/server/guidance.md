@@ -75,13 +75,16 @@
    collects the rest. `observable_measure` with `deliverable=<name>` measures a deliverable as
    approved, over the run of its stage. `mandate_show` shows the mandate and its spend;
    `study_report` builds the report from the trace.
-6. A finding is what a careful researcher would notice: what it sees, what it means, the
-   usual move and its sources. Read it, decide, and record the reason where it belongs (the
-   mandate's decisions, `journal_write`). `facts` are what the harness derived for you; an
-   `error` carries a `code`, a `message` and a `hint`, the one move that changes the
-   outcome. Scripts run through `script_run`, declared by kind: `glue` turns files into
-   files and claims no number, `analysis` writes its numbers to a results file, `physics`
-   reimplements what an engine computes and the report says so. A script whose resources
+6. A finding is what a careful researcher would notice: what it sees, what it means and its
+   sources. Read it, decide, and record the reason where it belongs (the mandate's
+   decisions, `journal_write`). `facts` are what the harness derived for you; an `error`
+   carries a `code`, a `message` and a `hint`, how to make the call that works. A refusal
+   whose code begins `HARNESS_` is Myrmidon's to fix, not yours: a tool could not take the
+   system as built. Report it with its cause, carry on with what does not depend on it, or
+   stop that branch; never rewrite the system's files to get past it. Scripts run through
+   `script_run`, declared by kind: `glue` turns your own files into files and claims no
+   number, never a system file so another tool accepts it; `analysis` writes its numbers to
+   a results file; `physics` reimplements what an engine computes and the report says so. A script whose resources
    fit the session envelope runs in the session; above it, it books a job.
 7. After a stage's run: `stage_inspect` with `stage=<name>` first (what its engine says of
    the run, the parameters it ran with, its warnings, which run it is and what it covers,

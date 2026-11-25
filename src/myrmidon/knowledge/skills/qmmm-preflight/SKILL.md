@@ -76,6 +76,9 @@ each deliverable; `snapshot_select` picks a frame for a later stage to start fro
 - The partition leaves the charge or the multiplicity open: ask; the answer goes into
   `decisions_yours`, and the stage's `qm_region` states it.
 - A selection prepqm refuses: report the commands it names; never shrink the region.
+- A partition refused with a code beginning `HARNESS_`: Myrmidon could not give prepqm the
+  system in the form it reads; report it with its cause, never renumber or rewrite the
+  topology yourself.
 - A boundary the selection cuts: say what it cuts and hand the decision back.
 - `mandate_write` returns `needs_input` (ask); its `ready`: say the stages and their core-hours and
   end the turn.

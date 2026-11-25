@@ -44,7 +44,7 @@ class Finding(BaseModel):
     message: str  # what it sees, with the values
     means: str | None = None  # what that means for the physics or the run
     assumption: str | None = None  # what would be silently assumed, spelled out
-    suggestion: str | None = None  # the usual move
+    suggestion: str | None = None  # the call that changes the outcome
     sources: list[str] = Field(default_factory=list)  # where the knowledge comes from
     # parameters any one of which, given, resolves the finding
     needs: list[str] | None = None

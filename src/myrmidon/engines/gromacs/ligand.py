@@ -226,8 +226,9 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
             id="LIGAND_ATOMS_DIFFER_FROM_CCD",
             message=f"the deposit's heavy atoms {', '.join(extra) or 'none'} are not the "
             f"dictionary's, and its {', '.join(missing) or 'none'} are not deposited",
-            suggestion="complete or rename the molecule's atoms as the dictionary names them, "
-            "or give a bonded .sdf or .mol2 of it ('present')", needs=["structure", "hydrogens"])]
+            suggestion="give the state as a SMILES of the deposited molecule (hydrogens "
+            "'from_smiles'); a bonded file of it ('present') is one the researcher supplies, "
+            "not one to build", needs=["structure", "hydrogens"])]
     return []
 
 
@@ -443,9 +444,10 @@ def ligand_findings(ctx: ToolContext, params) -> list:
 def _underspecified(message: str, **details) -> Refused:
     return Refused([Precondition(
         id="LIGAND_STATE_UNDERSPECIFIED", message=message,
-        suggestion="name one of the states computed for it (state); or give the state as a "
-        "SMILES of this molecule (hydrogens 'from_smiles'); or give a bonded .sdf or .mol2 "
-        "('present' with its hydrogens, 'add_by_valence' filled as drawn)",
+        suggestion="name one of the states computed for it (state), or give the state as a "
+        "SMILES of this molecule (hydrogens 'from_smiles'); a bonded file ('present' with its "
+        "hydrogens, 'add_by_valence' filled as drawn) is one the researcher supplies, not one "
+        "to build",
         needs=["state", "hydrogens", "smiles", "structure"], details=details)])
 
 
