@@ -19,3 +19,5 @@ deposit resolves it (heavy atoms only).
 | `JZ4.cif` | `curl -o JZ4.cif https://files.rcsb.org/ligands/view/JZ4.cif` (2-propylphenol, charge 0) |
 | `BEZ.cif`, `DIF.cif`, `PEP.cif` | `curl -o <CODE>.cif https://files.rcsb.org/ligands/view/<CODE>.cif` (benzoic acid, diclofenac, phosphoenolpyruvate) |
 | `bez_model.pdb`, `dif_model.pdb`, `pep_model.pdb` | the heavy atoms of each entry at its model coordinates, written as `imd_model.pdb` is |
+| `BEN.cif` | `curl -o BEN.cif https://files.rcsb.org/ligands/view/BEN.cif` (benzamidine, charge 0; the imine hydrogen `HN1` defines the C=N stereo) |
+| `ben_3ptb_A1.pdb` | the heavy atoms of BEN A1 of `https://files.rcsb.org/download/3PTB.pdb`, as `structure_select` writes the copy |

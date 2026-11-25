@@ -80,6 +80,18 @@ def atom_name(atom) -> str:
     return info.GetName().strip() if info is not None else ""
 
 
+def _heavy_atoms(mol):
+    """``mol`` without its hydrogens, deuterium included, as a deposit of heavy atoms holds
+    it. RDKit by default keeps a hydrogen that alone defines a double bond's stereo (the H of
+    a terminal ``C=NH``); a deposit has no such hydrogen, so its stereo is dropped with it."""
+    from rdkit import Chem
+
+    params = Chem.RemoveHsParameters()
+    params.removeDefiningBondStereo = True
+    params.removeIsotopes = True
+    return Chem.RemoveHs(mol, params)
+
+
 def _named(atom, name: str, resname: str) -> None:
     from rdkit import Chem
 
@@ -131,7 +143,7 @@ def _place(graph, reference, resname: str):
     from rdkit import Chem
     from rdkit.Geometry import Point3D
 
-    state = Chem.RemoveHs(graph)
+    state = _heavy_atoms(graph)
     kept = {a.GetIdx(): a.GetAtomMapNum() - 1 for a in state.GetAtoms() if a.GetAtomMapNum()}
     for a in state.GetAtoms():
         a.SetAtomMapNum(0)
@@ -258,14 +270,14 @@ def state_mol(graph, deposited: Path, entry: dict):
     where = {a.name.strip(): (a.x, a.y, a.z) for a in heavy}
     by_name = all(atom_name(a) for a in graph.GetAtoms())
     if by_name:
-        reference = Chem.RemoveHs(graph)
+        reference = _heavy_atoms(graph)
     else:
         drawn = ccd_rdkit_mol(entry)
         if drawn.value is None:
             raise _refused("LIGAND_ATOMS_NOT_THE_STATES", "no dictionary molecule to lay the "
                            "state on the deposited atoms by: " + "; ".join(
                                u.reason for u in drawn.unread))
-        reference = Chem.RemoveHs(drawn.value)
+        reference = _heavy_atoms(drawn.value)
     names = [atom_name(a) for a in reference.GetAtoms()]
     extra, missing = sorted(set(where) - set(names)), sorted(set(names) - set(where))
     if extra or missing:
@@ -286,7 +298,7 @@ def state_mol(graph, deposited: Path, entry: dict):
     if by_name:
         for a in reference.GetAtoms():
             _named(a, atom_name(a), resname)
-        _same_stereo(Chem.RemoveHs(graph), reference)
+        _same_stereo(_heavy_atoms(graph), reference)
         return _ordered(reference)
     return _place(graph, reference, resname)
 
@@ -348,7 +360,7 @@ def ph_states(start, ph: float) -> Reading[list]:
     from rdkit import Chem
 
     read: Reading[list] = Reading([])
-    heavy = Chem.RemoveHs(start)
+    heavy = _heavy_atoms(start)
     tagged = Chem.Mol(heavy)
     for a in tagged.GetAtoms():
         a.SetAtomMapNum(a.GetIdx() + 1)
@@ -443,7 +455,7 @@ def mapped_smiles(mol) -> str:
     on the same atoms where the graph alone would leave the placement open."""
     from rdkit import Chem
 
-    tagged = Chem.RemoveHs(mol)
+    tagged = _heavy_atoms(mol)
     for a in tagged.GetAtoms():
         a.SetAtomMapNum(a.GetIdx() + 1)
     return Chem.MolToSmiles(tagged)

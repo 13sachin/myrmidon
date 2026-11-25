@@ -61,6 +61,19 @@ def test_state_mol_maps_dictionary_and_smiles_preserving_deposit_coords_and_symm
                 charge, atoms, bonds, 1, 0.0, ["CAD", "CAE", "CAF"], True)
 
 
+BEN = ccd_table((FIXTURES / "ccd" / "BEN.cif").read_text())
+
+
+# the dictionary draws benzamidine neutral, its imine hydrogen defining the C=N stereo
+@pytest.mark.parametrize("graph, charge, atoms", [
+    (ccd_rdkit_mol(BEN).value, 0, 17),
+    (Chem.MolFromSmiles("[NH2+]=C(N)c1ccccc1"), 1, 18),
+])
+def test_a_terminal_imine_state_lies_on_a_deposit_without_hydrogens(graph, charge, atoms):
+    placed = with_hydrogens(state_mol(graph, FIXTURES / "ccd" / "ben_3ptb_A1.pdb", BEN))
+    assert (Chem.GetFormalCharge(placed), placed.GetNumAtoms()) == (charge, atoms)
+
+
 @pytest.mark.parametrize("entry, deposit, smiles, refused", [
     (JQ1, "jq1_3mxf_A1.pdb", NEUTRAL_JQ1.replace("OC(C)(C)C", "OC(C)C"),
      "LIGAND_ATOMS_NOT_THE_STATES"),
