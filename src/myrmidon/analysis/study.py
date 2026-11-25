@@ -150,8 +150,7 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path) -> Pat
     return out
 
 
-def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path | None = None
-                        ) -> list[ArtifactRef]:
+def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[ArtifactRef]:
     """The study as a script in ``cwd`` reads it: the context file and the series extracted
     for it written there (data only: the script imports the SDK where it is installed), and
     the ArtifactRef of every file the context names and of ``sdk``, the SDK's source the
@@ -211,8 +210,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path | None = None
     }
     (cwd / CONTEXT).write_text(json.dumps(context, indent=1))
     mandate_file = root / "mandate.yaml"
-    handed += [*([_ref(root, sdk, "study_sdk")] if sdk is not None else []),
-               _ref(root, cwd / CONTEXT, "study_context"),
+    handed += [_ref(root, sdk, "study_sdk"), _ref(root, cwd / CONTEXT, "study_context"),
                *(_ref(root, p, "system") for p in pinned),
                *([_ref(root, mandate_file, "mandate")] if mandate_file.is_file() else [])]
     return list({a.path: a for a in handed}.values())

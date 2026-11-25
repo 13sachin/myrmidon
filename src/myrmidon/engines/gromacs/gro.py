@@ -9,10 +9,11 @@ A file is written by MDAnalysis's GRO writer at three decimals, with atom serial
 from 1; an input of another precision is refused, not rounded. Each writer reads its file
 back and refuses, deleting it, when the atoms it holds are not the ones it was given.
 
-MDAnalysis reads a file whole or not at all: a malformed row, a box line that is neither
-three nor nine numbers, a file of no atoms or with fewer rows than its count is unread here
-as a whole, with MDAnalysis's own message. A caller that must report the one row it could
-not read keeps its own reader of that row.
+MDAnalysis reads a file whole or not at all: a malformed coordinate, a box line that is
+neither three nor nine numbers, a file of no atoms or with fewer rows than its count is
+unread here as a whole, with MDAnalysis's own message. A caller that must report the one row
+it could not read keeps its own reader of that row. Rows of two widths, some with velocities
+and some without, are read as GROMACS reads them: the missing velocities are zero.
 """
 
 from __future__ import annotations
@@ -31,7 +32,8 @@ class Gro:
     """The atoms of a .gro in file order. Arrays are read-only; positions in nm."""
 
     n_atoms: int
-    #: MDAnalysis's residue number per atom, continued past 99999 where the column wraps
+    #: MDAnalysis's residue number per atom: a 0 after the first atom (where the five-digit
+    #: column wraps, or a residue numbered 0) is read as 100000 more than the number before
     resids: np.ndarray
     resnames: np.ndarray
     names: np.ndarray
@@ -58,11 +60,12 @@ def read(path: Path) -> Gro | GroUnread:
         stat = path.stat()
     except OSError as exc:  # No data lost: the reason is returned as GroUnread
         return GroUnread(str(path), str(exc))
-    return _read(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    return _read(str(path.resolve()), stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns,
+                 stat.st_size)
 
 
 @functools.lru_cache(maxsize=8)
-def _read(path: str, mtime_ns: int, size: int) -> Gro | GroUnread:
+def _read(path: str, inode: int, mtime_ns: int, ctime_ns: int, size: int) -> Gro | GroUnread:
     """Cached on the file's identity: a build reads one file several times."""
     try:
         lines = Path(path).read_text(errors="replace").splitlines()
@@ -205,7 +208,7 @@ def _write(atoms, parts: list[Gro], box_fields: tuple[float, ...], out: Path,
         atoms.write(str(out))
     lines = out.read_text().splitlines(keepends=True)
     out.write_text(title.replace("\n", " ") + "\n" + "".join(lines[1:]))
-    written = read(out)
+    written = _read.__wrapped__(str(out.resolve()), 0, 0, 0, 0)  # the bytes just written
     wrong = _differs(written, parts, f)
     if wrong:
         out.unlink(missing_ok=True)

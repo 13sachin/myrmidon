@@ -336,6 +336,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
             return stop("rebox", "no source manifest", code="REBOX_SOURCE_UNRESOLVED")
         try:
             gro, top, original_ions = rebox_solute(structure, top, source, run)
+        except coordinates.GroNotWritten as exc:  # No data lost: the writer's code and reason
+            return stop("rebox", str(exc), code=exc.code)
         except ValueError as exc:
             # No data lost: Coded refusal includes the extraction exception.
             return stop("rebox", str(exc), code="REBOX_SOURCE_UNRESOLVED")

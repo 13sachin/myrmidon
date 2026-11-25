@@ -101,3 +101,12 @@ def test_a_subset_keeps_residue_numbers_velocities_and_positions(tmp_path):
         list(source.resids[picked]), list(source.names[picked]), source.box_fields)
     assert made.positions_nm == pytest.approx(source.positions_nm[picked], abs=1e-6)
     assert made.velocities_nm_ps == pytest.approx(source.velocities_nm_ps[picked], abs=1e-6)
+
+
+def test_atoms_are_given_another_files_box_unmoved(tmp_path):
+    lines, host, _ = _parts(tmp_path)
+    boxed = _write(tmp_path / "boxed.gro", lines[2:13], "   5.00000   6.00000   7.00000")
+    made = gro.with_box(host, boxed, tmp_path / "out.gro")
+    source = gro.read(host)
+    assert (made.box_fields, list(made.names)) == ((5.0, 6.0, 7.0), list(source.names))
+    assert made.positions_nm == pytest.approx(source.positions_nm, abs=1e-6)

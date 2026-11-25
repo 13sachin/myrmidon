@@ -140,6 +140,12 @@ def test_restraints_not_numbered_within_the_component_are_refused(host):
         "COMPLEX_RESTRAINTS_OUT_OF_RANGE"]
 
 
+def test_coordinates_that_cannot_be_read_are_refused(host):
+    component = _jz4(host)
+    component.structure.write_text("JZ4\n   22\n")
+    assert _refused(_assemble(host, component)) == ["READER_DATA_UNREAD"]
+
+
 def test_coordinates_whose_atoms_are_not_the_molecules_in_its_order_are_refused(host):
     names = [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text()).value["JZ4"]]
     assert _refused(_assemble(host, _jz4(host, names=names[1:] + names[:1]))) == [

@@ -40,7 +40,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# a script that reads the study draws its figures with matplotlib (analysis/study_sdk.py)
+# a script that reads the study draws its figures with matplotlib (sdk/myrmidon_study)
 analysis = ["matplotlib>=3.7"]
 # structure_select reads mmCIF with gemmi, and builds the heavy atoms a deposited residue
 # lacks and a mutated side chain with PDBFixer

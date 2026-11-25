@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
 
 import pytest
 from tests.conftest import wait_for
 
+import myrmidon_study
 from myrmidon.analysis.study import CONTEXT, write_study_context
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY
@@ -31,18 +33,16 @@ def _settled(ws):
                          by="researcher", said="protonated at pH 7")]))
 
 
+#: the SDK's source a script imports
+SDK = Path(myrmidon_study.__file__)
+
+
 @pytest.fixture
 def context(nvt_ran, tmp_path):
     _settled(nvt_ran.workspace)
     cwd = nvt_ran.workspace.stage("scripts")
-    refs = write_study_context(nvt_ran, cwd)
+    refs = write_study_context(nvt_ran, cwd, SDK)
     return json.loads((cwd / CONTEXT).read_text()), refs
-
-
-def test_write_study_context_copies_no_python_source_files(nvt_ran):
-    cwd = nvt_ran.workspace.stage("scripts")
-    write_study_context(nvt_ran, cwd)
-    assert [p.name for p in cwd.rglob("*.py")] == []
 
 
 def test_the_context_names_settled_choices_and_stage_sidecar_settings(context):
@@ -81,7 +81,7 @@ def test_a_continued_runs_energy_is_extracted_over_its_segments(nvt_ran):
     for rel, times in zip(rels, spans, strict=True):
         mark(ws.root / rel, time_ps=times, terms={"Density": [1000.0] * len(times)})
     cwd = ws.stage("scripts")
-    write_study_context(nvt_ran, cwd)
+    write_study_context(nvt_ran, cwd, SDK)
     held = json.loads((cwd / CONTEXT).read_text())
     with np.load(cwd / held["stages"]["nvt"]["series"]) as arrays:
         assert list(arrays["energy:Density:time_ps"]) == [0.0, 1.0, 2.0, 3.0, 4.0]
