@@ -148,6 +148,19 @@ def test_a_coupled_stage_hands_the_script_the_topology_it_is_analysed_with(ws_ct
     _ran_on_the_recorded_files(ws_ctx, "production")
     cwd = ws_ctx.workspace.stage("scripts")
     refs = write_study_context(ws_ctx, cwd, SDK)
-    files = json.loads((cwd / CONTEXT).read_text())["stages"]["production"]["files"]
-    assert (files["analysis_topology"], PREPROCESSED in {r.path for r in refs}) == (
-        [PREPROCESSED], True)
+    stage = json.loads((cwd / CONTEXT).read_text())["stages"]["production"]
+    assert (stage["files"]["analysis_topology"], stage["topology_format"],
+            PREPROCESSED in {r.path for r in refs}) == ([PREPROCESSED], "ITP", True)
+
+
+def test_a_coupled_stage_whose_topology_is_refused_says_so_to_the_script(ws_ctx):
+    from tests.conftest import _qmmm, coupled_study
+    from tests.unit.analysis.test_measure import _ran_on_the_recorded_files
+
+    coupled_study(ws_ctx, [_qmmm("production")])
+    _ran_on_the_recorded_files(ws_ctx, "production", preprocessed=None)
+    cwd = ws_ctx.workspace.stage("scripts")
+    write_study_context(ws_ctx, cwd, SDK)
+    stage = json.loads((cwd / CONTEXT).read_text())["stages"]["production"]
+    assert ("analysis_topology" in stage["files"], bool(stage["analysis_topology_refused"])) == (
+        False, True)

@@ -55,9 +55,11 @@ def water_density(structure: Path) -> Reading[tuple[int, str, float | None]]:
         return read
     read.value = count, name, None
     found = header(structure)
-    if isinstance(found, GroUnread) or found.box_fields is None:
-        row = found.row if isinstance(found, GroUnread) else found.box_row
-        read.skip("box", row, "missing or invalid box vectors")
+    if isinstance(found, GroUnread):  # no box line is found where the count is not read
+        read.skip("box", found.row, f"the count line does not read: {found.reason}")
+        return read
+    if found.box_fields is None:
+        read.skip("box", found.box_row, "missing or invalid box vectors")
         return read
     box = found.box_fields
     volume = box[0] * box[1] * box[2]

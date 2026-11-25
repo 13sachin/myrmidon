@@ -163,6 +163,11 @@ class StudyView:
                 raise _known(f"run of stage {stage}", run,
                              [r for r, v in self.context.get("runs", {}).items()
                               if v.get("stage") == stage])
+        if held.get("analysis_topology_refused"):
+            raise StudyError(f"stage {stage}'s run input is not the topology it is analysed "
+                             f"with, and that topology was refused: "
+                             f"{held['analysis_topology_refused']}",
+                             code="ANALYSIS_TOPOLOGY_MISMATCH")
         files = held["files"]
         topology = (files.get("analysis_topology") or files.get("run_input")
                     or files.get("structure"))
@@ -171,8 +176,8 @@ class StudyView:
                              + ", ".join(files))
         trajectories = [self._path(p) for p in files["trajectory"]]
         self._opened(self._path(topology[-1]), *trajectories)
-        # MDAnalysis takes a GROMACS topology (.top) for another format by its suffix
-        named = {"topology_format": "ITP"} if topology[-1].lower().endswith(".top") else {}
+        # the format its engine declares, where MDAnalysis takes the suffix for another
+        named = {"topology_format": held["topology_format"]} if "topology_format" in held else {}
         u = mda.Universe(str(self._path(topology[-1])), [str(p) for p in trajectories], **named)
         u._myrmidon_run_id = held.get("run_id", "")
         u._myrmidon_manifest = held.get("manifest", "")

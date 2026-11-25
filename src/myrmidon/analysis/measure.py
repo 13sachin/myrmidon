@@ -254,15 +254,16 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
         return found
 
     if reads == "trajectory":
-        update["trajectory"] = over_segments("trajectory").path
         tpr = run.file("run_input")
-        if tpr is not None and not params.structure:
-            topology = analysis_topology(ctx, run)
-            if topology.refused:
-                return _refused(params, "ANALYSIS_TOPOLOGY_MISMATCH",
-                                f"{what} is measured over stage {over}: {topology.refused}",
-                                "stage_prepare the stage again, which records the topology "
-                                "its compile read; or name the structure to measure with")
+        # the topology is settled before the segments are joined: a refusal writes nothing
+        topology = analysis_topology(ctx, run) if tpr and not params.structure else None
+        if topology is not None and topology.refused:
+            return _refused(params, "ANALYSIS_TOPOLOGY_MISMATCH",
+                            f"{what} is measured over stage {over}: {topology.refused}",
+                            "name the structure to measure with; a stage prepared again "
+                            "records the topology its compile read, for its next run")
+        update["trajectory"] = over_segments("trajectory").path
+        if topology is not None:
             update["structure"] = topology.path
             said += topology.said
             if topology.path != tpr.path:  # read, and the run input its atoms were held to
@@ -390,10 +391,14 @@ def analysis_topology(ctx: ToolContext, run: StageRun) -> AnalysisTopology:
 def _atoms_differ(topology: Path, other: Path) -> str:
     """Why the atoms of ``topology`` are not those of ``other``: another count, or the first
     atom whose name differs; "" when they are the same atoms in the same order."""
+    import warnings
+
     from myrmidon.analysis.trajectory import universe
 
     try:
-        names = [universe(path).atoms.names for path in (topology, other)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # a topology read alone has no coordinates
+            names = [universe(path).atoms.names for path in (topology, other)]
     except Exception as exc:  # noqa: BLE001 — any reader failure is a file it cannot take
         return f"its atoms cannot be read ({type(exc).__name__}: {exc})"
     if len(names[0]) != len(names[1]):

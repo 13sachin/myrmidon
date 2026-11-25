@@ -20,7 +20,7 @@ import numpy as np
 
 from myrmidon.analysis.comparison import compare_measured, compare_runs
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
-from myrmidon.analysis.measure import analysis_topology
+from myrmidon.analysis.measure import AnalysisTopology, analysis_topology
 from myrmidon.analysis.segments import continued
 from myrmidon.analysis.selection import (
     FILTERS,
@@ -39,7 +39,7 @@ from myrmidon.core.observable import MeasurementContext, measurement_records
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
-from myrmidon.engines.registry import adapter_of_file, adapter_with
+from myrmidon.engines.registry import adapter_of_file, adapter_with, topology_format
 from myrmidon_study import READS
 
 #: the files a script's directory is given, beside the script
@@ -243,10 +243,13 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
     return out, coverage
 
 
-def _run_files(ctx: ToolContext, run: StageRun) -> dict[str, list[str]]:
+def _run_files(ctx: ToolContext, run: StageRun, analysed: dict[str, AnalysisTopology]
+               ) -> dict:
     """The files a run left that are on disk, by role, oldest segment first, with the run
-    input and topology it read; and, where the run is analysed with another file than its
-    run input (measure.py's ``analysis_topology``), that file as ``analysis_topology``."""
+    input and topology it read; where the run is analysed with another file than its run
+    input (measure.py's ``analysis_topology``, held in ``analysed`` by run), that file as
+    ``analysis_topology`` with the format MDAnalysis reads it in; and where that file is
+    refused, why, which the SDK's ``universe`` refuses with rather than open the run input."""
     root = ctx.workspace.root
     files: dict[str, list[str]] = {}
     for segment in run.segments:
@@ -258,20 +261,27 @@ def _run_files(ctx: ToolContext, run: StageRun) -> dict[str, list[str]]:
         found = run.file(role)
         if found is not None and role not in files:
             files[role] = [found.path]
-    topology = analysis_topology(ctx, run).path
-    if topology and topology not in files.get("run_input", []):
-        files["analysis_topology"] = [topology]
+    if run.run_id not in analysed:
+        analysed[run.run_id] = analysis_topology(ctx, run)
+    topology = analysed[run.run_id]
+    entry: dict = {}
+    if topology.refused:
+        entry["analysis_topology_refused"] = topology.refused
+    elif topology.path and topology.path not in files.get("run_input", []):
+        files["analysis_topology"] = [topology.path]
+        if (named := topology_format(Path(topology.path))) is not None:
+            entry["topology_format"] = named
     present = {role: [p for p in paths if (root / p).is_file()]
                for role, paths in files.items()}
-    return {role: paths for role, paths in present.items() if paths}
+    return {"files": {role: paths for role, paths in present.items() if paths}, **entry}
 
 
-def _runs(ctx: ToolContext) -> dict[str, dict]:
+def _runs(ctx: ToolContext, analysed: dict[str, AnalysisTopology]) -> dict[str, dict]:
     """Every collected run of the study's stages by its run_id: its stage, status, manifest
     and files, so a script reaches a replica as it reaches the latest run."""
     ws = ctx.workspace
     return {run.run_id: {"stage": run.stage, "status": run.status,
-                         "manifest": run_manifest(ws, run), "files": _run_files(ctx, run)}
+                         "manifest": run_manifest(ws, run), **_run_files(ctx, run, analysed)}
             for run in StageRun.all(ws)}
 
 
@@ -347,6 +357,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     settings: dict[str, dict] = {}
     names = [s.name for s in mandate.method.stages] if mandate is not None else []
     energy_reader = adapter_with("energy_terms")
+    analysed: dict[str, AnalysisTopology] = {}  # each run's topology checked once
     for name in names:
         rendered, read = _settings(ctx, name)
         if rendered:
@@ -356,9 +367,10 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
             run = StageRun.of(ws, name)
         except StageRunError:
             continue
-        present = _run_files(ctx, run)
+        left = _run_files(ctx, run, analysed)
+        present = left["files"]
         manifest = run_manifest(ws, run)
-        entry: dict = {"files": present, "run_id": run.run_id, "manifest": manifest,
+        entry: dict = {**left, "run_id": run.run_id, "manifest": manifest,
                        "system": system_view(ws, run).model_dump(mode="json")}
         if manifest and manifest != resolved_in and manifest not in run_selections:
             held = _run_selections(ctx, manifest)
@@ -383,7 +395,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
         "mandate": mandate.digest if mandate is not None else "",
         "stages": stages, "selections": selections, "selections_manifest": resolved_in,
         "run_selections": run_selections, "residues": residues,
-        "runs": (runs := _runs(ctx)),
+        "runs": (runs := _runs(ctx, analysed)),
         "decisions": _decisions(ws, mandate), "settings": settings,
     }
     mandate_file = root / "mandate.yaml"

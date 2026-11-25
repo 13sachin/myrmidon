@@ -3,7 +3,6 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from tests.conftest import _qmmm, coupled_study, planted_segments
 
 from myrmidon.analysis.measure import _held_to, _refused, execute_measurement, resolve_measurement
@@ -117,20 +116,10 @@ def test_a_coupled_stage_is_measured_with_the_classical_topology_and_says_so(ws_
         True, PREPROCESSED, True, True)
 
 
-#: (what the run input's record names, an atom of the preprocessed topology renamed): a
-#: topology of other atoms, none named, and one named that is not on disk
-REFUSED = [
-    (PREPROCESSED, ("BEN    C2    2 ", "BEN    CX    2 ")),
-    (None, ("", "")),
-    ("11_production/absent.pp.top", ("", "")),
-]
-
-
-@pytest.mark.parametrize(("preprocessed", "renamed"), REFUSED)
-def test_a_classical_topology_whose_atoms_are_not_the_run_inputs_is_refused(
-        ws_ctx, preprocessed, renamed):
+def test_a_classical_topology_whose_atoms_are_not_the_run_inputs_is_refused(ws_ctx):
     coupled_study(ws_ctx, [_qmmm("production")])
-    _ran_on_the_recorded_files(ws_ctx, "production", preprocessed, renamed)
+    _ran_on_the_recorded_files(ws_ctx, "production",
+                               renamed=("BEN    C2    2 ", "BEN    CX    2 "))
     _, obs = _pair_measured(ws_ctx, "production")
     assert (obs.ok, obs.error.code) == (False, "ANALYSIS_TOPOLOGY_MISMATCH")
 

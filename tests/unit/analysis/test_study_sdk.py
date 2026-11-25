@@ -139,10 +139,23 @@ def test_the_universe_of_a_coupled_stage_holds_the_qm_regions_bonds_and_charges(
     files = {"analysis_topology": ["prod/production.pp.top"],
              "run_input": ["prod/production.tpr"],
              "trajectory": ["prod/01_production/production.trr"]}
-    context = {"root": str(tmp_path), "stages": {"production": {"run_id": "production@ev-1",
-                                                                "files": files}}}
+    context = {"root": str(tmp_path), "stages": {"production": {
+        "run_id": "production@ev-1", "files": files, "topology_format": "ITP"}}}
     (tmp_path / "_myrmidon_study.json").write_text(json.dumps(context))
     u = study_sdk.open(tmp_path / "_myrmidon_study.json").universe("production")
     region = u.select_atoms("resname BEN")
     assert (len(u.trajectory), len(region.intra_bonds), len(region.intra_angles),
             round(float(region.charges.sum()), 3)) == (3, 18, 27, 1.0)
+
+
+def test_a_coupled_stage_whose_topology_was_refused_is_not_opened_on_its_run_input(
+        tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "three.pdb").write_text(PDB)
+    context = {"root": str(tmp_path), "stages": {"production": {
+        "run_id": "production@ev-1", "analysis_topology_refused": "no preprocessed topology",
+        "files": {"run_input": ["three.pdb"], "trajectory": ["three.pdb"]}}}}
+    (tmp_path / "_myrmidon_study.json").write_text(json.dumps(context))
+    s = study_sdk.open(tmp_path / "_myrmidon_study.json")
+    assert _refusal(lambda: s.universe("production", unwrap=False)) == (
+        "ANALYSIS_TOPOLOGY_MISMATCH")

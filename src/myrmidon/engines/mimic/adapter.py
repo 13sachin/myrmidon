@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.mimic import (
     batch,
     collect,
@@ -181,7 +182,7 @@ def _analysis_topology(ctx, run) -> Reading[Path | None]:
     if run_input is None:
         read.skip("analysis topology", run.stage, "the stage's run records no run input")
         return read
-    record = ctx.workspace.resolve(run_input.path + ".myrmidon.json")
+    record = sidecar_path(ctx.workspace.root, run_input.path)
     try:
         named = json.loads(record.read_text()).get("preprocessed")
     except (OSError, ValueError, AttributeError) as exc:
