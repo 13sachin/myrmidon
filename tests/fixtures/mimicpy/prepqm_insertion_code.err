@@ -1,0 +1,33 @@
+netCDF4 is not available. Writing AMBER ncdf files will be slow.
+Traceback (most recent call last):
+  File "bin/mimicpy", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "mimicpy/__main__.py", line 64, in main
+    args.func(args)
+  File "mimicpy/cli/prepqm.py", line 152, in run
+    mpt = get_nsa_mpt(args)
+          ^^^^^^^^^^^^^^^^^
+  File "mimicpy/cli/_shared.py", line 79, in get_nsa_mpt
+    return mimicpy.Mpt.from_file(args.top, mode='r', nonstandard_atomtypes=nsa_dct,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "mimicpy/topology/mpt.py", line 189, in from_file
+    return Mpt.__from_top_file(file, mode, buffer, nonstandard_atomtypes, guess_elements, gmxdata)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "mimicpy/topology/mpt.py", line 151, in __from_top_file
+    top = Top(top_file, mode=mode, buffer=buffer,
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "mimicpy/topology/top.py", line 73, in __init__
+    self.__read()
+  File "mimicpy/topology/top.py", line 108, in __read
+    itp = Itp(itp_file,
+          ^^^^^^^^^^^^^
+  File "mimicpy/topology/itp.py", line 67, in __init__
+    self.__read()
+  File "mimicpy/topology/itp.py", line 1129, in __read
+    atoms, atom_provenance = self.__read_atoms(sections['atoms'])
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "mimicpy/topology/itp.py", line 438, in __read_atoms
+    resid = int(resid)
+            ^^^^^^^^^^
+ValueError: invalid literal for int() with base 10: '184A'

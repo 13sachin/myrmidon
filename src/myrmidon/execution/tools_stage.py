@@ -145,10 +145,14 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                        *system_requirements(stage.regime, facts.value)])
     partitioned, partition_artifacts = _partition(ctx, mandate, stage, structure, topology)
     if partitioned is not None and not partitioned.ok:
-        return _refused(f"stage {stage.name}'s QM region could not be partitioned: "
-                        + partitioned.summary,
-                        partitioned.error.code if partitioned.error else "QM_PARTITION_FAILED",
-                        partitioned.findings, artifacts=partition_artifacts)
+        # the engine's own code, words, hint and kept log, as the partition stated them
+        summary = f"stage {stage.name}'s QM region could not be partitioned: " + (
+            partitioned.summary)
+        return Observation(
+            ok=False, summary=summary, findings=partitioned.findings,
+            error=partitioned.error or ToolError(code="QM_PARTITION_FAILED", message=summary),
+            artifacts=[*partition_artifacts, *partitioned.artifacts],
+            **({"log": partitioned.log} if partitioned.log else {}))
     stopping = _prepare_findings(ctx, mandate, stage, structure)
     if stopping:
         return _refused(stopping[0].message, stopping[0].id, stopping,

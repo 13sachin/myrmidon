@@ -215,7 +215,16 @@ def mimicpy_error(stdout: str, stderr: str, otherwise: str) -> str:
     return lines[-1] if lines else otherwise
 
 
-def _refused(params, argv, proc, inp, ndx) -> Observation | None:
+def _kept_log(ctx, stage: Path, argv: list[str], stdout: str, stderr: str) -> dict:
+    """What an engine printed, kept in ``stage`` and named: the fields a failed call carries
+    so its cause can be read in full."""
+    log = fresh_path(stage / "prepqm.log")
+    log.write_text(f"$ {' '.join(argv)}\n--- stdout\n{stdout}\n--- stderr\n{stderr}\n")
+    return {"log": ctx.workspace.relpath(log),
+            "artifacts": [ArtifactRef.from_path(log, "log", root=ctx.workspace.root)]}
+
+
+def _refused(ctx, params, argv, proc, inp, ndx) -> Observation | None:
     """Why the files prepqm left are not the region asked for; None when they are."""
     rejected = rejected_commands(proc.stdout, params.selections)
     if rejected:  # the files exist, and hold the region of the commands it did not skip
@@ -244,17 +253,13 @@ def _refused(params, argv, proc, inp, ndx) -> Observation | None:
             command=argv,
             log_tail=tail(proc.stderr + "\n" + proc.stdout, 40),
             selections=params.selections,
+            **_kept_log(ctx, inp.parent, argv, proc.stdout, proc.stderr),
         )
     return None
 
 
 class ConversionFailed(Exception):
-    """The adapter could not derive the topology prepqm needs: the cause, and the command
-    whose words state it when an engine ran."""
-
-    def __init__(self, cause: str, command: list[str] | None = None):
-        super().__init__(cause)
-        self.cause, self.command = cause, command or []
+    """The adapter could not derive the topology prepqm needs; its message is the cause."""
 
 
 def _is_integer(token: str) -> bool:
@@ -390,8 +395,14 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     try:
         read = prepqm_topology(ctx, topology, coords, data_dir, stage)
     except ConversionFailed as exc:
-        return failed(HARNESS_CONVERSION_FAILED, exc.cause, command=exc.command,
-                      selections=params.selections)
+        return failed(
+            HARNESS_CONVERSION_FAILED, str(exc),
+            "Myrmidon could not derive the form of the system prepqm reads: this is the "
+            "harness's limitation to report with its cause, not a file to repair; carry on "
+            "with what does not depend on this partition, or stop this branch",
+            summary="the QM region could not be partitioned: Myrmidon could not give prepqm "
+            "the system's topology in the form it reads",
+            selections=params.selections)
     argv = prepqm_argv(
         mimicpy_bin(ctx), read, coords, stage, params.qm_group, params.padding_nm, data_dir,
         resolve_in_ws(ctx, params.template) if params.template else None,
@@ -399,7 +410,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     stdin = "\n".join(params.selections) + f"\n{ctx.config.mimicpy_quit_cmd}\n"
     proc = process.run(ctx, "mimicpy", argv, stage, stdin=stdin)
     ndx, inp = stage / "index.ndx", stage / "cpmd.inp"
-    refused = _refused(params, argv, proc, inp, ndx)
+    refused = _refused(ctx, params, argv, proc, inp, ndx)
     if refused is not None:
         return refused
     sections = parse_cpmd(inp.read_text())

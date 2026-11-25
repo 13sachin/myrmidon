@@ -433,3 +433,30 @@ def test_fragmented_instantiated_moleculetype_blocks_stage_prepare(ws_ctx, compl
         "structure": complex_system["structure"], "topology": complex_system["topology"],
         "stage": "nvt"})
     assert (prepared.ok, prepared.error.code) == (False, "TOPOLOGY_MOLECULE_FRAGMENTED")
+
+
+def test_a_failed_partition_reaches_stage_prepare_with_its_cause(ws_ctx):
+    """prepqm stopping on a topology it cannot read (tests/fixtures/mimicpy/README.md): the
+    stage's refusal carries its code and own last error line, names the log it printed kept
+    in the stage, and leaves the system's manifest as it was."""
+    from tests.conftest import MIMICPY_FIXTURES
+
+    from myrmidon.core.manifest import manifest_location
+
+    call, _ = _study_before_selecting(ws_ctx, [
+        _qmmm("first", qm_region={"components": ["solute"]})])
+    REGISTRY.call("mandate_write", ws_ctx, call)
+    held = manifest_location(ws_ctx.workspace,
+                             ws_ctx.workspace.resolve("01_input/acetone_equilibrated.top"))
+    before = held.read_bytes()
+    ws_ctx.process.answer(
+        "mimicpy", "prepqm", returncode=1,
+        stdout=(MIMICPY_FIXTURES / "prepqm_insertion_code.out").read_text(),
+        stderr=(MIMICPY_FIXTURES / "prepqm_insertion_code.err").read_text())
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
+    assert (prepared.ok, prepared.error.code, prepared.error.message) == (
+        False, "MIMICPY_PREPQM_FAILED",
+        "ValueError: invalid literal for int() with base 10: '184A'")
+    log = ws_ctx.workspace.resolve(prepared.log)
+    assert log.parent == ws_ctx.workspace.stage("first") and "184A" in log.read_text()
+    assert held.read_bytes() == before
