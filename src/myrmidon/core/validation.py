@@ -258,8 +258,8 @@ class ChoiceSettlement(BaseModel):
     or empty for a requirement that has no statement. ``by`` is the researcher (``said``:
     their words, as reported), the model where they delegated it (``said``: the delegating
     words; ``basis``: why this candidate), a named ``protocol`` (``settings``: what it was
-    run with; ``said``: words the call gave, often none), or the method, which is the
-    harness's alone."""
+    run with; ``said`` empty, as the harness records it, or the words an older record
+    carries), or the method, which is the harness's alone."""
 
     model_config = ConfigDict(extra="forbid")
 

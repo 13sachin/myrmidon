@@ -460,3 +460,14 @@ def test_a_protocol_call_does_not_override_a_state_the_researcher_named(two_stat
     _parametrise(ctx, structure, state=NEUTRAL, **SAID)
     refused = _parametrise(ctx, structure, **DELEGATED)
     assert (refused.ok, refused.error.code) == (False, "CHOICE_STATE_CONFLICT")
+
+
+def test_a_protocol_call_after_the_methods_settlement_takes_the_protocols_own_way(
+        parametrising):
+    structure = _jz4(parametrising)
+    _parametrise(parametrising, structure)
+    made = _parametrise(parametrising, structure, **DELEGATED)
+    event = _event(parametrising, made)
+    (settled,) = event.choices_settled
+    assert (made.ok, settled.by, event.params["hydrogens"], event.params["ph"]) == (
+        True, "protocol", "add_at_ph", 7.4)

@@ -464,8 +464,10 @@ def derived_choice(event: ProvenanceEvent, form: PreparedForm,
                  "model": " (chosen by the agent: no researcher was reachable)"
                  if settled.said == NOBODY else
                  f' (chosen by the agent, as delegated: "{settled.said}")',
-                 "protocol": " (decided by the named protocol: its one state, started "
-                 "from the compound record)" if not settled.said.strip() else
+                 "protocol": " (decided by the named protocol: its one state" + (
+                     ", started from the compound record"
+                     if settled.settings.get("started_from") == "compound_record" else "")
+                 + ")" if not settled.said.strip() else
                  " (decided by the named protocol: no researcher was reachable)"
                  if settled.said == NOBODY else
                  f' (decided by the named protocol, as delegated: "{settled.said}")',

@@ -690,7 +690,7 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
         state = (explicit or dict(candidate.realised_by)) if candidate else explicit or (
             dict(prior.params) if prior else {})
         if (prior is not None and candidate is not None and prior.chosen == chosen
-                and not explicit and _realises(candidate, prior.params)):
+                and not explicit and not protocol and _realises(candidate, prior.params)):
             # the way an earlier call settled it (a protocol's own) is the way it is taken
             state = dict(prior.params)
         same = prior is not None and (prior.chosen, prior.params) == (chosen, state)
@@ -723,7 +723,8 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
             who = {"by": "model", "said": said}
         if not who:
             return params, [], _waits(name, kind, choice, choice_id, str(value), params,
-                                      unattended=ctx.unattended, reason=reason)
+                                      unattended=ctx.unattended, reason=reason,
+                                      settled_before=prior is not None)
         if basis is not None and who["by"] != "method" and "references" not in who:
             who |= {"basis": basis.says,
                     "references": [r.model_dump() for r in basis.references]}
@@ -744,10 +745,13 @@ def _realises(candidate, explicit: dict) -> bool:
 
 
 def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: BaseModel,
-           *, unattended: bool, reason: Precondition | None = None) -> Observation:
+           *, unattended: bool, reason: Precondition | None = None,
+           settled_before: bool = False) -> Observation:
     """The result of a call that meets an open choice it does not settle: not an error, the
     question to put to the researcher and the call that would then be accepted, with
-    ``reason`` (why a protocol that settles the kind did not) as why it is asked. Where
+    ``reason`` (why a protocol that settles the kind did not) as why it is asked;
+    ``settled_before``: an earlier call settled the choice, and stands for a call naming no
+    state. Where
     nobody can be asked it is a refusal naming the call that goes on: for a kind a protocol
     settles, the call naming no state (where the statement gives the protocol its states)
     or the researcher's named state; for any other, the state the model takes, with
@@ -759,9 +763,10 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
     delegable = kind_of is not None and kind_of.delegated is not None
     # a kind a protocol settles, on a statement with states: a call that names no state
     # takes the protocol's, where the protocol gives one
-    plain = ("make this call without state, by and said: the harness takes the state the "
-             "protocol gives, where it gives one" if delegable and choice is not None
-             and choice.candidates and reason is None else "")
+    plain = ("make this call without state, by and said: " + (
+        "the state settled before stands" if settled_before else
+        "the harness takes the state the protocol gives, where it gives one")
+        if delegable and choice is not None and choice.candidates and reason is None else "")
     named = ("give the state the researcher named (in the goal or an answer)"
              + (" by its key in state" if choice is not None and choice.candidates else
                 f" by its own parameters ({', '.join(fields)})")
