@@ -654,8 +654,10 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
                 and prior.by == "researcher":
             raise Refused([Precondition(
                 id="CHOICE_STATE_CONFLICT",
-                message=f"the researcher named '{prior.chosen}' for {choice.subject}: a "
-                "protocol does not override a state the researcher named",
+                message="the researcher named " + (
+                    "a state by its own parameters" if prior.chosen == "custom"
+                    else f"'{prior.chosen}'") + f" for {choice.subject}: a protocol does "
+                "not override a state the researcher named",
                 suggestion="make the call without state, by, said and protocol: the state "
                 "the researcher named stands", needs=["by", "protocol"])])
         if delegated is not None and by == "protocol":
@@ -671,7 +673,8 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
                 # a person is needed: the question is put to them with the protocol's reason
                 reason, protocol = taken, None
             elif (candidate is not None and candidate.key != taken.key) or (
-                    explicit and not _realises(taken, explicit)):
+                    explicit and explicit != {f: v for f, v in taken.realised_by.items()
+                                              if v is not None}):
                 raise Refused([Precondition(
                     id="CHOICE_STATE_CONFLICT",
                     message=f"the state given is not '{taken.key}', the one the protocol "
@@ -765,9 +768,11 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
     # takes the protocol's, where the protocol gives one
     plain = ("make this call without state, by and said: " + (
         "the state settled before stands" if settled_before else
-        "the harness takes the state the protocol gives, where it gives one")
+        "the harness takes the one state computed, or the protocol's, where there is one")
         if delegable and choice is not None and choice.candidates and reason is None else "")
-    named = ("give the state the researcher named (in the goal or an answer)"
+    named = (("" if choice is not None else "make the selection that writes this file "
+              "again, so its possible states are computed and stated; or ")
+             + "give the state the researcher named (in the goal or an answer)"
              + (" by its key in state" if choice is not None and choice.candidates else
                 f" by its own parameters ({', '.join(fields)})")
              + " with by='researcher' and said (their words)")

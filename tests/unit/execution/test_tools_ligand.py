@@ -471,3 +471,12 @@ def test_a_protocol_call_after_the_methods_settlement_takes_the_protocols_own_wa
     (settled,) = event.choices_settled
     assert (made.ok, settled.by, event.params["hydrogens"], event.params["ph"]) == (
         True, "protocol", "add_at_ph", 7.4)
+
+
+def test_a_protocol_call_is_held_to_the_protocols_own_way_of_its_state(two_states):
+    """The neutral state, which the dictionary's drawing also gives, named with the
+    protocol but realised the dictionary's way."""
+    ctx, structure = two_states
+    refused = _parametrise(ctx, structure, **DELEGATED, state=NEUTRAL,
+                           hydrogens="from_dictionary", net_charge=0)
+    assert (refused.ok, refused.error.code) == (False, "CHOICE_STATE_CONFLICT")

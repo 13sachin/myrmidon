@@ -163,8 +163,8 @@ class LigandParams(BaseModel):
      'restraint_fc'),
     description="Parametrise a small organic molecule (acpype: GAFF2/GAFF types, AM1-BCC/"
                 "Gasteiger charges): coordinates, .itp, topology and heavy-atom restraints. "
-                "Its state is one of those the selection computed, the researcher's to name "
-                "where more than one is possible; the charges sum to its net charge.",
+                "Its state: one the researcher named, else the one computed or "
+                "Dimorphite-DL's, else the call waits with the question.",
     tags={"prep", "ligand"},
     requires={"acpype"},
     expensive=True,
