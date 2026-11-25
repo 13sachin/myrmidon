@@ -245,6 +245,7 @@ class StudyView:
         if absent:
             raise _known("energy term", ", ".join(absent), menu)
         extracted = self._series_file(stage)
+        self._joined(stage, extracted, [f"energy:{t}" for t in terms])
         unread = [t for t in terms if f"energy:{t}:values" not in extracted]
         if unread:
             raise StudyError(f"the engine wrote no series of {', '.join(unread)} for the "
@@ -254,14 +255,31 @@ class StudyView:
 
     def qm_series(self, stage: str) -> dict[str, SeriesData]:
         """The per-step series the stage's coupled log states (temperature, the Kohn-Sham
-        and conserved energies, the subsystem temperatures and dipole where stated), of its
-        last segment's log, as the harness read them before the run."""
+        and conserved energies, the subsystem temperatures and dipole where stated), over
+        every segment's log, as the harness read them before the run."""
         extracted = self._series_file(stage)
         names = sorted({k.split(":")[1] for k in extracted if k.startswith("log:")})
         if not names:
             raise StudyError(f"stage {stage} states no per-step log series")
+        self._joined(stage, extracted, [f"log:{n}" for n in names])
         return {n: SeriesData(extracted[f"log:{n}:time_ps"], extracted[f"log:{n}:values"],
                               str(extracted.get(f"log:{n}:unit", ""))) for n in names}
+
+    def coverage(self, stage: str) -> dict[str, dict]:
+        """Per series of the stage (``energy:<term>``, ``log:<name>``), how much of the run
+        its values cover and over how many segments, and why where they are partial; under
+        ``segments``, whether the run's segments ran on one system."""
+        return dict(self._stage(stage).get("coverage", {}))
+
+    def _joined(self, stage: str, extracted: dict, series: list[str]) -> None:
+        """Refuse series the harness kept segment by segment: their times do not join."""
+        apart = [s for s in series if f"{s}:values" not in extracted
+                 and f"{s}:0:values" in extracted]
+        if apart:
+            raise StudyError(f"{', '.join(apart)} of stage {stage} are kept segment by segment "
+                             f"(coverage('{stage}') says why); each is in the series file as "
+                             "<series>:<segment>:time_ps and :values", apart,
+                             code="SEGMENT_TIME_OFFSET_UNKNOWN")
 
     # --- what the study rests on ----------------------------------------------------------
     def decisions(self) -> dict:

@@ -85,3 +85,38 @@ def test_a_continued_runs_energy_is_extracted_over_its_segments(nvt_ran):
     held = json.loads((cwd / CONTEXT).read_text())
     with np.load(cwd / held["stages"]["nvt"]["series"]) as arrays:
         assert list(arrays["energy:Density:time_ps"]) == [0.0, 1.0, 2.0, 3.0, 4.0]
+
+
+#: two recorded BO-MD logs, each counting its steps from 1, as two segments of one run
+CPMD = Path(__file__).resolve().parents[2] / "fixtures" / "cpmd"
+QM_LOGS = ("mimic_heating_berendsen.out", "mimic_nve_finished.out")
+
+
+def test_qm_series_and_energy_report_coverage_across_all_segments(nvt_ran):
+    """Every segment's series is read: a term one segment's energy file lacks is partial,
+    and logs whose times do not continue are kept apart, each in full."""
+    import numpy as np
+    from tests.conftest import planted_segments
+
+    from myrmidon.engines.synthetic import mark
+
+    ws = nvt_ran.workspace
+    base = ws.relpath(ws.stage("nvt"))
+    planted_segments(nvt_ran, "nvt", [
+        {"energy": (f"{base}/{n}/nvt.edr", f"energy {n}"),
+         "qm_log": (f"{base}/{n}/cpmd.out", (CPMD / log).read_text())}
+        for n, log in enumerate(QM_LOGS)])
+    mark(ws.root / f"{base}/0/nvt.edr", time_ps=[0.0, 1.0], terms={"Density": [1.0, 1.0]})
+    mark(ws.root / f"{base}/1/nvt.edr", time_ps=[1.0, 2.0],
+         terms={"Density": [1.0, 1.0], "Temperature": [300.0, 300.0]})
+    cwd = ws.stage("scripts")
+    write_study_context(nvt_ran, cwd, SDK)
+    held = json.loads((cwd / CONTEXT).read_text())["stages"]["nvt"]
+    covered = {k: (v["state"], v["reason_code"]) for k, v in held["coverage"].items()}
+    assert {k: covered[k] for k in ("energy:Density", "energy:Temperature",
+                                    "log:temperature")} == {
+        "energy:Density": ("available", ""),
+        "energy:Temperature": ("partial", "TERM_MISSING_IN_SEGMENT"),
+        "log:temperature": ("partial", "SEGMENT_TIME_OFFSET_UNKNOWN")}
+    with np.load(cwd / held["series"]) as arrays:
+        assert [len(arrays[f"log:temperature:{n}:values"]) for n in range(2)] == [30, 6]

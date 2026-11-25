@@ -91,3 +91,20 @@ def test_a_block_of_one_value_states_no_spread():
 
 def test_an_empty_window_has_no_progress():
     assert series_progress(RISING, Window(from_ps=10.0)) is None
+
+
+#: (the times of a series, whether its error of the mean is estimated): one equally spaced
+#: series is; a gap or an uneven step is not one series to take an autocorrelation over
+SPACINGS = [
+    ([0, 1, 2, 3, 4, 5], True),
+    ([0, 1, 2, 6, 7, 8], False),
+    ([0, 1, 2.5, 3, 4, 5], False),
+    ([0, 1], False),
+]
+
+
+@pytest.mark.parametrize(("times", "estimated"), SPACINGS)
+def test_gapped_or_irregular_series_marks_continuous_error_ineligible(times, estimated):
+    values, _ = summarize_series(Series(time_ps=times, values=[1.0, 2.0, 1.5, 2.5, 1.0, 2.0][
+        :len(times)]), ["standard_error", "effective_samples"])
+    assert sorted(values) == (["effective_samples", "standard_error"] if estimated else [])

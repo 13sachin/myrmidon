@@ -44,6 +44,18 @@ PER = {"ps": 1.0, "ns": 1000.0}
 FEWEST = 3
 #: the contiguous blocks a series' progress is told in
 MAX_BLOCKS = 4
+#: why an error of the mean is not estimated: the values are not equally spaced in time
+IRREGULAR = "SERIES_IRREGULAR_OR_GAPPED"
+
+
+def irregular(time_ps: np.ndarray) -> str:
+    """Why the values at ``time_ps`` are not one equally spaced series, which an error of the
+    mean from their autocorrelation assumes: a gap or an uneven step; "" when they are."""
+    d = np.diff(np.asarray(time_ps, dtype=float))
+    if len(d) and d.max() - d.min() > 1e-3 * abs(float(np.median(d))):
+        return (f"{IRREGULAR}: the times step from {d.min():g} to {d.max():g} ps, so the "
+                "values are not one equally spaced series")
+    return ""
 
 
 def statistic_unit(statistic: str, unit: str, drift_per: str) -> str:
@@ -126,6 +138,8 @@ def summarize_series(series: Series, statistics: Sequence[str], drift_per: str =
             if len(y) < FEWEST:
                 absent[stat] = (f"{len(y)} values: a statistical inefficiency needs at least "
                                 f"{FEWEST}")
+            elif why := irregular(t):
+                absent[stat] = why
             else:
                 values[stat] = (float(np.std(y, ddof=1) * np.sqrt(g / len(y)))
                                 if stat == "standard_error" else float(len(y) / g))

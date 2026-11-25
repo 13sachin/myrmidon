@@ -104,3 +104,32 @@ def test_two_segments_logs_are_joined_one_after_the_other(two_logs):
 
 def test_the_files_an_engine_reads_beside_its_log_are_joined_beside_it(two_logs):
     assert (two_logs.parent / "DIPOLE").read_text() == "dipole rows 0\ndipole rows 1\n"
+
+
+def _rows(*times):
+    return np.array([[t, 10.0 * t] for t in times])
+
+
+#: (each segment's times, the state, the overlaps displaced, the gaps, the rows joined):
+#: a continuation that starts inside the one before replaces its rows from there; one that
+#: starts past the next step leaves a gap; one that starts no later than the one before
+#: carries no time of the run's, and is kept apart
+CONTINUATIONS = [
+    ([(0, 1, 2), (3, 4)], "available", (), (), 5),
+    ([(0, 1, 2, 3), (2, 3, 4)], "available", ((2.0, 3.0),), (), 5),
+    ([(0, 1, 2), (6, 7)], "partial", (), ((2.0, 6.0),), 5),
+    ([(0, 1, 2), (0, 1)], "partial", (), (), 0),
+]
+
+
+@pytest.mark.parametrize(("times", "state", "overlaps", "gaps", "rows"), CONTINUATIONS)
+def test_continuation_merge_handles_overlap_gaps_and_unknown_offsets(times, state, overlaps,
+                                                                     gaps, rows):
+    from myrmidon.analysis.segments import continued
+    from myrmidon.core.artifacts import ArtifactRef
+
+    source = ArtifactRef(path="md/md.edr", role="energy", sha256="0" * 64, size_bytes=1)
+    merged = continued([_rows(*t) for t in times], [source])
+    assert (merged.availability.state, merged.overlaps_ps, merged.gaps_ps,
+            0 if merged.series is None else len(merged.series), len(merged.parts)) == (
+        state, overlaps, gaps, rows, len(times))

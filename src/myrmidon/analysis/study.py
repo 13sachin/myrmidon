@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
-from myrmidon.analysis.segments import merged_series
+from myrmidon.analysis.segments import continued
 from myrmidon.analysis.selection import (
     FILTERS,
     index_selection,
@@ -27,8 +27,9 @@ from myrmidon.analysis.selection import (
     mandate_selection,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
-from myrmidon.analysis.system_view import run_manifest, system_view
+from myrmidon.analysis.system_view import run_input_record, run_manifest, system_view
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files, study_choices
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.manifest import ResolvedSelection, read_manifest
@@ -127,15 +128,66 @@ def _settings(ctx: ToolContext, stage: str) -> tuple[dict[str, dict], list[Path]
     return out, [p for p in read if p.is_file()]
 
 
-def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path) -> Path | None:
+def _segment_topologies(ws, run: StageRun) -> EvidenceAvailability | None:
+    """Whether a run's segments ran on one system, by the manifest each segment's run
+    input record names: None when they did; partial when a segment's record names none;
+    unavailable when they differ, and a series is then read segment by segment."""
+    named = [run_input_record(ws, segment.file("run_input")).get("manifest")
+             for segment in run.segments]
+    sources = [r for segment in run.segments if (r := segment.file("run_input"))]
+    if len(run.segments) < 2 or (all(named) and len(set(named)) == 1):
+        return None
+    if all(named):
+        return EvidenceAvailability(state="unavailable", reason_code="SEGMENT_TOPOLOGY_DIFFERS",
+                                    reason="the run's segments ran on systems of different "
+                                    "manifests", sources=sources)
+    return EvidenceAvailability(state="partial", reason_code="SEGMENT_TOPOLOGY_NOT_RECORDED",
+                                reason="a segment's run input records no manifest: the "
+                                "segments are joined as if they ran on one system",
+                                sources=sources)
+
+
+def _joined(arrays: dict, coverage: dict, stream: str, name: str,
+            parts: list[tuple[np.ndarray, ArtifactRef]], unit: str, apart: bool,
+            of: int) -> None:
+    """One series over the run's segments, into ``arrays`` as ``<stream>:<name>:...``
+    (each segment's as ``<stream>:<name>:<n>:...`` where they are kept apart), with what
+    the join covers into ``coverage``."""
+    merged = continued([p for p, _ in parts], [s for _, s in parts])
+    held = merged.availability
+    if len(parts) < of:
+        held = EvidenceAvailability(
+            state="partial", reason_code="TERM_MISSING_IN_SEGMENT", sources=held.sources,
+            coverage=held.coverage, reason=f"{name} is in {len(parts)} of the run's {of} "
+            "segments")
+    if apart or merged.series is None:
+        for n, part in enumerate(merged.parts):
+            arrays[f"{stream}:{name}:{n}:time_ps"] = part[:, 0]
+            arrays[f"{stream}:{name}:{n}:values"] = part[:, 1]
+    else:
+        arrays[f"{stream}:{name}:time_ps"] = merged.series[:, 0]
+        arrays[f"{stream}:{name}:values"] = merged.series[:, 1]
+    arrays[f"{stream}:{name}:unit"] = np.asarray(unit)
+    coverage[f"{stream}:{name}"] = held.model_dump(mode="json")
+
+
+def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
+            ) -> tuple[Path | None, dict]:
     """What a run's files state that only an engine's reader reads, as arrays a script
-    loads: every term of its energy files over every segment, joined as a measurement joins
-    them, and the per-step series of its last segment's log. None when there is none."""
+    loads: every term of its energy files and the per-step series of its logs, over every
+    segment, joined as a measurement joins them; and, per series, what the join covers.
+    (None, ...) when there is none."""
     arrays: dict[str, np.ndarray] = {}
+    coverage: dict[str, dict] = {}
+    topology = _segment_topologies(ctx.workspace, run)
+    apart = topology is not None and topology.state == "unavailable"
+    if topology is not None:
+        coverage["segments"] = topology.model_dump(mode="json")
     engine = adapter_with("energy_series")
-    parts: dict[str, list[np.ndarray]] = {}
+    parts: dict[str, list] = {}
     units: set[str] = set()
-    for energy in run.files("energy") if terms and engine is not None else ():
+    energies = run.files("energy") if terms and engine is not None else []
+    for energy in energies:
         out.parent.mkdir(parents=True, exist_ok=True)
         xvg, _ = engine.energy_series(ctx, ctx.workspace.resolve(energy.path), terms,
                                       out.parent)
@@ -145,26 +197,29 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path) -> Pat
             units.add(parse_xvg_unit(text))
             for name, series in term_series(text, terms).items():
                 parts.setdefault(name, []).append(
-                    np.column_stack([series.time_ps, series.values]))
+                    (np.column_stack([series.time_ps, series.values]), energy))
     unit = units.pop() if len(units) == 1 else ""
-    for name, segments in parts.items():
-        joined = merged_series(segments)
-        arrays[f"energy:{name}:time_ps"] = joined[:, 0]
-        arrays[f"energy:{name}:values"] = joined[:, 1]
-        arrays[f"energy:{name}:unit"] = np.asarray(unit)
-    log = run.file("qm_log") or run.file("log")
-    path = ctx.workspace.resolve(log.path) if log is not None else None
-    engine = adapter_of_file(path) if path is not None and path.is_file() else None
-    if engine is not None and engine.log_series is not None:
-        for name, (series, unit) in engine.log_series(path).items():
-            arrays[f"log:{name}:time_ps"] = np.asarray(series.time_ps)
-            arrays[f"log:{name}:values"] = np.asarray(series.values)
-            arrays[f"log:{name}:unit"] = np.asarray(unit)
+    for name, held in parts.items():
+        _joined(arrays, coverage, "energy", name, held, unit, apart, len(energies))
+    logs = run.files("qm_log") or run.files("log")
+    found: dict[str, list] = {}
+    units_of: dict[str, str] = {}
+    for log in logs:
+        path = ctx.workspace.resolve(log.path)
+        reader = adapter_of_file(path) if path.is_file() else None
+        if reader is None or reader.log_series is None:
+            continue
+        for name, (series, unit) in reader.log_series(path).items():
+            found.setdefault(name, []).append(
+                (np.column_stack([series.time_ps, series.values]), log))
+            units_of[name] = unit
+    for name, held in found.items():
+        _joined(arrays, coverage, "log", name, held, units_of[name], apart, len(logs))
     if not arrays:
-        return None
+        return None, coverage
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez(out, **arrays)
-    return out
+    return out, coverage
 
 
 def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[ArtifactRef]:
@@ -221,8 +276,8 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[Artifact
         if "energy" in present and energy_reader is not None:
             entry["energy_terms"] = energy_reader.energy_terms(
                 ctx, root / present["energy"][-1]).value or []
-        series = _series(ctx, run, entry.get("energy_terms", []),
-                         cwd / SERIES / f"{name}.npz")
+        series, entry["coverage"] = _series(ctx, run, entry.get("energy_terms", []),
+                                            cwd / SERIES / f"{name}.npz")
         if series is not None:
             entry["series"] = str(series.relative_to(cwd))
             handed.append(_ref(root, series, "study_series"))

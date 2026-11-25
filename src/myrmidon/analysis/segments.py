@@ -20,6 +20,7 @@ import numpy as np
 
 from myrmidon.analysis.energy import parse_xvg
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
+from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability
 from myrmidon.core.lineage import JOINS, STAGE
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
@@ -131,6 +132,64 @@ def merged_series(series: list[np.ndarray]) -> np.ndarray:
             continue
         out = np.vstack([out[out[:, 0] < later[0, 0] - 1e-9], later]) if out.size else later
     return out
+
+
+#: why segments of one series are kept apart: a later one starts no later than the one before
+OFFSET_UNKNOWN = "SEGMENT_TIME_OFFSET_UNKNOWN"
+#: why a joined series is partial: segments leave time between them unsampled
+GAP = "SEGMENT_GAP"
+
+
+@dataclass(frozen=True)
+class Continuation:
+    """One series over a run's segments: joined (``series``) where each segment's times
+    continue the one before, else kept apart (``parts``, ``series`` None); where segments
+    overlap, the time the later one displaced; the time left between them; where each
+    began; and what that covers."""
+
+    series: np.ndarray | None
+    parts: tuple[np.ndarray, ...]
+    starts_ps: tuple[float, ...]
+    overlaps_ps: tuple[tuple[float, float], ...]
+    gaps_ps: tuple[tuple[float, float], ...]
+    availability: EvidenceAvailability
+
+
+def continued(series: list[np.ndarray], sources: list[ArtifactRef]) -> Continuation:
+    """The segments of one series (rows of time, values; oldest first), read from
+    ``sources``, joined as :func:`merged_series` joins them when their times are the run's
+    own, with what the join did. A segment that starts no later than the one before it does
+    not carry the run's time, so the offset between them is unknown and they stay apart."""
+    held = [s for s in series if s.size]
+    starts = tuple(float(s[0, 0]) for s in held)
+    if any(b <= a for a, b in zip(starts, starts[1:], strict=False)):
+        return Continuation(None, tuple(held), starts, (), (), EvidenceAvailability(
+            state="partial", reason_code=OFFSET_UNKNOWN, sources=sources,
+            reason="a segment starts no later than the one before it: the time offset "
+                   "between them is not recorded, so they are kept apart",
+            coverage=CoverageSpan(segments=len(held), frames=sum(len(s) for s in held))))
+    overlaps, gaps = [], []
+    for before, later in zip(held, held[1:], strict=False):
+        end, start = float(before[-1, 0]), float(later[0, 0])
+        step = float(np.median(np.diff(before[:, 0]))) if len(before) > 1 else 0.0
+        if start <= end:
+            overlaps.append((start, end))
+        elif step and start - end > 1.5 * step:
+            gaps.append((end, start))
+    joined = merged_series(held) if held else np.empty((0, 2))
+    span = float(joined[-1, 0] - joined[0, 0]) if len(joined) else 0.0
+    coverage = CoverageSpan(
+        observed_start_ps=float(joined[0, 0]) if len(joined) else None,
+        observed_end_ps=float(joined[-1, 0]) if len(joined) else None,
+        unique_ps=span - sum(b - a for a, b in gaps), frames=len(joined), segments=len(held),
+        omitted=[f"{a:g}-{b:g} ps of a segment its continuation repeats" for a, b in overlaps])
+    availability = (EvidenceAvailability(state="available", sources=sources, coverage=coverage)
+                    if not gaps else EvidenceAvailability(
+                        state="partial", reason_code=GAP, sources=sources, coverage=coverage,
+                        reason="no values between " + ", ".join(
+                            f"{a:g} and {b:g} ps" for a, b in gaps)))
+    return Continuation(joined, tuple(held), starts, tuple(overlaps), tuple(gaps),
+                        availability)
 
 
 def _energy(ctx: ToolContext, run: StageRun, out: Joined, terms: list[str]) -> Joined:
