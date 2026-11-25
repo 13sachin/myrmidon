@@ -140,3 +140,27 @@ def test_an_unread_count_line_is_returned_as_written(tmp_path, count):
     read = gro.header(path)
     assert isinstance(read, gro.GroUnread)
     assert (read.path, read.row, bool(read.reason)) == (str(path), count, True)
+
+
+def test_displacing_changes_only_the_named_rows(tmp_path):
+    source = FIXTURES / "brd4_cut.gro"
+    out = tmp_path / "moved.gro"
+    made = gro.displaced(source, {1: (0.1, 0.0, 0.0), 12: (0.0, -0.2, 0.05)}, out)
+    given, rows = gro.read(source), source.read_text().splitlines()
+    written = out.read_text().splitlines()
+    unnamed = [i for i in range(17) if i not in (0, 11)]
+    assert [written[2 + i][:15] + written[2 + i][20:] for i in unnamed] == [
+        rows[2 + i][:15] + rows[2 + i][20:] for i in unnamed]
+    assert made.positions_nm[[0, 11]] == pytest.approx(
+        given.positions_nm[[0, 11]] + [[0.1, 0.0, 0.0], [0.0, -0.2, 0.05]], abs=1e-6)
+    assert (made.velocities_nm_ps, made.box_fields, list(made.resids), list(made.names)) == (
+        pytest.approx(given.velocities_nm_ps, abs=1e-6), given.box_fields,
+        list(given.resids), list(given.names))
+
+
+@pytest.mark.parametrize("serial", [0, 18])
+def test_a_displacement_naming_an_atom_outside_the_file_is_refused(tmp_path, serial):
+    out = tmp_path / "moved.gro"
+    with pytest.raises(gro.GroNotWritten) as refused:
+        gro.displaced(FIXTURES / "brd4_cut.gro", {serial: (0.1, 0.0, 0.0)}, out)
+    assert (refused.value.code, out.exists()) == (gro.NOT_WRITTEN, False)

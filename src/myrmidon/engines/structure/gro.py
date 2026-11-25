@@ -22,8 +22,8 @@ from __future__ import annotations
 import functools
 import math
 import warnings
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -202,6 +202,25 @@ def with_box(source: Path, box_from: Path, out: Path) -> Gro:
     if isinstance(box, GroUnread):
         raise GroNotWritten(UNREAD, f"{box.path}: {box.reason}")
     return _write(_universe(source).atoms, [part], box.box_fields, out, title(source))
+
+
+def displaced(source: Path, shifts: Mapping[int, tuple[float, float, float]],
+              out: Path) -> Gro:
+    """The atoms of `source` with the atom at each 1-based position of `shifts` (its serial
+    as MDAnalysis writes it) moved by its shift in nm; every other row, the velocities, the
+    box, names and residue numbers kept. A position outside the file is refused."""
+    part = _given(source)
+    outside = sorted(k for k in shifts if not 1 <= k <= part.n_atoms)
+    if outside:
+        raise GroNotWritten(NOT_WRITTEN, f"atoms {outside[:5]} are not within the "
+                                         f"{part.n_atoms} atoms of {source}")
+    moved = part.positions_nm.copy()
+    for serial, shift in shifts.items():
+        moved[serial - 1] += shift
+    universe = _universe(source)
+    universe.atoms.positions = moved * 10.0
+    return _write(universe.atoms, [replace(part, positions_nm=moved)], part.box_fields, out,
+                  title(source))
 
 
 def _given(path: Path) -> Gro:

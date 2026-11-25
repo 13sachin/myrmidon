@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure import gro
 
 
 class Snapshots(BaseModel):
@@ -52,27 +53,6 @@ def closest_to_target(values: list[float], target: float, tail_fraction: float =
     of a shorter one. The earliest such index on a tie."""
     start = int(len(values) * (1.0 - tail_fraction)) if len(values) >= 4 else 0
     return min(range(start, len(values)), key=lambda i: abs(values[i] - target))
-
-
-def displaced_structure(lines: list[str], anchor: int, mobile: int, target_nm: float,
-                        rigid_group: list[int]) -> list[str]:
-    """A .gro's lines with the mobile atom moved along the anchor->mobile axis to a target
-    distance; with a rigid group (serials, holding the mobile atom), every one of its atoms moved
-    by that same shift, so a displaced single point carries no strain inside the group."""
-    def xyz(line: str) -> list[float]:
-        return [float(line[20:28]), float(line[28:36]), float(line[36:44])]
-
-    a, b = xyz(lines[1 + anchor]), xyz(lines[1 + mobile])
-    vec = [b[k] - a[k] for k in range(3)]
-    length = sum(v * v for v in vec) ** 0.5
-    unit = [v / length for v in vec]
-    shift = [(a[k] + unit[k] * target_nm) - b[k] for k in range(3)]
-    out = list(lines)
-    for serial in rigid_group or [mobile]:
-        line = out[1 + serial]
-        moved = [c + s for c, s in zip(xyz(line), shift, strict=True)]
-        out[1 + serial] = line[:20] + "".join(f"{v:8.3f}" for v in moved) + line[44:]
-    return out
 
 
 def picked_frames(ctx, request) -> PickedFrames:
@@ -122,8 +102,11 @@ def displaced_structures(ctx, request) -> DisplacedStructures:
     off-equilibrium geometries."""
     from myrmidon.engines.inputs import resolve_in_ws
 
-    lines = resolve_in_ws(ctx, request.coords).read_text().splitlines()
-    n_atoms = int(lines[1].strip())
+    coords = resolve_in_ws(ctx, request.coords)
+    source = gro.read(coords)
+    if isinstance(source, gro.GroUnread):
+        return DisplacedStructures(ok=False, summary=f"{request.coords}: {source.reason}")
+    n_atoms = source.n_atoms
     if len(request.pair) != 2 or not all(1 <= s <= n_atoms for s in request.pair):
         return DisplacedStructures(ok=False, summary=f"pair {request.pair} outside 1..{n_atoms}")
     anchor, mobile = request.pair
@@ -138,20 +121,22 @@ def displaced_structures(ctx, request) -> DisplacedStructures:
     if outside:
         return DisplacedStructures(ok=False, summary="rigid_group serials outside "
                                    f"1..{n_atoms}: {outside[:5]}")
-
-    def at(serial: int) -> list[float]:
-        line = lines[1 + serial]
-        return [float(line[20:28]), float(line[28:36]), float(line[36:44])]
-
-    original = sum((x - y) ** 2 for x, y in zip(at(anchor), at(mobile), strict=True)) ** 0.5
+    a, b = source.positions_nm[anchor - 1], source.positions_nm[mobile - 1]
+    original = float(np.linalg.norm(b - a))
     if original < 1e-6:
         return DisplacedStructures(ok=False, summary="pair atoms coincide")
     stage = ctx.workspace.stage(request.output_stage)
     windows, artifacts = [], []
     for target in request.targets_a:
         out = stage / f"disp_{target:g}A.gro"
-        out.write_text("\n".join(displaced_structure(lines, anchor, mobile, target / 10.0, group))
-                       + "\n")
+        # the mobile atom moved along the anchor->mobile axis to the target distance; a
+        # rigid group (serials holding the mobile atom) moved by that same shift, so a
+        # displaced single point carries no strain inside the group
+        shift = tuple(float(v) for v in a + (b - a) / original * (target / 10.0) - b)
+        try:
+            gro.displaced(coords, {serial: shift for serial in group or [mobile]}, out)
+        except gro.GroNotWritten as exc:
+            return DisplacedStructures(ok=False, summary=f"{exc.code}: {exc}")
         windows.append({"label": f"{request.pair_label}@{target:g}A", "target_a": target,
                         "coords": ctx.workspace.relpath(out)})
         artifacts.append(ArtifactRef.from_path(out, "structure", root=ctx.workspace.root))

@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 
-from myrmidon.analysis.snapshots import closest_to_target, displaced_structure, evenly_spaced
+from myrmidon.analysis.snapshots import closest_to_target, displaced_structures, evenly_spaced
+from myrmidon.engines.structure import gro
 
 # (frames in the trajectory, frames asked, the indices picked)
 SPACED = [(10, 3, [0, 4, 9]), (5, 1, [0]), (2, 5, [0, 1]), (0, 3, [])]
@@ -28,6 +31,11 @@ def _gro(*xyz):
     return ["two atoms", f"{len(xyz):5d}", *atoms, "   3.00000   3.00000   3.00000"]
 
 
-def test_a_displaced_atom_stands_at_the_target_distance_on_its_axis():
-    moved = displaced_structure(_gro((0.0, 0.0, 0.0), (0.1, 0.0, 0.0)), 1, 2, 0.25, [])
-    assert float(moved[3][20:28]) == pytest.approx(0.25)
+def test_a_displaced_atom_stands_at_the_target_distance_on_its_axis(ws_ctx):
+    coords = ws_ctx.workspace.root / "pair.gro"
+    coords.write_text("\n".join(_gro((0.0, 0.0, 0.0), (0.1, 0.0, 0.0))) + "\n")
+    made = displaced_structures(ws_ctx, SimpleNamespace(
+        coords="pair.gro", pair=[1, 2], rigid_group=[], targets_a=[2.5], pair_label="C1-C2",
+        output_stage="disp"))
+    moved = gro.read(ws_ctx.workspace.root / made.windows[0]["coords"])
+    assert moved.positions_nm[1][0] == pytest.approx(0.25)
