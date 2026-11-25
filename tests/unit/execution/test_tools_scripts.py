@@ -532,3 +532,26 @@ def test_a_script_handed_the_study_keeps_the_import_path_it_was_given(tmp_path):
 
     env = _study_env(tmp_path / "study", tmp_path / "mpl", "/lib/x")
     assert env["PYTHONPATH"] == f"{sdk_root()}:/lib/x"
+
+
+def test_cross_study_script_inputs_hash_authorized_siblings_only(ws_ctx):
+    """A study of the project beside this one is handed by name, its run's files hashed as
+    the call's inputs; a name that is no such study refuses the call."""
+    from types import SimpleNamespace
+
+    from tests.conftest import planted_segments
+
+    from myrmidon.core.workspace import Workspace
+
+    ws = ws_ctx.workspace
+    neighbour = Workspace.create(ws.root.parent / "neighbour", "neighbour", origin=ws.origin)
+    planted_segments(SimpleNamespace(workspace=neighbour), "md",
+                     [{"trajectory": ("md/md.xtc", "frames")}])
+    ws_ctx.process.answer("script", writes={})
+    ran = REGISTRY.call("script_run", ws_ctx, {"code": "import myrmidon_study\n",
+                                               "studies": ["neighbour"], "walltime_min": 2})
+    refused = REGISTRY.call("script_run", ws_ctx, {"code": "print(1)\n",
+                                                   "studies": ["elsewhere"], "walltime_min": 2})
+    inputs = ws.ledger.get(ran.provenance_id).inputs
+    assert ([a.path for a in inputs if a.role == "study:neighbour"], refused.error.code) == (
+        [str(neighbour.root / "md/md.xtc")], "SCRIPT_STUDY_UNKNOWN")

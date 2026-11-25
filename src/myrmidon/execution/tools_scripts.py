@@ -34,9 +34,9 @@ from myrmidon.analysis.study import CONTEXT, write_study_context
 from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
-from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
+from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.core.workspace import STATE_DIRNAME
+from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.access import allowlist, script_writes, sdk_root, software_reads
@@ -124,6 +124,9 @@ class ScriptRunParams(BaseModel):
         "workspace is allowed but flagged",
     )
     stage: str = Field(default="scripts", description="workspace stage for logs/outputs")
+    studies: list[str] = Field(default_factory=list, description="other studies of the "
+                               "project, by directory name, a study script reads beside this "
+                               "one (s.studies()); each run's files hashed as inputs")
     env: dict[str, str] = Field(default_factory=dict)
     ntasks: int = Field(
         default=1, ge=1,
@@ -208,6 +211,22 @@ def _resolve(ctx: ToolContext, path: str, operation: Operation = "read") -> Path
     ``operation`` (``core/access.py``)."""
     return authorize(SessionPolicy.of(ctx), ctx.workspace.root / Path(path).expanduser(),
                      operation, named=path)
+
+
+def _siblings(ctx: ToolContext, names: list[str]) -> dict[str, Path]:
+    """Each study named, as another study of this one's project beside it
+    (core/workspace.py::sibling_file); a name that resolves to none refuses the call."""
+    ws = ctx.workspace
+    found = {}
+    for name in names:
+        held = sibling_file(ws.root, ws.origin, Path(name) / META_FILENAME)
+        if held is None:
+            raise Refused([Precondition(
+                id="SCRIPT_STUDY_UNKNOWN", message=f"{name} is no other study of this "
+                "study's project beside it", suggestion="name a study directory beside this "
+                "one, made from the same project", needs=["studies"])])
+        found[name] = held.parent
+    return found
 
 
 def _resolve_input(ctx: ToolContext, path: str, cwd: str | None) -> Path:
@@ -470,13 +489,14 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         script = _resolve(ctx, params.script, "execute")
     interp = sys.executable if params.code else script_interpreter(params, script)
     # a Python program that imports the study's SDK is handed the study; any other, nothing
-    reads_study = interp == sys.executable and SDK_MODULE in (
-        params.code or script.read_text(errors="replace"))
+    siblings = _siblings(ctx, params.studies)
+    reads_study = interp == sys.executable and (bool(siblings) or SDK_MODULE in (
+        params.code or script.read_text(errors="replace")))
     # every file the study context names is an input, hashed before the run; what the
     # harness writes for the script, in a directory of the call's own, is its output too
     study = stage / f".study-{token}"
-    handed = (write_study_context(ctx, study, sdk_root() / SDK_MODULE / "__init__.py")
-              if reads_study else [])
+    handed = (write_study_context(ctx, study, sdk_root() / SDK_MODULE / "__init__.py",
+                                  siblings) if reads_study else [])
     wrote = [a for a in handed if (ws.root / a.path).resolve().is_relative_to(study.resolve())]
     if params.code:  # the program the call was given, kept as the file it ran
         wrote.insert(0, ArtifactRef.from_path(script, "script", root=ws.root))

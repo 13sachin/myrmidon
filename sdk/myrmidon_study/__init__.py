@@ -272,6 +272,35 @@ class StudyView:
         ``segments``, whether the run's segments ran on one system."""
         return dict(self._stage(stage).get("coverage", {}))
 
+    def studies(self) -> dict[str, dict]:
+        """The other studies of the project the call named (``studies``): each its root and,
+        per stage, its latest run and the files that run left, by role."""
+        return dict(self.context.get("studies", {}))
+
+    def runs(self) -> list[str]:
+        """Every run of the study's stages (``<stage>@<event>``), oldest first."""
+        return list(self.context.get("runs", []))
+
+    def measurements(self) -> list[dict]:
+        """The measurements the study records: each its event, stage, quantity and how it
+        was taken (``context``)."""
+        return list(self.context.get("measurements", []))
+
+    def compare(self, runs: list[str] | None = None,
+                measurements: list[str] | None = None) -> dict:
+        """What differs between two runs (``<stage>@<event>``) or two measurements (their
+        events), by definition, system and protocol, and coverage, and whether a difference
+        of their numbers is offered (``numeric_delta_eligible``; ``reason_code`` why not), as
+        the harness compared them before the run."""
+        pair = runs or measurements or []
+        if len(pair) != 2:
+            raise StudyError("compare takes two runs or two measurements")
+        held = self.context.get("comparisons", {})
+        for key in (f"{pair[0]}|{pair[1]}", f"{pair[1]}|{pair[0]}"):
+            if key in held:
+                return dict(held[key])
+        raise _known("comparison", f"{pair[0]}|{pair[1]}", held)
+
     def _joined(self, stage: str, extracted: dict, series: list[str]) -> None:
         """Refuse series the harness kept segment by segment: their times do not join."""
         apart = [s for s in series if f"{s}:values" not in extracted

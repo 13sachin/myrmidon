@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from myrmidon.analysis.comparison import compare_measured, compare_runs
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
 from myrmidon.analysis.segments import continued
 from myrmidon.analysis.selection import (
@@ -33,6 +34,7 @@ from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files, study_choices
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.manifest import ResolvedSelection, read_manifest
+from myrmidon.core.observable import MeasurementContext
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
@@ -222,11 +224,62 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
     return out, coverage
 
 
-def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[ArtifactRef]:
+def _comparisons(ctx: ToolContext) -> tuple[list[dict], dict[str, dict]]:
+    """The measurements the ledger records (each its event, stage, quantity and context),
+    and the comparison of each two of one quantity and of each two runs of one stage, keyed
+    ``<first>|<second>``."""
+    from itertools import combinations
+
+    ws = ctx.workspace
+    recorded = [(ev.event_id, ev.measured) for ev in ws.ledger.events() if ev.ok and ev.measured]
+    measurements = [{"event": e, "stage": m.get("stage", ""),
+                     "measured": m.get("deliverable") or m.get("property", ""),
+                     "context": MeasurementContext.of_measured(m).model_dump(mode="json")}
+                    for e, m in recorded]
+    out: dict[str, dict] = {}
+    for (ea, a), (eb, b) in combinations(recorded, 2):
+        if (a.get("deliverable") or a.get("property")) == (b.get("deliverable")
+                                                         or b.get("property")):
+            out[f"{ea}|{eb}"] = compare_measured(a, b).model_dump(mode="json")
+    runs = StageRun.all(ws)
+    for first, second in combinations(runs, 2):
+        if first.stage == second.stage:
+            out[f"{first.run_id}|{second.run_id}"] = compare_runs(
+                ctx, [first.run_id, second.run_id]).model_dump(mode="json")
+    return measurements, out
+
+
+def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
+    """Each other study a script compares against, by name: each stage's latest run and the
+    files it left, every one of them hashed as an input of the call."""
+    from myrmidon.core.workspace import Workspace
+
+    held: dict[str, dict] = {}
+    refs: list[ArtifactRef] = []
+    for name, root in studies.items():
+        other = Workspace.open(root)
+        latest = {r.stage: r for r in StageRun.all(other)}
+        stages = {}
+        for stage, run in latest.items():
+            files: dict[str, list[str]] = {}
+            for segment in run.segments:
+                for artifact in segment.outputs:
+                    path = root / artifact.path
+                    if path.is_file() and str(path) not in files.get(artifact.role, []):
+                        files.setdefault(artifact.role, []).append(str(path))
+                        refs.append(_ref(ctx.workspace.root, path, f"study:{name}"))
+            stages[stage] = {"run_id": run.run_id, "files": files}
+        held[name] = {"root": str(root), "stages": stages}
+    return held, refs
+
+
+def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
+                        studies: dict[str, Path] | None = None) -> list[ArtifactRef]:
     """The study as a script in ``cwd`` reads it: the context file and the series extracted
     for it written there (data only: the script imports the SDK where it is installed), and
     the ArtifactRef of every file the context names and of ``sdk``, the SDK's source the
-    script imports, for the call to hash as its inputs before the run. The files written in
+    script imports, for the call to hash as its inputs before the run; ``studies``, other
+    studies of the project by name, with each stage's latest run and its files. The files written in
     ``cwd`` are the call's own outputs too."""
     ws = ctx.workspace
     root = ws.root
@@ -288,6 +341,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[Artifact
         "mandate": mandate.digest if mandate is not None else "",
         "stages": stages, "selections": selections, "selections_manifest": resolved_in,
         "run_selections": run_selections, "residues": residues,
+        "runs": [r.run_id for r in StageRun.all(ws)],
         "decisions": _decisions(ws, mandate), "settings": settings,
     }
     mandate_file = root / "mandate.yaml"
@@ -295,6 +349,9 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[Artifact
                *([_ref(root, mandate_file, "mandate")] if mandate_file.is_file() else [])]
     # what the script was handed, as its call hashes it: what a measurement or a figure
     # it records may cite
+    context["measurements"], context["comparisons"] = _comparisons(ctx)
+    context["studies"], others = _siblings(ctx, studies or {})
+    handed += others
     context["handed"] = {a.path: a.sha256 for a in handed}
     (cwd / CONTEXT).write_text(json.dumps(context, indent=1))
     handed.append(_ref(root, cwd / CONTEXT, "study_context"))
