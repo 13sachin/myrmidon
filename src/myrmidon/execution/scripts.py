@@ -293,7 +293,7 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     if state == JobState.COMPLETED:
         code, hint = "SCRIPT_OUTPUTS_MISSING", (
             collected.hint or "set outputs and results to the paths the script writes, "
-            "relative to cwd or the study root")
+            "relative to cwd (by default the call's own run directory)")
     elif state == JobState.TIMEOUT or collected.timed_out:
         code, hint = "RUN_WALLTIME_REACHED", collected.hint or "raise walltime_min"
     elif state == JobState.CANCELLED:

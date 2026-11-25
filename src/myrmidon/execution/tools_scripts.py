@@ -123,8 +123,8 @@ class ScriptRunParams(BaseModel):
     )
     cwd: str | None = Field(
         default=None,
-        description="working directory (default: the workspace stage); outside the "
-        "workspace is allowed but flagged",
+        description="working directory (default: the call's own run directory in its "
+        "stage); outside the workspace is allowed but flagged",
     )
     stage: str = Field(default="scripts", description="workspace stage for logs/outputs")
     studies: list[str] = Field(default_factory=list, description="other studies of the "
