@@ -124,12 +124,14 @@ def rebox_source(tmp_path):
 
 
 def test_reboxing_keeps_the_solute_coordinates(rebox_source):
+    from myrmidon.engines.gromacs import gro as coordinates
     from myrmidon.engines.gromacs.build import rebox_solute
-    from myrmidon.engines.gromacs.complex import read_gro
 
     gro, top, manifest, target = rebox_source
     made, _, _ = rebox_solute(gro, top, manifest, target)
-    assert read_gro(made)[1] == read_gro(gro)[1][:2]
+    kept, source = coordinates.read(made), coordinates.read(gro)
+    assert (list(kept.resids), list(kept.names), kept.positions_nm.tolist()) == (
+        list(source.resids[:2]), list(source.names[:2]), source.positions_nm[:2].tolist())
 
 
 def test_reboxing_records_each_original_counterion_population(rebox_source):

@@ -23,9 +23,10 @@ from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import manifest_location, system_manifest
+from myrmidon.engines.gromacs import gro as coordinates
 from myrmidon.engines.gromacs import system
 from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topology
-from myrmidon.engines.gromacs.complex import Component, Refusal, assemble, gro_line, read_gro
+from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, parse_itp_atoms
 from myrmidon.engines.gromacs.prep import (
@@ -181,8 +182,10 @@ def gmx_error(proc) -> str:
 def rebox_solute(structure: Path, topology: Path, manifest: Manifest, target: Path
                  ) -> tuple[Path, Path, dict[str, tuple[int, int]]]:
     """Extract the manifest's solute without moving atoms and retain every ion population."""
-    title, atoms, box = read_gro(structure)
-    if manifest.status != "resolved" or manifest.n_atoms != len(atoms):
+    source = coordinates.read(structure)
+    if isinstance(source, coordinates.GroUnread):
+        raise ValueError(f"{source.path}: {source.reason}")
+    if manifest.status != "resolved" or manifest.n_atoms != source.n_atoms:
         raise ValueError("reboxing needs a resolved manifest matching the source structure")
     kept = [c for c in manifest.components if c.kind not in ("solvent", "ions")]
     if not kept:
@@ -195,11 +198,8 @@ def rebox_solute(structure: Path, topology: Path, manifest: Manifest, target: Pa
             if c.charge is None or not c.charge or abs(c.charge - round(c.charge)) > 1e-3:
                 raise ValueError(f"the charge of ion {c.molecule} is unresolved")
             ions[c.molecule] = (ions.get(c.molecule, (0, 0))[0] + c.copies, round(c.charge))
-    selected = [atoms[i - 1] for c in kept for i in range(c.start, c.end + 1)]
     gro = target / "solute.gro"
-    gro.write_text(title + "\n" + str(len(selected)) + "\n" + "\n".join(
-        gro_line(line, int(line[:5]), i) for i, line in enumerate(selected, 1))
-        + "\n" + box + "\n")
+    coordinates.subset(structure, [(c.start, c.end) for c in kept], gro)
     remove = {c.molecule for c in manifest.components if c.kind in ("solvent", "ions")}
     lines, section = [], ""
     for line in topology.read_text().splitlines():
@@ -394,10 +394,10 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if proc.returncode != 0 or not boxed.exists():
             return stop("editconf", gmx_error(proc), proc, code="GMX_EDITCONF_FAILED")
         if replacement is not None:
-            title, atoms, _ = read_gro(gro)
-            box = read_gro(boxed)[2]
-            boxed.write_text(title + "\n" + str(len(atoms)) + "\n"
-                             + "\n".join(atoms) + "\n" + box + "\n")
+            try:
+                coordinates.with_box(gro, boxed, boxed)
+            except coordinates.GroNotWritten as exc:  # No data lost: the reason stops the build
+                return stop("editconf", str(exc), code=exc.code)
         gro = boxed
         written.append((gro, "structure"))
         done.append("editconf")

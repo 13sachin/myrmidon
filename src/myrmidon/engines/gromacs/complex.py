@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.gromacs import gro
 from myrmidon.engines.gromacs.itp import (
     expanded_topology,
     itp_rows,
@@ -90,6 +91,11 @@ class Refusal:
             "forcefield.itp for these component parameters.",
             "READER_DATA_UNREAD": "Correct the file, section and rows named by the "
             "reader before retrying assembly with complete component data.",
+            gro.UNREAD: "Correct the coordinate file named before retrying assembly.",
+            gro.PRECISION_NOT_KEPT: "Give coordinates written at three decimals, as GROMACS "
+            "writes a .gro by default.",
+            gro.NOT_WRITTEN: "The combined coordinates did not read back as the parts given "
+            "and were removed; the same inputs fail the same way.",
         }
         self.findings = [f.model_copy(update={"suggestion": hints[f.id]})
                          if not f.suggestion and f.id in hints else f for f in self.findings]
@@ -145,19 +151,8 @@ def place_components(top: str, types_itp: str | None,
     return "\n".join(lines) + "\n"
 
 
-def gro_line(line: str, resnr: int, atomnr: int) -> str:
-    return f"{resnr % 100000:5d}{line[5:15]}{atomnr % 100000:5d}{line[20:]}"
-
-
 def itp_block(fid: str, message: str, needs: list[str] | None = None) -> Finding:
     return Precondition(id=fid, message=message, needs=needs)
-
-
-def read_gro(path: Path) -> tuple[str, list[str], str]:
-    """(title, atom lines, box line) of a .gro file."""
-    lines = path.read_text().splitlines()
-    n = int(lines[1].strip())
-    return lines[0], lines[2:2 + n], lines[2 + n]
 
 
 def defaults_of(text: str) -> list[str] | None:
@@ -258,8 +253,12 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 f"{sibling.name} states [ defaults ] {' '.join(own[:5])}, and the force field "
                 f"{' '.join(ff_defaults[:5])}: {molecule} was parametrised for another "
                 "combination rule or 1-4 scaling, and one topology has one", [c.label])])
-        _, lines, _ = read_gro(c.structure)
-        gro_names = [ln[10:15].strip() for ln in lines]
+        coordinates = gro.read(c.structure)
+        if isinstance(coordinates, gro.GroUnread):
+            return Refusal(f"{c.label}'s coordinates are unread", [itp_block(
+                "READER_DATA_UNREAD", f"{c.structure.name} ({c.label}): {coordinates.reason}",
+                [c.label])])
+        gro_names = list(coordinates.names)
         itp_names = [a["name"] for a in itp_atoms]
         if gro_names != itp_names:
             pairs = enumerate(zip(gro_names, itp_names, strict=False))
@@ -291,10 +290,10 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
             if c.restraints.resolve() != (stage / posre).resolve():
                 shutil.copy(c.restraints, stage / posre)
         blocks.append((molecule, f"{molecule}.itp", posre, define))
-        placed.append(Placed(molecule, len(lines), len(restrained),
+        placed.append(Placed(molecule, coordinates.n_atoms, len(restrained),
                              define if restrained else None,
                              own is not None and ff_defaults is not None))
-        coords.append((molecule, lines))
+        coords.append((molecule, c.structure))
 
     types_itp = None
     if type_rows:
@@ -311,20 +310,15 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     top = stage / f"{prefix}.top"
     top.write_text(text)
 
-    if host_gro is not None:
-        title, rows, box = read_gro(host_gro)
-    else:
-        title, rows, box = "", [], read_gro(components[0].structure)[2]
-    host_atoms = len(rows)
-    merged = list(rows)
-    resnr = int(rows[-1][:5]) if rows else 0
-    for _, lines in coords:
-        resnr += 1
-        merged += [gro_line(ln, resnr, len(merged) + i + 1) for i, ln in enumerate(lines)]
-    gro = stage / f"{prefix}.gro"
+    out = stage / f"{prefix}.gro"
+    title = gro.title(host_gro).strip() if host_gro is not None else ""
     names = " + ".join(m for m, _ in coords)
-    gro.write_text("\n".join([f"{title.strip()} + {names}".strip(" +"), f"{len(merged):5d}",
-                              *merged, box]) + "\n")
+    try:
+        made = gro.combine(host_gro, [path for _, path in coords], out,
+                           f"{title} + {names}".strip(" +"))
+    except gro.GroNotWritten as exc:  # No data lost: the reason is the refusal's finding
+        return Refusal("the coordinates were not combined", [itp_block(exc.code, str(exc))])
+    host_atoms = made.n_atoms - sum(p.atoms for p in placed)
 
     written, unresolved = expanded_topology(top, search)
     written_read = parse_itp_atoms(written)
@@ -339,4 +333,4 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 for path in (molecule, restraints) if path]
     if types_itp:
         includes.append(stage / types_itp)
-    return Assembly(gro, top, placed, host_atoms, len(merged), net, unresolved, includes)
+    return Assembly(out, top, placed, host_atoms, made.n_atoms, net, unresolved, includes)

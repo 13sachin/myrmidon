@@ -1,9 +1,13 @@
-"""A GROMACS coordinate file (.gro) as MDAnalysis reads it.
+"""A GROMACS coordinate file (.gro) as MDAnalysis reads and writes it.
 
 MDAnalysis owns the format: atom identities, positions, velocities and residue numbers
 continued past the five-digit column. This module adds the two things a caller needs that
 MDAnalysis does not state: the box line as written (three or nine numbers, before any
 conversion to lengths and angles) and the coordinate precision of the file.
+
+A file is written by MDAnalysis's GRO writer at three decimals, with atom serials numbered
+from 1; an input of another precision is refused, not rounded. Each writer reads its file
+back and refuses, deleting it, when the atoms it holds are not the ones it was given.
 
 MDAnalysis reads a file whole or not at all: a malformed row, a box line that is neither
 three nor nine numbers, a file of no atoms or with fewer rows than its count is unread here
@@ -15,6 +19,7 @@ from __future__ import annotations
 
 import functools
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,3 +97,135 @@ def _decimals(row: str) -> int:
     20 of an atom row, less 5 (an %8.3f field puts them 8 apart)."""
     first = row.index(".", 20)
     return row.index(".", first + 1) - first - 5
+
+
+#: a writer's refusals; each names its reason
+UNREAD, PRECISION_NOT_KEPT, NOT_WRITTEN = (
+    "GRO_UNREAD", "GRO_PRECISION_NOT_KEPT", "GRO_NOT_WRITTEN")
+
+
+class GroNotWritten(ValueError):
+    """A writer refused: `code` is one of UNREAD, PRECISION_NOT_KEPT, NOT_WRITTEN."""
+
+    def __init__(self, code: str, reason: str):
+        super().__init__(reason)
+        self.code = code
+
+
+def combine(host: Path | None, components: Sequence[Path], out: Path, title: str) -> Gro:
+    """The host's atoms, then each component's in order, in one file. The host keeps its
+    residue numbers; each component takes the next number after the last before it. The box
+    is the host's (the first component's when there is no host); velocities are kept when
+    every part has them, otherwise none are written."""
+    paths = ([host] if host is not None else []) + list(components)
+    parts = [_given(path) for path in paths]
+    universes = [_universe(path) for path in paths]
+    last = int(parts[0].resids[-1]) if host is not None and parts[0].n_atoms else 0
+    for universe in universes[1 if host is not None else 0:]:
+        last += 1
+        universe.residues.resids = last
+    import MDAnalysis as mda
+
+    merged = mda.Merge(*[u.atoms for u in universes])
+    return _write(merged.atoms, parts, parts[0].box_fields, out, title)
+
+
+def subset(source: Path, spans: Sequence[tuple[int, int]], out: Path) -> Gro:
+    """The atoms of `source` in 1-based inclusive spans, in span order: residue numbers,
+    positions, velocities and the box kept, nothing moved."""
+    part = _given(source)
+    universe = _universe(source)
+    picked = [i - 1 for first, last in spans for i in range(first, last + 1)]
+    if not picked or min(picked) < 0 or max(picked) >= part.n_atoms:
+        raise GroNotWritten(NOT_WRITTEN, f"spans {list(spans)} are not within the "
+                                         f"{part.n_atoms} atoms of {source}")
+    kept = universe.atoms[picked]
+    return _write(kept, [_sliced(part, picked)], part.box_fields, out, title(source))
+
+
+def with_box(source: Path, box_from: Path, out: Path) -> Gro:
+    """The atoms of `source` in the box of `box_from`."""
+    part = _given(source)
+    box = read(box_from)
+    if isinstance(box, GroUnread):
+        raise GroNotWritten(UNREAD, f"{box.path}: {box.reason}")
+    return _write(_universe(source).atoms, [part], box.box_fields, out, title(source))
+
+
+def _given(path: Path) -> Gro:
+    part = read(path)
+    if isinstance(part, GroUnread):
+        raise GroNotWritten(UNREAD, f"{part.path}: {part.reason}")
+    if part.decimals != 3:
+        raise GroNotWritten(PRECISION_NOT_KEPT, f"{path} has {part.decimals} coordinate "
+                            "decimals; a .gro is written at 3 and nothing is rounded silently")
+    return part
+
+
+def _universe(path: Path):
+    import MDAnalysis as mda
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return mda.Universe(str(path), format="GRO", topology_format="GRO")
+
+
+def title(path: Path) -> str:
+    """The first line of the file, as written."""
+    with Path(path).open(errors="replace") as fh:
+        return fh.readline().rstrip("\r\n")
+
+
+def _sliced(part: Gro, picked: list[int]) -> Gro:
+    v = part.velocities_nm_ps
+    return Gro(len(picked), part.resids[picked], part.resnames[picked], part.names[picked],
+               part.positions_nm[picked], None if v is None else v[picked],
+               part.box_fields, part.decimals)
+
+
+def _write(atoms, parts: list[Gro], box_fields: tuple[float, ...], out: Path,
+           title: str) -> Gro:
+    """MDAnalysis writes `atoms`; the title line is then set, and the file read back."""
+    from MDAnalysis.lib.mdamath import triclinic_box
+
+    moving = all(p.velocities_nm_ps is not None for p in parts)
+    ts = atoms.universe.trajectory.ts
+    if moving:
+        ts.has_velocities = True
+        atoms.velocities = np.vstack([p.velocities_nm_ps for p in parts]) * 10.0
+    elif ts.has_velocities:
+        ts.has_velocities = False
+    f = list(box_fields) + [0.0] * (9 - len(box_fields))
+    atoms.universe.dimensions = triclinic_box(
+        np.array([f[0], f[3], f[4]]) * 10, np.array([f[5], f[1], f[6]]) * 10,
+        np.array([f[7], f[8], f[2]]) * 10)
+    out = Path(out)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        atoms.write(str(out))
+    lines = out.read_text().splitlines(keepends=True)
+    out.write_text(title.replace("\n", " ") + "\n" + "".join(lines[1:]))
+    written = read(out)
+    wrong = _differs(written, parts, f)
+    if wrong:
+        out.unlink(missing_ok=True)
+        raise GroNotWritten(NOT_WRITTEN, f"{out} read back {wrong}")
+    return written
+
+
+def _differs(written: Gro | GroUnread, parts: list[Gro], box: list[float]) -> str:
+    if isinstance(written, GroUnread):
+        return f"unread: {written.reason}"
+    if written.n_atoms != sum(p.n_atoms for p in parts):
+        return f"{written.n_atoms} atoms, not {sum(p.n_atoms for p in parts)}"
+    if not np.allclose(written.positions_nm, np.vstack([p.positions_nm for p in parts]),
+                       atol=5e-4):
+        return "positions other than the parts'"
+    given = [p.velocities_nm_ps for p in parts]
+    if all(v is not None for v in given) and (written.velocities_nm_ps is None or not np.allclose(
+            written.velocities_nm_ps, np.vstack(given), atol=5e-5)):
+        return "velocities other than the parts'"
+    got = list(written.box_fields) + [0.0] * (9 - len(written.box_fields))
+    if not np.allclose(got, box, atol=1e-5):
+        return f"box {written.box_fields}, not {tuple(box)}"
+    return ""
