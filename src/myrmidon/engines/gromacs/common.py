@@ -8,9 +8,9 @@ from pathlib import Path
 from myrmidon.core.artifacts import fresh_path
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines import process
-from myrmidon.engines.gromacs import gro
 from myrmidon.engines.process import Completed
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure import gro
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail  # noqa: F401  (engines import it from here)
 

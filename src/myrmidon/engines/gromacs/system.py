@@ -21,6 +21,7 @@ from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, itp_rows, molecule_layout
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure import gro
 from myrmidon.knowledge.catalog import SystemFact
 from myrmidon.knowledge.chemistry import water_names
 
@@ -52,11 +53,11 @@ def forcefield(top: Path) -> SystemFact | None:
 
 def starting_state(structure: Path) -> list[SystemFact]:
     """Whether a run starting from `structure` continues a previous one: a .gro whose atom
-    lines carry velocities continues it (continuation, no new velocities); one without
-    starts from rest and draws velocities at the run's temperature."""
-    lines = structure.read_text(errors="replace").splitlines()
-    moving = (structure.suffix.lower() == ".gro" and len(lines) > 2
-              and len(lines[2].rstrip()) >= 68)
+    rows carry velocities continues it (continuation, no new velocities); one without, one
+    that does not read, or a file that is not a .gro starts from rest and draws velocities
+    at the run's temperature."""
+    read = gro.read(structure) if structure.suffix.lower() == ".gro" else None
+    moving = isinstance(read, gro.Gro) and read.velocities_nm_ps is not None
     common = {"rule": "starting_state:" + ("velocities" if moving else "at_rest"),
               "read": [str(structure)], "sha256": _hash(structure)}
     return [SystemFact(key="continuation", value="yes" if moving else "no", **common),
@@ -250,18 +251,11 @@ def qm_group(ndx: Path, name: str | None = None) -> Reading[SystemFact | None]:
 def atom_count(structure: Path) -> Reading[SystemFact | None]:
     """The atom count declared on the second GRO line, with unread evidence."""
     result = Reading(None)
-    row = ""
-    try:
-        with structure.open() as fh:
-            fh.readline()
-            row = fh.readline().rstrip("\r\n")
-            count = int(row)
-            if count < 0:
-                raise ValueError("negative atom count")
-    except (OSError, ValueError) as exc:
-        result.skip("GRO atom count", row, str(exc), file=str(structure))
+    read = gro.header(structure)
+    if isinstance(read, gro.GroUnread):
+        result.skip("GRO atom count", read.row, read.reason, file=str(structure))
         return result
-    result.value = SystemFact(key="atoms", value=str(count), rule="atoms",
+    result.value = SystemFact(key="atoms", value=str(read.declared_atoms), rule="atoms",
                               read=[str(structure)], sha256=_hash(structure))
     return result
 
@@ -272,23 +266,17 @@ def box_geometry(structure: Path) -> Reading[BoxGeometry]:
     Source: https://manual.gromacs.org/current/reference-manual/file-formats.html#gro
     """
     result = Reading(BoxGeometry())
-    row = ""
-    try:
-        lines = structure.read_text().splitlines()
-        row = lines[1]
-        count = int(row)
-        if count < 0:
-            raise ValueError("negative atom count")
-        row = lines[count + 2] if len(lines) > count + 2 else ""
-        fields = [float(v) for v in row.split()]
-        if len(fields) not in (3, 9) or not all(map(math.isfinite, fields)):
-            raise ValueError("box requires three or nine finite values")
-        if any(v <= 0 for v in fields[:3]):
-            raise ValueError("box diagonal must be positive")
-    except (OSError, ValueError, IndexError) as exc:
-        result.skip("GRO box", row, str(exc), file=str(structure))
+    read = gro.header(structure)
+    if isinstance(read, gro.GroUnread):
+        result.skip("GRO box", read.row, read.reason, file=str(structure))
         return result
-    values = fields + [0.0] * (9 - len(fields))
+    fields = read.box_fields
+    reason = ("box requires three or nine finite values" if fields is None else
+              "box diagonal must be positive" if any(v <= 0 for v in fields[:3]) else "")
+    if reason:
+        result.skip("GRO box", read.box_row, reason, file=str(structure))
+        return result
+    values = list(fields) + [0.0] * (9 - len(fields))
     vectors = [(values[0], values[3], values[4]), (values[5], values[1], values[6]),
                (values[7], values[8], values[2])]
     lengths = [math.hypot(*row) for row in vectors]

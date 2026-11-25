@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure import gro
 from myrmidon.errors import MyrmidonError
 from myrmidon.knowledge.chemistry import water_names
 
@@ -956,23 +957,19 @@ def atom_count(path) -> Reading[int | None]:
     from pathlib import Path
 
     path = Path(path)
+    if path.suffix.lower() == ".gro":
+        reading = Reading(None)
+        read = gro.header(path)
+        if isinstance(read, gro.GroUnread):
+            reading.skip("GRO atom count", read.row, read.reason, file=str(path))
+        else:
+            reading.value = read.declared_atoms
+        return reading
     try:
         text = path.read_text(errors="replace")
     except OSError as exc:
         reading = Reading(None)
         reading.skip("structure", str(path), str(exc), file=str(path))
-        return reading
-    if path.suffix.lower() == ".gro":
-        reading = Reading(None)
-        lines = text.splitlines()
-        row = lines[1] if len(lines) > 1 else ""
-        try:
-            count = int(row)
-            if count < 0:
-                raise ValueError("negative count")
-            reading.value = count
-        except ValueError:
-            reading.skip("GRO atom count", row, "expected nonnegative integer", file=str(path))
         return reading
     if path.suffix.lower() in (".pdb", ".ent"):
         read = parse_pdb_atoms(text)

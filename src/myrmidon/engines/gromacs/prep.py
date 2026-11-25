@@ -12,9 +12,9 @@ from pathlib import Path
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
-from myrmidon.engines.gromacs.gro import GroUnread
-from myrmidon.engines.gromacs.gro import read as read_coordinates
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure.gro import GroUnread, header
+from myrmidon.engines.structure.gro import read as read_coordinates
 from myrmidon.engines.structure.prepare import PdbAtom
 from myrmidon.knowledge.chemistry import water_names
 
@@ -50,22 +50,19 @@ def water_density(structure: Path) -> Reading[tuple[int, str, float | None]]:
     read = Reading((0, "", None))
     try:
         count, name = count_solvent_residues(structure)
-        lines = structure.read_text().splitlines()
     except OSError as exc:
         read.skip("structure", str(structure), str(exc))
         return read
     read.value = count, name, None
-    row = lines[-1] if lines else ""
-    try:
-        box = [float(x) for x in row.split()]
-        if len(box) not in (3, 9) or not all(map(math.isfinite, box)):
-            raise ValueError("box requires three or nine fields")
-    except ValueError:
+    found = header(structure)
+    if isinstance(found, GroUnread) or found.box_fields is None:
+        row = found.row if isinstance(found, GroUnread) else found.box_row
         read.skip("box", row, "missing or invalid box vectors")
         return read
+    box = found.box_fields
     volume = box[0] * box[1] * box[2]
     if volume <= 0:
-        read.skip("box", row, "box has no positive volume")
+        read.skip("box", found.box_row, "box has no positive volume")
     else:
         read.value = count, name, count / volume
     return read

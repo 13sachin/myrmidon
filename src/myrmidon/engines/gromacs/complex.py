@@ -20,13 +20,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.gromacs import gro
 from myrmidon.engines.gromacs.itp import (
     expanded_topology,
     itp_rows,
     molecule_layout,
     parse_itp_atoms,
 )
+from myrmidon.engines.structure import gro
 
 _SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
 _FORCEFIELD_INCLUDE = re.compile(r'^\s*#include\s+"[^"]*forcefield\.itp"')

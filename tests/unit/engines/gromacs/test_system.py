@@ -79,6 +79,23 @@ def test_a_run_starts_from_rest_unless_its_structure_carries_velocities(gro, sta
     assert {f.key: f.value for f in starting_state(gro)} == state
 
 
+_ROWS = ("    1ALA     CA    1   1.000   1.000   1.000",
+         "    1ALA     CB    2   1.100   1.000   1.000")
+
+
+@pytest.mark.parametrize("name,rows,continued", [
+    ("moving.gro", [r + "  0.1000  0.1000  0.1000" for r in _ROWS], "yes"),
+    ("at_rest.gro", list(_ROWS), "no"),
+    ("short.gro", _ROWS[:1], "no"),
+    ("moving.pdb", [r + "  0.1000  0.1000  0.1000" for r in _ROWS], "no"),
+])
+def test_a_structure_with_velocities_on_its_atom_rows_continues_a_run(tmp_path, name, rows,
+                                                                       continued):
+    structure = tmp_path / name
+    structure.write_text("t\n    2\n" + "".join(r + "\n" for r in rows) + "   3.0   3.0   3.0\n")
+    assert {f.key: f.value for f in starting_state(structure)}["continuation"] == continued
+
+
 def test_the_parts_of_a_system_are_read_from_its_topology(tmp_path):
     parts = subsystems_of(_written(tmp_path, (
         "[ moleculetype ]\nProtein_chain_A 3\n[ atoms ]\n"

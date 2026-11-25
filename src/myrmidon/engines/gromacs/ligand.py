@@ -34,6 +34,7 @@ from myrmidon.engines.gromacs.itp import (
 )
 from myrmidon.engines.inputs import require_input, resolve_in_ws
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure.gro import GroUnread, header
 from myrmidon.engines.structure.prepare import parse_pdb_atoms
 from myrmidon.engines.structure.protonation import (
     ATOMIC_NUMBER,
@@ -714,7 +715,13 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
     atoms = [a for mol in atoms_read.value.values() for a in mol]
     total = round(sum(a["charge"] for a in atoms), 4)
     atomtypes = [f[0] for _, section, f in itp_rows(text) if section == "atomtypes"]
-    n_gro = int(gro.read_text().splitlines()[1].strip())
+    coordinates = header(gro)
+    if isinstance(coordinates, GroUnread):
+        unread = Reading(None)
+        unread.skip("GRO atom count", coordinates.row, coordinates.reason, file=str(gro))
+        return refused(unread.findings(str(gro)), summary="ligand coordinates have an unread "
+                                                          "atom count")
+    n_gro = coordinates.declared_atoms
     sqm = out_dir / "sqm.out"
     completed = ("Calculation Completed" in sqm.read_text(errors="replace")
                  if method_key == "bcc" and sqm.is_file() else None)

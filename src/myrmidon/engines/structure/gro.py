@@ -11,14 +11,16 @@ back and refuses, deleting it, when the atoms it holds are not the ones it was g
 
 MDAnalysis reads a file whole or not at all: a malformed coordinate, a box line that is
 neither three nor nine numbers, a file of no atoms or with fewer rows than its count is
-unread here as a whole, with MDAnalysis's own message. A caller that must report the one row
-it could not read keeps its own reader of that row. Rows of two widths, some with velocities
-and some without, are read as GROMACS reads them: the missing velocities are zero.
+unread here as a whole, with MDAnalysis's own message. A caller that asks only the count line
+or the box line reads them with `header`, which reads those two lines and no atom row. Rows of
+two widths, some with velocities and some without, are read as GROMACS reads them: the
+missing velocities are zero.
 """
 
 from __future__ import annotations
 
 import functools
+import math
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -51,6 +53,53 @@ class Gro:
 class GroUnread:
     path: str
     reason: str
+    #: the line that could not be read, as written; "" when the reason is not one line
+    row: str = ""
+
+
+@dataclass(frozen=True)
+class GroHeader:
+    """The count line and the box line of a .gro, read without its atom rows."""
+
+    #: the count line, a non-negative integer
+    declared_atoms: int
+    #: rows present after the count line, at most declared_atoms
+    atom_rows: int
+    #: the line at index declared_atoms + 2, as written; "" when the file is shorter
+    box_row: str
+    #: the box line's 3 or 9 finite numbers; None when it holds anything else
+    box_fields: tuple[float, ...] | None
+
+
+def header(path: Path) -> GroHeader | GroUnread:
+    """The count and box lines of the file at `path`. The count line reads when the whole
+    line is an integer that is not negative; a file that cannot be opened, or a count line
+    that does not read, is GroUnread with that line. Never raises; not cached."""
+    path = Path(path)
+    row = ""
+    try:
+        with path.open(errors="replace") as fh:
+            fh.readline()
+            row = fh.readline().rstrip("\r\n")
+            declared = int(row)
+            if declared < 0:
+                raise ValueError("negative atom count")
+            rows, box_row = 0, ""
+            for rows, line in enumerate(fh, start=1):
+                if rows > declared:
+                    box_row = line.rstrip("\r\n")
+                    break
+    except (OSError, ValueError) as exc:  # No data lost: the reason and row are returned
+        return GroUnread(str(path), str(exc), row)
+    return GroHeader(declared, min(rows, declared), box_row, _box_fields(box_row))
+
+
+def _box_fields(row: str) -> tuple[float, ...] | None:
+    try:
+        fields = tuple(float(v) for v in row.split())
+    except ValueError:  # No data lost: the row is kept as box_row, its fields None
+        return None
+    return fields if len(fields) in (3, 9) and all(map(math.isfinite, fields)) else None
 
 
 def read(path: Path) -> Gro | GroUnread:

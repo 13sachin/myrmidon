@@ -67,7 +67,8 @@ AT_REST = ("complex\n    4\n"
            "    2JZ4     C2    4   1.600   1.000   1.000\n"
            "   3.00000   3.00000   3.00000\n")
 
-MOVING = "".join(line + ("  0.1000  0.1000  0.1000" if line.startswith("    ") else "") + "\n"
+MOVING = "".join(line + ("  0.1000  0.1000  0.1000" if line.startswith("    ")
+                          and len(line) > len("    4") else "") + "\n"
                  for line in AT_REST.splitlines())
 
 STAGES = [

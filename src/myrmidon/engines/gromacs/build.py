@@ -23,7 +23,6 @@ from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import manifest_location, system_manifest
-from myrmidon.engines.gromacs import gro as coordinates
 from myrmidon.engines.gromacs import system
 from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topology
 from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
@@ -41,6 +40,7 @@ from myrmidon.engines.gromacs.prep import (
 from myrmidon.engines.gromacs.run import first_error
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure import gro as coordinates
 from myrmidon.engines.structure.prepare import SystemProfile, read_structure_atoms
 from myrmidon.knowledge.chemistry import solvent_template
 from myrmidon.text import tail

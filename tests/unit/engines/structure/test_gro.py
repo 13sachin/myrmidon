@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.gromacs import gro
+from myrmidon.engines.structure import gro
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "gro"
 
@@ -110,3 +110,33 @@ def test_atoms_are_given_another_files_box_unmoved(tmp_path):
     source = gro.read(host)
     assert (made.box_fields, list(made.names)) == ((5.0, 6.0, 7.0), list(source.names))
     assert made.positions_nm == pytest.approx(source.positions_nm, abs=1e-6)
+
+
+@pytest.mark.parametrize(("text", "header"), [
+    ("t\n0\n   3.00000   4.00000   5.00000\n",
+     gro.GroHeader(0, 0, "   3.00000   4.00000   5.00000", (3.0, 4.0, 5.0))),
+    ("t\n2\n" + "".join(r + "\n" for r in _rows([1])) + " 3 3 3\n",
+     gro.GroHeader(2, 2, "", None)),
+    ((FIXTURES / "brd4_cut.gro").read_text(),
+     gro.GroHeader(17, 17, "   7.15456   7.15456   5.05904   0.00000   0.00000   0.00000"
+                   "   0.00000   3.57727   3.57727",
+                   (7.15456, 7.15456, 5.05904, 0.0, 0.0, 0.0, 0.0, 3.57727, 3.57727))),
+])
+def test_a_header_reads_the_count_and_box_of_a_file_with_no_atom_rows(tmp_path, text, header):
+    path = tmp_path / "h.gro"
+    path.write_text(text)
+    assert gro.header(path) == header
+
+
+@pytest.mark.parametrize("box", ["3 4", "nan 3 3", "inf 3 3", "bad", ""])
+def test_a_header_keeps_an_unread_box_line_as_written(tmp_path, box):
+    path = _write(tmp_path / "b.gro", _rows([1]), box)
+    assert gro.header(path) == gro.GroHeader(1, 1, box, None)
+
+
+@pytest.mark.parametrize("count", ["bad", "", "-1", "2 extra"])
+def test_an_unread_count_line_is_returned_as_written(tmp_path, count):
+    path = _write(tmp_path / "c.gro", _rows([1]), count=count)
+    read = gro.header(path)
+    assert isinstance(read, gro.GroUnread)
+    assert (read.path, read.row, bool(read.reason)) == (str(path), count, True)

@@ -124,8 +124,8 @@ def rebox_source(tmp_path):
 
 
 def test_reboxing_keeps_the_solute_coordinates(rebox_source):
-    from myrmidon.engines.gromacs import gro as coordinates
     from myrmidon.engines.gromacs.build import rebox_solute
+    from myrmidon.engines.structure import gro as coordinates
 
     gro, top, manifest, target = rebox_source
     made, _, _ = rebox_solute(gro, top, manifest, target)
