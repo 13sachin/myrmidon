@@ -35,6 +35,8 @@ dependencies = [
     "parmed>=4.2",
     # reads and writes GROMACS coordinate files (engines/gromacs/gro.py)
     "MDAnalysis>=2.7",
+    # neighbour searches over a deposited structure (engines/structure/prepare.py)
+    "scipy>=1.11",
 ]
 
 [project.optional-dependencies]

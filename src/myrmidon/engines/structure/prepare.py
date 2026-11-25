@@ -71,7 +71,11 @@ def _number(text: str, default: float | None, *, required: bool = False) -> Read
 
 
 def parse_pdb_atoms(text: str) -> Reading[tuple[list[PdbAtom], int, list[str]]]:
-    """(ATOM/HETATM records of the first model, the number of models, CONECT lines)."""
+    """(ATOM/HETATM records of the first model, the number of models, CONECT lines).
+
+    Read here rather than by gemmi, which reads malformed coordinate text as 0.0: a row
+    that cannot be read must reach the caller as unread evidence, not as an atom at the
+    origin."""
     atoms: list[PdbAtom] = []
     conect: list[str] = []
     models = 0
@@ -329,7 +333,8 @@ def pdb_atom_line(serial: int, name: str, resname: str, chain: str, resseq: int,
     """An atom record in the PDB's columns: a name shorter than four characters of a
     one-letter element starts in column 14; a residue name of four characters runs into
     column 21, where GROMACS reads it. ``stated`` false leaves the element column blank,
-    as the file it came from left it."""
+    as the file it came from left it. Written here rather than by gemmi, which cuts
+    GROMACS's four-character residue names (HISD, HISE, LYSH) to three."""
     field = f" {name:<3s}" if len(name) < 4 and len(element) == 1 else f"{name:<4s}"
     x, y, z = xyz
     return (f"{record:<6s}{serial % 100000:5d} {field}{altloc or ' ':1s}{resname:>3s}"
@@ -518,8 +523,6 @@ def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
     nearest first, each with ``kept``, whether the selection keeps the partner's residue
     (``kept`` holds residue keys). Geometry only: a distance is not evidence for a
     protonation state."""
-    import numpy as np
-
     mine = [a for a in ligand_atoms if heteroatom(a)]
     own = {(a.resname, a.residue) for a in ligand_atoms}
     waters = water_names()
@@ -527,10 +530,8 @@ def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
               and (a.resname, a.residue) not in own]
     if not mine or not around:
         return []
-    dist = np.linalg.norm(np.array([a.xyz for a in mine])[:, None, :]
-                          - np.array([b.xyz for b in around])[None, :, :], axis=2)
-    pairs = sorted((float(dist[i, j]), i, j) for i, j in zip(*np.nonzero(dist <= cutoff_a),
-                                                             strict=True))
+    pairs = sorted((d, i, j) for i, found in enumerate(
+        _within([b.xyz for b in around], [a.xyz for a in mine], cutoff_a)) for d, j in found)
     return [{"ligand_atom": mine[i].name.strip(),
              "partner": f"{_residue_label(around[j])}:{around[j].name.strip()}",
              "distance_a": round(d, 2), "kept": around[j].residue in kept}
@@ -930,28 +931,19 @@ def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]
 
 
 def metal_shells(atoms: list[PdbAtom], cutoff: float = 3.0) -> list[str]:
-    """Each metal's coordinating atoms within ``cutoff`` Å, nearest first: what binds it,
-    from the polymer, a ligand or a water (``"A:ZN201: A:HIS94 NE2 2.05"``). Atoms are
-    binned in cells of ``cutoff``, so a metal is held against its own and the neighbouring
-    cells only."""
+    """Each metal's coordinating atoms within ``cutoff`` Å (inclusive), nearest first: what
+    binds it, from the polymer, a ligand or a water (``"A:ZN201: A:HIS94 NE2 2.05"``).
+    Distances only: a near atom is not named a coordination."""
     metals = [a for a in atoms if a.record == "HETATM"
               and (a.resname in METAL_RESNAMES or a.element in METAL_RESNAMES)]
     if not metals:
         return []
-
-    def cell(a: PdbAtom) -> tuple[int, int, int]:
-        return (int(a.x // cutoff), int(a.y // cutoff), int(a.z // cutoff))
-
-    grid: dict[tuple[int, int, int], list[PdbAtom]] = {}
-    for a in atoms:
-        if a.element not in ("C", "H", "D") and a.resname not in METAL_RESNAMES:
-            grid.setdefault(cell(a), []).append(a)
+    partners = [a for a in atoms
+                if a.element not in ("C", "H", "D") and a.resname not in METAL_RESNAMES]
     out = []
-    for m in metals:
-        cx, cy, cz = cell(m)
-        near = sorted(((d, a) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
-                       for a in grid.get((cx + dx, cy + dy, cz + dz), ())
-                       if (d := _dist(m.xyz, a.xyz)) <= cutoff), key=lambda t: t[0])
+    for m, found in zip(metals, _within([a.xyz for a in partners], [m.xyz for m in metals],
+                                        cutoff), strict=True):
+        near = [(d, partners[k]) for d, k in found if partners[k] is not m]
         out.append(f"{m.chain}:{m.resname}{m.resseq}{m.icode}: " + (", ".join(
             f"{a.chain}:{a.resname}{a.resseq}{a.icode} {a.name} {d:.2f}" for d, a in near)
             or f"nothing within {cutoff:g} A"))
@@ -1032,8 +1024,22 @@ class SystemProfile(BaseModel):
     termini: list[str] = Field(default_factory=list)
 
 
-def _dist(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
-    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _within(points: list, queries: list, cutoff: float) -> list[list[tuple[float, int]]]:
+    """For each query point, the points within ``cutoff`` (inclusive) of it, as
+    (distance, index) nearest first, ties in the points' order. scipy's cKDTree finds them;
+    the coordinates are a deposited structure's, with no periodic box. A point equal to its
+    query is returned like any other: a caller drops the atom itself."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    if not points or not queries:
+        return [[] for _ in queries]
+    xyz, at = np.asarray(points, dtype=float), np.asarray(queries, dtype=float)
+    found = cKDTree(xyz).query_ball_point(at, cutoff)
+    return [sorted((float(np.linalg.norm(xyz[k] - q)), k) for k in near)
+            for q, near in zip(at, found, strict=True)]
 
 
 def build_residue_map(polymer_atoms: list) -> dict[int, str]:
@@ -1091,11 +1097,11 @@ def inspect_pdb_atoms(
 
     # Disulfide candidates (SG-SG < 2.5 A)
     disulfides: list[str] = []
-    for i, (label1, c1) in enumerate(sg_atoms):
-        for label2, c2 in sg_atoms[i + 1:]:
-            d = _dist(c1, c2)
-            if d <= 2.5:
-                disulfides.append(f"{label1}-{label2} ({d:.2f} A)")
+    near_sg = _within([c for _, c in sg_atoms], [c for _, c in sg_atoms], 2.5)
+    for i, found in enumerate(near_sg):
+        for d, k in sorted(found, key=lambda pair: pair[1]):
+            if k > i:
+                disulfides.append(f"{sg_atoms[i][0]}-{sg_atoms[k][0]} ({d:.2f} A)")
 
     # Metals & pocket waters
     metals: list[str] = []
@@ -1118,10 +1124,9 @@ def inspect_pdb_atoms(
     poly_coords = [a.xyz for a in polymer]
     pocket_waters = 0
     if lig_coords and poly_coords and water_coords:
-        for wc in water_coords:
-            near_lig = any(_dist(wc, lc) <= 3.5 for lc in lig_coords)
-            if near_lig and any(_dist(wc, pc) <= 3.5 for pc in poly_coords):
-                pocket_waters += 1
+        pocket_waters = sum(bool(lig) and bool(poly) for lig, poly in zip(
+            _within(lig_coords, water_coords, 3.5), _within(poly_coords, water_coords, 3.5),
+            strict=True))
 
     offsets: list[str] = []
     for top_id, label in res_map.items():

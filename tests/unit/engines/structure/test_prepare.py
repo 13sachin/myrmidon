@@ -390,3 +390,13 @@ def test_pocket_contacts_mark_partners_left_out_of_the_selection():
 
     found = pocket_contacts(POCKET_LIGAND, POCKET, kept={("A", 10, "")})
     assert [c["kept"] for c in found] == [True, True, False]
+
+
+def test_an_atom_at_exactly_the_cutoff_is_a_neighbour_and_an_atom_is_not_its_own():
+    from myrmidon.engines.structure.prepare import metal_shells
+
+    # a zinc named by its element only, so it is among the candidate partners itself
+    atoms = [_placed("ZN", "ZN", "ZNX", 1, (0, 0, 0), "HETATM"),
+             _placed("O", "O", "HOH", 2, (3.0, 0, 0), "HETATM"),
+             _placed("NE2", "N", "HIS", 3, (0, 3.01, 0))]
+    assert metal_shells(atoms) == ["A:ZNX1: A:HOH2 O 3.00"]
