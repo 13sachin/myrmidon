@@ -48,6 +48,7 @@ from myrmidon.execution.placement import Placement, place
 from myrmidon.execution.scripts import (
     collect_outputs,
     collect_script_job,
+    declared_path,
     git_state,
     script_observation,
 )
@@ -97,9 +98,9 @@ class ScriptRunParams(BaseModel):
     )
     results: str | None = Field(
         default=None,
-        description="an analysis script's results file, relative to cwd or to the study "
-        "root: a JSON object of name → value, hashed and read into the observation's "
-        "`results`",
+        description="an analysis script's results file, relative to cwd (by default the "
+        "call's own run directory), where the script writes it: a JSON object of name → "
+        "value, hashed and read into the observation's `results`",
     )
     args: list[str] = Field(default_factory=list, description="command-line arguments")
     interpreter: str | None = Field(
@@ -114,9 +115,11 @@ class ScriptRunParams(BaseModel):
     )
     outputs: list[str] = Field(
         default_factory=list,
-        description="files or globs the script must produce, relative to cwd or to the "
-        "study root; hashed at collection, missing ones fail the job and the refusal names "
-        "where it looked",
+        description="files or globs the script must produce, relative to cwd (by default "
+        "the call's own run directory), where the script is granted to write them and where "
+        "they are collected; hashed at collection, missing ones fail the job and the refusal "
+        "names where it looked; a name outside what the script may write is refused before "
+        "it runs",
     )
     cwd: str | None = Field(
         default=None,
@@ -260,9 +263,8 @@ def _script_writes(ctx: ToolContext, params: ScriptRunParams, cwd: Path,
     study's context was written to, which it reads as it was hashed), each held to the call's
     stage and the session's workspace (``execution/access.py::script_writes``)."""
     named = [*params.outputs, *([params.results] if params.results else [])]
-    return script_writes(SessionPolicy.of(ctx),
-                         [cwd, stage / f".tmp-{token}", *((cwd / n).parent for n in named)],
-                         stage)
+    return script_writes(SessionPolicy.of(ctx), [cwd, stage / f".tmp-{token}", *(
+        declared_path(cwd, n).parent for n in named)], stage)
 
 
 def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, stage: Path,

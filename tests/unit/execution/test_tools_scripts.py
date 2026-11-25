@@ -86,11 +86,11 @@ def test_missing_declared_output_fails_even_on_exit_zero(ws_ctx, engine):
         False, "COMPLETED", 0, ["result.csv"])
 
 
-def test_inputs_and_outputs_resolve_against_cwd_and_the_study_root_alike(ws_ctx, engine):
+def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):
     """A script run inside a stage directory edits a file there: the input named relative
-    to cwd and the output named relative to the study root are the same file, found either
-    way, and both are hashed under their study-relative path. Unconfined: a confined script
-    writes its own stage alone."""
+    to the study root and the output named relative to cwd are the same file, and both are
+    hashed under their study-relative path. Unconfined: a confined script writes its own
+    stage alone."""
     ws_ctx.config.sandbox.mode = "off"
     ws = ws_ctx.workspace
     stage = ws.stage("select")
@@ -99,8 +99,8 @@ def test_inputs_and_outputs_resolve_against_cwd_and_the_study_root_alike(ws_ctx,
     engine.answer("script", writes={"protein.pdb": "ATOM      1  N   ALA B   1\n"})
     rel = ws.relpath(stage)
     obs = REGISTRY.call("script_run", ws_ctx, {
-        "script": script, "kind": "glue", "cwd": rel, "inputs": ["protein.pdb"],
-        "outputs": [f"{rel}/protein.pdb"], "walltime_min": 2, "wait_seconds": 20})
+        "script": script, "kind": "glue", "cwd": rel, "inputs": [f"{rel}/protein.pdb"],
+        "outputs": ["protein.pdb"], "walltime_min": 2, "wait_seconds": 20})
     assert (obs.ok, [a.path for a in obs.artifacts if a.role == "output"],
             any(a.path == f"{rel}/protein.pdb" and a.role == "input" for a in obs.inputs)) == (
         True, [f"{rel}/protein.pdb"], True)
@@ -415,6 +415,36 @@ def test_a_session_script_cannot_write_a_protected_record(confined_ctx):
     obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "analysis",
                                                "results": "tried.json", "walltime_min": 2})
     assert obs.results == {"ledger": errno.EACCES}
+
+
+# (the call's working directory, the output it declares and writes, the refusal, what is
+# collected): a name is relative to cwd, granted and collected there alike
+WRITES = [
+    ({}, "out.txt", None, ["written"]),
+    ({}, "sub/out.txt", None, ["written"]),
+    ({"cwd": "workspace"}, "out.txt", None, ["written"]),
+    ({}, "../../out.txt", "ACCESS_OUTSIDE_SESSION", []),
+]
+
+
+@pytest.mark.skipif(sandbox.abi() < sandbox.NEEDED_ABI,
+                    reason="LANDLOCK IS ABSENT ON THIS KERNEL: the script's confinement did "
+                    "not run")
+@pytest.mark.parametrize("cwd,name,code,collected", WRITES)
+def test_a_declared_output_is_writable_where_it_is_collected(confined_ctx, cwd, name, code,
+                                                             collected):
+    ws = confined_ctx.workspace
+    script = _write(ws, "workspace/write.py", (
+        "import pathlib, sys\n"
+        "out = pathlib.Path(sys.argv[1])\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "out.write_text('written')\n"))
+    obs = REGISTRY.call("script_run", confined_ctx, {
+        "script": script, "kind": "glue", "args": [name], "outputs": [name],
+        "walltime_min": 2, **cwd})
+    assert (obs.error.code if obs.error else None,
+            [(ws.root / a.path).read_text() for a in obs.artifacts if a.role == "output"],
+            (ws.root / "out.txt").exists()) == (code, collected, False)
 
 
 def test_a_script_job_is_refused_where_the_node_cannot_confine_it(ws_ctx):

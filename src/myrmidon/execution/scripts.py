@@ -59,7 +59,7 @@ def _read_results(cwd: Path, name: str, out: ScriptCollection, root: Path) -> No
     """The results file an analysis script declared: a JSON object of name → value, hashed
     like an output and read into the collection, looked for where the outputs are. Missing
     or not an object, it is a missing output, since the numbers it promised do not exist."""
-    found = _matches(name, cwd) or _matches(name, root)
+    found = _matches(str(declared_path(cwd, name)), cwd)
     if not found:
         out.missing.append(name)
         return
@@ -88,6 +88,13 @@ def where(directory: Path, root: Path) -> str:
     return "the study root" if rel == "." else rel
 
 
+def declared_path(cwd: Path, name: str) -> Path:
+    """Where a script's declared output or results file is, relative to its working
+    directory (an absolute name as given): the one place it is granted to write it and the
+    one place it is collected from."""
+    return cwd / name
+
+
 def _matches(pattern: str, base: Path) -> list[Path]:
     if _GLOB_CHARS & set(pattern):
         # pathlib refuses an absolute glob ("Non-relative patterns are unsupported");
@@ -105,16 +112,16 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
                     exit_code: int | None, root: Path,
                     results: str | None = None, study: bool = False,
                     context: Path | None = None, context_sha: str = "") -> ScriptCollection:
-    """The declared outputs, each looked for under the script's cwd and then under the
-    study root — the two places a path in a study is written relative to. A script handed
+    """The declared outputs, each looked for where :func:`declared_path` puts it, the
+    place the script was granted to write it. A script handed
     the study (``study``) also leaves in its cwd the values it recorded, the figures it
     saved, the measurements it made and the files it says it opened (the ``myrmidon_study``
     package), each measurement and figure evidence held to ``context``, what it was handed;
     and what it printed is kept."""
     out = ScriptCollection()
-    out.looked_in = [where(d, root) for d in dict.fromkeys((cwd, root))]
+    out.looked_in = [where(cwd, root)]
     for pattern in patterns:
-        matches = _matches(pattern, cwd) or _matches(pattern, root)
+        matches = _matches(str(declared_path(cwd, pattern)), cwd)
         if not matches:
             out.missing.append(pattern)
         out.artifacts += [ArtifactRef.from_path(p, "output", root=root) for p in matches]
