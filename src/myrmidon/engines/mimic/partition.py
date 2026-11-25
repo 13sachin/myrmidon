@@ -265,7 +265,7 @@ class ConversionFailed(Exception):
 def _is_integer(token: str) -> bool:
     try:
         int(token)
-    except ValueError:
+    except ValueError:  # No data lost: that int() cannot read it is the answer asked for
         return False
     return True
 
@@ -394,7 +394,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     topology, coords = resolve_in_ws(ctx, params.topology), resolve_in_ws(ctx, params.coords)
     try:
         read = prepqm_topology(ctx, topology, coords, data_dir, stage)
-    except ConversionFailed as exc:
+    except ConversionFailed as exc:  # No data lost: its cause is the refusal's message
         return failed(
             HARNESS_CONVERSION_FAILED, str(exc),
             "Myrmidon could not derive the form of the system prepqm reads: this is the "
