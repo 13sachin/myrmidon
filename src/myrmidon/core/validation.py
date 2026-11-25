@@ -142,8 +142,8 @@ class ChoiceKind:
     """One kind of modeling choice the harness states: the group a list of a study's choices
     files it under, the question it puts for a subject, and the one builder of its
     candidates' labels, which states computed facts and no more. A kind a named scientific
-    protocol can settle names its ``protocols`` (the first is the one an unattended run
-    takes), the sentence that ends its question by offering them (``offers``), and
+    protocol can settle names its ``protocols`` (the first is the one a call naming no
+    state takes, in any run), the sentence that ends its question (``offers``), and
     ``delegated``: the candidate a protocol takes from a statement of the choice, or the
     precondition that sends it back to the researcher."""
 

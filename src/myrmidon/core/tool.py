@@ -603,8 +603,9 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
     no state the call waits with the question and the protocol's reason, and is refused
     where nobody can be asked or the call named the protocol. For any other kind, by the
     model where they delegated it (``by='model'``, ``said``, ``basis``) or with a basis
-    where nobody is reachable. Whether anyone is reachable decides only what happens where
-    a person is needed. The researcher's words are recorded, never read. A file
+    where nobody is reachable. For a kind a protocol settles, whether anyone is reachable
+    decides only what happens where a person is needed. The researcher's words are
+    recorded, never read. A file
     of the study no statement is about takes its state's own parameters with who decided
     it, and is recorded as not among the states computed. What is left to the tool's own
     check, which names what is wrong: a ``state`` that is no candidate's key, and a
@@ -677,8 +678,8 @@ def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
                                               if v is not None}):
                 raise Refused([Precondition(
                     id="CHOICE_STATE_CONFLICT",
-                    message=f"the state given is not '{taken.key}', the one the protocol "
-                    "takes: a protocol's state is its own",
+                    message=f"the state given is not '{taken.key}' as the protocol realises "
+                    "it: a protocol's state and its way are its own",
                     suggestion="make the call without state and its parameters: the "
                     "protocol's state is taken; or, for a state the researcher named, with "
                     "state, by='researcher' and said",
@@ -766,7 +767,8 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
     delegable = kind_of is not None and kind_of.delegated is not None
     # a kind a protocol settles, on a statement with states: a call that names no state
     # takes the protocol's, where the protocol gives one
-    plain = ("make this call without state, by and said: " + (
+    plain = (f"make this call without state, its parameters ({', '.join(fields)}), by and "
+             "said: " + (
         "the state settled before stands" if settled_before else
         "the harness takes the one state computed, or the protocol's, where there is one")
         if delegable and choice is not None and choice.candidates and reason is None else "")
