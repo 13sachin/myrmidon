@@ -20,6 +20,7 @@ import numpy as np
 
 from myrmidon.analysis.comparison import compare_measured, compare_runs
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
+from myrmidon.analysis.measure import analysis_topology
 from myrmidon.analysis.segments import continued
 from myrmidon.analysis.selection import (
     FILTERS,
@@ -242,9 +243,11 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
     return out, coverage
 
 
-def _run_files(root: Path, run: StageRun) -> dict[str, list[str]]:
+def _run_files(ctx: ToolContext, run: StageRun) -> dict[str, list[str]]:
     """The files a run left that are on disk, by role, oldest segment first, with the run
-    input and topology it read."""
+    input and topology it read; and, where the run is analysed with another file than its
+    run input (measure.py's ``analysis_topology``), that file as ``analysis_topology``."""
+    root = ctx.workspace.root
     files: dict[str, list[str]] = {}
     for segment in run.segments:
         for artifact in segment.outputs:
@@ -255,16 +258,20 @@ def _run_files(root: Path, run: StageRun) -> dict[str, list[str]]:
         found = run.file(role)
         if found is not None and role not in files:
             files[role] = [found.path]
+    topology = analysis_topology(ctx, run).path
+    if topology and topology not in files.get("run_input", []):
+        files["analysis_topology"] = [topology]
     present = {role: [p for p in paths if (root / p).is_file()]
                for role, paths in files.items()}
     return {role: paths for role, paths in present.items() if paths}
 
 
-def _runs(ws) -> dict[str, dict]:
+def _runs(ctx: ToolContext) -> dict[str, dict]:
     """Every collected run of the study's stages by its run_id: its stage, status, manifest
     and files, so a script reaches a replica as it reaches the latest run."""
+    ws = ctx.workspace
     return {run.run_id: {"stage": run.stage, "status": run.status,
-                         "manifest": run_manifest(ws, run), "files": _run_files(ws.root, run)}
+                         "manifest": run_manifest(ws, run), "files": _run_files(ctx, run)}
             for run in StageRun.all(ws)}
 
 
@@ -349,7 +356,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
             run = StageRun.of(ws, name)
         except StageRunError:
             continue
-        present = _run_files(root, run)
+        present = _run_files(ctx, run)
         manifest = run_manifest(ws, run)
         entry: dict = {"files": present, "run_id": run.run_id, "manifest": manifest,
                        "system": system_view(ws, run).model_dump(mode="json")}
@@ -376,7 +383,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
         "mandate": mandate.digest if mandate is not None else "",
         "stages": stages, "selections": selections, "selections_manifest": resolved_in,
         "run_selections": run_selections, "residues": residues,
-        "runs": (runs := _runs(ws)),
+        "runs": (runs := _runs(ctx)),
         "decisions": _decisions(ws, mandate), "settings": settings,
     }
     mandate_file = root / "mandate.yaml"

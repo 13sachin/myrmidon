@@ -144,8 +144,11 @@ class StudyView:
         return dict(self._stage(stage).get("system", {}))
 
     def universe(self, stage: str, *, run: str | None = None, unwrap: bool = True):
-        """The stage's run as an MDAnalysis Universe: the run input with every segment's
-        trajectory in order; bonded molecules made whole across the box when ``unwrap``.
+        """The stage's run as an MDAnalysis Universe: the file the stage is analysed with
+        (for a coupled stage, the system's classical topology: its QM atoms hold the force
+        field's charges, which the coupled run did not use; else the run input) with every
+        segment's trajectory in order; bonded molecules made whole across the box when
+        ``unwrap``.
         ``run`` names the run expected (the stage's run is the one the study's files are).
         The Universe carries the run and the manifest its atoms are, which ``select`` holds
         it to. A topology without bonds cannot be made whole: ``unwrap=False`` reads it."""
@@ -161,13 +164,16 @@ class StudyView:
                              [r for r, v in self.context.get("runs", {}).items()
                               if v.get("stage") == stage])
         files = held["files"]
-        topology = files.get("run_input") or files.get("structure")
+        topology = (files.get("analysis_topology") or files.get("run_input")
+                    or files.get("structure"))
         if not topology or not files.get("trajectory"):
             raise StudyError(f"stage {stage} left no run input and trajectory: it left "
                              + ", ".join(files))
         trajectories = [self._path(p) for p in files["trajectory"]]
         self._opened(self._path(topology[-1]), *trajectories)
-        u = mda.Universe(str(self._path(topology[-1])), [str(p) for p in trajectories])
+        # MDAnalysis takes a GROMACS topology (.top) for another format by its suffix
+        named = {"topology_format": "ITP"} if topology[-1].lower().endswith(".top") else {}
+        u = mda.Universe(str(self._path(topology[-1])), [str(p) for p in trajectories], **named)
         u._myrmidon_run_id = held.get("run_id", "")
         u._myrmidon_manifest = held.get("manifest", "")
         if unwrap:

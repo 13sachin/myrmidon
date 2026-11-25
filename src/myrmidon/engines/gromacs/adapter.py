@@ -56,6 +56,13 @@ def _input_findings(ctx, _named: str, path: Path, _tpr: str | None) -> InputChec
     return InputCheck("mdp", "MDP", findings, checked)
 
 
+def _analysis_topology(ctx, run) -> Reading[Path | None]:
+    """A classical stage is analysed with its run input: it holds the system's atoms, bonds
+    and charges as they ran."""
+    run_input = run.file("run_input")
+    return Reading(ctx.workspace.resolve(run_input.path) if run_input is not None else None)
+
+
 def _run_log(record) -> Path | None:
     from myrmidon.engines.gromacs.collect import spec_deffnm
 
@@ -125,6 +132,8 @@ ADAPTER = EngineAdapter(
     energy_series=extract_energy_series,
     energy_terms=energy_terms,
     bonded_structure=bonded_structure,
+    analysis_topology=_analysis_topology,
+    topology_formats={".top": "ITP"},  # MDAnalysis takes a .top for AMBER's
     forcefield=system.forcefield,
     input_findings=_input_findings,
     checks=(*mdp.CHECKS, *manifest.CHECKS),

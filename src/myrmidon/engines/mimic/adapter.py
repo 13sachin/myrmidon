@@ -169,6 +169,37 @@ OBSERVABLE_READERS = {
         series=_from_log(_dipole_series), of_region=True),
 }
 
+def _analysis_topology(ctx, run) -> Reading[Path | None]:
+    """A coupled stage is analysed with the system's classical topology, as grompp
+    preprocessed it compiling the stage's run input: the run input compiled for the coupled
+    run holds the QM atoms with no charge and without the angles and dihedrals they make,
+    which the QM calculation stands in for. The run input's record names the file
+    (``preprocessed``); a record that names none, or a file not on disk, is unread with that
+    reason. No engine is run to write one."""
+    read = Reading(None)
+    run_input = run.file("run_input")
+    if run_input is None:
+        read.skip("analysis topology", run.stage, "the stage's run records no run input")
+        return read
+    record = ctx.workspace.resolve(run_input.path + ".myrmidon.json")
+    try:
+        named = json.loads(record.read_text()).get("preprocessed")
+    except (OSError, ValueError, AttributeError) as exc:
+        read.skip("analysis topology", str(record), f"the run input's record is unread: {exc}")
+        return read
+    if not named:
+        read.skip("analysis topology", run_input.path,
+                  "the run input's record names no preprocessed topology")
+        return read
+    path = ctx.workspace.resolve(named)
+    if not path.is_file():
+        read.skip("analysis topology", named,
+                  "the preprocessed topology the run input's record names is not on disk")
+        return read
+    read.value = path
+    return read
+
+
 ADAPTER = EngineAdapter(
     library_species=system.library_species,
     name="cpmd",
@@ -204,6 +235,7 @@ ADAPTER = EngineAdapter(
     build_job=collect.build_job,
     diagnose=collect.diagnose_log,
     cut_snapshots=trajectory.cut_snapshots,
+    analysis_topology=_analysis_topology,
     run_reads=("cpmd_input", "tpr", "restart", "geometry", "structure", "mdp", "trajectory",
                "topology", "qm_selection"),
     partition_qm=partition.partition_qm,

@@ -128,3 +128,21 @@ def test_a_replica_of_a_stage_is_opened_by_its_run(tmp_path, monkeypatch, run, o
     (tmp_path / "_myrmidon_study.json").write_text(json.dumps(context))
     s = study_sdk.open(tmp_path / "_myrmidon_study.json")
     assert s.universe("md", run=run, unwrap=False)._myrmidon_run_id == opened
+
+
+def test_the_universe_of_a_coupled_stage_holds_the_qm_regions_bonds_and_charges(
+        tmp_path, monkeypatch):
+    import shutil
+
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(Path(__file__).parents[2] / "fixtures" / "mimic_stage", tmp_path / "prod")
+    files = {"analysis_topology": ["prod/production.pp.top"],
+             "run_input": ["prod/production.tpr"],
+             "trajectory": ["prod/01_production/production.trr"]}
+    context = {"root": str(tmp_path), "stages": {"production": {"run_id": "production@ev-1",
+                                                                "files": files}}}
+    (tmp_path / "_myrmidon_study.json").write_text(json.dumps(context))
+    u = study_sdk.open(tmp_path / "_myrmidon_study.json").universe("production")
+    region = u.select_atoms("resname BEN")
+    assert (len(u.trajectory), len(region.intra_bonds), len(region.intra_angles),
+            round(float(region.charges.sum()), 3)) == (3, 18, 27, 1.0)

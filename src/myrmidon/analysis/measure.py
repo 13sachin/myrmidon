@@ -6,6 +6,8 @@ engine's reader that states the property, its quantities built from the declarat
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from myrmidon.analysis.observables import (
@@ -149,7 +151,9 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     out._selections = {n: {"sha256": s.digest, "manifest": s.manifest}
                        for n, s in sides.items()}
     if out._selections and not out._refusal:
-        held, unread = _held_to(ctx, out.structure, manifest)
+        # a stage read with another topology is held to by the run input it was matched to
+        held_by = next((a.path for a in out._read if a.role == "run_input"), out.structure)
+        held, unread = _held_to(ctx, held_by, manifest)
         out._said += unread
         if unread:
             return _refused(out, "MEASURE_STRUCTURE_UNREAD",
@@ -253,8 +257,19 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
         update["trajectory"] = over_segments("trajectory").path
         tpr = run.file("run_input")
         if tpr is not None and not params.structure:
-            update["structure"] = tpr.path
-            if not _reads_as_topology(ctx.workspace.resolve(tpr.path)):
+            topology = analysis_topology(ctx, run)
+            if topology.refused:
+                return _refused(params, "ANALYSIS_TOPOLOGY_MISMATCH",
+                                f"{what} is measured over stage {over}: {topology.refused}",
+                                "stage_prepare the stage again, which records the topology "
+                                "its compile read; or name the structure to measure with")
+            update["structure"] = topology.path
+            said += topology.said
+            if topology.path != tpr.path:  # read, and the run input its atoms were held to
+                out._read = [*out._read, ArtifactRef.from_path(
+                    ctx.workspace.resolve(topology.path), "analysis_topology",
+                    root=ctx.workspace.root), tpr.model_copy(update={"role": "run_input"})]
+            elif not _reads_as_topology(ctx.workspace.resolve(tpr.path)):
                 started = _prepared_on(ctx, over)
                 if started:
                     bonded = _with_bonds(ctx, tpr.path, started, over)
@@ -314,6 +329,78 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
             "latest. Measure another by naming its files"))
     held._said = said
     return held
+
+
+@dataclass(frozen=True)
+class AnalysisTopology:
+    """What a stage's run is analysed with: the file its atoms, bonds and charges are read
+    from (as the study names it) and what is said of it; the reason none is, when refused."""
+
+    path: str | None = None
+    said: tuple[Finding, ...] = ()
+    refused: str = ""
+
+
+def analysis_topology(ctx: ToolContext, run: StageRun) -> AnalysisTopology:
+    """The file a stage's run is analysed with: the analysis topology of the engine that
+    runs the stage (``EngineAdapter.analysis_topology``), its run input where none names
+    another. Another file is used only when its atoms are the run input's, count and names
+    in order; otherwise, or when the engine names none, it is refused and the run input is
+    not used in its place."""
+    from myrmidon.knowledge.methods import running_adapter
+
+    run_input = run.file("run_input")
+    if run_input is None:
+        return AnalysisTopology()
+    mandate = read_mandate(ctx.workspace)
+    stage = next((s for s in (mandate.method.stages if mandate else []) if s.name == run.stage),
+                 None)
+    engine = running_adapter(stage) if stage is not None else None
+    if engine is None or engine.analysis_topology is None:
+        return AnalysisTopology(run_input.path)
+    read = engine.analysis_topology(ctx, run)
+    if read.value is None:
+        return AnalysisTopology(refused="; ".join(f"{u.first_row}: {u.reason}"
+                                                  for u in read.unread)
+                                or "its engine names no topology to analyse it with")
+    topology = ctx.workspace.relpath(read.value)
+    if topology == run_input.path:
+        return AnalysisTopology(run_input.path)
+    # the atoms are held to the run input's; to the structure the stage was prepared on where
+    # the reader cannot take the run input (one newer than it knows)
+    held_to = run_input.path
+    if not _reads_as_topology(ctx.workspace.resolve(held_to)):
+        held_to = _prepared_on(ctx, run.stage)
+        if held_to is None:
+            return AnalysisTopology(refused=f"{run_input.path} cannot be read here, and no "
+                                    "structure the stage was prepared on is recorded to hold "
+                                    f"{topology}'s atoms to")
+    differs = _atoms_differ(read.value, ctx.workspace.resolve(held_to))
+    if differs:
+        return AnalysisTopology(refused=f"{topology} does not hold the atoms of {held_to}: "
+                                f"{differs}")
+    return AnalysisTopology(topology, (Finding(
+        id="ANALYSIS_TOPOLOGY_CLASSICAL",
+        message=f"stage {run.stage} is read with {topology}, the system's classical "
+        f"topology, in place of its run input {run_input.path} (its atoms are those of "
+        f"{held_to}): bonds, masses, names and the MM atoms' charges are the system's; the QM "
+        "atoms' charges are the force field's, which the coupled run did not use"),))
+
+
+def _atoms_differ(topology: Path, other: Path) -> str:
+    """Why the atoms of ``topology`` are not those of ``other``: another count, or the first
+    atom whose name differs; "" when they are the same atoms in the same order."""
+    from myrmidon.analysis.trajectory import universe
+
+    try:
+        names = [universe(path).atoms.names for path in (topology, other)]
+    except Exception as exc:  # noqa: BLE001 — any reader failure is a file it cannot take
+        return f"its atoms cannot be read ({type(exc).__name__}: {exc})"
+    if len(names[0]) != len(names[1]):
+        return f"it holds {len(names[0])} atoms, the other {len(names[1])}"
+    first = next((i for i, (a, b) in enumerate(zip(*names, strict=True)) if a != b), None)
+    return "" if first is None else (f"atom {first + 1} is {names[0][first]}, "
+                                     f"{names[1][first]} in the other")
 
 
 def _reads_as_topology(path) -> bool:

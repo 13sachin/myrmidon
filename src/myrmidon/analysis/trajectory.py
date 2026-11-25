@@ -97,6 +97,20 @@ class TrajectoryRequest(BaseModel):
     stop_ps: float | None = None
 
 
+def universe(structure, *trajectories):
+    """MDAnalysis's Universe of a structure or topology and its trajectories, the topology
+    read in the format its engine declares where its suffix alone selects another."""
+    from pathlib import Path
+
+    import MDAnalysis as mda
+
+    from myrmidon.engines.registry import topology_format
+
+    declared = topology_format(Path(structure))
+    named = {"topology_format": declared} if declared else {}
+    return mda.Universe(str(structure), *(str(t) for t in trajectories), **named)
+
+
 def has_bonds(u) -> bool:
     try:
         return len(u.bonds) > 0
@@ -138,11 +152,10 @@ def measure_trajectory(ctx: ToolContext, params) -> TrajectoryMetric:
     """A trajectory metric, the series saved and its statistics computed by the harness. A
     run input the reader cannot take as a topology (one newer than it knows) is measured with
     its atoms and bonds as its engine writes them from the trajectory's first frame."""
-    import MDAnalysis as mda
 
     structure = resolve_in_ws(ctx, params.structure)
     try:
-        mda.Universe(str(structure))
+        universe(structure)
     except Exception as exc:  # noqa: BLE001 — reader failures need the engine fallback.
         trajectory = resolve_in_ws(ctx, params.trajectory)
         bonded = _with_bonds(ctx, structure, trajectory, ctx.workspace.stage("analysis"))
@@ -178,7 +191,7 @@ def _with_bonds(ctx: ToolContext, run_input, trajectory, stage):
 
 def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     try:
-        import MDAnalysis as mda
+        import MDAnalysis  # noqa: F401 — its absence is the refusal below
     except ImportError:
         return TrajectoryMetric(
             ok=False,
@@ -190,7 +203,7 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     stage = ctx.workspace.stage("analysis")
     structure = resolve_in_ws(ctx, params.structure)
     trajectory = resolve_in_ws(ctx, params.trajectory)
-    u = mda.Universe(str(structure), str(trajectory))
+    u = universe(structure, trajectory)
     metric = params.metric
 
     def refuse(why: str) -> TrajectoryMetric:
@@ -282,7 +295,7 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
         held = resolve_in_ws(ctx, params.reference_structure) \
             if params.reference_structure else trajectory
         try:
-            ref = mda.Universe(str(structure), str(held))
+            ref = universe(structure, held)
         except Exception as exc:  # noqa: BLE001 — any reader failure is a file it cannot take
             return refuse(f"{params.reference_structure} cannot be read as {len(u.atoms)} "
                           f"atoms of {params.structure}: {exc}")
@@ -519,7 +532,6 @@ def _pair_series(u, pairs: dict[str, tuple[int, int]], start: int = 0, stop: int
 def _pair_distance(ctx: ToolContext, params: TrajectoryRequest, u, structure, trajectory
                    ) -> PairDistances:
     """Named atom pairs per frame, and against a reference ensemble when one is given."""
-    import MDAnalysis as mda
 
     from myrmidon.core.artifacts import fresh_path
 
@@ -548,7 +560,7 @@ def _pair_distance(ctx: ToolContext, params: TrajectoryRequest, u, structure, tr
     arrays = {"time_ps": t, "pair_distance": d, "pairs": np.array(labels)}
     mae = None
     if params.reference:
-        ref_u = mda.Universe(str(structure), str(resolve_in_ws(ctx, params.reference)))
+        ref_u = universe(structure, resolve_in_ws(ctx, params.reference))
         _, r = _pair_series(ref_u, params.pairs)
         for k, label in enumerate(labels):
             stats[label]["reference_mean"] = float(r[:, k].mean())

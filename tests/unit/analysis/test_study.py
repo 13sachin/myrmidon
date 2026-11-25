@@ -138,3 +138,16 @@ def test_energy_series_are_kept_under_the_labels_asked(legends, asked, kept):
     from myrmidon.analysis.study import as_asked
 
     assert list(as_asked({n: n for n in legends}, asked)) == kept
+
+
+def test_a_coupled_stage_hands_the_script_the_topology_it_is_analysed_with(ws_ctx):
+    from tests.conftest import _qmmm, coupled_study
+    from tests.unit.analysis.test_measure import PREPROCESSED, _ran_on_the_recorded_files
+
+    coupled_study(ws_ctx, [_qmmm("production")])
+    _ran_on_the_recorded_files(ws_ctx, "production")
+    cwd = ws_ctx.workspace.stage("scripts")
+    refs = write_study_context(ws_ctx, cwd, SDK)
+    files = json.loads((cwd / CONTEXT).read_text())["stages"]["production"]["files"]
+    assert (files["analysis_topology"], PREPROCESSED in {r.path for r in refs}) == (
+        [PREPROCESSED], True)

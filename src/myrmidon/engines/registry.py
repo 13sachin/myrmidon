@@ -254,6 +254,13 @@ class EngineAdapter:
     #: (ctx, a run input, a structure of its atoms, the .pdb to write) -> that structure with
     #: the run input's bonds, for a reader that cannot take the run input; None when not written
     bonded_structure: Callable[..., Reading[Path | None]] | None = None
+    #: (ctx, a stage's run) -> the file analysis reads the stage's atoms, bonds and charges
+    #: from: its run input, or the system's topology where the run input holds them altered;
+    #: None, with the reason unread, when the engine cannot name it
+    analysis_topology: Callable[..., Reading[Path | None]] | None = None
+    #: a file's suffix -> the format MDAnalysis reads such a file of this engine's in as a
+    #: topology, where MDAnalysis takes the suffix for another format
+    topology_formats: Mapping[str, str] = field(default_factory=dict)
     #: (ctx, an energy file, its terms by label, the directory to write in) -> (the series
     #: file, the finished process that wrote it)
     energy_series: Callable[..., tuple] | None = None
@@ -375,6 +382,13 @@ def kind_of_input(path: Path) -> str | None:
     file no engine reads by its suffix."""
     return next((a.input_suffixes[path.suffix.lower()] for a in adapters()
                  if path.suffix.lower() in a.input_suffixes), None)
+
+
+def topology_format(path: Path) -> str | None:
+    """The format MDAnalysis reads this file in as a topology, as the engine that writes such
+    files declares it; None where MDAnalysis's own choice by the suffix stands."""
+    return next((a.topology_formats[path.suffix.lower()] for a in adapters()
+                 if path.suffix.lower() in a.topology_formats), None)
 
 
 def adapter_of_log(text: str) -> EngineAdapter | None:

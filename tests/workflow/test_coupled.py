@@ -138,8 +138,8 @@ def _measured_over_both_segments(ctx, stage):
     measured = REGISTRY.call("observable_measure", ctx, {
         "stage": stage, "property": "rmsd", "selection": "resname ACT"})
     assert measured.ok, measured.summary
-    # a run input the reader cannot take is measured on the structure the stage was prepared on
-    assert "DELIVERABLE_STRUCTURE_FOR_TPR" in {f.id for f in measured.findings}
+    # a coupled stage is measured with the system's classical topology, not its run input
+    assert "ANALYSIS_TOPOLOGY_CLASSICAL" in {f.id for f in measured.findings}
     measure = [e for e in ctx.workspace.ledger.events() if e.tool == "observable_measure"][-1]
     assert set(segments) <= {i.path for i in measure.inputs}
     joined = next(o for o in measure.outputs if o.role == "trajectory")
