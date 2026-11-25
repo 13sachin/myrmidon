@@ -228,7 +228,24 @@ def nvt_inspected(ws_ctx, nvt_submitted):
 
     wait_for(ws_ctx, nvt_submitted)
     REGISTRY.call("job_status", ws_ctx, {"job_id": nvt_submitted})
-    return REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
+    return REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt", "detail": "full"})
+
+
+def test_brief_stays_within_size_ceiling_and_retrieves_full_view(nvt_inspected, ws_ctx):
+    """The brief is said within the ceiling of what it replaces; the full view it names is
+    the file the full call returns."""
+    import json
+
+    from myrmidon.analysis.inspection import BRIEF_MAX_CHARS
+    from myrmidon.core.observation import delivered_text, model_view
+
+    brief = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
+    (view,) = [a for a in brief.artifacts if a.role == "inspection"]
+    full = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt", "detail": "full"})
+    held = json.loads((ws_ctx.workspace.root / view.path).read_text())
+    assert len(delivered_text(model_view(brief))) <= BRIEF_MAX_CHARS
+    assert (held["stage_files"], held["available_energy_terms"]) == (
+        full.stage_files, full.available_energy_terms)
 
 
 def test_stage_inspect_lists_files_frame_span_and_energy_terms(nvt_inspected):

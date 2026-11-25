@@ -1,0 +1,333 @@
+"""What a stage's run left, read as a researcher reads it after the run, bound to one run.
+
+The brief is what is said unasked: the engine's log in typed facts (how far it got, the
+parameters it ran with, the warnings it wrote, and which warning streams it could not read),
+which run it is, what it covers against what was asked, what its system is and how it was
+made, the settings that differ from the stage it continues, the measurements made of it, and
+the streams it left with the call that reads each. It reads the run's records and its logs
+only: no trajectory is read for it. The full view adds every file with each trajectory's
+frames and span, every energy term, the whole system view and every setting; it is written
+beside the stage as ``<stage>.inspect.json``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from myrmidon.analysis.snapshots import trajectory_span
+from myrmidon.analysis.system_view import run_input_record, system_view
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability
+from myrmidon.core.lineage import COLLECTS, named_stage
+from myrmidon.core.mandate import read_mandate
+from myrmidon.core.observable import MeasurementContext
+from myrmidon.core.observation import Observation, failed
+from myrmidon.core.stage_run import StageRun, StageRunError
+from myrmidon.core.tool import REGISTRY, ToolContext, books
+from myrmidon.engines.facts import is_run_log
+from myrmidon.engines.inputs import resolve_in_ws
+from myrmidon.engines.registry import adapter_of_file, adapter_with, adapters
+from myrmidon.errors import UnknownToolError
+
+#: at most this many files of a stage's directory are listed when its run left no record
+LISTED_FILES = 40
+#: the most characters a brief is delivered in: today's stage_inspect of a production stage
+BRIEF_MAX_CHARS = 3500
+#: why a warning stream the engine reads is not counted: the run left no such file
+WARNING_STREAM_ABSENT = "WARNING_STREAM_ABSENT"
+
+
+def inspect_run(ctx: ToolContext, stage: str = "", run: str = "", log: str = "",
+                detail: str = "brief") -> Observation:
+    """The brief of a stage's run (``run`` names one, else the latest), or of the log
+    ``log``; with ``detail="full"``, the full view. Either is written as the stage's
+    ``<stage>.inspect.json``, the full view's content, and returned as an artifact."""
+    if stage and not log and not run:
+        pending = _uncollected(ctx, stage)
+        if pending is not None:
+            return failed("INSPECT_RUN_NOT_COLLECTED", f"the latest run of stage "
+                          f"{stage}, submitted {pending.timestamp:%Y-%m-%d %H:%M} UTC, "
+                          "is not collected: its job is running, or ended unread",
+                          "job_status on its job collects it; then stage_inspect")
+    chosen = None
+    if run:
+        try:
+            chosen = StageRun.resolve(ctx.workspace, stage=stage, run=run)
+        except StageRunError as exc:
+            return failed("INSPECT_RUN_UNKNOWN", str(exc), "set run to one of the runs named")
+        stage = chosen.stage
+    path, said = _located(ctx, stage, log, chosen)
+    if path is None:
+        return failed("INSPECT_NO_LOG", said, "set log to the log file it wrote")
+    if not path.is_file():
+        return failed("INSPECT_LOG_NOT_FOUND", f"no log at {ctx.workspace.relpath(path)}",
+                      "set log to a file the run wrote")
+    engine = adapter_of_file(path)
+    if engine is None or engine.diagnose is None:
+        return failed("INSPECT_NOT_A_RUN_LOG", f"{ctx.workspace.relpath(path)} is no log an "
+                      "engine here wrote: nothing could be read from it",
+                      "set log to the log an engine's run wrote")
+    obs = engine.diagnose(ctx, path)
+    obs.summary = said + obs.summary
+    series = list(engine.log_series(path)) if engine.log_series is not None else []
+    streams = _warning_streams(obs, engine, path, ctx)
+    unread = [f"{k}: {v['reason_code']}" for k, v in streams.items() if v["state"] != "available"]
+    if unread:
+        obs.warnings_not_inspected = unread
+    if stage and not log:
+        if chosen is None:
+            chosen = _run_of(ctx, stage)
+        _over_segments(ctx, chosen, obs)
+        full = detail == "full"
+        _stage_files(ctx, stage, chosen, obs, spans=full)
+        if chosen is not None:
+            _bound(ctx, chosen, obs, full)
+        terms = list(getattr(obs, "available_energy_terms", None) or [])
+        view = ctx.workspace.stage(stage) / f"{stage}.inspect.json"
+        _write_view(ctx, obs, view, series, terms, streams)
+        if full:
+            obs.available_log_series = series
+            obs.warning_streams = streams
+        else:
+            obs.available_energy_terms = None
+            obs.streams = {"energy_terms": len(terms), "log_series": len(series)}
+            obs.stage_files = ({f["role"]: f["path"] for f in obs.stage_files}
+                               if all("role" in f for f in obs.stage_files) else
+                               [{k: v for k, v in f.items() if k != "size_bytes"}
+                                for f in obs.stage_files])
+            if chosen is not None:
+                obs.measurements = {m["measured"]: m["provenance"] + (
+                    f", against {m['reference']}" if m.get("reference") else "")
+                    for m in obs.measurements}
+        obs.next_call = [{"stage_inspect": {"stage": stage, "detail": "full"}},
+                         {"observable_measure": {"stage": stage}},
+                         {"script_run": {"code": "import myrmidon_study"}}]
+    elif series:
+        obs.available_log_series = series
+    obs.headline = headline(obs, engine)
+    return obs
+
+
+def _run_of(ctx: ToolContext, stage: str) -> StageRun | None:
+    """The stage's latest collected run; else its latest run however it ended."""
+    for read in (StageRun.of, StageRun.left):
+        try:
+            return read(ctx.workspace, stage)
+        except StageRunError:
+            continue
+    return None
+
+
+def _warning_streams(obs: Observation, engine, path: Path, ctx: ToolContext) -> dict:
+    """Each warning count the engine reports on, as read: available from the log, or not
+    inspected where the run left no file the engine reads it from."""
+    facts = obs.model_extra or {}
+    log = ArtifactRef.from_path(path, "log", root=ctx.workspace.root)
+    out = {}
+    for key in (k for k in (engine.fact_labels or {}) if k.endswith("_warnings")):
+        out[key] = (EvidenceAvailability(state="available", sources=[log])
+                    if facts.get(key) is not None else EvidenceAvailability(
+                        state="not_inspected", reason_code=WARNING_STREAM_ABSENT,
+                        reason=f"the run left no file {key} is counted from"))
+        out[key] = out[key].model_dump(mode="json", exclude_defaults=True)
+    return out
+
+
+def _bound(ctx: ToolContext, run: StageRun, obs: Observation, full: bool) -> None:
+    """What the brief says of one run: which it is, what it covers against what was asked,
+    its system, the settings that differ from the stage it continues, the measurements made
+    of it; the full view, all of the system and every setting."""
+    ws = ctx.workspace
+    facts = obs.model_extra or {}
+    record = run_input_record(ws, run.segments[0].file("run_input")).get("run_input") or {}
+    try:
+        asked = float(record["nsteps"]) * float(record["dt"])
+    except (KeyError, ValueError, TypeError):
+        asked = None
+    steps = getattr(obs, "stage_md_steps", None) or facts.get("md_steps_completed")
+    obs.run_id = run.run_id
+    obs.coverage = CoverageSpan(
+        requested_ps=asked, observed_end_ps=facts.get("md_time_ps"), executed_steps=steps,
+        segments=len(run.segments)).model_dump(mode="json", exclude_none=True)
+    view = system_view(ws, run)
+    obs.system = view.model_dump(mode="json") if full else {
+        "states": [{k: s[k] for k in ("choice_id", "chosen", "by")}
+                   for s in view.intended_states],
+        "unchecked": sorted({d for p in view.preparation for d in p["unchecked_domains"]}),
+        "simulated": {k: v for k, v in view.simulated.items() if k != "components"}}
+    obs.settings_delta = _delta(ws, run, view)
+    obs.measurements = _measured(ws, run)
+
+
+def _delta(ws, run: StageRun, view) -> dict[str, list]:
+    """Each engine key the run rendered other than the stage it continues did: [that
+    stage's value, this run's]; empty where it continues none or either rendered none."""
+    mandate = read_mandate(ws)
+    before = mandate.method.starts_from(run.stage) if mandate is not None else None
+    if before is None:
+        return {}
+    try:
+        previous = system_view(ws, StageRun.of(ws, before.name))
+    except StageRunError:
+        return {}
+    mine = {k: v["rendered"] for k, v in view.settings.items() if v["rendered"] is not None}
+    theirs = {k: v["rendered"] for k, v in previous.settings.items()
+              if v["rendered"] is not None}
+    return {k: [theirs.get(k), mine.get(k)] for k in sorted({*mine, *theirs})
+            if theirs.get(k) != mine.get(k)}
+
+
+def _measured(ws, run: StageRun) -> list[dict]:
+    """The measurements the ledger holds of this run: each its question, the reference and
+    window it was taken with, and its provenance; one made before contexts were kept, of
+    the run's stage, as legacy_unverified."""
+    out = []
+    for ev in ws.ledger.events():
+        held = ev.measured or {}
+        if not held or held.get("stage") != run.stage:
+            continue
+        context = MeasurementContext.of_measured(held)
+        if context.run_id and context.run_id != run.run_id:
+            continue
+        out.append({"event": ev.event_id, "measured": held.get("deliverable")
+                    or held.get("property"), "provenance": context.provenance,
+                    **({"reference": context.reference_artifact.path}
+                       if context.reference_artifact else {}),
+                    **({"window_ps": [context.coverage.observed_start_ps,
+                                      context.coverage.observed_end_ps]}
+                       if context.coverage and context.coverage.observed_end_ps is not None
+                       else {})})
+    return out
+
+
+def _write_view(ctx: ToolContext, obs: Observation, view: Path, series: list[str],
+                terms: list[str], streams: dict) -> None:
+    """The full view, as the brief's facts and every file, term, series and warning stream
+    the run left, written beside the stage and returned as an artifact of the call (a
+    trajectory's frames and span where the call asked for the full view)."""
+    held = dict(obs.model_extra or {})
+    held |= {"available_energy_terms": terms, "available_log_series": series,
+             "warning_streams": streams}
+    view.write_text(json.dumps(held, indent=1, default=str))
+    obs.artifacts = [*obs.artifacts, ArtifactRef.from_path(view, "inspection",
+                                                            root=ctx.workspace.root)]
+
+
+def _located(ctx: ToolContext, stage: str, log_named: str, run: StageRun | None
+             ) -> tuple[Path | None, str]:
+    """(the log to read, how it was found); (None, why) when there is none."""
+    if log_named:
+        return resolve_in_ws(ctx, log_named), ""
+    try:  # the run named, else the latest run's, however it ended
+        log = (run or StageRun.left(ctx.workspace, stage)).file("log")
+    except StageRunError:
+        log = None
+    if log is not None:
+        return ctx.workspace.resolve(log.path), ""
+    where = ctx.workspace.stage(stage or "qmmm")
+    logs = sorted((p for p in where.rglob("*") if p.suffix in (".out", ".log")
+                   and (is_run_log(p) or any(p.name in a.log_names for a in adapters()))),
+                  key=lambda p: p.stat().st_mtime)
+    if not logs:
+        return None, f"no engine log under {ctx.workspace.relpath(where)}"
+    # a coupled run's directory holds both engines' logs: its account is its main program's
+    beside = [p for p in logs if p.parent == logs[-1].parent]
+    chosen = next((p for engine in adapters() for p in beside
+                   if p.name in engine.log_names or (engine.is_log and engine.is_log(p))),
+                  logs[-1])
+    return chosen, (f"{ctx.workspace.relpath(chosen)}, the latest of {len(logs)} log(s) in "
+                    f"{ctx.workspace.relpath(where)}. ")
+
+
+def _uncollected(ctx: ToolContext, stage: str):
+    """The latest submission of ``stage`` when no collection of it is on the ledger yet: its
+    job is running, or ended and is not read; None when its latest run is collected."""
+    calls = [ev for ev in ctx.workspace.ledger.events() if ev.kind == "call"]
+    # a run that failed, was cancelled or stopped at its walltime is collected all the same
+    collected = {ref[len(COLLECTS):] for ev in calls for ref in ev.knowledge_refs
+                 if ref.startswith(COLLECTS)}
+    submissions = [ev for ev in calls
+                   if ev.ok and named_stage(ev) == stage and _submits(ev.tool)]
+    latest = submissions[-1] if submissions else None
+    return latest if latest is not None and latest.event_id not in collected else None
+
+
+def _submits(name: str) -> bool:
+    """Whether a call of the tool ``name`` books a job."""
+    try:
+        return books(REGISTRY.get(name))
+    except UnknownToolError:
+        return False
+
+
+def headline(obs: Observation, engine) -> str:
+    """The run in a few words: whether it finished, how far it got, and each warning count
+    that is not zero."""
+    facts = obs.model_extra or {}
+    far = next(((facts[k], unit) for unit in ("ps", "steps")
+                for k in (engine.progress or {}).get(unit, ()) if facts.get(k) is not None),
+               None)
+    warned = [f"{v} {k.removesuffix('_warnings').replace('_', ' ')} warnings"
+              for k, v in facts.items() if k.endswith("_warnings") and v]
+    return ", ".join(["finished" if obs.ok else "not finished",
+                      *([f"{far[0]:g} {far[1]}"] if far else []), *warned])
+
+
+def _stage_files(ctx: ToolContext, stage: str, run: StageRun | None, obs: Observation,
+                 spans: bool) -> None:
+    """The files the stage's run left: each the ledger recorded, by role, with its size, an
+    energy file's terms, and with ``spans`` a trajectory's frames and time span; or, where no
+    run of it is recorded, what its directory holds, said to be uncollected."""
+    if run is None:
+        where = ctx.workspace.stage(stage)
+        found = sorted(p for p in where.rglob("*") if p.is_file()
+                       and not p.name.endswith(".myrmidon.json"))
+        obs.stage_files = [{"path": ctx.workspace.relpath(p), "size_bytes": p.stat().st_size,
+                            "collected": False} for p in found[:LISTED_FILES]]
+        if len(found) > LISTED_FILES:
+            obs.stage_files_not_listed = len(found) - LISTED_FILES
+        return
+    held: dict[str, ArtifactRef] = {}
+    for segment in run.segments:
+        held |= {a.path: a for a in segment.outputs}
+    files, notes = [], []
+    for artifact in held.values():
+        path = ctx.workspace.resolve(artifact.path)
+        entry: dict = {"role": artifact.role, "path": artifact.path,
+                       "size_bytes": path.stat().st_size if path.is_file() else None}
+        if spans and artifact.role == "trajectory" and path.is_file():
+            span = trajectory_span(path)
+            notes += span.findings(artifact.path)
+            entry |= span.value or {}
+        if artifact.role == "energy" and path.is_file():
+            reader = adapter_with("energy_terms")
+            if reader is not None:
+                terms = reader.energy_terms(ctx, path)
+                notes += terms.findings(artifact.path)
+                obs.available_energy_terms = terms.value
+        files.append(entry)
+    obs.stage_files = files
+    obs.findings = [*obs.findings, *notes]
+
+
+def _over_segments(ctx: ToolContext, run: StageRun | None, obs: Observation) -> None:
+    """A continued stage's run as a whole: the MD steps its segments' logs state, summed over
+    the logs each wrote in a directory of its own (a log a continuation appends to holds all
+    of them already). A segment stopped after its last restart point is counted for every step
+    it ran, which the next one runs again."""
+    logs = [a.path for a in run.files("log")] if run is not None else []
+    if len(logs) < 2:
+        return
+    steps = 0
+    for log in logs:
+        path = ctx.workspace.resolve(log)
+        engine = adapter_of_file(path) if path.is_file() else None
+        if engine is None or engine.run_facts is None:
+            return
+        reading = engine.run_facts(path.read_text(errors="replace"))
+        obs.findings += reading.findings(str(path))
+        steps += reading.value.get("md_steps_completed") or 0
+    obs.segments = len(logs)
+    obs.stage_md_steps = steps
+    obs.summary += f"; stage {run.stage}: {steps} MD steps over its {len(logs)} segments"

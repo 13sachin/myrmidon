@@ -84,8 +84,12 @@
    reimplements what an engine computes and the report says so. A script whose resources
    fit the session envelope runs in the session; above it, it books a job.
 7. After a stage's run: `stage_inspect` with `stage=<name>` first (what its engine says of
-   the run, the parameters it ran with, its warnings, the files it left, its energy terms),
+   the run, the parameters it ran with, its warnings, which run it is and what it covers,
+   the settings that changed from the stage before, the files it left; `detail="full"` adds
+   each trajectory's frames and span and every energy term; `run` names an earlier run),
    `observable_measure` for the deliverables and the series a question names, and
    `script_run` with `code` for any other look: `import myrmidon_study as study`,
    `s = study.open()`, then `s.universe`, `s.select`, `s.energy`, `s.qm_series`,
-   `s.decisions`, `s.stage_settings`, and `s.record` for the numbers it reports.
+   `s.coverage`, `s.system`, `s.decisions`, `s.stage_settings`, `s.record` for the numbers
+   it reports and `s.record_measurement` for a measurement with the run and files it rests
+   on.
