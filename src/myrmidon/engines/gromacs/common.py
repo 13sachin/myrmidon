@@ -8,6 +8,7 @@ from pathlib import Path
 from myrmidon.core.artifacts import fresh_path
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines import process
+from myrmidon.engines.gromacs import gro
 from myrmidon.engines.process import Completed
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import EngineNotFoundError
@@ -34,14 +35,13 @@ def run_gmx(
 
 
 def read_gro_info(path: Path) -> tuple[int, tuple[float, float, float] | None]:
-    """Atom count and box vector from a .gro file (harness-parsed, never guessed)."""
-    lines = path.read_text().splitlines()
-    n_atoms = int(lines[1].strip())
-    box = None
-    box_fields = lines[-1].split()
-    if len(box_fields) >= 3:
-        box = (float(box_fields[0]), float(box_fields[1]), float(box_fields[2]))
-    return n_atoms, box
+    """Atom count and the box line's first three numbers of a .gro file, as MDAnalysis
+    reads it (`gro.read`); a file it cannot read raises ValueError with the reason."""
+    structure = gro.read(path)
+    if isinstance(structure, gro.GroUnread):
+        raise ValueError(f"{structure.path}: {structure.reason}")
+    box = structure.box_fields
+    return structure.n_atoms, (box[0], box[1], box[2]) if len(box) >= 3 else None
 
 
 def stage_topology(stage: Path, top: Path) -> Path:

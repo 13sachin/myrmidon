@@ -12,6 +12,8 @@ from pathlib import Path
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
+from myrmidon.engines.gromacs.gro import GroUnread
+from myrmidon.engines.gromacs.gro import read as read_coordinates
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure.prepare import PdbAtom
 from myrmidon.knowledge.chemistry import water_names
@@ -118,7 +120,6 @@ def disulfide_evidence(pairs: list[tuple[PdbAtom, PdbAtom]], gro: Path, top: Pat
     False requires complete readable evidence of absence; None retains the unread evidence.
     This comparison is transient and does not create a residue-number mapping.
     """
-    from myrmidon.engines.gromacs.complex import read_gro
     from myrmidon.engines.gromacs.itp import (
         bond_connectivity,
         expanded_topology,
@@ -130,13 +131,15 @@ def disulfide_evidence(pairs: list[tuple[PdbAtom, PdbAtom]], gro: Path, top: Pat
     read = Reading([None] * len(pairs))
     if not pairs:
         return read
+    products = read_coordinates(gro)
     try:
-        _, rows, _ = read_gro(gro)
+        if isinstance(products, GroUnread):
+            raise ValueError(products.reason)
         text, missing = expanded_topology(top, search)
-        coordinates = [tuple(float(row[i:i + 8]) * 10 for i in (20, 28, 36)) for row in rows]
+        coordinates = [tuple(xyz) for xyz in products.positions_nm * 10]
         if not all(math.isfinite(v) for xyz in coordinates for v in xyz):
             raise ValueError("nonfinite output coordinates")
-    except (OSError, ValueError, IndexError) as exc:
+    except (OSError, ValueError) as exc:
         read.skip("disulfide products", f"{gro}, {top}", str(exc))
         return read
     for include in missing:
@@ -158,7 +161,7 @@ def disulfide_evidence(pairs: list[tuple[PdbAtom, PdbAtom]], gro: Path, top: Pat
                           "bond endpoint outside atom definition")
         names.extend([a['name'] for a in template] * copies)
     if (atoms.unread or any(u.section in ('atoms', 'molecules') for u in bonds.unread)
-            or not names or names != [row[10:15].strip() for row in rows]):
+            or not names or names != list(products.names)):
         read.skip("disulfide layout", str(top),
                   "topology and output atom order are not established")
         return read
