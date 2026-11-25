@@ -39,6 +39,12 @@ def context(nvt_ran, tmp_path):
     return json.loads((cwd / CONTEXT).read_text()), refs
 
 
+def test_write_study_context_copies_no_python_source_files(nvt_ran):
+    cwd = nvt_ran.workspace.stage("scripts")
+    write_study_context(nvt_ran, cwd)
+    assert [p.name for p in cwd.rglob("*.py")] == []
+
+
 def test_the_context_names_settled_choices_and_stage_sidecar_settings(context):
     held, _ = context
     (choice,) = held["decisions"]["choices"]

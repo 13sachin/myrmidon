@@ -31,7 +31,6 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.analysis.study import CONTEXT, write_study_context
-from myrmidon.analysis.study_sdk import CONTEXT_ENV
 from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
@@ -40,7 +39,7 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import STATE_DIRNAME
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
-from myrmidon.execution.access import allowlist, script_writes, software_reads
+from myrmidon.execution.access import allowlist, script_writes, sdk_root, software_reads
 from myrmidon.execution.backend import JobSpec, JobState, Resources, confined
 from myrmidon.execution.collect import collector
 from myrmidon.execution.jobs import refresh, submit_job
@@ -52,6 +51,7 @@ from myrmidon.execution.scripts import (
     git_state,
     script_observation,
 )
+from myrmidon_study import CONTEXT_ENV
 
 _INTERPRETERS = {".py": "python", ".sh": "sh", ".bash": "bash"}
 #: the file a call's inline code is kept in, in the call's own directory
@@ -61,12 +61,12 @@ SDK_MODULE = "myrmidon_study"
 
 
 def _study_env(study: Path, mpl: Path, path: str) -> dict[str, str]:
-    """What a Python script needs to read the study: the context file, the SDK's directory
-    first on its import path (``path``, the one it had, after it), no bytecode written into
-    that directory, and matplotlib drawing to files with its cache where it may write."""
+    """What a Python script needs to read the study: the context file, the installed SDK's
+    directory first on its import path (``path``, the one it had, after it), no bytecode
+    written, and matplotlib drawing to files with its cache where it may write."""
     mpl.mkdir(parents=True, exist_ok=True)
     return {CONTEXT_ENV: str(study / CONTEXT),
-            "PYTHONPATH": os.pathsep.join(p for p in (str(study), path) if p),
+            "PYTHONPATH": os.pathsep.join(p for p in (str(sdk_root()), path) if p),
             "PYTHONDONTWRITEBYTECODE": "1", "MPLBACKEND": "Agg", "MPLCONFIGDIR": str(mpl)}
 
 
@@ -244,8 +244,8 @@ def _script_writes(ctx: ToolContext, params: ScriptRunParams, cwd: Path,
 def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, stage: Path,
                    token: str) -> str:
     """The allowlist a script runs confined to, written to the study's state directory: what
-    the session reads, the software it runs on, its process-shared memory, and as its only
-    writable paths those of ``_script_writes``. No network."""
+    the session reads, the software it runs on and the study SDK, its process-shared memory,
+    and as its only writable paths those of ``_script_writes``. No network."""
     from myrmidon.execution.sandbox import SYSTEM, Allowlist
 
     ws = ctx.workspace
@@ -253,7 +253,7 @@ def _script_policy(ctx: ToolContext, params: ScriptRunParams, cwd: Path, stage: 
     for w in write:
         w.mkdir(parents=True, exist_ok=True)
     allow = SYSTEM | allowlist(SessionPolicy.of(ctx)) | Allowlist(
-        read=software_reads(ctx.engines), write=(*write, Path("/dev/shm")))
+        read=(*software_reads(ctx.engines), sdk_root()), write=(*write, Path("/dev/shm")))
     path = ws.state_dir / f"sandbox-{token}.json"
     path.write_text(allow.to_json())
     return str(path)
@@ -473,7 +473,8 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     # every file the study context names is an input, hashed before the run; what the
     # harness writes for the script, in a directory of the call's own, is its output too
     study = stage / f".study-{token}"
-    handed = write_study_context(ctx, study) if reads_study else []
+    handed = (write_study_context(ctx, study, sdk_root() / SDK_MODULE / "__init__.py")
+              if reads_study else [])
     wrote = [a for a in handed if (ws.root / a.path).resolve().is_relative_to(study.resolve())]
     if params.code:  # the program the call was given, kept as the file it ran
         wrote.insert(0, ArtifactRef.from_path(script, "script", root=ws.root))

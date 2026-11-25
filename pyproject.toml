@@ -70,14 +70,20 @@ Homepage = "https://github.com/13sachin/myrmidon"
 Repository = "https://github.com/13sachin/myrmidon"
 Issues = "https://github.com/13sachin/myrmidon/issues"
 
+# The study SDK ships twice from one source: `myrmidon_study`, which the harness imports, and
+# `myrmidon_sdk/myrmidon_study`, the directory a confined script is granted and imports it
+# from, which holds nothing of the harness (execution/access.py::sdk_root).
 [tool.hatch.build.targets.wheel]
-packages = ["src/myrmidon"]
+packages = ["src/myrmidon", "sdk/myrmidon_study"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"sdk/myrmidon_study" = "myrmidon_sdk/myrmidon_study"
 
 [tool.pytest.ini_options]
 # Bare `pytest` runs the unit and workflow tests: tests/integration can submit real jobs,
 # so it runs only when named and only with MYRMIDON_REAL_ENGINES=1 (tests/integration/conftest.py).
 testpaths = ["tests/unit", "tests/workflow"]
-pythonpath = ["."]
+pythonpath = [".", "sdk"]
 # test files mirror the modules they test, so two packages may each hold a test_<module>.py
 addopts = "--import-mode=importlib"
 markers = [
@@ -91,7 +97,7 @@ timeout = 120
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "sdk"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "TID251"]

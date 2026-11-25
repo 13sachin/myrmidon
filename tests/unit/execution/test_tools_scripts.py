@@ -527,7 +527,8 @@ def test_a_script_that_does_not_import_the_sdk_is_handed_nothing(nvt_ran):
 
 
 def test_a_script_handed_the_study_keeps_the_import_path_it_was_given(tmp_path):
+    from myrmidon.execution.access import sdk_root
     from myrmidon.execution.tools_scripts import _study_env
 
     env = _study_env(tmp_path / "study", tmp_path / "mpl", "/lib/x")
-    assert env["PYTHONPATH"] == f"{tmp_path / 'study'}:/lib/x"
+    assert env["PYTHONPATH"] == f"{sdk_root()}:/lib/x"

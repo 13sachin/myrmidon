@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.analysis import study_sdk
-from myrmidon.analysis.study_sdk import StudyError
+import myrmidon_study as study_sdk
+from myrmidon_study import StudyError
 
 #: three residues of two atoms each, one frame
 PDB = "".join(f"ATOM  {i:5d} {name:<4} {res} A{resid:4d}    {x:8.3f}   0.000   0.000  1.00  0.00"
@@ -23,6 +23,12 @@ def test_the_sdk_imports_nothing_of_the_harness():
     imported |= {node.module.split(".")[0] for node in ast.walk(tree)
                  if isinstance(node, ast.ImportFrom) and node.module}
     assert "myrmidon" not in imported
+
+
+def test_open_without_context_raises_study_error(monkeypatch):
+    monkeypatch.delenv(study_sdk.CONTEXT_ENV, raising=False)
+    with pytest.raises(StudyError):
+        study_sdk.open()
 
 
 @pytest.fixture

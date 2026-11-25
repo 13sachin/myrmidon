@@ -173,18 +173,18 @@ def test_a_confined_child_makes_no_unix_domain_socket(tmp_path):
 
 
 @kernel
-def test_a_confined_script_imports_the_sdk_and_not_the_harness(tmp_path):
-    """The SDK copied beside a script is all of the harness a confined script reaches: its
-    interpreter's packages are granted, the harness's own are not."""
-    from myrmidon.analysis import study_sdk
-    from myrmidon.execution.access import python_reads
+def test_confined_script_imports_myrmidon_study_while_harness_stays_blocked(tmp_path):
+    """The installed SDK is all of the harness a confined script reaches: its interpreter's
+    packages and the SDK's directory are granted, the harness's own package is not."""
+    import myrmidon
+    from myrmidon.execution.access import python_reads, sdk_root
 
     cwd = tmp_path / "call"
     cwd.mkdir()
-    shutil.copy(study_sdk.__file__, cwd / "myrmidon_study.py")
-    allow = Allowlist(read=python_reads(Path(sys.executable), site=True), write=(cwd,))
+    allow = Allowlist(read=(*python_reads(Path(sys.executable), site=True), sdk_root()),
+                      write=(cwd,))
     found = confined(tmp_path, allow, f"""
-sys.path.insert(0, {str(cwd)!r})
+sys.path[:0] = [{str(sdk_root())!r}, {str(Path(myrmidon.__file__).parent.parent)!r}]
 def imports(name):
     try:
         __import__(name)
@@ -200,15 +200,14 @@ print(json.dumps([imports("myrmidon_study"), imports("myrmidon")]))
 def test_a_confined_script_runs_an_mdanalysis_transformation_through_the_sdk(tmp_path):
     """A confined process may not read its memory map, which MDAnalysis's thread-pool limit
     reads even when it limits nothing: through the SDK, such a limit does nothing there."""
-    from myrmidon.analysis import study_sdk
-    from myrmidon.execution.access import python_reads
+    from myrmidon.execution.access import python_reads, sdk_root
 
     cwd = tmp_path / "call"
     cwd.mkdir()
-    shutil.copy(study_sdk.__file__, cwd / "myrmidon_study.py")
-    allow = Allowlist(read=python_reads(Path(sys.executable), site=True), write=(cwd,))
+    allow = Allowlist(read=(*python_reads(Path(sys.executable), site=True), sdk_root()),
+                      write=(cwd,))
     found = confined(tmp_path, allow, f"""
-sys.path.insert(0, {str(cwd)!r})
+sys.path.insert(0, {str(sdk_root())!r})
 import myrmidon_study
 from MDAnalysis.transformations import base
 myrmidon_study._confined_transformations()

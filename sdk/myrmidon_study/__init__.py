@@ -1,5 +1,5 @@
-"""A study as a script reads it: the one file a script run by ``script_run`` imports as
-``myrmidon_study``.
+"""A study as a script reads it: the package a script run by ``script_run`` imports as
+``myrmidon_study``. It imports nothing of the harness and is installed beside it.
 
 The harness writes what the script may use into a context file before the run (the stages
 and the files each run left, the subsystems as atom indices, the residues, the settled
@@ -53,6 +53,9 @@ class StudyError(LookupError):
 
 def open(path: str | os.PathLike | None = None) -> StudyView:  # noqa: A001 — study.open()
     """The study the context file at ``path`` (``$MYRMIDON_STUDY_CONTEXT`` unset) states."""
+    if path is None and not os.environ.get(CONTEXT_ENV):
+        raise StudyError(f"no study context: ${CONTEXT_ENV} is unset; a script reads the study "
+                         "when script_run runs it")
     where = Path(path or os.environ[CONTEXT_ENV])
     return StudyView(json.loads(where.read_text()), Path.cwd(), where.parent)
 

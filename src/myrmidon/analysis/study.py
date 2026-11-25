@@ -1,7 +1,8 @@
-"""The harness's side of a script that reads a study (``analysis/study_sdk.py``, imported by
-the script as ``myrmidon_study``): before the run, everything the script may use is
-resolved here into one context file beside it, and every file the context names is returned
-as an input of the call, so the ledger hashes what the script was handed before it ran.
+"""The harness's side of a script that reads a study (the ``myrmidon_study`` package,
+installed beside the harness, ``sdk/myrmidon_study`` in its repository): before the run,
+everything the script may use is resolved here into one context file beside it, and every
+file the context names is returned as an input of the call, so the ledger hashes what the
+script was handed before it ran.
 
 A confined script cannot import the harness, so what needs the harness's own readers is read
 here: the subsystems as MDAnalysis selections of the atom indices the mandate pins, the
@@ -13,12 +14,10 @@ script runs no engine of its own."""
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import numpy as np
 
-from myrmidon.analysis import study_sdk
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
 from myrmidon.analysis.segments import merged_series
 from myrmidon.analysis.selection import (
@@ -36,9 +35,9 @@ from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
 from myrmidon.engines.registry import adapter_of_file, adapter_with
+from myrmidon_study import READS
 
 #: the files a script's directory is given, beside the script
-SDK = "myrmidon_study.py"
 CONTEXT = "_myrmidon_study.json"
 SERIES = "_myrmidon_series"
 
@@ -151,17 +150,18 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path) -> Pat
     return out
 
 
-def write_study_context(ctx: ToolContext, cwd: Path) -> list[ArtifactRef]:
-    """The study as a script in ``cwd`` reads it: the SDK copied beside it, the context file
-    and the series extracted for it written there, and the ArtifactRef of every file the
-    context names, for the call to hash as its inputs before the run. The files written in
+def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path | None = None
+                        ) -> list[ArtifactRef]:
+    """The study as a script in ``cwd`` reads it: the context file and the series extracted
+    for it written there (data only: the script imports the SDK where it is installed), and
+    the ArtifactRef of every file the context names and of ``sdk``, the SDK's source the
+    script imports, for the call to hash as its inputs before the run. The files written in
     ``cwd`` are the call's own outputs too."""
     ws = ctx.workspace
     root = ws.root
     mandate = read_mandate(ws)
     handed: list[ArtifactRef] = []
     cwd.mkdir(parents=True, exist_ok=True)
-    shutil.copy(study_sdk.__file__, cwd / SDK)
     selections, pinned = _selections(ctx, mandate)
     residues = _residues(root)
     stages: dict[str, dict] = {}
@@ -211,7 +211,8 @@ def write_study_context(ctx: ToolContext, cwd: Path) -> list[ArtifactRef]:
     }
     (cwd / CONTEXT).write_text(json.dumps(context, indent=1))
     mandate_file = root / "mandate.yaml"
-    handed += [_ref(root, cwd / SDK, "study_sdk"), _ref(root, cwd / CONTEXT, "study_context"),
+    handed += [*([_ref(root, sdk, "study_sdk")] if sdk is not None else []),
+               _ref(root, cwd / CONTEXT, "study_context"),
                *(_ref(root, p, "system") for p in pinned),
                *([_ref(root, mandate_file, "mandate")] if mandate_file.is_file() else [])]
     return list({a.path: a for a in handed}.values())
@@ -221,7 +222,7 @@ def opened(cwd: Path, root: Path) -> list[str]:
     """The files the script's study view says it opened, as the study names them: what it
     used of what it was handed, the script's own word."""
     try:
-        held = json.loads((cwd / study_sdk.READS).read_text())
+        held = json.loads((cwd / READS).read_text())
     except (OSError, ValueError):
         return []
     out = []

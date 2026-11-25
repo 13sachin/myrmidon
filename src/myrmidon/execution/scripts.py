@@ -103,7 +103,7 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
     """The declared outputs, each looked for under the script's cwd and then under the
     study root — the two places a path in a study is written relative to. A script handed
     the study (``study``) also leaves in its cwd the values it recorded, the figures it
-    saved and the files it says it opened (analysis/study_sdk.py), and what it printed is
+    saved and the files it says it opened (the ``myrmidon_study`` package), and what it printed is
     kept."""
     out = ScriptCollection()
     out.looked_in = [where(d, root) for d in dict.fromkeys((cwd, root))]
@@ -139,7 +139,7 @@ def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollectio
     """What a script handed the study left in its working directory ``cwd``: the values it
     recorded, beside a declared results file's; each figure it saved, as a figure of the
     call; the files it says it opened."""
-    from myrmidon.analysis import study_sdk
+    import myrmidon_study as study_sdk
     from myrmidon.analysis.study import opened
 
     if (cwd / study_sdk.RESULTS).is_file():

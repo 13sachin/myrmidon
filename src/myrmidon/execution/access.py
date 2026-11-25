@@ -42,6 +42,19 @@ def protected(*more: Path) -> tuple[Path, ...]:
                                                      *more))
 
 
+def sdk_root() -> Path:
+    """The directory a confined script imports ``myrmidon_study`` from, which holds that
+    package alone: ``myrmidon_sdk`` beside the installed harness, ``sdk`` in its repository.
+    Neither holds the harness, so granting it exposes nothing protected."""
+    import myrmidon
+
+    package = Path(myrmidon.__file__).resolve().parent
+    for root in (package.parent / "myrmidon_sdk", package.parent.parent / "sdk"):
+        if (root / "myrmidon_study" / "__init__.py").is_file():
+            return root
+    raise FileNotFoundError(f"no myrmidon_study beside the harness at {package}")
+
+
 def exposes(root: Path, kept: tuple[Path, ...] | None = None) -> Path | None:
     """The protected path a grant of ``root`` would open (the root holds it), else None."""
     root = root.expanduser().resolve()
@@ -51,7 +64,8 @@ def exposes(root: Path, kept: tuple[Path, ...] | None = None) -> Path | None:
 
 def python_reads(executable: Path, site: bool = False) -> tuple[Path, ...]:
     """What an interpreter reads: itself, its shared libraries and its standard library;
-    with ``site``, the packages installed beside it too, the harness's own excepted."""
+    with ``site``, the packages installed beside it too, the harness's own excepted (the
+    study SDK, ``myrmidon_study`` and ``myrmidon_sdk``, is not the harness)."""
     import sysconfig
 
     stdlib = Path(sysconfig.get_paths()["stdlib"]).resolve()
@@ -59,7 +73,8 @@ def python_reads(executable: Path, site: bool = False) -> tuple[Path, ...]:
            *(p for p in stdlib.iterdir() if p.name != "site-packages")]
     packages = stdlib / "site-packages"
     if site and packages.is_dir():
-        out += [p for p in packages.iterdir() if not p.name.lower().startswith(
+        out += [p for p in packages.iterdir() if p.name.lower().startswith(
+            ("myrmidon_study", "myrmidon_sdk")) or not p.name.lower().startswith(
             ("myrmidon", "__editable__.myrmidon", "_myrmidon"))]
     return tuple(out)
 
