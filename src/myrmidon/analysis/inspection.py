@@ -94,25 +94,25 @@ def inspect_run(ctx: ToolContext, stage: str = "", run: str = "", log: str = "",
             obs.warning_streams = streams
         else:
             obs.available_energy_terms = None
-            obs.streams = {"energy_terms": len(terms), "log_series": len(series)}
+            obs.streams = {k: n for k, n in (("energy_terms", len(terms)),
+                                             ("log_series", len(series))) if n}
             roles = [f.get("role") for f in obs.stage_files]
             obs.stage_files = ({f["role"]: f["path"] for f in obs.stage_files}
                                if None not in roles and len(set(roles)) == len(roles) else
                                [{k: v for k, v in f.items() if k != "size_bytes"}
                                 for f in obs.stage_files])
             if chosen is not None:
-                said: dict[str, dict[str, int]] = {}
+                ways: dict[str, dict[str, int]] = {}
                 for m in obs.measurements:  # by provenance: each quantity, and how often
                     way = m["provenance"] + (f" against {m['reference']}"
                                              if m.get("reference") else "")
-                    held = said.setdefault(way, {})
+                    held = ways.setdefault(way, {})
                     held[m["measured"]] = held.get(m["measured"], 0) + 1
                 obs.measurements = {way: [f"{n} x{k}" if k > 1 else n for n, k in held.items()]
-                                    for way, held in said.items()}
+                                    for way, held in ways.items()}
         if not full:
             _held_to_ceiling(obs)
-        obs.next_call = [{"stage_inspect": {"stage": stage, "detail": "full",
-                                            **({"run": run} if run else {})}},
+        obs.next_call = [{"stage_inspect": {"detail": "full", **({"run": run} if run else {})}},
                          {"observable_measure": {"stage": stage}},
                          {"script_run": {"code": "import myrmidon_study"}}]
     elif series:
@@ -153,21 +153,26 @@ def _bound(ctx: ToolContext, run: StageRun, obs: Observation, full: bool) -> Non
     ws = ctx.workspace
     facts = obs.model_extra or {}
     record = run_input_record(ws, run.segments[0].file("run_input")).get("run_input") or {}
-    try:
-        asked = float(record["nsteps"]) * float(record["dt"])
+    try:  # the run input's steps are the run's only where its step is the one the log states
+        asked = (float(record["nsteps"]) * float(record["dt"])
+                 if float(record["dt"]) == facts.get("dt_ps") else None)
     except (KeyError, ValueError, TypeError):
         asked = None
     steps = getattr(obs, "stage_md_steps", None) or facts.get("md_steps_completed")
     obs.run_id = run.run_id
+    one = len(run.segments) == 1  # the log's own facts state one segment's end and steps
     obs.coverage = CoverageSpan(
-        requested_ps=asked, observed_end_ps=facts.get("md_time_ps"), executed_steps=steps,
-        segments=len(run.segments)).model_dump(mode="json", exclude_none=True)
+        requested_ps=asked, segments=len(run.segments),
+        executed_steps=None if one and not full else steps,
+        # a continuation's log may count its time afresh: the end is stated of one segment
+        observed_end_ps=facts.get("md_time_ps") if one and full else None,
+    ).model_dump(mode="json", exclude_none=True)
     view = system_view(ws, run)
+    unchecked = sorted({d for p in view.preparation for d in p["unchecked_domains"]})
     obs.system = view.model_dump(mode="json") if full else {
         "states": [{k: s[k] for k in ("choice_id", "chosen", "by")}
                    for s in view.intended_states],
-        "unchecked": sorted({d for p in view.preparation for d in p["unchecked_domains"]}),
-        "simulated": {k: _rounded(v) for k, v in view.simulated.items() if k != "components"}}
+        **({"unchecked": unchecked} if unchecked else {})}
     obs.settings_delta = _delta(ws, run, view)
     obs.measurements = _measured(ws, run)
 
@@ -181,17 +186,6 @@ def _held_to_ceiling(obs: Observation) -> None:
         obs.measurements = {way: len(names) for way, names in obs.measurements.items()}
     if getattr(obs, "settings_delta", None):
         obs.settings_delta = sorted(obs.settings_delta)
-
-
-def _rounded(value):
-    """A number as a brief states it: to the precision its files state it, at most."""
-    if isinstance(value, float):
-        return round(value, 4)
-    if isinstance(value, dict):
-        return {k: _rounded(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_rounded(v) for v in value]
-    return value
 
 
 def _delta(ws, run: StageRun, view) -> dict[str, list]:
@@ -208,8 +202,10 @@ def _delta(ws, run: StageRun, view) -> dict[str, list]:
     mine = {k: v["rendered"] for k, v in view.settings.items() if v["rendered"] is not None}
     theirs = {k: v["rendered"] for k, v in previous.settings.items()
               if v["rendered"] is not None}
-    return {k: [theirs.get(k), mine.get(k)] for k in sorted({*mine, *theirs})
-            if theirs.get(k) != mine.get(k)}
+    # a key both rendered: one that only one of them has (another engine's input, a row of
+    # data read as a key) is no setting that changed
+    return {k: [theirs[k], mine[k]] for k in sorted(mine.keys() & theirs.keys())
+            if theirs[k] != mine[k]}
 
 
 def _measured(ws, run: StageRun) -> list[dict]:
@@ -217,12 +213,18 @@ def _measured(ws, run: StageRun) -> list[dict]:
     window it was taken with, and its provenance; one made before contexts were kept, of
     the run's stage, as legacy_unverified."""
     out = []
+    try:
+        latest = StageRun.of(ws, run.stage).run_id
+    except StageRunError:
+        latest = ""
     for ev, held in ((e, m) for e in ws.ledger.events() if e.ok
                      for m in measurement_records(e.measured or {})):
         if held.get("stage") != run.stage:
             continue
         context = MeasurementContext.of_measured(held)
         if context.run_id and context.run_id != run.run_id:
+            continue
+        if not context.run_id and run.run_id != latest:  # of no run: the latest collected
             continue
         out.append({"event": ev.event_id, "measured": held.get("deliverable")
                     or held.get("property"), "provenance": context.provenance,

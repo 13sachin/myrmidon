@@ -229,6 +229,8 @@ def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: 
             continue
         stated = measured_of(event)
         named = stated.get('deliverable', '')
+        if stated and not named and 'measurements' in stated:
+            continue  # a script's own measurements stand for no deliverable
         matches = ([by_name.get(named)] if stated else
                    [d for d in deliverables if not d.property and d.tool == event.tool])
         for deliverable in matches:

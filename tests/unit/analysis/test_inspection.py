@@ -35,7 +35,7 @@ def test_brief_reports_coverage_warnings_predecessor_deltas_without_trajectory_s
 
     monkeypatch.setattr(inspection, "trajectory_span", scanned)
     brief = inspection.inspect_run(ws_ctx, stage="hot")
-    assert (brief.run_id.startswith("hot@"), brief.coverage["executed_steps"],
+    assert (brief.run_id.startswith("hot@"), brief.md_steps_completed,
             brief.warnings_not_inspected, sorted(brief.settings_delta)) == (
         True, 1000, ["lincs_warnings: WARNING_STREAM_ABSENT"], ["gen_temp", "nsteps", "ref_t"])
 
