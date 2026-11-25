@@ -33,6 +33,7 @@ CONTEXT_ENV = "MYRMIDON_STUDY_CONTEXT"
 RESULTS = "_myrmidon_results.json"
 FIGURES = "_myrmidon_figures.json"
 READS = "_myrmidon_reads.json"
+MEASUREMENTS = "_myrmidon_measurements.json"
 
 
 class SeriesData(NamedTuple):
@@ -305,25 +306,62 @@ class StudyView:
         except (OSError, ValueError):
             held = {}
 
-        def plain(v):
-            if isinstance(v, np.generic):
-                return v.item()
-            if isinstance(v, np.ndarray):
-                return v.tolist()
-            return v
-
-        held.update({k: plain(v) for k, v in values.items()})
+        held.update({k: _plain(v) for k, v in values.items()})
         path.write_text(json.dumps(held, indent=1))
         return held
 
-    def save_figure(self, figure, name: str = "plot.png", dpi: int = 120) -> Path:
+    def record_measurement(self, name: str, statistics: dict, *, unit: str = "",
+                           stage: str = "", run: str = "", reference: str | None = None,
+                           transforms=(), sources=()) -> dict:
+        """A measurement the script made, for the harness to keep as the script's own word
+        (``script_declared``): its statistics by name, its unit, the run of ``stage`` it is
+        of (the stage's run unless ``run`` names it), the file it was referred to, the
+        transformations applied and the files it was read from, as the study names them.
+        The harness keeps it only where that run and those files are the ones it handed the
+        script, unchanged."""
+        held = self._held(MEASUREMENTS)
+        record = {"name": name, "statistics": {k: _plain(v) for k, v in statistics.items()},
+                  "unit": unit, "stage": stage,
+                  "run": run or (self.run_id(stage) if stage else ""),
+                  "reference": self._named(reference) if reference else None,
+                  "transforms": [str(t) for t in transforms],
+                  "sources": [self._named(s) for s in sources]}
+        held.append(record)
+        (self.cwd / MEASUREMENTS).write_text(json.dumps(held, indent=1))
+        return record
+
+    def _held(self, name: str) -> list:
+        try:
+            held = json.loads((self.cwd / name).read_text())
+        except (OSError, ValueError):
+            return []
+        return held if isinstance(held, list) else []
+
+    def _named(self, path) -> str:
+        """A file as the study names it: its path under the study's root."""
+        path = Path(path)
+        try:
+            return str(path.resolve().relative_to(self.root.resolve()))
+        except ValueError:
+            return str(path)
+
+    def save_figure(self, figure, name: str = "plot.png", dpi: int = 120, *,
+                    evidence: dict | None = None) -> Path:
         """A matplotlib figure saved in the script's directory as ``name`` (or a PNG already
-        written, by its path), listed for the harness to keep as a figure of the call."""
+        written, by its path), listed for the harness to keep as a figure of the call.
+        ``evidence`` (``measurements`` by name, ``run``, ``frames``, ``sources``) is written
+        beside it as ``<name>.myrmidon.json``, kept where its run and sources are the ones
+        the script was handed."""
         path = self.cwd / name
         if isinstance(figure, (str, os.PathLike)):
             path = Path(figure) if Path(figure).is_absolute() else self.cwd / figure
         else:
             figure.savefig(path, dpi=dpi, bbox_inches="tight")
+        if evidence is not None:
+            cited = {**evidence, "sources": [self._named(s) for s in
+                                             evidence.get("sources", ())]}
+            path.with_name(path.name + ".myrmidon.json").write_text(json.dumps(
+                {"evidence": cited}, indent=1, default=_plain))
         listed = self.cwd / FIGURES
         try:
             held = json.loads(listed.read_text())
@@ -333,6 +371,15 @@ class StudyView:
             held.append(str(path))
         listed.write_text(json.dumps(held, indent=1))
         return path
+
+
+def _plain(v):
+    """A value as JSON holds it."""
+    if isinstance(v, np.generic):
+        return v.item()
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    return v
 
 
 __all__ = ["CONTEXT_ENV", "SeriesData", "StudyError", "StudyView", "open"]

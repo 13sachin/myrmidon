@@ -43,6 +43,8 @@ class TrajectoryMetric(Extracted):
     selection2: str | None = None
     fit_selection: str | None = None
     reference: str | None = None
+    #: the time of the trajectory frame the others were superposed to; None for a structure
+    reference_time_ps: float | None = None
     transformations: list[str] = Field(default_factory=list)
     #: how many hydrogens each side of a pair holds, and how many its residues carry
     selection_hydrogens: list[int] = Field(default_factory=list)
@@ -235,6 +237,7 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     # every frame is read through the same preprocessing, recorded as it is applied
     workflow, transformations = [], []
     fit_selection = reference = ""
+    reference_time = None
     fit = None
     if metric in ("rmsd", "rmsf"):
         fit_selection = params.fit_selection or params.selection
@@ -294,6 +297,7 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
             reference = params.reference_structure
         else:
             ref.trajectory[params.reference_frame]
+            reference_time = float(times[params.reference_frame])
             reference = (f"frame {params.reference_frame} "
                          f"(t = {times[params.reference_frame]:g} ps)")
         workflow.append(trans.fit_rot_trans(fit, ref_fit))
@@ -410,6 +414,7 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
         selection2=params.selection2 or None,
         fit_selection=fit_selection,
         reference=reference,
+        reference_time_ps=reference_time,
         transformations=transformations,
         notes=unbonded,
         **facts,

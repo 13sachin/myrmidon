@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.evidence import CoverageSpan
 from myrmidon.core.manifest import NamedAtom, SelectionDefinition, selection_key
 from myrmidon.core.observation import Result
 from myrmidon.core.validation import Finding
@@ -278,6 +279,55 @@ class Extracted(_Strict):
         return {k: v for k, v in dump.items() if v not in ([], {}, "")}
 
 
+class MeasurementContext(_Strict):
+    """How a measurement was taken, as resolved: the run and the manifest its atoms are,
+    the reference bytes and frame the others were superposed to, the transformations asked
+    and applied, the window covered, and who vouches for it. Two measurements of one
+    Observable over different references have different ``context_digest``."""
+
+    run_id: str = ""
+    manifest_digest: str = ""
+    reference_artifact: ArtifactRef | None = None
+    reference_frame: int | None = None
+    reference_time_ps: float | None = None
+    requested_transforms: list[str] = Field(default_factory=list)
+    applied_transforms: list[str] = Field(default_factory=list)
+    coverage: CoverageSpan | None = None
+    provenance: Literal["tool_verified", "script_declared", "legacy_unverified"] = (
+        "tool_verified")
+    context_digest: str = ""
+
+    def digest(self) -> str:
+        """SHA-256 of the resolved context in Observable.digest()'s canonical form: the run,
+        the manifest, the reference's bytes and frame, the transformations applied and the
+        window; not who vouches for it nor what was asked."""
+        cover = self.coverage
+        held = {"run_id": self.run_id, "manifest_digest": self.manifest_digest,
+                "reference_sha256": (self.reference_artifact.sha256
+                                     if self.reference_artifact is not None else None),
+                "reference_frame": self.reference_frame,
+                "reference_time_ps": self.reference_time_ps,
+                "applied_transforms": self.applied_transforms,
+                "observed_start_ps": cover.observed_start_ps if cover else None,
+                "observed_end_ps": cover.observed_end_ps if cover else None,
+                "frames": cover.frames if cover else None}
+        return hashlib.sha256(json.dumps(held, sort_keys=True, separators=(",", ":"))
+                              .encode()).hexdigest()
+
+    def resolved(self) -> MeasurementContext:
+        """This context with its digest taken."""
+        return self.model_copy(update={"context_digest": self.digest()})
+
+    @classmethod
+    def of_measured(cls, measured: dict) -> MeasurementContext:
+        """The context a ledger event's ``measured`` record holds; a record made before
+        contexts were kept is ``legacy_unverified``, every other field empty."""
+        held = measured.get("context")
+        if not held:
+            return cls(provenance="legacy_unverified")
+        return cls.model_validate(held)
+
+
 class Measurement(Result):
     """A measured Observable, as evidence."""
 
@@ -299,6 +349,8 @@ class Measurement(Result):
     frames: int | None = None
     #: what its extractor states beside the quantities
     data: dict[str, Any] = Field(default_factory=dict)
+    #: how it was taken, as resolved
+    context: MeasurementContext | None = None
 
     @classmethod
     def of(cls, observable: Observable, **stated) -> Measurement:
@@ -313,6 +365,8 @@ class Measurement(Result):
                                for q in self.quantities],
                 "observable_digest": self.observable_digest,
                 **({"frames": self.frames} if self.frames is not None else {}),
+                **({"context": self.context.model_dump(mode="json")}
+                   if self.context is not None else {}),
                 **({"selections": {name: {"sha256": sha, "manifest": self.manifest}
                                    for name, sha in self.selections.items()}}
                    if self.selections else {})}

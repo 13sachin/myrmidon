@@ -20,9 +20,10 @@ from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import mandate_manifest
 from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
+from myrmidon.core.evidence import CoverageSpan
 from myrmidon.core.lineage import latest_dataset, lineage
 from myrmidon.core.mandate import read_mandate
-from myrmidon.core.observable import Measurement, Observable, StateRef
+from myrmidon.core.observable import Measurement, MeasurementContext, Observable, StateRef
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
@@ -396,7 +397,8 @@ def execute_measurement(ctx: ToolContext, params: MeasureParams) -> Observation:
     if definition.stated_by == "engine" and reader is None:
         return failed("MEASURE_NO_READER", f"no engine here states {params.property} of the "
                       "files named", "measure it over a stage, whose engine states it")
-    found = (measure_trajectory(ctx, _trajectory_request(params, definition)) if reader is None
+    request = _trajectory_request(params, definition) if reader is None else None
+    found = (measure_trajectory(ctx, request) if request is not None
              else reader.series(ctx, params))
     code, hint = _FAILED[reads]
     obs = Observation(ok=found.ok, summary=found.summary,
@@ -417,11 +419,49 @@ def execute_measurement(ctx: ToolContext, params: MeasureParams) -> Observation:
         file=found.series_file, inputs=list(params._read), frames=found.frames,
         data=found.data(),
         selections={name: s["sha256"] for name, s in params._selections.items()},
-        manifest=next((s["manifest"] for s in params._selections.values()), ""))
+        manifest=next((s["manifest"] for s in params._selections.values()), ""),
+        context=measurement_context(ctx, params, request, found))
     if params.deliverable and quantities:
         obs.summary = (f"{params.deliverable}: " + "; ".join(q.words() for q in quantities)
                        + ". " + obs.summary)
     return obs
+
+
+def measurement_context(ctx: ToolContext, params: MeasureParams,
+                        request: TrajectoryRequest | None, found) -> MeasurementContext:
+    """How the measurement ``found`` was taken: the run of the stage it is over, the
+    manifest its sides resolved in, the reference the frames were superposed to (a
+    structure's bytes, or the trajectory's frame and its time), the transformations asked
+    and applied, and the window it covers."""
+    run_id = ""
+    if params._over:
+        try:
+            run_id = StageRun.of(ctx.workspace, params._over).run_id
+        except StageRunError:
+            run_id = ""
+    reference, frame, at = None, None, None
+    if request is not None and getattr(found, "reference", None):
+        named = request.reference_structure or request.trajectory
+        path = resolve_in_ws(ctx, named) if named else None
+        if path is not None and path.is_file():
+            reference = ArtifactRef.from_path(
+                path, "reference_structure" if request.reference_structure else "trajectory",
+                root=ctx.workspace.root)
+        if not request.reference_structure:
+            frame, at = request.reference_frame, getattr(found, "reference_time_ps", None)
+    window = getattr(found, "time_window_ps", None) or []
+    asked = ([*(["unwrap"] if request.unwrap else []),
+              *(["superposition"] if getattr(found, "reference", None) else [])]
+             if request is not None else [])
+    return MeasurementContext(
+        run_id=run_id,
+        manifest_digest=next((s["manifest"] for s in params._selections.values()), ""),
+        reference_artifact=reference, reference_frame=frame, reference_time_ps=at,
+        requested_transforms=asked, applied_transforms=list(getattr(found, "transformations",
+                                                                    None) or []),
+        coverage=CoverageSpan(observed_start_ps=window[0] if window else None,
+                              observed_end_ps=window[-1] if window else None,
+                              frames=found.frames)).resolved()
 
 
 def _trajectory_request(params: MeasureParams, definition) -> TrajectoryRequest:

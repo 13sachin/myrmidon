@@ -41,3 +41,29 @@ def test_an_unread_structure_count_is_no_mismatch(ws_ctx):
     path.write_text("structure\ninvalid\n")
     mismatch, findings = _held_to(ws_ctx, "01_input/broken.gro", SimpleNamespace(n_atoms=3))
     assert (mismatch, findings[0].details["file"]) == ("", str(path))
+
+
+def test_measurement_context_distinguishes_resolved_references_and_transforms(ws_ctx):
+    """One RMSD question measured against the minimised structure, against the
+    trajectory's first frame, and against that frame without the unwrap: three resolved
+    contexts, each with the reference bytes and frame it was superposed to."""
+    from myrmidon.analysis.measure import measurement_context
+    from myrmidon.analysis.trajectory import TrajectoryMetric, TrajectoryRequest
+
+    root = ws_ctx.workspace.root
+    for rel in ("05_em/em.gro", "08_prod/prod.xtc"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(rel)
+    fitted = ["unwrap: the molecules of the selection", "superposition: on the protein"]
+    taken = [(TrajectoryRequest(metric="rmsd", structure="s.tpr", trajectory="08_prod/prod.xtc",
+                                reference_structure=reference),
+              TrajectoryMetric(reference=reference or "frame 0", reference_time_ps=time,
+                               transformations=applied, frames=11,
+                               time_window_ps=[0.0, 100.0]))
+             for reference, time, applied in (("05_em/em.gro", None, fitted),
+                                              (None, 0.0, fitted), (None, 0.0, fitted[1:]))]
+    contexts = [measurement_context(ws_ctx, MeasureParams(), request, found)
+                for request, found in taken]
+    assert [(c.reference_artifact.path, c.reference_frame) for c in contexts] == [
+        ("05_em/em.gro", None), ("08_prod/prod.xtc", 0), ("08_prod/prod.xtc", 0)]
+    assert len({c.context_digest for c in contexts}) == 3

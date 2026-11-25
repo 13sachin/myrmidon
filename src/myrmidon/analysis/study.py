@@ -290,11 +290,14 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path) -> list[Artifact
         "run_selections": run_selections, "residues": residues,
         "decisions": _decisions(ws, mandate), "settings": settings,
     }
-    (cwd / CONTEXT).write_text(json.dumps(context, indent=1))
     mandate_file = root / "mandate.yaml"
-    handed += [_ref(root, sdk, "study_sdk"), _ref(root, cwd / CONTEXT, "study_context"),
-               *(_ref(root, p, "system") for p in pinned),
+    handed += [_ref(root, sdk, "study_sdk"), *(_ref(root, p, "system") for p in pinned),
                *([_ref(root, mandate_file, "mandate")] if mandate_file.is_file() else [])]
+    # what the script was handed, as its call hashes it: what a measurement or a figure
+    # it records may cite
+    context["handed"] = {a.path: a.sha256 for a in handed}
+    (cwd / CONTEXT).write_text(json.dumps(context, indent=1))
+    handed.append(_ref(root, cwd / CONTEXT, "study_context"))
     return list({a.path: a for a in handed}.values())
 
 

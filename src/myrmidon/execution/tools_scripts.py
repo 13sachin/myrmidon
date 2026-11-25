@@ -427,7 +427,9 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
                   "job — state walltime_min above the envelope and it is submitted")
     collected = collect_outputs(cwd, params.outputs, spec.stdout, spec.stderr, exit_code,
                                 ws.root, results=params.results,
-                                study=CONTEXT_ENV in spec.env)
+                                study=CONTEXT_ENV in spec.env,
+                                context=Path(spec.env[CONTEXT_ENV]) if CONTEXT_ENV in spec.env
+                                else None)
     if killed:
         collected.diagnosis, collected.timed_out = killed, True
         collected.hint = "set walltime_min above the session envelope's minutes"
