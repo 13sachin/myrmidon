@@ -117,6 +117,50 @@ deliverables:
   over: production
   statistics:
   - mean
+- name: ligand_rmsd_classical
+  property: rmsd
+  target: ligand
+  atoms: heavy
+  align_to:
+    subsystem: protein
+    atoms: backbone
+  reference_frame: minimise
+  over: equilibrate
+  statistics:
+  - mean
+  - sd
+  - max
+- name: ligand_rmsd_coupled
+  property: rmsd
+  target: ligand
+  atoms: heavy
+  align_to:
+    subsystem: protein
+    atoms: backbone
+  reference_frame: minimise
+  over: production
+  statistics:
+  - mean
+  - sd
+  - max
+- name: ligand_contact_classical
+  property: min_distance
+  target: ligand
+  reference: protein
+  atoms: heavy
+  over: equilibrate
+  statistics:
+  - mean
+  - min
+- name: ligand_contact_coupled
+  property: min_distance
+  target: ligand
+  reference: protein
+  atoms: heavy
+  over: production
+  statistics:
+  - mean
+  - min
 invariants:
 - id: DYNAMICS_TIMESTEP_IS_THE_CPMD_ONE
   not_equal:
@@ -144,6 +188,12 @@ sources:
     sections III.1 and V. Biomolecular QM/MM context; this does not validate the stage lengths or
     the selected method for this system.'
   locator: https://arxiv.org/html/2403.19035v1
+- kind: url
+  text: 'Grossfield et al., Best Practices for Quantifying Uncertainty and Sampling Quality in
+    Molecular Simulations, LiveCoMS 1, 5067. Supports reading the four structural deliverables:
+    a fluctuation is not the uncertainty of a mean, and a short run''s stability is not
+    convergence. It does not validate this library''s choice of those deliverables.'
+  locator: https://pmc.ncbi.nlm.nih.gov/articles/PMC6286151/
 pitfalls: []
 validated_by:
 - src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
@@ -153,4 +203,14 @@ notes: Classical preparation and any solvent replacement precede this sequence. 
   paper supports biomolecular application, not transfer of the tutorial convergence evidence. Use
   energy drift and temperature measurements to assess each run; select production length for the
   requested observable. Region boundaries and unresolved electronic states require explicit evidence.
-version: 1
+  The ligand RMSD and ligand-protein contact deliverables, classical and coupled, screen structural
+  continuity; they are this library's curated defaults, not validated for every protein-ligand
+  system, and the tutorial does not establish them or their convergence. The classical stage here is
+  equilibration, so the pair is not by itself an unrestrained-production comparison or an isolated
+  QM effect; for a scientific comparison choose a classical production stage where one exists and
+  record the restraint and ensemble differences and both sampling windows. Whole-protein backbone
+  alignment is a global fit, not a pocket fit; a pocket question names its own fit. The minimum
+  ligand-protein distance tracks no particular interaction; name the atom pairs the question is about,
+  since a changing nearest partner can hide behind a steady minimum. Read their statistics with the
+  uncertainty source cited last.
+version: 2

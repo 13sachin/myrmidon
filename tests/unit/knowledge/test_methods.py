@@ -240,14 +240,35 @@ def from_protocol(ws_ctx, solvated):
     return read_mandate(ws_ctx.workspace)
 
 
+@pytest.fixture
+def complex_in_water(ws_ctx):
+    """A protein and a ligand, the generic built complex, with grompp's reading of it."""
+    from tests.conftest import planted_complex
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    return files
+
+
+# (the protocol, the system it is written over): a solute in water; a ligand in a protein,
+# whose deliverables name the ligand and the protein as target, reference and fit
+WRITTEN_FROM = [(PROTOCOL, "solvated"), ("qmmm_ligand_in_protein", "complex_in_water")]
+
+
+@pytest.mark.parametrize("name, system", WRITTEN_FROM)
 def test_a_mandate_written_from_a_protocol_holds_its_stages_deliverables_and_hamiltonian(
-        from_protocol):
-    protocol = ProtocolStore.builtin().get(PROTOCOL)
-    held = from_protocol
-    assert (held.method.protocol, [s.name for s in held.method.stages],
+        ws_ctx, request, name, system):
+    files = request.getfixturevalue(system)
+    written = REGISTRY.call("mandate_write", ws_ctx, {
+        "question": "the protocol as written", "ceiling_core_h": 5000.0, "protocol": name,
+        "system_files": [{"path": files["structure"], "kind": "structure"},
+                         {"path": files["topology"], "kind": "topology"}]})
+    protocol = ProtocolStore.builtin().get(name)
+    held = read_mandate(ws_ctx.workspace)
+    assert (written.ok, held.method.protocol, [s.name for s in held.method.stages],
             [d.name for d in held.deliverables], held.system.hamiltonian.qm.method) == (
-        protocol.ref, [s.name for s in protocol.stages], [d.name for d in protocol.deliverables],
-        protocol.hamiltonian.qm.method)
+        True, protocol.ref, [s.name for s in protocol.stages],
+        [d.name for d in protocol.deliverables], protocol.hamiltonian.qm.method), written.summary
 
 
 def test_an_unknown_protocol_is_refused(ws_ctx):
