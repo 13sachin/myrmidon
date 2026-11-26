@@ -120,14 +120,15 @@ def study_report(ctx: ToolContext, params: StudyReportParams) -> Observation:
         {"rounds": [], **fit["data"], **record, "values": [v.model_dump() for v in values]},
         indent=1, sort_keys=True, default=str) + "\n")
     own = list(narrative_sections(params.narrative)[1])
+    report, data = ctx.workspace.relpath(path), ctx.workspace.relpath(sidecar)
     return Observation(
         ok=True,
-        summary=f"report written to {ctx.workspace.relpath(path)}, its data to "
-        f"{ctx.workspace.relpath(sidecar)}: {len(values)} parsed value(s); read it for the "
-        "values before adding narrative"
+        summary=f"report written to {report}, its data to {data}: {len(values)} parsed "
+        f"value(s); file_read path={report} reads it, path={data} its data"
         + (f"; your section(s) {', '.join(own)} follow the report's" if own else "")
         + fit["said"],
-        path=ctx.workspace.relpath(path),
+        next_call=[{"file_read": {"path": report}}, {"file_read": {"path": data}}],
+        path=report,
         artifacts=[ArtifactRef.from_path(path, "report", ctx.workspace.root),
                    ArtifactRef.from_path(sidecar, "report", ctx.workspace.root)],
         values=values,

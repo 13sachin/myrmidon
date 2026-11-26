@@ -197,3 +197,27 @@ def test_a_log_already_diagnosed_is_not_offered_again_after_a_look_at_its_direct
     REGISTRY.call("stage_inspect", ws_ctx, {"log": rel})
     REGISTRY.call("file_read", ws_ctx, {"path": ws_ctx.workspace.relpath(stage)})
     assert _parsers_for([log], ws_ctx.workspace.root.resolve(), ws_ctx.workspace.ledger) == []
+
+
+# (a text file of a study a researcher would cat, as the study holds it): the report and its
+# data as study_report writes them, a stage's stderr, a coupled run's CPMD log, the status page
+STUDY_TEXT = ["report.md", "report.json", "01_run/md.stderr", "02_qmmm/cpmd.out", "STATUS.md"]
+
+
+@pytest.mark.parametrize("path", STUDY_TEXT)
+def test_every_text_file_of_a_study_a_researcher_can_read_is_read(ws_ctx, path):
+    from tests.conftest import GROMACS_FIXTURES, approved_study, compiles, planted_complex
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [])
+    ws = ws_ctx.workspace
+    for planted, fixture in (("01_run/md.stderr", GROMACS_FIXTURES / "mdrun_settle_crash.err"),
+                             ("02_qmmm/cpmd.out", FIXTURES / "cpmd" / "mimic_nve_finished.out")):
+        (ws.root / planted).parent.mkdir(parents=True, exist_ok=True)
+        (ws.root / planted).write_text(fixture.read_text())
+    report = REGISTRY.call("study_report", ws_ctx, {})
+    read = REGISTRY.call("file_read", ws_ctx, {"path": path, "max_chars": 100_000})
+    assert (read.ok, read.read_window["total_chars"] > 0, read.read_window["complete"],
+            [c["file_read"]["path"] for c in report.next_call]) == (
+        True, True, True, ["report.md", "report.json"])
