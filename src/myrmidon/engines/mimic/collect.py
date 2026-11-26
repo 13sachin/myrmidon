@@ -610,20 +610,24 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
 
 
 _STOPS = re.compile(r"PROGRAM STOPS|ERROR")
+# what the Fortran runtime prints at every CPMD STOP, a run that ended well included
+_FPE_NOTE = "Note: The following floating-point exceptions are signalling"
 
 
 def cpmd_last_words(cwd: Path) -> str | None:
     """CPMD's own words for a run that stopped, at most the engine error's length: the
     error messages of its ``LocalError-*.log`` (where CPMD 4.3 writes an abort), the lines
-    of ``cpmd.err`` (each once), and ``cpmd.out`` from its last line holding "PROGRAM
-    STOPS" or "ERROR" to its end; None when none of them says anything."""
+    of ``cpmd.err`` (each once, without the Fortran runtime's floating-point note every
+    STOP prints), and ``cpmd.out`` from its last line holding "PROGRAM STOPS" or "ERROR" to
+    its end; None when none of them says anything."""
     from myrmidon.engines.mimic.diagnostics import read_local_errors
 
     parts = [read_local_errors(cwd) or ""]
     err = cwd / "cpmd.err"
     if err.is_file():
         parts.append("\n".join(dict.fromkeys(
-            ln for ln in err.read_text(errors="replace").splitlines() if ln.strip())))
+            ln for ln in err.read_text(errors="replace").splitlines()
+            if ln.strip() and not ln.startswith(_FPE_NOTE))))
     out = cwd / "cpmd.out"
     if out.is_file():
         lines = out.read_text(errors="replace").splitlines()
@@ -713,9 +717,10 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
             obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
         if not obs.ok:
             words = cpmd_last_words(cwd)
-            if words:  # the QM program's own words, before the MM half's
-                obs.error = ToolError(code="CPMD_ABORTED", message=words,
-                                      hint=obs.error.hint if obs.error else "")
+            # the QM program's own words stand for a run that stopped on an error; a
+            # walltime kill or a cancellation keeps its own code and words
+            if words and (obs.error is None or obs.error.code == "GMX_MDRUN_FAILED"):
+                obs.error = ToolError(code="CPMD_ABORTED", message=words)
             err = cwd / "cpmd.err"
             obs.log_tail = "\n".join(part for part in (
                 obs.log_tail,

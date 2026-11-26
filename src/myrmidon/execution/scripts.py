@@ -99,11 +99,11 @@ def exception_line(stderr: str) -> str | None:
     """The last line of ``stderr`` that states an exception, else its last ``Traceback``
     line when no exception line follows it (a traceback cut short); None when neither."""
     lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
-    raised = [ln for ln in lines if _EXCEPTION.match(ln)]
-    if raised:
-        return raised[-1][:200]
-    traced = [ln for ln in lines if ln.startswith("Traceback")]
-    return traced[-1] if traced else None
+    raised = [i for i, ln in enumerate(lines) if _EXCEPTION.match(ln)]
+    traced = [i for i, ln in enumerate(lines) if ln.startswith("Traceback")]
+    if raised and not (traced and traced[-1] > raised[-1]):
+        return lines[raised[-1]][:200]
+    return lines[traced[-1]] if traced else None
 
 
 def link_inputs(cwd: Path, named: dict[str, Path]) -> list[str]:

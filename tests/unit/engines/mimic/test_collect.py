@@ -190,19 +190,22 @@ def test_scan_prechecks_expose_unread_frame_count(ws_ctx):
     assert findings[0].details["section"] == "trajectory frames"
 
 
-# (the CPMD log, the error file CPMD 4.3 left, its stderr, the first line of what the failed
-# run states): an abort CPMD wrote down, a crash only its stderr saw
+# (the CPMD log, the error file CPMD 4.3 left, its stderr, the failed run's code and the
+# first line it states; {stderr} is the MM half's stderr): an abort CPMD wrote down, a crash
+# only its stderr saw, a stderr holding only the Fortran runtime's floating-point notes
 LAST_WORDS = [
     ("cpmd/multiplicity_without_lsd.out", "cpmd/multiplicity_without_lsd.LocalError.log", None,
-     "Multiplicity requires local spin density approximation (LSDA)"),
-    ("cpmd/acetone_bomd_running.out", None, "cpmd/segfault_tight_cell.err",
+     "CPMD_ABORTED", "Multiplicity requires local spin density approximation (LSDA)"),
+    ("cpmd/acetone_bomd_running.out", None, "cpmd/segfault_tight_cell.err", "CPMD_ABORTED",
      (FIXTURES / "cpmd/segfault_tight_cell.err").read_text().splitlines()[0]),
+    ("cpmd/acetone_bomd_running.out", None, "cpmd/fpe_notes.err", "GMX_MDRUN_FAILED",
+     "job failed (exit 1); its stderr {stderr} holds no GROMACS error block"),
 ]
 
 
-@pytest.mark.parametrize("log,local_error,stderr,first", LAST_WORDS)
+@pytest.mark.parametrize("log,local_error,stderr,code,first", LAST_WORDS)
 def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, local_error,
-                                                                stderr, first):
+                                                                stderr, code, first):
     from types import SimpleNamespace
 
     from myrmidon.core.observation import JobState
@@ -215,5 +218,6 @@ def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, loc
     record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"},
                              spec=SimpleNamespace(cwd=str(stage), stderr="mimic.stderr"))
     obs = _collect_mimic_job(ws_ctx, record, JobState.FAILED, 1)
+    where = ws_ctx.workspace.relpath(stage / "mimic.stderr")
     assert (obs.ok, obs.error.code, obs.error.message.splitlines()[0],
-            len(obs.error.message) <= 1200) == (False, "CPMD_ABORTED", first, True)
+            len(obs.error.message) <= 1200) == (False, code, first.format(stderr=where), True)

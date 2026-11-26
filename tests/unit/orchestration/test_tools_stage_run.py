@@ -742,11 +742,16 @@ def test_a_stage_prepared_again_over_its_own_files_is_its_preparation(fitting):
 MINIMISED_FIRST = [{"name": "em", "kind": "minimize", "steps": 200},
                    {**THEN, "name": "nvt", "starts_from": "em"}]
 WALK = ("stage_run", {"stage": "em", "through": "nvt"})
+JOB = "the job the call before submitted"
 # (the calls made, the last one's code, the stages submitted): the walk stops after a
-# minimisation that stopped short of its tolerance; the next stage, called by itself, runs
+# minimisation that stopped short of its tolerance, whether it collected the run or a
+# job_status did; the next stage, called by itself, runs
 UNCONVERGED = [
     ([WALK], "STAGE_COLLECTED_WITH_A_FINDING", ["em"]),
     ([WALK, ("stage_run", {"stage": "nvt", "through": "nvt"})], None, ["em", "nvt"]),
+    ([("stage_prepare", {"stage": "em"}), ("stage_run", {"stage": "em"}),
+      ("job_status", {"job_id": JOB, "wait_seconds": 10}), WALK],
+     "STAGE_COLLECTED_WITH_A_FINDING", ["em"]),
 ]
 
 
@@ -758,7 +763,9 @@ def test_a_walk_stops_after_a_minimisation_that_did_not_converge(ws_ctx, calls, 
     approved_study(ws_ctx, files["structure"], files["topology"], MINIMISED_FIRST)
     unconverged = Completed(log=GROMACS_FIXTURES / "mdrun_em_not_converged.log")
     ws_ctx.backend.outcomes = lambda spec: unconverged if "em" in spec.argv else Completed()
+    made = None
     for tool, params in calls:
-        made = REGISTRY.call(tool, ws_ctx, params)
+        made = REGISTRY.call(tool, ws_ctx, {k: made.job_id if v == JOB else v
+                                            for k, v in params.items()})
     assert (made.error.code if made.error else None,
             [stage for _, stage in _calls(ws_ctx, "stage_run")]) == (code, submitted)

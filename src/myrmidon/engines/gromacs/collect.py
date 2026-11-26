@@ -180,9 +180,9 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
                 f"without converging: largest force {ran.get('final_max_force_kj_mol_nm')} "
                 f"kJ/mol/nm against the tolerance emtol = "
                 f"{tolerance.group(1) if tolerance else 'unread'}",
-                suggestion="go on from what it left: stage_run with stage set to the next "
-                "stage; or minimise further: more steps for this stage (mandate_write with "
-                "revise=true)",
+                suggestion="go on from what it left: stage_run with stage and through set "
+                "to the next stage; or minimise further: more steps for this stage "
+                "(mandate_write with revise=true)",
                 details={"steps": ran.get("minimisation_steps"),
                          "final_max_force_kj_mol_nm": ran.get("final_max_force_kj_mol_nm"),
                          "emtol": float(tolerance.group(1)) if tolerance else None})]

@@ -375,6 +375,10 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
         if status.state in ("QUEUED", "RUNNING", "UNKNOWN"):
             return f"{name}: job {job_id} {str(status.state).lower()}", None, job_id
         theirs = [f for f in status.findings if f.severity == "warn"]
+    if current and run.state not in LIVE and not _inspected(ctx, name, submission):
+        # collected before this walk (a job_status, the runner): what it left stands too
+        collected = ctx.workspace.ledger.get(run.source_event)
+        theirs = [f for f in (collected.findings if collected else []) if f.severity == "warn"]
     said = ""
     if not _inspected(ctx, name, submission):
         inspected = REGISTRY.call("stage_inspect", ctx, {"stage": name})
