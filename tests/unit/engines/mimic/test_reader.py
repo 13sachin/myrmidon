@@ -1,0 +1,126 @@
+"""A coupled stage's run read on CPMD's clock, from an excerpt of a real coupled production
+(tests/fixtures/mimic_stage/README.md); the GROMACS half's energy menu and series answered
+with their recorded output."""
+
+import json
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from MDAnalysis.lib.formats.libmdaxdr import TRRFile
+from tests.conftest import _qmmm, coupled_study
+
+from myrmidon.analysis.measure import execute_measurement, resolve_measurement
+from myrmidon.analysis.segments import engine_reading, joined
+from myrmidon.analysis.tools_measure import MeasureParams
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.stage_run import StageRun
+from myrmidon.engines.mimic.collect import diagnose_log
+from myrmidon.engines.mimic.reader import AU_TIME_PS
+
+EXCERPT = Path(__file__).parents[3] / "fixtures" / "mimic_stage" / "coupled_excerpt"
+#: the ions' time step the excerpt's log states, 10 a.u., in ps
+STEP_PS = 10 * AU_TIME_PS
+#: each file of a segment and the role its collection records it under
+ROLES = {"qm_production.trr": "trajectory", "qm_production.edr": "energy",
+         "cpmd.out": "qm_log", "ENERGIES": "energies", "DIPOLE": "dipole"}
+
+
+def _log_to_step(step: int) -> str:
+    """The excerpt's log as a run that ended after ``step`` writes it: every line up to that
+    step's own, then the run's closing lines."""
+    lines = (EXCERPT / "cpmd.out").read_text().split("\n")
+    rows = [i for i, line in enumerate(lines)
+            if len(line.split()) == 6 and line.split()[0].isdigit() and "." in line]
+    cut = next(i for i in rows if lines[i].split()[0] == str(step))
+    return "\n".join(lines[:cut + 1] + lines[rows[-1] + 1:])
+
+
+def _ran(ctx, segments: list[int]) -> StageRun:
+    """The excerpt as the collected run of stage ``production``, a segment per entry, each
+    its log cut after the step given and every other file as recorded."""
+    ws = ctx.workspace
+    for n, step in enumerate(segments, start=1):
+        where = ws.stage("production") / f"{n:02d}_production"
+        where.mkdir(parents=True)
+        for name in ROLES:
+            shutil.copy(EXCERPT / name, where / name)
+        (where / "cpmd.out").write_text(_log_to_step(step))
+        submitted = ws.ledger.append(ProvenanceEvent(
+            tool="stage_run", params={"stage": "production", **({"continue_run": True}
+                                                                if n > 1 else {})},
+            knowledge_refs=["stage:production"]))
+        ws.ledger.append(ProvenanceEvent(
+            tool="job_status", knowledge_refs=[f"collects:{submitted}"],
+            outputs=[ArtifactRef.from_path(where / name, role, root=ws.root)
+                     for name, role in ROLES.items()]))
+    return StageRun.of(ws, "production")
+
+
+# (each segment's log cut after this step; the joined frames' times in units of the ions'
+# time step, T(QM)'s points measured by name and the last of them, each segment's MM-half
+# energy series' last time in time steps, and the findings of the last segment's log that
+# its halves disagree)
+@pytest.mark.parametrize("segments, frames, qm_points, qm_last, energy, disagree", [
+    ([82], [0, 41, 82], 82, 34.4, [82], []),
+    ([82, 82], [0, 41, 82, 123, 164], 164, 34.4, [82, 82], []),
+    ([60], [0, 41, 82], 60, 32.38, [82], ["COUPLED_HALVES_DISAGREE"]),
+], ids=["one_segment_retimed", "two_segments_joined", "halves_disagree"])
+def test_a_coupled_stage_is_read_on_cpmds_clock(ws_ctx, tmp_path, segments, frames, qm_points,
+                                               qm_last, energy, disagree):
+    coupled_study(ws_ctx, [_qmmm("production")])
+    ws_ctx.process.answer("gromacs", "energy",
+                          stderr=(EXCERPT / "energy_menu.err").read_text(),
+                          writes={"-o": EXCERPT / "potential.xvg"})
+    run = _ran(ws_ctx, segments)
+    trajectory = joined(ws_ctx, run, "trajectory")
+    with TRRFile(str(ws_ctx.workspace.resolve(trajectory.path))) as held:
+        times = [round(frame.time / STEP_PS, 3) for frame in held]  # stored in single precision
+    params = resolve_measurement(ws_ctx, MeasureParams(stage="production",
+                                                       property="qm_temperature"))
+    measured = execute_measurement(ws_ctx, params)
+    reader, _ = engine_reading(ws_ctx, "production", Path(run.files("energy")[-1].path),
+                               "energy_series")
+    energy = [round(float(np.loadtxt(reader.energy_series(
+        ws_ctx, ws_ctx.workspace.resolve(e.path), ["Potential"], tmp_path)[0],
+        comments=("@", "#"))[-1, 0]) / STEP_PS, 6) for e in run.files("energy")]
+    edr = Path(run.files("energy")[-1].path)
+    log = ws_ctx.workspace.resolve(run.files("qm_log")[-1].path)
+    assert (times, measured.ok, measured.result.frames,
+            measured.result.quantities[0].statistics["final"], energy,
+            engine_reading(ws_ctx, "production", edr, "energy_terms")[0].name,
+            [f.id for f in diagnose_log(ws_ctx, log).findings
+             if f.id == "COUPLED_HALVES_DISAGREE"]) == (
+        frames, True, qm_points, pytest.approx(qm_last), energy, "cpmd", disagree)
+
+
+#: (the run input's record, the topology on disk) -> the file a coupled stage is analysed
+#: with, or None with the section unread
+ANALYSED_WITH = [
+    ({"preprocessed": "s/run.pp.top"}, "s/run.pp.top", "s/run.pp.top", []),
+    ({"preprocessed": "s/run.pp.top"}, "s/other.pp.top", None, ["analysis topology"]),
+    ({"written_by": "stage_prepare"}, "s/run.pp.top", None, ["analysis topology"]),
+    ("{", "s/run.pp.top", None, ["analysis topology"]),
+]
+
+
+@pytest.mark.parametrize(("record", "on_disk", "analysed", "unread"), ANALYSED_WITH)
+def test_a_coupled_stage_is_analysed_with_the_topology_its_run_inputs_record_names(
+        ws_ctx, record, on_disk, analysed, unread):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.engines.mimic.reader import analysis_topology
+
+    root = ws_ctx.workspace.root
+    (root / "s").mkdir()
+    (root / "s/run.tpr").write_bytes(b"run input")
+    (root / "s/run.tpr.myrmidon.json").write_text(
+        record if isinstance(record, str) else json.dumps(record))
+    (root / on_disk).write_text("[ system ]\n")
+    run_input = ArtifactRef.from_path(root / "s/run.tpr", "tpr", root=root)
+    run = SimpleNamespace(stage="s", file={"run_input": run_input}.get)
+    read = analysis_topology(ws_ctx, run)
+    assert (read.value and ws_ctx.workspace.relpath(read.value),
+            [u.section for u in read.unread]) == (analysed, unread)

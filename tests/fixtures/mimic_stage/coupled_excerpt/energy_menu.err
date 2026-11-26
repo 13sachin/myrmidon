@@ -1,0 +1,11 @@
+Opened qm_production.edr as double precision energy file
+
+Select the terms you want from the following list by
+selecting either (part of) the name or the number or a combination.
+End your selection with an empty line or a zero.
+-------------------------------------------------------------------
+  1  Bond             2  Connect-Bonds    3  Angle            4  Proper-Dih.   
+  5  Improper-Dih.    6  LJ-14            7  Coulomb-14       8  LJ-(SR)       
+  9  Disper.-corr.   10  Coulomb-(SR)    11  Coul.-recip.    12  Potential     
+
+

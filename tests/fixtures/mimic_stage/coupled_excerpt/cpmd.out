@@ -1,0 +1,2125 @@
+ MPI version of the standard: 4.1
+ cp_groups: we are using a 1 x 107 grid (groups x nprocs).
+ PROGRAM CPMD STARTED AT: 2026-11-26 04:08:29.841   
+ SETCNST| USING: CODATA 2006 UNITS
+
+
+               ******  ******    ****  ****  ******   
+              *******  *******   **********  *******  
+             ***       **   ***  ** **** **  **   *** 
+             **        **   ***  **  **  **  **    ** 
+             **        *******   **      **  **    ** 
+             ***       ******    **      **  **   *** 
+              *******  **        **      **  *******  
+               ******  **        **      **  ******   
+
+                          VERSION 4.3-rUnversioned directory
+
+                            COPYRIGHT
+                      IBM RESEARCH DIVISION
+                MPI FESTKOERPERFORSCHUNG STUTTGART
+
+                       The CPMD consortium
+                  Home Page: http://www.cpmd.org
+               Mailing List: cpmd-list@cpmd.org
+                     E-mail: cpmd@cpmd.org
+
+
+                  ***  Nov  5 2026 -- 18:57:32  ***
+
+ THE PROCESS ID IS:                                       3558683
+ THE JOB WAS SUBMITTED BY:                                    xxx
+
+
+ ******************************************************************************
+ * INFO - INFO - INFO - INFO - INFO - INFO - INFO - INFO - INFO - INFO - INFO *
+ ******************************************************************************
+ *  written by myrmidon inputset_apply — do not edit by hand                *
+ *  inputset: cpmd.dynamics v3 for stage qm_production                        *
+ *  each value names its origin; the machine-readable map is in qm_production *
+ ******************************************************************************
+ CONTROL| FFT_N_DEVICES_PER_TASK            1  is greater than zero and CPMD was not compiled with -D__HAS_CUDA
+ CONTROL| reset FFT_N_DEVICES_PER_TASK to zero
+ CONTROL| BLAS_N_DEVICES_PER_TASK            1  is greater than zero and CPMD was not compiled with -D__HAS_CUDA
+ CONTROL| reset BLAS_N_DEVICES_PER_TASK to zero
+
+ BORN-OPPENHEIMER MOLECULAR DYNAMICS
+
+ USING SEED       123456 TO INIT. PSEUDO RANDOM NUMBER GEN.
+ PATH TO THE RESTART FILES:                                    ./
+ RESTART WITH OLD ORBITALS
+ RESTART WITH OLD ION POSITIONS
+ RESTART WITH OLD VELOCITIES
+ GRAM-SCHMIDT ORTHOGONALIZATION
+ MAXIMUM NUMBER OF STEPS:                              4134 STEPS
+ MAXIMUM NUMBER OF ITERATIONS FOR SC:                 10000 STEPS
+ PRINT INTERMEDIATE RESULTS EVERY                     10001 STEPS
+ STORE INTERMEDIATE RESULTS EVERY                        41 STEPS
+ STORE INTERMEDIATE RESULTS EVERY     10001 SELF-CONSISTENT STEPS
+ NUMBER OF DISTINCT RESTART FILES:                              1
+ TEMPERATURE IS CALCULATED ASSUMING AN ISOLATED MOLECULE 
+ FICTITIOUS ELECTRON MASS:                               400.0000
+ TIME STEP FOR ELECTRONS:                                 10.0000
+ TIME STEP FOR IONS:                                      10.0000
+ TRAJECTORIES ARE SAVED ON FILE EVERY                    41 STEPS
+ ELECTRON DYNAMICS: THE TEMPERATURE IS NOT CONTROLLED
+ ION DYNAMICS:      TEMPERATURE CONTROL (NOSE-HOOVER THERMOSTATS)
+    TARGET TEMPERATURE(KELVIN):                      3.000000E+02
+    CHARACTERISTIC FREQUENCY(CM**-1):                     4000.00
+ NOSE PARAMETERS
+    NUMBER OF THERMOSTATS (IONS)      :                         3
+    NUMBER OF THERMOSTATS (ELECTRONS) :                         3
+    NUMBER OF THERMOSTATS (CELL)      :                         3
+    SCALING FOR ELEC. DOF             :                      6.00
+    NUMBER OF YOSHIDA-SUZUKI STEPS    :                         7
+    NUMBER OF INTEGRATION CYCLES (NIT):                         1
+ DIPOLE MOMENT CALCULATION
+     STORE DIPOLE MOMENTS EVERY                           1 STEPS
+ SPLINE INTERPOLATION IN G-SPACE FOR PSEUDOPOTENTIAL FUNCTIONS
+    NUMBER OF SPLINE POINTS:                                 5000
+
+ EXCHANGE-CORRELATION FUNCTIONALS:
+
+    100.0% CP    GGA_XC_BLYP
+           GC-CUTOFF VALUE FOR GRADIENT SMOOTHING:     1.0000E-08
+ ---------------------------------------------------------------------
+ MiMiC: a framework for multiscale modeling in computational chemistry
+
+ Version: 0.2.0
+
+ Using QM/MM module of MiMiC
+
+ Please cite the following papers:
+ J. Chem. Theory Comput. 2019, 15, 6, 3810–3823 
+ J. Chem. Theory Comput. 2019, 15, 10, 5601–5613
+ ---------------------------------------------------------------------
+
+ ***************************** ATOMS ****************************
+   NR   TYPE        X(BOHR)        Y(BOHR)        Z(BOHR)     MBL
+    1      C      58.335845      77.006340      58.127976       3
+    2      C      59.677551      79.274011      58.638202       3
+    3      C      60.962565      79.765340      60.943668       3
+    4      C      60.584620      77.932305      62.965674       3
+    5      C      59.053941      75.740223      62.644421       3
+    6      C      58.184667      75.211100      60.055496       3
+    7      C      57.277599      76.647292      55.520154       3
+    8      H      59.809832      80.710203      57.164215       3
+    9      H      61.888531      81.522785      61.378305       3
+   10      H      61.453894      78.253559      64.798709       3
+   11      H      58.638202      74.511901      64.231791       3
+   12      H      57.239804      73.415860      59.790935       3
+   13      H      55.274489      77.970100      52.515489       3
+   14      H      55.954791      80.162182      54.915441       3
+   15      H      56.143763      73.756011      53.214688       3
+   16      H      57.825619      72.848942      55.898099       3
+   17      N      56.162660      78.442531      54.140653       3
+   18      N      57.334291      74.209545      54.650880       3
+ ****************************************************************
+
+ NUMBER OF STATES:                                             23
+ NUMBER OF ELECTRONS:                                    46.00000
+ CHARGE:                                                  1.00000
+ ELECTRON TEMPERATURE(KELVIN):                            0.00000
+ OCCUPATION
+  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0
+  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0  2.0
+
+    ============================================================  
+    |    Pseudopotential Report     Tue Jan 14 09:55:25 1997   |  
+    ------------------------------------------------------------  
+    |  Atomic Symbol                   :   C                   |  
+    |  Atomic Number                   :   6                   |  
+    |  Number of core states           :   1                   |  
+    |  Number of valence states        :   2                   |  
+    |  Exchange-Correlation Functional :                       |  
+    |     Slater exchange :   .6667                            |  
+    |     LDA correlation : Lee-Yang-Parr                      |  
+    |     Exchange GC     : Becke (1988)                       |  
+    |     Correlation GC  : Lee-Yang-Parr                      |  
+    |  Electron Configuration :   N   L  Occupation            |  
+    |                             1   S    2.0000              |  
+    |                             2   S    2.0000              |  
+    |                             2   P    2.0000              |  
+    |  Full Potential Total Energy   -37.702121                |  
+    |  Trouiller-Martins normconserving PP                     |  
+    |     n    l        rc       energy                        |  
+    |     2    S    1.2300      -.49630                        |  
+    |     2    P    1.2300      -.19186                        |  
+    |     3    D     .7159      -.19186                        |  
+    |  Number of Mesh Points :   615                           |  
+    |  Pseudoatom Total Energy   -5.370516                     |  
+    ============================================================  
+
+    ============================================================  
+    |    Pseudopotential Report     Thu Nov 30 13:17:19 1995   |  
+    ------------------------------------------------------------  
+    |  Atomic Symbol                   :   H                   |  
+    |  Atomic Number                   :   1                   |  
+    |  Number of core states           :   0                   |  
+    |  Number of valence states        :   1                   |  
+    |  Exchange-Correlation Functional :                       |  
+    |     Slater exchange :   .6667                            |  
+    |     LDA correlation : Lee-Yang-Parr                      |  
+    |     Exchange GC     : Becke (1988)                       |  
+    |     Correlation GC  : Lee-Yang-Parr                      |  
+    |  Electron Configuration :   N   L  Occupation            |  
+    |                             1   S    1.0000              |  
+    |  Full Potential Total Energy     -.462611                |  
+    |  Trouiller-Martins normconserving PP                     |  
+    |     n    l        rc       energy                        |  
+    |     1    S     .5000      -.24002                        |  
+    |     2    P     .5000      -.24002                        |  
+    |  Number of Mesh Points :   511                           |  
+    |  Pseudoatom Total Energy    -.462591                     |  
+    ============================================================  
+
+    ============================================================  
+    |    Pseudopotential Report     Sat Nov 16 10:23:38 1996   |  
+    ------------------------------------------------------------  
+    |  Atomic Symbol                   :   N                   |  
+    |  Atomic Number                   :   7                   |  
+    |  Number of core states           :   1                   |  
+    |  Number of valence states        :   2                   |  
+    |  Exchange-Correlation Functional :                       |  
+    |     Slater exchange :   .6667                            |  
+    |     LDA correlation : Lee-Yang-Parr                      |  
+    |     Exchange GC     : Becke (1988)                       |  
+    |     Correlation GC  : Lee-Yang-Parr                      |  
+    |  Electron Configuration :   N   L  Occupation            |  
+    |                             1   S    2.0000              |  
+    |                             2   S    2.0000              |  
+    |                             2   P    3.0000              |  
+    |  Full Potential Total Energy   -54.486182                |  
+    |  Trouiller-Martins normconserving PP                     |  
+    |     n    l        rc       energy                        |  
+    |     2    S    1.1200      -.67698                        |  
+    |     2    P    1.1200      -.25976                        |  
+    |     3    D    1.1200      -.25976                        |  
+    |  Number of Mesh Points :   624                           |  
+    |  Pseudoatom Total Energy   -9.644060                     |  
+    ============================================================  
+
+ ****************************************************************
+ *   ATOM       MASS   RAGGIO NLCC              PSEUDOPOTENTIAL *
+ *      C    12.0112   1.2000  NO     KLEINMAN      S  NONLOCAL *
+ *                                                  P     LOCAL *
+ *      H     1.0080   1.2000  NO                   S     LOCAL *
+ *      N    14.0067   1.2000  NO     KLEINMAN      S  NONLOCAL *
+ *                                                  P     LOCAL *
+ ****************************************************************
+
+
+ PARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARA
+  NCPU     NGW     NHG  PLANES  GXRAYS  HXRAYS ORBITALS Z-PLANES
+     0     673    5389       1      34     142       0       1
+     1     673    5387       1      34     142       0       1
+     2     673    5389       1      34     142       1       1
+     3     673    5385       1      34     142       0       1
+     4     675    5387       2      34     142       0       1
+     5     675    5389       1      34     142       0       1
+     6     675    5391       1      34     142       1       1
+     7     677    5393       1      34     142       0       1
+     8     677    5389       1      34     142       0       1
+     9     677    5393       1      34     142       0       1
+    10     677    5393       1      34     142       0       1
+    11     677    5391       1      34     142       1       1
+    12     677    5397       2      34     142       0       1
+    13     677    5393       1      34     142       0       1
+    14     677    5393       1      34     142       0       1
+    15     675    5391       1      34     142       0       1
+    16     675    5391       1      34     142       1       1
+    17     675    5390       1      34     140       0       1
+    18     677    5394       1      34     140       0       1
+    19     677    5392       1      34     140       0       1
+    20     677    5394       2      34     140       1       1
+    21     677    5392       1      34     140       0       1
+    22     677    5392       1      34     140       0       1
+    23     675    5392       1      34     140       0       1
+    24     675    5390       1      34     140       0       1
+    25     675    5396       1      34     140       1       1
+    26     673    5392       1      34     140       0       1
+    27     673    5394       1      34     140       0       1
+    28     671    5394       2      34     140       0       1
+    29     671    5398       1      34     140       0       1
+    30     671    5402       1      34     140       1       1
+    31     671    5404       1      34     140       0       1
+    32     671    5402       1      34     140       0       1
+    33     671    5404       1      34     140       0       1
+    34     671    5404       1      34     140       1       1
+    35     671    5402       1      34     140       0       1
+    36     671    5404       1      34     140       0       1
+    37     671    5406       2      34     140       0       1
+    38     671    5406       1      34     140       0       1
+    39     669    5404       1      34     140       1       1
+    40     669    5402       1      34     140       0       1
+    41     669    5402       1      34     140       0       1
+    42     669    5406       1      34     140       0       1
+    43     669    5406       1      34     140       0       1
+    44     669    5404       1      34     140       1       1
+    45     667    5406       2      34     140       0       1
+    46     667    5404       1      34     140       0       1
+    47     667    5404       1      34     140       0       1
+    48     667    5404       1      34     140       1       1
+    49     670    5404       1      36     140       0       1
+    50     670    5402       1      36     140       0       1
+    51     670    5402       1      36     140       0       1
+    52     670    5400       1      36     140       0       1
+    53     666    5398       2      36     140       1       1
+    54     666    5398       1      36     140       0       1
+    55     668    5398       1      36     140       0       1
+    56     668    5394       1      36     140       0       1
+    57     668    5398       1      36     140       0       1
+    58     668    5394       1      36     140       1       1
+    59     672    5398       1      36     140       0       1
+    60     672    5396       1      36     140       0       1
+    61     674    5398       2      36     140       0       1
+    62     674    5404       1      36     140       1       1
+    63     674    5404       1      36     140       0       1
+    64     676    5404       1      36     140       0       1
+    65     676    5404       1      36     140       0       1
+    66     676    5406       1      36     140       0       1
+    67     676    5404       1      36     140       1       1
+    68     676    5410       1      36     140       0       1
+    69     676    5406       2      36     140       0       1
+    70     676    5408       1      36     140       0       1
+    71     680    5410       1      36     140       0       1
+    72     682    5412       1      36     140       1       1
+    73     682    5410       1      36     140       0       1
+    74     682    5412       1      36     140       0       1
+    75     682    5416       1      36     140       0       1
+    76     682    5414       1      36     140       1       1
+    77     680    5408       1      36     140       0       1
+    78     680    5412       2      36     140       0       1
+    79     680    5412       1      36     140       0       1
+    80     680    5414       1      36     140       0       1
+    81     680    5414       1      36     140       1       1
+    82     678    5412       1      36     140       0       1
+    83     680    5412       1      36     140       0       1
+    84     680    5414       1      36     140       0       1
+    85     680    5408       1      36     140       0       1
+    86     680    5412       2      36     140       1       1
+    87     680    5410       1      36     140       0       1
+    88     680    5416       1      36     140       0       1
+    89     678    5408       1      36     140       0       1
+    90     678    5414       1      36     140       1       1
+    91     678    5404       1      36     140       0       1
+    92     678    5408       1      36     140       0       1
+    93     678    5408       1      36     140       0       1
+    94     678    5365       2      35     139       0       1
+    95     680    5408       1      36     140       1       1
+    96     680    5406       1      36     140       0       1
+    97     680    5406       1      36     140       0       1
+    98     680    5410       1      36     140       0       1
+    99     680    5412       1      36     140       0       1
+   100     680    5410       1      36     140       1       1
+   101     680    5412       1      36     140       0       1
+   102     684    5408       2      36     140       0       1
+   103     684    5410       1      36     140       0       1
+   104     686    5414       1      36     140       1       1
+   105     686    5418       1      36     140       0       1
+   106     686    5414       1      36     140       0       1
+                G=0 COMPONENT ON PROCESSOR :    94
+ PARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARAPARA
+
+
+ OPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPEN
+ OMP: NUMBER OF CPUS PER TASK                                   1
+ OMP: omp_get_nested                                            F
+ OMP: omp_get_dynamic                                           F
+ OMP: omp_get_max_active_levels                                 1
+ OMP: MPI local 0 global 0
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 1 global 1
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 2 global 2
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 3 global 3
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 4 global 4
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 5 global 5
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 6 global 6
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 7 global 7
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 8 global 8
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 9 global 9
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 10 global 10
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 11 global 11
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 12 global 12
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 13 global 13
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 14 global 14
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 15 global 15
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 16 global 16
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 17 global 17
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 18 global 18
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 19 global 19
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 20 global 20
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 21 global 21
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 22 global 22
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 23 global 23
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 24 global 24
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 25 global 25
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 26 global 26
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 27 global 27
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 28 global 28
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 29 global 29
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 30 global 30
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 31 global 31
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 32 global 32
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 33 global 33
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 34 global 34
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 35 global 35
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 36 global 36
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 37 global 37
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 38 global 38
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 39 global 39
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 40 global 40
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 41 global 41
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 42 global 42
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 43 global 43
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 44 global 44
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 45 global 45
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 46 global 46
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 47 global 47
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 48 global 48
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 49 global 49
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 50 global 50
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 51 global 51
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 52 global 52
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 53 global 53
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 54 global 54
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 55 global 55
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 56 global 56
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 57 global 57
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 58 global 58
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 59 global 59
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 60 global 60
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 61 global 61
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 62 global 62
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 63 global 63
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 64 global 64
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 65 global 65
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 66 global 66
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 67 global 67
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 68 global 68
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 69 global 69
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 70 global 70
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 71 global 71
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 72 global 72
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 73 global 73
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 74 global 74
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 75 global 75
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 76 global 76
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 77 global 77
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 78 global 78
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 79 global 79
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 80 global 80
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 81 global 81
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 82 global 82
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 83 global 83
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 84 global 84
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 85 global 85
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 86 global 86
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 87 global 87
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 88 global 88
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 89 global 89
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 90 global 90
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 91 global 91
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 92 global 92
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 93 global 93
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 94 global 94
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 95 global 95
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 96 global 96
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 97 global 97
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 98 global 98
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 99 global 99
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 100 global 100
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 101 global 101
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 102 global 102
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 103 global 103
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 104 global 104
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 105 global 105
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OMP: MPI local 106 global 106
+ OMP:   proc_bind 0
+ OMP:   num_places 0
+ OPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPENMPOPEN
+
+
+ ************************** SUPERCELL ***************************
+ THIS IS AN ISOLATED SYSTEM CALCULATION
+ POISSON EQUATION SOLVER  :                   TUCKERMAN & MARTYNA
+ SHORT RANGE POTENTIAL LENGTH * BOX LENGTH                  7.000
+ SYMMETRY:                                           ORTHORHOMBIC
+ LATTICE CONSTANT(a.u.):                                 21.70000
+ CELL DIMENSION:  21.7000  1.1000  1.3000  0.0000  0.0000  0.0000
+ VOLUME(OMEGA IN BOHR^3):                             14612.18759
+ LATTICE VECTOR A1(BOHR):           21.7000     0.0000     0.0000
+ LATTICE VECTOR A2(BOHR):            0.0000    23.8700     0.0000
+ LATTICE VECTOR A3(BOHR):            0.0000     0.0000    28.2100
+ RECIP. LAT. VEC. B1(2Pi/BOHR):      0.0461     0.0000     0.0000
+ RECIP. LAT. VEC. B2(2Pi/BOHR):      0.0000     0.0419     0.0000
+ RECIP. LAT. VEC. B3(2Pi/BOHR):      0.0000     0.0000     0.0354
+ REAL SPACE MESH:                   120          128          160
+ WAVEFUNCTION CUTOFF(RYDBERG):                           70.00000
+ DENSITY CUTOFF(RYDBERG):          (DUAL= 4.00)         280.00000
+ NUMBER OF PLANE WAVES FOR WAVEFUNCTION CUTOFF:             72261
+ NUMBER OF PLANE WAVES FOR DENSITY CUTOFF:                 578010
+ ****************************************************************
+
+
+ GENERATE ATOMIC BASIS SET
+      C        SLATER ORBITALS
+        2S        ALPHA=   1.6083      OCCUPATION= 2.00
+        2P        ALPHA=   1.5679      OCCUPATION= 2.00
+      H        SLATER ORBITALS
+        1S        ALPHA=   1.0000      OCCUPATION= 1.00
+      N        SLATER ORBITALS
+        2S        ALPHA=   1.9237      OCCUPATION= 2.00
+        2P        ALPHA=   1.9170      OCCUPATION= 3.00
+
+
+ INITIALIZATION TIME:                                5.12 SECONDS
+
+ NOSEPA| USED # OF NUCLEAR DEGREES OF FREEDOM :             77073
+
+ RESTART INFORMATION READ ON FILE                       ./RESTART
+        SORTING MM ATOMS INTO SHORT- AND LONG-RANGE DOMAINS
+        SHORT-RANGE ATOMS PER PROCESS GROUP:                  507
+        SHORT-RANGE ATOMS PER PROCESS:                          5
+        LONG-RANGE ATOMS PER PROCESS GROUP:                 36407
+        LONG-RANGE ATOMS PER PROCESS:                         341
+
+ ****************************************************************
+ *                      ATOMIC COORDINATES                      *
+ ****************************************************************
+       1       C          11.097980      11.555929      13.657915
+       2       C          11.813361      14.093654      14.075274
+       3       C          12.598944      14.897830      16.465045
+       4       C          12.571707      13.210752      18.503002
+       5       C          11.932688      10.677613      18.105765
+       6       C          11.226428       9.842042      15.703574
+       7       C          10.207449      10.602140      11.157401
+       8       H          11.740004      15.439253      12.535977
+       9       H          13.274329      16.822043      16.717152
+      10       H          13.135399      13.846807      20.379923
+      11       H          11.965728       9.347830      19.676409
+      12       H          10.656568       7.882022      15.459898
+      13       H           8.425671      11.301513       7.830077
+      14       H           8.648570      13.965123       9.915441
+      15       H           9.494695       7.299250       9.164100
+      16       H          11.557656       7.047957      11.770952
+      17       N           9.039617      12.109845       9.496505
+      18       N          10.540390       8.183112      10.559396
+ ****************************************************************
+
+
+ DEGREES OF FREEDOM FOR SYSTEM:                             77073
+
+ USING NEW CONSTRAINTS SOLVER
+ WITH PRECONDITIONED CONJUGATE GRADIENT
+ MAX NUMBER OF SHAKE ITERATIONS:                             5000
+ MAX NUMBER OF PCG STEPS IN EACH SHAKE ITERATION:              50
+ DEGREES OF FREEDOM FOR QM:                                    54
+ DEGREES OF FREEDOM FOR MM:                                 77022
+ NOSPINIT| INITIALIZATION OF NOSE VELOCITIES
+ ================================================================
+ ==                     FORCES INITIALIZATION                  ==
+ ================================================================
+ NFI      GEMAX       CNORM           ETOT        DETOT      TCPU
+ EWALD| SUM IN REAL SPACE OVER                      1* 1* 1 CELLS
+   1  4.393E-05   1.151E-06     -64.787360   -6.479E+01      0.20
+   2  2.489E-05   6.170E-07     -64.787361   -1.221E-06      0.09
+   3  1.667E-05   3.952E-07     -64.787361   -1.756E-07      0.09
+   4  1.055E-05   2.972E-07     -64.787361   -5.748E-08      0.09
+   5  6.514E-06   2.295E-07     -64.787361   -2.894E-08      0.09
+
+ ****************************************************************
+ *                      ATOMIC COORDINATES                      *
+ ****************************************************************
+       1       C          11.097980      11.555929      13.657915
+       2       C          11.813361      14.093654      14.075274
+       3       C          12.598944      14.897830      16.465045
+       4       C          12.571707      13.210752      18.503002
+       5       C          11.932688      10.677613      18.105765
+       6       C          11.226428       9.842042      15.703574
+       7       C          10.207449      10.602140      11.157401
+       8       H          11.740004      15.439253      12.535977
+       9       H          13.274329      16.822043      16.717152
+      10       H          13.135399      13.846807      20.379923
+      11       H          11.965728       9.347830      19.676409
+      12       H          10.656568       7.882022      15.459898
+      13       H           8.425671      11.301513       7.830077
+      14       H           8.648570      13.965123       9.915441
+      15       H           9.494695       7.299250       9.164100
+      16       H          11.557656       7.047957      11.770952
+      17       N           9.039617      12.109845       9.496505
+      18       N          10.540390       8.183112      10.559396
+ ****************************************************************
+
+ ================================================================
+ ==                END OF FORCES INITIALIZATION                ==
+ ================================================================
+
+ TIME FOR INITIALIZATION:                            8.43 SECONDS
+
+
+ ================================================================
+ =                 MOLECULAR DYNAMICS SIMULATION                =
+ ================================================================
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        SORTING MM ATOMS INTO SHORT- AND LONG-RANGE DOMAINS
+        SHORT-RANGE ATOMS PER PROCESS GROUP:                  507
+        SHORT-RANGE ATOMS PER PROCESS:                          5
+        LONG-RANGE ATOMS PER PROCESS GROUP:                 36407
+        LONG-RANGE ATOMS PER PROCESS:                         341
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.335E-04      -64.786987     0.000E+00     0.18
+           2     1.260E-04      -64.787167    -1.801E-04     0.09
+           3     3.924E-05      -64.787182    -1.494E-05     0.09
+           4     3.555E-05      -64.787186    -3.736E-06     0.09
+           5     1.621E-05      -64.787186    -6.932E-07     0.09
+           6     8.269E-06      -64.787187    -1.747E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             23.61
+        T(MM) =                                            295.01
+ ddipo: RECOMPUTE DIPOLE MATRICES
+
+ ****************************************************************
+ *                      ATOMIC COORDINATES                      *
+ ****************************************************************
+       1       C          11.098195      11.555665      13.658798
+       2       C          11.813457      14.093063      14.075983
+       3       C          12.598721      14.897552      16.465542
+       4       C          12.572395      13.209844      18.503139
+       5       C          11.932259      10.676838      18.106032
+       6       C          11.225203       9.841362      15.703947
+       7       C          10.208766      10.601830      11.158437
+       8       H          11.740531      15.438300      12.536224
+       9       H          13.272525      16.822110      16.718222
+      10       H          13.135887      13.845721      20.380033
+      11       H          11.964787       9.347396      19.677020
+      12       H          10.654528       7.881555      15.460293
+      13       H           8.427475      11.300390       7.829967
+      14       H           8.650759      13.964753       9.913944
+      15       H           9.495893       7.297882       9.166125
+      16       H          11.559864       7.047890      11.772762
+      17       N           9.041454      12.108909       9.496563
+      18       N          10.540622       8.182284      10.561848
+ ****************************************************************
+
+
+ TOTAL INTEGRATED ELECTRONIC DENSITY
+    IN G-SPACE =                                    46.0000000000
+    IN R-SPACE =                                    46.0000000000
+
+ (K+E1+L+N+X+MM+QM/MM)  TOTAL ENERGY =         -248.39599525 A.U.
+ (K+E1+L+N+X)        TOTAL QM ENERGY =          -64.54551568 A.U.
+ (MM)                TOTAL MM ENERGY =         -183.60880860 A.U.
+ (QM/MM)          TOTAL QM/MM ENERGY =           -0.24167097 A.U.
+ (K)                  KINETIC ENERGY =           49.38468401 A.U.
+ (E1=A-S+R)     ELECTROSTATIC ENERGY =          -52.65203533 A.U.
+ (S)                           ESELF =           56.84927496 A.U.
+ (R)                             ESR =            3.59177150 A.U.
+ (L)    LOCAL PSEUDOPOTENTIAL ENERGY =          -47.59600113 A.U.
+ (N)      N-L PSEUDOPOTENTIAL ENERGY =            6.27198358 A.U.
+ (X)     EXCHANGE-CORRELATION ENERGY =          -19.95414681 A.U.
+          GRADIENT CORRECTION ENERGY =          -19.95414681 A.U.
+
+       NFI   TEMPP           EKS      ECLASSIC         DIS    TCPU
+         1   294.8    -248.39600    -212.41600   0.411E-04    1.69
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.347E-04      -64.786857     0.000E+00     0.18
+           2     1.267E-04      -64.787038    -1.813E-04     0.09
+           3     4.119E-05      -64.787053    -1.509E-05     0.09
+           4     3.556E-05      -64.787057    -3.830E-06     0.09
+           5     2.236E-05      -64.787058    -7.448E-07     0.09
+           6     1.058E-05      -64.787058    -2.120E-07     0.09
+           7     5.938E-06      -64.787058    -9.886E-08     0.11
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             23.80
+        T(MM) =                                            294.90
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         2   294.7    -248.38052    -212.41600   0.164E-03    1.53
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.362E-04      -64.786720     0.000E+00     0.18
+           2     1.255E-04      -64.786903    -1.831E-04     0.09
+           3     4.191E-05      -64.786918    -1.515E-05     0.09
+           4     3.773E-05      -64.786922    -3.829E-06     0.09
+           5     1.565E-05      -64.786922    -7.355E-07     0.09
+           6     7.477E-06      -64.786923    -1.988E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             24.00
+        T(MM) =                                            294.81
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         3   294.6    -248.36507    -212.41600   0.369E-03    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.378E-04      -64.786576     0.000E+00     0.18
+           2     1.258E-04      -64.786761    -1.849E-04     0.09
+           3     4.034E-05      -64.786776    -1.532E-05     0.09
+           4     3.644E-05      -64.786780    -3.907E-06     0.09
+           5     2.104E-05      -64.786781    -7.699E-07     0.09
+           6     1.010E-05      -64.786781    -2.235E-07     0.09
+           7     5.598E-06      -64.786781    -1.074E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             24.19
+        T(MM) =                                            294.72
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         4   294.6    -248.34966    -212.41600   0.656E-03    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.393E-04      -64.786426     0.000E+00     0.18
+           2     1.243E-04      -64.786613    -1.868E-04     0.09
+           3     4.129E-05      -64.786628    -1.538E-05     0.09
+           4     3.692E-05      -64.786632    -3.899E-06     0.09
+           5     1.640E-05      -64.786633    -7.523E-07     0.09
+           6     7.538E-06      -64.786633    -2.048E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             24.39
+        T(MM) =                                            294.64
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         5   294.5    -248.33433    -212.41600   0.102E-02    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.410E-04      -64.786227     0.000E+00     0.18
+           2     1.244E-04      -64.786415    -1.885E-04     0.09
+           3     4.422E-05      -64.786431    -1.555E-05     0.10
+           4     3.987E-05      -64.786435    -3.976E-06     0.09
+           5     2.321E-05      -64.786435    -7.861E-07     0.09
+           6     1.118E-05      -64.786436    -2.304E-07     0.09
+           7     6.763E-06      -64.786436    -1.121E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             24.59
+        T(MM) =                                            294.57
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         6   294.4    -248.31903    -212.41595   0.147E-02    1.53
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.425E-04      -64.786063     0.000E+00     0.18
+           2     1.226E-04      -64.786254    -1.905E-04     0.09
+           3     4.373E-05      -64.786269    -1.562E-05     0.09
+           4     3.876E-05      -64.786273    -3.967E-06     0.09
+           5     1.623E-05      -64.786274    -7.709E-07     0.09
+           6     8.481E-06      -64.786274    -2.115E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             24.80
+        T(MM) =                                            294.51
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         7   294.4    -248.30389    -212.41595   0.200E-02    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.443E-04      -64.785893     0.000E+00     0.18
+           2     1.233E-04      -64.786086    -1.922E-04     0.09
+           3     4.349E-05      -64.786101    -1.578E-05     0.09
+           4     3.866E-05      -64.786105    -4.046E-06     0.09
+           5     2.051E-05      -64.786106    -8.063E-07     0.09
+           6     9.583E-06      -64.786106    -2.381E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             25.00
+        T(MM) =                                            294.45
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         8   294.3    -248.28887    -212.41595   0.261E-02    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.464E-04      -64.785716     0.000E+00     0.18
+           2     1.235E-04      -64.785910    -1.939E-04     0.09
+           3     4.458E-05      -64.785926    -1.588E-05     0.09
+           4     4.462E-05      -64.785930    -4.085E-06     0.09
+           5     2.432E-05      -64.785931    -8.187E-07     0.10
+           6     1.130E-05      -64.785931    -2.464E-07     0.09
+           7     6.076E-06      -64.785931    -1.240E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             25.20
+        T(MM) =                                            294.41
+ ddipo: RECOMPUTE DIPOLE MATRICES
+         9   294.3    -248.27399    -212.41595   0.330E-02    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.484E-04      -64.785534     0.000E+00     0.18
+           2     1.238E-04      -64.785729    -1.958E-04     0.09
+           3     4.818E-05      -64.785745    -1.595E-05     0.09
+           4     4.256E-05      -64.785749    -4.068E-06     0.09
+           5     1.712E-05      -64.785750    -7.988E-07     0.09
+           6     8.581E-06      -64.785750    -2.220E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             25.40
+        T(MM) =                                            294.37
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        10   294.2    -248.25927    -212.41595   0.407E-02    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.507E-04      -64.785345     0.000E+00     0.18
+           2     1.244E-04      -64.785543    -1.975E-04     0.09
+           3     4.886E-05      -64.785559    -1.612E-05     0.09
+           4     4.360E-05      -64.785563    -4.146E-06     0.09
+           5     2.212E-05      -64.785564    -8.327E-07     0.09
+           6     1.059E-05      -64.785564    -2.488E-07     0.09
+           7     6.006E-06      -64.785564    -1.253E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             25.59
+        T(MM) =                                            294.34
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        11   294.2    -248.24473    -212.41594   0.492E-02    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.527E-04      -64.785152     0.000E+00     0.18
+           2     1.208E-04      -64.785351    -1.992E-04     0.09
+           3     4.802E-05      -64.785367    -1.616E-05     0.09
+           4     4.210E-05      -64.785371    -4.129E-06     0.09
+           5     1.681E-05      -64.785372    -8.121E-07     0.09
+           6     8.601E-06      -64.785372    -2.269E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             25.79
+        T(MM) =                                            294.32
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        12   294.2    -248.23039    -212.41594   0.585E-02    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.548E-04      -64.784952     0.000E+00     0.18
+           2     1.230E-04      -64.785153    -2.008E-04     0.09
+           3     4.741E-05      -64.785169    -1.634E-05     0.09
+           4     4.156E-05      -64.785174    -4.210E-06     0.09
+           5     2.037E-05      -64.785174    -8.505E-07     0.09
+           6     9.527E-06      -64.785175    -2.557E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             25.98
+        T(MM) =                                            294.30
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        13   294.2    -248.21625    -212.41594   0.686E-02    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.569E-04      -64.784470     0.000E+00     0.18
+           2     1.234E-04      -64.784673    -2.023E-04     0.09
+           3     4.568E-05      -64.784689    -1.644E-05     0.09
+           4     4.035E-05      -64.784693    -4.251E-06     0.09
+           5     2.375E-05      -64.784694    -8.621E-07     0.09
+           6     1.118E-05      -64.784695    -2.643E-07     0.09
+           7     6.247E-06      -64.784695    -1.371E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             26.17
+        T(MM) =                                            294.29
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        14   294.2    -248.20207    -212.41566   0.794E-02    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.589E-04      -64.784261     0.000E+00     0.18
+           2     1.191E-04      -64.784465    -2.039E-04     0.09
+           3     4.954E-05      -64.784481    -1.647E-05     0.09
+           4     4.293E-05      -64.784486    -4.220E-06     0.09
+           5     1.837E-05      -64.784487    -8.382E-07     0.09
+           6     9.877E-06      -64.784487    -2.379E-07     0.12
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             26.35
+        T(MM) =                                            294.30
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        15   294.2    -248.18840    -212.41566   0.911E-02    1.46
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.610E-04      -64.784034     0.000E+00     0.18
+           2     1.202E-04      -64.784239    -2.053E-04     0.09
+           3     5.034E-05      -64.784256    -1.662E-05     0.09
+           4     4.446E-05      -64.784260    -4.294E-06     0.09
+           5     2.156E-05      -64.784261    -8.737E-07     0.09
+           6     1.023E-05      -64.784261    -2.662E-07     0.09
+           7     6.320E-06      -64.784261    -1.383E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             26.53
+        T(MM) =                                            294.30
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        16   294.2    -248.17496    -212.41565   0.103E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.630E-04      -64.783911     0.000E+00     0.18
+           2     1.182E-04      -64.784118    -2.068E-04     0.09
+           3     4.996E-05      -64.784134    -1.664E-05     0.09
+           4     4.288E-05      -64.784139    -4.268E-06     0.09
+           5     1.731E-05      -64.784140    -8.503E-07     0.09
+           6     9.599E-06      -64.784140    -2.418E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             26.70
+        T(MM) =                                            294.32
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        17   294.2    -248.16190    -212.41574   0.117E-01    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.650E-04      -64.783740     0.000E+00     0.18
+           2     1.184E-04      -64.783948    -2.081E-04     0.09
+           3     4.894E-05      -64.783965    -1.678E-05     0.09
+           4     4.372E-05      -64.783969    -4.339E-06     0.09
+           5     2.197E-05      -64.783970    -8.883E-07     0.09
+           6     1.040E-05      -64.783970    -2.720E-07     0.09
+           7     5.978E-06      -64.783970    -1.433E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             26.87
+        T(MM) =                                            294.34
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        18   294.2    -248.14906    -212.41580   0.131E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.634E-04      -64.783415     0.000E+00     0.18
+           2     1.170E-04      -64.783624    -2.094E-04     0.09
+           3     4.965E-05      -64.783641    -1.679E-05     0.09
+           4     4.241E-05      -64.783646    -4.308E-06     0.09
+           5     1.702E-05      -64.783646    -8.626E-07     0.09
+           6     9.755E-06      -64.783647    -2.473E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             27.04
+        T(MM) =                                            294.36
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        19   294.3    -248.13635    -212.41570   0.145E-01    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.684E-04      -64.783182     0.000E+00     0.18
+           2     1.173E-04      -64.783393    -2.106E-04     0.09
+           3     5.208E-05      -64.783409    -1.693E-05     0.09
+           4     4.690E-05      -64.783414    -4.383E-06     0.09
+           5     2.141E-05      -64.783415    -9.016E-07     0.09
+           6     1.033E-05      -64.783415    -2.792E-07     0.09
+           7     6.082E-06      -64.783415    -1.482E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             27.20
+        T(MM) =                                            294.40
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        20   294.3    -248.12402    -212.41570   0.161E-01    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.700E-04      -64.783143     0.000E+00     0.18
+           2     1.170E-04      -64.783355    -2.118E-04     0.09
+           3     4.933E-05      -64.783372    -1.693E-05     0.09
+           4     4.239E-05      -64.783376    -4.346E-06     0.09
+           5     1.928E-05      -64.783377    -8.730E-07     0.09
+           6     1.053E-05      -64.783377    -2.528E-07     0.09
+           7     5.236E-06      -64.783377    -1.320E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             27.36
+        T(MM) =                                            294.43
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        21   294.3    -248.11218    -212.41590   0.177E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.717E-04      -64.783083     0.000E+00     0.18
+           2     1.179E-04      -64.783296    -2.131E-04     0.09
+           3     4.730E-05      -64.783313    -1.698E-05     0.12
+           4     4.026E-05      -64.783317    -4.351E-06     0.09
+           5     1.697E-05      -64.783318    -8.689E-07     0.09
+           6     1.026E-05      -64.783318    -2.485E-07     0.09
+           7     5.219E-06      -64.783318    -1.287E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             27.52
+        T(MM) =                                            294.47
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        22   294.4    -248.10061    -212.41608   0.194E-01    1.54
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.734E-04      -64.782840     0.000E+00     0.18
+           2     1.189E-04      -64.783054    -2.142E-04     0.09
+           3     4.754E-05      -64.783071    -1.703E-05     0.09
+           4     4.032E-05      -64.783076    -4.369E-06     0.09
+           5     1.743E-05      -64.783076    -8.754E-07     0.09
+           6     1.042E-05      -64.783077    -2.513E-07     0.09
+           7     5.225E-06      -64.783077    -1.314E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             27.68
+        T(MM) =                                            294.52
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        23   294.4    -248.08916    -212.41608   0.212E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.751E-04      -64.782595     0.000E+00     0.18
+           2     1.174E-04      -64.782810    -2.153E-04     0.09
+           3     4.793E-05      -64.782827    -1.708E-05     0.09
+           4     4.057E-05      -64.782831    -4.380E-06     0.09
+           5     1.792E-05      -64.782832    -8.771E-07     0.09
+           6     1.067E-05      -64.782833    -2.529E-07     0.09
+           7     6.710E-06      -64.782833    -1.322E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             27.83
+        T(MM) =                                            294.57
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        24   294.5    -248.07801    -212.41607   0.230E-01    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.768E-04      -64.782347     0.000E+00     0.18
+           2     1.148E-04      -64.782564    -2.164E-04     0.09
+           3     4.967E-05      -64.782581    -1.714E-05     0.09
+           4     4.246E-05      -64.782585    -4.392E-06     0.09
+           5     1.762E-05      -64.782586    -8.822E-07     0.09
+           6     1.043E-05      -64.782586    -2.557E-07     0.09
+           7     5.404E-06      -64.782586    -1.345E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             27.99
+        T(MM) =                                            294.62
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        25   294.5    -248.06716    -212.41607   0.249E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.784E-04      -64.782098     0.000E+00     0.18
+           2     1.153E-04      -64.782315    -2.175E-04     0.09
+           3     4.969E-05      -64.782332    -1.719E-05     0.09
+           4     4.211E-05      -64.782337    -4.403E-06     0.09
+           5     1.903E-05      -64.782338    -8.867E-07     0.09
+           6     1.064E-05      -64.782338    -2.580E-07     0.09
+           7     5.595E-06      -64.782338    -1.365E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             28.14
+        T(MM) =                                            294.67
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        26   294.6    -248.05660    -212.41608   0.269E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.800E-04      -64.781846     0.000E+00     0.18
+           2     1.161E-04      -64.782065    -2.186E-04     0.09
+           3     4.851E-05      -64.782082    -1.724E-05     0.09
+           4     4.114E-05      -64.782086    -4.416E-06     0.09
+           5     1.826E-05      -64.782087    -8.931E-07     0.09
+           6     9.661E-06      -64.782087    -2.609E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             28.29
+        T(MM) =                                            294.73
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        27   294.6    -248.04633    -212.41608   0.290E-01    1.42
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.827E-04      -64.781638     0.000E+00     0.18
+           2     1.143E-04      -64.781858    -2.196E-04     0.09
+           3     5.321E-05      -64.781875    -1.739E-05     0.09
+           4     5.065E-05      -64.781880    -4.493E-06     0.09
+           5     2.190E-05      -64.781881    -9.435E-07     0.09
+           6     9.951E-06      -64.781881    -3.016E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             28.44
+        T(MM) =                                            294.79
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        28   294.7    -248.03640    -212.41612   0.311E-01    1.43
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.852E-04      -64.781454     0.000E+00     0.18
+           2     1.145E-04      -64.781674    -2.205E-04     0.09
+           3     5.230E-05      -64.781692    -1.745E-05     0.09
+           4     4.604E-05      -64.781696    -4.524E-06     0.09
+           5     2.416E-05      -64.781697    -9.544E-07     0.09
+           6     1.093E-05      -64.781698    -3.134E-07     0.09
+           7     7.624E-06      -64.781698    -1.773E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             28.60
+        T(MM) =                                            294.85
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        29   294.7    -248.02676    -212.41619   0.333E-01    1.54
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.876E-04      -64.781197     0.000E+00     0.18
+           2     1.154E-04      -64.781419    -2.217E-04     0.09
+           3     5.074E-05      -64.781436    -1.741E-05     0.09
+           4     4.572E-05      -64.781441    -4.459E-06     0.09
+           5     2.086E-05      -64.781442    -9.185E-07     0.09
+           6     1.102E-05      -64.781442    -2.784E-07     0.09
+           7     5.880E-06      -64.781442    -1.531E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             28.75
+        T(MM) =                                            294.91
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        30   294.8    -248.01733    -212.41619   0.356E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.902E-04      -64.780939     0.000E+00     0.18
+           2     1.148E-04      -64.781162    -2.229E-04     0.09
+           3     4.927E-05      -64.781179    -1.745E-05     0.09
+           4     4.208E-05      -64.781184    -4.459E-06     0.09
+           5     1.807E-05      -64.781185    -9.106E-07     0.09
+           6     1.058E-05      -64.781185    -2.713E-07     0.09
+           7     5.743E-06      -64.781185    -1.469E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             28.90
+        T(MM) =                                            294.97
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        31   294.9    -248.00817    -212.41619   0.379E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.927E-04      -64.780680     0.000E+00     0.18
+           2     1.133E-04      -64.780904    -2.240E-04     0.09
+           3     5.058E-05      -64.780921    -1.751E-05     0.09
+           4     4.281E-05      -64.780926    -4.475E-06     0.09
+           5     2.063E-05      -64.780927    -9.149E-07     0.09
+           6     1.071E-05      -64.780927    -2.733E-07     0.09
+           7     5.852E-06      -64.780927    -1.493E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             29.04
+        T(MM) =                                            295.03
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        32   294.9    -247.99925    -212.41619   0.403E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.952E-04      -64.780558     0.000E+00     0.18
+           2     1.138E-04      -64.780783    -2.250E-04     0.09
+           3     5.010E-05      -64.780800    -1.756E-05     0.09
+           4     4.222E-05      -64.780805    -4.483E-06     0.09
+           5     1.922E-05      -64.780806    -9.180E-07     0.09
+           6     1.034E-05      -64.780806    -2.741E-07     0.09
+           7     6.258E-06      -64.780806    -1.498E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             29.19
+        T(MM) =                                            295.10
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        33   295.0    -247.99071    -212.41633   0.428E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     2.977E-04      -64.780243     0.000E+00     0.18
+           2     1.125E-04      -64.780469    -2.260E-04     0.09
+           3     5.153E-05      -64.780487    -1.761E-05     0.09
+           4     4.532E-05      -64.780492    -4.494E-06     0.09
+           5     1.876E-05      -64.780493    -9.236E-07     0.09
+           6     1.131E-05      -64.780493    -2.777E-07     0.09
+           7     5.914E-06      -64.780493    -1.525E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             29.33
+        T(MM) =                                            295.16
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        34   295.1    -247.98221    -212.41628   0.454E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.001E-04      -64.779902     0.000E+00     0.18
+           2     1.131E-04      -64.780129    -2.272E-04     0.09
+           3     5.196E-05      -64.780147    -1.766E-05     0.09
+           4     4.401E-05      -64.780152    -4.503E-06     0.09
+           5     2.059E-05      -64.780152    -9.287E-07     0.09
+           6     9.899E-06      -64.780153    -2.801E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             29.47
+        T(MM) =                                            295.23
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        35   295.1    -247.97390    -212.41620   0.480E-01    1.45
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.026E-04      -64.779712     0.000E+00     0.18
+           2     1.140E-04      -64.779940    -2.280E-04     0.09
+           3     5.618E-05      -64.779958    -1.780E-05     0.09
+           4     5.481E-05      -64.779962    -4.590E-06     0.09
+           5     2.096E-05      -64.779963    -9.843E-07     0.09
+           6     1.063E-05      -64.779963    -3.254E-07     0.09
+           7     7.898E-06      -64.779964    -1.850E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             29.61
+        T(MM) =                                            295.29
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        36   295.2    -247.96593    -212.41628   0.507E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.049E-04      -64.779345     0.000E+00     0.18
+           2     1.128E-04      -64.779574    -2.292E-04     0.09
+           3     5.484E-05      -64.779592    -1.779E-05     0.09
+           4     4.997E-05      -64.779596    -4.541E-06     0.09
+           5     2.148E-05      -64.779597    -9.522E-07     0.09
+           6     1.210E-05      -64.779597    -2.942E-07     0.09
+           7     6.226E-06      -64.779598    -1.652E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             29.75
+        T(MM) =                                            295.36
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        37   295.3    -247.95797    -212.41617   0.535E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.073E-04      -64.778919     0.000E+00     0.18
+           2     1.140E-04      -64.779149    -2.303E-04     0.09
+           3     5.432E-05      -64.779167    -1.784E-05     0.09
+           4     4.648E-05      -64.779171    -4.543E-06     0.09
+           5     1.975E-05      -64.779172    -9.443E-07     0.09
+           6     1.123E-05      -64.779173    -2.874E-07     0.09
+           7     6.265E-06      -64.779173    -1.595E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             29.88
+        T(MM) =                                            295.43
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        38   295.3    -247.95011    -212.41601   0.563E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.097E-04      -64.778595     0.000E+00     0.18
+           2     1.150E-04      -64.778826    -2.313E-04     0.09
+           3     5.324E-05      -64.778844    -1.788E-05     0.09
+           4     4.593E-05      -64.778849    -4.555E-06     0.09
+           5     2.067E-05      -64.778849    -9.499E-07     0.09
+           6     1.111E-05      -64.778850    -2.900E-07     0.09
+           7     6.160E-06      -64.778850    -1.623E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.02
+        T(MM) =                                            295.50
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        39   295.4    -247.94250    -212.41596   0.592E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.120E-04      -64.778330     0.000E+00     0.18
+           2     1.120E-04      -64.778562    -2.324E-04     0.09
+           3     5.487E-05      -64.778580    -1.794E-05     0.09
+           4     4.658E-05      -64.778585    -4.566E-06     0.09
+           5     1.994E-05      -64.778586    -9.528E-07     0.09
+           6     1.137E-05      -64.778586    -2.908E-07     0.09
+           7     6.205E-06      -64.778586    -1.619E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.14
+        T(MM) =                                            295.57
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        40   295.5    -247.93507    -212.41596   0.621E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.143E-04      -64.778136     0.000E+00     0.18
+           2     1.134E-04      -64.778369    -2.334E-04     0.09
+           3     5.514E-05      -64.778387    -1.801E-05     0.09
+           4     4.890E-05      -64.778392    -4.581E-06     0.09
+           5     1.969E-05      -64.778393    -9.601E-07     0.09
+           6     1.187E-05      -64.778393    -2.941E-07     0.09
+           7     6.232E-06      -64.778393    -1.654E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.27
+        T(MM) =                                            295.64
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        41   295.5    -247.92782    -212.41603   0.651E-01    1.51
+
+ RESTART INFORMATION WRITTEN ON FILE                  ./RESTART.1
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.166E-04      -64.777872     0.000E+00     0.18
+           2     1.137E-04      -64.778106    -2.344E-04     0.09
+           3     5.574E-05      -64.778124    -1.805E-05     0.09
+           4     4.811E-05      -64.778129    -4.590E-06     0.12
+           5     2.030E-05      -64.778130    -9.642E-07     0.09
+           6     1.131E-05      -64.778130    -2.951E-07     0.09
+           7     6.227E-06      -64.778130    -1.657E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.40
+        T(MM) =                                            295.71
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        42   295.6    -247.92059    -212.41603   0.681E-01    1.54
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.189E-04      -64.777608     0.000E+00     0.18
+           2     1.145E-04      -64.777844    -2.354E-04     0.09
+           3     5.514E-05      -64.777862    -1.810E-05     0.09
+           4     5.014E-05      -64.777867    -4.604E-06     0.09
+           5     2.078E-05      -64.777868    -9.701E-07     0.09
+           6     1.211E-05      -64.777868    -2.982E-07     0.09
+           7     6.269E-06      -64.777868    -1.679E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.52
+        T(MM) =                                            295.78
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        43   295.7    -247.91343    -212.41603   0.712E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.212E-04      -64.777454     0.000E+00     0.18
+           2     1.157E-04      -64.777690    -2.364E-04     0.09
+           3     5.658E-05      -64.777708    -1.816E-05     0.09
+           4     4.973E-05      -64.777713    -4.616E-06     0.09
+           5     2.048E-05      -64.777714    -9.736E-07     0.09
+           6     1.154E-05      -64.777714    -2.992E-07     0.09
+           7     6.341E-06      -64.777714    -1.687E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.64
+        T(MM) =                                            295.85
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        44   295.7    -247.90642    -212.41614   0.743E-01    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.234E-04      -64.777111     0.000E+00     0.18
+           2     1.161E-04      -64.777348    -2.374E-04     0.09
+           3     5.645E-05      -64.777366    -1.821E-05     0.09
+           4     4.949E-05      -64.777371    -4.632E-06     0.09
+           5     1.919E-05      -64.777372    -9.812E-07     0.09
+           6     1.164E-05      -64.777372    -3.018E-07     0.09
+           7     6.307E-06      -64.777372    -1.714E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.76
+        T(MM) =                                            295.92
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        45   295.8    -247.89925    -212.41606   0.776E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.257E-04      -64.776866     0.000E+00     0.18
+           2     1.163E-04      -64.777105    -2.385E-04     0.09
+           3     5.730E-05      -64.777123    -1.828E-05     0.09
+           4     4.998E-05      -64.777128    -4.649E-06     0.09
+           5     1.955E-05      -64.777129    -9.852E-07     0.09
+           6     1.149E-05      -64.777129    -3.025E-07     0.09
+           7     6.305E-06      -64.777129    -1.713E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             30.89
+        T(MM) =                                            295.99
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        46   295.9    -247.89219    -212.41608   0.809E-01    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.278E-04      -64.776695     0.000E+00     0.18
+           2     1.165E-04      -64.776935    -2.394E-04     0.09
+           3     5.604E-05      -64.776953    -1.833E-05     0.09
+           4     5.048E-05      -64.776958    -4.666E-06     0.09
+           5     2.036E-05      -64.776959    -9.922E-07     0.09
+           6     1.160E-05      -64.776959    -3.065E-07     0.09
+           7     6.369E-06      -64.776959    -1.742E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.00
+        T(MM) =                                            296.07
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        47   296.0    -247.88518    -212.41616   0.842E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.300E-04      -64.776440     0.000E+00     0.18
+           2     1.176E-04      -64.776680    -2.405E-04     0.09
+           3     5.716E-05      -64.776699    -1.840E-05     0.09
+           4     5.108E-05      -64.776704    -4.681E-06     0.09
+           5     2.096E-05      -64.776705    -9.956E-07     0.09
+           6     1.182E-05      -64.776705    -3.065E-07     0.09
+           7     6.455E-06      -64.776705    -1.741E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.12
+        T(MM) =                                            296.14
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        48   296.0    -247.87805    -212.41616   0.876E-01    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.322E-04      -64.776290     0.000E+00     0.18
+           2     1.173E-04      -64.776531    -2.415E-04     0.09
+           3     5.676E-05      -64.776550    -1.846E-05     0.09
+           4     5.011E-05      -64.776554    -4.700E-06     0.09
+           5     2.116E-05      -64.776555    -1.003E-06     0.09
+           6     1.154E-05      -64.776556    -3.100E-07     0.09
+           7     6.454E-06      -64.776556    -1.769E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.24
+        T(MM) =                                            296.21
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        49   296.1    -247.87097    -212.41627   0.911E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.343E-04      -64.775816     0.000E+00     0.18
+           2     1.175E-04      -64.776058    -2.425E-04     0.09
+           3     5.957E-05      -64.776077    -1.852E-05     0.09
+           4     5.265E-05      -64.776081    -4.715E-06     0.09
+           5     2.086E-05      -64.776082    -1.007E-06     0.09
+           6     1.194E-05      -64.776083    -3.108E-07     0.09
+           7     6.472E-06      -64.776083    -1.769E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.36
+        T(MM) =                                            296.29
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        50   296.2    -247.86349    -212.41605   0.946E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.365E-04      -64.775858     0.000E+00     0.18
+           2     1.167E-04      -64.776101    -2.435E-04     0.09
+           3     5.966E-05      -64.776120    -1.857E-05     0.09
+           4     5.463E-05      -64.776124    -4.729E-06     0.09
+           5     2.144E-05      -64.776125    -1.012E-06     0.09
+           6     1.261E-05      -64.776126    -3.134E-07     0.09
+           7     6.431E-06      -64.776126    -1.790E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.47
+        T(MM) =                                            296.36
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        51   296.3    -247.85643    -212.41634   0.982E-01    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.386E-04      -64.775610     0.000E+00     0.18
+           2     1.183E-04      -64.775854    -2.445E-04     0.09
+           3     6.008E-05      -64.775873    -1.864E-05     0.09
+           4     5.392E-05      -64.775878    -4.747E-06     0.09
+           5     2.181E-05      -64.775879    -1.016E-06     0.09
+           6     1.197E-05      -64.775879    -3.141E-07     0.09
+           7     6.515E-06      -64.775879    -1.795E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.58
+        T(MM) =                                            296.43
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        52   296.3    -247.84898    -212.41634   0.102E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.407E-04      -64.775365     0.000E+00     0.18
+           2     1.190E-04      -64.775611    -2.455E-04     0.09
+           3     6.232E-05      -64.775630    -1.871E-05     0.09
+           4     5.695E-05      -64.775634    -4.767E-06     0.09
+           5     2.236E-05      -64.775635    -1.024E-06     0.09
+           6     1.312E-05      -64.775636    -3.168E-07     0.09
+           7     6.498E-06      -64.775636    -1.809E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.69
+        T(MM) =                                            296.51
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        53   296.4    -247.84139    -212.41634   0.106E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.428E-04      -64.775427     0.000E+00     0.18
+           2     1.201E-04      -64.775674    -2.465E-04     0.09
+           3     6.205E-05      -64.775693    -1.876E-05     0.09
+           4     5.595E-05      -64.775697    -4.781E-06     0.09
+           5     2.227E-05      -64.775698    -1.027E-06     0.09
+           6     1.225E-05      -64.775699    -3.175E-07     0.09
+           7     7.072E-06      -64.775699    -1.816E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.80
+        T(MM) =                                            296.58
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        54   296.5    -247.83397    -212.41664   0.109E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.448E-04      -64.775189     0.000E+00     0.18
+           2     1.209E-04      -64.775437    -2.476E-04     0.09
+           3     6.342E-05      -64.775456    -1.883E-05     0.09
+           4     5.764E-05      -64.775461    -4.800E-06     0.09
+           5     2.240E-05      -64.775462    -1.033E-06     0.09
+           6     1.300E-05      -64.775462    -3.196E-07     0.09
+           7     6.530E-06      -64.775462    -1.832E-07     0.10
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             31.90
+        T(MM) =                                            296.65
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        55   296.5    -247.82608    -212.41665   0.113E+00    1.53
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.469E-04      -64.774955     0.000E+00     0.18
+           2     1.218E-04      -64.775204    -2.486E-04     0.09
+           3     6.311E-05      -64.775223    -1.890E-05     0.09
+           4     5.735E-05      -64.775228    -4.816E-06     0.09
+           5     2.204E-05      -64.775229    -1.037E-06     0.09
+           6     1.280E-05      -64.775229    -3.203E-07     0.09
+           7     6.537E-06      -64.775229    -1.831E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.00
+        T(MM) =                                            296.72
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        56   296.6    -247.81802    -212.41665   0.117E+00    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.488E-04      -64.774840     0.000E+00     0.21
+           2     1.229E-04      -64.775089    -2.496E-04     0.09
+           3     6.546E-05      -64.775108    -1.896E-05     0.09
+           4     5.978E-05      -64.775113    -4.830E-06     0.09
+           5     2.347E-05      -64.775114    -1.041E-06     0.09
+           6     1.361E-05      -64.775114    -3.222E-07     0.09
+           7     6.442E-06      -64.775114    -1.854E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.10
+        T(MM) =                                            296.79
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        57   296.7    -247.80989    -212.41676   0.121E+00    1.54
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.508E-04      -64.774614     0.000E+00     0.18
+           2     1.239E-04      -64.774865    -2.507E-04     0.09
+           3     6.574E-05      -64.774884    -1.902E-05     0.09
+           4     5.924E-05      -64.774889    -4.843E-06     0.09
+           5     2.285E-05      -64.774890    -1.043E-06     0.09
+           6     1.323E-05      -64.774890    -3.218E-07     0.09
+           7     6.967E-06      -64.774890    -1.851E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.20
+        T(MM) =                                            296.86
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        58   296.8    -247.80144    -212.41676   0.125E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.526E-04      -64.774498     0.000E+00     0.18
+           2     1.237E-04      -64.774749    -2.517E-04     0.09
+           3     6.460E-05      -64.774768    -1.909E-05     0.09
+           4     5.805E-05      -64.774773    -4.864E-06     0.09
+           5     2.206E-05      -64.774774    -1.049E-06     0.09
+           6     1.289E-05      -64.774775    -3.239E-07     0.09
+           7     6.489E-06      -64.774775    -1.862E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.29
+        T(MM) =                                            296.93
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        59   296.8    -247.79289    -212.41687   0.129E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.545E-04      -64.774281     0.000E+00     0.18
+           2     1.256E-04      -64.774533    -2.527E-04     0.09
+           3     6.760E-05      -64.774553    -1.915E-05     0.09
+           4     6.102E-05      -64.774557    -4.876E-06     0.09
+           5     2.309E-05      -64.774559    -1.053E-06     0.09
+           6     1.296E-05      -64.774559    -3.253E-07     0.09
+           7     6.754E-06      -64.774559    -1.862E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.38
+        T(MM) =                                            296.99
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        60   296.9    -247.78401    -212.41687   0.133E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.563E-04      -64.773818     0.000E+00     0.18
+           2     1.253E-04      -64.774071    -2.538E-04     0.09
+           3     6.602E-05      -64.774091    -1.923E-05     0.09
+           4     5.899E-05      -64.774095    -4.897E-06     0.09
+           5     2.202E-05      -64.774097    -1.059E-06     0.09
+           6     1.279E-05      -64.774097    -3.279E-07     0.09
+           7     6.501E-06      -64.774097    -1.876E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.47
+        T(MM) =                                            297.05
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        61   296.9    -247.77465    -212.41662   0.137E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.581E-04      -64.773644     0.000E+00     0.21
+           2     1.272E-04      -64.773899    -2.548E-04     0.09
+           3     6.887E-05      -64.773918    -1.928E-05     0.09
+           4     6.177E-05      -64.773923    -4.906E-06     0.09
+           5     2.355E-05      -64.773924    -1.060E-06     0.09
+           6     1.324E-05      -64.773924    -3.275E-07     0.09
+           7     7.147E-06      -64.773925    -1.871E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.56
+        T(MM) =                                            297.12
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        62   297.0    -247.76533    -212.41666   0.141E+00    1.54
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.598E-04      -64.773439     0.000E+00     0.18
+           2     1.277E-04      -64.773695    -2.559E-04     0.09
+           3     6.901E-05      -64.773714    -1.935E-05     0.09
+           4     6.195E-05      -64.773719    -4.924E-06     0.09
+           5     2.312E-05      -64.773720    -1.066E-06     0.09
+           6     1.316E-05      -64.773721    -3.300E-07     0.09
+           7     6.563E-06      -64.773721    -1.883E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.65
+        T(MM) =                                            297.18
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        63   297.1    -247.75573    -212.41666   0.146E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.614E-04      -64.773224     0.000E+00     0.18
+           2     1.285E-04      -64.773481    -2.570E-04     0.09
+           3     7.009E-05      -64.773500    -1.942E-05     0.09
+           4     6.330E-05      -64.773505    -4.938E-06     0.09
+           5     2.418E-05      -64.773506    -1.067E-06     0.09
+           6     1.386E-05      -64.773506    -3.304E-07     0.09
+           7     7.601E-06      -64.773507    -1.884E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.74
+        T(MM) =                                            297.23
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        64   297.1    -247.74586    -212.41664   0.150E+00    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.631E-04      -64.772623     0.000E+00     0.18
+           2     1.298E-04      -64.772881    -2.581E-04     0.09
+           3     7.130E-05      -64.772900    -1.949E-05     0.09
+           4     6.469E-05      -64.772905    -4.954E-06     0.09
+           5     2.464E-05      -64.772906    -1.073E-06     0.09
+           6     1.416E-05      -64.772907    -3.321E-07     0.09
+           7     6.564E-06      -64.772907    -1.894E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.83
+        T(MM) =                                            297.29
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        65   297.2    -247.73535    -212.41623   0.154E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.645E-04      -64.772502     0.000E+00     0.18
+           2     1.303E-04      -64.772761    -2.592E-04     0.09
+           3     7.101E-05      -64.772781    -1.955E-05     0.09
+           4     6.390E-05      -64.772786    -4.967E-06     0.09
+           5     2.374E-05      -64.772787    -1.075E-06     0.09
+           6     1.353E-05      -64.772787    -3.327E-07     0.09
+           7     6.573E-06      -64.772787    -1.896E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             32.92
+        T(MM) =                                            297.35
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        66   297.2    -247.72506    -212.41630   0.159E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.661E-04      -64.772414     0.000E+00     0.18
+           2     1.320E-04      -64.772674    -2.602E-04     0.09
+           3     7.382E-05      -64.772694    -1.962E-05     0.09
+           4     6.678E-05      -64.772699    -4.982E-06     0.09
+           5     2.518E-05      -64.772700    -1.076E-06     0.09
+           6     1.429E-05      -64.772700    -3.333E-07     0.09
+           7     6.700E-06      -64.772700    -1.895E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.01
+        T(MM) =                                            297.40
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        67   297.3    -247.71453    -212.41640   0.163E+00    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.675E-04      -64.772234     0.000E+00     0.18
+           2     1.272E-04      -64.772495    -2.614E-04     0.09
+           3     6.972E-05      -64.772515    -1.970E-05     0.09
+           4     6.347E-05      -64.772520    -4.999E-06     0.09
+           5     2.369E-05      -64.772521    -1.079E-06     0.09
+           6     1.349E-05      -64.772521    -3.342E-07     0.09
+           7     7.154E-06      -64.772522    -1.900E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.10
+        T(MM) =                                            297.45
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        68   297.3    -247.70365    -212.41640   0.168E+00    1.53
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.688E-04      -64.772076     0.000E+00     0.18
+           2     1.278E-04      -64.772339    -2.626E-04     0.09
+           3     7.001E-05      -64.772359    -1.977E-05     0.09
+           4     6.341E-05      -64.772364    -5.014E-06     0.09
+           5     2.311E-05      -64.772365    -1.080E-06     0.09
+           6     1.325E-05      -64.772365    -3.345E-07     0.09
+           7     6.758E-06      -64.772365    -1.896E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.19
+        T(MM) =                                            297.49
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        69   297.4    -247.69252    -212.41642   0.172E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.702E-04      -64.771907     0.000E+00     0.18
+           2     1.320E-04      -64.772171    -2.637E-04     0.09
+           3     7.169E-05      -64.772191    -1.985E-05     0.09
+           4     6.526E-05      -64.772196    -5.032E-06     0.09
+           5     2.378E-05      -64.772197    -1.085E-06     0.09
+           6     1.356E-05      -64.772197    -3.357E-07     0.09
+           7     6.951E-06      -64.772198    -1.895E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.29
+        T(MM) =                                            297.54
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        70   297.4    -247.68112    -212.41642   0.177E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.714E-04      -64.771698     0.000E+00     0.18
+           2     1.334E-04      -64.771963    -2.648E-04     0.09
+           3     7.384E-05      -64.771982    -1.992E-05     0.09
+           4     6.656E-05      -64.771988    -5.051E-06     0.09
+           5     2.425E-05      -64.771989    -1.092E-06     0.09
+           6     1.369E-05      -64.771989    -3.367E-07     0.09
+           7     7.213E-06      -64.771989    -1.901E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.38
+        T(MM) =                                            297.58
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        71   297.5    -247.66943    -212.41637   0.181E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.727E-04      -64.771541     0.000E+00     0.18
+           2     1.334E-04      -64.771807    -2.660E-04     0.09
+           3     7.356E-05      -64.771827    -2.000E-05     0.09
+           4     6.602E-05      -64.771832    -5.068E-06     0.09
+           5     2.368E-05      -64.771833    -1.095E-06     0.09
+           6     1.342E-05      -64.771833    -3.384E-07     0.09
+           7     6.789E-06      -64.771833    -1.909E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.47
+        T(MM) =                                            297.62
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        72   297.5    -247.65753    -212.41637   0.186E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.742E-04      -64.771390     0.000E+00     0.18
+           2     1.344E-04      -64.771657    -2.671E-04     0.09
+           3     7.376E-05      -64.771677    -2.007E-05     0.09
+           4     6.612E-05      -64.771682    -5.085E-06     0.09
+           5     2.394E-05      -64.771683    -1.096E-06     0.09
+           6     1.380E-05      -64.771683    -3.380E-07     0.09
+           7     6.848E-06      -64.771683    -1.901E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.56
+        T(MM) =                                            297.66
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        73   297.6    -247.64539    -212.41637   0.191E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.757E-04      -64.771148     0.000E+00     0.18
+           2     1.369E-04      -64.771416    -2.682E-04     0.09
+           3     7.653E-05      -64.771436    -2.014E-05     0.09
+           4     6.858E-05      -64.771441    -5.103E-06     0.09
+           5     2.464E-05      -64.771442    -1.102E-06     0.09
+           6     1.384E-05      -64.771443    -3.396E-07     0.09
+           7     7.027E-06      -64.771443    -1.906E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.65
+        T(MM) =                                            297.70
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        74   297.6    -247.63291    -212.41627   0.196E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.771E-04      -64.771008     0.000E+00     0.18
+           2     1.371E-04      -64.771278    -2.693E-04     0.09
+           3     7.712E-05      -64.771298    -2.022E-05     0.09
+           4     6.927E-05      -64.771303    -5.119E-06     0.09
+           5     2.488E-05      -64.771304    -1.105E-06     0.09
+           6     1.393E-05      -64.771305    -3.403E-07     0.11
+           7     6.973E-06      -64.771305    -1.909E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.74
+        T(MM) =                                            297.73
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        75   297.6    -247.62030    -212.41627   0.201E+00    1.54
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.786E-04      -64.770875     0.000E+00     0.18
+           2     1.320E-04      -64.771145    -2.705E-04     0.09
+           3     7.357E-05      -64.771166    -2.030E-05     0.09
+           4     6.645E-05      -64.771171    -5.139E-06     0.09
+           5     2.377E-05      -64.771172    -1.107E-06     0.09
+           6     1.346E-05      -64.771172    -3.403E-07     0.09
+           7     7.074E-06      -64.771173    -1.912E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.84
+        T(MM) =                                            297.76
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        76   297.7    -247.60748    -212.41627   0.205E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.798E-04      -64.770747     0.000E+00     0.18
+           2     1.367E-04      -64.771019    -2.716E-04     0.09
+           3     7.612E-05      -64.771039    -2.038E-05     0.09
+           4     6.836E-05      -64.771044    -5.159E-06     0.09
+           5     2.462E-05      -64.771046    -1.110E-06     0.09
+           6     1.408E-05      -64.771046    -3.409E-07     0.09
+           7     6.944E-06      -64.771046    -1.907E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             33.93
+        T(MM) =                                            297.79
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        77   297.7    -247.59444    -212.41627   0.210E+00    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.811E-04      -64.770625     0.000E+00     0.18
+           2     1.383E-04      -64.770898    -2.727E-04     0.09
+           3     7.731E-05      -64.770919    -2.046E-05     0.09
+           4     6.959E-05      -64.770924    -5.177E-06     0.09
+           5     2.485E-05      -64.770925    -1.116E-06     0.09
+           6     1.396E-05      -64.770925    -3.416E-07     0.09
+           7     7.061E-06      -64.770925    -1.908E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             34.02
+        T(MM) =                                            297.82
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        78   297.7    -247.58120    -212.41627   0.215E+00    1.52
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.824E-04      -64.770509     0.000E+00     0.18
+           2     1.386E-04      -64.770783    -2.738E-04     0.09
+           3     7.909E-05      -64.770804    -2.054E-05     0.09
+           4     7.085E-05      -64.770809    -5.196E-06     0.09
+           5     2.532E-05      -64.770810    -1.116E-06     0.09
+           6     1.384E-05      -64.770810    -3.418E-07     0.09
+           7     6.954E-06      -64.770810    -1.908E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             34.11
+        T(MM) =                                            297.84
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        79   297.7    -247.56776    -212.41627   0.220E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.841E-04      -64.770399     0.000E+00     0.18
+           2     1.380E-04      -64.770674    -2.749E-04     0.09
+           3     7.780E-05      -64.770694    -2.062E-05     0.09
+           4     6.937E-05      -64.770700    -5.218E-06     0.09
+           5     2.432E-05      -64.770701    -1.124E-06     0.09
+           6     1.353E-05      -64.770701    -3.433E-07     0.09
+           7     8.334E-06      -64.770701    -1.911E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             34.21
+        T(MM) =                                            297.87
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        80   297.8    -247.55415    -212.41627   0.226E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.857E-04      -64.770295     0.000E+00     0.18
+           2     1.387E-04      -64.770571    -2.760E-04     0.09
+           3     7.955E-05      -64.770591    -2.069E-05     0.09
+           4     7.075E-05      -64.770596    -5.232E-06     0.09
+           5     2.488E-05      -64.770598    -1.125E-06     0.09
+           6     1.368E-05      -64.770598    -3.436E-07     0.09
+           7     7.092E-06      -64.770598    -1.910E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             34.30
+        T(MM) =                                            297.89
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        81   297.8    -247.54038    -212.41627   0.231E+00    1.51
+        SHAKE CONVERGED AFTER   4 ITERATIONS. TCPU =         0.04
+        INFR         GEMAX            ETOT         DETOT     TCPU
+           1     3.872E-04      -64.770196     0.000E+00     0.22
+           2     1.443E-04      -64.770473    -2.772E-04     0.09
+           3     8.326E-05      -64.770494    -2.077E-05     0.09
+           4     7.385E-05      -64.770499    -5.250E-06     0.09
+           5     2.618E-05      -64.770500    -1.127E-06     0.09
+           6     1.440E-05      -64.770501    -3.435E-07     0.09
+           7     8.361E-06      -64.770501    -1.910E-07     0.09
+        SUBSYSTEM TEMPERATURES:
+        T(QM) =                                             34.40
+        T(MM) =                                            297.91
+ ddipo: RECOMPUTE DIPOLE MATRICES
+        82   297.8    -247.52644    -212.41627   0.236E+00    1.55
+
+ RESTART INFORMATION WRITTEN ON FILE                  ./RESTART.1
+        SORTING MM ATOMS INTO SHORT- AND LONG-RANGE DOMAINS
+        SHORT-RANGE ATOMS PER PROCESS GROUP:                  510
+        SHORT-RANGE ATOMS PER PROCESS:                          5
+        LONG-RANGE ATOMS PER PROCESS GROUP:                 36404
+        LONG-RANGE ATOMS PER PROCESS:                         341
+
+ ****************************************************************
+ *                      AVERAGED QUANTITIES                     *
+ ****************************************************************
+                           MEAN VALUE <x>   DEVIATION <x^2>-<x>^2
+ IONIC TEMPERATURE                299.77              1.61832    
+ DENSITY FUNCTIONAL ENERGY   -242.474839              1.52245    
+ CLASSICAL ENERGY            -212.406222             0.321618E-02
+ NOSE ENERGY ELECTRONS          0.000000              0.00000    
+ NOSE ENERGY IONS              -6.515157              1.57653    
+ ENERGY OF CONSTRAINTS          0.000000              0.00000    
+ ENERGY OF RESTRAINTS           0.000000              0.00000    
+ BOGOLIUBOV CORRECTION          0.000000              0.00000    
+ ION DISPLACEMENT            13.6323                  7.63473    
+ CPU TIME                         1.6070
+
+ ****************************************************************
+ *                                                              *
+ *                        FINAL RESULTS                         *
+ *                                                              *
+ ****************************************************************
+
+ ****************************************************************
+ *                      ATOMIC COORDINATES                      *
+ ****************************************************************
+       1       C          10.856636      11.743148      13.655396
+       2       C          12.179519      14.042543      13.822712
+       3       C          13.205089      14.837108      16.135184
+       4       C          12.957205      13.316292      18.298086
+       5       C          11.808070      10.947664      18.128397
+       6       C          10.774990      10.156312      15.816186
+       7       C           9.577943      10.975188      11.233153
+       8       H          12.446873      15.199886      12.143556
+       9       H          14.215212      16.625246      16.275702
+      10       H          13.835210      13.903629      20.069717
+      11       H          11.746478       9.694563      19.761446
+      12       H           9.939019       8.280023      15.707420
+      13       H           7.484788      12.001411       8.140283
+      14       H           8.463616      14.533832      10.066219
+      15       H           8.410395       7.855586       9.144868
+      16       H          10.547741       7.244754      11.612666
+      17       N           8.524621      12.639973       9.673919
+      18       N           9.474982       8.538740      10.638641
+ ****************************************************************
+
+
+ ****************************************************************
+
+
+ ELECTRONIC GRADIENT:
+    MAX. COMPONENT =    5.35392E-06         NORM =    3.59161E-07
+
+ TOTAL INTEGRATED ELECTRONIC DENSITY
+    IN G-SPACE =                                    46.0000000000
+    IN R-SPACE =                                    46.0000000000
+
+ (K+E1+L+N+X+MM+QM/MM)  TOTAL ENERGY =         -241.70538537 A.U.
+ (K+E1+L+N+X)        TOTAL QM ENERGY =          -64.54295920 A.U.
+ (MM)                TOTAL MM ENERGY =         -176.92442036 A.U.
+ (QM/MM)          TOTAL QM/MM ENERGY =           -0.23800582 A.U.
+ (K)                  KINETIC ENERGY =           49.34099480 A.U.
+ (E1=A-S+R)     ELECTROSTATIC ENERGY =          -52.66334063 A.U.
+ (S)                           ESELF =           56.84927496 A.U.
+ (R)                             ESR =            3.58023818 A.U.
+ (L)    LOCAL PSEUDOPOTENTIAL ENERGY =          -47.54969298 A.U.
+ (N)      N-L PSEUDOPOTENTIAL ENERGY =            6.27050583 A.U.
+ (X)     EXCHANGE-CORRELATION ENERGY =          -19.94142622 A.U.
+          GRADIENT CORRECTION ENERGY =          -19.94142622 A.U.
+
+ DIPOLE MOMENT
+           X           Y           Z       TOTAL
+    -1.68406    -1.13833    -2.81855     3.47506   atomic units
+    -4.28045    -2.89334    -7.16403     8.83272   Debye
+ ChkSum(DIP) =   0.56409331E+01
+
+ ****************************************************************
+
+
+
+ ********************************************************************************
+ *                                                                              *
+ *                                    TIMING                                    *
+ *                                                                              *
+ ********************************************************************************
+ SUBROUTINE                       CALLS             SELF TIME          TOTAL TIME
+                                            AVERAGE   MAXIMUM   AVERAGE   MAXIMUM
+ cpmd                                 1        0.14      0.18   6778.76   6778.79
+ mdpt                                 1        0.00      0.01   6776.34   6776.36
+ mddiag                               1      417.36    424.04   6776.33   6776.36
+ forces_diag                       4135      171.03    177.48   4940.12   4994.36
+ forcedr                          37274      338.96    398.86   4427.97   4506.88
+ forces                           37274      297.38    298.90   4088.85   4345.58
+ updwf                            33139      220.37    259.97   3322.63   3381.99
+ forces_a                         37274        0.36      0.55   3008.28   3266.99
+ rscpot                           37274      252.28    312.97   2886.21   2886.38
+ vofrho                           37274        0.34      0.52   2067.65   2087.93
+ vofrhot                          37274      396.04    452.76   1221.86   1224.55
+ EEXT                             37274        3.12      7.34    732.22   1124.88
+ invfftn                         ******      896.67   1084.38    896.67   1084.38
+ fwfftn                          633659      908.94   1009.83    908.94   1009.83
+ vofrhob                          37274       14.76     21.82    845.45    864.93
+ vpsi                             37274       70.28     84.35    748.53    752.11
+ mimic_ifc_compute_forces          4135      305.41    694.22    305.41    694.22
+ mimic_sum_potential_field         4135      581.41    597.11    581.41    597.11
+ rhoofr                           37274       95.22    101.86    502.95    503.11
+ mimic_sum_forces                  4135      449.78    498.01    449.78    498.01
+ gcener                           37274       29.89     52.89    473.10    481.34
+ mimic_ifc_compute_potential       4135      172.49    400.99    172.49    400.99
+ rnlsm                            37274        0.16      0.22    121.70    380.36
+ rnlsm1                           37274       10.15     11.27    118.50    377.15
+ sumfnl                           37274      108.35    371.39    108.35    371.39
+ ddipo                             4134        1.34      2.03    244.90    360.14
+ OPEIGR                           12402      243.51    359.48    243.51    359.48
+ mimic_ifc_compute_energy          4135      251.11    283.26    251.11    283.26
+ RPIIINT                          37274       62.98    271.61     62.98    271.61
+ graden                           37274       26.23     44.23    222.15    253.09
+ odiis                            33139      105.21    230.82    106.01    231.19
+ cp_xc_compute                    37274        0.13      0.18    117.45    220.19
+ cp_xc_compute_internal           37274      117.31    220.05    117.31    220.05
+ do_shake                          4134        0.00      0.41      1.45    155.51
+ new_shake                         4134        0.22     23.95      1.45    155.10
+ mimic_update_coords               4137      120.66    143.05    120.66    143.05
+ update_constraints               24805        0.94    100.19      0.94    100.19
+ do_rattle                         4135        0.01      0.85      0.41     43.86
+ new_rattle                        4135        0.11     11.47      0.40     43.02
+ fill_matrix                      20671        0.39     41.90      0.39     41.90
+ forces_b                         37274        9.15     21.26     34.57     39.81
+ mimic_send_coordinates            4136        0.29     30.60      0.29     30.60
+ eicalc                           37274       19.31     21.08     19.31     21.08
+ pcg_solve                        16537        0.19     20.60      0.19     20.60
+ ortho                            33139        0.20      0.25     14.69     15.39
+ rgs                              33139       12.55     13.14     14.50     15.19
+ noseup                            8268        0.15     15.08      0.15     15.08
+ fnonloc                          37274        7.73      8.41     11.89     13.69
+ mimic_ifc_sort_fragments            44       10.05     10.44     10.05     10.44
+ ovlap                            37274        6.10      6.41      8.44      9.06
+ KIN_ENERGY                       37274        6.45      8.28      6.45      8.28
+ mimic_ifc_collect_forces          4135        0.07      7.90      0.07      7.90
+ ********************************************************************************
+
+       CPU TIME :    1 HOURS 51 MINUTES 55.42 SECONDS     
+   ELAPSED TIME :    1 HOURS 53 MINUTES  1.50 SECONDS     
+
+ PROGRAM CPMD ENDED AT:   2026-11-26 06:01:28.654   
+
+ ================================================================
+ = COMMUNICATION TASK  AVERAGE MESSAGE LENGTH  NUMBER OF CALLS  =
+ = SEND/RECEIVE                   0. BYTES                106.  =
+ = BROADCAST                      0. BYTES                  1.  =
+ = GLOBAL SUMMATION               0. BYTES                  1.  =
+ = GLOBAL MULTIPLICATION          0. BYTES                  1.  =
+ = ALL TO ALL COMM          1174432. BYTES              37206.  =
+ =                             PERFORMANCE          TOTAL TIME  =
+ = SEND/RECEIVE                0.000  MB/S           0.001 SEC  =
+ = BROADCAST                   0.000  MB/S           0.001 SEC  =
+ = GLOBAL SUMMATION            0.000  MB/S           0.001 SEC  =
+ = GLOBAL MULTIPLICATION       0.000  MB/S           0.001 SEC  =
+ = ALL TO ALL COMM           340.556  MB/S         128.307 SEC  =
+ = SYNCHRONISATION                                   0.764 SEC  =
+ ================================================================

@@ -17,6 +17,7 @@ import json
 import math
 from pathlib import Path
 
+from myrmidon.analysis.segments import engine_reading
 from myrmidon.analysis.snapshots import trajectory_span
 from myrmidon.analysis.system_view import run_input_record, system_view
 from myrmidon.core.artifacts import ArtifactRef
@@ -27,9 +28,10 @@ from myrmidon.core.observable import MeasurementContext, measurement_records
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import REGISTRY, ToolContext, books
+from myrmidon.core.validation import Finding
 from myrmidon.engines.facts import is_run_log
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.registry import adapter_of_file, adapter_with, adapters
+from myrmidon.engines.registry import adapter_of_file, adapters
 from myrmidon.errors import UnknownToolError
 
 #: at most this many files of a stage's directory are listed when its run left no record
@@ -356,8 +358,11 @@ def _stage_files(ctx: ToolContext, stage: str, run: StageRun | None, obs: Observ
             notes += span.findings(artifact.path)
             entry |= span.value or {}
         if artifact.role == "energy" and path.is_file():
-            reader = adapter_with("energy_terms")
-            if reader is not None:
+            reader, why = engine_reading(ctx, stage, path, "energy_terms")
+            if reader is None:
+                notes.append(Finding(id="ENERGY_TERMS_UNREAD", message=why,
+                                     details={"file": artifact.path}))
+            else:
                 terms = reader.energy_terms(ctx, path)
                 notes += terms.findings(artifact.path)
                 obs.available_energy_terms = terms.value

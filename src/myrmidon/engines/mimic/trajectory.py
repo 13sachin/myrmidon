@@ -9,37 +9,14 @@ is one such frame without the step.
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
-from myrmidon.engines.reading import Reading
+from myrmidon.engines.mimic.reader import parse_energies
 
 
 def gromacs_step(cpmd_step: int) -> int:
     """The step the GROMACS half numbers a CPMD step's frame with."""
     return cpmd_step - 1
-
-
-def parse_energies(text: str) -> Reading[dict[int, float]]:
-    """Step -> ionic temperature in K, retaining unread ENERGIES rows."""
-    out: Reading[dict[int, float]] = Reading({})
-    for line in text.splitlines():
-        cols = line.split()
-        if not cols:
-            continue
-        if len(cols) < 3:
-            out.skip("ENERGIES", line, "expected step, kinetic energy and temperature")
-            continue
-        try:
-            step, temperature = int(cols[0]), float(cols[2])
-        except ValueError:
-            out.skip("ENERGIES", line, "invalid step or temperature")
-            continue
-        if not math.isfinite(temperature):
-            out.skip("ENERGIES", line, "non-finite temperature")
-            continue
-        out.value[step] = temperature
-    return out
 
 
 def trajectory_steps(path: Path) -> list[int]:

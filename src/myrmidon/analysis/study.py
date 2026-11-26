@@ -21,7 +21,7 @@ import numpy as np
 from myrmidon.analysis.comparison import compare_measured, compare_runs
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
 from myrmidon.analysis.measure import AnalysisTopology, analysis_topology
-from myrmidon.analysis.segments import continued
+from myrmidon.analysis.segments import continued, engine_reading
 from myrmidon.analysis.selection import (
     FILTERS,
     index_selection,
@@ -39,7 +39,7 @@ from myrmidon.core.observable import MeasurementContext, measurement_records
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
-from myrmidon.engines.registry import adapter_of_file, adapter_with, topology_format
+from myrmidon.engines.registry import adapter_of_file, topology_format
 from myrmidon_study import READS
 
 #: the files a script's directory is given, beside the script
@@ -204,7 +204,9 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
     apart = topology is not None and topology.state == "unavailable"
     if topology is not None:
         coverage["segments"] = topology.model_dump(mode="json")
-    engine = adapter_with("energy_series")
+    held = run.files("energy")
+    engine = (engine_reading(ctx, run.stage, Path(held[-1].path), "energy_series")[0]
+              if held else None)
     parts: dict[str, list] = {}
     units: set[str] = set()
     energies = run.files("energy") if terms and engine is not None else []
@@ -356,7 +358,6 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     stages: dict[str, dict] = {}
     settings: dict[str, dict] = {}
     names = [s.name for s in mandate.method.stages] if mandate is not None else []
-    energy_reader = adapter_with("energy_terms")
     analysed: dict[str, AnalysisTopology] = {}  # each run's topology checked once
     for name in names:
         rendered, read = _settings(ctx, name)
@@ -380,7 +381,9 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
                                    "system"))
         handed += [_ref(root, root / p, role) for role, paths in present.items()
                    for p in paths]
-        if "energy" in present and energy_reader is not None:
+        energy_reader = (engine_reading(ctx, name, Path(present["energy"][-1]), "energy_terms")[0]
+                         if "energy" in present else None)
+        if energy_reader is not None:
             entry["energy_terms"] = energy_reader.energy_terms(
                 ctx, root / present["energy"][-1]).value or []
         series, entry["coverage"] = _series(ctx, run, entry.get("energy_terms", []),

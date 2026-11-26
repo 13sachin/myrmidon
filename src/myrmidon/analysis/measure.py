@@ -31,7 +31,7 @@ from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws, system_file
-from myrmidon.engines.registry import adapter_with, observable_reader
+from myrmidon.engines.registry import observable_reader
 
 if TYPE_CHECKING:
     from myrmidon.analysis.tools_measure import MeasureParams
@@ -422,12 +422,13 @@ def _reads_as_topology(path) -> bool:
 def _with_bonds(ctx: ToolContext, run_input: str, structure: str, stage: str):
     """The structure with the bonds its run input holds, written by the engine that reads
     that input, with unread evidence when none can."""
+    from myrmidon.analysis.segments import engine_reading
     from myrmidon.engines.reading import Reading
 
-    engine = adapter_with("bonded_structure")
+    engine, why = engine_reading(ctx, stage, Path(run_input), "bonded_structure")
     if engine is None:
         read = Reading(None)
-        read.skip("bonded_structure", run_input, "no engine supports bonded structures")
+        read.skip("bonded_structure", run_input, why)
         return read
     out = fresh_path(ctx.workspace.stage("analysis") / f"{stage}_bonded.pdb")
     written = engine.bonded_structure(ctx, ctx.workspace.resolve(run_input),

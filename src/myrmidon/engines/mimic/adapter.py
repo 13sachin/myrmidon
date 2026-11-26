@@ -6,7 +6,6 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.mimic import (
     batch,
     collect,
@@ -16,6 +15,7 @@ from myrmidon.engines.mimic import (
     pace,
     partition,
     qm_region,
+    reader,
     simulated,
     system,
     trajectory,
@@ -154,8 +154,9 @@ def _from_log(read):
 
 
 #: each physical quantity a coupled run's QM log states: its per-step table (TEMPP, the
-#: ionic temperature; EKS, the Kohn-Sham energy; ECLASSIC, the conserved energy) and the
-#: DIPOLE file beside it, for the quantum region
+#: whole system's ionic temperature; EKS, the Kohn-Sham energy; ECLASSIC, the conserved
+#: energy; T(QM) and T(MM), the two regions' ionic temperatures) and the DIPOLE file beside
+#: it, for the quantum region
 OBSERVABLE_READERS = {
     "temperature": ObservableReader(
         reads="run_log", term="TEMPP (ionic temperature)", unit="K",
@@ -166,41 +167,16 @@ OBSERVABLE_READERS = {
     "conserved_energy": ObservableReader(
         reads="run_log", term="ECLASSIC", unit="Ha", drift_per="ps",
         series=_from_log(_log_series("conserved_energy")), over_segments=False),
+    "qm_temperature": ObservableReader(
+        reads="run_log", term="T(QM) (the quantum region's ionic temperature)", unit="K",
+        series=_from_log(_log_series("qm_temperature")), of_region=True),
+    "mm_temperature": ObservableReader(
+        reads="run_log", term="T(MM) (the classical region's ionic temperature)", unit="K",
+        series=_from_log(_log_series("mm_temperature"))),
     "dipole_moment": ObservableReader(
         reads="run_log", term="DIPOLE (the quantum region's total dipole)", unit="D",
         series=_from_log(_dipole_series), of_region=True),
 }
-
-def _analysis_topology(ctx, run) -> Reading[Path | None]:
-    """A coupled stage is analysed with the system's classical topology, as grompp
-    preprocessed it compiling the stage's run input: the run input compiled for the coupled
-    run holds the QM atoms with no charge and without the angles and dihedrals they make,
-    which the QM calculation stands in for. The run input's record names the file
-    (``preprocessed``); a record that names none, or a file not on disk, is unread with that
-    reason. No engine is run to write one."""
-    read = Reading(None)
-    run_input = run.file("run_input")
-    if run_input is None:
-        read.skip("analysis topology", run.stage, "the stage's run records no run input")
-        return read
-    record = sidecar_path(ctx.workspace.root, run_input.path)
-    try:
-        named = json.loads(record.read_text()).get("preprocessed")
-    except (OSError, ValueError, AttributeError) as exc:
-        read.skip("analysis topology", str(record), f"the run input's record is unread: {exc}")
-        return read
-    if not named:
-        read.skip("analysis topology", run_input.path,
-                  "the run input's record names no preprocessed topology")
-        return read
-    path = ctx.workspace.resolve(named)
-    if not path.is_file():
-        read.skip("analysis topology", named,
-                  "the preprocessed topology the run input's record names is not on disk")
-        return read
-    read.value = path
-    return read
-
 
 ADAPTER = EngineAdapter(
     library_species=system.library_species,
@@ -238,7 +214,11 @@ ADAPTER = EngineAdapter(
     build_job=collect.build_job,
     diagnose=collect.diagnose_log,
     cut_snapshots=trajectory.cut_snapshots,
-    analysis_topology=_analysis_topology,
+    analysis_topology=reader.analysis_topology,
+    join_trajectories=reader.join_trajectories,
+    energy_series=reader.energy_series,
+    energy_terms=reader.energy_terms,
+    frames_timed=False,
     run_reads=("cpmd_input", "tpr", "restart", "geometry", "structure", "mdp", "trajectory",
                "topology", "qm_selection"),
     partition_qm=partition.partition_qm,

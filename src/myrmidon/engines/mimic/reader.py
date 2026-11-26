@@ -1,0 +1,276 @@
+"""A coupled stage's run as its two engines wrote it, read on CPMD's clock: the one place that
+knows how a MiMiC run's files read (tests/fixtures/mimic_stage/coupled_excerpt/).
+
+CPMD drives the dynamics; GROMACS writes the frames and the MM half's energies. The MiMiC
+integrator stamps each GROMACS frame and energy row with its step number as its time
+(``dt`` of the mdp is not used), so a stamp is never read as a time::
+
+    a coupled stage's directory
+      cpmd.out    TIME STEP FOR IONS (a.u.), TRAJECTORIES ARE SAVED ON FILE EVERY n STEPS,
+                  the step table with T(QM), T(MM) (diagnostics.log_series)
+      .trr/.xtc   frames at GROMACS steps 0, n, 2n …: a frame at step k is at k × the ions'
+                  time step
+      .edr        the MM half's terms, a row per stamp = step
+      ENERGIES    step, kinetic energy, TEMPP … (parse_energies)
+      ──► frames, energy rows and log series on one clock; segments joined on the step
+          count; the halves checked to agree on the steps done and the sampling interval
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from myrmidon.core.validation import Finding
+from myrmidon.engines.process import Completed
+from myrmidon.engines.reading import Reading
+
+#: atomic unit of time in ps (CODATA 2018)
+AU_TIME_PS = 2.4188843265857e-5
+#: the log CPMD writes beside a coupled stage's other files
+LOG_NAME = "cpmd.out"
+#: why the two halves of a coupled run do not describe the same run
+HALVES_DISAGREE = "COUPLED_HALVES_DISAGREE"
+
+_TIMESTEP_IONS = re.compile(r"TIME STEP FOR IONS:\s*([\d.]+)")
+_SAVED_EVERY = re.compile(r"TRAJECTORIES ARE SAVED ON FILE EVERY\s+(\d+)\s+STEPS")
+
+
+@dataclass(frozen=True)
+class Clock:
+    """What CPMD's log states of a run's time: the ions' time step in ps, how often its
+    trajectories are saved (None where it does not say), and the steps it completed."""
+
+    step_ps: float
+    saved_every: int | None
+    steps_done: int
+
+
+def clock(log: Path) -> Reading[Clock | None]:
+    """The clock CPMD's log ``log`` states; None, with the reason unread, where it states no
+    ions' time step."""
+    from myrmidon.engines.mimic.diagnostics import parse_cpmd_series
+
+    read: Reading[Clock | None] = Reading(None)
+    try:
+        text = log.read_text(errors="replace")
+    except OSError as exc:
+        read.skip("CPMD clock", str(log), str(exc))
+        return read
+    step = _TIMESTEP_IONS.search(text)
+    if step is None:
+        read.skip("CPMD clock", str(log), "the log states no TIME STEP FOR IONS")
+        return read
+    saved = _SAVED_EVERY.search(text)
+    steps = parse_cpmd_series(text)
+    read.value = Clock(step_ps=float(step.group(1)) * AU_TIME_PS,
+                       saved_every=int(saved.group(1)) if saved else None,
+                       steps_done=steps[-1]["nfi"] if steps else 0)
+    return read
+
+
+def frame_steps(trajectory: Path) -> Reading[list[int] | None]:
+    """The GROMACS step of each frame of a .trr or .xtc, in order."""
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
+
+    read: Reading[list[int] | None] = Reading(None)
+    opener = TRRFile if trajectory.suffix.lower() == ".trr" else XTCFile
+    try:
+        with opener(str(trajectory)) as frames:
+            read.value = [int(frame.step) for frame in frames]
+    except (OSError, RuntimeError, EOFError) as exc:
+        read.skip("trajectory frames", str(trajectory), str(exc))
+    return read
+
+
+def _log_beside(path: Path) -> Path:
+    return path.parent / LOG_NAME
+
+
+def joined_steps(segments: list[list[int]]) -> list[tuple[int, int, int]]:
+    """(segment, frame, step on the run's count) of every frame kept, oldest first: a later
+    segment whose GROMACS steps start again at 0 is counted on from the last frame of the one
+    before; one that numbers its own steps keeps them; where two segments hold a step, the
+    later one's frame is kept."""
+    kept: list[tuple[int, int, int]] = []
+    for n, steps in enumerate(segments):
+        if not steps:
+            continue
+        offset = kept[-1][2] if kept and steps[0] == 0 else 0
+        run = [(n, i, step + offset) for i, step in enumerate(steps)]
+        kept = [k for k in kept if k[2] < run[0][2]] + run
+    return kept
+
+
+def join_trajectories(ctx, paths: list[Path], out: Path, continuous: bool = True
+                      ) -> Completed:
+    """The segments' frames as one trajectory on CPMD's clock: each frame at its step on the
+    run's count (:func:`joined_steps`) times the ions' time step its segment's log states;
+    one segment is re-timed alone. The joined file exists only when every segment's frames
+    and clock were read. ``continuous`` is the joiner's contract: a coupled run's segments
+    are always one run."""
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
+
+    argv = ["join", *(str(p) for p in paths), "-o", str(out)]
+    steps, clocks, unread = [], [], []
+    for path in paths:
+        frames, ticks = frame_steps(path), clock(_log_beside(path))
+        unread += [f"{u.first_row}: {u.reason}" for u in (*frames.unread, *ticks.unread)]
+        steps.append(frames.value or [])
+        clocks.append(ticks.value)
+    if unread or None in clocks:
+        return Completed(argv, 1, "", "; ".join(unread) or "a segment's log states no clock")
+    trr = out.suffix.lower() == ".trr"
+    opener = TRRFile if trr else XTCFile
+    wanted: dict[int, list[tuple[int, int]]] = {}
+    for n, i, step in joined_steps(steps):
+        wanted.setdefault(n, []).append((i, step))
+    with opener(str(out), "w") as writer:
+        for n, path in enumerate(paths):
+            keep = dict(wanted.get(n, []))
+            with opener(str(path)) as frames:
+                for i, frame in enumerate(frames):
+                    if i not in keep:
+                        continue
+                    time = keep[i] * clocks[n].step_ps
+                    if trr:
+                        writer.write(frame.x if frame.hasx else None,
+                                     frame.v if frame.hasv else None,
+                                     frame.f if frame.hasf else None, frame.box, keep[i],
+                                     time, frame.lmbda, len(frame.x))
+                    else:
+                        writer.write(frame.x, frame.box, keep[i], time)
+    return Completed(argv, 0)
+
+
+def energy_series(ctx, edr: Path, terms: list[str], where: Path) -> tuple[Path, Completed]:
+    """The MM half's terms of a coupled run's energy file, as the GROMACS half writes them,
+    each row at its stamp (its step) times the ions' time step the log beside it states;
+    (the .xvg, the process). The .xvg exists only when both were read."""
+    from myrmidon.engines.gromacs.common import extract_energy_series
+
+    xvg, proc = extract_energy_series(ctx, edr, terms, where)
+    if proc.returncode != 0 or not xvg.is_file():
+        return xvg, proc
+    ticks = clock(_log_beside(edr))
+    if ticks.value is None:
+        xvg.unlink()
+        return xvg, Completed(list(proc.args), 1, proc.stdout, "; ".join(
+            f"{u.first_row}: {u.reason}" for u in ticks.unread))
+    lines = []
+    for line in xvg.read_text().splitlines():
+        cols = line.split()
+        if cols and not line.lstrip().startswith(("#", "@")):
+            line = "  ".join([f"{float(cols[0]) * ticks.value.step_ps:.9f}", *cols[1:]])
+        lines.append(line)
+    xvg.write_text("\n".join(lines) + "\n")
+    return xvg, proc
+
+
+def energy_terms(ctx, edr: Path) -> Reading[list[str]]:
+    """The labels of the MM half's terms the coupled run's energy file holds."""
+    from myrmidon.engines.gromacs.common import energy_terms as gromacs_terms
+
+    return gromacs_terms(ctx, edr)
+
+
+def halves_agree(log: Path) -> list[Finding]:
+    """What the GROMACS half's frames beside ``log`` and CPMD's log disagree on: the steps
+    done (a frame past CPMD's last step, or CPMD a whole interval past the last frame) and
+    the sampling interval; nothing where either half cannot be read."""
+    ticks = clock(log)
+    trajectories = sorted(p for p in log.parent.iterdir()
+                          if p.suffix.lower() in (".trr", ".xtc"))
+    if ticks.value is None or not trajectories:
+        return []
+    steps = frame_steps(trajectories[0]).value
+    if not steps:
+        return []
+    said: list[str] = []
+    done, every = ticks.value.steps_done, ticks.value.saved_every
+    if steps[-1] > done:
+        said.append(f"GROMACS wrote a frame at step {steps[-1]}, past CPMD's last step {done}")
+    elif every and done - steps[-1] >= every:
+        said.append(f"CPMD ran to step {done}, and GROMACS's last frame is at step "
+                    f"{steps[-1]}, a whole interval of {every} before it")
+    spacing = sorted({b - a for a, b in zip(steps, steps[1:], strict=False)})
+    if every and spacing and spacing != [every]:
+        said.append(f"CPMD saves its trajectory every {every} steps, GROMACS wrote frames "
+                    f"{spacing} steps apart")
+    return [Finding(id=HALVES_DISAGREE, message="; ".join(said),
+                    details={"log": log.name, "trajectory": trajectories[0].name,
+                             "cpmd_steps_done": done, "gromacs_last_step": steps[-1]})
+            ] if said else []
+
+
+def parse_energies(text: str) -> Reading[dict[int, float]]:
+    """Step -> ionic temperature in K from CPMD's ENERGIES, retaining unread rows."""
+    out: Reading[dict[int, float]] = Reading({})
+    for line in text.splitlines():
+        cols = line.split()
+        if not cols:
+            continue
+        if len(cols) < 3:
+            out.skip("ENERGIES", line, "expected step, kinetic energy and temperature")
+            continue
+        try:
+            step, temperature = int(cols[0]), float(cols[2])
+        except ValueError:
+            out.skip("ENERGIES", line, "invalid step or temperature")
+            continue
+        if not math.isfinite(temperature):
+            out.skip("ENERGIES", line, "non-finite temperature")
+            continue
+        out.value[step] = temperature
+    return out
+
+
+def analysis_topology(ctx, run) -> Reading[Path | None]:
+    """The file a coupled stage is analysed with: the system's MiMiC view where it numbered
+    the residues anew, which MDAnalysis reads where the system's own column stops it; else
+    the system's classical topology as grompp preprocessed it compiling the stage's run
+    input. The run input compiled for the coupled run holds the QM atoms with no charge and
+    without the angles and dihedrals they make, which the QM calculation stands in for. A
+    record that names no topology, or a file not on disk, is unread with that reason."""
+    from myrmidon.engines.file_origin import sidecar_path
+    from myrmidon.engines.mimic.view import system_view
+    from myrmidon.engines.registry import ViewFailed
+
+    read = Reading(None)
+    run_input = run.file("run_input")
+    if run_input is None:
+        read.skip("analysis topology", run.stage, "the stage's run records no run input")
+        return read
+    record = sidecar_path(ctx.workspace.root, run_input.path)
+    try:
+        held = json.loads(record.read_text())
+        named = held.get("preprocessed")
+    except (OSError, ValueError, AttributeError) as exc:
+        read.skip("analysis topology", str(record), f"the run input's record is unread: {exc}")
+        return read
+    topology = run.file("topology")
+    if topology is not None:
+        try:
+            view = system_view(ctx, {"topology": ctx.workspace.resolve(topology.path),
+                                     "structure": ctx.workspace.resolve(held["structure"])
+                                     if held.get("structure") else None})
+        except ViewFailed as exc:  # No data lost: its cause is the unread reason
+            read.skip("analysis topology", topology.path, f"the MiMiC view: {exc}")
+            return read
+        if view.changed:
+            read.value = view.topology
+            return read
+    if not named:
+        read.skip("analysis topology", run_input.path,
+                  "the run input's record names no preprocessed topology")
+        return read
+    path = ctx.workspace.resolve(named)
+    if not path.is_file():
+        read.skip("analysis topology", named,
+                  "the preprocessed topology the run input's record names is not on disk")
+        return read
+    read.value = path
+    return read

@@ -202,12 +202,13 @@ def _with_bonds(ctx: ToolContext, run_input, trajectory, stage):
     reads it writes them, retaining evidence when no engine can."""
     from myrmidon.core.artifacts import fresh_path
     from myrmidon.engines.reading import Reading
-    from myrmidon.engines.registry import adapter_with
+    from myrmidon.engines.registry import adapter_owning
 
-    engine = adapter_with("bonded_structure")
-    if engine is None:
+    engine = adapter_owning(run_input)
+    if engine is None or engine.bonded_structure is None:
         read = Reading(None)
-        read.skip("bonded_structure", str(run_input), "no engine supports bonded structures")
+        read.skip("bonded_structure", str(run_input),
+                  f"no engine here writes the bonds of {run_input.name}")
         return read
     return engine.bonded_structure(ctx, run_input, trajectory,
                                    fresh_path(stage / f"{run_input.stem}_bonded.pdb"))

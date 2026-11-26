@@ -305,6 +305,9 @@ class EngineAdapter:
     diagnose: Callable[..., object] | None = None
     #: (ctx, trajectories in order, the joined file) -> the finished process that joined them
     join_trajectories: Callable[..., object] | None = None
+    #: whether a run's trajectory stamps its frames with the run's own time; False: a
+    #: stage's trajectory is read through join_trajectories even when it has one segment
+    frames_timed: bool = True
     #: (ctx, a run input, a structure of its atoms, the .pdb to write) -> that structure with
     #: the run input's bonds, for a reader that cannot take the run input; None when not written
     bonded_structure: Callable[..., Reading[Path | None]] | None = None
@@ -443,6 +446,12 @@ def topology_format(path: Path) -> str | None:
     files declares it; None where MDAnalysis's own choice by the suffix stands."""
     return next((a.topology_formats[path.suffix.lower()] for a in adapters()
                  if path.suffix.lower() in a.topology_formats), None)
+
+
+def adapter_owning(path: Path) -> EngineAdapter | None:
+    """The adapter whose engine reads files of this suffix, for a file no stage's run names;
+    None for a suffix no engine reads."""
+    return next((a for a in adapters() if path.suffix.lower() in a.input_suffixes), None)
 
 
 def adapter_of_log(text: str) -> EngineAdapter | None:

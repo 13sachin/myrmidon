@@ -15,15 +15,16 @@ from myrmidon.engines.mimic.adapter import (
 from myrmidon.engines.registry import StageRender
 
 CPMD = Path(__file__).parents[3] / "fixtures" / "cpmd"
+COUPLED = Path(__file__).parents[3] / "fixtures" / "mimic_stage" / "coupled_excerpt"
 
 
 @pytest.fixture
 def coupled_log(ws_ctx):
-    """A real finished coupled run's log in a study, the DIPOLE file of a real coupled
-    production in its cell beside it."""
+    """A real coupled production's log in a study, the first 82 steps and its closing lines,
+    with the DIPOLE file it wrote beside it (tests/fixtures/mimic_stage/README.md)."""
     stage = ws_ctx.workspace.stage("run")
-    shutil.copy(CPMD / "mimic_nve_finished.out", stage / "cpmd.out")
-    shutil.copy(CPMD / "mimic_production.DIPOLE", stage / "DIPOLE")
+    for name in ("cpmd.out", "DIPOLE"):
+        shutil.copy(COUPLED / name, stage / name)
     return ws_ctx, ws_ctx.workspace.relpath(stage / "cpmd.out")
 
 
@@ -31,7 +32,7 @@ def coupled_log(ws_ctx):
 def test_each_quantity_the_adapter_declares_is_read_from_the_recorded_log(coupled_log, name):
     ctx, log = coupled_log
     found = ADAPTER.observable_reader(name).series(ctx, SimpleNamespace(log_file=log))
-    assert (found.ok, len(found.series[""].values) > 0) == (True, True)
+    assert (found.ok, len(found.series[""].values)) == (True, 82)
 
 
 def test_a_property_no_log_states_has_no_reader():
@@ -183,30 +184,3 @@ def test_a_coupled_logs_series_are_stated_with_their_units():
     assert {name: unit for name, (_, unit) in found.items()} == {
         "temperature": "K", "potential_energy": "Ha", "conserved_energy": "Ha"}
 
-
-#: (the run input's record, the topology on disk) -> the file a coupled stage is analysed
-#: with, or None with the section unread
-ANALYSED_WITH = [
-    ({"preprocessed": "s/run.pp.top"}, "s/run.pp.top", "s/run.pp.top", []),
-    ({"preprocessed": "s/run.pp.top"}, "s/other.pp.top", None, ["analysis topology"]),
-    ({"written_by": "stage_prepare"}, "s/run.pp.top", None, ["analysis topology"]),
-    ("{", "s/run.pp.top", None, ["analysis topology"]),
-]
-
-
-@pytest.mark.parametrize(("record", "on_disk", "analysed", "unread"), ANALYSED_WITH)
-def test_a_coupled_stage_is_analysed_with_the_topology_its_run_inputs_record_names(
-        ws_ctx, record, on_disk, analysed, unread):
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.engines.mimic.adapter import _analysis_topology
-
-    root = ws_ctx.workspace.root
-    (root / "s").mkdir()
-    (root / "s/run.tpr").write_bytes(b"run input")
-    (root / "s/run.tpr.myrmidon.json").write_text(
-        record if isinstance(record, str) else json.dumps(record))
-    (root / on_disk).write_text("[ system ]\n")
-    run_input = ArtifactRef.from_path(root / "s/run.tpr", "tpr", root=root)
-    read = _analysis_topology(ws_ctx, SimpleNamespace(stage="s", file=lambda role: run_input))
-    assert (read.value and ws_ctx.workspace.relpath(read.value),
-            [u.section for u in read.unread]) == (analysed, unread)

@@ -171,7 +171,12 @@ def seconds_per_step(text: str) -> Reading[float | None]:
 def parse_cpmd_series(text: str) -> list[dict]:
     """Per-MD-step series from a CPMD BO-MD log: nfi, temperature (TEMPP), EKS,
     ECLASSIC and the SCF iteration count of the step's INFR block. Subsystem
-    temperatures are included when the build prints nonzero values."""
+    temperatures are included when the build prints nonzero values.
+
+    A step's INFR block and its SUBSYSTEM TEMPERATURES block are printed before its own
+    line (real CPMD 4.3 + MiMiC logs: the SCF block, the temperatures, then the NFI line;
+    TEMPP, the whole system's temperature, is the degree-of-freedom weighted mean of the
+    T(QM) and T(MM) printed just above it), so both belong to the step line that follows."""
     steps: list[dict] = []
     scf = 0
     t_qm = t_mm = None
@@ -182,17 +187,11 @@ def parse_cpmd_series(text: str) -> list[dict]:
             continue
         m = re.match(r"\s*T\((QM|MM)\)\s*=\s*([\d.]+)", line)
         if m:
-            # the SUBSYSTEM TEMPERATURES block follows the step it was computed for (real
-            # CPMD 4.3 + MiMiC logs: the NFI line, the SCF block, then the block), so it
-            # belongs to the step already parsed, never to the next one
-            value = float(m.group(2))
-            key = "t_qm" if m.group(1) == "QM" else "t_mm"
-            if steps:
-                steps[-1][key] = value or None
-            elif key == "t_qm":
-                t_qm = value or None
+            value = float(m.group(2)) or None
+            if m.group(1) == "QM":
+                t_qm = value
             else:
-                t_mm = value or None
+                t_mm = value
             continue
         m = _MD_STEP_RE.match(line)
         if m and "E" not in line.split()[1].upper():

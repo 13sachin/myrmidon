@@ -95,6 +95,10 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _extractor("radius_of_gyration", "radius of gyration of the target", "rg", "Å",
                aliases=("rg",), takes=_ONE),
     _engine("dipole_moment", "magnitude of the dipole moment of the target", takes=_ONE),
+    _engine("qm_temperature", "kinetic temperature of the quantum region's ions in a coupled "
+            "run"),
+    _engine("mm_temperature", "kinetic temperature of the classical region's ions in a "
+            "coupled run"),
     _extractor("min_distance", "smallest distance between the target and the reference",
                "mindist", "Å", aliases=("mindist",), takes=_TWO),
     _extractor("contacts", "residues of the target in contact with the reference",
@@ -116,6 +120,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
                                          "potential_energy", "kinetic_energy",
                                          "total_energy", "conserved_energy"),
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
+    "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
     "between a target and a reference": ("min_distance", "contacts", "rdf"),
     "on named atom pairs": ("pair_distance",),
     "of a fit": ("force_rmse", "reference_force_rms"),

@@ -24,7 +24,7 @@ from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability
 from myrmidon.core.lineage import JOINS, STAGE
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
-from myrmidon.engines.registry import adapter_of_file, adapter_with
+from myrmidon.engines.registry import EngineAdapter, adapter_of_file, adapter_owning
 from myrmidon.text import tail
 
 
@@ -64,7 +64,9 @@ def joined(ctx: ToolContext, run: StageRun, role: str, terms: tuple[str, ...] = 
         parts = [run.verified(a) for a in parts]
     except StageRunError as exc:
         return Joined(parts=parts, error=str(exc))
-    if len(parts) == 1:
+    engine, _ = engine_reading(ctx, run.stage, Path(parts[-1].path), "join_trajectories")
+    retimed = role in ("trajectory", "forces") and engine is not None and not engine.frames_timed
+    if len(parts) == 1 and not retimed:
         return Joined(path=parts[0].path, parts=parts)
     refs = [f"{STAGE}{run.stage}", *(f"{JOINS}{s.submission}" for s in run.segments)]
     out = Joined(parts=parts, refs=refs)
@@ -73,6 +75,27 @@ def joined(ctx: ToolContext, run: StageRun, role: str, terms: tuple[str, ...] = 
     if role == "energy":
         return _energy(ctx, run, out, list(terms))
     return _text(ctx, run, out)
+
+
+def engine_reading(ctx: ToolContext, stage: str, path: Path, hook: str
+                   ) -> tuple[EngineAdapter | None, str]:
+    """The engine whose ``hook`` reads ``path`` of ``stage``'s run: the engine that ran the
+    stage, as the mandate names it; for a stage the mandate does not name, the engine whose
+    files carry the path's suffix. (None, why) where that engine does not fill the hook,
+    naming both: another engine's reader never stands in for it."""
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.knowledge.methods import running_adapter
+
+    mandate = read_mandate(ctx.workspace)
+    named = next((s for s in (mandate.method.stages if mandate else []) if s.name == stage),
+                 None)
+    engine = running_adapter(named) if named is not None else adapter_owning(path)
+    if engine is None:
+        return None, f"no engine here reads {path.name} of stage {stage}"
+    if getattr(engine, hook) is None:
+        return None, (f"{engine.name}, the engine of stage {stage}, has no {hook} reader "
+                      f"for {path.name}")
+    return engine, ""
 
 
 def _written(ctx: ToolContext, out: Joined, path: Path, role: str, fresh: bool = True
@@ -88,9 +111,9 @@ def _trajectory(ctx: ToolContext, run: StageRun, out: Joined) -> Joined:
     before = _joined_before(ctx, out)
     if before is not None:
         return _written(ctx, out, before, "trajectory", fresh=False)
-    joiner = adapter_with("join_trajectories")
+    joiner, why = engine_reading(ctx, run.stage, Path(out.parts[-1].path), "join_trajectories")
     if joiner is None:
-        out.error = "no engine here joins trajectories"
+        out.error = why
         return out
     ws = ctx.workspace
     path = fresh_path(ws.stage(run.stage) / f"{run.stage}_joined{Path(out.parts[-1].path).suffix}")
@@ -195,9 +218,9 @@ def continued(series: list[np.ndarray], sources: list[ArtifactRef]) -> Continuat
 def _energy(ctx: ToolContext, run: StageRun, out: Joined, terms: list[str]) -> Joined:
     """Each segment's energy file read into the series of ``terms`` by the engine that
     wrote it, and the series joined in one file."""
-    reader = adapter_with("energy_series")
+    reader, why = engine_reading(ctx, run.stage, Path(out.parts[-1].path), "energy_series")
     if reader is None:
-        out.error = "no engine here reads an energy file's series"
+        out.error = why
         return out
     ws = ctx.workspace
     series, legends = [], None

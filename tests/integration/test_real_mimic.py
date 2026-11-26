@@ -171,9 +171,13 @@ def _stopped_and_continued(ctx):
     assert diagnosed.segments == 2 and diagnosed.stage_md_steps > diagnosed.md_steps_completed
     measured = call(ctx, "observable_measure", stage="hot", property="rmsd",
                     selection="resname ACT")
-    join = [e for e in ws.ledger.events() if e.tool == "trajectory_join"][-1]
-    assert len(join.inputs) == 2 and measured.n_frames > 1
-    assert lineage(ws).stages_behind(join.outputs[0].sha256) == {"hot"}
+    # the measurement joins the segments itself: its own event reads both and writes the join
+    event = [e for e in ws.ledger.events() if e.tool == "observable_measure"][-1]
+    read = [i for i in event.inputs if i.role == "trajectory"]
+    written = next(o for o in event.outputs if o.role == "trajectory")
+    assert (len(read), measured.n_frames > 1,
+            [e for e in ws.ledger.events() if e.tool == "trajectory_join"]) == (2, True, [])
+    assert lineage(ws).stages_behind(written.sha256) == {"hot"}
 
 
 def test_acetone_reference_over_frames(ctx, approve_mandate):

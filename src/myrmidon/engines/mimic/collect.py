@@ -38,6 +38,7 @@ from myrmidon.engines.mimic.launch import (
     stage_geometry,
     stage_restart,
 )
+from myrmidon.engines.mimic.reader import halves_agree
 from myrmidon.engines.mimic.system import pp_findings
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import StageJob
@@ -847,7 +848,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         ok=ok,
         summary=summary,
         error=error,
-        findings=dipole_read.findings(str(dipole_path)),
+        findings=[*dipole_read.findings(str(dipole_path)), *halves_agree(path)],
         final_temperature_k=ionic.get("final_temperature_k"),
         tail_mean_temperature_k=ionic.get("tail_mean_temperature_k"),
         mean_temperature_k=ionic.get("mean_temperature_k"),

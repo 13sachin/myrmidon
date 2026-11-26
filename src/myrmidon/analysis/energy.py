@@ -15,7 +15,7 @@ from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.registry import adapter_with
+from myrmidon.engines.registry import adapter_owning
 from myrmidon.text import tail
 
 
@@ -86,7 +86,7 @@ def energy_term(ctx: ToolContext, params, term: str) -> EnergyTerms:
         return term_found(ctx, ctx.workspace.resolve(params._series), term, None)
     stage = ctx.workspace.stage("analysis")
     source = resolve_in_ws(ctx, params.energy_file)
-    xvg, proc = adapter_with("energy_series").energy_series(ctx, source, [term], stage)
+    xvg, proc = adapter_owning(source).energy_series(ctx, source, [term], stage)
     command = list(proc.args)
     if proc.returncode != 0 or not xvg.exists():
         menu = energy_menu(proc.stderr + "\n" + proc.stdout)
