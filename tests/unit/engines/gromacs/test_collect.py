@@ -41,3 +41,37 @@ def test_a_warning_count_the_reader_could_not_take_is_said(tmp_path, log, stderr
     shutil.copy(GMX / "mdrun_settle_crash.err", tmp_path / stderr)
     facts = diagnose_log(None, tmp_path / "run.log").model_extra
     assert sorted(facts.get("warnings_unread") or {}) == unread
+
+
+CRASH = (
+    "Fatal error:\n"
+    "16 particles communicated to PME rank 2 are more than 2/3 times the cut-off\n"
+    "out of the domain decomposition cell of their charge group in dimension x.\n"
+    "This usually means that your system is not well equilibrated.")
+# (the stderr mdrun left, the failed run's message and hint; {stderr} is its path in the study)
+FAILED_RUNS = [
+    ("mdrun_settle_crash.err", CRASH, ""),
+    (None, "job failed (exit 1); its stderr {stderr} holds no GROMACS error block",
+     "file_read path={stderr}"),
+]
+
+
+@pytest.mark.parametrize("stderr, message, hint", FAILED_RUNS)
+def test_a_failed_run_states_the_engines_error_text_not_its_header(ws_ctx, stderr, message,
+                                                                   hint):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.collect import collect_run
+
+    stage = ws_ctx.workspace.stage("run")
+    (stage / "md.log").write_text((GMX / "mdrun_settle_crash.log").read_text())
+    (stage / "md.stderr").write_text((GMX / stderr).read_text() if stderr else "")
+    record = SimpleNamespace(job_id="job", label="run", meta={"deffnm": "md"},
+                             spec=SimpleNamespace(cwd=str(stage), stderr="md.stderr"))
+    obs = collect_run(ws_ctx, record, JobState.FAILED, 1)
+    where = ws_ctx.workspace.relpath(stage / "md.stderr")
+    assert (obs.error.code, obs.error.message, obs.error.hint,
+            obs.log_tail.rstrip().splitlines()[-1]) == (
+        "GMX_MDRUN_FAILED", message.format(stderr=where), hint.format(stderr=where),
+        (GMX / "mdrun_settle_crash.log").read_text().rstrip().splitlines()[-1])

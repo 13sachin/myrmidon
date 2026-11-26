@@ -12,7 +12,12 @@ from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.file_origin import rewrite_for_run
-from myrmidon.engines.gromacs.collect import collect_run, spec_deffnm
+from myrmidon.engines.gromacs.collect import (
+    ERROR_TAIL_LINES,
+    collect_run,
+    cut_at_line,
+    spec_deffnm,
+)
 from myrmidon.engines.inputs import require_input, resolve_in_ws
 from myrmidon.engines.mimic.cpmd_input import (
     cpmd_findings,
@@ -604,6 +609,31 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         f"{ctx.workspace.relpath(run_dir)}" + (f". {aligned}" if aligned else ""))
 
 
+_STOPS = re.compile(r"PROGRAM STOPS|ERROR")
+
+
+def cpmd_last_words(cwd: Path) -> str | None:
+    """CPMD's own words for a run that stopped, at most the engine error's length: the
+    error messages of its ``LocalError-*.log`` (where CPMD 4.3 writes an abort), the lines
+    of ``cpmd.err`` (each once), and ``cpmd.out`` from its last line holding "PROGRAM
+    STOPS" or "ERROR" to its end; None when none of them says anything."""
+    from myrmidon.engines.mimic.diagnostics import read_local_errors
+
+    parts = [read_local_errors(cwd) or ""]
+    err = cwd / "cpmd.err"
+    if err.is_file():
+        parts.append("\n".join(dict.fromkeys(
+            ln for ln in err.read_text(errors="replace").splitlines() if ln.strip())))
+    out = cwd / "cpmd.out"
+    if out.is_file():
+        lines = out.read_text(errors="replace").splitlines()
+        stops = [i for i, ln in enumerate(lines) if _STOPS.search(ln)]
+        if stops:
+            parts.append("\n".join(lines[stops[-1]:]).strip())
+    words = "\n".join(part for part in parts if part)
+    return cut_at_line(words) if words else None
+
+
 @progress("mimic")
 def _mimic_progress(record) -> tuple[None, str]:
     """CPMD's own counter for a coupled run in flight: the GROMACS log of a coupled run
@@ -682,8 +712,17 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
                              + incomplete_run_note(facts))
             obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
         if not obs.ok:
+            words = cpmd_last_words(cwd)
+            if words:  # the QM program's own words, before the MM half's
+                obs.error = ToolError(code="CPMD_ABORTED", message=words,
+                                      hint=obs.error.hint if obs.error else "")
+            err = cwd / "cpmd.err"
             obs.log_tail = "\n".join(part for part in (
-                obs.log_tail, "--- cpmd.out ---", tail(text, LOG_TAIL_LINES)) if part)
+                obs.log_tail,
+                "--- cpmd.err ---" if err.is_file() else "",
+                tail(err.read_text(errors="replace"), ERROR_TAIL_LINES) if err.is_file()
+                else "",
+                "--- cpmd.out ---", tail(text, ERROR_TAIL_LINES)) if part)
     for fm_json in force_references(cwd):
         obs.artifacts.append(ArtifactRef.from_path(fm_json, "fm_reference", root=root))
     # what the next segment restarts from, and what a decision about it reads. Without

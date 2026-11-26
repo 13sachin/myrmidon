@@ -188,3 +188,32 @@ def test_scan_prechecks_expose_unread_frame_count(ws_ctx):
     findings = job_findings(ws_ctx, stage, inputs, 10)
     assert findings[0].details["file"] == "trajectory"
     assert findings[0].details["section"] == "trajectory frames"
+
+
+# (the CPMD log, the error file CPMD 4.3 left, its stderr, the first line of what the failed
+# run states): an abort CPMD wrote down, a crash only its stderr saw
+LAST_WORDS = [
+    ("cpmd/multiplicity_without_lsd.out", "cpmd/multiplicity_without_lsd.LocalError.log", None,
+     "Multiplicity requires local spin density approximation (LSDA)"),
+    ("cpmd/acetone_bomd_running.out", None, "cpmd/segfault_tight_cell.err",
+     (FIXTURES / "cpmd/segfault_tight_cell.err").read_text().splitlines()[0]),
+]
+
+
+@pytest.mark.parametrize("log,local_error,stderr,first", LAST_WORDS)
+def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, local_error,
+                                                                stderr, first):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.mimic.collect import _collect_mimic_job
+
+    stage = ws_ctx.workspace.stage("qmmm")
+    (stage / "cpmd.out").write_text((FIXTURES / log).read_text())
+    for name, fixture in (("LocalError-0-0-0.log", local_error), ("cpmd.err", stderr)):
+        (stage / name).write_text((FIXTURES / fixture).read_text() if fixture else "")
+    record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"},
+                             spec=SimpleNamespace(cwd=str(stage), stderr="mimic.stderr"))
+    obs = _collect_mimic_job(ws_ctx, record, JobState.FAILED, 1)
+    assert (obs.ok, obs.error.code, obs.error.message.splitlines()[0],
+            len(obs.error.message) <= 1200) == (False, "CPMD_ABORTED", first, True)

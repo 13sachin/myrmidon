@@ -22,6 +22,43 @@ from myrmidon.execution.backend import JobState
 from myrmidon.execution.jobstore import JobRecord
 from myrmidon.text import LOG_TAIL_LINES, tail
 
+#: the most of an engine's own error text a failed run's message carries, cut at a line end
+ERROR_CHARS = 1200
+#: the lines of the stderr and of the engine's log a failed run's log_tail ends with
+ERROR_TAIL_LINES = 20
+# the lines GROMACS heads its error block with, before its own words
+_BLOCK_HEAD = ("Program:", "Source file:", "MPI rank:", "Function:")
+_DASHES = re.compile(r"^-{10,}\s*$")
+
+
+def cut_at_line(text: str, limit: int = ERROR_CHARS) -> str:
+    """``text`` cut to at most ``limit`` characters at a line end."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    return head[:head.rfind("\n")] if "\n" in head else head
+
+
+def error_block(stderr: str) -> str | None:
+    """GROMACS's own words in the first error block of ``stderr`` (the text between two
+    lines of dashes that holds ``Program:``): from the line after its ``Program:``,
+    ``Source file:``, ``MPI rank:`` and ``Function:`` lines to the line before "For more
+    information", at most :data:`ERROR_CHARS`; None when the stderr holds no such block
+    (tests/fixtures/gromacs/mdrun_settle_crash.err)."""
+    lines = stderr.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("Program:")), None)
+    if start is None:
+        return None
+    body = []
+    for line in lines[start:]:
+        if line.startswith("For more information") or _DASHES.match(line):
+            break
+        if not body and (line.startswith(_BLOCK_HEAD) or not line.strip()):
+            continue
+        body.append(line)
+    text = "\n".join(body).strip()
+    return cut_at_line(text) if text else None
+
 
 def spec_deffnm(record: JobRecord) -> str:
     """The prefix this run's output files carry.
@@ -107,9 +144,11 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
     log_path = cwd / f"{deffnm}.log"
     if log_path.exists():
         log_text += log_path.read_text(errors="replace")
+    engine_log = log_text
     stderr_path = cwd / record.spec.stderr
-    if stderr_path.exists():
-        log_text += "\n" + stderr_path.read_text(errors="replace")
+    stderr = stderr_path.read_text(errors="replace") if stderr_path.exists() else ""
+    if stderr:
+        log_text += "\n" + stderr
 
     if state is JobState.COMPLETED:
         progress = parse_progress(log_path)
@@ -146,20 +185,32 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
             record_pace(ctx.config.studies_root, pace)
     if state is JobState.TIMEOUT or re.search(TIME_LIMIT, log_text):
         diagnosis = walltime_diagnosis(log_path, log_text)
-    tail_lines = tail(log_text, LOG_TAIL_LINES) if log_text else None
-    from myrmidon.engines.gromacs.run import grompp_errors
-
-    said = grompp_errors(log_text)
-    code, message = (
-        ("RUN_WALLTIME_REACHED", diagnosis) if diagnosis
-        else ("JOB_CANCELLED", f"{job_id} cancelled") if state is JobState.CANCELLED
-        else ("GMX_MDRUN_FAILED", said[0].message if said
-              else f"{job_id} {state.value.lower()} (exit {exit_code})"))
+    # the stderr's last lines, then the log's: where the engine's words and its last step are
+    tail_lines = "\n".join(part for part in (
+        tail(stderr, ERROR_TAIL_LINES) if stderr else "",
+        tail(engine_log, ERROR_TAIL_LINES) if engine_log else "") if part) or None
+    block = error_block(stderr)
+    where = ctx.workspace.relpath(stderr_path)
+    hint = ""
+    if diagnosis:
+        code, message = "RUN_WALLTIME_REACHED", diagnosis
+    elif state is JobState.CANCELLED:
+        code, message = "JOB_CANCELLED", f"{job_id} cancelled"
+    elif block:
+        code, message = "GMX_MDRUN_FAILED", block
+    else:
+        code, message = "GMX_MDRUN_FAILED", (
+            f"{job_id} {state.value.lower()} (exit {exit_code}); its stderr {where} holds no "
+            "GROMACS error block")
+        hint = f"file_read path={where}"
+    in_tail = bool(block and tail_lines and block.splitlines()[-1] in tail_lines)
     return failed(
-        code, message,
+        code, message, hint,
         summary=f"{job_id} {state.value.lower()}"
         + (f": {diagnosis}" if diagnosis
-           else ": read the engine's own words in log_tail" if tail_lines
+           else ": GROMACS's error is in error.message"
+           + ("; its own words end log_tail" if in_tail else "") if block
+           else f": no GROMACS error block in {where}" if tail_lines
            else " and left no log"),
         job_id=job_id,
         state=state.value,
