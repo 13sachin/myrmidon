@@ -238,6 +238,21 @@ def parse_energies(text: str) -> Reading[dict[int, float]]:
     return out
 
 
+def _system(ctx, run) -> dict[str, Path]:
+    """The topology and structure of the system a coupled stage's run read: the files its
+    run recorded, else the mandate's system, as every MiMiC route finds its view."""
+    from myrmidon.core.mandate import read_mandate
+
+    mandate = read_mandate(ctx.workspace)
+    files = {f.kind: f.path for f in (mandate.system.files if mandate else [])
+             if f.kind in ("topology", "structure")}
+    for kind in ("topology", "structure"):
+        recorded = run.file(kind)
+        if recorded is not None:
+            files[kind] = recorded.path
+    return {kind: ctx.workspace.resolve(path) for kind, path in files.items()}
+
+
 def analysis_topology(ctx, run) -> Reading[Path | None]:
     """The file a coupled stage is analysed with: the system's MiMiC view where it numbered
     the residues anew, which MDAnalysis reads where the system's own column stops it; else
@@ -261,14 +276,12 @@ def analysis_topology(ctx, run) -> Reading[Path | None]:
     except (OSError, ValueError, AttributeError) as exc:
         read.skip("analysis topology", str(record), f"the run input's record is unread: {exc}")
         return read
-    topology = run.file("topology")
-    if topology is not None:
+    system = _system(ctx, run)
+    if "topology" in system:
         try:
-            view = system_view(ctx, {"topology": ctx.workspace.resolve(topology.path),
-                                     "structure": ctx.workspace.resolve(held["structure"])
-                                     if held.get("structure") else None})
+            view = system_view(ctx, system)
         except ViewFailed as exc:  # No data lost: its cause is the unread reason
-            read.skip("analysis topology", topology.path, f"the MiMiC view: {exc}")
+            read.skip("analysis topology", str(system["topology"]), f"the MiMiC view: {exc}")
             return read
         if view.changed:
             read.value = view.topology
