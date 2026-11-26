@@ -11,6 +11,8 @@ box split it, and that is said."""
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -100,7 +102,6 @@ class TrajectoryRequest(BaseModel):
 def universe(structure, *trajectories):
     """MDAnalysis's Universe of a structure or topology and its trajectories, the topology
     read in the format its engine declares where its suffix alone selects another."""
-    from pathlib import Path
 
     import MDAnalysis as mda
 
@@ -139,6 +140,29 @@ def _hydrogens(group) -> int:
         return int(sum(1 for e in group.elements if str(e).strip().upper() == "H"))
     except Exception:  # noqa: BLE001 — a topology without elements
         return int(sum(1 for n in group.names if str(n).lstrip("0123456789").startswith("H")))
+
+
+#: an MDAnalysis selection keyword that names residues by the topology's residue column
+_RESIDUE_NUMBER_WORDS = re.compile(r"\b(resid|resnum)\b")
+
+
+def residue_numbers_refused(topology: Path, selections: list[str]) -> str:
+    """Why ``selections`` cannot be read against ``topology``: an engine's view of the system
+    numbered its residues anew (``engines/registry.py::view_changes``), so a residue number
+    in a selection names the view's residue, not the deposit's; one number of the deposit can
+    name two residues (``184`` and ``184A``, or two chains), so it is never translated. ""
+    where the selections read as written."""
+    from myrmidon.engines.registry import RESIDUE_NUMBERS, view_changes
+
+    if RESIDUE_NUMBERS not in view_changes(topology):
+        return ""
+    raw = [s for s in selections if s and _RESIDUE_NUMBER_WORDS.search(s)]
+    if not raw:
+        return ""
+    return (f"{topology.name} numbers the system's residues anew for its engine, so the residue "
+            f"numbers in {', '.join(repr(s) for s in raw)} are not the deposit's: name the "
+            "residue by its deposit label (A:SER195), a subsystem or a pair, which the "
+            "manifest resolves to the same atoms on every engine")
 
 
 def _selection_error(selection: str, exc: Exception) -> str:
@@ -214,6 +238,10 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
         return refuse(f"{metric} needs selection2")
     if metric == "pair_distance":
         return _pair_distance(ctx, params, u, structure, trajectory)
+    renumbered = residue_numbers_refused(
+        structure, [params.selection, params.selection2, params.fit_selection])
+    if renumbered:
+        return refuse(renumbered)
     try:
         atoms = u.select_atoms(params.selection)
     except Exception as exc:  # noqa: BLE001

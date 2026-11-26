@@ -6,18 +6,14 @@ that charge leaves, and the elements the engine guessed for atom types the topol
 atomic number for. Which atoms are quantum is the researcher's; everything else is read and
 said.
 
-prepqm reads the system's topology in the one form MiMiCPy requires: MiMiCPy reads each
-``[ atoms ]`` residue number with ``int()`` (``mimicpy/topology/itp.py``, the ``[ atoms ]``
-reader), where GROMACS keeps a deposit's insertion code (``184A``) and runs on it. When the
-system's topology holds such a number, prepqm reads a copy whose residue column alone is
-renumbered, compared with the topology field for field first; atom order is unchanged, so
-every atom index the study uses names the same atom in both."""
+prepqm reads the system's topology as MiMiC's programs read it: its MiMiC view
+(``engines/mimic/view.py``), whose residue column alone may be numbered anew; atom order is
+unchanged, so every atom index the study uses names the same atom in both."""
 
 from __future__ import annotations
 
 import json
 import re
-import tempfile
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
@@ -43,20 +39,13 @@ from myrmidon.engines.mimic.qm_region import (
     unknown_commands,
 )
 from myrmidon.engines.mimic.system import pp_findings, qm_pseudopotentials
+from myrmidon.engines.mimic.view import system_view
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, ViewFailed
 from myrmidon.text import tail
 
 #: the tool whose call is the partition, as the ledger records it
 PARTITION_TOOL = "qm_region"
-#: the adapter could not derive the form of the system its engine needs: Myrmidon's fault
-HARNESS_CONVERSION_FAILED = "HARNESS_CONVERSION_FAILED"
-#: the copy prepqm reads when the system's topology holds a residue number MiMiCPy cannot
-#: read, written beside the partition
-DERIVED_TOPOLOGY = "prepqm_topology.top"
-
-_SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
-# an [ atoms ] row up to its residue number: nr, type, the space before resnr, resnr, the rest
-_RESIDUE_FIELD = re.compile(r"^(\s*\S+\s+\S+)(\s+)(\S+)(.*)$", re.S)
 
 #: which atoms are quantum is a system's identity; a partition writes the system's CPMD input
 #: and index anew for the stage it was made for
@@ -258,129 +247,6 @@ def _refused(ctx, params, argv, proc, inp, ndx) -> Observation | None:
     return None
 
 
-class ConversionFailed(Exception):
-    """The adapter could not derive the topology prepqm needs; its message is the cause."""
-
-
-def _is_integer(token: str) -> bool:
-    try:
-        int(token)
-    except ValueError:  # No data lost: that int() cannot read it is the answer asked for
-        return False
-    return True
-
-
-def _atom_rows(lines: list[str]) -> list[list[int]]:
-    """The indices of the data rows of each ``[ atoms ]`` section, in order: a row with at
-    least a number, type, residue number and residue name."""
-    sections: list[list[int]] = []
-    current: list[int] | None = None
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith("#"):
-            continue
-        body = line.split(";", 1)[0]
-        section = _SECTION.match(body)
-        if section:
-            current = [] if section.group(1) == "atoms" else None
-            if current is not None:
-                sections.append(current)
-        elif current is not None and len(body.split()) >= 4:
-            current.append(i)
-    return sections
-
-
-def _renumbered(line: str, number: int) -> str:
-    """``line`` with its residue number ``number``, right-aligned where the old one ended."""
-    head, gap, old, rest = _RESIDUE_FIELD.match(line).groups()
-    new = str(number)
-    return head + " " * max(1, len(gap) + len(old) - len(new)) + new + rest
-
-
-def residue_numbered(text: str) -> str | None:
-    """``text`` with the residue column of each ``[ atoms ]`` section that holds a residue
-    number MiMiCPy cannot read as an integer numbered 1, 2, … in atom order, a new number
-    wherever the (residue number, residue name) label changes, as grompp tells residues
-    apart; every other section, row, field and comment as given. None when every residue
-    number is an integer: the topology is read as it is."""
-    lines = text.split("\n")
-    changed = False
-    for rows in _atom_rows(lines):
-        labels = [tuple(lines[i].split(";", 1)[0].split()[2:4]) for i in rows]
-        if all(_is_integer(resnr) for resnr, _ in labels):
-            continue
-        changed = True
-        number, last = 0, None
-        for i, label in zip(rows, labels, strict=True):
-            if label != last:
-                number, last = number + 1, label
-            lines[i] = _renumbered(lines[i], number)
-    return "\n".join(lines) if changed else None
-
-
-def changed_beyond_residues(source: str, derived: str) -> list[int]:
-    """The 1-based lines at which ``derived`` differs from ``source`` in anything but an
-    ``[ atoms ]`` row's residue number: atom count and order, names, types, charges, masses,
-    comments and every other line are the copy's to keep. Empty when it kept them."""
-    a, b = source.split("\n"), derived.split("\n")
-    if len(a) != len(b) or _atom_rows(a) != _atom_rows(b):
-        return [min(len(a), len(b)) + 1]
-    rows = {i for section in _atom_rows(a) for i in section}
-    out = []
-    for i, (was, now) in enumerate(zip(a, b, strict=True)):
-        if was == now:
-            continue
-        was_body, _, was_note = was.partition(";")
-        now_body, _, now_note = now.partition(";")
-        kept = was_body.split(), now_body.split()
-        if i not in rows or was_note != now_note or kept[0][:2] + kept[0][3:] != (
-                kept[1][:2] + kept[1][3:]) or not _is_integer(kept[1][2]):
-            out.append(i + 1)
-    return out
-
-
-def needs_numbering(topology: Path, data_dir: str | None) -> bool:
-    """Whether any ``[ atoms ]`` row the topology reaches through its includes (every
-    branch) holds a residue number MiMiCPy cannot read as an integer."""
-    from myrmidon.engines.gromacs.manifest import Closure
-
-    closure = Closure(topology, [Path(data_dir)] if data_dir else [], [])
-    return residue_numbered("\n".join(closure.raw)) is not None
-
-
-def prepqm_topology(ctx, topology: Path, structure: Path, data_dir: str | None,
-                    into: Path) -> Path:
-    """The topology prepqm reads for the system ``topology`` holds: the file itself when
-    every residue number it reaches is an integer, else a copy written into ``into``: the
-    topology as grompp preprocesses it (includes resolved under the study's recorded
-    context), its residue column numbered by :func:`residue_numbered`, and checked by
-    :func:`changed_beyond_residues`. The system's own files are never written. Raises
-    ConversionFailed when grompp cannot preprocess it or the copy changes anything else."""
-    if not needs_numbering(topology, data_dir):
-        return topology
-    from myrmidon.core.manifest import Context, manifest_location, read_manifest
-    from myrmidon.engines.gromacs.manifest import _preprocess
-
-    location = manifest_location(ctx.workspace, topology)
-    held = read_manifest(location) if location.is_file() else None
-    context = held.context if held is not None else Context()
-    with tempfile.TemporaryDirectory(dir=into, prefix=".prepqm-") as scratch:
-        text, stopped, _ = _preprocess(ctx, topology, structure, context, Path(scratch),
-                                       "system")
-    if text is None:
-        raise ConversionFailed("grompp could not preprocess the topology prepqm reads: "
-                               + "; ".join(stopped))
-    derived = residue_numbered(text)
-    if derived is None:  # the include walk reached a branch grompp did not take
-        return topology
-    differs = changed_beyond_residues(text, derived)
-    if differs:
-        raise ConversionFailed(f"the topology numbered for prepqm differs from the system's "
-                               f"beyond the residue column at line(s) {differs[:5]}")
-    path = into / DERIVED_TOPOLOGY
-    path.write_text(derived)
-    return path
-
-
 def partition_qm(ctx: ToolContext, params) -> Observation:
     """prepqm on ``params``' selection commands, into the stage the coupled runs belong to (a
     directory of its own when the stage already holds a selection's input), and what the
@@ -393,8 +259,8 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     data_dir = gmx.data_dir if gmx else None
     topology, coords = resolve_in_ws(ctx, params.topology), resolve_in_ws(ctx, params.coords)
     try:
-        read = prepqm_topology(ctx, topology, coords, data_dir, stage)
-    except ConversionFailed as exc:  # No data lost: its cause is the refusal's message
+        view = system_view(ctx, {"topology": topology, "structure": coords})
+    except ViewFailed as exc:  # No data lost: its cause is the refusal's message
         return failed(
             HARNESS_CONVERSION_FAILED, str(exc),
             "Myrmidon could not derive the form of the system prepqm reads: this is the "
@@ -403,6 +269,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
             summary="the QM region could not be partitioned: Myrmidon could not give prepqm "
             "the system's topology in the form it reads",
             selections=params.selections)
+    read = view.topology
     argv = prepqm_argv(
         mimicpy_bin(ctx), read, coords, stage, params.qm_group, params.padding_nm, data_dir,
         resolve_in_ws(ctx, params.template) if params.template else None,
@@ -452,8 +319,8 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
                  ArtifactRef.from_path(ndx, "index", root=root),
                  ArtifactRef.from_path(selection, "qm_selection", root=root),
                  ArtifactRef.from_path(sidecar, "provenance", root=root),
-                 *([ArtifactRef.from_path(read, "prepqm_topology", root=root)]
-                   if read != topology else [])]
+                 *(ArtifactRef.from_path(path, "system_view", root=root)
+                   for path in view.written)]
     uncovered, _ = pp_findings(sections, stage)
     geometry = qm_geometry(sections, source=ctx.workspace.relpath(inp))
     geom = geometry.value or {}

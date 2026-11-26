@@ -167,6 +167,55 @@ class StageText:
     findings: list = field(default_factory=list)
 
 
+#: the record beside an engine's view of the system: what it was derived from, what it
+#: changed and the checks that held it to the rest
+VIEW_RECORD = "view.json"
+#: a view's change of the ``[ atoms ]`` residue column: a residue number in it is the view's
+#: own, not the deposit's
+RESIDUE_NUMBERS = "resnr"
+
+
+@dataclass(frozen=True)
+class SystemView:
+    """The system as one engine's programs read it: the approved topology (``source``), the
+    file they read in its place (``topology``, the source itself when nothing needed
+    changing), the columns the derivation changed and the record that states it. Atom order
+    is never changed, so an atom index names the same atom in the source and the view."""
+
+    source: Path
+    topology: Path
+    record: Path
+    changed: tuple[str, ...] = ()
+    #: the files this call wrote; empty when the view of the same topology was reused
+    written: tuple[Path, ...] = ()
+
+
+class ViewFailed(Exception):
+    """An engine's view of the system could not be derived: the harness's fault, its message
+    the engine's own cause."""
+
+
+#: the error of a call that could not derive the form of the system its engine reads:
+#: Myrmidon's fault, which nothing the researcher or the model says repairs
+HARNESS_CONVERSION_FAILED = "HARNESS_CONVERSION_FAILED"
+
+
+def view_changes(topology: Path) -> tuple[str, ...]:
+    """What an engine's view changed of the system, for a file that is a view's topology (its
+    record beside it names it); () for any other file."""
+    import json
+
+    record = topology.parent / VIEW_RECORD
+    try:
+        held = json.loads(record.read_text())
+    except (OSError, ValueError):  # No data lost: a file with no readable record is no view
+        return ()
+    view = held.get("view") if isinstance(held, dict) else None
+    if not isinstance(view, dict) or view.get("path") != topology.name:
+        return ()
+    return tuple(held.get("changed") or ())
+
+
 @dataclass(frozen=True)
 class EngineAdapter:
     """One engine as engine-blind code sees it. A capability it does not have stays None."""
@@ -176,6 +225,11 @@ class EngineAdapter:
     pace_readers: Mapping[str, Callable[..., tuple]] = field(default_factory=dict)
     #: the file kinds of a system this engine reads
     file_kinds: tuple[str, ...] = ()
+    #: (ctx, the system's files by kind) -> the system as this engine's programs read it
+    #: (:class:`SystemView`), derived and recorded once per topology; raises
+    #: :class:`ViewFailed` when it cannot be derived. None: the engine reads the system's
+    #: files as they are
+    system_view: Callable[..., SystemView] | None = None
     #: (ctx, a ligand_parametrize call) -> what stops it before anything runs
     ligand_findings: Callable[..., list] | None = None
     #: (ctx, a ligand_parametrize call) -> (minutes, why) its charge calculation is booked for

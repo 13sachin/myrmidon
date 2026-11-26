@@ -1,0 +1,20 @@
+NOTE 1 [file pp.mdp]:
+  For a correct single-point energy evaluation with nsteps = 0, use
+  continuation = yes to avoid constraining the input coordinates.
+
+Generating 1-4 interactions: fudge = 0.5
+
+-------------------------------------------------------
+Program:     gmx grompp, version 2021.6
+Source file: src/gromacs/gmxpreprocess/gmxcpp.cpp (line 298)
+
+Fatal error:
+Topology include file "topol_Protein_chain_X.itp" not found
+
+For more information and tips for troubleshooting, please check the GROMACS
+website at http://www.gromacs.org/Documentation/Errors
+-------------------------------------------------------
+application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0
+[unset]: PMIU_write error; fd=-1 buf=:cmd=abort exitcode=1 message=application called MPI_Abort(MPI_COMM_WORLD, 1) - process 0
+:
+system msg for write_line failure : Bad file descriptor

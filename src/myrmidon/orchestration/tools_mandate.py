@@ -732,6 +732,36 @@ def _built(params: MandateWriteParams, files: list, questions: list[str],
     )
 
 
+def _system_views(ctx: ToolContext, params: MandateWriteParams
+                  ) -> tuple[list[ArtifactRef], Observation | None]:
+    """Each engine's view of the system, for the stages it runs, made before anything is
+    priced: a system an engine's programs cannot take is refused here, as the harness's
+    fault, before any core-hour is booked. The files the views wrote, for this call's
+    record; a view of the same topology made earlier is reused and writes none."""
+    from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, ViewFailed
+    from myrmidon.knowledge.methods import running_adapter
+
+    ws = ctx.workspace
+    files = {f.kind: ws.resolve(f.path) for f in params.system_files}
+    if "topology" not in files:
+        return [], None
+    engines = {a.name: a for stage in params.stages
+               if (a := running_adapter(stage)) is not None and a.system_view is not None}
+    wrote: list[ArtifactRef] = []
+    for engine in engines.values():
+        try:
+            view = engine.system_view(ctx, files)
+        except ViewFailed as exc:  # No data lost: its cause is the refusal's message
+            return [], failed(
+                HARNESS_CONVERSION_FAILED, f"{engine.name} cannot take the system as built: "
+                f"{exc}", "Myrmidon could not derive the form of the system this engine "
+                "reads: a harness limitation to report with its cause, not a file to repair",
+                summary=f"the mandate is not written: Myrmidon could not give {engine.name} "
+                "the system in the form it reads")
+        wrote += [ArtifactRef.from_path(path, "system_view", ws.root) for path in view.written]
+    return wrote, None
+
+
 @tool(
     "mandate_write",
     description="Write the mandate for the researcher to approve: question, system and "
@@ -791,6 +821,9 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         return failed("MANDATE_DELIVERABLE_PARAM_UNKNOWN", "a deliverable's params are its "
                       "tool's parameters: " + "; ".join(unknown),
                       "deliverables: each one's params, only keys its tool takes")
+    viewed, refusal = _system_views(ctx, params)
+    if refusal is not None:
+        return refusal
 
     # the harness's own questions first: the model's cannot crowd them out
     questions = []
@@ -889,7 +922,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     obs.artifacts = [ArtifactRef.from_path(ws.root / mandates.MANDATE_FILE,
                                            mandates.MANDATE_ROLE, ws.root),
                      *(ArtifactRef.from_path(ws.resolve(pin.path), "data", ws.root)
-                       for pin in mandate.system.pins())]
+                       for pin in mandate.system.pins()), *viewed]
     return obs
 
 

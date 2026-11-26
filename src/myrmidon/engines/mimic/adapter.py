@@ -19,6 +19,7 @@ from myrmidon.engines.mimic import (
     simulated,
     system,
     trajectory,
+    view,
 )
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
@@ -209,6 +210,7 @@ ADAPTER = EngineAdapter(
     log_series=_log_series_of,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),
+    system_view=view.system_view,
     input_suffixes={".inp": "cpmd_input"},
     system_facts=_system_facts,
     system_requirements=system.system_requirements,
