@@ -35,7 +35,9 @@ different system.
 ## Drive
 
 1. `study_open`; `protocol_lookup` for the system class. State what the selected quantum
-   region is intended to explain and what observable will test the question.
+   region is intended to explain and what observable will test the question;
+   `skill_lookup skill=analyse-qmmm-trajectory` says which measurements and which
+   trajectory or electronic outputs that question needs, so the stages write them.
 2. Inspect the system's manifest. When its cell is incompatible with the coupled engine,
    use `system_build` with `rebox_from` and a rectangular box. The replacement solvent
    requires classical equilibration before any coupled stage.
@@ -57,9 +59,12 @@ different system.
    derives the stage index, and resolves coordinates or restart inputs from the system
    and preceding stages. Review the returned partition and findings. Use `job_status`
    and `stage_inspect` to inspect completion, wavefunction convergence and run findings.
-6. `observable_measure` reads the mandate's deliverables. Use the NVE diagnostic and
-   heating measurements to judge whether proceeding is supported. Changed stage lengths
-   or methods require a revised mandate and approval.
+6. Use the NVE diagnostic and heating measurements to judge whether proceeding is
+   supported. `observable_measure` measures the mandate's deliverables: the promised
+   measurements, not a ceiling on further supported analysis. For the collected production
+   data and the comparison of the classical and coupled descriptions, follow
+   `analyse-qmmm-trajectory`. Changed stage lengths or methods require a revised mandate
+   and approval.
 
 ## Stop
 
@@ -72,6 +77,8 @@ different system.
 ## Report
 
 `study_report` records the region, Hamiltonian, sources and validation limits, completed
-stages and measured observables. Interpret the reported numbers in terms of the original
+stages and measured observables. A comparison names the stages compared, their windows,
+the definition of each measurement and the sampling limits; values from both kinds of
+stage are not by themselves a valid comparison. Interpret the reported numbers in terms of the original
 question. Distinguish numerical completion from sampling or scientific convergence and
 state unresolved limitations alongside the estimate and actual spend.
