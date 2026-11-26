@@ -9,6 +9,7 @@ from pathlib import Path
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, RunProgress, failed
 from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Theirs
 from myrmidon.engines.gromacs.parse import (
     ROLE_BY_SUFFIX,
     TIME_LIMIT,
@@ -151,6 +152,18 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
         log_text += "\n" + stderr
 
     if state is JobState.COMPLETED:
+        ran = run_facts(engine_log).value if engine_log else {}
+        if ran.get("minimisation_steps") == 0 and ran.get("minimisation_converged") is False:
+            return failed(
+                "MINIMISATION_DID_NOT_RUN",
+                f"{job_id} took no minimisation step and did not converge: its run input's "
+                f"step limit is nsteps = {parse_nsteps(engine_log)}, the largest force "
+                f"{ran.get('final_max_force_kj_mol_nm')} kJ/mol/nm",
+                "the step limit is the stage's steps: state them (mandate_write with "
+                "revise=true), or stage_prepare the stage with an nsteps override",
+                summary=f"{job_id} completed without minimising: 0 steps, not converged",
+                job_id=job_id, state=state.value, exit_code=exit_code, artifacts=artifacts,
+                log_tail=tail(engine_log, ERROR_TAIL_LINES))
         progress = parse_progress(log_path)
         from myrmidon.engines.gromacs.pace import gromacs_pace
         from myrmidon.execution.pace import record_pace
@@ -159,6 +172,20 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
                             f"{ctx.workspace.root.name} {record.label or job_id}")
         if pace is not None:
             record_pace(ctx.config.studies_root, pace)
+        if ran.get("minimisation_converged") is False:
+            tolerance = re.search(r"^\s*emtol\s*=\s*(\S+)", engine_log, re.MULTILINE)
+            findings = [*findings, Theirs(
+                id="MINIMISATION_NOT_CONVERGED",
+                message=f"the minimisation stopped after {ran.get('minimisation_steps')} steps "
+                f"without converging: largest force {ran.get('final_max_force_kj_mol_nm')} "
+                f"kJ/mol/nm against the tolerance emtol = "
+                f"{tolerance.group(1) if tolerance else 'unread'}",
+                suggestion="go on from what it left: stage_run with stage set to the next "
+                "stage; or minimise further: more steps for this stage (mandate_write with "
+                "revise=true)",
+                details={"steps": ran.get("minimisation_steps"),
+                         "final_max_force_kj_mol_nm": ran.get("final_max_force_kj_mol_nm"),
+                         "emtol": float(tolerance.group(1)) if tolerance else None})]
         return Observation(
             ok=True,
             summary=f"{job_id} completed: {len(artifacts)} output artifact(s). "

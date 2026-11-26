@@ -18,7 +18,8 @@ What GROMACS's readers take back from a run is this writer's whole contract:
     a rerun        the -o forces trajectory over the frames given, a force array (zeros) on
                    every frame (fm.force_comparison reads it), -e and -g
 
-A failed run leaves the recorded log its outcome names, and nothing else.
+A failed run leaves the recorded log its outcome names, and nothing else; a minimisation
+that completes on a recorded log leaves that log as its own beside the files it writes.
 """
 
 from __future__ import annotations
@@ -199,9 +200,12 @@ def simulate(spec, outcome) -> int | None:
             _mark(log, outcome="timed out")
             (cwd / spec.stderr).write_text(TIME_LIMIT)
             return 1
-        log.write_text(head + f"Steepest Descents converged to Fmax < {emtol} in {end + 1} "
-                       "steps\nPotential Energy  = -4.20000e+03\n"
-                       + AVERAGES.format(steps=end + 1, frames=2))
+        if getattr(outcome, "log", None) is not None:  # a real minimisation's own words
+            shutil.copy(outcome.log, log)
+        else:
+            log.write_text(head + f"Steepest Descents converged to Fmax < {emtol} in "
+                           f"{end + 1} steps\nPotential Energy  = -4.20000e+03\n"
+                           + AVERAGES.format(steps=end + 1, frames=2))
         _mark(log, outcome="completed")
         _energy(cwd / f"{deffnm}.edr", float(end))
         _final_gro(cwd / f"{deffnm}.gro", u, end)

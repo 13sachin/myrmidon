@@ -735,3 +735,30 @@ def test_a_stage_prepared_again_over_its_own_files_is_its_preparation(fitting):
                                              "overrides": {"stride": "[0,10,1]"}})
     REGISTRY.call("stage_run", fitting, {"stage": "fit", "wait_seconds": 1})
     assert len(_calls(fitting, "stage_prepare")) == 2
+
+
+
+#: a minimisation, and the dynamics that starts from what it leaves
+MINIMISED_FIRST = [{"name": "em", "kind": "minimize", "steps": 200},
+                   {**THEN, "name": "nvt", "starts_from": "em"}]
+WALK = ("stage_run", {"stage": "em", "through": "nvt"})
+# (the calls made, the last one's code, the stages submitted): the walk stops after a
+# minimisation that stopped short of its tolerance; the next stage, called by itself, runs
+UNCONVERGED = [
+    ([WALK], "STAGE_COLLECTED_WITH_A_FINDING", ["em"]),
+    ([WALK, ("stage_run", {"stage": "nvt", "through": "nvt"})], None, ["em", "nvt"]),
+]
+
+
+@pytest.mark.parametrize("calls, code, submitted", UNCONVERGED)
+def test_a_walk_stops_after_a_minimisation_that_did_not_converge(ws_ctx, calls, code,
+                                                                 submitted):
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], MINIMISED_FIRST)
+    unconverged = Completed(log=GROMACS_FIXTURES / "mdrun_em_not_converged.log")
+    ws_ctx.backend.outcomes = lambda spec: unconverged if "em" in spec.argv else Completed()
+    for tool, params in calls:
+        made = REGISTRY.call(tool, ws_ctx, params)
+    assert (made.error.code if made.error else None,
+            [stage for _, stage in _calls(ws_ctx, "stage_run")]) == (code, submitted)

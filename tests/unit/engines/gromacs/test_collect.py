@@ -75,3 +75,31 @@ def test_a_failed_run_states_the_engines_error_text_not_its_header(ws_ctx, stder
             obs.log_tail.rstrip().splitlines()[-1]) == (
         "GMX_MDRUN_FAILED", message.format(stderr=where), hint.format(stderr=where),
         (GMX / "mdrun_settle_crash.log").read_text().rstrip().splitlines()[-1])
+
+
+# (a real minimisation's log, whether its run is collected, the code it fails on, the ids of
+# what it leaves the researcher to accept): no step taken, steps taken short of the
+# tolerance, converged
+MINIMISATIONS = [
+    ("mdrun_em_zero_steps.log", False, "MINIMISATION_DID_NOT_RUN", []),
+    ("mdrun_em_not_converged.log", True, None, ["MINIMISATION_NOT_CONVERGED"]),
+    ("mdrun_em_completed.log", True, None, []),
+]
+
+
+@pytest.mark.parametrize("log, ok, code, theirs", MINIMISATIONS)
+def test_a_minimisation_of_no_steps_that_did_not_converge_is_a_failed_stage(ws_ctx, log, ok,
+                                                                            code, theirs):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.collect import collect_run
+    from myrmidon.execution.backend import Resources
+
+    stage = ws_ctx.workspace.stage("em")
+    (stage / "em.log").write_text((GMX / log).read_text())
+    record = SimpleNamespace(job_id="job", label="em", meta={"deffnm": "em"}, spec=SimpleNamespace(
+        cwd=str(stage), stderr="em.stderr", resources=Resources()))
+    obs = collect_run(ws_ctx, record, JobState.COMPLETED, 0)
+    assert (obs.ok, obs.error.code if obs.error else None,
+            [f.id for f in obs.findings if f.severity == "warn"]) == (ok, code, theirs)

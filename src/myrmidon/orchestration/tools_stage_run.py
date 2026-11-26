@@ -366,6 +366,7 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
         if _stopping(submitted):
             return f"{name}: stopped at its submission", submitted, None
         job_id, submission = submitted.job_id, submitted.provenance_id
+    theirs = []  # what the collection left the researcher to accept, said once the stage is done
     if not current or run.state in LIVE:
         left = max(0, int(deadline - time.monotonic()))
         status = REGISTRY.call("job_status", ctx, {"job_id": job_id, "wait_seconds": left})
@@ -373,6 +374,7 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
             return f"{name}: its job {job_id} did not end as a run", status, None
         if status.state in ("QUEUED", "RUNNING", "UNKNOWN"):
             return f"{name}: job {job_id} {str(status.state).lower()}", None, job_id
+        theirs = [f for f in status.findings if f.severity == "warn"]
     said = ""
     if not _inspected(ctx, name, submission):
         inspected = REGISTRY.call("stage_inspect", ctx, {"stage": name})
@@ -388,9 +390,18 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
         if _stopping(result):
             return f"{name}: stopped measuring {deliverable.name}", result, None
         measured.append(deliverable.name)
-    return (f"{name}: " + (f"job {job_id} collected" if job_id else "collected")
+    line = (f"{name}: " + (f"job {job_id} collected" if job_id else "collected")
             + (f" ({said})" if said else "")
-            + (f", measured {', '.join(measured)}" if measured else "")), None, None
+            + (f", measured {', '.join(measured)}" if measured else ""))
+    if theirs:  # whether the next stage starts from this one is the scientist's to say
+        stopped = _stop("STAGE_COLLECTED_WITH_A_FINDING", f"stage {name} is collected and "
+                        "its run left a finding to decide on before the walk goes on: "
+                        + "; ".join(f.message for f in theirs),
+                        "stage_run with stage (and through) set from the next stage goes "
+                        f"on from it; stage_run stage={name} alone runs this one again")
+        stopped.findings = theirs
+        return line, stopped, None
+    return line, None, None
 
 
 def _run_through(ctx: ToolContext, params: StageRunParams, mandate) -> Observation:

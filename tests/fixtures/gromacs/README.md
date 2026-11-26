@@ -44,3 +44,10 @@ paths are relative to the run directory.
 `mdrun_npt_input_parameters.log`: the banner and the `Input Parameters:` dump through `grpopts` of the log `gmx_mpi_d mdrun -s npt.tpr -deffnm npt -ntomp 4` wrote (GROMACS 2021.6, one node of a batch partition) for an NPT equilibration of a solvated protein-ligand complex: `dt = 0.002`, `tcoupl = V-rescale` on two groups at 300 K, `pcoupl = C-rescale` at 1 bar. The rest of the log left out.
 
 `mdrun_pressure_scaling.log`: the warnings GROMACS 2021.6 writes into the log at a pressure-coupling step that scales the box by more than 1%, as their format strings in `src/gromacs/mdlib/coupling.cpp` write them: two of Parrinello-Rahman's (`"\nStep %s  Warning: Pressure scaling more than 1%%. ..."`) and one of Berendsen's and C-rescale's (`"\nStep %s  Warning: pressure scaling more than 1%%, mu: %g %g %g\n"`), between step headers. No recorded run here raised them: replace the file with a recorded log when one does.
+
+`mdrun_em_zero_steps.log`: `gmx_mpi_d mdrun -s em.tpr -deffnm em -ntomp 4` (GROMACS 2021.6, one
+node of a batch partition) on a solvated protein–ligand complex whose minimisation stage was
+compiled with `nsteps = 0` (`integrator = steep`, `emtol = 1000`): it takes no step, does not
+converge, and finishes normally. `mdrun_em_not_converged.log`: the same command on a solvated
+mini-protein compiled with `nsteps = 200`: it stops at its step limit after 201 steps short of
+`Fmax < 1000`. Both logs as written; paths, host and start times made neutral.
