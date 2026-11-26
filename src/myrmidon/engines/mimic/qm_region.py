@@ -17,6 +17,7 @@ from myrmidon.engines.mimic.system import (
     spin_state,
     valence_electrons,
 )
+from myrmidon.engines.mimic.view import MimicView
 from myrmidon.errors import EngineNotFoundError
 
 #: the selection commands a coupled run reads back, written beside the input
@@ -61,12 +62,13 @@ def mimicpy_bin(ctx: ToolContext) -> str:
     return info.path
 
 
-def prepqm_argv(binary: str, topology: Path, coords: Path, stage: Path, qm_group: str,
+def prepqm_argv(binary: str, view: MimicView, coords: Path, stage: Path, qm_group: str,
                 padding_nm: float, data_dir: str | None, template: Path | None,
                 pp_info: Path | None, atomtypes_map: dict[str, str]) -> list[str]:
-    """The prepqm command that writes the region into ``stage``; a map of atom types to
-    elements is written beside it as prepqm's two-column non-standard atom types file."""
-    argv = [binary, "prepqm", "-top", str(topology), "-coords", str(coords),
+    """The prepqm command that writes the region into ``stage`` from the system as MiMiC
+    reads it (its view); a map of atom types to elements is written beside it as prepqm's
+    two-column non-standard atom types file."""
+    argv = [binary, "prepqm", "-top", str(view.topology), "-coords", str(coords),
             "-out", "cpmd.inp", "-ndx", "index.ndx", "-qma", qm_group,
             "-path", str(stage.resolve()), "-pad", str(padding_nm)]
     if data_dir:
@@ -134,7 +136,7 @@ def guessed_elements(output: str) -> dict[str, str]:
             if (m := _GUESSED_ROW.match(line.strip())) and m.group(1) != "Atom"}
 
 
-def raw_selections(manifest: Manifest | None, topology: Path, commands: list[str],
+def raw_selections(manifest: Manifest | None, view: MimicView, commands: list[str],
                    data_dir: str | None, atomtypes: dict[str, str]
                    ) -> tuple[list[dict], list[Finding]]:
     """Report each command through MiMiCPy's selector and the manifest's residue labels.
@@ -164,7 +166,7 @@ def raw_selections(manifest: Manifest | None, topology: Path, commands: list[str
             unread(command, str(exc))
         return rows, findings
     try:
-        topology_atoms = Mpt.from_file(str(topology), gmxdata=data_dir,
+        topology_atoms = Mpt.from_file(str(view.topology), gmxdata=data_dir,
                                       nonstandard_atomtypes=atomtypes)
     except (OSError, ValueError, MiMiCPyError) as exc:
         # No data lost: each command retains the topology reader's failure finding.

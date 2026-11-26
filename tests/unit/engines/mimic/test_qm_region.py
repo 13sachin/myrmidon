@@ -4,6 +4,7 @@ import pytest
 
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 from myrmidon.engines.mimic.qm_region import guessed_elements, region_chemistry, rejected_commands
+from myrmidon.engines.mimic.view import MimicView
 
 PREPQM = Path(__file__).parents[3] / "fixtures" / "mimicpy"
 
@@ -53,7 +54,8 @@ def labelled_topology():
     components, count = _components(text, templates, {"SOL": "solvent"})
     components[0].residues = [ResidueLabel(offset=0, resname="ACT", number=1,
                                           label="A:ACT42A")]
-    return (fixtures / "acetone/two_acetones.top",
+    top = fixtures / "acetone/two_acetones.top"  # every residue number an integer: no copy
+    return (MimicView(source=top, topology=top, record=top.parent / "view.json"),
             Manifest(n_atoms=count, components=components, templates=templates).sealed())
 
 
@@ -61,7 +63,7 @@ def test_raw_residue_selection_shows_the_deposited_label(labelled_topology):
     from myrmidon.engines.mimic.qm_region import raw_selections
 
     top, manifest = labelled_topology
-    rows, _ = raw_selections(manifest, top, ["add resid is 1"], str(top.parent), {})
+    rows, _ = raw_selections(manifest, top, ["add resid is 1"], str(top.source.parent), {})
     assert (rows[0]["status"], rows[0]["residues"], rows[0]["spans"]) == (
         "resolved", ["A:ACT42A"], [(1, 10)])
 
@@ -70,7 +72,7 @@ def test_raw_engine_residue_number_differing_from_deposit_is_flagged(labelled_to
     from myrmidon.engines.mimic.qm_region import raw_selections
 
     top, manifest = labelled_topology
-    _, findings = raw_selections(manifest, top, ["add resid is 1"], str(top.parent), {})
+    _, findings = raw_selections(manifest, top, ["add resid is 1"], str(top.source.parent), {})
     assert [f.id for f in findings] == ["QM_SELECTION_NUMBERING"]
 
 
@@ -78,7 +80,7 @@ def test_raw_selection_without_a_manifest_is_explicitly_unverified(labelled_topo
     from myrmidon.engines.mimic.qm_region import raw_selections
 
     top, _ = labelled_topology
-    rows, findings = raw_selections(None, top, ["add resid is 1"], str(top.parent), {})
+    rows, findings = raw_selections(None, top, ["add resid is 1"], str(top.source.parent), {})
     assert (rows[0]["status"], [f.id for f in findings]) == (
         "unresolved", ["QM_SELECTION_UNVERIFIED"])
 
@@ -89,7 +91,7 @@ def test_raw_selection_never_labels_mismatched_atom_identities(labelled_topology
     top, manifest = labelled_topology
     manifest.templates["ACT"][0].name = "different"
     rows, findings = raw_selections(manifest.sealed(), top, ["add resid is 1"],
-                                    str(top.parent), {})
+                                    str(top.source.parent), {})
     assert (rows[0]["status"], [f.id for f in findings]) == (
         "unresolved", ["QM_SELECTION_UNVERIFIED"])
 

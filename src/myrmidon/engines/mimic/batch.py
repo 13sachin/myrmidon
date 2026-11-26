@@ -49,7 +49,10 @@ def prepare(p: dict) -> list[dict]:
 
     from myrmidon.engines.mimic.cpmd_input import apply_method, parse_cpmd, render_cpmd, set_spin
     from myrmidon.engines.mimic.qm_region import prepqm_argv
+    from myrmidon.engines.mimic.view import MimicView
 
+    view = MimicView(**{k: Path(v) for k, v in p["view"].items() if k != "changed"},
+                     changed=tuple(p["view"]["changed"]))
     run_dir = Path(p["run_dir"])
     log = run_dir / LOG_FILENAME
     method = parse_cpmd(Path(p["method_input"]).read_text())
@@ -80,7 +83,7 @@ def prepare(p: dict) -> list[dict]:
                 fh.write(f"frame {frame}: {exc}\n")
             out.append({"index": int(frame), "point": point_name(frame), "prepared": False})
             continue
-        argv = prepqm_argv(p["mimicpy"], Path(p["topology"]), coords, work, p["qm_group"],
+        argv = prepqm_argv(p["mimicpy"], view, coords, work, p["qm_group"],
                            p["padding_nm"], p.get("data_dir"), None,
                            Path(p["pp_info"]) if p.get("pp_info") else None,
                            p.get("atomtypes_map") or {})
@@ -89,11 +92,12 @@ def prepare(p: dict) -> list[dict]:
             sections = apply_method(parse_cpmd((work / "cpmd.inp").read_text()), method)
             sections = set_spin(sections, p["charge"], p["multiplicity"])
             (work / RUN_INPUT).write_text(render_cpmd(sections))
-            grompp = [p["gmx"], "grompp", "-f", p["mdp"], "-c", coords, "-p", p["topology"],
+            grompp = [p["gmx"], "grompp", "-f", p["mdp"], "-c", coords, "-p", view.source,
                       "-n", work / "index.ndx", "-o", work / RUN_TPR,
                       "-po", work / "mdout.mdp", "-maxwarn", "0", "-quiet"]
-            # grompp runs in the topology's directory so its #includes resolve
-            ok = _run(grompp, Path(p["topology"]).parent, log) and (work / RUN_TPR).is_file()
+            # GROMACS reads the system's own topology, in its directory so its #includes
+            # resolve; the view differs from it in the residue column alone
+            ok = _run(grompp, view.source.parent, log) and (work / RUN_TPR).is_file()
         out.append({"index": int(frame), "point": point_name(frame), "prepared": bool(ok)})
     (run_dir / PREPARED_FILENAME).write_text(json.dumps({"frames": out}, indent=1) + "\n")
     return out
@@ -204,13 +208,24 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     """The frames this run computes, as one job: the prelude prepares a directory per frame
     with the partition the stage's region was made with, and CPMD and GROMACS run in each."""
     from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.tool import precheck
+    from myrmidon.core.validation import Precondition
     from myrmidon.engines.gromacs.common import gmx_bin
     from myrmidon.engines.mimic.partition import PARTITION_TOOL, region_settings
     from myrmidon.engines.mimic.qm_region import mimicpy_bin
-    from myrmidon.engines.registry import StageJob
+    from myrmidon.engines.mimic.view import system_view
+    from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, StageJob, ViewFailed
     from myrmidon.execution.backend import CoupledCmd, JobSpec
 
     ws = ctx.workspace
+    try:  # made at mandate_write for the system the stage runs on, so reused here
+        view = system_view(ctx, {"topology": inputs["topology"],
+                                 "structure": inputs["structure"]})
+    except ViewFailed as exc:  # No data lost: its cause is the refusal's message
+        precheck(ctx, [Precondition(
+            id=HARNESS_CONVERSION_FAILED, message=f"the frames cannot be partitioned: {exc}",
+            suggestion="Myrmidon could not derive the form of the system MiMiC reads: a "
+            "harness limitation to report with its cause, not a file to repair")])
     frames, findings = frames_to_run(ctx, stage, getattr(request, "frames", []))
     made = [ev for ev in ws.ledger.events()
             if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
@@ -231,7 +246,9 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
         "run_dir": str(run_dir), "frames": frames, "mimicpy": mimicpy_bin(ctx),
         "gmx": gmx_bin(ctx), "data_dir": gmx.data_dir if gmx else None,
         "structure": str(inputs["structure"]), "trajectory": str(inputs["trajectory"]),
-        "topology": str(inputs["topology"]), "mdp": str(inputs["mdp"]),
+        "view": {"source": str(view.source), "topology": str(view.topology),
+                 "record": str(view.record), "changed": list(view.changed)},
+        "mdp": str(inputs["mdp"]),
         "method_input": str(inputs["cpmd_input"]),
         "selections": (inputs["qm_selection"].read_text().split("\n")
                        if "qm_selection" in inputs else []),

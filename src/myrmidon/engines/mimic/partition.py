@@ -269,9 +269,8 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
             summary="the QM region could not be partitioned: Myrmidon could not give prepqm "
             "the system's topology in the form it reads",
             selections=params.selections)
-    read = view.topology
     argv = prepqm_argv(
-        mimicpy_bin(ctx), read, coords, stage, params.qm_group, params.padding_nm, data_dir,
+        mimicpy_bin(ctx), view, coords, stage, params.qm_group, params.padding_nm, data_dir,
         resolve_in_ws(ctx, params.template) if params.template else None,
         resolve_in_ws(ctx, params.pp_info) if params.pp_info else None, params.atomtypes_map)
     stdin = "\n".join(params.selections) + f"\n{ctx.config.mimicpy_quit_cmd}\n"
@@ -295,7 +294,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
         params.selections, guessed)
     manifest = system_manifest(ctx, {"topology": topology, "structure": coords},
                                cached_only=True)
-    resolved_commands, command_findings = raw_selections(manifest, read, params.selections,
+    resolved_commands, command_findings = raw_selections(manifest, view, params.selections,
                                                          data_dir, params.atomtypes_map)
     findings.extend(command_findings)
     if guessed:
