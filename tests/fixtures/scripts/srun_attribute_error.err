@@ -1,0 +1,8 @@
+/opt/python/lib/python3.11/site-packages/MDAnalysis/coordinates/XDR.py:289: UserWarning: Cannot write lock/offset file in same location as /run/10_production/production.xtc. Using slow offset calculation.
+  warnings.warn(
+Traceback (most recent call last):
+  File "/run/scripts/ligand_rmsd_decomposition.py", line 42, in <module>
+    u.trajectory.add_transformations(mda.transform.unwrap(core), mda.transform.unwrap(lig))
+                                     ^^^^^^^^^^^^^
+AttributeError: module 'MDAnalysis' has no attribute 'transform'
+srun: error: node0001: task 0: Exited with exit code 1

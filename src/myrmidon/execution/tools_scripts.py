@@ -50,6 +50,7 @@ from myrmidon.execution.scripts import (
     collect_script_job,
     declared_path,
     git_state,
+    link_inputs,
     script_observation,
 )
 from myrmidon_study import CONTEXT_ENV
@@ -362,6 +363,16 @@ def _gated(ctx: ToolContext, params: ScriptRunParams, warnings: list) -> list:
     """What holds of a call whatever program it runs: its inputs, its dependencies, the
     sandbox it runs in, its working directory."""
     for i, path in enumerate(params.inputs):
+        at_root = _resolve(ctx, path)
+        at_cwd = _resolve(ctx, str(_resolve(ctx, params.cwd) / path)) if params.cwd else None
+        if (at_cwd is not None and at_cwd.is_file() and at_root.is_file()
+                and not at_cwd.samefile(at_root)):
+            warnings.append(Precondition(
+                id=f"SCRIPT_INPUT_NAME_TAKEN_{i}",
+                message=f"input {path} names two files: {ctx.workspace.relpath(at_cwd)} under "
+                f"cwd and {ctx.workspace.relpath(at_root)} at the study root",
+                suggestion="name the input by a path that reaches one of them alone",
+                needs=["inputs"]))
         if not _resolve_input(ctx, path, params.cwd).exists():
             looked = " and ".join(dict.fromkeys(
                 ([params.cwd] if params.cwd else []) + ["the study root"]))
@@ -452,7 +463,7 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
         killed = (f"killed at the session envelope's {limit} min: work of that size is a "
                   "job — state walltime_min above the envelope and it is submitted")
     collected = collect_outputs(cwd, params.outputs, spec.stdout, spec.stderr, exit_code,
-                                ws.root, results=params.results,
+                                ws.root, results=params.results, links=common.pop("links"),
                                 study=CONTEXT_ENV in spec.env,
                                 context=Path(spec.env[CONTEXT_ENV]) if CONTEXT_ENV in spec.env
                                 else None, context_sha=_handed_context(inputs))
@@ -521,10 +532,11 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
         sandbox=_script_policy(ctx, params, cwd, stage, token) if _enforced(ctx) else None,
     )
     commit, dirty = git_state(ctx, script)
+    named = {p: _resolve_input(ctx, p, params.cwd) for p in params.inputs}
     inputs = [ArtifactRef.from_path(script, "script", root=ws.root)] + [
-        ArtifactRef.from_path(_resolve_input(ctx, p, params.cwd), "input", root=ws.root)
-        for p in params.inputs
-    ]
+        ArtifactRef.from_path(path, "input", root=ws.root) for path in named.values()]
+    # each declared input opens by the name it was declared with, from where the script runs
+    links = link_inputs(cwd, named)
     inputs = list({a.path: a for a in [*inputs, *handed]}.values())
     label = params.label or f"script:{stem}"
     identity = dict(
@@ -535,7 +547,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     placement = _placement(ctx, params)
     if placement.in_session:
         return _run_in_session(ctx, params, spec, argv, inputs, placement, label=label,
-                               wrote=wrote, **identity)
+                               wrote=wrote, links=links, **identity)
 
     job_id, est = submit_job(
         ctx, spec, kind="script", label=label, after=params.after,
@@ -543,7 +555,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
             "script_kind": params.kind, "script": str(script),
             "outputs": params.outputs, "results": params.results,
             "study": reads_study, "context_sha256": _handed_context(inputs),
-            "git_commit": commit, "git_dirty": dirty,
+            "git_commit": commit, "git_dirty": dirty, "input_links": links,
         },
     )
 

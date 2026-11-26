@@ -88,6 +88,40 @@ def where(directory: Path, root: Path) -> str:
     return "the study root" if rel == "." else rel
 
 
+#: the line a script's stderr states its exception on (``AttributeError: …``), never a
+#: launcher's own (``srun: error: …``)
+_EXCEPTION = re.compile(r"^[A-Za-z_.]+(Error|Exception|Exit|Interrupt)\b")
+#: the lines of a failed script's stderr its log_tail holds
+SCRIPT_TAIL_LINES = 30
+
+
+def exception_line(stderr: str) -> str | None:
+    """The last line of ``stderr`` that states an exception, else its last ``Traceback``
+    line when no exception line follows it (a traceback cut short); None when neither."""
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    raised = [ln for ln in lines if _EXCEPTION.match(ln)]
+    if raised:
+        return raised[-1][:200]
+    traced = [ln for ln in lines if ln.startswith("Traceback")]
+    return traced[-1] if traced else None
+
+
+def link_inputs(cwd: Path, named: dict[str, Path]) -> list[str]:
+    """A symlink at ``cwd / name`` (parents made) to the file the call resolved and hashed,
+    for each declared input name nothing under ``cwd`` holds, so the script opens the name
+    it declared; the names linked, for :func:`collect_outputs` to remove."""
+    linked = []
+    for name, target in named.items():
+        link = declared_path(cwd, name)
+        if (Path(name).is_absolute() or link.exists() or link.is_symlink()
+                or not link.parent.resolve().is_relative_to(cwd.resolve())):
+            continue
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+        linked.append(name)
+    return linked
+
+
 def declared_path(cwd: Path, name: str) -> Path:
     """Where a script's declared output or results file is, relative to its working
     directory (an absolute name as given): the one place it is granted to write it and the
@@ -111,13 +145,18 @@ def _matches(pattern: str, base: Path) -> list[Path]:
 def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
                     exit_code: int | None, root: Path,
                     results: str | None = None, study: bool = False,
-                    context: Path | None = None, context_sha: str = "") -> ScriptCollection:
+                    context: Path | None = None, context_sha: str = "",
+                    links: list[str] = ()) -> ScriptCollection:
     """The declared outputs, each looked for where :func:`declared_path` puts it, the
     place the script was granted to write it. A script handed
     the study (``study``) also leaves in its cwd the values it recorded, the figures it
     saved, the measurements it made and the files it says it opened (the ``myrmidon_study``
     package), each measurement and figure evidence held to ``context``, what it was handed;
     and what it printed is kept."""
+    for name in links:  # the inputs linked for the run are never its outputs
+        link = declared_path(cwd, name)
+        if link.is_symlink():
+            link.unlink()
     out = ScriptCollection()
     out.looked_in = [where(cwd, root)]
     for pattern in patterns:
@@ -131,7 +170,7 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         _study_left(cwd, root, results, out, context, context_sha)
 
     stdout_tail = _tail(cwd / stdout)
-    stderr_tail = _tail(cwd / stderr)
+    stderr_tail = _tail(cwd / stderr, SCRIPT_TAIL_LINES)
     if study:
         out.stdout_tail = stdout_tail or None
     text = stdout_tail + "\n" + stderr_tail
@@ -140,11 +179,10 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         for pattern, diagnosis, hint in _DIAGNOSES:
             if re.search(pattern, text):
                 out.diagnosis, out.hint = diagnosis, hint
-                if diagnosis.startswith("Python exception"):
-                    last = [ln for ln in stderr_tail.splitlines() if ln.strip()]
-                    if last:
-                        out.diagnosis = f"Python exception: {last[-1].strip()[:200]}"
                 break
+        raised = exception_line(stderr_tail)
+        if raised:
+            out.diagnosis = raised
     return out
 
 
@@ -264,7 +302,8 @@ def collect_script_job(record: JobRecord, root: Path) -> ScriptCollection:
                            results=record.meta.get("results"),
                            study=bool(record.meta.get("study")),
                            context=Path(context) if context else None,
-                           context_sha=record.meta.get("context_sha256", ""))
+                           context_sha=record.meta.get("context_sha256", ""),
+                           links=record.meta.get("input_links", []))
 
 
 def script_observation(label: str, state: JobState, exit_code: int | None,

@@ -1,4 +1,5 @@
 import re
+from pathlib import Path
 
 import pytest
 
@@ -84,3 +85,29 @@ def test_evidence_is_refused_where_the_script_rewrote_its_context(tmp_path):
                           context_sha=handed)
     assert ([f.id for f in out.findings], out.measurements) == (
         ["SCRIPT_EVIDENCE_NOT_OF_THIS_STUDY"], [])
+
+
+SCRIPTS = Path(__file__).parents[2] / "fixtures" / "scripts"
+# (a failed script's stderr, the lines of it kept, the exception its failure states): the
+# launcher's line after the exception, an exception alone, a traceback cut before its
+# exception line (tests/fixtures/scripts/README.md)
+EXCEPTIONS = [
+    ("srun_attribute_error.err", None,
+     "AttributeError: module 'MDAnalysis' has no attribute 'transform'"),
+    ("runtime_error.err", None, "RuntimeError: the input it reads is not there yet"),
+    ("runtime_error.err", -1, "Traceback (most recent call last):"),
+]
+
+
+@pytest.mark.parametrize("stderr, kept, raised", EXCEPTIONS)
+def test_a_failed_script_states_its_exception_not_the_launchers_line(tmp_path, stderr, kept,
+                                                                     raised):
+    from myrmidon.execution.scripts import collect_outputs
+
+    lines = (SCRIPTS / stderr).read_text().splitlines()[:kept]
+    (tmp_path / "s.err").write_text("\n".join(lines) + "\n")
+    (tmp_path / "s.out").write_text("")
+    collected = collect_outputs(tmp_path, [], "s.out", "s.err", 1, tmp_path)
+    failed = script_observation("script:s", JobState.FAILED, 1, collected, "")
+    assert (failed.error.message, collected.log_tail.splitlines()[-1]) == (
+        f"script:s failed (exit 1) — {raised}", lines[-1])

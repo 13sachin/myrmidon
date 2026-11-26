@@ -602,3 +602,38 @@ def test_a_measurement_a_script_records_is_on_the_calls_ledger_event(nvt_ran):
     held = nvt_ran.workspace.ledger.get(obs.provenance_id).measured["measurements"]
     assert [(m["name"], m["context"]["provenance"], m["context"]["run_id"]) for m in held] == [
         ("rg", "script_declared", run.run_id)]
+
+
+# (the call's working directory, the files of the study, the input it declares, the refusal,
+# what the script read by that name): a name the study root holds, opened from the script's
+# own run directory; a name under cwd, read where it is; a name that is a file in both places
+DECLARED = [
+    ({}, {"01_data/in.txt": "at the root"}, "01_data/in.txt", None,
+     {"read": "at the root"}),
+    ({"cwd": "workspace"}, {"workspace/in.txt": "under cwd"}, "in.txt", None,
+     {"read": "under cwd"}),
+    ({"cwd": "workspace"}, {"01_data/in.txt": "at the root",
+                            "workspace/01_data/in.txt": "under cwd"}, "01_data/in.txt",
+     "SCRIPT_INPUT_NAME_TAKEN_0", {}),
+]
+
+
+@pytest.mark.skipif(sandbox.abi() < sandbox.NEEDED_ABI,
+                    reason="LANDLOCK IS ABSENT ON THIS KERNEL: the script's confinement did "
+                    "not run")
+@pytest.mark.parametrize("cwd,files,name,code,read", DECLARED)
+def test_a_script_opens_a_declared_input_by_the_name_it_declared(confined_ctx, cwd, files,
+                                                                 name, code, read):
+    ws = confined_ctx.workspace
+    for path, text in files.items():
+        _write(ws, path, text)
+    script = _write(ws, "workspace/read.py", (
+        "import json, sys\n"
+        "json.dump({'read': open(sys.argv[1]).read()}, open('read.json', 'w'))\n"))
+    obs = REGISTRY.call("script_run", confined_ctx, {
+        "script": script, "kind": "analysis", "args": [name], "inputs": [name],
+        "results": "read.json", "walltime_min": 2, **cwd})
+    assert (obs.error.code if obs.error else None, obs.results or {},
+            [p for p in ws.root.rglob("*") if p.is_symlink()],
+            [a.path for a in obs.artifacts if (ws.root / a.path).is_symlink()]) == (
+        code, read, [], [])
