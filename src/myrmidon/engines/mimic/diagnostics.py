@@ -212,6 +212,20 @@ def parse_cpmd_series(text: str) -> list[dict]:
     return steps
 
 
+def restart_steps(text: str) -> list[int]:
+    """The steps after which a BO-MD log says it wrote its restart, in order: the step line
+    each ``RESTART INFORMATION WRITTEN`` line follows."""
+    out: list[int] = []
+    last = None
+    for line in text.splitlines():
+        m = _MD_STEP_RE.match(line)
+        if m and "E" not in line.split()[1].upper():
+            last = int(line.split()[0])
+        elif "RESTART INFORMATION WRITTEN" in line and last is not None:
+            out.append(last)
+    return out
+
+
 _TIMESTEP_IONS_RE = re.compile(r"TIME STEP FOR IONS:\s*([\d.]+)")
 _MD_TABLE_RE = re.compile(r"^\s*NFI\s+TEMPP\s+EKS\s+ECLASSIC", re.MULTILINE)
 #: what the header of a CPMD 4.3 log says about the ionic temperature (as the annealing,

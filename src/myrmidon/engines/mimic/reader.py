@@ -42,17 +42,19 @@ _SAVED_EVERY = re.compile(r"TRAJECTORIES ARE SAVED ON FILE EVERY\s+(\d+)\s+STEPS
 @dataclass(frozen=True)
 class Clock:
     """What CPMD's log states of a run's time: the ions' time step in ps, how often its
-    trajectories are saved (None where it does not say), and the steps it completed."""
+    trajectories are saved (None where it does not say), the steps it completed, and the
+    step after which it last wrote its restart (None where it wrote none)."""
 
     step_ps: float
     saved_every: int | None
     steps_done: int
+    restart_step: int | None = None
 
 
 def clock(log: Path) -> Reading[Clock | None]:
     """The clock CPMD's log ``log`` states; None, with the reason unread, where it states no
     ions' time step."""
-    from myrmidon.engines.mimic.diagnostics import parse_cpmd_series
+    from myrmidon.engines.mimic.diagnostics import parse_cpmd_series, restart_steps
 
     read: Reading[Clock | None] = Reading(None)
     try:
@@ -65,10 +67,11 @@ def clock(log: Path) -> Reading[Clock | None]:
         read.skip("CPMD clock", str(log), "the log states no TIME STEP FOR IONS")
         return read
     saved = _SAVED_EVERY.search(text)
-    steps = parse_cpmd_series(text)
+    steps, restarts = parse_cpmd_series(text), restart_steps(text)
     read.value = Clock(step_ps=float(step.group(1)) * AU_TIME_PS,
                        saved_every=int(saved.group(1)) if saved else None,
-                       steps_done=steps[-1]["nfi"] if steps else 0)
+                       steps_done=steps[-1]["nfi"] if steps else 0,
+                       restart_step=restarts[-1] if restarts else None)
     return read
 
 
@@ -100,16 +103,25 @@ def _log_beside(path: Path) -> Path:
     return path.parent / LOG_NAME
 
 
-def joined_steps(segments: list[list[int]]) -> list[tuple[int, int, int]]:
-    """(segment, frame, step on the run's count) of every frame kept, oldest first: a later
-    segment whose GROMACS steps start again at 0 is counted on from the last frame of the one
-    before; one that numbers its own steps keeps them; where two segments hold a step, the
-    later one's frame is kept."""
+def joined_steps(segments: list[list[int]], resumed: list[int | None]
+                 ) -> list[tuple[int, int, int]]:
+    """(segment, frame, step on the run's count) of every frame kept, oldest first. A later
+    segment whose GROMACS steps start again at 0 (as a continued coupled run's do) is counted
+    on from where the one before it was resumed: ``resumed[n]``, the step of the segment
+    before at which it last wrote its restart, else its last frame's; one that numbers its own
+    steps keeps them. Where two segments hold a step, the later one's frame is kept."""
     kept: list[tuple[int, int, int]] = []
+    offset = 0
     for n, steps in enumerate(segments):
         if not steps:
             continue
-        offset = kept[-1][2] if kept and steps[0] == 0 else 0
+        if kept and steps[0] == 0:
+            before = [k[2] for k in kept if k[0] == n - 1]
+            local = resumed[n] if resumed[n] is not None else (
+                before[-1] - offset if before else 0)
+            offset += local
+        elif steps[0] != 0:
+            offset = 0
         run = [(n, i, step + offset) for i, step in enumerate(steps)]
         kept = [k for k in kept if k[2] < run[0][2]] + run
     return kept
@@ -136,7 +148,8 @@ def join_trajectories(ctx, paths: list[Path], out: Path, continuous: bool = True
     trr = out.suffix.lower() == ".trr"
     opener = TRRFile if trr else XTCFile
     wanted: dict[int, list[tuple[int, int]]] = {}
-    for n, i, step in joined_steps(steps):
+    resumed = [None, *(c.restart_step for c in clocks[:-1])]
+    for n, i, step in joined_steps(steps, resumed):
         wanted.setdefault(n, []).append((i, step))
     with opener(str(out), "w") as writer:
         for n, path in enumerate(paths):

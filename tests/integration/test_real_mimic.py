@@ -150,7 +150,7 @@ def _stopped_and_continued(ctx):
     point, is one stage over two segments: the ledger attributes both to it, the trajectory a
     measurement reads joins them (a recorded call, each segment its input), the steps are
     summed over both logs, and the harness's rewrites of each run's input read as no edit."""
-    from myrmidon.core.lineage import lineage, stage_segments
+    from myrmidon.core.lineage import stage_segments
     from myrmidon.engines.file_origin import edit_findings
 
     ws = ctx.workspace
@@ -171,13 +171,16 @@ def _stopped_and_continued(ctx):
     assert diagnosed.segments == 2 and diagnosed.stage_md_steps > diagnosed.md_steps_completed
     measured = call(ctx, "observable_measure", stage="hot", property="rmsd",
                     selection="resname ACT")
-    # the measurement joins the segments itself: its own event reads both and writes the join
+    # the measurement joins the segments itself: its own event reads both, names the stage
+    # and each segment it joined, and writes the join; a later segment, whose steps start
+    # again at 0, is counted on from the restart the one before it last wrote
     event = [e for e in ws.ledger.events() if e.tool == "observable_measure"][-1]
-    read = [i for i in event.inputs if i.role == "trajectory"]
     written = next(o for o in event.outputs if o.role == "trajectory")
-    assert (len(read), measured.n_frames > 1,
-            [e for e in ws.ledger.events() if e.tool == "trajectory_join"]) == (2, True, [])
-    assert lineage(ws).stages_behind(written.sha256) == {"hot"}
+    read = [i for i in event.inputs if i.role == "trajectory" and i.path != written.path]
+    assert (len(read), measured.result.frames > 1, "stage:hot" in event.knowledge_refs,
+            len([r for r in event.knowledge_refs if r.startswith("joins:")]),
+            [e for e in ws.ledger.events() if e.tool == "trajectory_join"]) == (
+        2, True, True, 2, [])
 
 
 def test_acetone_reference_over_frames(ctx, approve_mandate):

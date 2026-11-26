@@ -66,7 +66,7 @@ def _ran(ctx, segments: list[int]) -> StageRun:
 # its halves disagree)
 @pytest.mark.parametrize("segments, frames, qm_points, qm_last, energy, disagree", [
     ([82], [0, 41, 82], 82, 34.4, [82], []),
-    ([82, 82], [0, 41, 82, 123, 164], 164, 34.4, [82, 82], []),
+    ([60, 82], [0, 41, 60, 101, 142], 142, 34.4, [82, 82], []),
     ([60], [0, 41, 82], 60, 32.38, [82], ["COUPLED_HALVES_DISAGREE"]),
 ], ids=["one_segment_retimed", "two_segments_joined", "halves_disagree"])
 def test_a_coupled_stage_is_read_on_cpmds_clock(ws_ctx, tmp_path, segments, frames, qm_points,
