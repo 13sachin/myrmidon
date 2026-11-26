@@ -226,19 +226,38 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
 
 
 AWKWARD = Path(__file__).parent.parent / "fixtures" / "awkward_system" / "1kli_excerpt.pdb"
+COUPLED = Path(__file__).parent.parent / "fixtures" / "mimic_stage" / "coupled_excerpt"
 
 
-def test_an_awkward_system_prepares_for_every_engine(ctx, approve_mandate):
-    """Two chains, insertion codes beside the plain number they follow (184A, 184), an ion
-    and a ligand, through every engine's preparation and no dynamics: the build, a
-    classical stage's grompp, a coupled stage's prepqm and MiMiC grompp. The QM region is
-    the ligand's atoms, elements and charge as the system's manifest holds them, and no
-    file of the system is changed (tests/fixtures/awkward_system/README.md)."""
+def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_mandate):
+    """The engines' conformance: two chains, insertion codes beside the plain number they
+    follow (184A, 184), an ion and a ligand, through every tool from inputs to analysis with
+    no dynamics. GROMACS: the build and a classical stage's grompp. MiMiC: the view
+    mandate_write makes, the partition reading it, a coupled stage's prepqm and grompp, a
+    scan's preparation of a frame; the view opened for analysis, where a residue named by
+    its deposit label is the same atoms as on the classical run input and a raw residue
+    number is refused; the reader on a recorded coupled run. The QM region is the ligand's
+    atoms, elements and charge as the manifest holds them, and no file of the system is
+    changed (tests/fixtures/awkward_system/README.md). A new tool or engine adds its call
+    here."""
+    import json
+
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
+
+    from myrmidon.analysis.selection import resolve
+    from myrmidon.analysis.trajectory import residue_numbers_refused, universe
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.manifest import manifest_location, read_manifest
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.manifest import SelectionDefinition, manifest_location, read_manifest
     from myrmidon.engines.gromacs.index import ndx_groups
+    from myrmidon.engines.mimic.batch import prepare
     from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd
+    from myrmidon.engines.mimic.reader import AU_TIME_PS, join_trajectories
     from myrmidon.engines.mimic.system import qm_elements
+    from myrmidon.engines.mimic.view import system_view
+    from myrmidon.engines.registry import Layout
+    from myrmidon.knowledge.methods import running_adapter
+    from myrmidon.orchestration.tools_stage_run import StageRunParams
 
     call(ctx, "study_create", name="awkward-system", description="integration test")
     ws = ctx.workspace
@@ -262,11 +281,14 @@ def test_an_awkward_system_prepares_for_every_engine(ctx, approve_mandate):
         ctx, "Prepare the classical and the coupled stage of the built system", 16.0,
         stages=[{"name": "em", "kind": "minimize", "steps": 10},
                 {"name": "qm", "kind": "minimize", "regime": "qmmm", "steps": 10,
-                 "temperature_k": 300, "qm_region": {"components": ["BEN#1"], "charge": 1}}],
+                 "temperature_k": 300, "qm_region": {"components": ["BEN#1"], "charge": 1}},
+                {"name": "reference", "kind": "single_point", "regime": "qmmm", "starts_from": "em",
+                 "scan": {"parameter": "frames", "values": [0]},
+                 "qm_region": {"components": ["BEN#1"], "charge": 1}}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
                      "coupling": {"scheme": "mimic"}},
         structure=built.structure, topology=built.topology)
-    assert "tpr" in call(ctx, "stage_prepare", stage="em").files
+    classical = call(ctx, "stage_prepare", stage="em").files["tpr"]
     coupled = call(ctx, "stage_prepare", stage="qm", structure=built.structure)
     assert {"cpmd_input", "tpr"} <= set(coupled.files)
 
@@ -278,4 +300,43 @@ def test_an_awkward_system_prepares_for_every_engine(ctx, approve_mandate):
             get_keyword(sections["SYSTEM"], "CHARGE")) == (
         list(range(ligand.start, ligand.start + ligand.atoms_per_copy)), ligand.elements,
         str(round(ligand.charge)))
+
+    # the MiMiC view: made by mandate_write before anything was priced, read by the partition
+    view = system_view(ctx, {"topology": ws.resolve(built.topology),
+                             "structure": ws.resolve(built.structure)})
+    made = [o.path for e in ws.ledger.events() if e.tool == "mandate_write"
+            for o in e.outputs if o.role == "system_view"]
+    partition = [e for e in ws.ledger.events() if e.tool == "qm_region"][-1]
+    assert (view.changed, view.written, ws.relpath(view.topology) in made,
+            str(view.topology) in partition.command) == (("resnr",), (), True, True)
+
+    # a scan's preparation of a frame, as its job's prelude does it on the batch host
+    call(ctx, "stage_prepare", stage="reference", structure=built.structure)
+    stage = read_mandate(ws).method.stage("reference")
+    sized = StageRunParams(stage="reference", frames=[0], cores=2,
+                           inputs={"trajectory": built.structure}).sized(ctx)
+    job = running_adapter(stage).build_job(
+        ctx, stage, {k: ws.resolve(v) for k, v in sized.inputs.items()}, Layout(1, 1, 1),
+        sized)
+    driver = json.loads(Path(job.spec.prelude[-1]).read_text())
+    assert (driver["view"]["topology"], [f["prepared"] for f in prepare(driver)]) == (
+        str(view.topology), [True])
+
+    # the view opened for analysis: a residue named by its deposit label is the same atoms
+    # on the classical run input and on the view; a raw residue number is refused
+    named = resolve(manifest, SelectionDefinition(of="protein", residues=["H:GLY184A"],
+                                                  numbering="deposit"))
+    atoms = [a - 1 for lo, hi in named.spans for a in range(lo, hi + 1)]
+    picked = [(u.atoms[atoms].names.tolist(), set(u.atoms[atoms].resnames))
+              for u in (universe(ws.resolve(classical)), universe(view.topology))]
+    assert (picked[0] == picked[1], picked[0][1], len(atoms) > 0,
+            bool(residue_numbers_refused(view.topology, ["resid 184"]))) == (
+        True, {"GLY"}, True, True)
+
+    # the reader on a recorded coupled run: its frames on CPMD's clock
+    out = ws.stage("analysis") / "excerpt.trr"
+    joined = join_trajectories(ctx, [COUPLED / "qm_production.trr"], out)
+    with TRRFile(str(out)) as frames:
+        times = [round(f.time / (10 * AU_TIME_PS), 3) for f in frames]
+    assert (joined.returncode, times) == (0, [0, 41, 82])
     assert {p: sha256_file(p) for p in held} == held

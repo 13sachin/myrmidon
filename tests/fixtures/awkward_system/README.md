@@ -20,4 +20,4 @@ open("1kli_excerpt.pdb", "w").write("\n".join(keep + L + ["TER"] + H + ["TER"] +
 
 Two chains, insertion codes beside the plain number they precede, a repeated residue number,
 an ion and a ligand. A new system feature, or an engine with a requirement of its own, adds
-its case here (`tests/integration/test_real_mimic.py::test_an_awkward_system_prepares_for_every_engine`).
+its case here (`tests/integration/test_real_mimic.py::test_every_engine_takes_the_awkward_system_through_every_tool`).
