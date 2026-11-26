@@ -848,7 +848,10 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         ok=ok,
         summary=summary,
         error=error,
-        findings=[*dipole_read.findings(str(dipole_path)), *halves_agree(path)],
+        # a running log trails the frames written beside it: the halves are compared once
+        # the run has ended
+        findings=[*dipole_read.findings(str(dipole_path)),
+                  *(halves_agree(path) if facts.get("finished_normally") else [])],
         final_temperature_k=ionic.get("final_temperature_k"),
         tail_mean_temperature_k=ionic.get("tail_mean_temperature_k"),
         mean_temperature_k=ionic.get("mean_temperature_k"),

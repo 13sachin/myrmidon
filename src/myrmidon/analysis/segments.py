@@ -12,6 +12,7 @@ from in its own event.
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,8 +65,8 @@ def joined(ctx: ToolContext, run: StageRun, role: str, terms: tuple[str, ...] = 
         parts = [run.verified(a) for a in parts]
     except StageRunError as exc:
         return Joined(parts=parts, error=str(exc))
-    engine, _ = engine_reading(ctx, run.stage, Path(parts[-1].path), "join_trajectories")
-    retimed = role in ("trajectory", "forces") and engine is not None and not engine.frames_timed
+    engine, _ = engine_reading(ctx, run.stage, Path(parts[-1].path), "frame_times")
+    retimed = role in ("trajectory", "forces") and engine is not None
     if len(parts) == 1 and not retimed:
         return Joined(path=parts[0].path, parts=parts)
     refs = [f"{STAGE}{run.stage}", *(f"{JOINS}{s.submission}" for s in run.segments)]
@@ -116,7 +117,11 @@ def _trajectory(ctx: ToolContext, run: StageRun, out: Joined) -> Joined:
         out.error = why
         return out
     ws = ctx.workspace
-    path = fresh_path(ws.stage(run.stage) / f"{run.stage}_joined{Path(out.parts[-1].path).suffix}")
+    # named by the bytes it joins: a later call over the same segments reads this file
+    digest = hashlib.sha256("".join(a.sha256 for a in out.parts).encode()).hexdigest()[:16]
+    path = ws.stage(run.stage) / f"{run.stage}_joined_{digest}{Path(out.parts[-1].path).suffix}"
+    if path.is_file():
+        return _written(ctx, out, path, "trajectory", fresh=False)
     proc = joiner.join_trajectories(ctx, [ws.resolve(a.path) for a in out.parts], path,
                                     continuous=True)
     out.command = list(proc.args)

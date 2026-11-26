@@ -422,13 +422,14 @@ def _reads_as_topology(path) -> bool:
 def _with_bonds(ctx: ToolContext, run_input: str, structure: str, stage: str):
     """The structure with the bonds its run input holds, written by the engine that reads
     that input, with unread evidence when none can."""
-    from myrmidon.analysis.segments import engine_reading
     from myrmidon.engines.reading import Reading
+    from myrmidon.engines.registry import adapter_owning
 
-    engine, why = engine_reading(ctx, stage, Path(run_input), "bonded_structure")
-    if engine is None:
+    engine = adapter_owning(Path(run_input))  # the run input's own engine writes its bonds
+    if engine is None or engine.bonded_structure is None:
         read = Reading(None)
-        read.skip("bonded_structure", run_input, why)
+        read.skip("bonded_structure", run_input,
+                  f"no engine here writes the bonds of {Path(run_input).name}")
         return read
     out = fresh_path(ctx.workspace.stage("analysis") / f"{stage}_bonded.pdb")
     written = engine.bonded_structure(ctx, ctx.workspace.resolve(run_input),

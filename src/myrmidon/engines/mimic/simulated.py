@@ -80,7 +80,25 @@ def _coupled(cwd: Path, inp: Path, spec, outcome, stdout: str | None = None) -> 
     for partner in spec.coupled or []:
         mdrun(JobSpec(argv=partner.argv, cwd=cwd, stdout=partner.stdout,
                       stderr=partner.stderr), Completed())
+        _stamped_by_step(cwd, [str(a) for a in partner.argv])
     return 1 if isinstance(outcome, TimedOut) else 0
+
+
+def _stamped_by_step(cwd: Path, argv: list[str]) -> None:
+    """The partner's energy rows as the MiMiC integrator stamps them: each with its step
+    number as its time (tests/fixtures/mimic_stage/coupled_excerpt/potential.xvg)."""
+    from myrmidon.engines.gromacs.run import run_input_held
+    from myrmidon.engines.synthetic import written
+
+    if "-deffnm" not in argv or "-s" not in argv:
+        return
+    edr = cwd / f"{argv[argv.index('-deffnm') + 1]}.edr"
+    held, run_input = written(edr), run_input_held(cwd / argv[argv.index("-s") + 1])
+    dt = float((run_input.value or {}).get("dt", 0) or 0)
+    if held is None or not dt:
+        return
+    kept = {k: v for k, v in held.items() if k not in SYNTHETIC}
+    _mark(edr, **{**kept, "time_ps": [round(t / dt) for t in held["time_ps"]]})
 
 
 def _restarting(text: str) -> bool:
@@ -154,18 +172,18 @@ def _cpmd_log(log: Path, text: str, cwd: Path, steps: int, finished: bool) -> fl
             " VOLUME(OMEGA IN BOHR^3):                              9727.28109", f" {control}",
             "       NFI   TEMPP           EKS      ECLASSIC         DIS    TCPU"]
     t_final = 0.0
-    for nfi in range(1, steps + 1):
+    for nfi in range(1, steps + 1):  # a step's SCF and temperatures come before its line
         t_final = max(0.0, temperature(nfi))
         e = -17.123456 + 0.00000001 * nfi
-        rows += [f"      {nfi:4d}  {t_final:8.1f}     {e:.5f}     {e + 0.003:.5f}   0.557E-04"
-                 f"   {71.89 if nfi == 1 else 0.62:.2f}",
-                 "        INFR         GEMAX            ETOT         DETOT     TCPU",
+        rows += ["        INFR         GEMAX            ETOT         DETOT     TCPU",
                  *(f"           {it}     {1e-4 / it:.3E}      {e - 8.6:.6f}    -5.587E-06"
                    "     1.22" for it in range(1, 13)),
                  "        SUBSYSTEM TEMPERATURES:",
                  f"        T(QM) =                                              {t_final:.2f}",
                  f"        T(MM) =                                              "
-                 f"{t_final * 0.15:.2f}"]
+                 f"{t_final * 0.15:.2f}",
+                 f"      {nfi:4d}  {t_final:8.1f}     {e:.5f}     {e + 0.003:.5f}   0.557E-04"
+                 f"   {71.89 if nfi == 1 else 0.62:.2f}"]
     if finished:
         rows += [" PROGRAM CPMD ENDED AT:   (simulated)", " CPU TIME :    0 HOURS  0 MINUTES"
                  "  1 SECONDS"]

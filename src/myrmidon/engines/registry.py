@@ -305,9 +305,10 @@ class EngineAdapter:
     diagnose: Callable[..., object] | None = None
     #: (ctx, trajectories in order, the joined file) -> the finished process that joined them
     join_trajectories: Callable[..., object] | None = None
-    #: whether a run's trajectory stamps its frames with the run's own time; False: a
-    #: stage's trajectory is read through join_trajectories even when it has one segment
-    frames_timed: bool = True
+    #: (a trajectory it wrote) -> each frame's time in ps on the run's clock, for an engine
+    #: whose frames are not stamped with the run's time; such a stage's trajectory is read
+    #: through join_trajectories even when it has one segment. None: the stamps are the time
+    frame_times: Callable[[Path], Reading[list[float] | None]] | None = None
     #: (ctx, a run input, a structure of its atoms, the .pdb to write) -> that structure with
     #: the run input's bonds, for a reader that cannot take the run input; None when not written
     bonded_structure: Callable[..., Reading[Path | None]] | None = None

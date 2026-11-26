@@ -6,7 +6,7 @@ the ``[ atoms ]`` reader), and MDAnalysis's topology reader stops on the same co
 GROMACS keeps a deposit's insertion code (``184A``) and runs on it::
 
     the approved topology, its structure, the context its manifest was read under
-      ──► a view of the same topology bytes under the same context recorded ──► reused
+      ──► a view of the same files (the include walk, by bytes) and context recorded ──► reused
       ──► every residue number the include walk reaches is an integer
             ──► no copy: the view is the topology itself, and its record says so
       ──► grompp -pp under that context (engines/gromacs/manifest.py::_preprocess)
@@ -17,13 +17,15 @@ GROMACS keeps a deposit's insertion code (``184A``) and runs on it::
                       ──► system.top
       ──► view.json: the source and view hashes, the context, what changed, the checks
 
-The view lives in ``<study>/.myrmidon/views/mimic/<topology sha256>/``. Atom order never
+The view lives in ``<study>/.myrmidon/views/mimic/<key>/``, the key the hash of every
+file the topology's include walk reaches and the context (:func:`view_key`). Atom order never
 changes, so an atom index names the same atom in the system and its view; coordinates are
 not in it. A residue number in the view is the view's own: a residue is named to a MiMiC
 tool by atoms, or by its deposit label through the manifest, never by that number."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
@@ -48,14 +50,29 @@ class MimicView(SystemView):
     """The system as MiMiCPy, grompp and MDAnalysis read it for a coupled stage."""
 
 
-def view_dir(ws, source: Path) -> Path:
-    """Where the view of the topology ``source`` lives, named by its bytes' hash."""
-    return Path(ws.root) / STATE_DIRNAME / "views" / "mimic" / sha256_file(source)
+def view_key(source: Path, data_dir: str | None, context) -> tuple[str, list]:
+    """(the view's name, the files it is derived from): the hash of every file the topology's
+    include walk reaches, by name and bytes, and of the context it is read under, so a view
+    is reused only for the same system, an included file regenerated or changed included."""
+    from myrmidon.engines.gromacs.manifest import Closure
+
+    closure = Closure(source, [Path(data_dir)] if data_dir else [], list(context.defines))
+    files = [[source.name, sha256_file(source)],
+             *([path.name, sha256_file(path) if found else None]
+               for path, found in closure.files)]
+    held = json.dumps({"files": files, "context": context.model_dump(mode="json")},
+                      sort_keys=True)
+    return hashlib.sha256(held.encode()).hexdigest(), files
+
+
+def view_dir(ws, key: str) -> Path:
+    """Where the view named ``key`` (:func:`view_key`) lives."""
+    return Path(ws.root) / STATE_DIRNAME / "views" / "mimic" / key
 
 
 def system_view(ctx, files: Mapping[str, Path]) -> MimicView:
     """The MiMiC view of the system whose topology and structure ``files`` name: reused while
-    its record holds for the same topology bytes and context, else derived and recorded.
+    its record holds for the same files and context, else derived and recorded.
     Raises ViewFailed with the cause when grompp cannot preprocess the topology or the
     numbered copy differs beyond its residue column."""
     from myrmidon.core.manifest import Context, manifest_location, read_manifest
@@ -65,15 +82,16 @@ def system_view(ctx, files: Mapping[str, Path]) -> MimicView:
     held = read_manifest(location) if (location := manifest_location(ws, source)).is_file() \
         else None
     context = held.context if held is not None else Context()
-    where = view_dir(ws, source)
-    reused = _recorded(where, source, context)
-    if reused is not None:
-        return reused
     gmx = ctx.engines.get("gromacs") if ctx.engines else None
     data_dir = gmx.data_dir if gmx else None
+    key, derived_from = view_key(source, data_dir, context)
+    where = view_dir(ws, key)
+    reused = _recorded(where, source, derived_from)
+    if reused is not None:
+        return reused
     where.mkdir(parents=True, exist_ok=True)
     record = {"source": {"path": ws.relpath(source), "sha256": sha256_file(source)},
-              "context": context.model_dump(mode="json")}
+              "derived_from": derived_from, "context": context.model_dump(mode="json")}
     if not needs_numbering(source, data_dir):
         return _written(where, source, {**record, "view": None, "changed": [], "checks": {}},
                         source, ())
@@ -113,14 +131,14 @@ def _written(where: Path, source: Path, record: dict, topology: Path,
                      changed=tuple(record["changed"]), written=(*wrote, path))
 
 
-def _recorded(where: Path, source: Path, context) -> MimicView | None:
-    """The view ``where`` records for these topology bytes and context while its files hold
-    what the record says; None when there is none to reuse."""
+def _recorded(where: Path, source: Path, derived_from: list) -> MimicView | None:
+    """The view ``where`` records for these files, by name and bytes, while its own files
+    hold what the record says; None when there is none to reuse."""
     try:
         held = json.loads((where / VIEW_RECORD).read_text())
     except (OSError, ValueError):  # No data lost: an unreadable record is made again
         return None
-    if held.get("context") != context.model_dump(mode="json"):
+    if held.get("derived_from") != derived_from:
         return None
     view = held.get("view")
     if view is None:

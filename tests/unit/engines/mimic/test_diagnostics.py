@@ -86,7 +86,7 @@ def test_a_coupled_log_states_its_kohn_sham_energy_per_step():
 
 
 def test_subsystem_temperatures_printed_at_one_step_are_no_series():
-    """This build prints T(QM) and T(MM) after the first step only (cpmd/README.md)."""
+    """This log prints T(QM) and T(MM) once, before the first step (cpmd/README.md)."""
     from myrmidon.engines.mimic.diagnostics import log_series
 
     held = log_series((CPMD / "mimic_nve_finished.out").read_text())

@@ -21,7 +21,7 @@ import numpy as np
 from myrmidon.analysis.comparison import compare_measured, compare_runs
 from myrmidon.analysis.energy import parse_xvg_unit, term_series
 from myrmidon.analysis.measure import AnalysisTopology, analysis_topology
-from myrmidon.analysis.segments import continued, engine_reading
+from myrmidon.analysis.segments import continued, engine_reading, joined
 from myrmidon.analysis.selection import (
     FILTERS,
     index_selection,
@@ -273,6 +273,14 @@ def _run_files(ctx: ToolContext, run: StageRun, analysed: dict[str, AnalysisTopo
         files["analysis_topology"] = [topology.path]
         if (named := topology_format(Path(topology.path))) is not None:
             entry["topology_format"] = named
+    trajectories = files.get("trajectory", [])
+    clock = (engine_reading(ctx, run.stage, Path(trajectories[-1]), "frame_times")[0]
+             if trajectories else None)
+    if clock is not None:  # frames stamped otherwise than with the run's time: re-timed
+        retimed = joined(ctx, run, "trajectory")
+        files["trajectory"] = [retimed.path] if not retimed.error else []
+        if retimed.error:
+            entry["trajectory_unread"] = retimed.error
     present = {role: [p for p in paths if (root / p).is_file()]
                for role, paths in files.items()}
     return {"files": {role: paths for role, paths in present.items() if paths}, **entry}

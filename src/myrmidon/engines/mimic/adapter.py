@@ -218,7 +218,7 @@ ADAPTER = EngineAdapter(
     join_trajectories=reader.join_trajectories,
     energy_series=reader.energy_series,
     energy_terms=reader.energy_terms,
-    frames_timed=False,
+    frame_times=reader.frame_times,
     run_reads=("cpmd_input", "tpr", "restart", "geometry", "structure", "mdp", "trajectory",
                "topology", "qm_selection"),
     partition_qm=partition.partition_qm,

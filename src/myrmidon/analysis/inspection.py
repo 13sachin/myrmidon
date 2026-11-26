@@ -353,7 +353,14 @@ def _stage_files(ctx: ToolContext, stage: str, run: StageRun | None, obs: Observ
         path = ctx.workspace.resolve(artifact.path)
         entry: dict = {"role": artifact.role, "path": artifact.path,
                        "size_bytes": path.stat().st_size if path.is_file() else None}
-        if spans and artifact.role == "trajectory" and path.is_file():
+        clock, _ = engine_reading(ctx, stage, path, "frame_times")
+        if spans and artifact.role == "trajectory" and path.is_file() and clock is not None:
+            times = clock.frame_times(path)
+            notes += times.findings(artifact.path)
+            entry |= ({"frames": len(times.value), "time_span_ps": [times.value[0],
+                                                                   times.value[-1]]}
+                      if times.value else {})
+        elif spans and artifact.role == "trajectory" and path.is_file():
             span = trajectory_span(path)
             notes += span.findings(artifact.path)
             entry |= span.value or {}

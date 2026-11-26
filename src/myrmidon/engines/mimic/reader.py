@@ -86,6 +86,16 @@ def frame_steps(trajectory: Path) -> Reading[list[int] | None]:
     return read
 
 
+def frame_times(trajectory: Path) -> Reading[list[float] | None]:
+    """Each frame's time in ps: its step times the ions' time step CPMD's log beside it
+    states; None, with the reason unread, where either cannot be read."""
+    steps, ticks = frame_steps(trajectory), clock(_log_beside(trajectory))
+    read: Reading[list[float] | None] = Reading(None, [*steps.unread, *ticks.unread])
+    if steps.value is not None and ticks.value is not None:
+        read.value = [step * ticks.value.step_ps for step in steps.value]
+    return read
+
+
 def _log_beside(path: Path) -> Path:
     return path.parent / LOG_NAME
 
