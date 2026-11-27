@@ -567,26 +567,20 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
 
 
 def _seeded(ctx: ToolContext, stage, template, resolution) -> list[Finding]:
-    """The stage's seed deck for this template's file placed in its resolution
-    (``execution/seed.py``); a deck whose bytes are not the approved pin stops the render."""
-    from myrmidon.core.artifacts import sha256_file
+    """The stage's seed deck for this template's file placed in its resolution, its step
+    kept (``execution/seed.py``)."""
     from myrmidon.engines.registry import adapter
-    from myrmidon.execution.seed import seed_origin, seeded
+    from myrmidon.execution.seed import deck_findings
     from myrmidon.knowledge.catalog import load
+    from myrmidon.knowledge.methods import TemplateStore, timestep_key
 
-    kind = rendered_files()[template.renders][0]
-    deck = stage.seed.deck(kind) if stage.seed is not None else None
-    if deck is None or deck.pin is None:
+    if stage.seed is None:
         return []
-    path = ctx.workspace.resolve(deck.pin.path)
-    if not path.is_file() or sha256_file(path) != deck.pin.sha256:
-        return [Precondition(id="SEED_CHANGED", message=f"the seed {deck.destination} is not "
-                             "the approved bytes", suggestion="revise the mandate with the deck "
-                             "as it is, and approve it")]
-    engine = adapter(template.engine)
-    values = engine.read_values(path)
-    return seeded(resolution, values, seed_origin(deck.destination, deck.pin.sha256),
-                  load(template.engine))
+    catalog = load(template.engine)
+    step = timestep_key(template, TemplateStore.default())
+    return deck_findings(ctx.workspace, stage, rendered_files()[template.renders][0],
+                         adapter(template.engine).read_values, catalog, resolution,
+                         frozenset({catalog.identity(step[0])} if step else ()))
 
 
 def _from_run_keys(template, store) -> set[str]:
@@ -923,6 +917,10 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
     if mandate is not None and engine.stage_text is not None:
         files = {k: ctx.workspace.resolve(path) for k in (engine.qm.kinds if engine.qm else ())
                  if (path := system_file(ctx, mandate, k, params.stage))}
+        seed = mandate.method.stage(params.stage).seed
+        deck = seed.deck(_rendered_kinds()[kind]) if seed is not None else None
+        if deck is not None and deck.pin is not None:  # the deck the stage is compiled on
+            files["seed"] = ctx.workspace.resolve(deck.pin.path)
         text = engine.stage_text(StageRender(
             mandate.method.stage(params.stage), resolution.values, resolution.origin, header,
             files))

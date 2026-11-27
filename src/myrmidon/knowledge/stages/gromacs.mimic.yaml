@@ -41,4 +41,4 @@ sources:
 - kind: url
   text: MiMiC documentation, the GROMACS side of a coupled run (integrator mimic, QMMM-grps).
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
-version: 2
+version: 3

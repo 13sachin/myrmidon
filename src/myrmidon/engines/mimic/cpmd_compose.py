@@ -22,6 +22,10 @@ PREPQM_KEYWORDS = frozenset({
     "SYSTEM/CHARGE", "SYSTEM/MULTIPLICITY", "CPMD/LSD"})
 
 
+#: the sections prepqm writes keywords of: kept whether the stage's deck has them or not
+_PREPQM_SECTIONS = frozenset(key.split("/")[0] for key in PREPQM_KEYWORDS)
+
+
 def _lines(found: list[Block]) -> list[str]:
     return [line for block in found for line in block.lines]
 
@@ -62,7 +66,8 @@ def apply_method(system: dict[str, list[str]], method: dict[str, list[str]],
     stage takes from it ``&ATOMS``'s species and every keyword prepqm writes
     (``PREPQM_KEYWORDS``) except those in ``user``, the identities the caller set itself
     (``keyword_identity``); every other section, keyword and &ATOMS sub-block is the stage's
-    own. Sections keep the system input's order.
+    own, and a section prepqm writes keywords of is kept for them whether the stage's deck
+    has it or not. Sections keep the system input's order.
     """
     from myrmidon.knowledge.catalog import load
 
@@ -71,9 +76,9 @@ def apply_method(system: dict[str, list[str]], method: dict[str, list[str]],
     for name in [*system, *[n for n in method if n not in system]]:
         if name == "ATOMS":
             out[name] = _atoms(system.get(name, []), method.get(name, []), catalog)
-        elif name in method:  # a section the stage's method does not have is not part of it
+        elif name in method or name in _PREPQM_SECTIONS:  # prepqm's are the system's
             out[name] = _merged(name, blocks(name, system.get(name, []), catalog),
-                                blocks(name, method[name], catalog), catalog, user)
+                                blocks(name, method.get(name, []), catalog), catalog, user)
     return out
 
 

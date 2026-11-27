@@ -564,7 +564,8 @@ def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
         {**BEYOND_TEMPLATE, "&CPMD/LSD": "True"}, "1", atoms_species(system))
 
 
-#: a geometry optimisation no stage template states, as the researcher writes it
+#: a geometry optimisation no stage template states, as the researcher writes it: its own
+#: species, no &MIMIC (the partition writes both)
 OPTIMISATION = """&CPMD
  MIMIC
  OPTIMIZE GEOMETRY XYZ
@@ -579,16 +580,17 @@ OPTIMISATION = """&CPMD
  CUTOFF
   70.
 &END
-&MIMIC
- PATHS
-  1
-  /elsewhere
+&ATOMS
+*C_SG_BLYP.psp
+ LMAX=P
+ 1
+ 0. 0. 0.
 &END
 """
 
 
 def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
-    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value, section_blocks
 
     ws = ws_ctx.workspace
     (ws.root / "optimise.inp").write_text(OPTIMISATION)
@@ -608,11 +610,14 @@ def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
     companion = next(a for a in prepared.artifacts if a.role == "companion:plumed.dat")
     assert ({key: keyword_value(sections, key) for key in (
         "&CPMD/OPTIMIZE GEOMETRY XYZ", "&CPMD/LSD", "&SYSTEM/CUTOFF", "&MIMIC/PATHS")},
-        atoms_species(sections), sorted(prepared.files), ws.resolve(companion.path).read_text(),
+        [b.lines for b in section_blocks(sections, "CPMD") if b.keyword in ("MIMIC", "LSD")],
+        atoms_species(sections), "SEED_SPECIES_FROM_PARTITION" in {f.id for f in
+                                                                   prepared.findings},
+        sorted(prepared.files), ws.resolve(companion.path).read_text(),
     ) == ({"&CPMD/OPTIMIZE GEOMETRY XYZ": "True", "&CPMD/LSD": "True", "&SYSTEM/CUTOFF": "80.",
            "&MIMIC/PATHS": keyword_value(system, "&MIMIC/PATHS")},
-          atoms_species(system), ["cpmd_input", "mdp", "provenance", "tpr"],
-          "DISTANCE ATOMS=1,2 LABEL=d\n")
+          [("LSD",), (" MIMIC",)], atoms_species(system), True,
+          ["cpmd_input", "mdp", "provenance", "tpr"], "DISTANCE ATOMS=1,2 LABEL=d\n")
 
 
 def test_a_classical_task_no_template_states_runs_its_seed_through_grompp(ws_ctx,
@@ -628,3 +633,25 @@ def test_a_classical_task_no_template_states_runs_its_seed_through_grompp(ws_ctx
     assert ({k: prepared.values["mdp"].get(k) for k in ("integrator", "nsteps", "rvdw")},
             sorted(prepared.files)) == ({"integrator": "nm", "nsteps": "0", "rvdw": 1.2},
                                         ["mdp", "provenance", "tpr"])
+
+
+# (the walltime the call states; the refusal, None when the task is submitted with its
+# companion in the run directory): a task no template prices runs for the time it is given
+@pytest.mark.parametrize("walltime, code", [(None, "TASK_WALLTIME_REQUIRED"), (30, None)])
+def test_a_seeded_task_runs_with_its_companion_for_the_time_it_is_given(ws_ctx, complex_system,
+                                                                        walltime, code):
+    from pathlib import Path
+
+    ws = ws_ctx.workspace
+    (ws.root / "nm.mdp").write_text("integrator = nm\nnsteps = 0\n")
+    (ws.root / "ref.ndx").write_text("[ Ref ]\n1 2 3\n")
+    _approved(ws_ctx, complex_system, stages=[{"name": "modes", "kind": "task", "seed": {
+        "files": [{"source": "nm.mdp", "destination": "nm.mdp", "role": "mdp"},
+                  {"source": "ref.ndx", "destination": "ref.ndx", "role": "companion"}]}}],
+        locks=[])
+    _prepared(ws_ctx, complex_system, "none", stage="modes")
+    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "modes", "walltime_min": walltime})
+    placed = [a for a in run.artifacts if a.role == "companion:ref.ndx"]
+    assert ((run.error.code if run.error else None),
+            [Path(ws.resolve(a.path)).read_text() for a in placed]) == (
+        code, [] if code else ["[ Ref ]\n1 2 3\n"])

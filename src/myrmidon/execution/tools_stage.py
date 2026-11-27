@@ -28,7 +28,7 @@ from myrmidon.engines.registry import (
     qm_partitioner,
     rendered_files,
 )
-from myrmidon.execution.seed import place_companions
+from myrmidon.execution.seed import place_companions, seed_deck_findings
 from myrmidon.knowledge.methods import TemplateStore, templates_for
 
 adapters()  # each engine registers what collects its jobs
@@ -153,6 +153,9 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     if not templates:
         return _refused(f"no template tells an engine stage {stage.name} ({stage.kind}, "
                         f"{stage.regime}, {stage.ensemble})", "MANDATE_STAGE_TEMPLATE", [])
+    unread = seed_deck_findings(stage, {rendered_files()[t.renders][0] for t in templates})
+    if unread:
+        return _refused(unread[0].message, unread[0].id, unread, unread[0].suggestion or "")
     structure, later = _starting_structure(ctx, mandate, stage)
     structure = params.structure or structure
     topology, waits = ((params.topology, "") if params.topology

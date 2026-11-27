@@ -369,8 +369,9 @@ class StageSeed(_Strict):
         if any(roles.count(role) > 1 for role in SEED_ROLES):
             raise ValueError("a seed holds at most one deck of each engine")
         names = [file.destination for file in self.files]
-        if len(set(names)) != len(names):
-            raise ValueError("seed destinations collide")
+        if len(set(names)) != len(names) or any(
+                other.startswith(name + "/") for name in names for other in names):
+            raise ValueError("seed destinations collide with a file or its parent")
         return self
 
     def deck(self, role: str) -> NativeFile | None:

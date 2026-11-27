@@ -95,6 +95,23 @@ def _boundary_atoms(system_input: Path) -> Reading[bool | None]:
     return reading
 
 
+def _seed_species(stage, path: Path | None) -> list:
+    """The seed deck's own &ATOMS species, which the partition's replace: said, since a
+    pseudopotential and its channel are physics."""
+    from myrmidon.core.validation import Finding
+
+    seed = getattr(stage, "seed", None)
+    deck = seed.deck("cpmd_input") if seed is not None else None
+    if deck is None or path is None or not path.is_file():
+        return []
+    own = cpmd_deck.atoms_species(cpmd_input.parse_cpmd(path.read_text()))
+    species = [line.strip() for line in own if line.strip().startswith("*")]
+    return [Finding(id="SEED_SPECIES_FROM_PARTITION", message=f"the seed {deck.destination}'s "
+                    f"&ATOMS species ({', '.join(species)}) are replaced by the partition's",
+                    suggestion="state pseudopotentials in the QM region's pp table")
+            ] if species else []
+
+
 def _stage_text(request: StageRender) -> StageText:
     """A stage's run input: its purpose and method on the system the QM selection made once,
     with the stage's charge and spin; the template alone while no selection has run."""
@@ -122,6 +139,7 @@ def _stage_text(request: StageRender) -> StageText:
         system_input.name + ".myrmidon.json"))) + region.findings(str(system_input)) \
         + pp.findings(str(system_input)) + pp_requirements(pp) \
         + region_chemistry.region_findings(electrons, multiplicity)
+    findings += _seed_species(request.stage, request.system.get("seed"))
     text = cpmd_input.render_cpmd(sections)
     held = {" ".join(k.upper().split()) for k in request.values}
     return StageText(text, findings=findings, sidecar={

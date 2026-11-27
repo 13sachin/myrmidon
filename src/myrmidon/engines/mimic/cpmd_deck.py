@@ -220,11 +220,12 @@ def _value_lines(value: object) -> list[str]:
 
 def keyword_lines(section: str, keyword: str, value: object,
                   catalog: Catalog | None = None) -> list[str]:
-    """A keyword as written into its section: its line, then its value lines (``True``: none;
+    """A keyword as written into its section: its line, then its value lines (``True``, or
+    the ``"True"`` ``deck_values`` reads a keyword alone as: none;
     a list or a string of several lines: one line each), then for a catalogued block keyword
     its END line when the value does not end with one."""
     lines = [f" {keyword.strip()}"]
-    if value is True:
+    if value is True or value == "True":  # a keyword alone, as written or as read back
         return lines
     body = _value_lines(value)
     lines += [f"  {line}" for line in body]

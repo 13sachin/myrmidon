@@ -16,10 +16,10 @@ from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.file_origin import stage_companions
 from myrmidon.engines.registry import Layout, run_kinds
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.jobs import submit_job
+from myrmidon.execution.seed import COMPANION, companion_findings, stage_companions
 from myrmidon.knowledge.methods import running_adapter
 
 #: the longest one call of a walk waits, in all: within what a client lets a tool call take
@@ -144,14 +144,14 @@ class StageRunParams(BaseModel):
         if snapshot:
             inputs["geometry"] = snapshot
         inputs = {k: v for k, v in inputs.items()
-                  if k in run_kinds() or k.startswith("companion:") or k in self.inputs}
+                  if k in run_kinds() or k.startswith(COMPANION) or k in self.inputs}
         files = {k: ctx.workspace.resolve(v) for k, v in inputs.items()}
         _, node = ctx.config.compute.billing(self.partition)
         cores = self.cores or node.cores_per_node
         layout_reading = engine.layout_facts(files, stage)
         found = engine.resolve_layout(cores, layout_reading.value)
         minutes, why = self.walltime_min, ""
-        if minutes is None:
+        if minutes is None and stage.kind != "task":  # a task's operation has no pace
             minutes, why = engine.size_walltime(ctx, stage, files, found, found.cores,
                                                 self.extend_ps, continuing, self.frames)
             minutes = minutes or ctx.config.compute.unmeasured_walltime_min
@@ -247,7 +247,16 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
                         "revised bundle for restart, extension or snapshot instructions"))
         return [*found, *engine.job_findings(
             ctx, stage, files, params.walltime_min or 1, params.extend_ps, params.continue_run)]
-    unknown = sorted(set(files) - run_kinds())
+    unknown = sorted(k for k in set(files) - run_kinds() if not k.startswith(COMPANION))
+    prepared = stage_files(ctx.workspace, stage.name)  # a companion other than these is given
+    seeded = companion_findings(ctx.workspace, stage, files, {
+        k: v for k, v in params.inputs.items() if k.startswith(COMPANION) and v != prepared.get(k)})
+    if stage.kind == "task" and params.walltime_min is None:
+        seeded.append(Precondition(id="TASK_WALLTIME_REQUIRED", needs=["walltime_min"],
+                                   message=f"stage {stage.name} runs an engine operation no "
+                                   "template prices: state its walltime_min"))
+    if seeded:
+        return seeded
     if unknown:
         return [Precondition(id="STAGE_INPUT_UNKNOWN",
                              message=f"a stage's run reads no {', '.join(unknown)}; it reads "
@@ -334,12 +343,7 @@ def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
     layout = Layout(params.layout["ntasks"], params.layout["cpus_per_task"],
                     params.layout["partner_ntasks"], params.layout["why"])
     job = engine.build_job(ctx, stage, files, layout, params)
-    try:
-        stage_companions(files, Path(job.spec.cwd))
-    except ValueError as exc:  # No data lost: the collision is the refusal's message
-        return Observation(ok=False, summary=str(exc), error=ToolError(
-            code="SEED_COMPANION_COLLIDES", message=str(exc),
-            hint="give the companion a destination no run file has, in a revised mandate"))
+    job.artifacts += stage_companions(ctx.workspace, stage, files, Path(job.spec.cwd))
     job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
     walltime_why = params.layout.get("walltime_why")
     return Observation(
