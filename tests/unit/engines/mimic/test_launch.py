@@ -34,5 +34,5 @@ def test_the_paths_edit_preserves_every_other_byte(tmp_path, newline):
     b"&MIMIC\nPATHS\n1\na\n&END\n&MIMIC\n&END\n",
     b"&MIMIC\nPATHS\n1\n\n&END\n", b"&MIMIC\nPATHS\n1\na\n"])
 def test_paths_edit_refuses_ambiguous_transport(tmp_path, content):
-    with pytest.raises(ValueError, match="supplied"):
+    with pytest.raises(ValueError):
         paths_edit(content, tmp_path)

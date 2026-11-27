@@ -268,7 +268,7 @@ ADAPTER = EngineAdapter(
     qm=partition,
     scan_frames=batch.scan_frames,
     prepare_findings=preparation.prepare_findings,
-    splicer=("cpmd_input", supplied),
+    splicer=supplied.SPLICER,
     input_findings=_input_findings,
     checks=(*cpmd_input.CHECKS, *region_chemistry.CHECKS),
 )

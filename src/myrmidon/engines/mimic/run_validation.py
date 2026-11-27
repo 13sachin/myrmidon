@@ -12,7 +12,7 @@ from myrmidon.engines.mimic.cpmd_input import (
 from myrmidon.engines.mimic.input_validation import coupled_findings
 from myrmidon.engines.mimic.pace import _last_log_facts, _steps_left
 from myrmidon.engines.mimic.pp_runtime import check_dependencies
-from myrmidon.engines.mimic.supplied import coupled_seed, supplied_files, supplied_key
+from myrmidon.engines.mimic.supplied import coupled_seed, supplied_files
 from myrmidon.engines.reading import Reading
 
 
@@ -66,19 +66,13 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     return found
 
 
-#: the stage terms a supplied CPMD input cannot be held to: its own instructions state them
-_TERMS = ("ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps", "sampling_ps",
-          "scan", "converge")
-
-
 def _supplied_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Finding]:
     """A coupled compiled seed's submission: every supplied deck its approved bytes or its
-    preparation's recorded splices, both engines here, a tpr compiled for MiMiC, and no stage
-    term the harness would have to read off the supplied instructions."""
-    from myrmidon.core.lineage import supplied_identity
+    preparation's recorded splices, both engines here, and a tpr compiled for MiMiC."""
+    from myrmidon.core.supplied import supplied_identity
 
     expected, found, _ = supplied_files(ctx, stage)
-    pins = {supplied_key(file): file.pin for file in stage.seed.files if file.pin}
+    pins = {stage.seed.key(file): file.pin for file in stage.seed.files if file.pin}
     if set(inputs) != set(expected) or any(
             not supplied_identity(ctx.workspace, stage.name, path, pins[key])
             for key, path in inputs.items() if key in pins):
@@ -103,13 +97,6 @@ def _supplied_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list
                 message="the supplied TPR must identify the MiMiC integrator for the "
                         "coupled process to communicate; read "
                         + repr(facts.value.integrator)))
-    stated = [term for term in _TERMS if getattr(stage, term, None) is not None]
-    if stated or stage.restraints:
-        found.append(Precondition(id="SEED_ASSERTION_UNREAD",
-            suggestion="state the operation in the seed and leave the stage's terms unset "
-                       "(kind task), or seed a deck the harness compiles",
-            message=f"stage {stage.name} states {', '.join(stated or ['restraints'])}, which "
-                    "the harness cannot hold a supplied CPMD input to"))
     return found
 
 

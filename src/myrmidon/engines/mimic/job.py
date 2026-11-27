@@ -92,7 +92,7 @@ def _supplied_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout,
     their own, each held to its pin (``core/lineage.py::supplied_identity``), the CPMD input's
     &MIMIC PATHS its one recorded execution edit; its companions follow (``stage_companions``)."""
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import supplied_identity
+    from myrmidon.core.supplied import supplied_identity
     from myrmidon.core.tool import Refused
     from myrmidon.core.validation import Precondition
     from myrmidon.engines.file_origin import copy_supplied, sidecar_path

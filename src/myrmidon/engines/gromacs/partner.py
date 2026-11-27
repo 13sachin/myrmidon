@@ -57,3 +57,22 @@ class GromacsPartner:
 
 
 PARTNER: PartnerEngine = GromacsPartner()
+
+
+def seed_findings(ctx: ToolContext, _mandate, stage, _structure) -> list:
+    """A classical compiled seed's tpr compiled for the MiMiC integrator: mdrun would wait for
+    a QM partner the stage never starts."""
+    from myrmidon.core.validation import Precondition
+
+    seed = getattr(stage, "seed", None)
+    if seed is None or not seed.compiled or seed.deck("cpmd_input") is not None:
+        return []
+    tpr = seed.deck("tpr")
+    read = PARTNER.facts(ctx, ctx.workspace.resolve(tpr.pin.path))
+    found = list(read.findings(tpr.destination))
+    if read.value.integrator == "mimic":
+        found.append(Precondition(id="SEED_INTEGRATOR_COUPLED", message=(
+            f"{tpr.destination} is compiled for the MiMiC integrator, and stage {stage.name} "
+            "carries no CPMD input to couple it to"), suggestion="seed the CPMD input beside "
+            "it on a coupled stage, or a tpr compiled for a classical integrator"))
+    return found

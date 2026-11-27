@@ -28,6 +28,7 @@ from myrmidon.engines.gromacs.common import (
     join_trajectories,
 )
 from myrmidon.engines.gromacs.partner import PARTNER
+from myrmidon.engines.gromacs.partner import seed_findings as partner_seed_findings
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import EngineAdapter, InputCheck, ObservableReader
 from myrmidon.engines.structure import protonation
@@ -98,6 +99,7 @@ OBSERVABLE_READERS = {
 ADAPTER = EngineAdapter(
     name="gromacs",
     partner=PARTNER,
+    prepare_findings=partner_seed_findings,
     compiled_atom_identity=run.compiled_atom_identity,
     stored_time_suffixes=(".trr", ".xtc"),
     run_input_kinds=("tpr", "mdp"),

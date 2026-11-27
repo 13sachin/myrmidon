@@ -121,7 +121,7 @@ def value_line(sections: dict[str, list[str]], section: str, keyword: str) -> st
     return lines[0] if lines else ""
 
 
-def _replaced(sections: dict[str, list[str]], section: str, keyword: str,
+def replace_block(sections: dict[str, list[str]], section: str, keyword: str,
               new: list[str]) -> dict[str, list[str]]:
     """``sections`` with every block of ``section`` named ``keyword`` replaced by ``new`` at
     the first one's place (appended when there is none)."""
@@ -143,10 +143,10 @@ def _replaced(sections: dict[str, list[str]], section: str, keyword: str,
 def set_keyword(sections: dict[str, list[str]], section: str, keyword: str,
                 value: object) -> dict[str, list[str]]:
     """``sections`` with the keyword's block written as ``keyword_lines`` states it."""
-    return _replaced(sections, section, keyword, keyword_lines(section, keyword, value))
+    return replace_block(sections, section, keyword, keyword_lines(section, keyword, value))
 
 
 def drop_keyword(sections: dict[str, list[str]], section: str,
                  keyword: str) -> dict[str, list[str]]:
     """``sections`` without the keyword's blocks."""
-    return _replaced(sections, section, keyword, [])
+    return replace_block(sections, section, keyword, [])

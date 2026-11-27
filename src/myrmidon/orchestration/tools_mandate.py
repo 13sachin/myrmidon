@@ -134,11 +134,10 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
     not ``*``, or a key nothing on its target reads — the tool's or the booking's
     parameters, the engine keys of the set's engine, any of these for ``*`` — is checked
     against nothing at submission: the researcher would approve a lock that holds nothing."""
-    from myrmidon.engines.registry import adapters
     from myrmidon.execution.backend import Resources
     from myrmidon.knowledge.catalog import engines, for_engine, installed_version
     from myrmidon.knowledge.inputsets import rendering_engine
-    from myrmidon.knowledge.methods import TemplateStore, templates_for
+    from myrmidon.knowledge.methods import TemplateStore, running_adapter, templates_for
 
     booking = {spec.name: spec for spec in REGISTRY.specs() if books(spec)}
     backends = {"slurm", "local", str(getattr(ctx.config, "backend", ""))}
@@ -155,9 +154,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
             for stage in stages or [] if stage.name not in known}
     known |= set(told)
     # a compiled seed's decks are read by the engines whose run inputs they are
-    compiled = {s.name: next(a.name for a in adapters() for f in s.seed.files
-                           if f.role in a.run_input_kinds)
-              for s in stages or [] if s.seed and s.seed.compiled}
+    compiled = {s.name: running_adapter(s).name for s in stages or []
+                if s.seed and s.seed.compiled and running_adapter(s) is not None}
     catalogs = {}
     for engine in engines():
         try:

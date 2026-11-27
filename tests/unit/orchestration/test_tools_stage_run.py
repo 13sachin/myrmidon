@@ -818,38 +818,21 @@ def test_a_spliced_compiled_seed_is_submitted_as_approved(supplied_study, overri
         True, cutoff, b"declared companion bytes\n"), run.summary
 
 
-# (how the submitted CPMD input came to be): only a copy and splice record that a preparation
-# of the stage wrote, under the approved mandate, stand for the approved bytes
-@pytest.mark.parametrize("forged", ["written_beside", "rewritten_in_place"])
-def test_a_splice_record_no_preparation_wrote_is_refused(supplied_study, forged):
-    import json
-    import shutil
-
-    from myrmidon.core.artifacts import Splice, sha256_file
+def test_a_splice_record_no_preparation_wrote_is_refused_at_the_gate(supplied_study):
+    """The wiring: a forged copy and record named as the run's input stop the submission
+    (core/supplied.py::supplied_identity holds the rule)."""
+    from tests.unit.core.test_supplied import _forged
 
     ws = supplied_study.workspace
     REGISTRY.call("stage_prepare", supplied_study, {"stage": "supplied",
                                                     "overrides": {"&SYSTEM/CUTOFF": "90."}})
     prepared = ws.resolve(stage_files(ws, "supplied")["cpmd_input"])
     pin = read_mandate(ws).method.stage("supplied").seed.deck("cpmd_input").pin
-    original = ws.resolve(pin.path).read_bytes()
-    at = original.index(b"  70\n")  # a self-consistent record of another edit
-    forgery = Splice(at, b"  70\n", b"  10\n", ("&SYSTEM/CUTOFF",))
-    target = prepared if forged == "rewritten_in_place" else ws.root / "forged" / "input.inp"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target != prepared:
-        shutil.copy(prepared, target)
-    target.chmod(0o644)
-    target.write_bytes(original[:at] + forgery.new + original[at + len(forgery.old):])
-    sidecar = target.with_name(target.name + ".myrmidon.json")
-    if sidecar.exists():
-        sidecar.chmod(0o644)
-    sidecar.write_text(json.dumps({"source_sha256": pin.sha256, "sha256": sha256_file(target),
-                                   "splices": [forgery.record()]}))
+    forged = _forged(ws, prepared, pin, "beside")
     run = REGISTRY.call("stage_run", supplied_study, {
         "stage": "supplied", "walltime_min": 5, "cores": 2,
-        "inputs": {"cpmd_input": ws.relpath(target)}})
-    assert run.error.code == "SEED_INPUT_IDENTITY", (run.error.code, run.summary)
+        "inputs": {"cpmd_input": ws.relpath(forged)}})
+    assert run.error.code == "SEED_INPUT_IDENTITY", run.summary
 
 
 def _calls_events(ctx):

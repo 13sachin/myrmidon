@@ -11,11 +11,6 @@ from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 from myrmidon.engines.registry import SpliceResult
 
 
-def supplied_key(file) -> str:
-    """A supplied file's role among a stage's files: its deck kind, or ``companion:<dest>``."""
-    return file.role if file.role != "companion" else f"companion:{file.destination}"
-
-
 def coupled_seed(stage) -> bool:
     """Whether a stage is a compiled seed with a CPMD input: the coupled run it transports."""
     seed = getattr(stage, "seed", None)
@@ -24,51 +19,33 @@ def coupled_seed(stage) -> bool:
 
 def supplied_files(ctx, stage) -> tuple[dict[str, Path], list[Finding], dict]:
     """(the approved pinned files by role, what stops their transport, what is unverified of
-    them): every file pinned and unchanged, none where the run writes its output, one
-    canonical &MIMIC PATHS to align, and no library pseudopotential shadowing a supplied one.
-    The science is the researcher's and unverified."""
-    from myrmidon.core.artifacts import sha256_file
+    them): the bundle checks every compiled seed has (``execution/seed.py::bundle_files``),
+    the coupled run's own names reserved, one canonical &MIMIC PATHS to align, and no library
+    pseudopotential shadowing a supplied one. The science is the researcher's and
+    unverified."""
     from myrmidon.engines.mimic.launch import paths_edit
     from myrmidon.engines.mimic.system import pp_library, qm_pseudopotentials
+    from myrmidon.execution.seed import bundle_files
 
-    files, findings = {}, []
     coverage = {"science": "unverified", "external_dependencies": [],
                 "initialization": "supplied instructions; compatibility unverified"}
-
-    def stop(message):
-        findings.append(Precondition(id="SEED_BUNDLE_INVALID", message=message,
-                                     suggestion="revise and approve the stage's seed"))
-
-    reserved = {"job.sbatch", "cpmd.out", "cpmd.err", *(
-        stage.name + suffix for suffix in (".stdout", ".stderr", ".log", ".trr", ".xtc",
-                                           ".edr", ".gro", ".cpt"))}
-    for file in stage.seed.files:
-        destination = Path(file.destination)
-        if (destination.parts[0] in reserved or destination.parts[0].startswith(".receipt-")
-                or any(part.endswith(".myrmidon.json") for part in destination.parts)):
-            stop("supplied destination collides with execution output/provenance: "
-                 + file.destination)
-        if file.pin is None:
-            stop(f"supplied file has no approved pin: {file.destination}")
-            continue
-        source = ctx.workspace.resolve(file.pin.path)
-        if not source.is_file() or sha256_file(source) != file.pin.sha256:
-            stop(f"supplied pinned file is missing or changed: {file.destination}")
-            continue
-        files[supplied_key(file)] = source
+    files, findings = bundle_files(ctx.workspace, stage, reserved=("cpmd.out", "cpmd.err"))
     if findings:
         return files, findings, coverage
     content = files["cpmd_input"].read_bytes()
     try:
         paths_edit(content, ctx.workspace.root)
     except ValueError as exc:  # No data lost: the transport error is the blocking finding
-        stop(str(exc))
+        findings.append(Precondition(id="SEED_BUNDLE_INVALID", message=str(exc),
+                                     suggestion="revise and approve the stage's seed"))
     library = pp_library()
     coverage["pseudopotential_library"] = str(library) if library else None
     destinations = {file.destination for file in stage.seed.files}
     for name in qm_pseudopotentials(parse_cpmd(content.decode(errors="replace"))):
         if name in destinations and library is not None and (library / name).is_file():
-            stop(f"library pseudopotential {library / name} shadows declared local input {name}")
+            findings.append(Precondition(id="SEED_BUNDLE_INVALID", message=(
+                f"library pseudopotential {library / name} shadows declared local input "
+                f"{name}"), suggestion="revise and approve the stage's seed"))
         elif name not in destinations:
             coverage["external_dependencies"].append({"name": name,
                 "library": str(library) if library else None, "pinned": False})
@@ -84,6 +61,15 @@ def seed_findings(ctx, stage) -> list[Finding]:
     return [*findings, Finding(id="SEED_SCIENCE_UNVERIFIED", details=coverage, message=(
         "the supplied CPMD input and tpr are transported as approved; their scientific "
         "interpretation and external runtime dependencies are unverified"))]
+
+
+class _CPMDSplicer:
+    """CPMD's DeckSplicer: keys set in a supplied CPMD input (``splice``)."""
+
+    kind = "cpmd_input"
+
+    def splice(self, content: bytes, overrides: Mapping[str, object]) -> SpliceResult:
+        return splice(content, overrides)
 
 
 def splice(content: bytes, overrides: Mapping[str, object]) -> SpliceResult:
@@ -105,3 +91,6 @@ def splice(content: bytes, overrides: Mapping[str, object]) -> SpliceResult:
     return SpliceResult(tuple(splices), tuple(catalog_findings(
         keys, catalog, KEY_CHECKS, noun="keyword",
         unknown_means="CPMD lists it among the unknown keywords and runs without it")))
+
+
+SPLICER = _CPMDSplicer()

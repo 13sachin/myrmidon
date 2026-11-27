@@ -156,6 +156,17 @@ def test_a_coupled_input_is_pointed_at_its_run_directory():
     assert ("/scratch/window1" in moved, "/tmp/original" in moved) == (True, False)
 
 
+def test_the_path_row_is_written_from_its_first_column():
+    """CPMD reads the PATHS row whole and MiMiC trims it only on the right: an indented row is
+    a path that does not exist (recorded prepqm input, tests/fixtures/mimicpy)."""
+    from myrmidon.engines.mimic.cpmd_input import set_paths
+
+    text = (FIXTURES / "mimicpy" / "prepqm_acetone.inp").read_text()
+    rows = render_cpmd(set_paths(parse_cpmd(text), "/scratch/run")).splitlines()
+    at = next(i for i, row in enumerate(rows) if row.strip() == "PATHS")
+    assert rows[at + 1:at + 3] == ["  1", "/scratch/run"]
+
+
 @pytest.mark.parametrize("value", ["bad", "", "nan", "inf"])
 def test_unread_first_number_retains_the_maxstep_row(value):
     from myrmidon.engines.mimic.cpmd_input import _first_number

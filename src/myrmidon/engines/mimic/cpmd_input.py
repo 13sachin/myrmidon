@@ -17,8 +17,8 @@ from myrmidon.engines.mimic.cpmd_values import (
     find_block,
     has_keyword,
     keyword_value,
+    replace_block,
     sections_from_values,
-    set_keyword,
     value_line,
 )
 from myrmidon.engines.mimic.fm import REFERENCE_OUTPUT
@@ -211,9 +211,12 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, ex
 
 def set_paths(sections: dict[str, list[str]], run_dir: str) -> dict[str, list[str]]:
     """Point &MIMIC PATHS at ``run_dir`` (single-path layout: count line + path line)."""
-    if find_block(sections, "MIMIC", "PATHS") is None:
+    block = find_block(sections, "MIMIC", "PATHS")
+    if block is None:
         return dict(sections)
-    return set_keyword(sections, "MIMIC", "PATHS", ["1", run_dir])
+    # CPMD reads the path row whole (mimic_wrapper.mod.F90 read(fmt='(a)')) and MiMiC hands it
+    # on trimmed only on the right: the row is the path, from its first column
+    return replace_block(sections, "MIMIC", "PATHS", [block.lines[0], "  1", run_dir])
 
 
 def paths_dir(sections: dict[str, list[str]]) -> str | None:
@@ -325,9 +328,9 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             "continuation it looks like",
             suggestion="render the input with RESTART (the continuation stages carry it), or "
             "drop restart_from"))
-    held = find_block(sections, "ATOMS", "CONSTRAINTS")
-    if held is not None and any(line.split()[:1] == ["RESTRAINTS"]
-                                for line in map(str.upper, held.lines)):
+    if any(block.keyword.startswith("CONSTRAINTS") and any(
+            line.split()[:1] == ["RESTRAINTS"] for line in map(str.upper, block.lines))
+           for block in section_blocks(sections, "ATOMS")):
         out.append(RESTRAINTS_UNDER_MIMIC.finding(
             "&ATOMS carries a CONSTRAINTS/RESTRAINTS block",
             means="in MiMiC coupled runs CPMD's native restraints have segfaulted when the "

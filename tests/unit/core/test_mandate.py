@@ -276,8 +276,13 @@ TPR = {"source": "run.tpr", "destination": "run.tpr", "role": "tpr"}
     ("task", [TPR], {}, True),
     ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}],
      {"regime": "qmmm", "qm_region": {"components": ["ligand"]}}, False),
+    ("task", [TPR], {"regime": "qmmm"}, False),
+    ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}], {}, False),
+    ("single_point", [TPR], {"temperature_k": 300}, False),
 ], ids=["task_with_deck", "deck_and_companion", "task_without_deck", "two_decks_of_one_engine",
-        "an_mdp_beside_its_tpr", "compiled_tpr", "a_qm_region_beside_a_compiled_seed"])
+        "an_mdp_beside_its_tpr", "compiled_tpr", "a_qm_region_beside_a_compiled_seed",
+        "coupled_regime_without_a_cpmd_input", "classical_regime_with_a_cpmd_input",
+        "a_term_its_files_state"])
 def test_a_seed_states_one_deck_per_engine_and_a_compiled_one_its_own_system(kind, files,
                                                                               extra, valid):
     from contextlib import nullcontext

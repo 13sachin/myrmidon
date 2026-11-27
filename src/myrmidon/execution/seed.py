@@ -174,6 +174,41 @@ def stage_companions(ws: Workspace, stage: Stage, inputs: dict[str, Path],
     return out
 
 
+#: what every run writes beside a stage's files, which no supplied file may be named
+_RUN_OUTPUTS = (".stdout", ".stderr", ".log", ".trr", ".xtc", ".edr", ".gro", ".cpt")
+
+
+def bundle_files(ws: Workspace, stage: Stage, reserved: tuple[str, ...] = ()
+                 ) -> tuple[dict[str, Path], list[Finding]]:
+    """(a compiled seed's approved pinned files by ``StageSeed.key``, what stops their
+    transport): each pinned and unchanged, none named where a run writes its output or its
+    provenance (``reserved``: an engine's own output names besides)."""
+    from myrmidon.core.artifacts import sha256_file
+
+    taken = {"job.sbatch", *reserved, *(stage.name + suffix for suffix in _RUN_OUTPUTS)}
+    files, findings = {}, []
+
+    def stop(message: str) -> None:
+        findings.append(Precondition(id="SEED_BUNDLE_INVALID", message=message,
+                                     suggestion="revise and approve the stage's seed"))
+
+    for file in stage.seed.files:
+        parts = Path(file.destination).parts
+        if (parts[0] in taken or parts[0].startswith(".receipt-")
+                or any(part.endswith(".myrmidon.json") for part in parts)):
+            stop(f"supplied destination collides with execution output/provenance: "
+                 f"{file.destination}")
+        if file.pin is None:
+            stop(f"supplied file has no approved pin: {file.destination}")
+            continue
+        source = ws.resolve(file.pin.path)
+        if not source.is_file() or sha256_file(source) != file.pin.sha256:
+            stop(f"supplied pinned file is missing or changed: {file.destination}")
+            continue
+        files[stage.seed.key(file)] = source
+    return files, findings
+
+
 def prepare_compiled(ctx, stage: Stage, overrides: dict, findings: list[Finding]):
     """A compiled seed prepared: every supplied file copied as approved into a directory of
     its own, the caller's keys set in the deck an engine splices (``DeckSplicer``) as
@@ -187,9 +222,10 @@ def prepare_compiled(ctx, stage: Stage, overrides: dict, findings: list[Finding]
     from myrmidon.engines.registry import adapters
 
     ws = ctx.workspace
-    found = list(findings)
-    by_kind = {a.splicer[0]: a for a in adapters() if a.splicer is not None
-               and stage.seed.deck(a.splicer[0]) is not None}
+    bundle = bundle_files(ws, stage)[1]
+    found = [*bundle, *(f for f in findings if f not in bundle)]
+    by_kind = {a.splicer.kind: a for a in adapters() if a.splicer is not None
+               and stage.seed.deck(a.splicer.kind) is not None}
     taken: dict[str, dict] = {kind: {} for kind in by_kind}
     for key, value in overrides.items():
         kind = next((k for k, a in by_kind.items() if a.reads_key and a.reads_key(key)), None)
@@ -201,7 +237,7 @@ def prepare_compiled(ctx, stage: Stage, overrides: dict, findings: list[Finding]
         taken[kind][key] = value
     splices = {}
     for kind, keys in taken.items():
-        made = by_kind[kind].splicer[1].splice(
+        made = by_kind[kind].splicer.splice(
             ws.resolve(stage.seed.deck(kind).pin.path).read_bytes(), keys)
         if made.refused:
             found.append(Precondition(id="SEED_OVERRIDE_UNPLACED", message=made.refused,
@@ -216,7 +252,7 @@ def prepare_compiled(ctx, stage: Stage, overrides: dict, findings: list[Finding]
     where = Path(tempfile.mkdtemp(prefix="supplied-", dir=ws.stage(stage.name)))
     files, artifacts, inputs = {}, [], []
     for file in stage.seed.files:
-        role = file.role if file.role != "companion" else COMPANION + file.destination
+        role = stage.seed.key(file)
         source = ws.resolve(file.pin.path)
         target = copy_supplied(source, where / file.destination, file.pin.sha256,
                              splices=splices.get(file.role) or None)

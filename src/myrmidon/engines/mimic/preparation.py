@@ -11,7 +11,6 @@ from myrmidon.engines.mimic.supplied import (
     coupled_seed,
     seed_findings,
     supplied_files,
-    supplied_key,
 )
 
 
@@ -161,12 +160,12 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
 def _supplied_inputs(ctx: ToolContext, stage, prepared: dict) -> tuple[dict, list[Finding]]:
     """A coupled compiled seed's run inputs: its prepared copies, each standing for its pin
     (``core/lineage.py::supplied_identity``)."""
-    from myrmidon.core.lineage import supplied_identity
+    from myrmidon.core.supplied import supplied_identity
 
     _, findings, _ = supplied_files(ctx, stage)
     chosen = {}
     for file in stage.seed.files:
-        key = supplied_key(file)
+        key = stage.seed.key(file)
         path = ctx.workspace.resolve(prepared[key]) if key in prepared else None
         if file.pin is None or path is None or not supplied_identity(
                 ctx.workspace, stage.name, path, file.pin):

@@ -46,7 +46,7 @@ class StageRunParams(BaseModel):
     walltime_min: int | None = Field(
         default=None, ge=1, description="scheduler time limit; unset, sized from the stage's "
         "length at the pace measured on this machine, within what the partition grants. "
-        "Required explicitly for native stages")
+        "Required for what no template prices: a task, a compiled seed")
     cores: int | None = Field(
         default=None, ge=1, description="cores to divide among the engine's ranks and threads; "
         "unset, one node of the partition, which is what a whole-node partition bills")
@@ -70,7 +70,7 @@ class StageRunParams(BaseModel):
     inputs: dict[str, str] = Field(
         default_factory=dict, description="files by kind, each read in place of what the ledger "
         "says the stage reads (trajectory, restart, geometry, ...); the rest are resolved. "
-        "Native stages accept only their approved inventory, without overrides")
+        "A seeded stage's supplied files hold only at their approved bytes or recorded edits")
     layout: dict = Field(default_factory=dict, description="filled by the harness: the ranks and "
                          "threads the engine's rules chose, and why")
 
@@ -292,8 +292,8 @@ def _source_findings(ctx: ToolContext, params: StageRunParams, files: dict) -> l
 @tool(
     "stage_run",
     report_params=('stage', 'cores', 'walltime_min', 'continue_run', 'extend_ps'),
-    description="Run an approved stage, or walk stages with through. Native stages require "
-    "walltime_min and preserve approved scientific bytes, recording execution-path edits. "
+    description="Run an approved stage, or walk stages with through. A task or a compiled seed "
+    "needs walltime_min; a compiled seed runs its approved bytes, its execution edits recorded. "
     "Returns job_id; job_status retains logs/errors and file_read reads them.",
     tags={"mandate", "run"},
     expensive=True,

@@ -253,8 +253,10 @@ class SpliceResult:
 
 
 class DeckSplicer(Protocol):
-    """An engine's own grammar for setting keys in a supplied deck without touching any
-    other byte of it."""
+    """An engine's own grammar for setting keys in a supplied deck (of file kind ``kind``)
+    without touching any other byte of it."""
+
+    kind: str
 
     def splice(self, content: bytes, overrides: Mapping[str, object]) -> SpliceResult: ...
 
@@ -412,8 +414,8 @@ class EngineAdapter:
     write_restraints: Callable[..., tuple] | None = None
     #: (ctx, mandate, stage, the structure it starts from) -> what stops the stage's render
     prepare_findings: Callable[..., list] | None = None
-    #: the deck kind this engine sets a caller's keys in by recorded splices, and how
-    splicer: tuple[str, DeckSplicer] | None = None
+    #: how this engine sets a caller's keys in a supplied deck by recorded splices
+    splicer: DeckSplicer | None = None
     #: (ctx, ligand_parametrize's parameters) -> a small molecule as this engine reads it: its
     #: coordinates, molecule file, topology and heavy-atom restraints
     parametrize_ligand: Callable[..., object] | None = None

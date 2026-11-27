@@ -365,6 +365,12 @@ class StageSeed(_Strict):
     def deck(self, role: str) -> SuppliedFile | None:
         return next((file for file in self.files if file.role == role), None)
 
+    @staticmethod
+    def key(file: SuppliedFile) -> str:
+        """A supplied file's role among a stage's prepared files and run inputs: its deck
+        kind, or ``companion:<destination>``."""
+        return file.role if file.role != "companion" else f"companion:{file.destination}"
+
     @property
     def compiled(self) -> bool:
         """Whether the seed carries its own compiled system: a tpr, transported as approved."""
@@ -418,6 +424,14 @@ class Stage(_Strict):
                 said.append("a compiled seed carries its own initialization and parameters")
             if self.qm_region is not None:
                 said.append("a compiled seed's QM region is its own CPMD input's")
+            coupled = self.seed.deck("cpmd_input") is not None
+            if coupled != (self.regime != "mm"):
+                said.append("a compiled seed is coupled exactly when it carries a CPMD input "
+                            f"beside its tpr; this one is {self.regime}")
+            stated = [k for k in COMPILED_TERMS if getattr(self, k) is not None]
+            if stated or self.restraints:
+                said.append("a compiled seed states its operation in its own files: "
+                            f"{', '.join(stated or ['restraints'])} cannot be held to it")
         if self.kind == "dynamics":
             if self.ensemble is None:
                 said.append("dynamics runs in an ensemble: NVE, NVT or NPT")
@@ -437,6 +451,11 @@ class Stage(_Strict):
         if said:
             raise ValueError(f"stage {self.name}: " + "; ".join(said))
         return self
+
+
+#: the stage terms a compiled seed's own files state, which no harness reading holds them to
+COMPILED_TERMS = ("ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps",
+                  "sampling_ps", "scan", "converge", "fit_mode")
 
 
 #: the stage fields a decision may lock

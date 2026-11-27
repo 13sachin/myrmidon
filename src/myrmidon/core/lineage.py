@@ -623,37 +623,14 @@ def stages_run(ws) -> set[str]:
     return out
 
 
-def supplied_identity(ws, stage: str, path, pin) -> bool:
-    """Whether ``path`` stands for a supplied file's approved ``pin``: its bytes, or those bytes
-    with the splices recorded beside it (``core/artifacts.py::derived_from``) where the copy
-    and its record are what a preparation of ``stage`` under the approved mandate wrote, so a
-    record written by anything else stands for nothing."""
-    from myrmidon.core.artifacts import derived_from, sha256_file
-    from myrmidon.core.evidence import StagePreparation
-    from myrmidon.core.mandate import compute_digest, read_mandate
-
-    source = ws.resolve(pin.path)
-    if not derived_from(path, source, pin.sha256):
-        return False
-    if path.read_bytes() == source.read_bytes():
-        return True
-    mandate = read_mandate(ws)
-    digest = compute_digest(ws, mandate) if mandate is not None else ""
-    record = path.with_name(path.name + ".myrmidon.json")
-    wrote = {(a.path, a.sha256) for ev in stage_preparations(ws, stage)
-             if isinstance(ev.result, StagePreparation) and ev.result.mandate_digest == digest
-             for a in ev.outputs}
-    return all((ws.relpath(p), sha256_file(p)) in wrote for p in (path, record))
-
-
 def _supplied_identity(ws, stage, params: dict) -> list:
     """A compiled seed's submission: every supplied file at its approved bytes or the recorded
     splices a preparation of the stage wrote (``supplied_identity``)."""
+    from myrmidon.core.supplied import supplied_identity
     from myrmidon.core.validation import Precondition
 
     supplied = params.get("inputs", {})
-    keys = {(f.role if f.role != "companion" else f"companion:{f.destination}"): f
-            for f in stage.seed.files}
+    keys = {stage.seed.key(f): f for f in stage.seed.files}
     if all(file.pin is not None and key in supplied
            and supplied_identity(ws, stage.name, ws.resolve(supplied[key]), file.pin)
            for key, file in keys.items()):
@@ -679,9 +656,11 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
     from myrmidon.core.validation import Finding, Precondition
 
     lin = lineage(ws)
-    # the approved system: its files, and the files a stage's seed supplies, by their pins
-    seeded = [f for s in mandate.method.stages for f in (s.seed.files if s.seed else [])
-              if f.pin is not None]
+    # the approved system: its files, and the files of this stage's compiled seed, which is a
+    # system of its own, by their pins
+    held = mandate.method.stage(params.get("stage"))
+    seeded = [f for f in held.seed.files if f.pin is not None] \
+        if held is not None and held.seed is not None and held.seed.compiled else []
     system = {f.sha256 for f in mandate.system.files} | {f.pin.sha256 for f in seeded}
     names = ", ".join([*(f.path for f in mandate.system.files),
                        *(f.pin.path for f in seeded)]) or "none"
