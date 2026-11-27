@@ -1,10 +1,11 @@
 id: blyp_mt
 kind: qm
-elements: [H, C, N, O]
 title: BLYP with Troullier-Martins pseudopotentials, plane waves, an isolated QM cell
-applicability: A closed-shell QM region of light elements (H, C, N, O), a few tens of atoms,
-  computed with plane-wave DFT. An open-shell region needs a multiplicity, a metal or heavier
-  elements a different cutoff and pseudopotentials.
+applicability: A preset for a closed-shell QM region computed with plane-wave BLYP and the
+  Troullier-Martins MT_BLYP family. Its channels are stated for H, C, N and O; any other
+  element takes its file and LMAX from the mandate (pseudopotential_species,
+  pseudopotential_lmax), and its cutoff needs a scan when the file is semicore or hard. An
+  open-shell region needs a multiplicity.
 parameters:
   functional:
     value: GGA_XC_BLYP
@@ -23,29 +24,14 @@ parameters:
     rationale: the explicitly selected classical-side carbon at a C-C cut uses the
       monovalent carbon cap (ZV=1). Its Goedecker header overrides the shared nonlocal
       label in CPMD; the ordinary core carbon keeps its Troullier-Martins potential.
-    source: 5
+    source: 3
     validated_on: No engine proof.
-  qm_cell_padding_nm:
-    value: 0.4
-    rationale: vacuum per side between the QM atoms and the QM cell wall, 7.6 bohr; the
-      isolated-cell Poisson solver needs several bohr, and none at all segfaults the run
-    source: 2
-    validated_on: Not stated; this padding is a harness choice, not a convergence bound.
   cutoff_ry:
     value: 70.0
     rationale: tutorial plane-wave cutoff for Troullier-Martins BLYP; convergence for the
       region in hand requires a scan
-    source: 4
-    validated_on: Tutorial with a 10-atom light-element solute in water; broader validation is not stated.
-  timestep_au:
-    value: 10.0
-    rationale: Born-Oppenheimer dynamics with hydrogens, ~0.24 fs
-    source: 4
-    validated_on: Tutorial with a 10-atom light-element solute in water; broader validation is not stated.
-  poisson_solver:
-    value: TUCKERMAN
-    rationale: isolated-cell electrostatics for the QM region
     source: 2
+    validated_on: Tutorial with a 10-atom light-element solute in water; broader validation is not stated.
 sources:
 - kind: doi
   text: Becke, Phys. Rev. A 38, 3098 (1988) and Lee, Yang, Parr, Phys. Rev. B 37, 785 (1988) —
@@ -54,14 +40,6 @@ sources:
 - kind: doi
   text: Troullier, Martins, Phys. Rev. B 43, 1993 (1991) — norm-conserving pseudopotentials.
   locator: doi:10.1103/PhysRevB.43.1993
-- kind: doi
-  text: Martyna, Tuckerman, J. Chem. Phys. 110, 2810 (1999) — reciprocal-space Poisson solver for
-    isolated systems.
-  locator: doi:10.1063/1.477923
-- kind: doi
-  text: Olsen et al., J. Chem. Theory Comput. 15, 3810 (2019) — MiMiC; Born-Oppenheimer QM/MM
-    dynamics at a 10 a.u. step.
-  locator: doi:10.1021/acs.jctc.9b00093
 - kind: tutorial
   text: MiMiC tutorial input and dynamics examples for a small solvated QM region.
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
@@ -69,4 +47,4 @@ sources:
   text: CPMD pseudopotential reader recognizes GOEDECK per species and overrides the
     Kleinman-Bylander flag; the named carbon cap ATOM header states Z=6 and ZV=1.
   locator: https://gitlab.com/mimic-project/cpmd/-/blob/72922c3/src/recpnew_utils.mod.F90
-version: 4
+version: 5

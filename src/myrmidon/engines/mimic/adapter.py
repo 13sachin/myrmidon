@@ -32,6 +32,7 @@ from myrmidon.engines.mimic import (
 from myrmidon.engines.mimic import (
     collect as collect,
 )
+from myrmidon.engines.mimic.pp_select import MimicSpecies
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     EngineAdapter,
@@ -220,7 +221,7 @@ OBSERVABLE_READERS = {
 }
 
 ADAPTER = EngineAdapter(
-    library_species=system.library_species,
+    species=MimicSpecies(),
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,

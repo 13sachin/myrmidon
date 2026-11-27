@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from myrmidon.core.invariants import Invariant, InvariantResult, evaluate_invariants
 from myrmidon.core.mandate import (
+    QM,
     Deliverable,
     Hamiltonian,
     Mandate,
@@ -44,6 +45,7 @@ from myrmidon.core.mandate import (
 )
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.validation import Finding
+from myrmidon.engines.qm import QMChoices, XCAck
 from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
@@ -204,7 +206,9 @@ class MethodSpec(BaseModel):
     id: str
     title: str
     kind: Literal["mm", "qm", "coupling"]
-    elements: list[str] | None = None
+    #: a QM method holding the numerics every QM part takes (cell, solver, step) beneath a
+    #: preset and the mandate's own choices; it names no functional or potentials
+    base: bool = False
     forcefields: list[str] = Field(default_factory=list)  # force-field directory prefixes
     applicability: str = ""
     parameters: dict[str, MethodValue] = Field(default_factory=dict)
@@ -216,9 +220,9 @@ class MethodSpec(BaseModel):
     sha256: str = Field(default="", exclude=True)
 
     @model_validator(mode="after")
-    def _coverage_and_sources(self) -> MethodSpec:
-        if self.kind == "qm" and not self.elements:
-            raise ValueError(f"{self.id}: a QM method must state its elements")
+    def _sources(self) -> MethodSpec:
+        if self.base and self.kind != "qm":
+            raise ValueError(f"{self.id}: only a QM method is a base")
         for name, value in self.parameters.items():
             if value.source is not None and value.source >= len(self.sources):
                 raise ValueError(f"{self.id}: {name} points at source {value.source} of "
@@ -346,8 +350,18 @@ class Methods(BaseModel):
     mandate's calibration over the method's own, and what has no method here."""
 
     specs: dict[str, MethodSpec] = Field(default_factory=dict)
+    #: a role whose values come from several methods: every one of them, lowest first
+    layers: dict[str, list[MethodSpec]] = Field(default_factory=dict)
     values: dict[str, dict[str, tuple[Any, str]]] = Field(default_factory=dict)
     missing: list[str] = Field(default_factory=list)
+
+    def layered(self) -> list[MethodSpec]:
+        """Every method a value comes from, each once, in role order."""
+        out: dict[str, MethodSpec] = {}
+        for role, spec in self.specs.items():
+            for layer in self.layers.get(role, [spec]):
+                out.setdefault(layer.ref, layer)
+        return list(out.values())
 
     def step_ps(self, regime: str) -> float | None:
         """The integration step in ps of the part that integrates a stage of ``regime``,
@@ -421,11 +435,72 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
                 + "): its constants (step, cutoffs, electrostatics) go in "
                 "~/.config/myrmidon/methods/")
     if ham.qm is not None:
-        take("qm", ham.qm.method, {"cutoff_ry": ham.qm.cutoff_ry})
+        _take_qm(out, ham.qm, known)
     if ham.coupling is not None:
         take("coupling", ham.coupling.scheme, {
             name: getattr(ham.coupling, name) for name in ("multipole_order", "cutoff_bohr")})
     return out
+
+
+#: a mandate's QM field -> the method parameter it states
+_QM_FIELDS = {"functional": "functional", "pseudopotential_family": "pseudopotentials",
+              "pseudopotential_species": "pseudopotential_species",
+              "pseudopotential_lmax": "pseudopotential_lmax",
+              "pseudopotential_loc": "pseudopotential_loc",
+              "pseudopotential_boundaries": "pseudopotential_boundaries",
+              "cutoff_ry": "cutoff_ry"}
+
+
+def _take_qm(out: Methods, qm: QM, known: dict[str, MethodSpec]) -> None:
+    """The QM part's values in three layers: the base numerics, the preset ``qm.method``
+    over them, the mandate's own choices over both; a per-element map merges by element."""
+    bases = sorted(m.id for m in known.values() if m.kind == "qm" and m.base)
+    if len(bases) > 1:
+        out.missing.append(f"several base QM methods ({', '.join(bases)}): keep one")
+        return
+    layers = [known[bases[0]]] if bases else []
+    if qm.method:
+        preset = known.get(qm.method)
+        if preset is None or preset.kind != "qm" or preset.base:
+            out.missing.append(f"no qm method {qm.method!r}; known: " + ", ".join(sorted(
+                k for k, m in known.items() if m.kind == "qm" and not m.base)))
+            return
+        layers.append(preset)
+    values: dict[str, tuple[Any, str]] = {}
+    for spec in layers:
+        values.update({k: (v.value, f"method:{spec.ref}") for k, v in spec.parameters.items()})
+    for field, key in _QM_FIELDS.items():
+        stated = getattr(qm, field)
+        if stated is None or stated == {}:
+            continue
+        origin = f"mandate:hamiltonian.qm.{field}"
+        if isinstance(stated, dict) and isinstance(values.get(key, (None,))[0], dict):
+            under, under_origin = values[key]
+            values[key] = ({**under, **stated}, f"{origin} ({', '.join(sorted(stated))}) "
+                                                f"over {under_origin}")
+        else:
+            values[key] = (stated, origin)
+    if qm.xc_acknowledgements:
+        values["xc_acknowledgements"] = ([a.model_dump() for a in qm.xc_acknowledgements],
+                                         "mandate:hamiltonian.qm.xc_acknowledgements")
+    if layers:
+        out.specs["qm"], out.layers["qm"] = layers[-1], layers
+    out.values["qm"] = values
+
+
+def qm_choices(methods: Methods) -> QMChoices | None:
+    """The QM part's effective choices as the engine resolves its species from them."""
+    if "qm" not in methods.values:
+        return None
+    values = {k: v for k, (v, _) in methods.values["qm"].items()}
+    return QMChoices(
+        functional=values.get("functional"), family=values.get("pseudopotentials"),
+        species=dict(values.get("pseudopotential_species") or {}),
+        lmax=dict(values.get("pseudopotential_lmax") or {}),
+        loc=dict(values.get("pseudopotential_loc") or {}),
+        boundaries=dict(values.get("pseudopotential_boundaries") or {}),
+        cutoff_ry=float(values["cutoff_ry"]) if values.get("cutoff_ry") else None,
+        acknowledgements=tuple(XCAck(**a) for a in values.get("xc_acknowledgements") or []))
 
 
 def timestep_key(template: Template, templates: TemplateStore) -> tuple[str, str] | None:
@@ -592,39 +667,10 @@ def decided_keys(engine: str) -> frozenset[str]:
     return frozenset(out)
 
 
-class LibrarySpecies(BaseModel):
-    """Species available for one method family; None means the library is unknown."""
-
-    elements: set[str] | None
-    path: str | None = None
-    reason: str = ""
-    findings: list[Finding] = Field(default_factory=list)
-
-
 class MethodFit(BaseModel):
     verdict: Literal["compatible", "incompatible", "unknown"]
     elements: list[str] = Field(default_factory=list)
     reason: str
-
-
-def method_fit(method: MethodSpec, elements: Mapping[str, int] | None,
-               library: LibrarySpecies) -> MethodFit:
-    """Known unsupported elements refuse a fit; unavailable evidence stays unknown."""
-    if not elements:
-        return MethodFit(verdict="unknown", reason="The region's elements are unknown.")
-    missing = sorted(set(elements) - set(method.elements or []))
-    if missing:
-        return MethodFit(verdict="incompatible", elements=missing,
-                         reason="The method does not cover these elements.")
-    if library.elements is None:
-        return MethodFit(verdict="unknown", elements=sorted(elements),
-                         reason=library.reason or "The installed species are unknown.")
-    missing = sorted(set(elements) - library.elements)
-    if missing:
-        return MethodFit(verdict="incompatible", elements=missing,
-                         reason="The method's species files are absent from the library.")
-    return MethodFit(verdict="compatible", elements=sorted(elements),
-                     reason="The method covers the region and its species files are present.")
 
 
 class Protocol(BaseModel):
@@ -718,11 +764,11 @@ class MethodCard(BaseModel):
     kind: str
     title: str
     applicability: str
-    elements: list[str] | None = None
+    #: whether the region's potentials resolve, from the engine's species plan
     fit: MethodFit | None = None
     values: dict[str, ValueCard]
     sources: list[Source]
-    library: LibrarySpecies | None = None
+    findings: list[Finding] = Field(default_factory=list)
 
 
 class ProtocolCard(BaseModel):
@@ -742,9 +788,8 @@ class MethodContext(BaseModel):
         for method in self.methods:
             line = method.reference.removeprefix("method:")
             if method.fit:
-                line += f": covers {','.join(method.elements or [])}; {method.fit.verdict}"
-                if method.fit.verdict == "incompatible":
-                    line += " " + ",".join(method.fit.elements)
+                line += f": {method.fit.verdict}" + (
+                    f" for {','.join(method.fit.elements)}" if method.fit.elements else "")
             cutoff = method.values.get("cutoff_ry")
             if cutoff:
                 source = cutoff.source
@@ -792,10 +837,13 @@ def region_elements(manifest: Manifest | None,
     if manifest is None or selections is None:
         return None
     atoms = {atom for selection in selections for atom in selection.atoms()}
-    if not atoms:
-        return None
+    return element_counts(manifest, atoms) if atoms else None
+
+
+def element_counts(manifest: Manifest, ordinals: Iterable[int]) -> dict[str, int] | None:
+    """Each element's count over these atoms, each once; None when one has no element."""
     counts: Counter[str] = Counter()
-    for ordinal in atoms:
+    for ordinal in set(ordinals):
         found = manifest.atom(ordinal)
         if found is None or found[1].element is None:
             return None
@@ -803,23 +851,18 @@ def region_elements(manifest: Manifest | None,
     return dict(counts)
 
 
-def method_context(methods: Iterable[MethodSpec], protocol: Protocol | None = None,
-                   manifest: Manifest | None = None, *,
-                   selections: Iterable[ResolvedSelection] | None = None,
-                   elements: Mapping[str, int] | None = None,
-                   libraries: Mapping[str, LibrarySpecies] | None = None,
+def method_context(methods: Iterable[MethodSpec], protocol: Protocol | None = None, *,
+                   fits: Mapping[str, MethodFit] | None = None,
+                   findings: Mapping[str, list[Finding]] | None = None,
                    choices: Mapping[str, Mapping[str, tuple[Any, str]]] | None = None
                    ) -> MethodContext:
-    """Build cards from loaded knowledge and facts; no tool context or state is written."""
-    elements = elements if elements is not None else region_elements(manifest, selections)
+    """Build cards from loaded knowledge and the engine's species evidence; nothing written."""
     cards = []
     for method in methods:
-        library = (libraries or {}).get(method.id, LibrarySpecies(elements=None))
         cards.append(MethodCard(
             id=method.id, reference=f"method:{method.ref}", kind=method.kind,
-            title=method.title, applicability=method.applicability, elements=method.elements,
-            fit=method_fit(method, elements, library) if method.kind == "qm" else None,
-            library=library if method.kind == "qm" else None,
+            title=method.title, applicability=method.applicability,
+            fit=(fits or {}).get(method.id), findings=(findings or {}).get(method.id, []),
             values={key: ValueCard(value=value.value, rationale=value.rationale,
                                   source=method.sources[value.source]
                                   if value.source is not None else None,

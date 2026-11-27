@@ -17,14 +17,12 @@ from myrmidon.core.mandate import Mandate, read_mandate, record_approval
 from myrmidon.core.tool import REGISTRY
 from myrmidon.knowledge.methods import (
     PS_PER,
-    LibrarySpecies,
     MethodSpec,
     MethodStore,
     ProtocolStore,
     TemplateStore,
     knowledge_exists,
     method_context,
-    method_fit,
     methods_for,
     templates_for,
 )
@@ -123,24 +121,37 @@ def test_spin_multiplicity_defaults_only_when_unstated(stated, expected):
 
 
 def _qm_method(**fields):
-    return {"id": "qm", "title": "test method", "kind": "qm", "elements": ["H", "C"],
+    return {"id": "qm", "title": "test method", "kind": "qm",
             "sources": [{"kind": "in_house", "text": "test", "evidence": ["ev-1"]}], **fields}
 
 
-def test_a_qm_method_states_the_elements_it_covers():
-    from myrmidon.knowledge.methods import MethodSpec
+BLYP_MT = {"functional": "GGA_XC_BLYP", "pseudopotentials": "MT_BLYP",
+           "pseudopotential_lmax": {"H": "S", "C": "P", "N": "P", "O": "P"},
+           "pseudopotential_boundaries": {"C": "C_CAP_BLYP_KOMIN"}, "cutoff_ry": 70.0,
+           "qm_cell_padding_nm": 0.4, "timestep_au": 10.0, "poisson_solver": "TUCKERMAN"}
 
-    assert MethodSpec.model_validate(_qm_method()).elements == ["H", "C"]
 
+# (the mandate's QM part; the values a stage is computed with): a preset fills only what the
+# mandate leaves unset, a per-element entry merges by element, no preset needs none
+@pytest.mark.parametrize("qm,values", [
+    ({"method": "blyp_mt"}, BLYP_MT),
+    ({"method": "blyp_mt", "pseudopotential_species": {"Mg": "Mg_MT_BLYP_SEMI.psp"},
+      "pseudopotential_lmax": {"Mg": "P"}},
+     {**BLYP_MT, "pseudopotential_species": {"Mg": "Mg_MT_BLYP_SEMI.psp"},
+      "pseudopotential_lmax": {"H": "S", "C": "P", "N": "P", "O": "P", "Mg": "P"}}),
+    ({"functional": "GGA_XC_PBE", "pseudopotential_family": "MT_PBE",
+      "pseudopotential_lmax": {"C": "P"}, "cutoff_ry": 90},
+     {"functional": "GGA_XC_PBE", "pseudopotentials": "MT_PBE",
+      "pseudopotential_lmax": {"C": "P"}, "cutoff_ry": 90.0, "qm_cell_padding_nm": 0.4,
+      "timestep_au": 10.0, "poisson_solver": "TUCKERMAN"}),
+])
+def test_a_qm_part_takes_the_preset_only_where_the_mandate_leaves_it_unset(qm, values):
+    from myrmidon.knowledge.methods import methods_for
 
-@pytest.mark.parametrize("elements", [None, []])
-def test_a_qm_method_without_element_coverage_does_not_load(elements):
-    from pydantic import ValidationError
-
-    from myrmidon.knowledge.methods import MethodSpec
-
-    with pytest.raises(ValidationError, match="elements"):
-        MethodSpec.model_validate(_qm_method(elements=elements))
+    mandate = Mandate.model_validate({"question": "q", "system": {"hamiltonian": {"qm": qm}}})
+    methods = methods_for(mandate, MethodStore.builtin())
+    assert not methods.missing
+    assert {k: v for k, (v, _) in methods.values["qm"].items()} == values
 
 
 def test_a_method_value_naming_a_source_out_of_range_fails_to_load():
@@ -156,9 +167,11 @@ def test_every_shipped_method_value_an_engine_key_reads_states_a_source():
     templates = TemplateStore.builtin().all()
     names = {form.from_method for template in templates for form in template.parameters.values()
              if form.from_method and (form.of or template.reads) == "qm"}
-    for method in MethodStore.builtin().all():
-        if method.kind == "qm":
-            assert all(method.parameters[name].source is not None for name in names)
+    qm = [m for m in MethodStore.builtin().all() if m.kind == "qm"]
+    base = {k: v for m in qm if m.base for k, v in m.parameters.items()}
+    for preset in (m for m in qm if not m.base):
+        layered = {**base, **preset.parameters}
+        assert all(layered[name].source is not None for name in names)
 
 
 def test_method_value_preserves_its_stated_validation():
@@ -454,7 +467,7 @@ def test_every_protocol_deliverable_names_a_property_that_is_offered():
 
 @pytest.fixture
 def context_method():
-    return MethodSpec(id="light", title="Light-element method", kind="qm", elements=["H", "C"],
+    return MethodSpec(id="light", title="Light-element method", kind="qm",
                       parameters={"cutoff_ry": {"value": 70, "source": 0}},
                       sources=[{"kind": "in_house", "text": "recorded check",
                                 "evidence": ["ev-1"]}])
@@ -474,18 +487,6 @@ def test_a_value_with_no_validation_stated_is_shown_as_not_stated(context_method
     assert card.methods[0].values["cutoff_ry"].validated_on == "not stated"
 
 
-def test_an_incompatible_element_survives_the_compact_card(context_method):
-    card = method_context([context_method], elements={"Cl": 1})
-    assert card.methods[0].fit.elements == ["Cl"]
-    assert "Cl" in card.compact()
-
-
-def test_a_covered_reference_region_has_a_compact_card(context_method):
-    card = method_context([context_method], elements={"H": 2, "C": 1},
-                          libraries={"light": LibrarySpecies(elements={"H", "C"})})
-    assert len(card.compact()) < 600
-
-
 @pytest.mark.parametrize("reference,expected", [
     ("method:light@v1", True), ("method:light@v2", False),
     ("method:light@v1#cutoff_ry", True), ("method:light@v1#absent", False),
@@ -503,12 +504,11 @@ def test_knowledge_references_name_loaded_versions_and_parameters(
 
 def test_shipped_qm_evidence_is_compact_and_keeps_the_validation_limit():
     method = MethodStore.builtin().get("blyp_mt")
-    card = method_context([method], elements={"C": 2, "H": 6, "O": 1},
-                          libraries={method.id: LibrarySpecies(elements={"H", "C", "N", "O"})})
+    card = method_context([method])
     shown = card.compact()
     assert len(shown) < 600
     assert "broader validation is not stated" in shown
-    assert "cutoff_ry" in shown and "timestep_au" in shown
+    assert "cutoff_ry" in shown
 
 
 def test_region_elements_count_selected_atoms_once_and_preserve_unknowns():
@@ -532,10 +532,8 @@ def test_the_combined_shipped_context_fits_the_compact_budget():
     from myrmidon.knowledge.methods import ProtocolStore
 
     store = MethodStore.builtin()
-    methods = [store.get(name) for name in ("amber", "blyp_mt", "mimic")]
-    card = method_context(methods, ProtocolStore.builtin().get("mimic_qmmm_solvated_solute"),
-                          elements={"C": 2, "H": 6, "O": 1},
-                          libraries={"blyp_mt": LibrarySpecies(elements={"H", "C", "N", "O"})})
+    methods = [store.get(name) for name in ("amber", "qm_isolated_cell", "blyp_mt", "mimic")]
+    card = method_context(methods, ProtocolStore.builtin().get("mimic_qmmm_solvated_solute"))
     assert len(card.compact()) < 600
     for method in methods:
         assert method.id in card.compact()
@@ -560,45 +558,6 @@ def test_approval_exposes_the_protocol_stage_basis():
     protocol = ProtocolStore.builtin().get("mimic_qmmm_solvated_solute")
     approval = "\n".join(method_context([], protocol).approval_lines())
     assert protocol.stage_basis["production"].rationale in approval
-
-
-# Method coverage and installed species determine a three-valued fit.
-
-@pytest.fixture
-def applicability_method():
-    return MethodSpec(id="light", title="light elements", kind="qm", elements=["H", "C", "N"],
-                      sources=[{"text": "test", "kind": "in_house", "evidence": ["ev-1"]}])
-
-
-def test_a_method_covering_every_element_is_compatible(applicability_method):
-    fit = method_fit(applicability_method, {"H": 2, "C": 1},
-                     LibrarySpecies(elements={"H", "C", "N"}))
-    assert fit.verdict == "compatible"
-
-
-def test_an_element_the_method_lacks_is_incompatible_and_named(applicability_method):
-    fit = method_fit(applicability_method, {"C": 1, "Cl": 1}, LibrarySpecies(elements=None))
-    assert (fit.verdict, fit.elements) == ("incompatible", ["Cl"])
-
-
-def test_unknown_elements_give_an_unknown_fit(applicability_method):
-    assert method_fit(applicability_method, None,
-                      LibrarySpecies(elements={"H", "C"})).verdict == "unknown"
-
-
-def test_no_configured_library_gives_an_unknown_fit(applicability_method):
-    assert method_fit(applicability_method, {"H": 2},
-                      LibrarySpecies(elements=None)).verdict == "unknown"
-
-
-def test_a_missing_library_species_is_incompatible_and_named(applicability_method):
-    fit = method_fit(applicability_method, {"H": 2, "N": 1}, LibrarySpecies(elements={"H", "C"}))
-    assert (fit.verdict, fit.elements) == ("incompatible", ["N"])
-
-
-def test_an_empty_region_has_unknown_coverage(applicability_method):
-    assert method_fit(applicability_method, {},
-                      LibrarySpecies(elements={"H", "C"})).verdict == "unknown"
 
 
 # (a compiled seed's decks; the engine that runs it): the main program of a coupled seed

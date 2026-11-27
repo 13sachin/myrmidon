@@ -22,7 +22,7 @@ from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.partner import PartnerEngine
-from myrmidon.engines.qm import QMPartitioner
+from myrmidon.engines.qm import QMPartitioner, QMSpecies
 from myrmidon.engines.reading import Reading
 
 # the roles of a run every tool asks for, by how the engines' collectors record them: the
@@ -397,8 +397,8 @@ class EngineAdapter:
     #: Typed quantum-region partitioning, absent for engines without that capability.
     qm: QMPartitioner | None = None
     partner: PartnerEngine | None = None
-    #: a method family -> installed species, or explicit unavailability
-    library_species: Callable[..., object] | None = None
+    #: a region's potentials resolved from the QM choices against the run's library
+    species: QMSpecies | None = None
     #: (system index or None, partition index, output path) -> the derived stage index
     stage_index: Callable[..., Path] | None = None
     #: (regime, system facts) -> requirements this engine cannot execute without

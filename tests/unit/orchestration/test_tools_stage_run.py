@@ -207,7 +207,7 @@ def test_a_coupled_stage_compiles_on_the_coordinates_its_region_was_selected_on(
 
     held = read_mandate(ws_ctx.workspace)
     table = ws_ctx.workspace.root / "current_pp_info.dat"
-    table.write_text(region_settings(held, held.method.stages[1]).pp_table)
+    table.write_text(region_settings(ws_ctx, held, held.method.stages[1]).pp_table)
     selected = _select_on(ws_ctx, left, pp_info=ws_ctx.workspace.relpath(table))
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert prepared.ok, prepared.summary

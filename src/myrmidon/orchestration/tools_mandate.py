@@ -434,12 +434,12 @@ def _bind(ctx: ToolContext, mandate: mandates.Mandate) -> tuple[list[str], dict 
 
 
 def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, preview=False):
-    """Read the selected atoms and installed species for the shared knowledge card."""
-    from myrmidon.analysis.selection import mandate_manifest, mandate_selection
-    from myrmidon.core.manifest import ResolvedSelection
-    from myrmidon.engines.registry import adapter_with
+    """The knowledge card with the region's potentials resolved by the engine, and that
+    resolution (None without a QM part)."""
+    from myrmidon.analysis.selection import mandate_manifest
     from myrmidon.execution.tools_inputsets import protocol_of
     from myrmidon.knowledge.methods import method_context
+    from myrmidon.orchestration.qm_species import region_species
 
     if preview:
         from myrmidon.engines.facts import system_manifest
@@ -448,22 +448,14 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
         manifest = system_manifest(ctx, files, cached_only=True) if files else None
     else:
         manifest = mandate_manifest(ctx, mandate)
-    names = {selection_key(n): n for s in mandate.method.stages if s.qm_region
-             for n in s.qm_region.components}
-    selections = [mandate_selection(ctx, mandate, names[key], manifest)
-                  for key in sorted(names)] if manifest else []
-    library_reader = adapter_with("library_species")
-    libraries = {}
-    for method in methods.specs.values():
-        family = method.parameters.get("pseudopotentials")
-        if method.kind == "qm" and family and library_reader:
-            libraries[method.id] = library_reader.library_species(family.value)
-    return method_context(methods.specs.values(), protocol_of(ctx, mandate), manifest,
-                          selections=selections if all(isinstance(s, ResolvedSelection)
-                                                       for s in selections) else None,
-                          libraries=libraries,
-                          choices={m.id: methods.values[role]
-                                   for role, m in methods.specs.items()})
+    species = region_species(ctx, mandate, methods, manifest)
+    qm = methods.specs.get("qm")
+    card = method_context(
+        methods.layered(), protocol_of(ctx, mandate),
+        fits={qm.id: species.fit()} if qm and species else None,
+        findings={qm.id: list(species.plan.findings)} if qm and species else None,
+        choices={m.id: methods.values[role] for role, m in methods.specs.items()})
+    return card, species
 
 
 def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
@@ -479,21 +471,15 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
     precheck(ctx, [Precondition(id="MANDATE_METHOD_UNKNOWN", message=message,
                                suggestion="name a loaded method for this role",
                                needs=["hamiltonian"]) for message in methods.missing])
-    card = _method_card(ctx, mandate, methods)
+    card, species = _method_card(ctx, mandate, methods)
     findings = []
-    for method in card.methods:
-        if method.library:
-            findings.extend(method.library.findings)
-        fit = method.fit
-        if fit is None:
-            continue
-        message = f"{method.id}: {fit.reason} " + ", ".join(fit.elements)
-        precheck(ctx, [Precondition(id="QM_ELEMENT_NOT_COVERED", message=message,
-                                   suggestion="choose a method and library covering the region",
-                                   needs=["hamiltonian.qm"])]
-                 if fit.verdict == "incompatible" else [])
+    if species is not None:
+        precheck(ctx, list(species.plan.refusals))
+        findings.extend(species.plan.findings)
+        fit = species.fit()
         if fit.verdict == "unknown":
-            findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN", message=message))
+            findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN",
+                                    message=f"{fit.reason}: " + ", ".join(fit.elements)))
     mandate.system.hamiltonian.evidence = card.approval_lines()
     derived = {p.target: p for p in mandate.decisions.proposed if p.derived}
     mandate.decisions.proposed = [p for p in mandate.decisions.proposed if not p.derived]
@@ -998,7 +984,8 @@ def protocol_preview(ctx: ToolContext, params: ProtocolPreviewParams) -> Observa
             files=[mandates.SystemFile(path=path, kind=kind)
                    for kind, path in system.items() if path]),
         method=mandates.Method(protocol=protocol.ref, stages=protocol.stages))
-    card = _method_card(ctx, proposed, methods_for(proposed, MethodStore.default()), preview=True)
+    card, _ = _method_card(ctx, proposed, methods_for(proposed, MethodStore.default()),
+                           preview=True)
     priced = [s for s in tried if s.core_h]
     unpriced = [s.name for s in tried if s.core_h is None and s.basis.startswith("unpriced")]
     total = round(sum(s.core_h for s in priced), 3)

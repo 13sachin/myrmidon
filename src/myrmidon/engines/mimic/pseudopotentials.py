@@ -154,21 +154,6 @@ def pp_facts(counts: SpeciesCounts, charge: int | None) -> PPFacts:
             "electrons": total - charge if total is not None and charge is not None else None}
 
 
-def pp_table(qm: dict) -> str:
-    """The pseudopotential table prepqm reads (``-pp``: element, file, boundary file, the
-    nonlocal type, LMAX, LOC), from a QM method's pseudopotential family and each element's
-    channels; empty when the method names neither."""
-    family, lmax = qm.get("pseudopotentials"), qm.get("pseudopotential_lmax") or {}
-    if not family or not lmax:
-        return ""
-    boundaries = qm.get("pseudopotential_boundaries") or {}
-    return "".join(f"{el} {el}_{family} {boundaries.get(el, '-')} "
-                   f"KLEINMAN-BYLANDER {channel} -\n"
-                   for el, channel in lmax.items())
-
-
-
-
 def pp_requirements(reading: Reading[SpeciesCounts]) -> list[Precondition]:
     """Generated inputs require readable actual species valences before being accepted."""
     if not reading.unread:

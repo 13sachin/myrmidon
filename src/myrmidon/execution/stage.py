@@ -196,9 +196,9 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
     template_origins = {key: f"template:{layer.ref}"
                         for layer in reversed(extends_chain(template, templates))
                         for key in layer.parameters}
-    method_offsets = {}
-    for role, method in methods.specs.items():
-        method_offsets[role] = len(sources)
+    method_offsets, by_ref = {}, {}
+    for method in methods.layered():
+        method_offsets[method.ref], by_ref[method.ref] = len(sources), method
         sources.extend(method.sources)
     facts = facts or {}
     step, settled = effective_step_ps(mandate, view, template, methods, templates)
@@ -208,7 +208,7 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
             mandate, view, methods, quantities["steps"], templates)):
         quantities["sampling_steps"], origin_of["sampling_steps"] = by_default
     res = Compiled(inputset=template.id, version=template.version, renders=template.renders,
-                   method=", ".join(m.ref for m in methods.specs.values()) or None,
+                   method=", ".join(m.ref for m in methods.layered()) or None,
                    sources=sources)
     try:
         catalog = load(template.engine)
@@ -256,9 +256,10 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
             if found is not None:
                 value, origin = found
                 if origin.startswith("method:"):
-                    spec = methods.specs[role].parameters[form.from_method]
+                    ref = origin.removeprefix("method:")
+                    spec = by_ref[ref].parameters[form.from_method]
                     basis = ValueBasis(rationale=spec.rationale,
-                                       source=method_offsets[role] + spec.source
+                                       source=method_offsets[ref] + spec.source
                                        if spec.source is not None else None,
                                        validated_on=spec.validated_on or "not stated")
                 if form.unit:

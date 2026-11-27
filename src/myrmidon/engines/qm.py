@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Protocol, TypedDict
+from typing import Literal, Protocol, TypedDict
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.mandate import Decision, Mandate, QMBoundary, Stage
@@ -90,6 +91,7 @@ class PreparedPartition:
 class RegionSettings:
     padding_nm: float | None
     pp_table: str
+    species: SpeciesPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -116,3 +118,77 @@ class QMPartitioner(Protocol):
 
     def open_chemistry(self, ws: Workspace, stages: list[Stage], decisions: list[Decision],
                        selected_for: str | None = None) -> RegionQuestions: ...
+
+
+@dataclass(frozen=True)
+class XCAck:
+    """A recorded choice to run one potential file against another functional."""
+
+    functional: str
+    pseudopotential: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class QMChoices:
+    """A QM part's effective choices, preset and mandate merged, in no engine's words."""
+
+    functional: str | None
+    family: str | None
+    species: dict[str, str] = field(default_factory=dict)  # element -> file
+    lmax: dict[str, str] = field(default_factory=dict)  # element -> channel letter
+    loc: dict[str, str] = field(default_factory=dict)
+    boundaries: dict[str, str] = field(default_factory=dict)  # cap element -> file
+    cutoff_ry: float | None = None
+    acknowledgements: tuple[XCAck, ...] = ()
+
+    def elements(self) -> tuple[dict[str, int], dict[str, int]]:
+        """Every element given a file or a channel, and every cap element: the rows a region
+        holds whatever atoms it selects."""
+        return ({el: 0 for el in sorted({*self.species, *self.lmax, *self.loc})},
+                {el: 0 for el in sorted(self.boundaries)})
+
+
+@dataclass(frozen=True)
+class SpeciesRow:
+    """One element's potential as a run names and reads it."""
+
+    element: str
+    role: Literal["core", "boundary"]
+    name: str
+    source: str  # which choice named the file
+    path: str | None = None
+    sha256: str | None = None
+    valence: int | None = None
+    lmax: str | None = None  # what the engine runs it with
+    loc: str | None = None
+
+
+@dataclass(frozen=True)
+class SpeciesPlan:
+    """Every element's potential for a region, what refuses it before any spend, and what is
+    said about it; ``library`` is the directory the files were resolved in."""
+
+    library: str | None
+    rows: tuple[SpeciesRow, ...] = ()
+    refusals: tuple[Finding, ...] = ()
+    findings: tuple[Finding, ...] = ()
+
+    def valence(self, core: Mapping[str, int], caps: Mapping[str, int]) -> int | None:
+        """Sum of each atom's potential valence; None when any atom's is unknown."""
+        by = {(r.role, r.element): r.valence for r in self.rows}
+        total = 0
+        for role, counts in (("core", core), ("boundary", caps)):
+            for element, count in counts.items():
+                valence = by.get((role, element))
+                if valence is None:
+                    return None
+                total += count * valence
+        return total
+
+
+class QMSpecies(Protocol):
+    """Resolve a region's species from the QM choices against the run's library."""
+
+    def resolve_species(self, ctx: ToolContext, choices: QMChoices, core: Mapping[str, int],
+                        caps: Mapping[str, int]) -> SpeciesPlan: ...

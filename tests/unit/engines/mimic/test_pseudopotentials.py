@@ -57,14 +57,3 @@ def test_pp_resolution_uses_one_library_then_actual_local_file_and_refreshes_has
     (chosen / "species").write_bytes(normal + b"\n")
     fresh = pseudopotential_metadata("species", run, environ=env).value
     assert fresh["sha256"] != first["sha256"] and fresh["valence"] == first["valence"]
-
-
-@pytest.mark.parametrize("boundaries,carbon", [({}, "-"), ({"C": "C_CAP_BLYP_KOMIN"},
-                                                         "C_CAP_BLYP_KOMIN")])
-def test_boundary_table_preserves_native_species_forms(boundaries, carbon):
-    from myrmidon.engines.mimic.pseudopotentials import pp_table
-
-    table = pp_table({"pseudopotentials": "MT_BLYP", "pseudopotential_lmax": {"H": "S", "C": "P"},
-                      "pseudopotential_boundaries": boundaries})
-    assert table.splitlines() == ["H H_MT_BLYP - KLEINMAN-BYLANDER S -",
-                                 f"C C_MT_BLYP {carbon} KLEINMAN-BYLANDER P -"]

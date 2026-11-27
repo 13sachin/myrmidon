@@ -48,7 +48,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     region = stage.qm_region
     # each frame is partitioned as the stage's region was: by the call that made it, else as
     # the stage and its method state
-    settings = region_settings(read_mandate(ws), stage)
+    settings = region_settings(ctx, read_mandate(ws), stage)
     padding, table = settings.padding_nm, settings.pp_table
     partner = adapter("gromacs").partner
     if partner is None:

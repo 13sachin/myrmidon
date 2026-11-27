@@ -1,0 +1,32 @@
+id: qm_isolated_cell
+kind: qm
+base: true
+title: The isolated plane-wave QM cell every coupled QM part is computed in
+applicability: The numerics of a plane-wave QM region in an isolated cell inside an MM system,
+  whatever its functional and potentials; a preset or the mandate states those.
+parameters:
+  qm_cell_padding_nm:
+    value: 0.4
+    rationale: vacuum per side between the QM atoms and the QM cell wall, 7.6 bohr; the
+      isolated-cell Poisson solver needs several bohr, and none at all segfaults the run
+    source: 0
+    validated_on: Not stated; this padding is a harness choice, not a convergence bound.
+  timestep_au:
+    value: 10.0
+    rationale: Born-Oppenheimer dynamics with hydrogens, ~0.24 fs
+    source: 1
+    validated_on: Tutorial with a 10-atom light-element solute in water; broader validation is not stated.
+  poisson_solver:
+    value: TUCKERMAN
+    rationale: isolated-cell electrostatics for the QM region
+    source: 0
+sources:
+- kind: doi
+  text: Martyna, Tuckerman, J. Chem. Phys. 110, 2810 (1999) — reciprocal-space Poisson solver for
+    isolated systems.
+  locator: doi:10.1063/1.477923
+- kind: doi
+  text: Olsen et al., J. Chem. Theory Comput. 15, 3810 (2019) — MiMiC; Born-Oppenheimer QM/MM
+    dynamics at a 10 a.u. step.
+  locator: doi:10.1021/acs.jctc.9b00093
+version: 1

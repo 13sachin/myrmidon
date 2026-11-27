@@ -708,7 +708,7 @@ def test_an_element_the_method_lacks_refuses_the_mandate_naming_it(ws_ctx):
     system = planted_system(ws_ctx, manifest, topology=COMPLEX_TOP, structure=COMPLEX_GRO)
     obs = _write((ws_ctx, system), **QMMM_WRITE, decisions_yours=[])
     assert not obs.ok
-    assert obs.error.code == "QM_ELEMENT_NOT_COVERED"
+    assert obs.error.code == "QM_PP_MISSING"
     assert "Cl" in obs.error.message
     assert mandates.read_mandate(ws_ctx.workspace) is None
 
@@ -744,7 +744,7 @@ def test_a_method_taken_from_the_protocol_is_recorded_as_a_proposal_with_referen
         assert any(r.kind == "knowledge" and r.ref.startswith("method:")
                    for r in matching[0].references)
     rendered = mandates.render(_held(study))
-    assert "covers H,C,N,O" in rendered
+    assert "blyp_mt@v5" in rendered
     assert "cutoff 70 Ry" in rendered
     assert "tutorial" in rendered
 
@@ -763,7 +763,7 @@ def test_an_explicit_method_keeps_its_proposed_basis(study):
 def test_protocol_preview_pushes_method_evidence_without_a_system(ws_ctx):
     obs = REGISTRY.call("protocol_preview", ws_ctx, {"protocol": "mimic_qmmm_solvated_solute"})
     assert obs.ok, obs.summary
-    assert "covers H,C,N,O" in obs.method_context
+    assert "blyp_mt@v5" in obs.method_context
     assert "broader validation is not stated" in obs.method_context
     assert mandates.read_mandate(ws_ctx.workspace) is None
 
@@ -865,7 +865,7 @@ def test_an_unchanged_automatic_method_proposal_survives_revision_once(ws_ctx):
 def test_mandate_delivers_identifiable_method_sources_before_approval(study):
     obs = _write(study, **QMMM_WRITE, decisions_yours=[])
     assert obs.ok, obs.summary
-    qm = next(m for m in obs.method_evidence["methods"] if m["kind"] == "qm")
+    qm = next(m for m in obs.method_evidence["methods"] if m["id"] == "blyp_mt")
     assert qm["values"]["cutoff_ry"]["source"]["locator"].startswith("https://")
 
 

@@ -198,24 +198,3 @@ def system_requirements(regime: str, facts: dict) -> list[Finding]:
                  "doc/manual/manual.tex#mimic-box"],
         needs=["structure"],
     )]
-
-
-def library_species(family: str, environ: Mapping[str, str] = os.environ):
-    """Installed species of a family; an unavailable directory is unknown."""
-    from myrmidon.knowledge.methods import LibrarySpecies
-
-    library = pp_library(environ)
-    if library is None:
-        return LibrarySpecies(elements=None, reason="No pseudopotential library is configured.")
-    if not family:
-        return LibrarySpecies(elements=None, path=str(library),
-                              reason="The method states no pseudopotential family.")
-    try:
-        files = {path.name for path in library.iterdir() if path.is_file()}
-    except OSError as exc:
-        reading = Reading(None)
-        reading.skip("pseudopotential library", str(library), str(exc))
-        return LibrarySpecies(elements=None, path=str(library), reason=str(exc),
-                              findings=reading.findings(str(library)))
-    return LibrarySpecies(elements={element for element in ELEMENTS
-                                    if f"{element}_{family}.psp" in files}, path=str(library))

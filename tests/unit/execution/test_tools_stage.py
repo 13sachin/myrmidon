@@ -97,6 +97,20 @@ def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx, 
         True, True, True, "0", (0, 1, stage))
 
 
+def test_a_qm_part_stated_without_a_preset_prepares_its_coupled_stage(ws_ctx):
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
+
+    qm = {"functional": "GGA_XC_BLYP", "pseudopotential_family": "MT_BLYP",
+          "pseudopotential_lmax": {"H": "S", "C": "P", "O": "P"}, "cutoff_ry": 80}
+    coupled_study(ws_ctx, COUPLED, hamiltonian={"mm": "amber", "qm": qm})
+    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production"})
+    assert obs.ok, obs.summary
+    sections = parse_cpmd(ws_ctx.workspace.resolve(obs.files["cpmd_input"]).read_text())
+    assert (keyword_value(sections, "&DFT/FUNCTIONAL"), keyword_value(sections, "&SYSTEM/CUTOFF"),
+            keyword_value(sections, "&CPMD/TIMESTEP")) == ("GGA_XC_BLYP", "80", "10")
+
+
 def test_a_coupled_input_the_harness_wrote_is_no_edit_by_hand(ws_ctx):
     from myrmidon.engines.file_origin import edit_findings
 
@@ -219,7 +233,7 @@ def _method_table(ctx, held):
     from myrmidon.engines.mimic.partition_prepare import region_settings
 
     table = ctx.workspace.root / "current_pp_info.dat"
-    table.write_text(region_settings(held, held.method.stages[0]).pp_table)
+    table.write_text(region_settings(ctx, held, held.method.stages[0]).pp_table)
     return ctx.workspace.relpath(table)
 
 

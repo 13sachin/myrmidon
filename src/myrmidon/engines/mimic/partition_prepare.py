@@ -6,7 +6,6 @@ from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Precondition
 from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
-from myrmidon.engines.mimic.pseudopotentials import pp_table
 from myrmidon.engines.qm import (
     PartitionParameters,
     PartitionPreparation,
@@ -38,7 +37,8 @@ def prepare_partition(ctx: ToolContext,
             if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
     if not made and any(f.kind == "qm_selection" for f in mandate.system.files):
         return None
-    settings = region_settings(mandate, stage)
+    settings = region_settings(ctx, mandate, stage, request.selection)
+    precheck(ctx, list(settings.species.refusals) if settings.species else [])
     padding, table = settings.padding_nm, settings.pp_table
     manual_commands = None
     selection_stage = stage.name
@@ -167,14 +167,27 @@ def _boundary_source_current(ctx: ToolContext, event: ProvenanceEvent,
             == sha256_file(view.record))
 
 
-def region_settings(mandate: Mandate, stage: Stage) -> RegionSettings:
-    """(the padding in nm, prepqm's pseudopotential table) a stage's region is partitioned
-    with: the stage's padding, else its QM method's; the method's pseudopotentials."""
-    from myrmidon.knowledge.methods import MethodStore, methods_for
+def region_settings(ctx: ToolContext, mandate: Mandate, stage: Stage,
+                    selection: QMSelection | None = None) -> RegionSettings:
+    """The padding in nm and prepqm's potential table a stage's region is partitioned with:
+    the stage's padding, else its QM method's; every element the choices name and every
+    element of the selection and its caps, resolved against the run's library. The table does
+    not change with the selection when its elements are all chosen ones."""
+    from myrmidon.engines.mimic.pp_select import MimicSpecies, pp_table
+    from myrmidon.knowledge.methods import MethodStore, element_counts, methods_for, qm_choices
 
-    qm = {name: value for name, (value, _) in methods_for(
-        mandate, MethodStore.default(), None).values.get("qm", {}).items()}
+    methods = methods_for(mandate, MethodStore.default(), None)
+    qm = {name: value for name, (value, _) in methods.values.get("qm", {}).items()}
     region = stage.qm_region
-    return RegionSettings(
-        region.padding_nm if region and region.padding_nm else qm.get("qm_cell_padding_nm"),
-        pp_table(qm))
+    padding = region.padding_nm if region and region.padding_nm else qm.get("qm_cell_padding_nm")
+    choices = qm_choices(methods)
+    if choices is None:
+        return RegionSettings(padding, "")
+    core, caps = choices.elements()
+    if selection is not None and selection.manifest is not None:
+        for counts, atoms in ((core, selection.atoms), (caps, [b.cap for b in
+                                                               selection.boundaries])):
+            for element, n in (element_counts(selection.manifest, atoms) or {}).items():
+                counts[element] = counts.get(element, 0) + n
+    plan = MimicSpecies().resolve_species(ctx, choices, core, caps)
+    return RegionSettings(padding, pp_table(plan), plan)

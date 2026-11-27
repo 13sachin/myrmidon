@@ -112,7 +112,6 @@ def test_a_method_id_returns_its_values_with_sources(ws_ctx):
     obs = REGISTRY.call("inputset_lookup", ws_ctx, {"query": "blyp_mt"})
     assert obs.ok, obs.summary
     card = obs.method_context["methods"][0]
-    assert card["elements"] == ["H", "C", "N", "O"]
     cutoff = card["values"]["cutoff_ry"]
     assert cutoff["value"] == 70
     assert cutoff["source"]["kind"] == "tutorial"

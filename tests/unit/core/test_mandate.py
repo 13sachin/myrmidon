@@ -293,3 +293,13 @@ def test_a_seed_states_one_deck_per_engine_and_a_compiled_one_its_own_system(kin
 
     with nullcontext() if valid else pytest.raises(ValidationError):
         Stage.model_validate({"name": "s", "kind": kind, "seed": {"files": files}, **extra})
+
+
+@pytest.mark.parametrize("schema", [2, 3])
+def test_a_qm_part_named_by_its_preset_is_hashed_as_it_was_approved(schema):
+    """The orthogonal QM fields, unset, leave the digest's input as it was."""
+    mandate = Mandate.model_validate({
+        "question": "q", "schema": schema,
+        "system": {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70}}}})
+    assert mandate.body()["system"]["hamiltonian"]["qm"] == {"method": "blyp_mt",
+                                                             "cutoff_ry": 70.0}
