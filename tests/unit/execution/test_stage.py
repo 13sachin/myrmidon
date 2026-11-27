@@ -615,3 +615,29 @@ def test_an_unpartitioned_region_is_priced_on_its_atoms_in_the_manifest():
     assert price == expected
     assert "to 18 QM atoms" in price.basis
     assert "exponents are unmeasured" in price.basis
+
+
+_RESTART_HEADER = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
+
+
+@pytest.mark.parametrize("stage,overrides,expected", [
+    ("fresh", {"&CPMD/TEMPERATURE": 300}, {"&CPMD/TEMPERATURE": 300}),
+    ("fresh", {"&CPMD/TEMPERATURE RAMP": [300, 400, .1]},
+     {"&CPMD/TEMPERATURE RAMP": "300 400 0.1"}),
+    ("fresh", {"&CPMD/TEMPERATURE": 300, "&CPMD/TEMPERATURE ELECTRONS": 1000},
+     {"&CPMD/TEMPERATURE": 300, "&CPMD/TEMPERATURE ELECTRONS": 1000}),
+    ("prod", {"&cpmd/restart  coordinates velocities  wavefunction": False},
+     {_RESTART_HEADER: False}),
+    ("prod", {_RESTART_HEADER: False, "&CPMD/RESTART COORDINATES": True},
+     {_RESTART_HEADER: False, "&CPMD/RESTART COORDINATES": True}),
+])
+def test_explicit_override_preserves_its_complete_header(stage, overrides, expected):
+    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+        "method": {"stages": [_qmmm_stage(name="fresh", ensemble="NVE"),
+                               _qmmm_stage(name="prod", ensemble="NVE")]}})
+    compiled = _compiled(mandate, stage, {}, overrides, engine="cpmd")
+    held = {key: value for key, value in compiled.values.items()
+            if "TEMPERATURE" in key or "RESTART" in key}
+    assert held == expected
+    assert {key: compiled.origin[key] for key in held} == dict.fromkeys(expected, "user")
+    assert all(compiled.evidence[key].source is None for key in held)

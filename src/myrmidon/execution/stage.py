@@ -48,11 +48,11 @@ from myrmidon.core.mandate import (
 )
 from myrmidon.core.manifest import ResolvedSelection, selection_key
 from myrmidon.core.validation import Finding
+from myrmidon.engines.registry import adapter
 from myrmidon.execution.pace import Pace, Price, price_stage
 from myrmidon.knowledge.catalog import SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import (
     Resolution,
-    _identity,
     _per_coupling_group,
     engine_key,
     engine_number,
@@ -304,11 +304,12 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         # the step a choice settled is the one written, in the unit the template writes
         key, unit = timestep_key(template, templates)
         place(key, step / PS_PER[unit], settled)
-    # an override by the spelling the template writes its key in: one key, one line
-    spelled = {_identity(catalog, k): k for k in [*params, *res.values]}
+    # Match the complete written key: modifiers can select independent engine settings.
+    key_form = adapter(template.engine).key_form or str
+    spelled = {key_form(k): k for k in [*params, *res.values]}
     for given, value in (overrides or {}).items():
         value = engine_value(value)
-        key = spelled.get(_identity(catalog, given), given)
+        key = spelled.setdefault(key_form(given), given)
         was = res.values.get(key)
         if key not in res.values:
             res.additions.append(key)
