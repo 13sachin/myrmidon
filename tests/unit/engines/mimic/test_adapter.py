@@ -49,7 +49,7 @@ def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
 def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path, pp_potentials):
     """A stage rendered from a partition (its CPMD input, the record the partition wrote
     beside it, as qm_region writes them) states the region's cut bonds."""
-    from myrmidon.engines.mimic.region_chemistry import region_chemistry
+    from myrmidon.engines.mimic.partition_record import region_chemistry
 
     for header in pp_potentials.iterdir():
         if header.name != "README.md":

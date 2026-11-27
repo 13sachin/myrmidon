@@ -1,29 +1,47 @@
-"""Coupled executable commands and staged run inputs."""
+"""A coupled stage as a job: its executable commands and staged run inputs, a frame scan's
+one job over its frames, and the preconditions that stop its submission."""
 
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.tool import ToolContext
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.file_origin import rewrite_for_run
+from myrmidon.engines.mimic.batch import (
+    RUN_INPUT,
+    RUN_TPR,
+    frames_in,
+    frames_to_run,
+    is_scan,
+    point_name,
+)
 from myrmidon.engines.mimic.cpmd_input import (
     parse_cpmd,
     render_cpmd,
 )
-from myrmidon.engines.mimic.input_validation import coupled_geometry
+from myrmidon.engines.mimic.input_validation import coupled_findings, coupled_geometry
 from myrmidon.engines.mimic.launch import (
     align_mimic_paths,
     stage_geometry,
     stage_restart,
 )
-from myrmidon.engines.mimic.pace import _continuing
-from myrmidon.engines.mimic.pp_runtime import checked_launch, retain_dependencies
+from myrmidon.engines.mimic.pace import _continuing, _last_log_facts, _steps_left
+from myrmidon.engines.mimic.pp_runtime import (
+    check_dependencies,
+    checked_assignment,
+    checked_launch,
+    retain_dependencies,
+)
 from myrmidon.engines.mimic.supplied import coupled_seed, supplied_files
 from myrmidon.engines.partner import PartnerCommandRequest, PartnerEngine
-from myrmidon.engines.registry import StageJob, adapter
+from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, StageJob, ViewFailed, adapter
 from myrmidon.execution.backend import CoupledCmd, JobSpec
+from myrmidon.knowledge.methods import spin_multiplicity
 
 
 def _reads_geometry(run_input: Path, run_dir: Path) -> Path:
@@ -39,9 +57,6 @@ def _reads_geometry(run_input: Path, run_dir: Path) -> Path:
 def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request) -> StageJob:
     """A coupled stage as a job: CPMD and GROMACS started together in a directory of their own,
     never reused, since CPMD's output names are fixed and a second run would erase the first."""
-    from myrmidon.engines.mimic.batch import is_scan
-    from myrmidon.engines.mimic.batch_job import scan_job
-
     if coupled_seed(stage):
         return _supplied_job(ctx, stage, inputs, layout, request)
     if is_scan(stage):
@@ -94,7 +109,6 @@ def _supplied_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout,
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.supplied import supplied_identity
     from myrmidon.core.tool import Refused
-    from myrmidon.core.validation import Precondition
     from myrmidon.engines.file_origin import copy_supplied, sidecar_path
 
     root = ctx.workspace.root
@@ -143,3 +157,227 @@ def partner_command(ctx: ToolContext, run_input: Path, prefix: str, ranks: int) 
     command = partner_engine().command(ctx, PartnerCommandRequest(run_input, prefix))
     return CoupledCmd(argv=list(command.argv), mpi_ranks=ranks,
                       stdout=command.stdout, stderr=command.stderr)
+
+
+# Coupled frame-scan job construction with checked external dependencies.
+def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
+    """The frames this run computes, as one job: the prelude prepares a directory per frame
+    with the partition the stage's region was made with, and CPMD and GROMACS run in each."""
+    import MDAnalysis as mda
+
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.tool import precheck
+    from myrmidon.engines.mimic.partition_prepare import region_settings
+    from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
+    from myrmidon.engines.mimic.qm_region import mimicpy_bin
+    from myrmidon.engines.mimic.view import system_view
+
+    ws = ctx.workspace
+    try:  # made at mandate_write for the system the stage runs on, so reused here
+        view = system_view(ctx, {"topology": inputs["topology"],
+                                 "structure": inputs["structure"]})
+    except ViewFailed as exc:  # No data lost: its cause is the refusal's message
+        precheck(ctx, [Precondition(
+            id=HARNESS_CONVERSION_FAILED, message=f"the frames cannot be partitioned: {exc}",
+            suggestion="Myrmidon could not derive the form of the system MiMiC reads: a "
+            "harness limitation to report with its cause, not a file to repair")])
+    frames, findings = frames_to_run(ctx, stage, getattr(request, "frames", []))
+    made = [ev for ev in ws.ledger.events()
+            if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
+    selection = next((ev for ev in reversed(made) if ev.params.get("stage") == stage.name),
+                     made[-1] if made else None)
+    run_dir = ws.run_dir(ws.stage(stage.name), f"{stage.name}_frames")
+    checked = checked_launch(ctx, inputs["cpmd_input"], run_dir)
+    n_mm = len(mda.Universe(str(inputs["structure"])).atoms)
+    assignment = checked_assignment(inputs["cpmd_input"], checked, n_mm)
+    gmx = ctx.engines.get("gromacs")
+    region = stage.qm_region
+    # each frame is partitioned as the stage's region was: by the call that made it, else as
+    # the stage and its method state
+    settings = region_settings(ctx, read_mandate(ws), stage)
+    padding, table = settings.padding_nm, settings.pp_table
+    partner = adapter("gromacs").partner
+    if partner is None:
+        precheck(ctx, [Precondition(id="MM_PARTNER_UNAVAILABLE",
+            message="The MM adapter has no coupled command capability", needs=["engine"],
+            suggestion="configure an MM engine with coupled partner support")])
+    command = partner.command(ctx, PartnerCommandRequest(
+        run_input=Path(RUN_TPR), prefix=stage.name))
+    pp_info = (ws.resolve(selection.params["pp_info"])
+               if selection and selection.params.get("pp_info") else None)
+    if selection is None and table:
+        pp_info = run_dir / "pp_info.dat"
+        pp_info.write_text(table)
+    driver = {
+        "run_dir": str(run_dir), "frames": frames, "mimicpy": mimicpy_bin(ctx),
+        "gmx": command.argv[0], "data_dir": gmx.data_dir if gmx else None,
+        "structure": str(inputs["structure"]), "trajectory": str(inputs["trajectory"]),
+        "view": {"source": str(view.source), "topology": str(view.topology),
+                 "record": str(view.record), "changed": list(view.changed)},
+        "mdp": str(inputs["mdp"]),
+        "method_input": str(inputs["cpmd_input"]),
+        "pseudopotentials": checked.counts["species"],
+        "atom_pseudopotentials": assignment, "mm_atoms": n_mm,
+        "pseudopotential_library": str(checked.lookup.library),
+        "pseudopotential_dependency_check": "pre-submit external files; runtime mutation possible",
+        "selections": (inputs["qm_selection"].read_text().split("\n")
+                       if "qm_selection" in inputs else []),
+        "padding_nm": selection.params.get("padding_nm") if selection else padding,
+        "pp_info": str(pp_info) if pp_info else None,
+        "atomtypes_map": selection.params.get("atomtypes_map", {}) if selection else {},
+        "qm_group": selection.params.get("qm_group", "QMatoms") if selection else "QMatoms",
+        "quit_cmd": ctx.config.mimicpy_quit_cmd,
+        "charge": region.charge, "multiplicity": spin_multiplicity(region.multiplicity),
+        **_caller_keywords(ctx, inputs["cpmd_input"])}
+    driver["selections"] = [c for c in driver["selections"] if c.strip()]
+    params_file = run_dir / "frames_params.json"
+    params_file.write_text(json.dumps(driver, indent=1) + "\n")
+    threads = {"OMP_NUM_THREADS": str(layout.cpus_per_task)}
+    spec = JobSpec(
+        argv=[ctx.engines["cpmd"].path, RUN_INPUT, str(checked.lookup.library)],
+        cwd=run_dir, stdout="cpmd.out",
+        stderr="cpmd.err", mpi_ranks=layout.ntasks, env=threads,
+        prelude=[sys.executable, "-m", "myrmidon.engines.mimic.batch", str(params_file)],
+        points=[point_name(f) for f in frames], point_reads=[RUN_INPUT, RUN_TPR],
+        receipt_inputs=[str(params_file), *(str(inputs[k]) for k in (
+            "cpmd_input", "mdp", "trajectory", "topology", "qm_selection") if k in inputs)],
+        resources=request.resources(),
+        coupled=[CoupledCmd(
+            argv=list(command.argv),
+            mpi_ranks=layout.partner_ntasks, stdout=f"{stage.name}.stdout",
+            stderr=f"{stage.name}.stderr")])
+    return StageJob(
+        spec=spec, kind="mimic_scan", label=f"stage:{stage.name}:{len(frames)} frames",
+        artifacts=[ArtifactRef.from_path(params_file, "provenance", root=ws.root)],
+        meta={"deffnm": stage.name, "frames": frames,
+              "pseudopotential_library": str(checked.lookup.library),
+              "findings": [f.model_dump(mode="json") for f in findings]},
+        summary=f"{len(frames)} frame(s) of {inputs['trajectory'].name}, each partitioned by "
+        f"prepqm and run coupled, in {ws.relpath(run_dir)}")
+
+
+def _caller_keywords(ctx, method_input: Path) -> dict:
+    """The keywords the stage input's caller set (its sidecar's ``user`` origins), which each
+    frame keeps over what its own prepqm writes; an unread record stops the scan, since its
+    frames would not be the stage input it compiled."""
+    from myrmidon.core.tool import precheck
+    from myrmidon.engines.file_origin import read_sidecar
+    from myrmidon.engines.mimic.cpmd_input import caller_keywords
+
+    reading = read_sidecar(method_input.parent, method_input.name)
+    if reading.unread:
+        precheck(ctx, [Precondition(id="SCAN_INPUT_RECORD_UNREAD",
+            message=f"the provenance of {method_input.name} cannot be read, so the keys its "
+            "caller set cannot be carried to each frame", suggestion="stage_prepare the stage "
+            "again"), *reading.findings(str(method_input))])
+    record = reading.value or {}
+    user, lsd = caller_keywords(record.get("values") or {}, record.get("origin") or {})
+    return {"user_keywords": sorted(user), "lsd": lsd}
+
+
+# Preconditions for submitting coupled stages.
+def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min: int,
+                 extend_ps: float | None = None, continuing: bool = False) -> list[Finding]:
+    """What stops a coupled stage's run: the gate on its input, its compiled MM half, and the
+    state it restarts from. A continuation's RESTART line is added when its job is built."""
+    if coupled_seed(stage):
+        return _supplied_findings(ctx, stage, inputs)
+    if is_scan(stage):
+        found = _scan_findings(ctx, stage, inputs)
+        if "cpmd_input" in inputs and inputs["cpmd_input"].is_file():
+            found.extend(check_dependencies(ctx, inputs["cpmd_input"]).findings)
+        return found
+    missing = [k for k in ("cpmd_input", "tpr") if k not in inputs]
+    if missing:
+        return [Precondition(
+            id="STAGE_NOT_PREPARED",
+            message=f"stage {stage.name} has no {' and no '.join(missing)}",
+            suggestion=f"stage_prepare stage={stage.name}")]
+
+    def rel(kind: str) -> str | None:
+        return ctx.workspace.relpath(inputs[kind]) if kind in inputs else None
+
+    runtime = (check_dependencies(ctx, inputs["cpmd_input"])
+               if inputs["cpmd_input"].is_file() else None)
+    found, _ = coupled_findings(ctx, rel("cpmd_input"), rel("tpr"), rel("restart"),
+                                rel("geometry"), pp_lookup=runtime.lookup if runtime else None)
+    if runtime is not None:
+        found.extend(runtime.findings)
+    if continuing:
+        found = [f for f in found if f.id != "CPMD_RESTART_FILE_UNUSED"]
+        if not extend_ps and not _steps_left(ctx, stage, parse_cpmd(
+                inputs["cpmd_input"].read_text()), _last_log_facts(ctx, stage)):
+            found.append(Precondition(
+                id="STAGE_NOTHING_TO_CONTINUE",
+                message=f"stage {stage.name}'s last run reached every step it was asked",
+                suggestion="extend_ps, to take the stage further"))
+    sections = parse_cpmd(inputs["cpmd_input"].read_text())
+    restarts = any(line.strip().upper().startswith("RESTART")
+                   for line in sections.get("CPMD", []))
+    if "geometry" in inputs and not restarts and not continuing:
+        found.append(Precondition(
+            id="STAGE_SNAPSHOT_UNREAD",
+            message=f"stage {stage.name}'s input has no RESTART line, so CPMD would start from "
+            f"the coordinates it states and never read {inputs['geometry'].name}",
+            suggestion="qm_region on the snapshot's structure, then stage_prepare with it as "
+            "structure: a fresh stage starts from that"))
+    return found
+
+
+def _supplied_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Finding]:
+    """A coupled compiled seed's submission: every supplied deck its approved bytes or its
+    preparation's recorded splices, both engines here, and a tpr compiled for MiMiC."""
+    from myrmidon.core.supplied import supplied_identity
+
+    expected, found, _ = supplied_files(ctx, stage)
+    pins = {stage.seed.key(file): file.pin for file in stage.seed.files if file.pin}
+    if set(inputs) != set(expected) or any(
+            not supplied_identity(ctx.workspace, stage.name, path, pins[key])
+            for key, path in inputs.items() if key in pins):
+        found.append(Precondition(id="SEED_INPUT_IDENTITY",
+            suggestion=f"stage_prepare stage={stage.name}; submit without input overrides",
+            message="submitted files are not the approved seed or its recorded splices"))
+    for name in ("cpmd", "gromacs"):
+        engine = ctx.engines.get(name)
+        if engine is None or not engine.available:
+            found.append(Precondition(id="SEED_ENGINE_UNAVAILABLE",
+                suggestion="doctor lists missing engines; configure the required binary "
+                           "before retrying",
+                message=f"a coupled compiled seed requires available {name}"))
+    if not found:
+
+        facts = partner_engine().facts(ctx, inputs["tpr"])
+        found.extend(facts.findings(str(inputs["tpr"])))
+        if facts.value.integrator != "mimic":
+            found.append(Precondition(id="SEED_PARTNER_INTEGRATOR",
+                suggestion="supply a TPR compiled for MiMiC, then revise and approve the seed",
+                message="the supplied TPR must identify the MiMiC integrator for the "
+                        "coupled process to communicate; read "
+                        + repr(facts.value.integrator)))
+    return found
+
+
+def _scan_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Finding]:
+    """Frame availability and requested indices before a scan is booked."""
+    absent = [k for k in ("cpmd_input", "mdp", "trajectory", "topology", "qm_selection")
+              if k not in inputs]
+    if absent:
+        return [Precondition(
+            id="STAGE_NO_FRAMES" if "trajectory" in absent else "STAGE_NOT_PREPARED",
+            message=f"stage {stage.name} computes single points over frames, and has no "
+            + ", ".join(absent),
+            suggestion=f"stage_prepare stage={stage.name}, and name the trajectory the "
+            "frames are in (inputs {trajectory: <path>}) unless a stage it starts from "
+            "wrote one")]
+    reading = (frames_in(inputs["structure"], inputs["trajectory"])
+               if "structure" in inputs else Reading(None))
+    total = reading.value
+    findings = reading.findings(ctx.workspace.relpath(inputs["trajectory"]))
+    past = [f for f in stage.scan.values if total is not None and not 0 <= int(f) < total]
+    return ([Precondition(
+        id="STAGE_FRAMES_OUT_OF_RANGE",
+        message=f"frame index out of range {past}: the trajectory has {total} frames",
+        suggestion="the frames are the stage's scan, as the mandate states it: give "
+        "the trajectory that holds them, or revise the scan (mandate_write with "
+        "revise=true and the reason)", needs=["inputs"])
+    ] if past else []) + findings

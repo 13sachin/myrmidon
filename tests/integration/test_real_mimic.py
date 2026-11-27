@@ -254,8 +254,8 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     from myrmidon.core.manifest import SelectionDefinition, manifest_location, read_manifest
     from myrmidon.engines.gromacs.index import ndx_groups
     from myrmidon.engines.mimic.batch import prepare
+    from myrmidon.engines.mimic.cpmd_deck import value_line
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-    from myrmidon.engines.mimic.cpmd_values import value_line
     from myrmidon.engines.mimic.reader import AU_TIME_PS, join_trajectories
     from myrmidon.engines.mimic.system import qm_elements
     from myrmidon.engines.mimic.view import system_view

@@ -33,8 +33,8 @@ def layout_facts(inputs: Mapping, _stage=None) -> Reading[dict]:
     from myrmidon.engines.mimic.system import system_facts
 
     if coupled_seed(_stage):  # a supplied cell is not reconstructed
+        from myrmidon.engines.mimic.cpmd_deck import keyword_value
         from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-        from myrmidon.engines.mimic.cpmd_values import keyword_value
 
         mm = classical({"tpr": inputs.get("tpr")})
         reading = Reading(dict(mm.value), list(mm.unread))

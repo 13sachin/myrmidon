@@ -20,8 +20,8 @@ from tests.conftest import (
 from myrmidon.core import mandate as mandates
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
+from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-from myrmidon.engines.mimic.cpmd_values import value_line
 
 
 @pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
@@ -81,8 +81,8 @@ COUPLED = [
 @pytest.mark.parametrize("stage", [s["name"] for s in COUPLED])
 def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx, stage):
     """A complete run input and its compiled MM half; the charge and spin are the stage's."""
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     coupled_study(ws_ctx, COUPLED)
     obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage})
@@ -98,8 +98,8 @@ def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx, 
 
 
 def test_a_qm_part_stated_without_a_preset_prepares_its_coupled_stage(ws_ctx):
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     qm = {"functional": "GGA_XC_BLYP",
           "pseudopotential_species": {"H": "H_MT_BLYP", "C": "C_MT_BLYP", "O": "O_MT_BLYP"},
@@ -563,8 +563,7 @@ BEYOND_TEMPLATE = {
 
 
 def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
-    from myrmidon.engines.mimic.cpmd_deck import atoms_species
-    from myrmidon.engines.mimic.cpmd_values import keyword_value
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
 
     coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 50, "qm_region": {
@@ -607,8 +606,7 @@ OPTIMISATION = """&CPMD
 
 
 def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
-    from myrmidon.engines.mimic.cpmd_deck import atoms_species, section_blocks
-    from myrmidon.engines.mimic.cpmd_values import keyword_value
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value, section_blocks
 
     ws = ws_ctx.workspace
     (ws.root / "optimise.inp").write_text(OPTIMISATION)

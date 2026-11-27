@@ -8,11 +8,11 @@ from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import require_input, resolve_in_ws
+from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import (
     cpmd_findings,
     parse_cpmd,
 )
-from myrmidon.engines.mimic.cpmd_values import value_line
 from myrmidon.engines.mimic.launch import (
     GEOMETRY_NAME,
 )
@@ -255,8 +255,7 @@ def deck_findings(sections: dict[str, list[str]], run_dir: Path | None, library:
     """Each &ATOMS species of a deck checked as a plan's row is: an LMAX CPMD reads a channel
     from, within the file's columns, and, under the XC driver, its XC against the deck's own
     FUNCTIONAL."""
-    from myrmidon.engines.mimic.cpmd_deck import atoms_species
-    from myrmidon.engines.mimic.cpmd_values import has_keyword, keyword_value
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, has_keyword, keyword_value
 
     functional = keyword_value(sections, "&DFT/FUNCTIONAL")
     driver = has_keyword(sections, "DFT", "XC_DRIVER")

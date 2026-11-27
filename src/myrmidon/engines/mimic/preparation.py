@@ -109,7 +109,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     divides. An input with no RESTART line starts fresh and reads neither."""
     from myrmidon.core.lineage import stage_left, stage_parameters, stage_run, system_file
     from myrmidon.engines.mimic.batch import frames_in, is_scan
-    from myrmidon.engines.mimic.cpmd_values import has_keyword
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword
 
     if coupled_seed(stage):  # transported as approved: nothing beside it is read
         return _supplied_inputs(ctx, stage, prepared)

@@ -24,8 +24,8 @@ def native_atom_order(sections: dict, identity: dict):
     """
     import math
 
+    from myrmidon.engines.mimic.cpmd_deck import value_line
     from myrmidon.engines.mimic.cpmd_input import qm_geometry
-    from myrmidon.engines.mimic.cpmd_values import value_line
     from myrmidon.engines.reading import Reading
 
     geometry = qm_geometry(sections, exact=True)
@@ -52,7 +52,7 @@ def native_atom_order(sections: dict, identity: dict):
         if len(identity["types"]) != count or len(identity["particles"]) != count:
             raise ValueError("compiled atom identity is incomplete")
         mimic = [line.strip() for line in sections.get("MIMIC", []) if line.strip()]
-        from myrmidon.engines.mimic.atom_mapping import qm_atom_order
+        from myrmidon.engines.mimic.cpmd_deck import qm_atom_order
 
         if sum(line.upper() == "BOX" for line in mimic) != 1:
             raise ValueError("source needs one unambiguous BOX")

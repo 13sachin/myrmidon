@@ -18,8 +18,8 @@ from myrmidon.analysis.tools_measure import MeasureParams
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.stage_run import StageRun
+from myrmidon.engines.mimic.collect import diagnose_log
 from myrmidon.engines.mimic.reader import AU_TIME_PS
-from myrmidon.engines.mimic.run_reader import diagnose_log
 
 EXCERPT = Path(__file__).parents[3] / "fixtures" / "mimic_stage" / "coupled_excerpt"
 #: the ions' time step the excerpt's log states, 10 a.u., in ps

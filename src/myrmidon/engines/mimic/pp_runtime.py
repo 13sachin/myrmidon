@@ -186,7 +186,7 @@ def frame_dependencies(sections: dict[str, list[str]], directory: Path,
 def species_assignment(sections: dict[str, list[str]], counts: SpeciesCounts,
                        n_mm: int) -> Reading[dict[str, str]]:
     """Associate each global MM identity with its actual ATOMS potential species."""
-    from myrmidon.engines.mimic.atom_mapping import qm_atom_order
+    from myrmidon.engines.mimic.cpmd_deck import qm_atom_order
 
     species = [row["name"] for row in counts["species"] for _ in range(row["count"])]
     order = qm_atom_order(sections, len(species), n_mm)

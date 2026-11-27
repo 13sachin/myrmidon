@@ -2,10 +2,15 @@
 
 import pytest
 
-from myrmidon.engines.mimic.cpmd_compose import apply_method, set_spin
-from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_identity
-from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
-from myrmidon.engines.mimic.cpmd_values import deck_values, keyword_value, sections_from_values
+from myrmidon.engines.mimic.cpmd_deck import (
+    atoms_species,
+    deck_values,
+    keyword_identity,
+    keyword_value,
+    qm_atom_order,
+    sections_from_values,
+)
+from myrmidon.engines.mimic.cpmd_input import apply_method, parse_cpmd, render_cpmd, set_spin
 
 VDW = "VDW PARAMETERS\nALL DFT-D2"
 NOSE = "2\n300. 3000. 1 10\n300. 3000. 11 20"
@@ -109,3 +114,18 @@ def test_an_explicit_lsd_survives_a_singlet(multiplicity, lsd, written):
     sections = set_spin(parse_cpmd(SYSTEM), 0, multiplicity, lsd=lsd)
     assert (keyword_value(sections, "&CPMD/LSD"),
             keyword_value(sections, "&SYSTEM/MULTIPLICITY")) == written
+
+
+@pytest.mark.parametrize("rows,unread", [
+    (["2 9 1 2", "2 4 1 1"], False),
+    (["2 9 1 1", "2 4 1 1"], True),
+    (["2 9 1 2", "2 9 1 1"], True),
+    (["2 11 1 2", "2 4 1 1"], True),
+    (["3 9 1 2", "2 4 1 1"], True),
+    (["2 9 1 2"], True),
+    (["2 9 1 2", "2 4 1 1", "2 5 1 3"], True),
+])
+def test_overlaps_target_ids_are_a_complete_bijection(rows, unread):
+    result = qm_atom_order({"MIMIC": ["PATHS", "1", "run", "OVERLAPS", "2", *rows]}, 2, 10)
+    assert bool(result.unread) is unread
+    assert result.value == ([] if unread else [4, 9])

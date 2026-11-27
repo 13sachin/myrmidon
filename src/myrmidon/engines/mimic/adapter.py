@@ -8,7 +8,6 @@ from pathlib import Path
 
 from myrmidon.engines.mimic import (
     batch,
-    cpmd_compose,
     cpmd_deck,
     cpmd_input,
     diagnostics,
@@ -20,9 +19,6 @@ from myrmidon.engines.mimic import (
     partition_record,
     preparation,
     reader,
-    region_chemistry,
-    run_reader,
-    run_validation,
     simulated,
     supplied,
     system,
@@ -32,8 +28,8 @@ from myrmidon.engines.mimic import (
 from myrmidon.engines.mimic import (
     collect as collect,
 )
+from myrmidon.engines.mimic.pace import MimicQM
 from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH
-from myrmidon.engines.mimic.qm_cost import MimicQM
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     EngineAdapter,
@@ -127,10 +123,10 @@ def _stage_text(request: StageRender) -> StageText:
     if system_input is None or region is None:
         return StageText(stated)
     charge, multiplicity = region.charge, spin_multiplicity(region.multiplicity)
-    user, lsd = cpmd_compose.caller_keywords(request.values, request.origin)
-    sections = cpmd_compose.apply_method(cpmd_input.parse_cpmd(system_input.read_text()),
+    user, lsd = cpmd_input.caller_keywords(request.values, request.origin)
+    sections = cpmd_input.apply_method(cpmd_input.parse_cpmd(system_input.read_text()),
                                          cpmd_input.parse_cpmd(stated), user=user)
-    sections = cpmd_compose.set_spin(sections, charge, multiplicity, lsd=lsd)
+    sections = cpmd_input.set_spin(sections, charge, multiplicity, lsd=lsd)
     bound = _boundary_atoms(system_input)
     region = partition_record.region_facts(system_input)
     pp = pseudopotential_species(sections, system_input.parent,
@@ -141,7 +137,7 @@ def _stage_text(request: StageRender) -> StageText:
     findings = bound.findings(str(system_input.with_name(
         system_input.name + ".myrmidon.json"))) + region.findings(str(system_input)) \
         + pp.findings(str(system_input)) + pp_requirements(pp) \
-        + region_chemistry.region_findings(electrons, multiplicity)
+        + partition_record.region_findings(electrons, multiplicity)
     findings += _seed_species(request.stage, request.system.get("seed"))
     text = cpmd_input.render_cpmd(sections)
     held = {" ".join(k.upper().split()) for k in request.values}
@@ -253,10 +249,10 @@ ADAPTER = EngineAdapter(
     resolve_layout=layout.resolve_layout,
     layout_facts=layout.layout_facts,
     stage_inputs=preparation.stage_inputs,
-    job_findings=run_validation.job_findings,
+    job_findings=job.job_findings,
     size_walltime=pace.size_walltime,
     build_job=job.build_job,
-    diagnose=run_reader.diagnose_log,
+    diagnose=collect.diagnose_log,
     cut_snapshots=trajectory.cut_snapshots,
     snapshot_files=("qm_trajectory",),
     snapshot_inputs=("cpmd_input", "tpr"),
@@ -273,5 +269,5 @@ ADAPTER = EngineAdapter(
     prepare_findings=preparation.prepare_findings,
     splicer=supplied.SPLICER,
     input_findings=_input_findings,
-    checks=(*cpmd_input.CHECKS, *region_chemistry.CHECKS, XC_MISMATCH),
+    checks=(*cpmd_input.CHECKS, *partition_record.CHECKS, XC_MISMATCH),
 )

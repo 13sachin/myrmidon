@@ -75,8 +75,8 @@ class _CPMDSplicer:
 def splice(content: bytes, overrides: Mapping[str, object]) -> SpliceResult:
     """The caller's keys set in a supplied CPMD input as byte splices, and what the catalog
     knows of each key (``knowledge/catalog.py::Catalog.reads``)."""
+    from myrmidon.engines.mimic.cpmd_deck import override_splices
     from myrmidon.engines.mimic.cpmd_input import KEY_CHECKS
-    from myrmidon.engines.mimic.cpmd_splice import override_splices
     from myrmidon.knowledge.catalog import catalog_findings, load
 
     if not overrides:

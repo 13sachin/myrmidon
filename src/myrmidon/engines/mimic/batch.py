@@ -46,8 +46,7 @@ def prepare(p: dict) -> list[dict]:
     """Each frame's directory, ready for the coupled launch; one entry per frame."""
     import MDAnalysis as mda
 
-    from myrmidon.engines.mimic.cpmd_compose import apply_method, set_spin
-    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
+    from myrmidon.engines.mimic.cpmd_input import apply_method, parse_cpmd, render_cpmd, set_spin
     from myrmidon.engines.mimic.pp_runtime import frame_dependencies
     from myrmidon.engines.mimic.qm_region import prepqm_argv
     from myrmidon.engines.mimic.view import MimicView

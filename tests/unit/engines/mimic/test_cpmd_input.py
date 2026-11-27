@@ -2,13 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.mimic.cpmd_compose import apply_method, set_spin
+from myrmidon.engines.mimic.cpmd_deck import keyword_value, set_keyword, value_line
 from myrmidon.engines.mimic.cpmd_input import (
+    apply_method,
     parse_cpmd,
     qm_geometry,
     render_cpmd,
+    set_spin,
 )
-from myrmidon.engines.mimic.cpmd_values import keyword_value, set_keyword, value_line
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 SECTIONS = {"CPMD": [" TEMPERATURE RAMP", "  500. 300. 30.", " MAXSTEP", "  1000"]}

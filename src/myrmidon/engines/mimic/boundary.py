@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from myrmidon.core.manifest import Manifest
 from myrmidon.core.validation import Precondition
-from myrmidon.engines.mimic.atom_mapping import qm_atom_order
+from myrmidon.engines.mimic.cpmd_deck import qm_atom_order
 from myrmidon.engines.mimic.pp_library import SpeciesCounts
 from myrmidon.engines.partner import TopologyGraph
 from myrmidon.engines.qm import PartitionRequest, ResolvedBoundary

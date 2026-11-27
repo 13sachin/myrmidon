@@ -322,7 +322,7 @@ def test_a_coupled_snapshot_is_what_the_next_stage_reads(ws_ctx, named):
     """Recorded geometry passes lineage and is staged with GEOFILE; unrelated bytes refuse."""
     from tests.conftest import coupled_study
 
-    from myrmidon.engines.mimic.cpmd_values import has_keyword
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword
 
     coupled_study(ws_ctx, [_qmmm("a"), _qmmm("b")])
     _ran(ws_ctx, "a")
@@ -442,8 +442,8 @@ def test_an_extension_without_continuing_is_refused(ws_ctx, nvt_ran_once):
 def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
     """A coupled stage continues a run's restart, unless the run it starts from left none."""
     from myrmidon.core.lineage import stage_run as collected
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     coupled_study(ws_ctx, [
         {"name": "em", "kind": "minimize", "steps": 100},
@@ -805,7 +805,7 @@ def test_a_compiled_seeds_run_resource_and_transform_contract(supplied_study, op
 @pytest.mark.parametrize("overrides, cutoff", [({}, "70"), ({"&SYSTEM/CUTOFF": "90."}, "90.")],
                          ids=["as_supplied", "spliced"])
 def test_a_spliced_compiled_seed_is_submitted_as_approved(supplied_study, overrides, cutoff):
-    from myrmidon.engines.mimic.cpmd_values import keyword_value
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
 
     REGISTRY.call("stage_prepare", supplied_study, {"stage": "supplied", "overrides": overrides})
     run = REGISTRY.call("stage_run", supplied_study,
