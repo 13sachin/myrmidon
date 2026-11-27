@@ -88,12 +88,7 @@ def test_nonprefix_native_snapshots_and_reset_counter_continuation(
     mimic = [line.strip() for line in sections["MIMIC"]]
     native_box = np.array(list(map(float, mimic[mimic.index("BOX") + 1].split())))
     assert np.allclose(np.diag(box), native_box * 0.0529177210859, atol=5e-6)
-    # Dump decoding below is deliberately specific to this fixture: ACT twice, SOL twice.
-    templates = re.split(r"^\s*moltype \(\d+\):\s*$", dump.stdout, flags=re.M)[1:]
-    types = [list(map(int, re.findall(r"atom\[\s*\d+\]=\{type=\s*(\d+),", t)))
-             for t in templates]
-    assert list(map(len, types)) == [10, 3]
-    numeric_types = types[0] * 2 + types[1] * 2
+    numeric_types = _fixture_types(dump.stdout)
     (ws.root / "native-types.dump").write_text(dump.stdout)
     evidence = []
     for continuation in (False, True):
@@ -183,3 +178,31 @@ def _qm_order(sections):
     assert count == 10 and {row[1] for row in overlaps} == set(range(11, 21))
     assert {row[3] for row in overlaps} == set(range(1, 11))
     return [row[1] - 1 for row in sorted(overlaps, key=lambda row: row[3])]
+
+
+def _fixture_types(dump):
+    """Expand this fixture's actual compiled blocks, including a separate QM moltype."""
+    parts = re.split(r"^\s*moltype \((\d+)\):\s*$", dump, flags=re.M)
+    definitions = {}
+    for index in range(1, len(parts), 2):
+        type_id, text = int(parts[index]), parts[index + 1]
+        assert type_id not in definitions
+        rows = re.findall(r"atom\[\s*(\d+)\]=\{type=\s*(\d+),", text)
+        assert [int(row[0]) for row in rows] == list(range(len(rows)))
+        name = re.search(r'name="([^"]+)"', text).group(1)
+        definitions[type_id] = (name, [int(row[1]) for row in rows])
+    parts = re.split(r"^\s*molblock \((\d+)\):\s*$", dump, flags=re.M)
+    numeric_types, layout = [], []
+    assert (len(parts) - 1) // 2 == int(re.search(r"#molblock\s*=\s*(\d+)", dump).group(1))
+    for index in range(1, len(parts), 2):
+        assert int(parts[index]) == (index - 1) // 2
+        text = parts[index + 1]
+        type_id, name = re.search(r'moltype\s*=\s*(\d+)\s+"([^"]+)"', text).groups()
+        count = int(re.search(r"#molecules\s*=\s*(\d+)", text).group(1))
+        defined_name, types = definitions[int(type_id)]
+        assert defined_name == name
+        layout.append((name, count, len(types)))
+        numeric_types.extend(types * count)
+    assert layout == [("ACT", 1, 10), ("ACT", 1, 10), ("SOL", 2, 3)]
+    assert len(numeric_types) == 26
+    return numeric_types
