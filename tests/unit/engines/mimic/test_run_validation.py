@@ -25,7 +25,9 @@ def test_native_unvalidated_science_is_runnable(ws_ctx, science):
 
     text = b"&MIMIC\nPATHS\n1\n/old\n&END\n&CPMD\n" + science + b"\n&END\n"
     stage = _native_stage(ws_ctx, text)
-    obs = prepare_native(ws_ctx, None, stage)
+    from myrmidon.engines.registry import NativePreparation
+
+    obs = prepare_native(ws_ctx, NativePreparation(None, stage))
     assert obs.ok
     files = {native_key(file): ws_ctx.workspace.resolve(obs.files[native_key(file)])
              for file in stage.native.files}

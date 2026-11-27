@@ -33,7 +33,6 @@ def command_findings(params: PartitionRequest) -> list[Finding]:
     )]
 
 
-
 def renumbered_findings(params: PartitionRequest, view: SystemView) -> list[Finding]:
     """Refuse a raw command that names residues by number when the view prepqm reads numbered
     them anew: prepqm would select the view's residue of that number, not the deposit's. The
@@ -48,6 +47,7 @@ def renumbered_findings(params: PartitionRequest, view: SystemView) -> list[Find
         message=renumbered_message(params.topology, raw),
         suggestion="components with deposit labels ({of: protein, residues: ['A:SER195']}), "
         "or selections by 'id'", needs=["components", "selections"])]
+
 
 def mimicpy_error(stdout: str, stderr: str, otherwise: str) -> str:
     """What a MiMiCPy command that stopped names as the cause: the Python error it raised,

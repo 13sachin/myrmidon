@@ -113,6 +113,8 @@ declare_identity("restart", "geometry")
 
 
 _BOHR_PER_ANGSTROM = 1.8897259886
+
+
 def _coordinates(lines: list[str], source: str | None) -> Reading[list[tuple[float, ...]]]:
     """Read each pseudopotential's declared coordinate rows without guessing missing atoms."""
     reading = Reading([])

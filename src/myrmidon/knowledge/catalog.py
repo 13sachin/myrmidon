@@ -334,6 +334,11 @@ class Catalog(BaseModel):
         entry = self.parse(key)
         return f"{entry.section}/{entry.name}" if entry is not None else key
 
+    def indexes(self, section: str) -> bool:
+        """Whether the catalog holds keywords of a CPMD section."""
+        self.keyword(section, "")
+        return bool(self._sections and self._sections.get(section.upper().lstrip("&")))
+
     def keyword(self, section: str, line: str) -> EngineKey | None:
         """The CPMD keyword a line of `section` sets, matched the way CPMD's parser
         matches: every word of the keyword (or of one of its spellings) is on the line,

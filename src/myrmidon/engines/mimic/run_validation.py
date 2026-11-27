@@ -10,7 +10,7 @@ from myrmidon.engines.mimic.cpmd_input import (
     parse_cpmd,
 )
 from myrmidon.engines.mimic.input_validation import coupled_findings
-from myrmidon.engines.mimic.native import native_bundle
+from myrmidon.engines.mimic.native import native_bundle, native_key
 from myrmidon.engines.mimic.pace import _last_log_facts, _steps_left
 from myrmidon.engines.mimic.pp_runtime import check_dependencies
 from myrmidon.engines.reading import Reading
@@ -71,8 +71,9 @@ def _native_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[F
     from myrmidon.core.artifacts import derived_from
 
     expected, found, _ = native_bundle(ctx, stage)
+    pins = {native_key(file): file.pin.sha256 for file in stage.native.files if file.pin}
     if set(inputs) != set(expected) or any(
-            not derived_from(path, expected[key])
+            not derived_from(path, expected[key], pins.get(key, ""))
             for key, path in inputs.items() if key in expected):
         found.append(Precondition(id="NATIVE_INPUT_IDENTITY",
             suggestion=f"stage_prepare stage={stage.name}; submit without input overrides",

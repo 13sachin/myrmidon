@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ArtifactRef, Splice
 from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.mimic.cpmd_input import (
     parse_cpmd,
 )
+from myrmidon.engines.registry import NativePreparation
 
 
 def native_key(file) -> str:
@@ -74,7 +75,7 @@ def native_bundle(ctx, stage) -> tuple[dict[str, Path], list[Finding], dict]:
     return files, findings, coverage
 
 
-def _override_splices(content: bytes, overrides: dict) -> tuple[list[dict], list[Finding]]:
+def _override_splices(content: bytes, overrides: dict) -> tuple[list[Splice], list[Finding]]:
     """The splices that set the caller's keys in the supplied CPMD input, and what the
     catalog knows of each key (``knowledge/catalog.py::Catalog.reads``); a key with no single
     place in the input is a stop naming why."""
@@ -97,13 +98,15 @@ def _override_splices(content: bytes, overrides: dict) -> tuple[list[dict], list
                                      "and runs without it")
 
 
-def prepare_native(ctx, mandate, stage, overrides: dict | None = None) -> Observation:
+def prepare_native(ctx, request: NativePreparation) -> Observation:
     """Record exclusive copies of an approved native inventory without generating input: the
-    supplied CPMD input with the caller's ``overrides`` set in it as recorded byte splices,
+    supplied CPMD input with the caller's overrides set in it as recorded byte splices,
     every other byte as approved."""
     import tempfile
 
     from myrmidon.engines.file_origin import copy_native, sidecar_path
+
+    stage, overrides = request.stage, dict(request.overrides)
 
     files, findings, coverage = native_bundle(ctx, stage)
     splices, said = ([], []) if findings else _override_splices(
@@ -124,7 +127,7 @@ def prepare_native(ctx, mandate, stage, overrides: dict | None = None) -> Observ
         artifacts.extend([ArtifactRef.from_path(target, key, root=ctx.workspace.root),
                           ArtifactRef.from_path(sidecar_path(target.parent, target.name),
                                                 "provenance", root=ctx.workspace.root)])
-    set_keys = [key for splice in splices for key in splice["keys"]]
+    set_keys = [key for splice in splices for key in splice.keys]
     return Observation(ok=True, summary=f"Native inventory prepared for {stage.name}"
                        + (f" with {len(set_keys)} key(s) of yours set in its CPMD input"
                           if set_keys else "") + "; scientific interpretation is unverified",

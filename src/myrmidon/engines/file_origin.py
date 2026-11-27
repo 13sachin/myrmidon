@@ -17,6 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core.artifacts import Splice, apply_splices
 from myrmidon.core.sourcing import ParameterSource, parameter_source
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
@@ -159,7 +160,7 @@ def rewrite_for_run(source: Path, target: Path, text: str, by: str = "harness") 
 
 
 def copy_native(source: Path, target: Path, expected: str, *, edit: dict | None = None,
-                splices: list[dict] | None = None) -> Path:
+                splices: list[Splice] | None = None) -> Path:
     """Copy approved user bytes, recording any explicit execution-only byte replacement and
     the caller's own keys as byte splices (``core/artifacts.py::apply_splices``).
 
@@ -168,8 +169,6 @@ def copy_native(source: Path, target: Path, expected: str, *, edit: dict | None 
     copy replays from the approved bytes (``core/artifacts.py::derived_from``).
     """
     from hashlib import sha256
-
-    from myrmidon.core.artifacts import apply_splices
 
     if edit is not None and splices:
         raise ValueError("an execution edit is made on a prepared copy, never with splices")
@@ -188,7 +187,8 @@ def copy_native(source: Path, target: Path, expected: str, *, edit: dict | None 
         stream.write(content)
     record = {"written_by": "native_input", "origin": "user", "source": str(source),
               "source_sha256": expected, "sha256": sha256(content).hexdigest(),
-              "execution_edit": edit, **({"splices": splices} if splices else {})}
+              "execution_edit": edit,
+              **({"splices": [s.record() for s in splices]} if splices else {})}
     with sidecar_path(target.parent, target.name).open("x") as stream:
         json.dump(record, stream, indent=1)
     return target

@@ -21,6 +21,7 @@ from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.inputs import resolve_in_ws, system_file
 from myrmidon.engines.registry import (
+    NativePreparation,
     adapter,
     adapter_with,
     adapters,
@@ -143,7 +144,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         if engine.prepare_native is None:
             return _refused(f"{engine.name} has no native preparation transport",
                             "NATIVE_TRANSPORT_UNAVAILABLE", [])
-        obs = engine.prepare_native(ctx, mandate, stage, params.overrides)
+        obs = engine.prepare_native(ctx, NativePreparation(mandate, stage, params.overrides))
         if obs.ok:
             obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
         return obs

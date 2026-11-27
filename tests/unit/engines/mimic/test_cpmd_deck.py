@@ -54,7 +54,10 @@ SYSTEM = """&CPMD
     ("&ATOMS/CONSTRAINTS", CONSTRAINTS, CONSTRAINTS),
     ("&SYSTEM/CUTOFF", "90.", "90."),
     ("&DFT/FUNCTIONAL BLYP", True, "True"),
-], ids=["vdw_block", "multi_line", "atoms_sub_block", "one_line", "alone"])
+    ("&SYSTEM/SYMMETRY", "ORTHORHOMBIC", "ORTHORHOMBIC"),
+    ("&ATOMS/DUMMY ATOMS", "1\nTYPE1 0. 0. 0.", "1\nTYPE1 0. 0. 0."),
+], ids=["vdw_block", "multi_line", "atoms_sub_block", "one_line", "alone", "word_value",
+        "word_led_rows"])
 def test_a_value_of_any_shape_is_written_and_read_back_as_stated(key, value, read):
     text = render_cpmd(sections_from_values({key: value}))
     sections = parse_cpmd(text)

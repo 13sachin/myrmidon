@@ -32,3 +32,5 @@ config.local.toml
 
 # SLURM logs never belong in the checkout root (submit from a workspace / script_run instead)
 /*.log
+*_offsets.npz
+*_offsets.lock

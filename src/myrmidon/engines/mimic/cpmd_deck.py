@@ -61,10 +61,35 @@ def _end_of(lines: list[str], start: int, opener: str) -> int | None:
     return None
 
 
+#: the keywords whose value line the manual allows to be a word (doc/manual/manual.tex:5420,
+#: SYMMETRY by its number or its name): such a line under one is its value
+WORD_VALUED = frozenset({"SYSTEM/SYMMETRY"})
+
+
+def _opens(section: str, line: str, last: Block | None, catalog: Catalog) -> bool:
+    """Whether a line opens a keyword. A line the catalog reads as a keyword of the section
+    does; in a section the catalog indexes, a capitalised line it does not read is a row of
+    numbers led by a word (``TYPE1 0. 0. 0.``) or the value of a ``WORD_VALUED`` keyword just
+    above it (``SYMMETRY`` then ``ORTHORHOMBIC``), and otherwise a keyword the catalog lacks;
+    in a section it does not index, any capitalised line opens one."""
+    if not KEYWORD_LINE.match(line):
+        return False
+    if catalog.keyword(section, line) is not None:
+        return True
+    if not catalog.indexes(section):
+        return True
+    follows = (last is not None and last.keyword and not last.closed and len(last.lines) == 1
+               and keyword_identity(section, last.lines[0], catalog) in WORD_VALUED)
+    numbers = any(re.match(r"^[-+]?\d*\.?\d", word) for word in line.split()[1:])
+    return not (follows or numbers) or key_form(line).startswith("END ")
+
+
 def blocks(section: str, lines: list[str], catalog: Catalog | None = None) -> list[Block]:
     """A section's lines as keyword blocks, in order. A keyword the catalog marks a block, or
     one a later line of the section closes with ``END`` and its words, holds every line to
-    that END line; any other keyword holds the lines that do not open a keyword."""
+    that END line; any other keyword holds the lines that do not open a keyword
+    (``_opens``)."""
+    catalog = _catalog(catalog)
     out: list[Block] = []
     i = 0
     while i < len(lines):
@@ -73,7 +98,7 @@ def blocks(section: str, lines: list[str], catalog: Catalog | None = None) -> li
             out.append(Block("", (line,)))
             i += 1
             continue
-        if not KEYWORD_LINE.match(line):
+        if not _opens(section, line, out[-1] if out else None, catalog):
             if out and out[-1].keyword and not out[-1].closed:
                 out[-1] = Block(out[-1].keyword, (*out[-1].lines, line))
             elif out and not out[-1].keyword:
@@ -82,7 +107,7 @@ def blocks(section: str, lines: list[str], catalog: Catalog | None = None) -> li
                 out.append(Block("", (line,)))
             i += 1
             continue
-        entry = catalog.keyword(section, line) if catalog is not None else None
+        entry = catalog.keyword(section, line)
         opener = key_form(entry.name if entry is not None and entry.block else line)
         end = _end_of(lines, i, opener)
         if end is not None:

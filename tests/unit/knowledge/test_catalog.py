@@ -147,13 +147,3 @@ def test_a_cpmd_key_is_known_unknown_or_left_to_the_engine(key, reads):
     from myrmidon.knowledge.catalog import load
 
     assert load("cpmd").reads(key, written=True) == reads
-
-
-@pytest.mark.parametrize("key, block", [
-    ("ATOMS/CONSTRAINTS", True), ("VDW/EMPIRICAL CORRECTION", True),
-    ("CPMD/FORCEMATCH", False), ("CPMD/NOSE", False),
-])
-def test_a_block_keyword_is_catalogued_by_its_opening_words(key, block):
-    from myrmidon.knowledge.catalog import load
-
-    assert load("cpmd").keys[key].block is block

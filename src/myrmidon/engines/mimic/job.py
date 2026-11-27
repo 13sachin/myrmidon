@@ -48,11 +48,19 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         root = ctx.workspace.root
         run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
         staged, artifacts = {}, []
-        from myrmidon.core.artifacts import sha256_file
+        from myrmidon.core.artifacts import derived_from, sha256_file
 
+        sources, _, _ = native_bundle(ctx, stage)
         for file in stage.native.files:  # each the approved bytes or their recorded splices
             key = native_key(file)
             target = run_dir / file.destination
+            if not derived_from(inputs[key], sources[key], file.pin.sha256):
+                from myrmidon.core.tool import Refused
+                from myrmidon.core.validation import Precondition
+
+                raise Refused([Precondition(id="NATIVE_INPUT_IDENTITY",
+                    message=f"{file.destination} is neither the approved bytes nor their "
+                    "recorded splices", suggestion=f"stage_prepare stage={stage.name}")])
             if file.role == "cpmd_input":
                 target, _ = align_mimic_paths(inputs[key], run_dir, native=True,
                     target=target, expected_sha256=sha256_file(inputs[key]))

@@ -617,6 +617,8 @@ def test_native_adapter_without_template():
     ("&CPMD/TIMESTEPS IONS", False),
 ])
 def test_a_template_states_any_key_its_engine_may_read(key, loads):
+    from contextlib import nullcontext
+
     from pydantic import ValidationError
 
     from myrmidon.knowledge.methods import Template
@@ -624,9 +626,5 @@ def test_a_template_states_any_key_its_engine_may_read(key, loads):
     data = {"id": "site.probe", "title": "probe", "engine": "cpmd", "renders": "cpmd_inp",
             "parameters": {key: {"value": True}},
             "sources": [{"kind": "in_house", "text": "probe", "evidence": ["test"]}]}
-    try:
+    with nullcontext() if loads else pytest.raises(ValidationError):
         Template.model_validate(data)
-        loaded = True
-    except ValidationError:
-        loaded = False
-    assert loaded is loads

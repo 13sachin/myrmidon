@@ -16,9 +16,11 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
+from myrmidon.core.mandate import Mandate, Stage
 from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.observation import Observation
 from myrmidon.core.stage_run import declare_role
+from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.partner import PartnerEngine
 from myrmidon.engines.qm import QMPartitioner
@@ -219,7 +221,6 @@ def view_changes(topology: Path) -> tuple[str, ...]:
     return tuple(held.get("changed") or ())
 
 
-
 #: a selection word that names residues by a topology's residue column: MDAnalysis's
 #: ``resid`` and ``resnum``, MiMiCPy's ``resid``
 _RESIDUE_NUMBER_WORDS = re.compile(r"\b(resid|resnum)\b", re.IGNORECASE)
@@ -240,6 +241,17 @@ def renumbered_message(topology: str, raw: list[str]) -> str:
             f"numbers in {', '.join(repr(s) for s in raw)} are not the deposit's: name the "
             "residue by its deposit label (A:SER195), a subsystem or a pair, which the "
             "manifest resolves to the same atoms on every engine, or the atoms by id")
+
+
+@dataclass(frozen=True)
+class NativePreparation:
+    """A supplied inventory's stage to prepare, under its mandate, and the engine keys the
+    caller sets in it (``&SECTION/KEYWORD -> value``)."""
+
+    mandate: Mandate | None
+    stage: Stage
+    overrides: Mapping[str, object] = field(default_factory=dict)
+
 
 @dataclass(frozen=True)
 class EngineAdapter:
@@ -394,8 +406,9 @@ class EngineAdapter:
     write_restraints: Callable[..., tuple] | None = None
     #: (ctx, mandate, stage, the structure it starts from) -> what stops the stage's render
     prepare_findings: Callable[..., list] | None = None
-    #: Record supplied native files without rendering or invoking a compiler.
-    prepare_native: Callable[..., Observation] | None = None
+    #: Record supplied native files without rendering or invoking a compiler, the caller's
+    #: keys set in them as recorded splices.
+    prepare_native: Callable[[ToolContext, NativePreparation], Observation] | None = None
     #: (ctx, ligand_parametrize's parameters) -> a small molecule as this engine reads it: its
     #: coordinates, molecule file, topology and heavy-atom restraints
     parametrize_ligand: Callable[..., object] | None = None

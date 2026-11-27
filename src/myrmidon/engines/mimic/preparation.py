@@ -116,7 +116,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
             key = native_key(file)
             path = ctx.workspace.resolve(prepared[key]) if key in prepared else None
             if (file.pin is None or path is None or key not in sources
-                    or not derived_from(path, sources[key])):
+                    or not derived_from(path, sources[key], file.pin.sha256)):
                 findings.append(Precondition(id="NATIVE_PREPARATION_CHANGED",
                     suggestion=f"stage_prepare stage={stage.name}",
                     message=f"{file.destination} has no unchanged prepared copy; "

@@ -4,7 +4,11 @@ each splice is recorded so the result can be replayed from the approved bytes.""
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
+from myrmidon.core.artifacts import Splice
 from myrmidon.engines.mimic.cpmd_deck import (
+    Block,
     blocks,
     key_form,
     keyword_identity,
@@ -16,42 +20,66 @@ from myrmidon.knowledge.catalog import Catalog
 EXECUTION_KEYS = frozenset({"MIMIC/PATHS"})
 
 
-def _sections(lines: list[str]) -> dict[str, list[tuple[int, int]]]:
-    """Each section's (first line after its head, its &END line) by name, in file order."""
-    found: dict[str, list[tuple[int, int]]] = {}
+@dataclass(frozen=True)
+class _Section:
+    """A section of the supplied text: its body's first line and its &END line."""
+
+    start: int
+    end: int
+
+
+@dataclass
+class _Change:
+    """The lines replacing ``lines[start:stop]``, and the keys that set them."""
+
+    stop: int
+    new: list[str] = field(default_factory=list)
+    keys: list[str] = field(default_factory=list)
+
+
+def _sections(lines: list[str]) -> dict[str, list[_Section]]:
+    """Each section by name, in file order; raises ValueError for one with no &END."""
+    found: dict[str, list[_Section]] = {}
     current, start = None, 0
     for i, line in enumerate(lines):
         word = line.strip().upper()
         if word.startswith("&END"):
             if current is not None:
-                found.setdefault(current, []).append((start, i))
+                found.setdefault(current, []).append(_Section(start, i))
             current = None
-        elif word.startswith("&") and current is None:
-            current, start = word[1:].split()[0] if word[1:].split() else "", i + 1
+        elif word.startswith("&"):
+            if current is not None:
+                raise ValueError(f"&{current} has no &END before &{word[1:]}")
+            current, start = (word[1:].split() or [""])[0], i + 1
+    if current is not None:
+        raise ValueError(f"&{current} has no &END")
     return found
 
 
-def _offset(lines: list[str], i: int) -> int:
-    return sum(len(line.encode("utf-8", "surrogateescape")) for line in lines[:i])
+def _bytes(lines: list[str]) -> bytes:
+    return "".join(lines).encode("utf-8", "surrogateescape")
 
 
-def _encoded(lines: list[str]) -> str:
-    return "".join(lines)
+def _ending(lines: list[str], at: int) -> str:
+    """The line ending of the line before ``at`` (the file's first line's at its start)."""
+    near = lines[max(at - 1, 0)] if lines else "\n"
+    return "\r\n" if near.endswith("\r\n") else "\n"
 
 
 def override_splices(content: bytes, overrides: dict[str, object],
-                     catalog: Catalog | None = None) -> list[dict]:
+                     catalog: Catalog | None = None) -> list[Splice]:
     """The splices that set ``overrides`` (``&SECTION/KEYWORD -> value``, as an input set
     states them) in a supplied input: the keyword block of the same identity replaced (its
     keyword line kept when spelled the same), removed for None or False, added before its
-    section's &END, or a section of its own at the end. Raises ValueError for a key with no
-    single place to go: a repeated section or keyword, a key the job's execution owns."""
-    text = content.decode("utf-8", "surrogateescape")
-    lines = text.splitlines(keepends=True)
-    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    section's &END, or a section of its own at the end; a removal of what the input does not
+    state changes nothing. Raises ValueError for a key with no single place to go: a repeated
+    section or keyword, two keys of one keyword, a section with no &END, a key the job's
+    execution owns."""
+    lines = content.decode("utf-8", "surrogateescape").splitlines(keepends=True)
     sections = _sections(lines)
-    changes: dict[int, tuple[int, list[str], list[str]]] = {}  # start -> (stop, new, keys)
-    added: dict[str, list[str]] = {}
+    changes: dict[int, _Change] = {}
+    added: dict[str, _Change] = {}
+    named: set[str] = set()
     for key, value in overrides.items():
         if not key.startswith("&") or "/" not in key:
             raise ValueError(f"{key!r} is no CPMD key: write &SECTION/KEYWORD")
@@ -60,45 +88,67 @@ def override_splices(content: bytes, overrides: dict[str, object],
         name = keyword_identity(section, keyword, catalog)
         if name.split(" ")[0] in EXECUTION_KEYS:
             raise ValueError(f"{key}: the job's execution writes it")
+        if name in named:
+            raise ValueError(f"{key}: another key of the call sets the same keyword")
+        named.add(name)
+        removed = value is None or value is False
+        written = [] if removed else keyword_lines(section, keyword, value, catalog)
         spans = sections.get(section, [])
         if len(spans) > 1:
             raise ValueError(f"{key}: the input holds &{section} more than once")
-        written = [] if value is None or value is False else keyword_lines(
-            section, keyword, value, catalog)
         if not spans:
-            added.setdefault(section, []).extend(written)
+            if not removed:
+                change = added.setdefault(section, _Change(0))
+                change.new += written
+                change.keys.append(key)
             continue
-        start, end = spans[0]
-        body = [line.rstrip("\r\n") for line in lines[start:end]]
-        at, hits = start, []
-        for block in blocks(section, body, catalog):
-            if block.keyword and keyword_identity(section, block.lines[0], catalog) == name:
-                hits.append((at, at + len(block.lines), block))
-            at += len(block.lines)
-        if len(hits) > 1:
-            raise ValueError(f"{key}: &{section} states {name} more than once")
-        if not hits:
-            stop, held, keys = changes.get(end, (end, [], []))
-            changes[end] = (stop, held + written, keys + [key])
+        hit = _hit(lines, spans[0], section, name, key, catalog)
+        if hit is None:
+            if not removed:
+                change = changes.setdefault(spans[0].end, _Change(spans[0].end))
+                change.new += written
+                change.keys.append(key)
             continue
-        first, stop, block = hits[0]
-        if first in changes:
-            raise ValueError(f"{key}: another key of the call sets the same keyword")
-        changes[first] = (stop, _in_place(block, written, keyword), [key])
-    out = []
-    for start, (stop, new, keys) in sorted(changes.items()):
-        out.append(_splice(lines, start, stop, new, newline, keys))
+        first, stop, block = hit
+        changes[first] = _Change(stop, _in_place(block, written, keyword), [key])
+    out = [Splice(_offset(lines, start), _bytes(lines[start:c.stop]),
+                  _bytes([f"{line}{_ending(lines, start)}" for line in c.new]), tuple(c.keys))
+           for start, c in sorted(changes.items())]
     if added:
-        tail = [] if not lines or lines[-1].endswith(("\n", "\r")) else [newline]
-        new = tail + [f"&{name}{newline}" + "".join(f"{line}{newline}" for line in rows)
-                      + f"&END{newline}" for name, rows in added.items()]
-        out.append({"offset": _offset(lines, len(lines)), "old_hex": "",
-                    "new_hex": "".join(new).encode("utf-8", "surrogateescape").hex(),
-                    "keys": [f"&{name}" for name in added]})
+        out.append(_appended(lines, added))
     return out
 
 
-def _in_place(block, written: list[str], keyword: str) -> list[str]:
+def _hit(lines: list[str], span: _Section, section: str, name: str, key: str,
+         catalog: Catalog | None) -> tuple[int, int, Block] | None:
+    """The one block of ``span`` whose keyword is ``name``: its first line, the line after
+    it, the block; None when the section states none."""
+    body = [line.rstrip("\r\n") for line in lines[span.start:span.end]]
+    at, hits = span.start, []
+    for block in blocks(section, body, catalog):
+        if block.keyword and keyword_identity(section, block.lines[0], catalog) == name:
+            hits.append((at, at + len(block.lines), block))
+        at += len(block.lines)
+    if len(hits) > 1:
+        raise ValueError(f"{key}: &{section} states {name} more than once")
+    return hits[0] if hits else None
+
+
+def _appended(lines: list[str], added: dict[str, _Change]) -> Splice:
+    """The sections the input does not have, at its end."""
+    newline = _ending(lines, len(lines))
+    tail = [] if not lines or lines[-1].endswith(("\n", "\r")) else [newline]
+    new = tail + [f"&{name}{newline}" + "".join(f"{line}{newline}" for line in change.new)
+                  + f"&END{newline}" for name, change in added.items()]
+    return Splice(_offset(lines, len(lines)), b"", _bytes(new),
+                  tuple(key for change in added.values() for key in change.keys))
+
+
+def _offset(lines: list[str], i: int) -> int:
+    return len(_bytes(lines[:i]))
+
+
+def _in_place(block: Block, written: list[str], keyword: str) -> list[str]:
     """The lines replacing ``block``: its own keyword line where the key spells it the same,
     its value lines' indentation, and its END line where the new value has none."""
     if not written:
@@ -113,12 +163,3 @@ def _in_place(block, written: list[str], keyword: str) -> list[str]:
         values = [indent + line.strip() if not key_form(line).startswith("END ") else line
                   for line in values]
     return [head, *values]
-
-
-def _splice(lines: list[str], start: int, stop: int, new: list[str], newline: str,
-            keys: list[str]) -> dict:
-    old = _encoded(lines[start:stop])
-    return {"offset": _offset(lines, start),
-            "old_hex": old.encode("utf-8", "surrogateescape").hex(),
-            "new_hex": "".join(f"{line}{newline}" for line in new).encode(
-                "utf-8", "surrogateescape").hex(), "keys": keys}

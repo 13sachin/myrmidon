@@ -65,7 +65,9 @@ def test_native_job_bundle_receipt(ws_ctx):
 
     content = b"! keep\r\n&MIMIC\r\nPATHS\r\n1\r\n/old\r\n&END\r\n&CPMD\r\nRESTART ALL\r\n&END\r\n"
     stage = _native_stage(ws_ctx, content)
-    obs = prepare_native(ws_ctx, None, stage)
+    from myrmidon.engines.registry import NativePreparation
+
+    obs = prepare_native(ws_ctx, NativePreparation(None, stage))
     files = {key: ws_ctx.workspace.resolve(path) for key, path in obs.files.items()}
     request = StageRunParams(stage=stage.name, cores=2, walltime_min=1,
                             layout={"ntasks": 1, "partner_ntasks": 1, "cpus_per_task": 1})

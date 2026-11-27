@@ -623,6 +623,30 @@ def stages_run(ws) -> set[str]:
     return out
 
 
+def _native_identity(ws, stage, params: dict) -> list:
+    """A supplied inventory's submission: every approved member, each its approved bytes or
+    a replay of the splices recorded beside it."""
+    from collections import Counter
+
+    from myrmidon.core.artifacts import derived_from
+    from myrmidon.core.validation import Precondition
+
+    supplied = [ws.resolve(path) for path in params.get("inputs", {}).values()]
+    pins = [file.pin for file in stage.native.files if file.pin]
+    expected = Counter(pin.sha256 for pin in pins)
+    # each submitted file stands for the approved pin it is, or is recorded splices of
+    actual = Counter(next((pin.sha256 for pin in pins
+                           if derived_from(path, ws.resolve(pin.path), pin.sha256)), None)
+                     for path in supplied)
+    if sum(expected.values()) != len(stage.native.files) or actual != expected:
+        return [Precondition(id="NATIVE_INPUT_IDENTITY",
+            suggestion="stage_prepare the native stage again; revise and approve its inventory "
+                       "to change its files",
+            message="native submission must contain every approved inventory member "
+                    "at its approved bytes or their recorded splices")]
+    return []
+
+
 def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
                         backend: str, expect=None) -> list:
     """What stops a job under ``mandate``: an input that does not come from its system
@@ -645,23 +669,7 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
     findings: list[Finding] = []
     stage = mandate.method.stage(params.get("stage"))
     if stage is not None and stage.native is not None:
-        from collections import Counter
-
-        from myrmidon.core.artifacts import derived_from
-
-        supplied = [ws.resolve(path) for path in params.get("inputs", {}).values()]
-        pins = [file.pin for file in stage.native.files if file.pin]
-        expected = Counter(pin.sha256 for pin in pins)
-        # each submitted file stands for the approved pin it is, or is recorded splices of
-        actual = Counter(next((pin.sha256 for pin in pins
-                               if derived_from(path, ws.resolve(pin.path))), None)
-                         for path in supplied)
-        if sum(expected.values()) != len(stage.native.files) or actual != expected:
-            findings.append(Precondition(id="NATIVE_INPUT_IDENTITY",
-                suggestion="stage_prepare the native stage again; revise and approve its inventory "
-                           "to change its files",
-                message="native submission must contain every approved inventory member "
-                        "at its approved bytes"))
+        findings += _native_identity(ws, stage, params)
     followed, reached = [], False
     for ref in inputs:
         kind = kind_read(tool, ref.role) or ""

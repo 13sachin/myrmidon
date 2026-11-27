@@ -50,6 +50,7 @@ CPMD_PARSERS = {
 #: CONSTRAINTS): catalogued by its opening words, marked a block
 _BLOCK = re.compile(r"^(.*?)\s*\.\.\.\s*END\b.*$")
 
+
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
