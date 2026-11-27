@@ -368,6 +368,23 @@ DECOMPOSITION = {
         # a wavefunction optimised from a cold start takes about this many extrapolated BO
         # steps' worth of iterations
         "single_point_steps": 10,
+        # what recpnew compares with a potential's &ATOM XC code modulo 100 under the XC
+        # driver: 10 * exchange + correlation, each libxc name's part as
+        # cp_xc_env_get_pseudo_code assigns it (cp_xc_utils.mod.F90, constants func.mod.F90);
+        # a second exchange makes it -1, a second correlation 0; a name it lacks adds nothing.
+        # The Slater alpha must agree within salpha_tolerance of salpha (dftin default 2/3).
+        # A mismatch is a printed WARNING; the run proceeds.
+        "xc_pseudo_codes": {
+            "exchange": {"GGA_X_B88": 1, "GGA_X_OPTX": 6, "GGA_X_PBE": 3, "GGA_X_PBE_R": 4,
+                         "GGA_X_REVPBE": 4},
+            "correlation": {"GGA_C_LYP": 2, "GGA_C_P86": 1, "GGA_C_PBE": 4},
+            "both": {"GGA_XC_BLYP": [1, 2], "GGA_XC_BP86": [1, 1], "GGA_XC_BP": [1, 1],
+                     "GGA_XC_OLYP": [6, 2], "GGA_XC_OPBE": [6, 4], "GGA_XC_PBE": [3, 4],
+                     "GGA_XC_PBE_R": [4, 4], "GGA_XC_REVPBE": [4, 4]},
+            "salpha": 0.6666666666666666,
+            "salpha_tolerance": 1.0e-4,
+            "source": "https://gitlab.com/mimic-project/cpmd/-/blob/72922c3/src/cp_xc_utils.mod.F90",
+        },
     },
 }
 

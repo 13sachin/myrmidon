@@ -16,6 +16,7 @@ from typing import Literal
 
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.mimic.pp_checks import hardness, xc_check
 from myrmidon.engines.mimic.pp_library import PPIndex, PPRecord, index_library, lval, name_variants
 from myrmidon.engines.qm import QMChoices, SpeciesPlan, SpeciesRow
 from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS
@@ -152,7 +153,8 @@ def _species(plan: _Plan, element: str, role: Role, choices: QMChoices,
                     "choose a file of this element", element=element, file=name)
         return
     row = SpeciesRow(**{**row.__dict__, "path": record["path"], "sha256": record["sha256"],
-                        "valence": record["valence"]})
+                        "valence": record["valence"], "xc_code": record["xc_code"],
+                        "xc_alpha": record["xc_alpha"], "hard": hardness(record)})
     checked = _channels(plan, row, record, choices.lmax.get(element),
                         choices.loc.get(element))
     if checked is not None:
@@ -168,6 +170,9 @@ def plan_species(choices: QMChoices, core: Mapping[str, int], caps: Mapping[str,
     for role, elements in roles:
         for element in sorted(elements):
             _species(plan, element, role, choices, index)
+    refusals, findings = xc_check(tuple(plan.rows), choices)
+    plan.refusals += refusals
+    plan.findings += findings
     return plan.done()
 
 

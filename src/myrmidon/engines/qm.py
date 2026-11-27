@@ -162,6 +162,9 @@ class SpeciesRow:
     valence: int | None = None
     lmax: str | None = None  # what the engine runs it with
     loc: str | None = None
+    xc_code: int | None = None  # the functional code the file was generated with
+    xc_alpha: float | None = None
+    hard: Literal["semicore", "goedecker"] | None = None  # a cutoff to calibrate
 
 
 @dataclass(frozen=True)

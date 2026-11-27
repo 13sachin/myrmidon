@@ -45,6 +45,45 @@ decomposition:
     cutoff_ry: 1.5
     cores: -0.5
   single_point_steps: 10
+  xc_pseudo_codes:
+    exchange:
+      GGA_X_B88: 1
+      GGA_X_OPTX: 6
+      GGA_X_PBE: 3
+      GGA_X_PBE_R: 4
+      GGA_X_REVPBE: 4
+    correlation:
+      GGA_C_LYP: 2
+      GGA_C_P86: 1
+      GGA_C_PBE: 4
+    both:
+      GGA_XC_BLYP:
+      - 1
+      - 2
+      GGA_XC_BP86:
+      - 1
+      - 1
+      GGA_XC_BP:
+      - 1
+      - 1
+      GGA_XC_OLYP:
+      - 6
+      - 2
+      GGA_XC_OPBE:
+      - 6
+      - 4
+      GGA_XC_PBE:
+      - 3
+      - 4
+      GGA_XC_PBE_R:
+      - 4
+      - 4
+      GGA_XC_REVPBE:
+      - 4
+      - 4
+    salpha: 0.6666666666666666
+    salpha_tolerance: 0.0001
+    source: https://gitlab.com/mimic-project/cpmd/-/blob/72922c3/src/cp_xc_utils.mod.F90
 keys:
   ATOMS/ATOMIC CHARGES:
     name: ATOMIC CHARGES
