@@ -773,3 +773,18 @@ def test_a_walk_stops_after_a_minimisation_that_did_not_converge(ws_ctx, calls, 
                                             for k, v in params.items()})
     assert (made.error.code if made.error else None,
             [stage for _, stage in _calls(ws_ctx, "stage_run")]) == (code, submitted)
+
+
+@pytest.mark.parametrize("options,code", [
+    ({}, "NATIVE_WALLTIME_REQUIRED"),
+    ({"walltime_min": 1, "cores": 1}, "NATIVE_LAYOUT_CAPACITY"),
+    ({"walltime_min": 1, "continue_run": True}, "NATIVE_TRANSFORMATION_UNAVAILABLE"),
+    ({"walltime_min": 1, "extend_ps": 1}, "NATIVE_TRANSFORMATION_UNAVAILABLE"),
+    ({"walltime_min": 1, "snapshot": "anything"}, "NATIVE_TRANSFORMATION_UNAVAILABLE"),
+    ({"walltime_min": 1, "inputs": {"tpr": "other"}}, "NATIVE_INPUT_OVERRIDE"),
+])
+def test_native_run_resource_and_transform_contract(native_study, options, code):
+    from myrmidon.orchestration.tools_stage_run import StageRunParams, _run_findings
+
+    params = StageRunParams(stage="native", **options).sized(native_study)
+    assert code in {f.id for f in _run_findings(native_study, params)}

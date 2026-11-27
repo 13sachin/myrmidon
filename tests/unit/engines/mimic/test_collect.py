@@ -296,3 +296,62 @@ def test_native_bundle_preconditions(ws_ctx, monkeypatch, problem):
         for key, path in obs.files.items():
             assert ws.resolve(path).read_bytes() == files[key].read_bytes()
         assert len(obs.inputs) == 4
+
+
+def _native_stage(ws_ctx, content):
+    from myrmidon.core.mandate import NativeFile, NativeInput, Stage, pin_file
+
+    ws_ctx.process.answer("gromacs", "dump", stdout=(
+        FIXTURES / "gromacs" / "dump_s_solvated.out").read_text())
+    files = []
+    for destination, role, data in [("input/run.inp", "cpmd_input", content),
+            ("run.tpr", "tpr", (FIXTURES / "cpmd" / "native_state.tpr").read_bytes()),
+            ("a/value", "companion", b"first"), ("b/value", "companion", b"second")]:
+        files.append(NativeFile(source=destination, destination=destination, role=role,
+                               pin=pin_file(ws_ctx.workspace, Path(destination).name, data)))
+    return Stage(name="native", kind="native", regime="qmmm",
+                 native=NativeInput(engine="cpmd", files=files))
+
+
+@pytest.mark.parametrize("science", [b"ANNEALING IONS DUAL\n0.99 0.98", b"UNKNOWN SCIENCE",
+                                     b"RESTART ALL GEOFILE\nPARRINELLO-RAHMAN NPT"])
+def test_native_unvalidated_science_is_runnable(ws_ctx, science):
+    from myrmidon.engines.mimic.collect import job_findings, native_key, prepare_native
+
+    text = b"&MIMIC\nPATHS\n1\n/old\n&END\n&CPMD\n" + science + b"\n&END\n"
+    stage = _native_stage(ws_ctx, text)
+    obs = prepare_native(ws_ctx, None, stage)
+    assert obs.ok
+    files = {native_key(file): ws_ctx.workspace.resolve(obs.files[native_key(file)])
+             for file in stage.native.files}
+    assert not [f for f in job_findings(ws_ctx, stage, files, 1) if f.severity == "block"]
+
+
+def test_native_job_bundle_receipt(ws_ctx):
+    import json
+
+    from myrmidon.engines.mimic.collect import build_job, prepare_native
+    from myrmidon.engines.registry import Layout
+    from myrmidon.orchestration.tools_stage_run import StageRunParams
+
+    content = b"! keep\r\n&MIMIC\r\nPATHS\r\n1\r\n/old\r\n&END\r\n&CPMD\r\nRESTART ALL\r\n&END\r\n"
+    stage = _native_stage(ws_ctx, content)
+    obs = prepare_native(ws_ctx, None, stage)
+    files = {key: ws_ctx.workspace.resolve(path) for key, path in obs.files.items()}
+    request = StageRunParams(stage=stage.name, cores=2, walltime_min=1,
+                            layout={"ntasks": 1, "partner_ntasks": 1, "cpus_per_task": 1})
+    first = build_job(ws_ctx, stage, files, Layout(1, 1, 1), request)
+    second = build_job(ws_ctx, stage, files, Layout(1, 1, 1), request)
+    assert first.spec.cwd != second.spec.cwd
+    assert len(first.spec.receipt_inputs) == 4
+    for file in stage.native.files:
+        original = ws_ctx.workspace.resolve(file.pin.path).read_bytes()
+        target = first.spec.cwd / file.destination
+        expected = (original.replace(b"/old", str(first.spec.cwd).encode())
+                    if file.role == "cpmd_input" else original)
+        assert target.read_bytes() == expected
+        assert str(target) in first.spec.receipt_inputs
+        record = json.loads(target.with_name(target.name + ".myrmidon.json").read_text())
+        assert record["source_sha256"] == file.pin.sha256
+    assert first.spec.coupled[0].argv[3] == str(first.spec.cwd / "run.tpr")
+    assert files["cpmd_input"].read_bytes() == content

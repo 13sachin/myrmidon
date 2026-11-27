@@ -64,6 +64,7 @@ class Lineage:
         self.writers: dict[str, list] = {}
         #: workspace path -> the latest input set render written there
         self.rendered_at: dict[str, object] = {}
+        self.prepared_at: dict[tuple[str, str], object] = {}
         #: the submissions a collection stands for: their files are another job's
         self.submissions: set[str] = set()
         #: the submissions a successful collection stands for: runs that ran
@@ -76,7 +77,11 @@ class Lineage:
                     self.completed.add(source.event_id)
             read = {inp.sha256 for inp in source.inputs}
             renders = any(ref.startswith("inputset:") for ref in ev.knowledge_refs)
+            from myrmidon.core.evidence import StagePreparation
+
             for out in ev.outputs:
+                if isinstance(getattr(ev, "result", None), StagePreparation):
+                    self.prepared_at[out.path, out.sha256] = ev
                 if out.sha256 not in read:  # a copy of its own input says nothing new
                     self.writers.setdefault(out.sha256, []).append(source)
                 if renders:
@@ -174,6 +179,9 @@ class Lineage:
         """The mandate stage a parameter file was compiled for: by the render that wrote
         these bytes, else — bytes no render wrote, the file edited since — by the latest
         render at this path, whose stage an edit does not leave; None when none names one."""
+        prepared = self.prepared_at.get((path, sha))
+        if prepared is not None:
+            return prepared.result.stage
         writer = [*self.writers.get(sha, ())[-1:]]
         rendered = [ev for ev in writer
                     if any(ref.startswith("inputset:") for ref in ev.knowledge_refs)]
@@ -635,6 +643,20 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
               "researcher approves the revision.")
     inputs = consumed_inputs(params, ws.root, ws.origin)
     findings: list[Finding] = []
+    stage = mandate.method.stage(params.get("stage"))
+    if stage is not None and stage.native is not None:
+        from collections import Counter
+
+        from myrmidon.core.artifacts import sha256_file
+
+        supplied = params.get("inputs", {})
+        expected = Counter(file.pin.sha256 for file in stage.native.files if file.pin)
+        actual = Counter(sha256_file(ws.resolve(path)) for path in supplied.values()
+                         if ws.resolve(path).is_file())
+        if sum(expected.values()) != len(stage.native.files) or actual != expected:
+            findings.append(Precondition(id="NATIVE_INPUT_IDENTITY",
+                message="native submission must contain every approved inventory member "
+                        "at its approved bytes"))
     followed, reached = [], False
     for ref in inputs:
         kind = kind_read(tool, ref.role) or ""
@@ -815,7 +837,8 @@ def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
     aimed = [d for d in mandate.decisions.yours if d.target not in ("*", tool, backend)]
     findings = []
     for path, sha, kind in files:
-        if not aimed or lin.rendered_from(path, sha):
+        stage = mandate.method.stage(lin.stage_of(path, sha))
+        if not aimed or lin.rendered_from(path, sha) or (stage and stage.native):
             continue
         file = ws.resolve(path)
         try:

@@ -219,7 +219,7 @@ def test_native_bundle_identity(ws_ctx, changed, destination, engine, unchanged)
     assert (compute_digest(ws, mandate) == digest) == unchanged
 
 
-@pytest.mark.parametrize("fields", [{"steps": 10}, {"ensemble": "nve"},
+@pytest.mark.parametrize("fields", [{"steps": 10}, {"ensemble": "NVE"},
                                      {"starts_from": "previous"}, {"parameters_from": "other"}])
 def test_native_stage_does_not_silently_transform_its_bundle(fields):
     from pydantic import ValidationError

@@ -132,7 +132,8 @@ def prepare_native(ctx, mandate, stage) -> Observation:
                                                 "provenance", root=ctx.workspace.root)])
     return Observation(ok=True, summary=f"Native inventory prepared for {stage.name}; "
                        "scientific interpretation is unverified", files=prepared,
-                       artifacts=artifacts, inputs=inputs, coverage=coverage)
+                       artifacts=artifacts, inputs=inputs, coverage=coverage,
+                       refs=[f"stage:{stage.name}"])
 
 
 def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: str | None,
@@ -423,6 +424,22 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     from myrmidon.engines.mimic.batch import frames_in, is_scan
     from myrmidon.engines.mimic.cpmd_input import has_keyword
 
+    if getattr(stage, "native", None) is not None:
+        from myrmidon.core.artifacts import sha256_file
+
+        _, findings, _ = native_bundle(ctx, stage)
+        chosen = {}
+        for file in stage.native.files:
+            key = native_key(file)
+            path = ctx.workspace.resolve(prepared[key]) if key in prepared else None
+            if (file.pin is None or path is None or not path.is_file()
+                    or sha256_file(path) != file.pin.sha256):
+                findings.append(Precondition(id="NATIVE_PREPARATION_CHANGED",
+                    message=f"{file.destination} has no unchanged prepared copy; "
+                            f"stage_prepare stage={stage.name}"))
+            elif path is not None:
+                chosen[key] = ctx.workspace.relpath(path)
+        return chosen, findings
     out: dict[str, str] = {}
     findings: list[Finding] = []
     named = next((f.path for f in mandate.system.files if f.kind == "structure"), None)
@@ -473,6 +490,36 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     state it restarts from. A continuation's RESTART line is added when its job is built."""
     from myrmidon.engines.mimic.batch import frames_in, is_scan
 
+    if getattr(stage, "native", None) is not None:
+        from myrmidon.core.artifacts import sha256_file
+
+        expected, found, _ = native_bundle(ctx, stage)
+        if set(inputs) != set(expected) or any(
+                not path.is_file() or sha256_file(path) != sha256_file(expected[key])
+                for key, path in inputs.items() if key in expected):
+            found.append(Precondition(id="NATIVE_INPUT_IDENTITY",
+                message="submitted native files do not match the complete approved inventory"))
+        for name in ("cpmd", "gromacs"):
+            engine = ctx.engines.get(name)
+            if engine is None or not engine.available:
+                found.append(Precondition(id="NATIVE_ENGINE_UNAVAILABLE",
+                    message=f"native transport requires available {name}"))
+        if not found:
+            from myrmidon.engines.gromacs.run import tpr_facts
+
+            facts = tpr_facts(ctx, inputs["tpr"])
+            found.extend(facts.findings(str(inputs["tpr"])))
+            if facts.value.get("integrator") != "mimic":
+                found.append(Precondition(id="NATIVE_PARTNER_INTEGRATOR",
+                    message="the supplied TPR must identify the MiMiC integrator for the "
+                            "coupled process to communicate; read "
+                            + repr(facts.value.get("integrator"))))
+        if stage.kind != "native":
+            found.append(Precondition(id="NATIVE_ASSERTION_UNREAD",
+                message="this adapter cannot yet verify high-level physical stage assertions "
+                        "against arbitrary native syntax; use kind=native with explicit "
+                        "engine-key decisions, or a generated stage"))
+        return found
     if is_scan(stage):
         absent = [k for k in ("cpmd_input", "mdp", "trajectory", "topology", "qm_selection")
                   if k not in inputs]
@@ -660,6 +707,38 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     from myrmidon.engines.gromacs.common import gmx_bin
     from myrmidon.engines.mimic.batch import is_scan, scan_job
 
+    if getattr(stage, "native", None) is not None:
+        from myrmidon.engines.file_origin import copy_native, sidecar_path
+
+        root = ctx.workspace.root
+        run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
+        staged, artifacts = {}, []
+        for file in stage.native.files:
+            key = native_key(file)
+            target = run_dir / file.destination
+            if file.role == "cpmd_input":
+                target, _ = align_mimic_paths(inputs[key], run_dir, native=True,
+                    target=target, expected_sha256=file.pin.sha256)
+            else:
+                copy_native(inputs[key], target, file.pin.sha256)
+            staged[key] = target
+            artifacts.extend([ArtifactRef.from_path(target, key, root=root),
+                ArtifactRef.from_path(sidecar_path(target.parent, target.name),
+                                      "provenance", root=root)])
+        _, _, coverage = native_bundle(ctx, stage)
+        spec = JobSpec(argv=[ctx.engines["cpmd"].path, str(staged["cpmd_input"])],
+            cwd=run_dir, stdout="cpmd.out", stderr="cpmd.err", mpi_ranks=layout.ntasks,
+            env={"OMP_NUM_THREADS": str(layout.cpus_per_task)}, resources=request.resources(),
+            receipt_inputs=[str(path) for path in staged.values()], coupled=[CoupledCmd(
+                argv=[gmx_bin(ctx), "mdrun", "-s", str(staged["tpr"]), "-deffnm", stage.name],
+                mpi_ranks=layout.partner_ntasks, stdout=f"{stage.name}.stdout",
+                stderr=f"{stage.name}.stderr")])
+        return StageJob(spec=spec, kind="mimic", label=f"stage:{stage.name}",
+            meta={"deffnm": stage.name, "native_coverage": coverage}, artifacts=artifacts,
+            findings=[Finding(id="NATIVE_SCIENCE_UNVERIFIED", message=
+                "Native scientific bytes are preserved; scientific interpretation and "
+                "external runtime dependencies remain unverified", details=coverage)],
+            summary=f"supplied native input in {ctx.workspace.relpath(run_dir)}")
     if is_scan(stage):
         return scan_job(ctx, stage, inputs, layout, request)
     root = ctx.workspace.root

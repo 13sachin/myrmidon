@@ -101,6 +101,28 @@ class StageRunParams(BaseModel):
         engine = _engine_of(stage)
         if engine is None or self.walks():
             return self
+        if stage.native is not None and engine.prepare_native is None:
+            return self
+        if stage.native is not None:
+            inputs, findings = engine.stage_inputs(
+                ctx, mandate, stage, stage_files(ctx.workspace, stage.name), False)
+            if self.inputs:
+                findings.append(Precondition(id="NATIVE_INPUT_OVERRIDE",
+                    message="native inputs come only from the approved inventory; revise it "
+                            "to replace a file"))
+            files = {key: ctx.workspace.resolve(path) for key, path in inputs.items()}
+            _, node = ctx.config.compute.billing(self.partition)
+            cores = self.cores or node.cores_per_node
+            reading = engine.layout_facts(files, stage)
+            found = engine.resolve_layout(cores, reading.value)
+            if found.cores > cores:
+                findings.append(Precondition(id="NATIVE_LAYOUT_CAPACITY",
+                    message=f"native coupled layout requires {found.cores} cores, given {cores}"))
+            return self.model_copy(update={"inputs": inputs, "cores": cores, "layout": {
+                "ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
+                "partner_ntasks": found.partner_ntasks, "why": found.why,
+                "findings": [f.model_dump(mode="json") for f in [
+                    *findings, *found.findings, *reading.findings("native layout coverage")]]}})
         begins = mandate.method.starts_from(stage)
         # a stage that starts from itself extends a run that left something to extend; until one
         # has, its run is a first run
@@ -196,6 +218,22 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
                              suggestion="doctor says which engines this machine has; name "
                              "the missing one to the researcher")]
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
+    if stage.native is not None:
+        if engine.prepare_native is None:
+            return [Precondition(id="NATIVE_TRANSPORT_UNAVAILABLE",
+                message=f"{engine.name} has no native input transport")]
+        found = []
+        if params.walltime_min is None:
+            found.append(Precondition(id="NATIVE_WALLTIME_REQUIRED",
+                message="native execution has no measured sizing rule; specify walltime_min",
+                needs=["walltime_min"]))
+        if params.continue_run or params.extend_ps or params.snapshot or params.frames \
+                or params.fit_mode != "both":
+            found.append(Precondition(id="NATIVE_TRANSFORMATION_UNAVAILABLE",
+                message="native execution preserves the supplied initialization; approve a "
+                        "revised bundle for restart, extension or snapshot instructions"))
+        return [*found, *engine.job_findings(
+            ctx, stage, files, params.walltime_min or 1, params.extend_ps, params.continue_run)]
     unknown = sorted(set(files) - run_kinds())
     if unknown:
         return [Precondition(id="STAGE_INPUT_UNKNOWN",

@@ -599,3 +599,12 @@ def test_a_missing_library_species_is_incompatible_and_named(applicability_metho
 def test_an_empty_region_has_unknown_coverage(applicability_method):
     assert method_fit(applicability_method, {},
                       LibrarySpecies(elements={"H", "C"})).verdict == "unknown"
+
+
+def test_native_adapter_without_template():
+    from myrmidon.core.mandate import Stage
+    from myrmidon.knowledge.methods import running_adapter
+
+    stage = Stage(name="native", kind="native", native={"engine": "cpmd", "files": [
+        {"source": "a", "destination": "a", "role": "companion"}]})
+    assert running_adapter(stage).name == "cpmd"

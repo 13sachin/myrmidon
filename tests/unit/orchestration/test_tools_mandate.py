@@ -912,32 +912,52 @@ def test_native_enrollment_does_not_survive_its_inventory(ws_ctx, shared):
     assert len(read_mandate(ws).system.files) == int(shared)
 
 
-@pytest.mark.parametrize("problem", ["missing", "false_hash", None])
-def test_native_sources_and_stage_inventories(ws_ctx, problem):
+@pytest.mark.parametrize("source,pin,refusal", [
+    ("absent", None, "native file not found"),
+    ("first", {"path": "first", "sha256": "0" * 64}, "supplied pin"),
+])
+def test_native_source_resolution_refusals(ws_ctx, source, pin, refusal):
+    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _native_sources
+
+    (ws_ctx.workspace.root / "first").write_bytes(b"first bytes")
+    params = MandateWriteParams(question="q", ceiling_core_h=2, stages=[{
+        "name": "first", "kind": "native", "native": {"engine": "cpmd", "files": [{
+            "source": source, "destination": "input", "role": "cpmd_input", "pin": pin}]}}])
+    with pytest.raises(ValueError, match=refusal):
+        _native_sources(ws_ctx, params, None)
+
+
+def test_native_source_resolution_preserves_access_refusal(ws_ctx, tmp_path):
+    from myrmidon.core.access import SessionPolicy
+    from myrmidon.core.tool import Refused
+    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _native_sources
+
+    source = tmp_path / "outside"
+    source.write_bytes(b"not authorized")
+    ws_ctx.policy = SessionPolicy(study=ws_ctx.workspace.root.resolve())
+    params = MandateWriteParams(question="q", ceiling_core_h=2, stages=[{
+        "name": "first", "kind": "native", "native": {"engine": "cpmd", "files": [{
+            "source": str(source), "destination": "input", "role": "cpmd_input"}]}}])
+    with pytest.raises(Refused) as refused:
+        _native_sources(ws_ctx, params, None)
+    assert {f.id for f in refused.value.findings} == {"ACCESS_OUTSIDE_SESSION"}
+
+
+def test_native_stage_inventories_remain_independent(ws_ctx):
     from myrmidon.core.mandate import read_mandate
 
     ws = ws_ctx.workspace
-    (ws.root / "first").write_bytes(b"first stage bytes")
-    (ws.root / "second").write_bytes(b"second stage bytes")
     stages = []
     for name in ("first", "second"):
-        file = {"source": name, "destination": "same.inp", "role": "cpmd_input"}
-        if name == "first" and problem == "missing":
-            file["source"] = "absent"
-        if name == "first" and problem == "false_hash":
-            file["pin"] = {"path": "first", "sha256": "0" * 64}
+        (ws.root / name).write_bytes(name.encode())
         stages.append({"name": name, "kind": "native", "regime": "qmmm",
-                       "native": {"engine": "cpmd", "files": [file]}})
+            "native": {"engine": "cpmd", "files": [{"source": name,
+                "destination": "same.inp", "role": "cpmd_input"}]}})
     obs = REGISTRY.call("mandate_write", ws_ctx, {"question": "supplied stages",
                         "ceiling_core_h": 2, "stages": stages})
-    if problem:
-        assert not obs.ok and obs.error.code == "NATIVE_INPUT_UNRESOLVED"
-    else:
-        held = read_mandate(ws)
-        pins = [stage.native.files[0].pin for stage in held.method.stages]
-        assert pins[0].sha256 != pins[1].sha256
-        assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [
-            b"first stage bytes", b"second stage bytes"]
+    assert obs.ok, obs.summary
+    pins = [stage.native.files[0].pin for stage in read_mandate(ws).method.stages]
+    assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [b"first", b"second"]
 
 
 @pytest.mark.parametrize("native_only", [False, True])

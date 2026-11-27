@@ -108,6 +108,11 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
                  for renders, (kind, _) in rendered_files().items()}
 
     def expect(kind: str, stage: str | None):
+        declared = held.method.stage(stage)
+        if declared is not None and declared.native is not None:
+            return {}, [f"native high-level lock {field} is unread: {said}; use an explicit "
+                        "engine-key decision where supported" for field, _, said
+                        in mandates.locks_on(held, stage)]
         engine = engine_of.get(kind)
         if engine is None:
             return {}, []

@@ -1,5 +1,7 @@
 """The submission gate: a real booking on files a simulated run wrote."""
 
+import pytest
+
 from myrmidon.core.tool import REGISTRY
 
 
@@ -14,3 +16,35 @@ def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, nvt_ran
                                               "extend_ps": 1.0, "preview": True})
     assert "BOOKING_ON_SYNTHETIC_INPUT" in {f.id for f in blocking(obs)}
 
+
+
+@pytest.mark.parametrize("case,code", [("allowed", None), ("budget", "MANDATE_CEILING"),
+    ("violated_key", "MANDATE_DECISION"), ("unread_lock", "MANDATE_DECISION")])
+def test_native_submission_authority(native_study, case, code):
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.tool import CALL_MANDATE
+    from myrmidon.execution.gate import submission_gate
+    from myrmidon.orchestration.tools_stage_run import StageRunParams
+
+    ctx, ws = native_study, native_study.workspace
+    mandate = mandates.read_mandate(ws)
+    if case == "budget":
+        mandate.cost.ceiling_core_h = 0.0001
+    if case == "violated_key":
+        mandate.decisions.yours.append(mandates.Decision(said="one step", target="native",
+                                                         keys={"&CPMD/MAXSTEP": 1}))
+    if case == "unread_lock":
+        mandate.decisions.yours.append(mandates.Decision(said="chosen temperature",
+                                                         locks={"native.temperature_k": 300}))
+    mandate = mandates.write_mandate(ws, mandate)
+    mandates.record_approval(ws, mandate, approver="researcher", via="terminal")
+    params = StageRunParams(stage="native", walltime_min=1, cores=2).sized(ctx)
+    token = CALL_MANDATE.set(mandate.digest)
+    try:
+        found, checked = submission_gate(ctx, params, "stage_run")
+    finally:
+        CALL_MANDATE.reset(token)
+    assert "mandate_system" in checked
+    assert (code in {f.id for f in found}) if code else not [
+        f for f in found if f.severity in {"block", "warn"}]
+    assert not any(event.tool == "stage_run" and event.ok for event in ws.ledger.events())

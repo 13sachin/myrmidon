@@ -355,3 +355,23 @@ def test_generated_system_source_excludes_native_enrollment(ws_ctx, native_only,
     mandate = Mandate.model_validate({"question": "q", "system": {"files": [{
         "path": "input.inp", "kind": "cpmd_input", "native_only": native_only}]}})
     assert system_file(ws_ctx.workspace, mandate, "cpmd_input") == expected
+
+
+@pytest.mark.parametrize("change", [False, True])
+def test_native_external_roots(native_study, change):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import lineage, stage_files, submission_findings
+    from myrmidon.core.mandate import read_mandate
+
+    ws = native_study.workspace
+    mandate = read_mandate(ws)
+    prepared = {key: path for key, path in stage_files(ws, "native").items()
+                if key != "provenance"}
+    path = ws.resolve(prepared["cpmd_input"])
+    assert lineage(ws).stage_of(prepared["cpmd_input"], sha256_file(path)) == "native"
+    if change:
+        ws.resolve(prepared["native:extra/data"]).write_bytes(b"different")
+    found = submission_findings(ws, mandate, "stage_run", {"stage": "native", "inputs": prepared},
+                                {}, "simulated")
+    assert ("NATIVE_INPUT_IDENTITY" in {f.id for f in found}) is change
+    assert not [f for f in found if f.severity == "block"] if not change else found

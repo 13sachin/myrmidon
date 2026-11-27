@@ -31,6 +31,22 @@ def layout_facts(inputs: Mapping, _stage=None) -> Reading[dict]:
     from myrmidon.engines.gromacs.layout import layout_facts as classical
     from myrmidon.engines.mimic.system import system_facts
 
+    if getattr(_stage, "native", None) is not None:
+        from myrmidon.engines.mimic.cpmd_input import keyword_value, parse_cpmd
+
+        mm = classical({"tpr": inputs.get("tpr")})
+        reading = Reading(dict(mm.value), list(mm.unread))
+        path = inputs.get("cpmd_input")
+        if path is not None and path.is_file():
+            value = keyword_value(parse_cpmd(path.read_text(errors="replace")), "&SYSTEM/CUTOFF")
+            if value is not None:
+                cutoff = fact_number({"cutoff_ry": value}, "cutoff_ry")
+                reading.unread.extend(cutoff.unread)
+                if cutoff.value is not None and cutoff.value > 0:
+                    reading.value["cutoff_ry"] = cutoff.value
+        reading.skip("native layout coverage", "supplied native cell",
+                     "mesh plane limit is unverified; native cell state is not reconstructed")
+        return reading
     mm = classical({"structure": inputs.get("structure")})
     qm = system_facts(inputs.get("cpmd_input"), {"qm_size"})
     return Reading({**mm.value, **qm.value}, [*mm.unread, *qm.unread])
