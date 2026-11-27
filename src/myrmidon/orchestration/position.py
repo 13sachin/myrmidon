@@ -115,7 +115,9 @@ def view_freshness(events: list[ProvenanceEvent], jobs: list[JobRecord],
             observed_at=job.meta.get('observed_at'),
             last_refresh_attempt_at=job.meta.get('last_refresh_attempt_at'),
             refresh_status=job.meta.get('refresh_status', 'legacy_unknown'),
-            refresh_error=job.meta.get('refresh_error')) for job in jobs])
+            refresh_error=job.meta.get('refresh_error'),
+            backend_detail=job.meta.get('backend_detail'),
+            exit_signal=job.meta.get('exit_signal')) for job in jobs])
 
 
 @dataclass(frozen=True)

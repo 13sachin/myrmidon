@@ -105,13 +105,15 @@ def test_freshness_preserves_last_observation_and_failed_refresh_separately():
     observed = '2026-01-01T00:01:00+00:00'
     attempt = '2026-01-01T00:02:00+00:00'
     job = _job(observed_at=observed, last_refresh_attempt_at=attempt,
-               refresh_status='failed', refresh_error='scheduler unreachable')
+               refresh_status='failed', refresh_error='scheduler unreachable',
+               backend_detail='last backend response', exit_signal=9)
     fresh = view_freshness([], [job]).jobs[0]
     assert fresh.state == 'RUNNING'
     assert fresh.observed_at == observed
     assert fresh.last_refresh_attempt_at == attempt
     assert fresh.refresh_status == 'failed'
     assert fresh.refresh_error == 'scheduler unreachable'
+    assert (fresh.backend_detail, fresh.exit_signal) == ('last backend response', 9)
 
 
 def _prepared(ws):

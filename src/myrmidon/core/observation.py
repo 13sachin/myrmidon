@@ -89,6 +89,8 @@ class JobFreshness(BaseModel):
     last_refresh_attempt_at: str | None = None
     refresh_status: Literal['observed', 'failed', 'not_refreshed', 'legacy_unknown']
     refresh_error: str | None = None
+    backend_detail: str | None = None
+    exit_signal: int | None = None
 
 
 class ViewFreshness(BaseModel):

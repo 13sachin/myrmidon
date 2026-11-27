@@ -52,7 +52,7 @@ def job_status(ctx: ToolContext, params: JobStatusParams) -> Observation:
         # first look soon, then back off to every 5 s: a job that ends in half a second is
         # collected at once, and a scheduler is asked a handful of times more at most
         interval = 0.2
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and record.meta.get('refresh_status') != 'failed':
             time.sleep(min(interval, max(0.1, deadline - time.monotonic())))
             interval = min(5.0, interval * 2)
             record, state, exit_code, moved = refresh(ctx, params.job_id)
@@ -63,9 +63,12 @@ def job_status(ctx: ToolContext, params: JobStatusParams) -> Observation:
         return collected(ctx, params.job_id, state, exit_code)
 
     progress, line = run_progress(record)
+    status = f"is {state.value}"
+    if record.meta.get('refresh_status') == 'failed':
+        status = f"last known {state.value}; refresh failed: {record.meta['refresh_error']}"
     obs = Observation(
         ok=True,
-        summary=f"{params.job_id} is {state.value}" + (f", {line}" if line else ""),
+        summary=f"{params.job_id} {status}" + (f", {line}" if line else ""),
         job_id=params.job_id,
         state=state.value,
         exit_code=exit_code,
