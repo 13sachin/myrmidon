@@ -42,6 +42,13 @@ RULES = [
      "constraints = h-bonds\ncoulombtype = PME\n",
      {"MDP_MIMIC_NO_QMMM_GRPS": "info", "MDP_MIMIC_THERMOSTAT": "block",
       "MDP_MIMIC_CONSTRAINTS": "block"}, set()),
+    # what mdrun's MiMiC loop refuses before the first step stops the stage
+    (MIMIC_OK + "awh = yes\n", {"MDP_MIMIC_UNSUPPORTED": "block"}, set()),
+    (MIMIC_OK + "annealing = single\n", {"MDP_MIMIC_UNSUPPORTED": "block"}, set()),
+    (MIMIC_OK + "free-energy = expanded\n", {"MDP_MIMIC_UNSUPPORTED": "block"}, set()),
+    (MIMIC_OK + "annealing = no no\nawh = no\nfree-energy = no\n", {},
+     {"MDP_MIMIC_UNSUPPORTED"}),
+    (MD + "awh = yes\n", {}, {"MDP_MIMIC_UNSUPPORTED"}),
     # every key against what grompp reads: an obsolete key is ignored, a renamed one read
     # under its new name, a key no owner decides is outside what the harness checks
     (MD + "ns_type = grid", {"MDP_KEY_OBSOLETE": "info"}, set()),

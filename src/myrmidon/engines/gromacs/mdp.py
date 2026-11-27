@@ -152,11 +152,24 @@ MIMIC_NO_QMMM_GRPS = Check(id="MDP_MIMIC_NO_QMMM_GRPS", sources=(_MIMIC_MANUAL,)
 # wrong without a word: the render, an override and a researcher's own mdp all stop on it
 MIMIC_THERMOSTAT = Check(id="MDP_MIMIC_THERMOSTAT", sources=(_MIMIC_MANUAL,), stops=True)
 MIMIC_CONSTRAINTS = Check(id="MDP_MIMIC_CONSTRAINTS", sources=(_MIMIC_MANUAL,), stops=True)
+# what mdrun's MiMiC loop refuses with gmx_fatal before the first step: each a stop, cited
+MIMIC_UNSUPPORTED = Check(id="MDP_MIMIC_UNSUPPORTED", sources=(
+    "https://gitlab.com/gromacs/gromacs/-/blob/v2021.6/src/gromacs/mdrun/mimic.cpp#L174-206",),
+    stops=True)
+#: (mdp key, the values that turn the feature on, the feature as mimic.cpp names it)
+_MIMIC_REFUSES = (
+    ("free_energy", ("expanded",), "Expanded ensemble"),
+    ("simulated_tempering", ("yes",), "Simulated tempering"),
+    ("awh", ("yes",), "AWH"),
+    ("imd_group", None, "Interactive MD"),
+    ("annealing", None, "Simulated annealing"),
+)
 RANDOM_SEED = Check(id="MDP_RANDOM_SEED", sources=(f"{_MDP_OPTIONS}#mdp-gen-seed",))
 GEN_VEL_ON_CONTINUATION = Check(id="MDP_GEN_VEL_ON_CONTINUATION",
                                 sources=(f"{_MDP_OPTIONS}#mdp-continuation",))
 NSTEPS_UNSET = Check(id="MDP_NSTEPS_UNSET", sources=(f"{_MDP_OPTIONS}#mdp-nsteps",))
 CHECKS = (*KEY_CHECKS.values(), MIMIC_NO_QMMM_GRPS, MIMIC_THERMOSTAT, MIMIC_CONSTRAINTS,
+          MIMIC_UNSUPPORTED,
           RANDOM_SEED, GEN_VEL_ON_CONTINUATION, NSTEPS_UNSET)
 #: integrators that minimise: their nsteps bounds the search, and unset it is GROMACS's own
 _MINIMISERS = ("steep", "cg", "l-bfgs")
@@ -183,6 +196,15 @@ def mdp_findings(params: dict[str, str]) -> list[Finding]:
                 f"tcoupl = {params['tcoupl']} in a MiMiC run",
                 means="CPMD integrates and thermostats the whole system; a GROMACS thermostat "
                 "double-counts", suggestion="tcoupl = no, and the temperature in &CPMD"))
+        for key, on, feature in _MIMIC_REFUSES:
+            value = str(params.get(key, "")).strip()
+            words = value.lower().split()
+            if words and (any(w in on for w in words) if on
+                          else any(w != "no" for w in words)):
+                out.append(MIMIC_UNSUPPORTED.finding(
+                    f"{key} = {value} in a MiMiC run",
+                    means=f"mdrun's MiMiC loop stops with '{feature} not supported by MiMiC' "
+                    "before the first step", suggestion=f"leave {key} unset in a coupled stage"))
         if params.get("constraints", "").strip() and not _says(params, "constraints", "none"):
             out.append(MIMIC_CONSTRAINTS.finding(
                 f"constraints = {params['constraints']} in a MiMiC run",

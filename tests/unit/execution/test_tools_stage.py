@@ -518,3 +518,18 @@ def test_native_prepare_without_template(ws_ctx):
     refused = REGISTRY.call("stage_prepare", ws_ctx,
                             {"stage": "native", "overrides": {"anything": 1}})
     assert not refused.ok and refused.error.code == "NATIVE_INPUT_OVERRIDE"
+
+
+PULLED = {"pull": "yes", "pull-ngroups": 2, "pull-ncoords": 2, "pull-group1-name": "Protein",
+          "pull-group2-name": "LIG", "pull-coord1-type": "umbrella",
+          "pull-coord2-type": "umbrella", "pull-coord1-groups": "1 2",
+          "pull-coord2-groups": "1 2", "pull-coord2-k": 1000, "awh2-dim1-force-constant": 500}
+
+
+def test_indexed_engine_keys_render_as_known_keys(ws_ctx, complex_system):
+    _approved(ws_ctx, complex_system)
+    prepared = _prepared(ws_ctx, complex_system, "none", stage="production",
+                         overrides=PULLED)
+    written = {key: prepared.values["mdp"].get(key) for key in PULLED}
+    assert (written, [f.id for f in prepared.findings if f.id == "MDP_KEY_UNKNOWN"]) == (
+        PULLED, [])

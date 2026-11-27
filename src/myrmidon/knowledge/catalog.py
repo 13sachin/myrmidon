@@ -294,7 +294,12 @@ class Catalog(BaseModel):
         default=None)
 
     def get(self, key: str) -> EngineKey | None:
-        return self.keys.get(canonical(key) if self.key_syntax == "flat" else key.upper())
+        """The entry for a key; an indexed mdp key (``pull-coord2-k``) by its catalogued
+        first index, the one the engine documents and writes (``pull-coord1-k``)."""
+        if self.key_syntax != "flat":
+            return self.keys.get(key.upper())
+        name = canonical(key)
+        return self.keys.get(name) or self.keys.get(first_index(name))
 
     def parse(self, key: str, *, written: bool = False) -> EngineKey | None:
         """Read a key's spelling; written keys must include the section marker."""
@@ -391,6 +396,25 @@ class SystemFact(BaseModel):
 def canonical(key: str) -> str:
     """One spelling of a GROMACS key: grompp treats '-' and '_' alike, and case too."""
     return str(key).strip().lower().replace("-", "_")
+
+
+#: the mdp option families grompp numbers from 1 (pull groups and coordinates, AWH biases
+#: and their dimensions), as their canonical prefixes; the catalog holds each family's first
+#: member (mdout.mdp and the manual both write index 1)
+INDEXED = (re.compile(r"^(awh)(\d+)(_dim)(\d+)_"),
+           re.compile(r"^(pull_group|pull_coord|awh)(\d+)_"))
+
+
+def first_index(name: str) -> str:
+    """A canonical indexed key with each index of its family 1 (``awh2_dim3_start`` ->
+    ``awh1_dim1_start``); any other key as it is. Identity is never this: the key keeps its own
+    index (``canonical``)."""
+    for pattern in INDEXED:
+        match = pattern.match(name)
+        if match and all(int(g) >= 1 for g in match.groups()[1::2]):
+            head = "".join(g if i % 2 == 0 else "1" for i, g in enumerate(match.groups()))
+            return head + "_" + name[match.end():]
+    return name
 
 
 def _version_tuple(version: str) -> tuple[int, ...]:

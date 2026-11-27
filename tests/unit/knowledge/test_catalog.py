@@ -112,3 +112,21 @@ def test_an_item_its_caller_changes_does_not_reach_the_next_caller(tmp_path):
     store = Store(builtin_path=tmp_path)
     store.get("a").values["nsteps"] = 99
     assert store.get("a").values == {"nsteps": 1}
+
+
+# (an mdp key as written; the catalogued entry it reads as, None when the engine has none)
+@pytest.mark.parametrize("key, entry", [
+    ("pull-group1-name", "pull-group1-name"), ("pull-group2-name", "pull-group1-name"),
+    ("pull-coord1-type", "pull-coord1-type"), ("pull-coord2-k", "pull-coord1-k"),
+    ("pull_coord12_geometry", "pull-coord1-geometry"),
+    ("awh2-dim1-force-constant", "awh1-dim1-force-constant"),
+    ("awh3-dim2-start", "awh1-dim1-start"), ("pull-ncoords", "pull-ncoords"),
+    ("userint2", "userint2"), ("couple-lambda0", "couple-lambda0"),
+    ("pull-group0-name", None), ("pull-group2-colour", None),
+])
+def test_indexed_mdp_keys_resolve_to_their_catalogued_entry(key, entry):
+    from myrmidon.knowledge.catalog import canonical, load
+
+    catalog = load("gromacs")
+    found = catalog.get(key)
+    assert (found.name if found else None, catalog.identity(key)) == (entry, canonical(key))
