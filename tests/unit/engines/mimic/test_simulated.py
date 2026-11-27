@@ -51,8 +51,17 @@ def test_a_coupled_runs_log_reads_as_cpmds(stage):
 
 
 def test_a_coupled_run_leaves_what_its_next_segment_restarts_from(stage):
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
+
+    from myrmidon.engines.mimic.trajectory import frame_rows, trajectory_steps
+
     simulate(_coupled(stage), Completed())
     assert {p.name for p in stage.iterdir()} >= {"RESTART.1", "LATEST", "ENERGIES", "GEOMETRY"}
+    with TRRFile(str(stage / "run.trr")) as frames:
+        count = len(next(iter(frames)).x)
+    assert len((stage / "GEOMETRY").read_text().splitlines()) == count
+    first = trajectory_steps(stage / "TRAJECTORY")[0]
+    assert len(frame_rows(stage / "TRAJECTORY", first)) == count
 
 
 def test_a_coupled_run_stopped_at_its_walltime_did_not_finish(stage):

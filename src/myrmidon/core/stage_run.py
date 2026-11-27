@@ -89,11 +89,20 @@ class StageRun:
         named = run.rpartition("@")[0]
         if stage and named and stage != named:
             raise StageRunError(f"run {run} does not belong to stage {stage}")
-        found = cls.resolve(ws, stage=stage, run=run)
+        if segment and not run:
+            candidates = cls.all(ws, stage, include_failed=True)
+            found = next((r for r in candidates
+                          if any(s.submission == segment for s in r.segments)), None)
+            if found is None:
+                available = [s.submission for r in candidates for s in r.segments]
+                raise StageRunError(f"no segment {segment}; available: {available}")
+        else:
+            found = cls.resolve(ws, stage=stage, run=run)
         selected = next((s for s in found.segments if s.submission == segment), None) \
             if segment else found.segments[-1]
         if selected is None or not selected.collection:
-            raise StageRunError(f"no recorded segment {segment!r} in {found.run_id}")
+            raise StageRunError(f"no recorded segment {segment!r} in {found.run_id}; available: "
+                                f"{[s.submission for s in found.segments]}")
         event = next(e for e in ws.ledger.events() if e.event_id == selected.collection)
         return replace(found, segments=(selected,), status="collected" if event.ok else "failed")
 

@@ -9,12 +9,22 @@ from myrmidon.core.stage_run import Segment, StageRun, StageRunError
     ("md", "", "", 2), ("", "md@{0}", "{0}", 0),
     ("md", "{0}", "{1}", 1), ("other", "md@{0}", "", None),
     ("md", "{0}", "{2}", None),
+    ("md", "{2}", "{3}", 3), ("md", "", "{3}", 3),
 ])
 def test_a_snapshot_source_selects_one_recorded_segment(ws_ctx, stage, run, segment, expected):
     from contextlib import nullcontext
 
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
     ids = planted_segments(ws_ctx, "md", [_segment(0), _segment(1)])
     ids += planted_segments(ws_ctx, "md", [_segment(2)])
+    failed = ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="stage_run",
+        params={"stage": "md", "continue_run": True}, knowledge_refs=["stage:md"]))
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="job_status", ok=False,
+        knowledge_refs=[f"collects:{failed}"], outputs=[ArtifactRef.from_path(
+            ws_ctx.workspace.root / "md/2/md.log", "log", root=ws_ctx.workspace.root)]))
+    ids.append(failed)
     with pytest.raises(StageRunError) if expected is None else nullcontext():
         selected = StageRun.select_segment(ws_ctx.workspace, stage=stage,
                                           run=run.format(*ids), segment=segment.format(*ids))

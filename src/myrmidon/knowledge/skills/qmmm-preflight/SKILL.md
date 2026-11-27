@@ -69,7 +69,9 @@ The preflight runs in the session and spends nothing:
 
 Per stage, under the approved mandate: `stage_prepare`, then `stage_run`; each finds what the
 stage it starts from left in the ledger. `observable_measure` with `deliverable=<name>` measures
-each deliverable; `snapshot_select` picks a frame for a later stage to start from.
+each deliverable; `snapshot_select` picks stored frames by `frames` or `time_ps` (the selected
+segment's physical clock), with `run` and `segment` for historical sources. Its state record
+says what is preserved; coordinate snapshots contain no electronic checkpoint.
 
 ## Stop
 

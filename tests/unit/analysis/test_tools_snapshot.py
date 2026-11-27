@@ -7,6 +7,69 @@ from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY
 
+
+@pytest.mark.parametrize("params,valid", [
+    ({"stage": "md", "time_ps": 1.}, True),
+    ({"stage": "md", "frames": [1], "time_ps": 1.}, False),
+    ({"stage": "md", "time_ps": 1., "n_frames": 3}, False),
+    ({"run": "md@ev-a", "trajectory": "other.trr"}, False),
+    ({"segment": "ev-a"}, False),
+    ({"coords": "a.gro", "targets_a": [1.], "frames": [0]}, False),
+    ({"time_ps": float("nan")}, False),
+    ({"prefix": "../frame"}, False),
+    ({"prefix": "equil.1"}, True),
+])
+def test_snapshot_selectors_name_one_selection_mode(params, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+    from myrmidon.analysis.tools_snapshot import SnapshotSelectParams
+
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        SnapshotSelectParams(**params)
+
+
+def test_snapshot_selection_records_the_pinned_source(ws_ctx):
+    from tests.conftest import planted_segments
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    gro, trr = ws.root / "old.gro", ws.root / "old.trr"
+    gro.write_text(MINI_GRO)
+    _write_trr(trr, gro)
+    submission = ws.ledger.append(ProvenanceEvent(tool="stage_run",
+        params={"stage": "md"}, knowledge_refs=["stage:md"],
+        inputs=[ArtifactRef.from_path(gro, "inputs.structure", root=ws.root)]))
+    collection = ws.ledger.append(ProvenanceEvent(tool="job_status",
+        knowledge_refs=[f"collects:{submission}"],
+        outputs=[ArtifactRef.from_path(trr, "trajectory", root=ws.root)]))
+    planted_segments(ws_ctx, "md", [{"trajectory": ("new.trr", "new frames")}])
+    obs = REGISTRY.call("snapshot_select", ws_ctx, {
+        "run": f"md@{submission}", "segment": submission, "time_ps": 19.})
+    assert obs.ok, obs.summary
+    frame, = obs.frames
+    assert (frame["index"], frame["time_ps"], frame["source"]["collection"]) == (
+        2, 20., collection)
+    event = list(ws.ledger.events())[-1]
+    assert {i.sha256 for i in event.inputs} >= {
+        ArtifactRef.from_path(gro, "structure").sha256,
+        ArtifactRef.from_path(trr, "trajectory").sha256}
+
+
+def test_historical_selection_does_not_fall_back_when_sizing_fails(ws_ctx, monkeypatch):
+    from myrmidon.analysis.tools_snapshot import SnapshotSelectParams
+
+    def unavailable(self, ctx):
+        raise RuntimeError("source unavailable")
+
+    monkeypatch.setattr(SnapshotSelectParams, "sized", unavailable)
+    obs = REGISTRY.call("snapshot_select", ws_ctx, {"stage": "md"})
+    assert not obs.ok
+    assert obs.error.code == "SNAPSHOT_SOURCE_UNRESOLVED"
+
 MINI_GRO = (
     "mini\n    3\n"
     "    1ACT     C1    1   1.000   1.000   1.000\n"
@@ -108,7 +171,7 @@ def test_snapshots_are_picked_evenly_spaced_or_by_index(ws_ctx):
     assert obs.n_total == 5 and [f["index"] for f in obs.frames] == [0, 2, 4]
     assert [f["time_ps"] for f in obs.frames] == [0.0, 20.0, 40.0]
     for f in obs.frames:
-        assert (ws.root / f["path"]).exists() and f["path"].startswith("02_frames/frame_")
+        assert (ws.root / f["path"]).exists() and f["path"].startswith("02_frames/")
     assert {a.role for a in obs.artifacts} == {"structure", "snapshot"}
 
 
@@ -162,8 +225,10 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx, u
     gro.write_text(f"four atoms\n    4\n{atoms}   3.00000   3.00000   3.00000\n")
     assert trajectory_steps(roles["qm_trajectory"]) == [1, 11]
     # steps 1 and 11 are at 0.111 and a higher temperature in the fixture: nearest 0 is step 1
-    obs = REGISTRY.call("snapshot_select", ws_ctx, {
-        "stage": "hot", "structure": ws.relpath(gro), "target_temperature_k": 0.0})
+    raw = {"structure": ws.relpath(gro), "trajectory": ws.relpath(roles["trajectory"]),
+           "qm_trajectory": ws.relpath(roles["qm_trajectory"]),
+           "energies": ws.relpath(roles["energies"]), "target_temperature_k": 0.0}
+    obs = REGISTRY.call("snapshot_select", ws_ctx, raw)
     assert obs.ok, obs.summary
     assert ("READER_DATA_UNREAD" in {f.id for f in obs.findings}) == unread_energy
     (frame,) = obs.frames
@@ -179,8 +244,7 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx, u
     # a stride the two do not share leaves nothing to cut
     with TRRFile(str(roles["trajectory"]), "w") as fh:
         fh.write(positions, positions, positions, np.eye(3) * 3.0, 7, 0.07, 0.0, 4)
-    apart = REGISTRY.call("snapshot_select", ws_ctx, {
-        "stage": "hot", "structure": ws.relpath(gro), "target_temperature_k": 0.0})
+    apart = REGISTRY.call("snapshot_select", ws_ctx, raw)
     assert not apart.ok
     assert ("READER_DATA_UNREAD" in {f.id for f in apart.findings}) == unread_energy
     # a stage with no RESTART line would never read it; and what is cut from a structure outside

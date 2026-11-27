@@ -6,6 +6,23 @@ import pytest
 from myrmidon.engines.gromacs.itp import parse_itp_atoms, parse_itp_bonded
 from myrmidon.orchestration.fit_report import bonded_diff, charge_diff
 
+
+@pytest.mark.parametrize("selector,value", [("time_ps", 0.), ("target_temperature_k", 300.)])
+def test_snapshot_selection_mode_survives_in_the_fit_report(ws_ctx, selector, value):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.fit_report import build_fit_report
+
+    path = ws_ctx.workspace.root / "snapshots.json"
+    path.write_text("[]")
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="snapshot_select", params={
+        "trajectory": "frames.trr", selector: value, "run": "md@ev-source",
+        "segment": "ev-segment"},
+        outputs=[ArtifactRef.from_path(path, "snapshot", root=ws_ctx.workspace.root)]))
+    record, = build_fit_report(ws_ctx.workspace)["reference"]["snapshot_selections"]
+    assert (record[selector], record["run"], record["segment"]) == (
+        value, "md@ev-source", "ev-segment")
+
 # real mimicpy output layout (a ligand itp from a metalloenzyme fit): mixed row formats,
 # comments after ';', funct-9 dihedrals with one row per multiplicity
 ORIG = """; original

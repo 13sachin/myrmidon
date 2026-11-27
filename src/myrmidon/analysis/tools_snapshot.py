@@ -6,20 +6,39 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
-from myrmidon.analysis.snapshots import PickedFrames, displaced_structures, picked_frames
+from myrmidon.analysis.snapshots import (
+    PickedFrames,
+    SnapshotSource,
+    displaced_structures,
+    output_directory,
+    picked_frames,
+    recorded_source,
+)
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, ToolError, failed
-from myrmidon.core.stage_run import StageRun, StageRunError
+from myrmidon.core.stage_run import StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import system_file
 from myrmidon.engines.registry import adapters
 
 
 class SnapshotSelectParams(BaseModel):
+    run: str = Field(default="", description="exact run_id (<stage>@<event>); unset: latest")
+    segment: str = Field(default="", description="submission event of one segment in that run")
+    time_ps: float | None = Field(default=None, allow_inf_nan=False,
+        description="nearest stored time on the selected segment's native physical clock, "
+        "within its stored span; not accumulated time across continuations")
+    clock_file: str | None = Field(default=None, description="recorded engine log defining "
+        "a coupled trajectory's physical clock; explicit for raw coupled files")
+    _source: SnapshotSource | None = PrivateAttr(default=None)
+    _source_error: str = PrivateAttr(default="")
+    _recorded: bool = PrivateAttr(default=False)
+    _output_dir: object = PrivateAttr(default=None)
+
     stage: str = Field(default="", description="the stage whose collected run the frames come "
                        "from; its trajectory is found in the ledger")
     structure: str | None = Field(default=None, description="the structure defining atom order "
@@ -31,7 +50,8 @@ class SnapshotSelectParams(BaseModel):
     energies: str | None = Field(default=None, description="filled from the stage's run: the QM "
                                  "engine's temperatures by step")
     target_temperature_k: float | None = Field(
-        default=None, description="the frame of a coupled stage nearest this ionic "
+        default=None, allow_inf_nan=False,
+        description="the frame of a coupled stage nearest this ionic "
         "temperature in the second half of its run, cut as a matched GEOMETRY and .gro")
     frames: list[int] = Field(default_factory=list, description="frame indices (0-based)")
     n_frames: int = Field(default=3, ge=1, description="evenly spaced frames, when no target or "
@@ -51,28 +71,57 @@ class SnapshotSelectParams(BaseModel):
     output_stage: str = Field(default="frames", description="where the snapshots are written")
     prefix: str = Field(default="frame")
 
+    @model_validator(mode="after")
+    def _selectors(self) -> SnapshotSelectParams:
+        if not self.prefix or self.prefix in (".", "..") or any(
+                separator in self.prefix for separator in ("/", "\\")):
+            raise ValueError("prefix is a filename component, without directory separators")
+        modes = bool(self.frames) + (self.time_ps is not None) + (
+            self.target_temperature_k is not None)
+        if modes > 1 or (modes and "n_frames" in self.model_fields_set):
+            raise ValueError("select frames, time, temperature, or evenly spaced n_frames")
+        if self.segment and not (self.run or self.stage):
+            raise ValueError("a segment belongs to a named run or stage")
+        if (self.run or self.segment or (self.stage and not self.trajectory)) and (
+                self.trajectory or self.qm_trajectory or self.energies or self.clock_file):
+            raise ValueError("historical selectors cannot override their recorded files")
+        if (self.coords or self.targets_a or self.pair or self.rigid_group) and (
+                self.stage or self.run or self.segment or self.trajectory or self.qm_trajectory
+                or self.energies or self.clock_file or modes
+                or "n_frames" in self.model_fields_set):
+            raise ValueError("displacement and trajectory selection are separate modes")
+        return self
+
+    def historical(self) -> bool:
+        """Whether this call names a recorded source rather than explicit files."""
+        return self._recorded or bool(self.run or self.segment or (
+            self.stage and not self.trajectory))
+
     def sized(self, ctx: ToolContext) -> SnapshotSelectParams:
-        """The call with what it read named, so the ledger holds the edge from each snapshot back
-        to the run it was cut from: the stage's run's files, and the system's structure."""
+        """Resolve once before input hashing; a failed source stays a failure at execution."""
+        made = self.model_copy()
+        made._source, made._source_error = None, ""
+        made._recorded = self.historical()
+        if made._recorded:
+            try:
+                source = recorded_source(ctx.workspace, self.stage, self.run, self.segment,
+                    self.structure, temperature=self.target_temperature_k is not None,
+                    time=self.time_ps is not None)
+            except StageRunError as exc:
+                made._source_error = str(exc)
+                return made
+            made = made.model_copy(update={name: ref.path for name, ref in source.files.items()})
+            made._source = source
+            return made
         mandate = read_mandate(ctx.workspace)
-        update: dict = {"structure": self.structure or (
-            system_file(ctx, mandate, "structure") if mandate is not None else None)}
-        try:
-            run = (StageRun.of(ctx.workspace, self.stage)
-                   if self.stage and not self.trajectory else None)
-        except StageRunError:
-            run = None
-        if run is not None:  # the frames a rerun re-evaluates are the full-precision ones
-            held = {role: run.file(role) for role in ("qm_trajectory", "energies")}
-            update |= {role: a.path for role, a in held.items() if a is not None}
-            frames = run.file("forces")
-            update["trajectory"] = frames.path if frames is not None else None
-        return self.model_copy(update=update)
+        return made.model_copy(update={"structure": self.structure or (
+            system_file(ctx, mandate, "structure") if mandate is not None else None)})
 
 
 @tool(
     "snapshot_select",
-    report_params=('stage', 'target_temperature_k', 'n_frames', 'frames'),
+    report_params=('stage', 'run', 'segment', 'time_ps', 'target_temperature_k',
+                   'n_frames', 'frames'),
     description="Pick starting configurations from a stage's run or a trajectory: the frame "
     "nearest a temperature in the second half of the run, evenly spaced frames or indices, "
     "or a pair displaced to target distances. A coupled stage's come as a matched GEOMETRY "
@@ -80,9 +129,17 @@ class SnapshotSelectParams(BaseModel):
     tags={"analysis"},
     contract=Contract(consumes={"structure": ("structure", "tpr"), "trajectory": "trajectory",
                                 "coords": "structure", "qm_trajectory": "qm_trajectory",
-                                "energies": "energies"}),
+                                "energies": "energies", "clock_file": "log"}),
 )
 def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observation:
+    if params.historical():
+        if params._source is None:
+            return failed("SNAPSHOT_SOURCE_UNRESOLVED", params._source_error or
+                          "the recorded source could not be resolved")
+        try:
+            params._source.verify(ctx.workspace)
+        except StageRunError as exc:
+            return failed("SNAPSHOT_SOURCE_CHANGED", str(exc))
     if params.targets_a:
         if not (params.coords and params.pair):
             return failed("SNAPSHOT_DISPLACEMENT_INCOMPLETE", "displacing needs coords, a pair "
@@ -97,9 +154,12 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
     if not params.structure:
         return failed("SNAPSHOT_STRUCTURE_MISSING", "no structure defines the atom order",
                       "structure: the .gro of the trajectory's atoms")
-    if params.qm_trajectory and params.energies:
-        cutter = next(a.cut_snapshots for a in adapters() if a.cut_snapshots)
-        obs = cutter(ctx, params)
+    params._output_dir = output_directory(ctx, params)
+    if params.qm_trajectory:
+        cutters = [a.cut_snapshots for a in adapters() if a.cut_snapshots]
+        if len(cutters) != 1:
+            return failed("SNAPSHOT_ENGINE_UNRESOLVED", "no unambiguous matched-frame reader")
+        obs = cutters[0](ctx, params)
     elif params.target_temperature_k is not None:
         return failed("SNAPSHOT_NO_TEMPERATURES", "a target temperature picks from a coupled "
                       "run's own temperatures, and this run wrote none",
@@ -107,7 +167,18 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
     else:
         obs = _observed(picked_frames(ctx, params))
     if obs.ok:  # the record a report reads of what was picked
-        record = ctx.workspace.stage(params.output_stage) / "snapshots.json"
+        if params._source is not None:
+            for frame in obs.frames:
+                frame["source"] = {"mode": "recorded",
+                                   **params._source.model_dump(mode="json")}
+            obs.inputs = list(params._source.files.values())
+        else:
+            for frame in obs.frames:
+                frame["source"] = {"mode": "files", "trajectory": params.trajectory,
+                                   "structure": params.structure,
+                                   "qm_trajectory": params.qm_trajectory,
+                                   "clock_file": params.clock_file}
+        record = params._output_dir / "snapshots.json"
         record.write_text(json.dumps(obs.frames, indent=1) + "\n")
         obs.artifacts = [*obs.artifacts, ArtifactRef.from_path(record, "snapshot",
                                                                root=ctx.workspace.root)]

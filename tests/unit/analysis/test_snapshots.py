@@ -6,6 +6,26 @@ from myrmidon.analysis.snapshots import closest_to_target, displaced_structures,
 from myrmidon.engines.structure import gro
 
 
+def test_repeated_snapshot_outputs_preserve_the_first_selection(ws_ctx):
+    import numpy as np
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
+
+    from myrmidon.analysis.snapshots import picked_frames
+
+    ws = ws_ctx.workspace
+    (ws.root / "atoms.gro").write_text("\n".join(_gro((0., 0., 0.))) + "\n")
+    with TRRFile(str(ws.root / "frames.trr"), "w") as out:
+        out.write(np.zeros((1, 3)), None, None, np.eye(3), 0, 0., 0., 1)
+    request = SimpleNamespace(structure="atoms.gro", trajectory="frames.trr", frames=[0],
+        n_frames=3, output="structures", output_stage="frames", prefix="frame",
+        target_temperature_k=None)
+    first = picked_frames(ws_ctx, request)
+    second = picked_frames(ws_ctx, request)
+    assert first.artifacts[0].path != second.artifacts[0].path
+    assert first.artifacts[0].sha256 == second.artifacts[0].sha256
+    assert ws.resolve(first.artifacts[0].path).is_file()
+
+
 @pytest.mark.parametrize("times,target,expected", [
     ([0., 2., 4.], 2., 1), ([0., 2., 4.], 3.5, 2),
     ([0., 2., 4.], 1., 0), ([0., 2.], 3., None),
@@ -24,6 +44,7 @@ def test_a_time_selects_an_actually_stored_frame(times, target, expected):
 @pytest.mark.parametrize("change,structure,valid", [
     (None, None, True), ("md/old.trr", None, False),
     ("md/old.gro", None, False), (None, "other.gro", False),
+    ("md/ENERGIES", None, True),
 ])
 def test_a_recorded_snapshot_source_verifies_its_files(ws_ctx, change, structure, valid):
     from contextlib import nullcontext
@@ -34,7 +55,8 @@ def test_a_recorded_snapshot_source_verifies_its_files(ws_ctx, change, structure
     from myrmidon.core.stage_run import StageRunError
 
     ids = planted_segments(ws_ctx, "md", [{"trajectory": ("md/old.trr", "old frames"),
-                                          "structure": ("md/old.gro", "old atoms")}])
+                                          "structure": ("md/old.gro", "old atoms"),
+                                          "energies": ("md/ENERGIES", "old energies")}])
     source = recorded_source(ws_ctx.workspace, run=f"md@{ids[0]}")
     from myrmidon.core.provenance import ProvenanceEvent
 
@@ -42,14 +64,16 @@ def test_a_recorded_snapshot_source_verifies_its_files(ws_ctx, change, structure
         tool="stage_run", params={"stage": "md", "continue_run": True},
         knowledge_refs=["stage:md"]))
     ws_ctx.workspace.ledger.append(ProvenanceEvent(
-        tool="job_status", ok=False, knowledge_refs=[f"collects:{continued}"]))
+        tool="job_status", ok=False, knowledge_refs=[f"collects:{continued}"],
+        outputs=[source.files["trajectory"]]))
     planted_segments(ws_ctx, "md", [{"trajectory": ("md/new.trr", "new frames"),
                                      "structure": ("md/new.gro", "new atoms")}])
     if change:
         ws_ctx.workspace.resolve(change).write_text("changed bytes")
     with nullcontext() if valid else pytest.raises(StageRunError):
         source.verify(ws_ctx.workspace)
-        chosen = recorded_source(ws_ctx.workspace, run=source.run_id, structure=structure)
+        chosen = recorded_source(ws_ctx.workspace, run=source.run_id, segment=source.segment,
+                                 structure=structure)
         assert chosen.files["structure"].path == "md/old.gro"
         assert chosen.collection == source.collection
 

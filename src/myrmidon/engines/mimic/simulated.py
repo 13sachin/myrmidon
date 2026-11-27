@@ -9,7 +9,7 @@ What MiMiC's readers take back from a run is this writer's whole contract:
                      thermostat line), one step row per MD step with its SCF block and
                      subsystem temperatures, PROGRAM CPMD ENDED (diagnostics.parse_cpmd_output)
       RESTART.1, LATEST   what the next segment restarts from; RESTART.1 carries T_FINAL
-      ENERGIES       a row per step; GEOMETRY, TRAJECTORY  rows per QM atom
+      ENERGIES       a row per step; GEOMETRY, TRAJECTORY  rows per system atom
       DIPOLE         a row per step, when the input asks for DIPOLE DYNAMICS
       FMTRAJECTORY.json   reference forces, when the input asks for FORCE_MATCHING
       the partner's files   as engines/gromacs/simulated.py writes an mdrun's
@@ -51,6 +51,8 @@ def simulate(spec, outcome) -> int | None:
 
 
 def _coupled(cwd: Path, inp: Path, spec, outcome, stdout: str | None = None) -> int:
+    from myrmidon.engines.gromacs.run import run_input_held
+    from myrmidon.engines.gromacs.simulated import _universe
     from myrmidon.engines.gromacs.simulated import simulate as mdrun
     from myrmidon.execution.backend import JobSpec
     from myrmidon.execution.simulated import Completed, Failed, TimedOut
@@ -71,7 +73,17 @@ def _coupled(cwd: Path, inp: Path, spec, outcome, stdout: str | None = None) -> 
         return 231
     steps = _steps(text)
     ran = steps if not isinstance(outcome, TimedOut) else max(1, int(steps * outcome.fraction))
-    t_final = _cpmd_log(log, text, cwd, ran, finished=not isinstance(outcome, TimedOut))
+    atoms = 1
+    for partner in spec.coupled or []:
+        argv = [str(a) for a in partner.argv]
+        if "-s" in argv:
+            tpr = cwd / argv[argv.index("-s") + 1]
+            facts = run_input_held(tpr).value if tpr.is_file() else {}
+            universe = _universe(facts, int(facts["natoms"]) if facts.get("natoms") else None)
+            atoms = len(universe.atoms)
+            universe.trajectory.close()
+    t_final = _cpmd_log(log, text, cwd, ran, finished=not isinstance(outcome, TimedOut),
+                        atoms=atoms)
     _restart(cwd, t_final)
     if isinstance(outcome, TimedOut):
         (cwd / spec.stderr).write_text(
@@ -163,7 +175,7 @@ def _temperature(text: str, cwd: Path, steps: int):
             "ION DYNAMICS:          THE TEMPERATURE IS NOT CONTROLLED")
 
 
-def _cpmd_log(log: Path, text: str, cwd: Path, steps: int, finished: bool) -> float:
+def _cpmd_log(log: Path, text: str, cwd: Path, steps: int, finished: bool, atoms: int) -> float:
     """CPMD's log of ``steps`` MD steps, and the files the steps leave; the last
     temperature."""
     temperature, control = _temperature(text, cwd, steps)
@@ -189,8 +201,6 @@ def _cpmd_log(log: Path, text: str, cwd: Path, steps: int, finished: bool) -> fl
                  "  1 SECONDS"]
     log.write_text("\n".join(rows) + "\n")
     _mark(log, outcome="completed" if finished else "timed out")
-    atoms = max(1, sum(len(ln.split()) == 3 and _numbers(ln)
-                       for ln in _section(text, "ATOMS").splitlines()))
     (cwd / "ENERGIES").write_text("".join(
         f"   {n}   0.00000000   {max(0.0, temperature(n)):.3f}  -17.12345678\n"
         for n in range(1, steps + 1)))
@@ -210,15 +220,6 @@ def _cpmd_log(log: Path, text: str, cwd: Path, steps: int, finished: bool) -> fl
     if "FORCE_MATCHING" in text:
         _references(cwd / "FMTRAJECTORY.json")
     return t_final
-
-
-def _numbers(line: str) -> bool:
-    try:
-        [float(x) for x in line.split()]
-    except ValueError:
-        # No data lost: Syntactic predicate for synthetic output; false is its complete answer.
-        return False
-    return True
 
 
 def _restart(cwd: Path, t_final: float | None) -> None:

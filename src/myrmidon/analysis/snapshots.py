@@ -5,6 +5,7 @@ to target distances; and how many frames a trajectory holds over what time."""
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 from pydantic import BaseModel, Field
@@ -35,12 +36,9 @@ class SnapshotSource(BaseModel):
             raise StageRunError("the selected source has no matching recorded collection")
         run = StageRun(self.stage, ws.root, ())
         held = [*collection.outputs, *submission.inputs]
-        for role, artifact in self.files.items():
+        for artifact in self.files.values():
             if artifact not in held:
-                inferred = (StageRun.input_for(ws, ws.resolve(self.files["trajectory"].path),
-                                              "structure") if role == "structure" else None)
-                if artifact != inferred:
-                    raise StageRunError("the selected file is not recorded for this segment")
+                raise StageRunError("the selected file is not recorded for this segment")
             run.verified(artifact)
 
 
@@ -57,7 +55,7 @@ def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
     atoms = next((a for a in part.inputs if a.role.split(".")[-1] == "structure"),
                  part.file("structure"))
     if atoms is None:
-        atoms = StageRun.input_for(ws, ws.resolve(trajectory.path), "structure")
+        raise StageRunError("the selected segment records no atom-order structure")
     selected.verified(atoms)
     if structure and ws.resolve(structure) != ws.resolve(atoms.path):
         raise StageRunError("the supplied structure is not the selected segment's "
@@ -71,13 +69,13 @@ def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
         artifact = part.file(role)
         if artifact is not None:
             files[name] = selected.verified(artifact)
-    clock = part.file("log")
+    clock = part.file("log") if "qm_trajectory" in files else None
     if clock is not None:
         try:
             files["clock_file"] = selected.verified(clock)
         except StageRunError as exc:
             # No data lost: an index pick can state that its clock is unavailable.
-            if time:
+            if time and "qm_trajectory" in files:
                 raise
             unavailable["clock_file"] = str(exc)
     return SnapshotSource(run_id=selected.run_id, stage=selected.stage,
@@ -148,13 +146,21 @@ def frame_state(ts) -> dict[str, str]:
 def selection_record(request, index: int, time: float | None) -> dict:
     """The stored frame's time and selection mode, including a requested time's offset."""
     asked = getattr(request, "time_ps", None)
+    time = time if time is not None and math.isfinite(time) else None
     record = {"index": index, "native_index": index, "time_ps": time,
-              "time_origin": "segment_native_clock",
+              "time_origin": "segment_native_clock" if time is not None else "unavailable",
               "selection": "time" if asked is not None else "indices" if request.frames
               else "temperature" if request.target_temperature_k is not None else "evenly_spaced"}
     if asked is not None:
         record |= {"requested_time_ps": asked, "time_difference_ps": time - asked}
     return record
+
+
+def output_directory(ctx, request) -> Path:
+    """One exclusively created directory for this selection's outputs."""
+    given = getattr(request, "_output_dir", None)
+    return given if given is not None else ctx.workspace.run_dir(
+        ctx.workspace.stage(request.output_stage), "snapshots")
 
 
 def picked_frames(ctx, request) -> PickedFrames:
@@ -167,9 +173,11 @@ def picked_frames(ctx, request) -> PickedFrames:
     u = mda.Universe(str(resolve_in_ws(ctx, request.structure)),
                      str(resolve_in_ws(ctx, request.trajectory)))
     n_total = len(u.trajectory)
+    stored_clock = Path(request.trajectory).suffix.lower() in (".trr", ".xtc")
     requested_time = getattr(request, "time_ps", None)
     try:
-        indices = ([nearest_time([float(ts.time) for ts in u.trajectory], requested_time)]
+        times = [float(ts.time) for ts in u.trajectory] if stored_clock else []
+        indices = ([nearest_time(times, requested_time)]
                    if requested_time is not None else
                    list(request.frames) or evenly_spaced(n_total, request.n_frames))
     except ValueError as exc:
@@ -178,7 +186,7 @@ def picked_frames(ctx, request) -> PickedFrames:
     if past:
         return PickedFrames(ok=False, n_total=n_total, summary=f"frame index out of range "
                             f"{past}: the trajectory has {n_total} frames")
-    stage = ctx.workspace.stage(request.output_stage)
+    stage = output_directory(ctx, request)
     root = ctx.workspace.root
     frames, artifacts = [], []
     whole = stage / f"{request.prefix}.trr"
@@ -187,7 +195,7 @@ def picked_frames(ctx, request) -> PickedFrames:
             for i in indices:
                 ts = u.trajectory[i]
                 writer.write(u.atoms)
-                frames.append({**selection_record(request, i, float(ts.time)),
+                frames.append({**selection_record(request, i, times[i] if stored_clock else None),
                                "state": frame_state(ts), "path": ctx.workspace.relpath(whole)})
         artifacts.append(ArtifactRef.from_path(whole, "trajectory", root=root))
     else:
@@ -195,14 +203,14 @@ def picked_frames(ctx, request) -> PickedFrames:
             ts = u.trajectory[i]
             out = stage / f"{request.prefix}_{i}.gro"
             u.atoms.write(str(out))
-            frames.append({**selection_record(request, i, float(ts.time)),
+            frames.append({**selection_record(request, i, times[i] if stored_clock else None),
                            "state": frame_state(ts), "precision": "GRO coordinate precision",
                            "path": ctx.workspace.relpath(out)})
             artifacts.append(ArtifactRef.from_path(out, "structure", root=root))
+    u.trajectory.close()
     return PickedFrames(
         frames=frames, artifacts=artifacts, n_total=n_total,
-        summary=f"{len(frames)} of {n_total} frames: "
-        + ", ".join(f"#{f['index']} at {f['time_ps']:g} ps" for f in frames),
+        summary=f"{len(frames)} of {n_total} stored frames",
         trajectory_path=ctx.workspace.relpath(whole) if request.output == "trajectory" else None)
 
 
@@ -234,7 +242,7 @@ def displaced_structures(ctx, request) -> DisplacedStructures:
     original = float(np.linalg.norm(b - a))
     if original < 1e-6:
         return DisplacedStructures(ok=False, summary="pair atoms coincide")
-    stage = ctx.workspace.stage(request.output_stage)
+    stage = output_directory(ctx, request)
     windows, artifacts = [], []
     for target in request.targets_a:
         out = stage / f"disp_{target:g}A.gro"

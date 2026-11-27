@@ -81,7 +81,12 @@ def cut_snapshots(ctx, request):
     if not common:
         return failed("SNAPSHOT_NO_COMMON_STEP", "the requested sources hold no matched frames",
                       findings=findings)
-    from myrmidon.analysis.snapshots import frame_state, nearest_time, selection_record
+    from myrmidon.analysis.snapshots import (
+        frame_state,
+        nearest_time,
+        output_directory,
+        selection_record,
+    )
     from myrmidon.engines.mimic.reader import clock
 
     times = None
@@ -108,7 +113,7 @@ def cut_snapshots(ctx, request):
         return failed("SNAPSHOT_FRAMES_OUT_OF_RANGE", f"frame index out of range {past}",
                       f"set frames within 0..{len(common) - 1}", n_total=len(common),
                       findings=findings)
-    stage = ctx.workspace.stage(request.output_stage)
+    stage = output_directory(ctx, request)
     root = ctx.workspace.root
     u = mda.Universe(str(resolve_in_ws(ctx, request.structure)), str(trr))
     prepared = []

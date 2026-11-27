@@ -519,7 +519,10 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
             "single_points": len(single_points),
             "snapshot_selections": [
                 {"trajectory": e.params.get("trajectory"), "frames": e.params.get("frames"),
-                 "n_frames": e.params.get("n_frames")} for e in frames],
+                 "n_frames": e.params.get("n_frames"), "time_ps": e.params.get("time_ps"),
+                 "target_temperature_k": e.params.get("target_temperature_k"),
+                 "run": e.params.get("run"), "segment": e.params.get("segment")}
+                for e in frames],
         },
         "rounds": rounds,
         "comparison": _comparison_block(root, events, mandate),
@@ -571,7 +574,10 @@ def render_fit_report(data: dict, max_rows: int = 40) -> str:
           f"- coupled single points run in this workspace: {ref['single_points']}"]
     for sel in ref["snapshot_selections"]:
         L.append(f"- snapshots from `{sel['trajectory']}`: "
-                 + (f"frames {sel['frames']}" if sel.get("frames") else
+                 + (f"nearest stored time to {sel['time_ps']} ps" if sel.get("time_ps") is not None
+                    else f"nearest temperature to {sel['target_temperature_k']} K"
+                    if sel.get("target_temperature_k") is not None
+                    else f"frames {sel['frames']}" if sel.get("frames") else
                     f"{sel.get('n_frames')} evenly spaced"))
     if not data["rounds"]:
         L += ["", "## Rounds", "", "no fit was collected in the ledger — nothing was fitted here."]
