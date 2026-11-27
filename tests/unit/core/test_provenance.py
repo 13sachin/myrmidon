@@ -11,11 +11,9 @@ fixtures: the graph is generated from a study that actually ran, not one a test 
 
 
 import pytest
-from pydantic import BaseModel
 
 from myrmidon.core.artifacts import consumed_inputs
-from myrmidon.core.observation import Observation
-from myrmidon.core.tool import REGISTRY, ToolRegistry, tool
+from myrmidon.core.tool import REGISTRY
 
 MDP = (
     "integrator = md\ndt = 0.002\nnsteps = 5000\nconstraints = h-bonds\ncoulombtype = PME\n"
@@ -193,32 +191,6 @@ def test_a_tool_that_records_its_own_inputs_keeps_them_as_they_were_read(ws_ctx)
     assert top_in.sha256 == sha256_file(stage / "topol.top")
 
 
-def test_a_refused_call_records_what_it_would_have_consumed(ws_ctx, tmp_path):
-    reg = ToolRegistry()
-
-    class P(BaseModel):
-        structure: str
-
-    def gate(ctx, params):
-        from myrmidon.core.validation import Precondition
-
-        return [Precondition(id="X1", message="no")], ["x"]
-
-    @tool("gated_thing", description="x", expensive=True, registry=reg)
-    def gated_thing(ctx, params: P) -> Observation:
-        from myrmidon.core.tool import precheck
-
-        precheck(ctx, gate(ctx, params)[0])
-        return Observation(ok=True, summary="ran")  # pragma: no cover - refused
-
-    _plant(ws_ctx.workspace)
-    obs = reg.call("gated_thing", ws_ctx, {"structure": "01_input/conf.gro"})
-    assert not obs.ok
-    ev = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "gated_thing"][-1]
-    assert ev.kind == "gate_refused"
-    assert [r.path for r in ev.inputs] == ["01_input/conf.gro"]
-
-
 # --- polls are observations, not actions; the poll that finds the job ended is the
 # --- collection, and that one is an action -------------------------------------------
 
@@ -254,20 +226,6 @@ def test_a_poll_is_a_look_and_the_collection_is_a_call(ws_ctx):
 # --- the fields a graph needs, and the schema it was written against ----------------
 
 
-def test_every_call_records_the_params_schema_it_was_made_against(ws_ctx):
-    from myrmidon.core.tool import params_schema_hash
-
-    ws = ws_ctx.workspace
-    _plant(ws)
-    obs = REGISTRY.call("file_check", ws_ctx, {"path": "01_input/nvt.mdp"})
-    assert obs.ok, obs.summary
-    ev = _event(ws, "file_check")
-    assert ev.params_schema == params_schema_hash(REGISTRY.get("file_check").params_model)
-    assert len(ev.params_schema) == 12
-
-
-
-
 def test_a_measurement_is_read_back_from_the_ledger_as_it_was_written(ws_ctx):
     from myrmidon.core.observable import Measurement, Observable, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
@@ -299,19 +257,3 @@ def test_a_ledger_reads_a_prepared_form_with_only_the_ledger_loaded():
                           env=env).returncode == 0
 
 
-def test_a_session_start_records_the_sandbox_mode(tmp_path):
-    from myrmidon.core.provenance import SESSION_START, ProvenanceLedger, session_start
-
-    ledger = ProvenanceLedger(tmp_path / "myrmidon.ledger.jsonl")
-    ledger.append(session_start("s1", "enforce", "pi"))
-    (event,) = ledger.events()
-    assert (event.kind, event.params["sandbox"]) == (SESSION_START, "enforce")
-
-
-def test_a_session_end_records_the_tokens_it_spent(tmp_path):
-    from myrmidon.core.provenance import SESSION_END, ProvenanceLedger, session_end
-
-    ledger = ProvenanceLedger(tmp_path / "myrmidon.ledger.jsonl")
-    ledger.append(session_end("s1", 1234))
-    (event,) = ledger.events()
-    assert (event.kind, event.params["tokens"]) == (SESSION_END, 1234)

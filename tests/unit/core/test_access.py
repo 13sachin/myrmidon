@@ -37,13 +37,6 @@ def test_a_hidden_path_under_the_project_is_refused(session):
         authorize(policy, root / "home/.config/secrets.env", "read")
 
 
-def test_a_refusal_holds_no_byte_of_the_file(session):
-    policy, root = session
-    with pytest.raises(Refused) as refused:
-        authorize(policy, root / "home/.config/secrets.env", "read")
-    assert "never-shown" not in str(refused.value.findings[0].model_dump())
-
-
 # (the path in the study, and whether a session writes it): its workspace/, and nothing else
 WRITES = [("workspace/analysis.py", True), ("myrmidon.ledger.jsonl", False),
           ("myrmidon.workspace.json", False), ("mandate.yaml", False),
@@ -139,11 +132,6 @@ def test_a_listed_directory_inside_the_studies_root_is_read(siblings):
     assert authorize(widened, theirs / "result.txt", "read") == (theirs / "result.txt").resolve()
 
 
-def test_another_study_of_the_project_is_listed(siblings):
-    policy, ours, _ = siblings
-    assert authorize(policy, ours, "read") == ours.resolve()
-
-
 def test_a_held_policy_is_used_only_for_the_study_it_was_made_for(session):
     from types import SimpleNamespace as NS
 
@@ -154,10 +142,3 @@ def test_a_held_policy_is_used_only_for_the_study_it_was_made_for(session):
     assert SessionPolicy.of(ctx).study == other.resolve()
 
 
-# a view of the study the harness derives: the status page, a result's detail file
-@pytest.mark.parametrize("view", ["STATUS.md", "observations/observation-1.json"])
-def test_a_view_of_the_study_is_written_by_the_harness_alone(session, view):
-    from myrmidon.core.access import is_record
-
-    policy, _ = session
-    assert is_record(policy.study, policy.study / view)

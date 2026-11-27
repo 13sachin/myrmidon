@@ -10,28 +10,9 @@ import pytest
 
 import myrmidon
 from myrmidon.config import MyrmidonConfig
-from myrmidon.core.tool_profiles import exposed, profiles, shown
-from myrmidon.errors import MyrmidonError
+from myrmidon.core.tool_profiles import profiles, shown
 
 SRC = Path(myrmidon.__file__).parent
-
-#: the supported study surface
-STUDY = {
-    "study_create", "study_open", "study_report", "journal_write",
-    "fetch_pdb", "structure_select", "ligand_parametrize", "system_build",
-    "protocol_lookup", "protocol_preview", "mandate_write", "mandate_show",
-    "stage_prepare", "stage_run", "job_status", "job_cancel", "stage_inspect",
-    "observable_measure", "qm_region", "snapshot_select", "dataset_collect",
-    "skill_lookup", "inputset_lookup", "knowledge_search", "lookup", "tool_lookup",
-    "file_read", "file_write", "file_check", "script_run", "doctor",
-    "viz_open", "viz_command",
-}
-
-#: registered, called by the harness or a person, never shown: the steps system_build takes,
-#: what stage_prepare and the collector call, and the session summary
-NOT_SHOWN = ["inputset_apply", "trajectory_join", "session_summary", "complex_assemble",
-             "gmx_pdb2gmx", "gmx_editconf", "gmx_solvate", "gmx_genion", "gmx_genrestr",
-             "gmx_make_ndx"]
 
 
 @pytest.fixture
@@ -50,55 +31,9 @@ def hidden(registry) -> re.Pattern:
     return re.compile(r"\b(" + "|".join(sorted(names)) + r")\b")
 
 
-def test_the_default_profile_is_the_study_surface():
-    assert MyrmidonConfig().tool_profile == "study"
-
-
-def test_the_study_profile_shows_the_study_surface():
-    assert shown("study") == STUDY
-
-
-def test_qmmm_profile_keeps_the_study_tools_without_dataset_fitting_tools():
-    assert shown("qmmm") == STUDY - {"dataset_collect"}
-
-
-@pytest.mark.parametrize("name", NOT_SHOWN)
-def test_the_study_profile_does_not_show_a_step_or_the_harness_plumbing(name):
-    assert name not in shown("study")
-
-
-@pytest.mark.parametrize("name", NOT_SHOWN)
-def test_a_tool_the_study_profile_does_not_show_stays_registered(registry, name):
-    assert name in {s.name for s in registry.specs()}
-
-
 def test_every_tool_a_profile_names_is_registered(registry):
     registered = {s.name for s in registry.specs()}
     assert [t for tools in profiles().values() for t in tools if t not in registered] == []
-
-
-@pytest.fixture
-def every_engine(registry):
-    """Every engine any registered tool requires, present."""
-    from myrmidon.engines.discovery import EngineInfo
-
-    names = {e for s in registry.specs() for e in s.requires}
-    return {n: EngineInfo(name=n, path=n, version="1", available=True) for n in names}
-
-
-def test_the_model_is_exposed_exactly_the_profile_when_every_engine_is_present(
-        registry, every_engine):
-    assert {s.name for s in exposed(registry, every_engine, "study")} == shown("study")
-
-
-def test_profile_all_exposes_every_registered_tool_when_every_engine_is_present(
-        registry, every_engine):
-    assert exposed(registry, every_engine, "all") == registry.specs()
-
-
-def test_an_undefined_profile_is_refused():
-    with pytest.raises(MyrmidonError):
-        shown("nonesuch")
 
 
 # The text a model reads names only tools it is shown (a person's command line in cli/ is

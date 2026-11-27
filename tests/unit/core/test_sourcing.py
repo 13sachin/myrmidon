@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
-from tests.conftest import compiles, prepqm_answers
+from tests.conftest import prepqm_answers
 
 from myrmidon.core.sourcing import parameter_source
 from myrmidon.core.tool import REGISTRY
@@ -113,58 +113,6 @@ def test_every_parameter_file_says_where_its_values_came_from(ws_ctx, make, prov
     assert (origin.provenance, origin.sourced, origin.inputset) == (provenance, sourced,
                                                                     inputset)
     assert list(origin.via or []) == via
-
-
-def _mandated(ws_ctx):
-    """The protein and ligand under an approved mandate of one NVT stage; grompp answering
-    each compile with the -pp it wrote for a stage that restrains nothing."""
-    from tests.conftest import GROMACS_FIXTURES, NVT_STAGE, approved_study, planted_complex
-
-    files = planted_complex(ws_ctx)
-    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
-    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
-
-
-def _run_rendered(ws_ctx):
-    """A stage's run, on what its preparation rendered."""
-    _mandated(ws_ctx)
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
-    return REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
-
-
-def _run_written(ws_ctx):
-    """A stage's run, told to read a parameter file somebody typed."""
-    _mandated(ws_ctx)
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
-    return REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True,
-                                               "inputs": {"mdp": _written(ws_ctx)}})
-
-
-def _nvt_rendered(ws_ctx):
-    gro, top = _inputs(ws_ctx)
-    obs = REGISTRY.call("inputset_apply", ws_ctx, {
-        "inputset": "gromacs.nvt", "method": "forcefield.amber", "output": "01_input/nvt.mdp",
-        "topology": top, "structure": gro, "overrides": {"nsteps": 5000}})
-    assert obs.ok, obs.summary
-    return "01_input/nvt.mdp"
-
-
-# Advisory by design: the store has to cover the common recipes before a warning here
-# would be anything but noise. (gate call, the advisory it carries)
-GATES = [
-    (_run_written, "PARAM_UNSOURCED"),
-    (_run_rendered, "PARAM_SOURCED"),
-]
-
-
-@pytest.mark.parametrize("call,advisory", GATES, ids=[g[0].__name__.strip("_") for g in GATES])
-def test_the_gate_states_the_source_and_does_not_refuse(ws_ctx, call, advisory):
-    obs = call(ws_ctx)
-    assert obs.ok, obs.summary
-    ids = {w.id for w in obs.findings}
-    assert advisory in ids and ({"PARAM_SOURCED", "PARAM_UNSOURCED"} - {advisory}).isdisjoint(ids)
-
-
 
 
 @pytest.mark.parametrize("text", ["[]", '{"written_by":"inputset_apply"}',

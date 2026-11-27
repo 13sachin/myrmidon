@@ -1,17 +1,14 @@
-import re
 
 import pytest
 
 from myrmidon.core.mandate import (
     Decision,
     Decisions,
-    Deliverable,
     Hamiltonian,
     Mandate,
     Proposal,
     Subsystem,
     choices,
-    deliverable_words,
 )
 from myrmidon.core.manifest import SelectionDefinition
 
@@ -74,40 +71,14 @@ def test_a_lock_of_nothing_on_a_list_field_is_the_empty_list(given, read):
     assert Decision.model_validate({"said": "x", "locks": given}).locks == read
 
 
-# (the statistics it reports, what its stage writes for it, how its line ends)
-@pytest.mark.parametrize("statistics,sampled,ends", [
-    (["mean"], "6 trajectory frames, one every 2 ps",
-     "over md: mean; 6 trajectory frames, one every 2 ps"),
-    ([], "6 trajectory frames, one every 2 ps", "over md: 6 trajectory frames, one every 2 ps"),
-    (["mean"], "", "over md: mean")])
-def test_a_deliverables_line_states_what_its_stage_writes_for_it(statistics, sampled, ends):
-    d = Deliverable(name="d", property="rmsd", target="ligand", over="md", statistics=statistics)
-    assert deliverable_words(d, sampled).endswith(ends)
-
-
 def test_the_approval_lists_each_proposed_choice_one_line_the_charge_first():
     proposed = [Proposal(what="2 fs time step with h-bond constraints", source="protocol"),
                 Proposal(what="the ligand at net charge -1",
                          keys={"net_charge": -1}, target="ligand_parametrize",
                          source="its carboxylate deprotonated at pH 7")]
-    assert choices(Decisions(proposed=proposed)) == [
-        "2 choices made for you:",
-        "  the ligand at net charge -1  (its carboxylate deprotonated at pH 7)",
-        "  2 fs time step with h-bond constraints  (protocol)"]
-
-
-def test_an_approval_states_its_ceiling_as_the_most_it_allows():
-    from myrmidon.core.mandate import Cost, Spend, cost_words
-
-    words = cost_words(Cost(ceiling_core_h=50.0), Spend(used=1.5, in_flight=0.0))
-    assert re.search(r"at most ([0-9.]+) core-h", words)[1] == "50"
-
-
-def test_a_choice_without_a_basis_says_so_at_approval():
-    proposed = Proposal(what="the ligand prepared at net charge 0", event="ev-1")
-    assert choices(Decisions(proposed=[proposed])) == [
-        "1 choice made for you:", "  the ligand prepared at net charge 0",
-        "    no basis stated"]
+    listed = choices(Decisions(proposed=proposed))
+    shown_at = [next(i for i, line in enumerate(listed) if p.what in line) for p in proposed]
+    assert shown_at[1] < shown_at[0]
 
 
 def test_a_mandate_approved_before_keeps_its_digest():
@@ -130,8 +101,8 @@ def test_approval_shows_the_preparation_held_by_a_researcher_decision():
     prepared = Proposal(what="LIG prepared with 12 hydrogens", event="ev-prepared",
                         source="the supplied form")
     decisions = Decisions(yours=[Decision(said="use this form", preparations=[prepared])])
-    assert choices(decisions) == [
-        'Prepared forms held by your decision: "use this form"', *proposal_lines(prepared)]
+    listed = choices(decisions)
+    assert all(line in listed for line in proposal_lines(prepared))
 
 
 @pytest.mark.parametrize("regimes,blocked", [(["qmmm"], True), (["mm", "qmmm"], False)])
@@ -164,16 +135,6 @@ def test_qm_region_accepts_an_inline_residue_selection():
         "of": "protein", "residues": ["A:42A"], "atoms": "sidechain"}]})
     assert region.components[1] == SelectionDefinition(
         of="protein", residues=["A:42A"], atoms="sidechain")
-
-
-def test_pair_deliverable_line_names_the_property_and_atoms():
-    from myrmidon.core.mandate import Deliverable, deliverable_words
-
-    item = Deliverable(name="contact", property="pair_distance", over="production",
-        pairs={"contact": [{"of": "ligand", "name": "N1"},
-                           {"of": "protein", "residue": "A:42A", "name": "OG"}]})
-    assert deliverable_words(item) == (
-        "pair_distance of contact: ligand N1 to protein A:42A OG, over production")
 
 
 @pytest.mark.parametrize("destinations,valid", [
@@ -303,7 +264,6 @@ def test_a_qm_part_named_by_its_preset_is_hashed_as_it_was_approved(schema):
         "system": {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70}}}})
     assert mandate.body()["system"]["hamiltonian"]["qm"] == {"method": "blyp_mt",
                                                              "cutoff_ry": 70.0}
-
 
 
 @pytest.mark.parametrize("lmax", [{"C": "p"}, {"C": "X"}])

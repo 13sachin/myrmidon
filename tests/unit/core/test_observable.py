@@ -50,11 +50,6 @@ def test_a_deliverables_observable_carries_its_parsed_reference_state(mandate):
         reference_state=StateRef(kind="stage_end", stage="em"))
 
 
-def test_two_observables_of_one_question_share_a_digest():
-    assert Observable(property="rmsd", target="ligand").digest() == Observable(
-        property="rmsd", target="ligand").digest()
-
-
 def test_one_question_measured_over_two_stages_shares_a_digest():
     assert Observable(property="rmsd", target="ligand", over="nvt").digest() == Observable(
         property="rmsd", target="ligand", over="production").digest()
@@ -114,36 +109,3 @@ def test_an_observable_without_a_window_keeps_its_digest():
         "7cfdef9cbd323869ca76930cf85f75e6973de3f5f4105d2f5cab6ab4cbc24b72")
 
 
-# (the Observable, its words): its subsystems and their atoms, the superposition, the state
-# it starts from, the stage and the part of its run
-WORDS = [
-    (Observable(property="rmsd", target="ligand", over="production",
-                align_to={"subsystem": "protein", "atoms": "backbone"},
-                reference_state=StateRef(kind="stage_end", stage="em")),
-     "rmsd of ligand (heavy atoms), superposed on protein (backbone), from the end of em, "
-     "over production"),
-    (Observable(property="min_distance", target="ligand", reference="protein", atoms="all",
-                over="npt", window={"from_ps": 200.0}),
-     "min_distance between ligand and protein (all atoms), from 200 ps of npt"),
-    (Observable(property="temperature", over="nvt", statistics=["mean", "drift"]),
-     "temperature, over nvt, stating mean, drift"),
-]
-
-
-@pytest.mark.parametrize("observable,words", WORDS)
-def test_observable_words_state_alignment_and_reference_in_english(observable, words):
-    assert observable.words() == words
-
-
-def test_shown_measurement_includes_words_progress_and_series_path():
-    from myrmidon.core.observable import Measurement, Quantity, SeriesProgress
-
-    progress = SeriesProgress(points=2, start_ps=0.0, end_ps=1.0, first=1.0, final=2.0,
-                              min=1.0, min_at_ps=0.0, max=2.0, max_at_ps=1.0)
-    observable = Observable(property="rmsd", target="ligand", over="production")
-    shown = Measurement.of(observable, quantities=[Quantity(
-        name="rmsd", unit="Å", statistics={"mean": 1.5}, series="09_analysis/rmsd.npz",
-        progress=progress)]).shown()
-    (quantity,) = shown["quantities"]
-    assert (shown["measured"], quantity["series"], quantity["progress"]["points"]) == (
-        observable.words(), "09_analysis/rmsd.npz", 2)

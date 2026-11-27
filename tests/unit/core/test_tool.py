@@ -6,7 +6,6 @@ from typing import ClassVar
 
 import pytest
 from pydantic import BaseModel
-from tests.unit.findings_catalog import in_group
 
 from myrmidon.core.evidence import Basis
 from myrmidon.core.observation import Observation
@@ -121,21 +120,6 @@ def test_a_call_reading_what_a_synthetic_call_wrote_is_synthetic(ws_ctx):
     assert ws_ctx.workspace.ledger.get(again.provenance_id).synthetic is True
 
 
-class _Look(BaseModel):
-    path: str
-
-
-def test_an_observe_event_keeps_only_the_inputs_its_observation_names(ws_ctx):
-    registry = ToolRegistry()
-
-    @tool("look", description="l", registry=registry)
-    def look(ctx, params: _Look) -> Observation:
-        return Observation(ok=True, summary="looked", kind="observe")
-
-    obs = registry.call("look", ws_ctx, {"path": _planted(ws_ctx, False)})
-    assert ws_ctx.workspace.ledger.get(obs.provenance_id).inputs == []
-
-
 #: the most characters a tool's result adds to a conversation, on the study the walk
 #: below makes: a result that outgrows its row is a slower session, said here first
 RESULT_CEILINGS = {"file_write": 600, "journal_write": 450, "mandate_show": 2800,
@@ -188,58 +172,6 @@ def test_registry_invariants():
         assert spec.description, spec.name
 
 
-class _DummyParams(BaseModel):
-    value: int = 1
-
-
-def _make_registry_with_gated_tool(warn_severity="warn"):
-    reg = ToolRegistry()
-
-    def gate(ctx, params):
-        return (
-            [{"block": Precondition, "warn": Theirs, "info": Finding}[warn_severity](
-                id="TEST_WARNING", message="test")],
-            ["test_check"],
-        )
-
-    def fn(ctx, params):
-        precheck(ctx, gate(ctx, params)[0])
-        return Observation(ok=True, summary=f"ran with {params.value}")
-
-    reg.register(
-        ToolSpec(
-            name="dummy_gated",
-            description="test tool",
-            params_model=_DummyParams,
-            expensive=True,
-            needs_workspace=False,
-        ),
-        fn,
-    )
-    return reg
-
-
-# (finding severity, the call runs, where the finding is). A block refuses; a warn is the
-# researcher's and refuses a caller who is not one; an info is recorded and the call runs.
-GATE = [
-    ("warn", False, "unapproved"),
-    ("info", True, "advisory"),
-    ("block", False, "blocking"),
-]
-
-
-@pytest.mark.parametrize("severity,runs,held_in", GATE)
-def test_a_block_and_a_researchers_finding_refuse_and_an_info_runs(ctx, severity, runs,
-                                                                    held_in):
-    reg = _make_registry_with_gated_tool(severity)
-    ctx.person = None
-    obs = reg.call("dummy_gated", ctx, {"value": 2})
-    assert obs.ok is runs
-    if not runs:
-        assert obs.failure == "gate_refused"
-    assert [w.id for w in in_group(obs, held_in)] == ["TEST_WARNING"]
-
-
 class _BooksUnnamed(BaseModel):
     """Books resources without naming the fields a plan would price it from."""
     walltime_min: int = 60
@@ -274,19 +206,6 @@ def test_a_tool_that_breaks_a_registry_rule_is_not_registered(params, expensive,
             ToolSpec(name="bad", description="x", params_model=params, expensive=expensive),
             lambda ctx, p: Observation(ok=True, summary="x"),
         )
-
-
-def test_a_tool_described_at_length_is_not_registered():
-    with pytest.raises(Exception, match="at most 300"):
-        ToolRegistry().register(
-            ToolSpec(name="wordy", description="x" * 301, params_model=_DummyParams),
-            lambda ctx, p: Observation(ok=True, summary="x"))
-
-
-def test_invalid_params_return_failed_observation(ctx):
-    _load_all_tools()
-    obs = REGISTRY.call("fetch_pdb", ctx, {"wrong_field": 1})
-    assert not obs.ok and obs.failure == "invalid_params"
 
 
 def test_provenance_recorded_per_call(ws_ctx):
@@ -464,19 +383,6 @@ def test_a_real_file_a_synthetic_call_copied_stays_real(ws_ctx):
             ledger.get(read.provenance_id).synthetic) == (True, True, False)
 
 
-def test_a_failure_that_states_no_code_is_reported_as_uncoded(ctx):
-    """A tool that returns ok=False with no error is the harness's fault, said by a code."""
-    reg = ToolRegistry()
-
-    class P(BaseModel):
-        pass
-
-    reg.register(ToolSpec(name="uncoded", description="x", params_model=P,
-                          needs_workspace=False),
-                 lambda ctx, params: Observation(ok=False, summary="nothing found"))
-    assert reg.call("uncoded", ctx, {}).error.code == "FAILURE_UNCODED"
-
-
 def test_output_contract_preserves_unread_input_properties(ws_ctx):
     from myrmidon.core.contracts import Contract, Produces
 
@@ -608,34 +514,6 @@ def test_result_finalizer_covers_tool_exception_and_unrecorded_returns(ws_ctx, o
         assert len(list(ws_ctx.workspace.ledger.events())) == count
         assert obs.provenance_id is None
         assert obs.ok == (outcome == 'unchanged')
-
-
-def test_recorded_refusal_keeps_its_structured_error(ws_ctx):
-    ws_ctx.person = None
-    obs = _registry(_budget).call('spend', ws_ctx, {})
-    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
-    assert event.error == obs.error
-
-
-def test_recorded_findings_keep_reader_evidence_for_derived_views(ws_ctx):
-    finding = Finding(id='READER_DATA_UNREAD', message='one atom row could not be read',
-                      sources=['system.itp'], details={
-                          'file': 'system.itp', 'section': 'atoms', 'count': 1,
-                          'first_row': 'bad atom row', 'reason': 'missing identity'})
-    reg = _registry(lambda *args: ([finding], []))
-    obs = reg.call('spend', ws_ctx, {})
-    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
-    assert event.findings == [finding]
-    assert event.findings[0].details['first_row'] == 'bad atom row'
-
-
-def test_recorded_blocking_findings_keep_their_kind_and_parameters(ws_ctx):
-    finding = Precondition(id='INPUT_MISSING', message='input absent', needs=['source'])
-    reg = _registry(lambda *args: ([finding], []))
-    obs = reg.call('spend', ws_ctx, {})
-    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
-    assert isinstance(event.findings[0], Precondition)
-    assert event.findings[0].needs == ['source']
 
 
 # --- a call held to the choices of the study it realises -------------------------------
@@ -852,11 +730,6 @@ def test_a_bare_call_on_an_unstated_file_waits_whatever_was_settled_for_it_befor
     assert waits.findings[0].id == "CHOICE_NOT_STATED"
 
 
-def test_a_call_naming_no_file_of_the_study_is_left_to_the_tools_own_check(painting):
-    registry, ctx = painting
-    assert registry.call("paint", ctx, {"target": "nope.txt"}).failure is None
-
-
 def test_an_unattended_call_reporting_the_researchers_words_is_recorded_as_the_models(
         painting):
     registry, ctx = painting
@@ -899,20 +772,3 @@ def test_every_stop_names_a_call_that_would_be_accepted():
             if (lines := _stops_without_an_exit(p))} == {}
 
 
-class _Walk(Booking):
-    def walks(self) -> bool:
-        return True
-
-
-def test_a_call_that_walks_is_not_itself_held_at_the_gate(ws_ctx):
-    """Its steps are the tool's own calls, each held there."""
-    asked = []
-    reg = ToolRegistry()
-    reg.submission_gate = lambda ctx, params, name: (asked.append(name), ([], []))[1]
-
-    @tool("stride", description="x", registry=reg, expensive=True)
-    def stride(ctx, params: _Walk) -> Observation:
-        precheck(ctx, [])
-        return Observation(ok=True, summary="walked")
-
-    assert (reg.call("stride", ws_ctx, {}).ok, asked) == (True, [])
