@@ -4,9 +4,6 @@
  XC = 1312        .666667
  TYPE = NORMCONSERVING GOEDECKER     
 &END   
-&INFO  
- Exchange-correlation functional     : BLYP
-&END  
 &POTENTIAL  
 GOEDECKER
  1                                   LMAX

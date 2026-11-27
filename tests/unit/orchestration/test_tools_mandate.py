@@ -710,7 +710,7 @@ def test_an_element_the_method_lacks_refuses_the_mandate_naming_it(ws_ctx):
     system = planted_system(ws_ctx, manifest, topology=COMPLEX_TOP, structure=COMPLEX_GRO)
     obs = _write((ws_ctx, system), **QMMM_WRITE, decisions_yours=[])
     assert not obs.ok
-    assert obs.error.code == "QM_PP_MISSING"
+    assert obs.error.code == "QM_PP_SPECIES_UNCHOSEN"
     assert "Cl" in obs.error.message
     assert mandates.read_mandate(ws_ctx.workspace) is None
 

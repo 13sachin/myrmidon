@@ -101,7 +101,8 @@ def test_a_qm_part_stated_without_a_preset_prepares_its_coupled_stage(ws_ctx):
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
     from myrmidon.engines.mimic.cpmd_values import keyword_value
 
-    qm = {"functional": "GGA_XC_BLYP", "pseudopotential_family": "MT_BLYP",
+    qm = {"functional": "GGA_XC_BLYP",
+          "pseudopotential_species": {"H": "H_MT_BLYP", "C": "C_MT_BLYP", "O": "O_MT_BLYP"},
           "pseudopotential_lmax": {"H": "S", "C": "P", "O": "P"}, "cutoff_ry": 80}
     coupled_study(ws_ctx, COUPLED, hamiltonian={"mm": "amber", "qm": qm})
     obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production"})

@@ -32,6 +32,31 @@ pseudopotentials, value sources and the systems on which values were validated. 
 evidence stays unknown; a short tutorial sequence does not establish convergence for a
 different system.
 
+### Choosing the functional, potentials, LMAX and cutoff
+
+- Read the candidate files in the engine's `PP_LIBRARY_PATH` (`file_read` reads it when the
+  person lists it under `[sandbox] read`): `&ATOM` gives Z, the valence ZV, the XC code the
+  file was generated with and its TYPE, norm-conserving numeric (Troullier-Martins) or
+  Goedecker; a numeric `&POTENTIAL` row holds `r` and one column per channel, S first.
+  `mandate_write` reads every chosen file and refuses what CPMD would not run, naming the
+  file's channels and XC.
+- Name each element's file in `hamiltonian.qm.pseudopotential_species`; a preset such as
+  `blyp_mt` names H, C, N and O. Nothing is guessed from a family name.
+- The files' XC is the `functional`'s: BLYP potentials with BLYP. A deliberate mismatch, a
+  benchmark say, is the researcher's: in `decisions_yours`, target the code the refusal
+  names, keys `functional` and each file with its sha256.
+- LMAX per element in `pseudopotential_lmax`: S for hydrogen; P for first- and second-row
+  main-group atoms and for a magnesium potential with 2s2p semicore states; D for a 3d
+  transition metal such as zinc. A numeric file cannot run past its columns; a Goedecker
+  file's header fixes its own LMAX.
+- A C–C cut: the classical-side carbon is the cap (`qm_region.boundaries`, added once by
+  `add-bound`) with a monovalent carbon cap potential in `pseudopotential_boundaries`
+  (valence one, such as `C_CAP_BLYP_KOMIN`); the core carbons keep their valence-four file.
+- A single-point scan of `hamiltonian.qm.cutoff_ry`, and of `qm_region.padding_nm`, is owed
+  before dynamics when a potential is semicore (valence above its outer shell, as magnesium
+  with ten), Goedecker or of a transition metal, or when the cutoff or padding is not the
+  preset's: a stage with `scan`, its points compared before the dynamics' values are set.
+
 ## Drive
 
 1. `study_open`; `protocol_lookup` for the system class. State what the selected quantum

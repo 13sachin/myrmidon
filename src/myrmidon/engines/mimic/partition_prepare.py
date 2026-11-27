@@ -170,31 +170,26 @@ def _boundary_source_current(ctx: ToolContext, event: ProvenanceEvent,
 def region_settings(ctx: ToolContext, mandate: Mandate, stage: Stage,
                     selection: QMSelection | None = None) -> RegionSettings:
     """The padding in nm and prepqm's potential table a stage's region is partitioned with:
-    the stage's padding, else its QM method's; every element the choices name and every
-    element of the selection and its caps, resolved against the run's library. The table does
-    not change with the selection when its elements are all chosen ones."""
+    the stage's padding, else its QM method's; the table of every element the choices name,
+    and what refuses the selection's own elements (every chosen one with no selection)."""
     from myrmidon.engines.mimic.pseudopotentials import (
-        chosen_elements,
+        Atoms,
         pp_table,
+        qm_values,
         resolve_species,
-        xc_accepted,
     )
-    from myrmidon.knowledge.methods import MethodStore, element_counts, methods_for
+    from myrmidon.knowledge.methods import element_counts
 
-    qm = {name: value for name, (value, _) in methods_for(
-        mandate, MethodStore.default(), None).values.get("qm", {}).items()}
+    qm = qm_values(mandate)
     region = stage.qm_region
     padding = region.padding_nm if region and region.padding_nm else qm.get("qm_cell_padding_nm")
     if not qm:
         return RegionSettings(padding, "")
-    core, caps = chosen_elements(qm)
-    known = selection is not None and selection.manifest is not None
+    found = {}
     if selection is not None and selection.manifest is not None:
-        for counts, atoms in ((core, selection.atoms),
-                              (caps, [b.cap for b in selection.boundaries])):
-            found = element_counts(selection.manifest, atoms)
-            known = known and found is not None
-            for element, n in sorted((found or {}).items()):
-                counts[element] = counts.get(element, 0) + n
-    plan = resolve_species(ctx, qm, core, caps, xc_accepted(mandate), regions_known=known)
-    return RegionSettings(padding, pp_table(plan), tuple(plan.refusals))
+        core = element_counts(selection.manifest, selection.atoms)
+        caps = element_counts(selection.manifest, [b.cap for b in selection.boundaries])
+        if core is not None and caps is not None:
+            found = {stage.name: Atoms(core, caps, selection.atoms)}
+    plan = resolve_species(ctx, mandate, qm, found)
+    return RegionSettings(padding, pp_table(qm), tuple(plan.refusals))

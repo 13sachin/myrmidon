@@ -75,10 +75,10 @@ LIGHT = Region("GGA_XC_BLYP", 24, _padded(0.3), 70.0, EXTENT)
     replace(LIGHT, cutoff_ry=110.0),
 ])
 def test_a_step_costs_more_with_more_electrons_a_larger_cell_or_a_higher_cutoff(dearer):
-    from myrmidon.engines.mimic.qm_cost import plausible_s_per_step
+    from myrmidon.engines.mimic.qm_cost import seconds_per_step
 
-    assert plausible_s_per_step(COMPUTE, LIGHT, 48)[0] < plausible_s_per_step(
-        COMPUTE, dearer, 48)[0]
+    assert seconds_per_step(LIGHT, 48, [], COMPUTE)[0] < seconds_per_step(
+        dearer, 48, [], COMPUTE)[0]
 
 
 @pytest.mark.parametrize("parameter,values,points", [

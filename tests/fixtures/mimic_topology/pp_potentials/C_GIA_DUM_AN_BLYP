@@ -4,8 +4,6 @@
  XC = 1312        .666667
  TYPE = NORMCONSERVING CAR     
 &END   
-&INFO  
-&END  
 &POTENTIAL  
     CAR
               0.47149495

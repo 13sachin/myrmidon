@@ -23,7 +23,7 @@ from myrmidon.engines.mimic.pp_library import (
     read_potential,
 )
 from myrmidon.engines.mimic.pp_runtime import PPLookup, launch_lookup
-from myrmidon.engines.mimic.pseudopotentials import Accepted, Plan, Row, check_row, xc_accepted
+from myrmidon.engines.mimic.pseudopotentials import Accepted, Plan, check_row, xc_accepted
 from myrmidon.engines.mimic.system import pp_findings
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import for_engine
@@ -259,7 +259,7 @@ def deck_findings(sections: dict[str, list[str]], run_dir: Path | None, library:
 
     functional = keyword_value(sections, "&DFT/FUNCTIONAL")
     driver = has_keyword(sections, "DFT", "XC_DRIVER")
-    plan = Plan(None)
+    plan = Plan()
     lines = [line for line in atoms_species(sections) if line.split("#", 1)[0].strip()]
     for line, below in zip(lines, [*lines[1:], ""][:len(lines)], strict=True):
         tokens = line.strip()[1:].split() if line.lstrip().startswith("*") else []
@@ -267,7 +267,6 @@ def deck_findings(sections: dict[str, list[str]], run_dir: Path | None, library:
                  if tokens else Reading(None))
         record = read_potential(Path(found.value["path"])).value if found.value else None
         if record is not None:
-            check_row(plan, Row(str(record["atomic_number"]), "core", tokens[0]), record,
-                      _lread(below), None,
+            check_row(plan, str(record["atomic_number"]), tokens[0], record, _lread(below),
                       " ".join(functional.split()) if functional and driver else None, accepted)
     return [f for f in plan.refusals if f.id != "QM_PP_LMAX_REQUIRED"]

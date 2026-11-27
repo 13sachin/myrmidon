@@ -2,17 +2,17 @@ id: blyp_mt
 kind: qm
 title: BLYP with Troullier-Martins pseudopotentials, plane waves, an isolated QM cell
 applicability: A preset for a closed-shell QM region computed with plane-wave BLYP and the
-  Troullier-Martins MT_BLYP family. Its channels are stated for H, C, N and O; any other
-  element takes its file and LMAX from the mandate (pseudopotential_species,
-  pseudopotential_lmax), and its cutoff needs a scan when the file is semicore or hard. An
-  open-shell region needs a multiplicity.
+  Troullier-Martins BLYP potentials. Its files and channels are stated for H, C, N and O;
+  any other element takes its file and LMAX from the mandate (pseudopotential_species,
+  pseudopotential_lmax). An open-shell region needs a multiplicity.
 parameters:
   functional:
     value: GGA_XC_BLYP
     rationale: the libxc name of BLYP
     source: 0
-  pseudopotentials:
-    value: MT_BLYP
+  pseudopotential_species:
+    value: {H: H_MT_BLYP, C: C_MT_BLYP, N: N_MT_BLYP, O: O_MT_BLYP}
+    rationale: the Troullier-Martins BLYP files, named as the run names them
     source: 1
   pseudopotential_lmax:
     value: {H: S, C: P, N: P, O: P}

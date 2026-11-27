@@ -57,9 +57,8 @@ class MandateWriteParams(BaseModel):
     hamiltonian: mandates.Hamiltonian | None = Field(
         default=None, description="how the energy is computed: mm (a method id; read from "
         "the topology's force field when omitted); qm {functional (libxc name), "
-        "pseudopotential_family, pseudopotential_species {El: file}, pseudopotential_lmax "
-        "{El: S|P|D|F}, pseudopotential_loc, pseudopotential_boundaries {El: cap file}, "
-        "cutoff_ry, xc_acknowledgements [{functional, pseudopotential, sha256}]}, where "
+        "pseudopotential_species {El: file}, pseudopotential_lmax {El: S|P|D|F}, "
+        "pseudopotential_loc, pseudopotential_boundaries {El: cap file}, cutoff_ry}, where "
         "method (e.g. blyp_mt) is a preset filling only what is left unset; coupling "
         "{scheme, multipole_order, cutoff_bohr}")
     protocol: str = Field(default="", description="the published sequence followed, as "
@@ -473,7 +472,6 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
     card = method_context(
         methods.layered(), protocol_of(ctx, mandate),
         fits={qm.id: fit} if qm and fit else None,
-        findings={qm.id: list(evidence.findings)} if qm and evidence else None,
         choices={m.id: methods.values[role] for role, m in methods.specs.items()})
     return card, evidence
 
@@ -495,7 +493,6 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
     findings = []
     if evidence is not None:
         precheck(ctx, list(evidence.refusals))
-        findings.extend(evidence.findings)
         if evidence.verdict == "unknown":
             findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN", message=f"{evidence.reason}: "
                                     + ", ".join(evidence.elements)))

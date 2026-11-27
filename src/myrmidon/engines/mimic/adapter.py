@@ -6,6 +6,9 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from myrmidon.core.mandate import Mandate
+from myrmidon.core.manifest import Manifest
+from myrmidon.core.tool import ToolContext
 from myrmidon.engines.mimic import (
     batch,
     cpmd_compose,
@@ -32,8 +35,9 @@ from myrmidon.engines.mimic import (
 from myrmidon.engines.mimic import (
     collect as collect,
 )
-from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH
-from myrmidon.engines.mimic.qm_method import MimicQM
+from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH, evidence
+from myrmidon.engines.mimic.qm_cost import MimicPricer, pricer
+from myrmidon.engines.qm import QMEvidence
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     EngineAdapter,
@@ -221,6 +225,18 @@ OBSERVABLE_READERS = {
         reads="run_log", term="DIPOLE (the quantum region's total dipole)", unit="D",
         series=_from_log(_dipole_series), of_region=True),
 }
+
+class MimicQM:
+    """The QM method capability: its potentials' evidence and its stages' pricer."""
+
+    def evidence(self, ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
+                 ) -> QMEvidence:
+        return evidence(ctx, mandate, manifest)
+
+    def pricer(self, ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
+               ) -> MimicPricer:
+        return pricer(ctx, mandate, manifest)
+
 
 ADAPTER = EngineAdapter(
     qm_method=MimicQM(),

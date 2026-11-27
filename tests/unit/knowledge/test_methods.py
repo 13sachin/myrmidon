@@ -125,7 +125,9 @@ def _qm_method(**fields):
             "sources": [{"kind": "in_house", "text": "test", "evidence": ["ev-1"]}], **fields}
 
 
-BLYP_MT = {"functional": "GGA_XC_BLYP", "pseudopotentials": "MT_BLYP",
+BLYP_MT = {"functional": "GGA_XC_BLYP",
+           "pseudopotential_species": {"H": "H_MT_BLYP", "C": "C_MT_BLYP", "N": "N_MT_BLYP",
+                                       "O": "O_MT_BLYP"},
            "pseudopotential_lmax": {"H": "S", "C": "P", "N": "P", "O": "P"},
            "pseudopotential_boundaries": {"C": "C_CAP_BLYP_KOMIN"}, "cutoff_ry": 70.0,
            "qm_cell_padding_nm": 0.4, "timestep_au": 10.0, "poisson_solver": "TUCKERMAN"}
@@ -137,11 +139,12 @@ BLYP_MT = {"functional": "GGA_XC_BLYP", "pseudopotentials": "MT_BLYP",
     ({"method": "blyp_mt"}, BLYP_MT),
     ({"method": "blyp_mt", "pseudopotential_species": {"Mg": "Mg_MT_BLYP_SEMI.psp"},
       "pseudopotential_lmax": {"Mg": "P"}},
-     {**BLYP_MT, "pseudopotential_species": {"Mg": "Mg_MT_BLYP_SEMI.psp"},
+     {**BLYP_MT, "pseudopotential_species": {**BLYP_MT["pseudopotential_species"],
+                                             "Mg": "Mg_MT_BLYP_SEMI.psp"},
       "pseudopotential_lmax": {"H": "S", "C": "P", "N": "P", "O": "P", "Mg": "P"}}),
-    ({"functional": "GGA_XC_PBE", "pseudopotential_family": "MT_PBE",
+    ({"functional": "GGA_XC_PBE", "pseudopotential_species": {"C": "C_MT_PBE"},
       "pseudopotential_lmax": {"C": "P"}, "cutoff_ry": 90},
-     {"functional": "GGA_XC_PBE", "pseudopotentials": "MT_PBE",
+     {"functional": "GGA_XC_PBE", "pseudopotential_species": {"C": "C_MT_PBE"},
       "pseudopotential_lmax": {"C": "P"}, "cutoff_ry": 90.0, "qm_cell_padding_nm": 0.4,
       "timestep_au": 10.0, "poisson_solver": "TUCKERMAN"}),
 ])

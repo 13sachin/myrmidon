@@ -169,16 +169,13 @@ def _unset(value: Any) -> bool:
 
 
 class QM(_Strict):
-    """The QM part of the Hamiltonian as independent choices: a functional, potentials (a
-    family, then per element a file, its LMAX and LOC, and a boundary cap's file) and a
-    plane-wave cutoff. ``method`` names a preset (knowledge/methods/) whose values fill only
-    what is left unset here; a per-element entry stated here wins over the preset's."""
+    """The QM part of the Hamiltonian as independent choices: a functional, per element a
+    potential file, its LMAX and LOC and a boundary cap's file, and a plane-wave cutoff.
+    ``method`` names a preset (knowledge/methods/) whose values fill only what is left unset
+    here; a per-element entry stated here wins over the preset's."""
 
     method: str | None = Field(default=None, exclude_if=_unset)
     functional: str | None = Field(default=None, exclude_if=_unset)
-    pseudopotential_family: str | None = Field(
-        default=None, exclude_if=_unset,
-        validation_alias=AliasChoices("pseudopotential_family", "pseudopotentials"))
     pseudopotential_species: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_lmax: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_loc: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
@@ -186,14 +183,11 @@ class QM(_Strict):
     cutoff_ry: float | None = None
 
     def describe(self) -> str:
-        """The choices as the approval reads them: preset, functional, potentials, cutoff."""
-        words = [w for w in (self.method, self.functional, self.pseudopotential_family) if w]
-        words += [f"{el}={name}" for el, name in sorted(self.pseudopotential_species.items())]
-        words += [f"{el} cap={name}"
-                  for el, name in sorted(self.pseudopotential_boundaries.items())]
-        words += [f"{el} LMAX={v}" for el, v in sorted(self.pseudopotential_lmax.items())]
-        words += [f"{el} LOC={v}" for el, v in sorted(self.pseudopotential_loc.items())]
-        return " ".join(words) + (f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "")
+        """The choices as the approval reads them."""
+        stated = self.model_dump(exclude={"method", "cutoff_ry"}, exclude_none=True)
+        return " ".join([*filter(None, [self.method]), *(
+            f"{k.removeprefix('pseudopotential_')} {v}" for k, v in stated.items() if v)]) + (
+            f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "")
 
     @model_validator(mode="after")
     def _stated(self) -> QM:

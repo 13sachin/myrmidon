@@ -123,11 +123,10 @@ class QMPartitioner(Protocol):
 @dataclass(frozen=True)
 class QMEvidence:
     """What the QM part's potentials are for a mandate's regions, before any spend: what
-    refuses it, what is said of it, and whether every region's potentials resolve
-    (``compatible``, ``incompatible`` or ``unknown``) over which elements."""
+    refuses it, and whether every region's potentials resolve (``compatible``,
+    ``incompatible`` or ``unknown``) over which elements."""
 
     refusals: tuple[Finding, ...] = ()
-    findings: tuple[Finding, ...] = ()
     verdict: str = "unknown"
     elements: tuple[str, ...] = ()
     reason: str = ""

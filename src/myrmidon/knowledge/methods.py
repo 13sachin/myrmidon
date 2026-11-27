@@ -44,7 +44,6 @@ from myrmidon.core.mandate import (
     Stage,
 )
 from myrmidon.core.manifest import Manifest, ResolvedSelection
-from myrmidon.core.validation import Finding
 from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
@@ -454,13 +453,12 @@ def _take_qm(out: Methods, qm: QM, known: dict[str, MethodSpec]) -> None:
         layers.append(preset)
     values = {k: (v.value, f"method:{s.ref}") for s in layers for k, v in s.parameters.items()}
     for field, stated in qm.model_dump(exclude={"method"}, exclude_none=True).items():
-        key = "pseudopotentials" if field == "pseudopotential_family" else field
-        under = values.get(key)
+        under = values.get(field)
         origin = f"mandate:hamiltonian.qm.{field}"
         if isinstance(stated, dict) and under and isinstance(under[0], dict):
-            values[key] = ({**under[0], **stated}, f"{origin} over {under[1]}")
+            values[field] = ({**under[0], **stated}, f"{origin} over {under[1]}")
         elif stated != {}:
-            values[key] = (stated, origin)
+            values[field] = (stated, origin)
     if layers:
         out.specs["qm"], out.layers["qm"] = layers[-1], layers
     out.values["qm"] = values
@@ -731,7 +729,6 @@ class MethodCard(BaseModel):
     fit: MethodFit | None = None
     values: dict[str, ValueCard]
     sources: list[Source]
-    findings: list[Finding] = Field(default_factory=list)
 
 
 class ProtocolCard(BaseModel):
@@ -816,7 +813,6 @@ def element_counts(manifest: Manifest, ordinals: Iterable[int]) -> dict[str, int
 
 def method_context(methods: Iterable[MethodSpec], protocol: Protocol | None = None, *,
                    fits: Mapping[str, MethodFit] | None = None,
-                   findings: Mapping[str, list[Finding]] | None = None,
                    choices: Mapping[str, Mapping[str, tuple[Any, str]]] | None = None
                    ) -> MethodContext:
     """Build cards from loaded knowledge and the engine's species evidence; nothing written."""
@@ -825,7 +821,7 @@ def method_context(methods: Iterable[MethodSpec], protocol: Protocol | None = No
         cards.append(MethodCard(
             id=method.id, reference=f"method:{method.ref}", kind=method.kind,
             title=method.title, applicability=method.applicability,
-            fit=(fits or {}).get(method.id), findings=(findings or {}).get(method.id, []),
+            fit=(fits or {}).get(method.id),
             values={key: ValueCard(value=value.value, rationale=value.rationale,
                                   source=method.sources[value.source]
                                   if value.source is not None else None,

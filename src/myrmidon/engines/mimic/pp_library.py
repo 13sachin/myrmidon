@@ -1,16 +1,14 @@
-"""CPMD potential files read as ``recpnew_utils.mod.F90`` reads them, a library directory
-indexed by them, and the species an input's &ATOMS names found as CPMD finds them. The first
-line of &POTENTIAL picks the reader: ``GOEDECK`` reads a header ``h`` (LMAX, whatever &ATOMS
-says) and ``h`` projector lines; anything but ``BHS``/``CAR`` is a numeric table whose columns
-after ``r`` are the channels a file offers, of which a run reads LMAX + 1."""
+"""CPMD potential files read as ``recpnew_utils.mod.F90`` reads them, and the species an
+input's &ATOMS names found as CPMD finds them (one library, then the run directory). The first
+line of &POTENTIAL picks the reader: ``GOEDECK`` reads a header ``h``, the LMAX CPMD runs
+whatever &ATOMS says; anything but ``BHS``/``CAR`` is a numeric table whose columns after
+``r`` are the channels a file offers, of which a run reads LMAX + 1."""
 
 from __future__ import annotations
 
 import os
 import re
 from collections.abc import Mapping
-from copy import deepcopy
-from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -20,27 +18,13 @@ from myrmidon.engines.reading import Reading
 
 #: CPMD's angular-momentum letters, in ``lval`` order (``ratom_utils.mod.F90``)
 L_LETTERS = "SPDFGH"
-_INFO_LMAX = re.compile(r"\bLMAX\s*=\s*([SPDFGH])\b", re.I)
 
 
-class NumericPotential(TypedDict):
-    format: Literal["numeric"]
-    mesh: int
-    channels: list[str]  # one letter per potential column, S first
-    logscale: bool
-
-
-class Projector(TypedDict):
-    channel: str
-    rcnl: float
-    npro: int
-
-
-class GoedeckerPotential(TypedDict):
-    format: Literal["goedecker"]
-    lmax: str  # the LMAX CPMD runs it with, from the header, whatever &ATOMS states
-    projectors: list[Projector]  # the lines CPMD reads
-    lines_unread: int  # further nonblank lines before &END that CPMD does not read
+class Potential(TypedDict):
+    format: Literal["numeric", "goedecker"]
+    channels: list[str]  # numeric: one letter per column, S first
+    mesh: int | None  # numeric: the rows it states
+    lmax: str | None  # goedecker: the LMAX its header makes CPMD run
 
 
 class PPRecord(TypedDict):
@@ -53,8 +37,7 @@ class PPRecord(TypedDict):
     xc_code: int  # what CPMD compares: the XC code modulo 100
     xc_alpha: float | None
     type: str
-    info_lmax: str | None  # an LMAX the &INFO text recommends
-    potential: NumericPotential | GoedeckerPotential
+    potential: Potential
 
 
 class PPMetadata(TypedDict):
@@ -81,124 +64,56 @@ class SpeciesCounts(TypedDict):
     atomic_number_sum: int | None
 
 
-class PPIndex(TypedDict):
-    directory: str
-    records: dict[str, PPRecord]  # by file name, sorted
-    unread: dict[str, str]  # file name -> why it is no potential CPMD reads
-
-
 def lval(letter: str) -> int | None:
     """CPMD's angular momentum of an LMAX/LOC letter; None for a letter CPMD does not know."""
     index = L_LETTERS.find(letter.strip().upper()[:1]) if letter.strip() else -1
     return index if index >= 0 else None
 
 
-def _header(rows: list[str]) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    for line in rows:
-        match = re.match(r"\s*(ZV|Z|XC|TYPE)\s*(?:=)?\s+(.+?)\s*$", line, re.I)
-        if match:
-            key = match[1].upper()
-            if key in fields:
-                raise ValueError(f"duplicate header field {key}")
-            fields[key] = match[2]
-    return fields
-
-
-def _numeric(rows: list[str]) -> NumericPotential:
+def _potential(rows: list[str]) -> Potential:
     first = rows[0].upper()
-    logscale = "LOGSCALE" in first or ("ECHELLE" in first and "LOG" in first)
-    at = 1 if logscale else 0
-    if at >= len(rows):
-        raise ValueError("numeric potential without a mesh count")
-    mesh = int(rows[at].split()[0])
-    table = [row for row in rows[at + 1:] if row.strip()]
-    if len(table) < mesh:
-        raise ValueError(f"mesh states {mesh} rows, {len(table)} present")
-    widths = {len([float(x.replace('D', 'E')) for x in row.upper().split()])
-              for row in table[:mesh]}
-    if len(widths) != 1 or min(widths) < 2:
-        raise ValueError("mesh rows hold different or too few columns")
-    return {"format": "numeric", "mesh": mesh, "logscale": logscale,
-            "channels": list(L_LETTERS[:widths.pop() - 1])}
-
-
-def _goedecker(rows: list[str]) -> GoedeckerPotential:
-    lines = [row for row in rows[1:] if row.strip()]
-    header = int(lines[0].split()[0])
-    if not 0 <= header < len(L_LETTERS):
-        raise ValueError(f"Goedecker LMAX header {header}")
-    projectors: list[Projector] = []
-    for at, line in enumerate(lines[3:3 + header]):  # after the header, RC and local lines
-        tokens = line.split()
-        projectors.append({"channel": L_LETTERS[at], "rcnl": float(tokens[0]),
-                           "npro": int(tokens[1])})
-    if len(projectors) != header:
-        raise ValueError(f"Goedecker header states {header} projector lines, "
-                         f"{len(projectors)} present")
-    return {"format": "goedecker", "lmax": L_LETTERS[header], "projectors": projectors,
-            "lines_unread": max(0, len(lines) - 3 - header)}
+    if "BHS" in first or "CAR" in first:
+        raise ValueError(f"unsupported analytic potential {first.strip()}")
+    lines = [row for row in rows if row.strip()]
+    if "GOEDECK" in first:
+        header = int(lines[1].split()[0])
+        if not 0 <= header < len(L_LETTERS):
+            raise ValueError(f"Goedecker LMAX header {header}")
+        return {"format": "goedecker", "channels": [], "mesh": None, "lmax": L_LETTERS[header]}
+    at = 1 if "LOGSCALE" in first or ("ECHELLE" in first and "LOG" in first) else 0
+    mesh = int(lines[at].split()[0])
+    table = lines[at + 1:at + 1 + mesh]
+    widths = {len([float(x.replace("D", "E")) for x in row.upper().split()]) for row in table}
+    if len(table) < mesh or len(widths) != 1 or min(widths) < 2:
+        raise ValueError(f"mesh states {mesh} rows; {len(table)} rows of {sorted(widths)} columns")
+    return {"format": "numeric", "channels": list(L_LETTERS[:widths.pop() - 1]), "mesh": mesh,
+            "lmax": None}
 
 
 def read_potential(path: Path) -> Reading[PPRecord | None]:
     """One file's record, or the reason CPMD could not read it as a supported potential."""
-    stat = path.stat()
-    return deepcopy(_read(str(path.resolve()), stat.st_mtime_ns, stat.st_size))
-
-
-@lru_cache(maxsize=512)
-def _read(path: str, _mtime: int, _size: int) -> Reading[PPRecord | None]:
     reading: Reading[PPRecord | None] = Reading(None)
     text = ""
     try:
-        content = Path(path).read_bytes()
+        content = path.read_bytes()
         text = content.decode()
         blocks = parse_cpmd(text)
-        if "ATOM" not in blocks or "POTENTIAL" not in blocks or not blocks["POTENTIAL"]:
-            raise ValueError("no &ATOM and &POTENTIAL blocks")
-        fields = _header(blocks["ATOM"])
-        z, zv = float(fields["Z"]), float(fields["ZV"])
+        fields = {m[1].upper(): m[2] for line in blocks.get("ATOM", [])
+                  if (m := re.match(r"\s*(ZV|Z|XC|TYPE)\s*=?\s+(.+?)\s*$", line, re.I))}
+        if not blocks.get("POTENTIAL") or len(fields) != 4:
+            raise ValueError("no &ATOM Z, ZV, XC and TYPE and &POTENTIAL")
+        z, zv, xc = float(fields["Z"]), float(fields["ZV"]), fields["XC"].split()
         if not z.is_integer() or not zv.is_integer() or not 0 < zv <= z <= 118:
             raise ValueError("unsupported atomic number or noninteger valence")
-        xc = fields["XC"].split()
-        if not xc or not float(xc[0]).is_integer():
-            raise ValueError("unread XC generation code")
-        kind = " ".join(fields["TYPE"].upper().split())
-        first = blocks["POTENTIAL"][0].upper()
-        if "BHS" in first or "CAR" in first:
-            raise ValueError(f"unsupported analytic potential {first.strip()}")
-        potential = (_goedecker(blocks["POTENTIAL"]) if "GOEDECK" in first
-                     else _numeric(blocks["POTENTIAL"]))
-        hint = next((m[1].upper() for line in blocks.get("INFO", [])
-                     if (m := _INFO_LMAX.search(line))), None)
         reading.value = {
-            "name": Path(path).name, "path": path, "sha256": sha256(content).hexdigest(),
+            "name": path.name, "path": str(path.resolve()), "sha256": sha256(content).hexdigest(),
             "atomic_number": int(z), "valence": int(zv), "xc": fields["XC"],
-            "xc_code": int(float(xc[0])) % 100,
-            "xc_alpha": float(xc[1]) if len(xc) > 1 else None, "type": kind,
-            "info_lmax": hint, "potential": potential}
+            "xc_code": int(float(xc[0])) % 100, "xc_alpha": float(xc[1]) if len(xc) > 1 else None,
+            "type": " ".join(fields["TYPE"].upper().split()),
+            "potential": _potential(blocks["POTENTIAL"])}
     except (OSError, UnicodeError, ValueError, KeyError, IndexError) as exc:
-        reading.skip("pseudopotential", text.splitlines()[0] if text else path, str(exc),
-                     file=path)
-    return reading
-
-
-def index_library(directory: Path) -> Reading[PPIndex]:
-    """Every regular file of one library directory, by name; a file that is no supported
-    potential is listed with its reason, never guessed. Unreadable directory: unread."""
-    reading: Reading[PPIndex] = Reading({"directory": str(directory), "records": {},
-                                         "unread": {}})
-    try:
-        files = sorted(p for p in directory.iterdir() if p.is_file())
-    except OSError as exc:
-        reading.skip("pseudopotential library", str(directory), str(exc), file=str(directory))
-        return reading
-    for path in files:
-        record = read_potential(path)
-        if record.value is not None:
-            reading.value["records"][path.name] = record.value
-        else:
-            reading.value["unread"][path.name] = record.unread[0].reason
+        reading.skip("pseudopotential", text.splitlines()[0] if text else str(path), str(exc),
+                     file=str(path.resolve()))
     return reading
 
 

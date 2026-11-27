@@ -54,9 +54,12 @@ protocol states.
 The preflight runs in the session and spends nothing:
 
 1. `mandate_write` names the structure and topology as the system; the Hamiltonian
-   (`hamiltonian.qm`: a functional and potentials, from a preset `method` and per-element
-   `pseudopotential_species`/`_lmax`/`_boundaries` it lacks, and any cutoff to converge;
-   `hamiltonian.coupling`); the
+   (`hamiltonian.qm`: a functional, each element's file in `pseudopotential_species`, its LMAX
+   in `pseudopotential_lmax`, a cap's file in `pseudopotential_boundaries`, as `qmmm-study`
+   says: files of the functional's XC, read from the library first; S for hydrogen, P for
+   main-group and 2s2p-semicore atoms, D for 3d metals, within the file's columns; a
+   monovalent carbon cap at a C–C cut; a cutoff and padding scan owed for a semicore,
+   Goedecker or transition-metal potential; `hamiltonian.coupling`); the
    coupled stages in physical terms, each with `regime: qmmm`, its `starts_from` when it
    branches, and its `qm_region`: the components that are quantum, the multiplicity when the
    researcher states one, `padding_nm` when not the method's; a cutoff scan as a stage with a
