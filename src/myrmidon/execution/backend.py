@@ -97,6 +97,7 @@ def scan_lines(spec: JobSpec, run: list[str]) -> list[str]:
 class JobStatus(BaseModel):
     state: JobState
     exit_code: int | None = None
+    exit_signal: int | None = None
     detail: str | None = None
 
 

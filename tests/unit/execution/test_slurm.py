@@ -82,17 +82,24 @@ def test_a_job_squeue_no_longer_holds_has_no_queue_state():
     assert squeue_status("") is None
 
 
-# (sacct's answer, the state, the exit code)
-ENDED = [("sacct_completed.txt", JobState.COMPLETED, 0),
-         ("sacct_failed.txt", JobState.FAILED, 1),
-         ("sacct_timeout.txt", JobState.TIMEOUT, 0),
-         ("sacct_cancelled.txt", JobState.CANCELLED, 0)]
+# (sacct's answer, the state, the exit code, the exit signal)
+ENDED = [((SLURM / name).read_text(), state, code, 0)
+         for name, state, code in [("sacct_completed.txt", JobState.COMPLETED, 0),
+                                   ("sacct_failed.txt", JobState.FAILED, 1),
+                                   ("sacct_timeout.txt", JobState.TIMEOUT, 0),
+                                   ("sacct_cancelled.txt", JobState.CANCELLED, 0)]]
+# Grammar perturbations of the recorded failed row, not live scheduler recordings.
+ENDED += [((SLURM / "sacct_failed.txt").read_text().replace("1:0", value),
+           JobState.FAILED, code, signal)
+          for value, code, signal in [("0:9", 0, 9), ("unknown", None, None),
+                                      ("1:invalid", None, None)]]
 
 
-@pytest.mark.parametrize("answer,state,code", ENDED)
-def test_an_ended_jobs_state_and_exit_code_are_read_from_sacct(answer, state, code):
-    status = sacct_status((SLURM / answer).read_text())
-    assert (status.state, status.exit_code) == (state, code)
+@pytest.mark.parametrize("answer,state,code,signal", ENDED)
+def test_an_ended_jobs_state_and_exit_code_are_read_from_sacct(answer, state, code, signal):
+    status = sacct_status(answer)
+    assert (status.state, status.exit_code, status.exit_signal, status.detail) == (
+        state, code, signal, f"sacct: {answer.strip()}")
 
 
 def test_a_job_accounting_holds_no_line_for_yet_has_no_ended_state():

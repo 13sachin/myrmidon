@@ -332,9 +332,11 @@ def sacct_status(stdout: str) -> JobStatus | None:
         if len(fields) < 2:
             continue
         raw = fields[0].split()[0].rstrip("+")  # e.g. "CANCELLED by 123"
-        m = re.match(r"(\d+):", fields[1])
+        m = re.fullmatch(r"(\d+):(\d+)", fields[1])
         return JobStatus(state=_SQUEUE_STATE.get(raw, JobState.UNKNOWN),
-                         exit_code=int(m.group(1)) if m else None, detail=f"sacct: {raw}")
+                         exit_code=int(m.group(1)) if m else None,
+                         exit_signal=int(m.group(2)) if m else None,
+                         detail=f"sacct: {line.strip()}")
     return None
 
 

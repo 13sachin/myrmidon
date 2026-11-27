@@ -3,6 +3,8 @@ against its ceiling."""
 
 from types import SimpleNamespace as NS
 
+import pytest
+
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.mandate import Spend
 from myrmidon.core.observation import JobState
@@ -69,7 +71,9 @@ def test_a_jobs_billing_is_recorded_on_it_once_known(tmp_path):
     assert billed_core_h(store, store.get(job), None, COMPUTE) == 0.64
 
 
-def test_refresh_records_each_success_and_clears_previous_error(ws_ctx, monkeypatch):
+@pytest.mark.parametrize("detail,signal", [("backend observation", 9), (None, None)])
+def test_refresh_records_each_success_and_clears_previous_error(ws_ctx, monkeypatch,
+                                                               detail, signal):
     from datetime import datetime
 
     from myrmidon.execution.backend import JobStatus
@@ -78,13 +82,16 @@ def test_refresh_records_each_success_and_clears_previous_error(ws_ctx, monkeypa
     store = open_jobstore(ws_ctx.workspace)
     job = store.add(ws_ctx.backend.name, '42',
                     JobSpec(argv=['engine'], cwd=ws_ctx.workspace.root), meta={
-                        'refresh_status': 'failed', 'refresh_error': 'scheduler unavailable'})
-    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: JobStatus(state=JobState.QUEUED))
+                        'refresh_status': 'failed', 'refresh_error': 'scheduler unavailable',
+                        'backend_detail': 'older observation', 'exit_signal': 15})
+    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: JobStatus(
+        state=JobState.QUEUED, detail=detail, exit_signal=signal))
     _, state, _, changed = refresh(ws_ctx, job)
     meta = store.get(job).meta
     assert state == JobState.QUEUED and not changed
     assert meta['refresh_status'] == 'observed'
     assert meta['refresh_error'] is None
+    assert (meta['backend_detail'], meta['exit_signal']) == (detail, signal)
     assert datetime.fromisoformat(meta['observed_at']).utcoffset().total_seconds() == 0
     assert meta['last_refresh_attempt_at'] <= meta['observed_at']
 
@@ -98,7 +105,8 @@ def test_refresh_timeout_keeps_last_observation_and_records_failed_attempt(ws_ct
     observed = '2026-01-01T00:00:00+00:00'
     job = store.add(ws_ctx.backend.name, '42',
                     JobSpec(argv=['engine'], cwd=ws_ctx.workspace.root),
-                    meta={'observed_at': observed})
+                    meta={'observed_at': observed, 'backend_detail': 'last observation',
+                          'exit_signal': None})
     store.update(job, JobState.RUNNING)
     def timeout(*args):
         raise subprocess.TimeoutExpired(['scheduler'], 2)
@@ -108,6 +116,7 @@ def test_refresh_timeout_keeps_last_observation_and_records_failed_attempt(ws_ct
     assert record.meta['refresh_status'] == 'failed'
     meta = store.get(job).meta
     assert meta['observed_at'] == observed
+    assert (meta['backend_detail'], meta['exit_signal']) == ('last observation', None)
     assert meta['last_refresh_attempt_at'] > observed
     assert 'scheduler' in meta['refresh_error']
     assert 'timed out' in meta['refresh_error']

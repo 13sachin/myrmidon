@@ -104,7 +104,8 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
     if changed:
         store.update(job_id, status.state, status.exit_code)
     store.set_meta(job_id, observed_at=datetime.now(UTC).isoformat(),
-                   last_refresh_attempt_at=attempted, refresh_status='observed', refresh_error=None)
+                   last_refresh_attempt_at=attempted, refresh_status='observed', refresh_error=None,
+                   backend_detail=status.detail, exit_signal=status.exit_signal)
     return store.get(job_id), status.state, status.exit_code, changed
 
 
