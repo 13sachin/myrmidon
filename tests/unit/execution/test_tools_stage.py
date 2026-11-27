@@ -562,3 +562,69 @@ def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
     assert ({key: keyword_value(sections, key) for key in BEYOND_TEMPLATE},
             keyword_value(sections, "&SYSTEM/MULTIPLICITY"), atoms_species(sections)) == (
         {**BEYOND_TEMPLATE, "&CPMD/LSD": "True"}, "1", atoms_species(system))
+
+
+#: a geometry optimisation no stage template states, as the researcher writes it
+OPTIMISATION = """&CPMD
+ MIMIC
+ OPTIMIZE GEOMETRY XYZ
+ CONVERGENCE GEOMETRY
+  1.0E-4
+ LSD
+&END
+&DFT
+ FUNCTIONAL BLYP
+&END
+&SYSTEM
+ CUTOFF
+  70.
+&END
+&MIMIC
+ PATHS
+  1
+  /elsewhere
+&END
+"""
+
+
+def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
+
+    ws = ws_ctx.workspace
+    (ws.root / "optimise.inp").write_text(OPTIMISATION)
+    (ws.root / "plumed.dat").write_text("DISTANCE ATOMS=1,2 LABEL=d\n")
+    held = coupled_study(ws_ctx, [{
+        "name": "opt", "kind": "task", "regime": "qmmm",
+        "qm_region": {"components": ["solute"], "charge": 0, "multiplicity": 1},
+        "seed": {"files": [
+            {"source": "optimise.inp", "destination": "optimise.inp", "role": "cpmd_input"},
+            {"source": "plumed.dat", "destination": "plumed.dat", "role": "companion"}]}}])
+    system = parse_cpmd(ws.resolve(next(f.path for f in held.system.files
+                                        if f.kind == "cpmd_input")).read_text())
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "opt", "overrides": {
+        "&SYSTEM/CUTOFF": "80."}})
+    assert prepared.ok, prepared.summary
+    sections = parse_cpmd(ws.resolve(prepared.files["cpmd_input"]).read_text())
+    companion = next(a for a in prepared.artifacts if a.role == "companion:plumed.dat")
+    assert ({key: keyword_value(sections, key) for key in (
+        "&CPMD/OPTIMIZE GEOMETRY XYZ", "&CPMD/LSD", "&SYSTEM/CUTOFF", "&MIMIC/PATHS")},
+        atoms_species(sections), sorted(prepared.files), ws.resolve(companion.path).read_text(),
+    ) == ({"&CPMD/OPTIMIZE GEOMETRY XYZ": "True", "&CPMD/LSD": "True", "&SYSTEM/CUTOFF": "80.",
+           "&MIMIC/PATHS": keyword_value(system, "&MIMIC/PATHS")},
+          atoms_species(system), ["cpmd_input", "mdp", "provenance", "tpr"],
+          "DISTANCE ATOMS=1,2 LABEL=d\n")
+
+
+def test_a_classical_task_no_template_states_runs_its_seed_through_grompp(ws_ctx,
+                                                                         complex_system):
+    """A normal-mode analysis: the researcher's mdp, the caller's override, grompp's run
+    input, the gate holding it as any rendered file."""
+    (ws_ctx.workspace.root / "nm.mdp").write_text(
+        "; normal modes\nintegrator = nm\nnsteps = 0\ncutoff-scheme = Verlet\n")
+    _approved(ws_ctx, complex_system, stages=[{"name": "modes", "kind": "task", "seed": {
+        "files": [{"source": "nm.mdp", "destination": "nm.mdp", "role": "mdp"}]}}], locks=[])
+    prepared = _prepared(ws_ctx, complex_system, "none", stage="modes",
+                         overrides={"rvdw": 1.2})
+    assert ({k: prepared.values["mdp"].get(k) for k in ("integrator", "nsteps", "rvdw")},
+            sorted(prepared.files)) == ({"integrator": "nm", "nsteps": "0", "rvdw": 1.2},
+                                        ["mdp", "provenance", "tpr"])

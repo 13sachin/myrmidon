@@ -2,7 +2,7 @@ id: gromacs.mimic
 extends: gromacs.interactions
 engine: gromacs
 renders: mdp
-kinds: [minimize, dynamics, single_point]
+kinds: [minimize, dynamics, single_point, task]
 regimes: [qmmm]
 ensembles: [NVE, NVT]
 title: The GROMACS half of a MiMiC QM/MM stage

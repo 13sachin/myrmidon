@@ -256,3 +256,28 @@ def test_empty_boundary_schema_preserves_legacy_body_and_explicit_pairs_roundtri
     assert specified.model_dump(mode="json")["boundaries"] == [
         {key: {**value, "residue": ""} for key, value in pair.items()}]
     assert specified.charge is None and specified.multiplicity is None
+
+
+DECK = {"source": "run.mdp", "destination": "run.mdp", "role": "mdp"}
+NATIVE = {"native": {"engine": "gromacs", "files": [DECK]}}
+
+
+# (a stage's kind, its seed's files, what else it carries; whether a mandate can hold it)
+@pytest.mark.parametrize("kind, files, extra, valid", [
+    ("task", [DECK], {}, True),
+    ("minimize", [DECK, {**DECK, "destination": "x.dat", "role": "companion"}], {}, True),
+    ("task", [{**DECK, "role": "companion"}], {}, False),
+    ("minimize", [DECK, {**DECK, "destination": "other.mdp"}], {}, False),
+    ("minimize", [DECK], NATIVE, False),
+], ids=["task_with_deck", "deck_and_companion", "task_without_deck", "two_decks_of_one_engine",
+        "seed_beside_native"])
+def test_a_seed_states_one_deck_per_engine_and_never_beside_a_native_inventory(kind, files,
+                                                                               extra, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+    from myrmidon.core.mandate import Stage
+
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        Stage.model_validate({"name": "s", "kind": kind, "seed": {"files": files}, **extra})

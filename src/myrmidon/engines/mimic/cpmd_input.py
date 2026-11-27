@@ -284,7 +284,8 @@ def keyword_status(sections: dict[str, list[str]], catalog: Catalog) -> list[dic
             if not block.keyword or "/" in line:
                 continue
             key = catalog.keyword(section, line)
-            status = ("known" if _decided(key) else "out_of_scope") if key is not None \
+            status = ("known" if _decided(catalog, section, line) else "out_of_scope") \
+                if key is not None \
                 else catalog.reads(f"&{section}/{line}")
             out.append({"section": section, "line": line, "version": catalog.version,
                         "label": f"&{section} {line}",
@@ -292,12 +293,12 @@ def keyword_status(sections: dict[str, list[str]], catalog: Catalog) -> list[dic
     return out
 
 
-def _decided(key) -> bool:
+def _decided(catalog: Catalog, section: str, line: str) -> bool:
     """A keyword the harness reasons about: one a stage template sets, or one prepqm writes
-    from the system."""
+    from the system, by its identity (``Catalog.identity``)."""
     from myrmidon.knowledge.methods import decided_keys
 
-    name = f"{key.section}/{key.name}"
+    name = catalog.identity(f"&{section}/{line}")
     return name in PREPQM_KEYWORDS or name in decided_keys("cpmd")
 
 

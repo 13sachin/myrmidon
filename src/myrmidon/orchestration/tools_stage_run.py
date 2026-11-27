@@ -4,6 +4,7 @@ the stage comes to; with ``through``, the approved stages walked in order."""
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -15,6 +16,7 @@ from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.file_origin import stage_companions
 from myrmidon.engines.registry import Layout, run_kinds
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.jobs import submit_job
@@ -141,7 +143,8 @@ class StageRunParams(BaseModel):
         snapshot = self.snapshot or self.inputs.get("geometry")
         if snapshot:
             inputs["geometry"] = snapshot
-        inputs = {k: v for k, v in inputs.items() if k in run_kinds() or k in self.inputs}
+        inputs = {k: v for k, v in inputs.items()
+                  if k in run_kinds() or k.startswith("companion:") or k in self.inputs}
         files = {k: ctx.workspace.resolve(v) for k, v in inputs.items()}
         _, node = ctx.config.compute.billing(self.partition)
         cores = self.cores or node.cores_per_node
@@ -331,6 +334,12 @@ def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
     layout = Layout(params.layout["ntasks"], params.layout["cpus_per_task"],
                     params.layout["partner_ntasks"], params.layout["why"])
     job = engine.build_job(ctx, stage, files, layout, params)
+    try:
+        stage_companions(files, Path(job.spec.cwd))
+    except ValueError as exc:  # No data lost: the collision is the refusal's message
+        return Observation(ok=False, summary=str(exc), error=ToolError(
+            code="SEED_COMPANION_COLLIDES", message=str(exc),
+            hint="give the companion a destination no run file has, in a revised mandate"))
     job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
     walltime_why = params.layout.get("walltime_why")
     return Observation(

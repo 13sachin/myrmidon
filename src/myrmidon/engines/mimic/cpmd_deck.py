@@ -170,18 +170,9 @@ def section_blocks(sections: dict[str, list[str]], section: str,
 
 
 def keyword_identity(section: str, line: str, catalog: Catalog | None = None) -> str:
-    """One name for a keyword line however CPMD lets it be spelled: ``SECTION/NAME`` as the
-    catalog names it, with the required choice its options list in braces where the line
-    makes one (``CPMD/NOSE IONS``, apart from ``CPMD/NOSE ELECTRONS``); an uncatalogued line
-    by its own words."""
-    entry = _catalog(catalog).keyword(section, line)
-    if entry is None:
-        return f"{section.upper()}/{key_form(line)}"
-    choice = re.match(r"\s*\{([^}]*)\}", entry.options)
-    words = set(key_form(line).split())
-    picked = [w.strip().upper() for w in choice.group(1).split(",")] if choice else []
-    made = next((w for w in picked if w in words), "")
-    return f"{entry.section}/{entry.name}" + (f" {made}" if made else "")
+    """One name for a keyword line however CPMD lets it be spelled
+    (``knowledge/catalog.py::Catalog.identity``)."""
+    return _catalog(catalog).identity(f"&{section}/{line}")
 
 
 def keyword_value(sections: dict[str, list[str]], key: str) -> str | None:

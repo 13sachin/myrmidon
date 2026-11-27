@@ -546,6 +546,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     findings: list[Finding] = [Finding(id="STAGE_RAMP_FROM_RUN", message=started)] \
         if started else []
     findings.extend(reading.findings("system"))
+    findings.extend(_seeded(ctx, stage, template, resolution))
     if params.overrides:
         from myrmidon.core.lineage import same_words, satisfies
 
@@ -563,6 +564,29 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
                 "locked; a job on this file is refused at submission",
                 suggestion="drop the override, or revise the mandate with the reason"))
     return template, None, resolution, findings
+
+
+def _seeded(ctx: ToolContext, stage, template, resolution) -> list[Finding]:
+    """The stage's seed deck for this template's file placed in its resolution
+    (``execution/seed.py``); a deck whose bytes are not the approved pin stops the render."""
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.engines.registry import adapter
+    from myrmidon.execution.seed import seed_origin, seeded
+    from myrmidon.knowledge.catalog import load
+
+    kind = rendered_files()[template.renders][0]
+    deck = stage.seed.deck(kind) if stage.seed is not None else None
+    if deck is None or deck.pin is None:
+        return []
+    path = ctx.workspace.resolve(deck.pin.path)
+    if not path.is_file() or sha256_file(path) != deck.pin.sha256:
+        return [Precondition(id="SEED_CHANGED", message=f"the seed {deck.destination} is not "
+                             "the approved bytes", suggestion="revise the mandate with the deck "
+                             "as it is, and approve it")]
+    engine = adapter(template.engine)
+    values = engine.read_values(path)
+    return seeded(resolution, values, seed_origin(deck.destination, deck.pin.sha256),
+                  load(template.engine))
 
 
 def _from_run_keys(template, store) -> set[str]:

@@ -28,6 +28,7 @@ from myrmidon.engines.registry import (
     qm_partitioner,
     rendered_files,
 )
+from myrmidon.execution.seed import place_companions
 from myrmidon.knowledge.methods import TemplateStore, templates_for
 
 adapters()  # each engine registers what collects its jobs
@@ -257,6 +258,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         obs.inputs = [i for i in obs.inputs if i.path != made.path]
         obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
     if obs.ok:
+        obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
         obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
     obs.values = values
     obs.invariants = [r.model_dump() for r in checked]

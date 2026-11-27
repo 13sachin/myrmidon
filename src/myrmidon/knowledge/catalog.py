@@ -331,11 +331,21 @@ class Catalog(BaseModel):
         return self.get(key)
 
     def identity(self, key: str) -> str:
-        """One name for all spellings and options of a keyword."""
+        """One name for all spellings and options of a keyword: an mdp key canonically; a
+        CPMD keyword as ``SECTION/NAME`` with the required choice its options list in braces
+        where the line makes one (``CPMD/NOSE IONS``, apart from ``CPMD/NOSE ELECTRONS``),
+        an uncatalogued one by its own words."""
         if self.key_syntax == "flat":
             return canonical(key)
-        entry = self.parse(key)
-        return f"{entry.section}/{entry.name}" if entry is not None else key
+        section, _, line = key.lstrip("&").partition("/")
+        entry = self.keyword(section, line)
+        if entry is None:
+            return f"{section.strip().upper()}/{' '.join(line.upper().split())}"
+        choice = re.match(r"\s*\{([^}]*)\}", entry.options)
+        words = set(line.upper().split())
+        picked = [w.strip().upper() for w in choice.group(1).split(",")] if choice else []
+        made = next((w for w in picked if w in words), "")
+        return f"{entry.section}/{entry.name}" + (f" {made}" if made else "")
 
     def indexes(self, section: str) -> bool:
         """Whether the catalog holds keywords of a CPMD section."""

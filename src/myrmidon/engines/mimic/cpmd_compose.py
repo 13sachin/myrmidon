@@ -79,12 +79,16 @@ def apply_method(system: dict[str, list[str]], method: dict[str, list[str]],
 
 def caller_keywords(values: dict[str, object], origin: dict[str, str]
                     ) -> tuple[frozenset[str], bool]:
-    """(the keywords the caller set itself, origin ``user``, by ``keyword_identity``; whether
-    they turn LSD on): theirs over what prepqm wrote and over the spin's default."""
-    user = {key: keyword_identity(*key[1:].split("/", 1)) for key, how in origin.items()
-            if how == "user" and key.startswith("&") and "/" in key}
+    """(the keywords the caller set itself, origin ``user``, by ``keyword_identity``: theirs
+    over what prepqm wrote; whether the caller or the researcher's seed deck turns LSD on:
+    theirs over the spin's default)."""
+    def named(how: str) -> dict[str, str]:
+        return {key: keyword_identity(*key[1:].split("/", 1)) for key, made in origin.items()
+                if made.startswith(how) and key.startswith("&") and "/" in key}
+
+    user, theirs = named("user"), {**named("user"), **named("seed:")}
     lsd = any(name == "CPMD/LSD" and values.get(key) not in (None, False)
-              for key, name in user.items())
+              for key, name in theirs.items())
     return frozenset(user.values()), lsd
 
 

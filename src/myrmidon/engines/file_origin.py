@@ -342,3 +342,24 @@ def render(origin: FileOrigin) -> str:
         for finding in origin.findings:
             lines.append(f"  {finding.severity:<5} {finding.id}: {finding.message}")
     return "\n".join(lines)
+
+
+def stage_companions(inputs: dict[str, Path], run_dir: Path) -> list[Path]:
+    """A run's companion files (inputs of role ``companion:<destination>``) placed in its
+    directory under their destinations; a destination the run's own files hold refuses."""
+    import shutil
+
+    placed = []
+    for role, path in inputs.items():
+        if not role.startswith("companion:"):
+            continue
+        target = run_dir / role.removeprefix("companion:")
+        if target.resolve() == path.resolve():
+            placed.append(target)
+            continue
+        if target.exists():
+            raise ValueError(f"companion {target.name} would replace a file of the run")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        placed.append(target)
+    return placed

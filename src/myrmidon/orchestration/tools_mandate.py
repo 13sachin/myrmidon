@@ -686,44 +686,57 @@ def _built(params: MandateWriteParams, files: list, questions: list[str],
 
 
 
-def _native_sources(ctx, params, existing):
-    """Resolve authorized native bytes once; only a previously held pin replaces its source."""
+def _pinned(ctx: ToolContext, files: list, prior: list) -> list:
+    """Each supplied file pinned by its bytes: read from its source, or from the pin a revision
+    holds for the same source; a pin the call states must be those bytes."""
     import hashlib
 
     from myrmidon.engines.inputs import require_input
+
+    ws, out = ctx.workspace, []
+    for file in files:
+        carried = any(file.pin is not None and file.pin == old.pin and file.source == old.source
+                      for old in prior)
+        source, missing = require_input(
+            ctx, "native", file.pin.path if carried and file.pin else file.source)
+        if missing:
+            raise ValueError(missing.message)
+        if not source.is_file():
+            raise ValueError(f"supplied source is not a file: {file.source}")
+        content = source.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        if file.pin is not None and file.pin.sha256 != digest:
+            raise ValueError(f"source bytes differ from the supplied pin: {file.source}")
+        pin = mandates.pin_file(ws, Path(file.destination).name, content)
+        if mandates.file_hash(ws, pin.path) != digest:
+            raise ValueError(f"supplied pin bytes differ after storage: {file.source}")
+        out.append(file.model_copy(update={"pin": pin}))
+    return out
+
+
+def _native_sources(ctx, params, existing):
+    """Pin each stage's supplied files (a native inventory, a seed) once; only a previously
+    held pin replaces its source."""
     from myrmidon.engines.registry import adapter
 
     ws = ctx.workspace
-    held = {s.name: s.native for s in existing.method.stages if s.native} if existing else {}
+    held = {s.name: s for s in existing.method.stages} if existing else {}
     stages, enrolled = [], []
     for stage in params.stages:
-        if not stage.native:
-            stages.append(stage)
-            continue
-        adapter(stage.native.engine)
-        files = []
-        for file in stage.native.files:
-            prior = held.get(stage.name)
-            carried = prior is not None and any(
-                file.pin is not None and file.pin == old.pin and file.source == old.source
-                for old in prior.files)
-            source, missing = require_input(
-                ctx, "native", file.pin.path if carried and file.pin else file.source)
-            if missing:
-                raise ValueError(missing.message)
-            if not source.is_file():
-                raise ValueError(f"native source is not a file: {file.source}")
-            content = source.read_bytes()
-            digest = hashlib.sha256(content).hexdigest()
-            if file.pin is not None and file.pin.sha256 != digest:
-                raise ValueError(f"native source bytes differ from supplied pin: {file.source}")
-            pin = mandates.pin_file(ws, Path(file.destination).name, content)
-            if mandates.file_hash(ws, pin.path) != digest:
-                raise ValueError(f"native pin bytes differ after storage: {file.source}")
-            files.append(file.model_copy(update={"pin": pin}))
-            enrolled.append(mandates.SystemFile(path=pin.path, kind=file.role, native_only=True))
-        stages.append(stage.model_copy(update={"native": stage.native.model_copy(
-            update={"files": files})}))
+        prior = held.get(stage.name)
+        if stage.native:
+            adapter(stage.native.engine)
+            files = _pinned(ctx, stage.native.files, prior.native.files
+                            if prior is not None and prior.native else [])
+            enrolled += [mandates.SystemFile(path=f.pin.path, kind=f.role, native_only=True)
+                         for f in files]
+            stage = stage.model_copy(update={"native": stage.native.model_copy(
+                update={"files": files})})
+        if stage.seed:
+            stage = stage.model_copy(update={"seed": stage.seed.model_copy(update={
+                "files": _pinned(ctx, stage.seed.files, prior.seed.files
+                                 if prior is not None and prior.seed else [])})})
+        stages.append(stage)
     # Explicit shared roots keep their location and relative dependency context.
     roots = params.system_files
     shared = {(ws.resolve(file.path).resolve(), file.kind) for file in roots}

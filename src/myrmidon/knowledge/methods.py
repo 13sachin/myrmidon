@@ -281,16 +281,45 @@ def flattened(template: Template, store: TemplateStore) -> tuple[dict[str, Form]
     return params, sources
 
 
+def seed_renders(role: str) -> tuple[str, str] | None:
+    """(the engine that reads a seed deck of this file kind, what its stage file renders as);
+    None for a kind no engine renders."""
+    from myrmidon.engines.registry import rendered_files
+    from myrmidon.knowledge.inputsets import rendering_engine
+
+    renders = next((r for r, (kind, _) in rendered_files().items() if kind == role), None)
+    return (rendering_engine(renders), renders) if renders else None
+
+
 def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
                   any_ensemble: bool = False) -> list[Template]:
-    """The templates that tell an engine this kind of stage in this regime and ensemble."""
+    """The templates that tell an engine this kind of stage in this regime and ensemble; for a
+    seeded stage, each deck no template renders is a template of its own (``seed_template``)."""
     if stage.get("native"):
         return []
-    return store.matching(
+    found = store.matching(
         lambda t: stage.get("kind") in t.kinds and stage.get("regime", "mm") in t.regimes
         and (any_ensemble or not t.ensembles or stage.get("ensemble") is None
              or stage.get("ensemble") in t.ensembles)
         and (engine is None or t.engine == engine))
+    rendered = {t.renders for t in found}
+    seeded = [seed_template(stage, file) for file in (stage.get("seed") or {}).get("files", [])
+              if (deck := seed_renders(file.get("role", ""))) and deck[1] not in rendered]
+    return [*found, *(t for t in seeded if engine is None or t.engine == engine)]
+
+
+def seed_template(stage: dict, file: dict) -> Template:
+    """A researcher's deck for an engine no template tells this stage (a normal-mode run, a
+    geometry optimisation, a property calculation): a template stating nothing, so the
+    stage's file is the deck and the caller's overrides, its sources the pinned bytes."""
+    engine, renders = seed_renders(file["role"])
+    pin = file.get("pin") or {}
+    return Template(
+        id=f"seed.{file['role']}", title=f"the researcher's {file['role']}", engine=engine,
+        renders=renders, kinds=[stage.get("kind")], regimes=[stage.get("regime", "mm")],
+        sources=[Source(kind="in_house", text=f"the researcher's deck {file['destination']}",
+                        locator=pin.get("path") or file.get("source"),
+                        sha256=pin.get("sha256"))])
 
 
 def running_adapter(stage):

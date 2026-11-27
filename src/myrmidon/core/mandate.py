@@ -225,7 +225,7 @@ class System(_Strict):
         return [*([self.manifest] if self.manifest else []), *self.resolved.values()]
 
 
-StageKind = Literal["minimize", "dynamics", "single_point", "parameter_fit", "native"]
+StageKind = Literal["minimize", "dynamics", "single_point", "parameter_fit", "task", "native"]
 Regime = Literal["mm", "qmmm", "qm"]
 Ensemble = Literal["NVE", "NVT", "NPT"]
 
@@ -348,6 +348,39 @@ class NativeInput(_Strict):
         return self
 
 
+#: the engine file a seed may supply, by the role its file renders as
+SEED_ROLES = ("mdp", "cpmd_input")
+
+
+class StageSeed(_Strict):
+    """A researcher's own engine decks for a stage and the files they name, each pinned: a
+    deck (role ``mdp`` or ``cpmd_input``, at most one each) the stage's file is compiled on,
+    the harness still partitioning the QM region and compiling the run input; a file of role
+    ``companion`` (an index, a reference structure, a PLUMED input) is placed beside the run
+    under its destination."""
+
+    files: list[NativeFile] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _roles(self) -> StageSeed:
+        roles = [file.role for file in self.files]
+        if any(role not in (*SEED_ROLES, "companion") for role in roles):
+            raise ValueError(f"a seed's files are {', '.join(SEED_ROLES)} or companion")
+        if any(roles.count(role) > 1 for role in SEED_ROLES):
+            raise ValueError("a seed holds at most one deck of each engine")
+        names = [file.destination for file in self.files]
+        if len(set(names)) != len(names):
+            raise ValueError("seed destinations collide")
+        return self
+
+    def deck(self, role: str) -> NativeFile | None:
+        return next((file for file in self.files if file.role == role), None)
+
+    @property
+    def companions(self) -> list[NativeFile]:
+        return [file for file in self.files if file.role == "companion"]
+
+
 class Stage(_Strict):
     """One physical transition of the system, in physical terms only; what an engine reads
     for it is compiled from these and the system (execution/stage.py)."""
@@ -355,6 +388,8 @@ class Stage(_Strict):
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
     kind: StageKind
     native: NativeInput | None = None
+    #: the researcher's own decks and companion files the stage is compiled on
+    seed: StageSeed | None = Field(default=None, exclude_if=lambda v: v is None)
     regime: Regime = "mm"
     #: the stage whose collected run this one continues from: unset, the stage before it; an
     #: earlier one when stages branch; itself to extend a finished run
@@ -388,6 +423,12 @@ class Stage(_Strict):
                     "ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps",
                     "sampling_ps", "scan", "converge", "fit_mode", "qm_region")) or self.restraints:
                 said.append("native kind states its scientific operation in its input files")
+        if self.native and self.seed:
+            said.append("a native inventory carries its own files: a seed is a compiled stage's")
+        if self.kind == "task" and (self.seed is None or not any(
+                self.seed.deck(role) for role in SEED_ROLES)):
+            said.append("a task states its engine operation in a seed's deck (mdp or "
+                        "cpmd_input)")
         if self.native and (self.starts_from or self.parameters_from):
             said.append("native input owns its initialization and parameters explicitly")
         if self.kind == "dynamics":
@@ -712,8 +753,8 @@ class Mandate(_Strict):
 
     def pins(self) -> list[Pin]:
         """Every auxiliary or native content pin; system roots are held separately."""
-        return [*self.system.pins(), *(file.pin for stage in self.method.stages if stage.native
-                                     for file in stage.native.files if file.pin is not None)]
+        return [*self.system.pins(), *(file.pin for stage in self.method.stages
+                                     for file in _supplied(stage) if file.pin is not None)]
 
     def body(self) -> dict:
         """The file's fields without the digest, in the order the file has them. What a
@@ -1071,8 +1112,8 @@ def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: st
                                   size_bytes=path.stat().st_size if path.is_file() else 0))
     for pin in mandate.pins():
         path = _file(ws, pin.path)
-        role = next((file.role for stage in mandate.method.stages if stage.native
-                     for file in stage.native.files if file.pin == pin),
+        role = next((file.role for stage in mandate.method.stages
+                     for file in _supplied(stage) if file.pin == pin),
                     "manifest" if pin.digest else "selection")
         inputs.append(ArtifactRef(path=pin.path, role=role,
                                   sha256=pin.sha256,
@@ -1177,6 +1218,12 @@ def _measured_otherwise(ws, mandate: Mandate, tool: str, params: dict) -> list[F
     return out
 
 
+def _supplied(stage: Stage) -> list[NativeFile]:
+    """The files the researcher supplied for a stage: a native inventory, or a seed."""
+    return [*(stage.native.files if stage.native else []),
+            *(stage.seed.files if stage.seed else [])]
+
+
 def stage_words(stage: Stage) -> str:
     """A stage in physical words: ``dynamics NPT, 300 K, 1 bar, 1000 ps, restrained:
     protein, ligand``."""
@@ -1185,7 +1232,9 @@ def stage_words(stage: Stage) -> str:
             f"{f.destination} ({f.role}, {f.pin.sha256 if f.pin else 'unpinned'})"
             for f in stage.native.files))
     bits = [f"{stage.kind}" + (f" {stage.ensemble}" if stage.ensemble else "")
-            + (f" ({stage.regime})" if stage.regime != "mm" else "")]
+            + (f" ({stage.regime})" if stage.regime != "mm" else "")
+            + (" seeded from " + ", ".join(f"{f.destination} ({f.role})"
+                                           for f in stage.seed.files) if stage.seed else "")]
     temp = stage.temperature_k
     if isinstance(temp, Ramp):
         begins = stage.starts_from or "the stage before it"
