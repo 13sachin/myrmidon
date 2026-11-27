@@ -124,6 +124,8 @@ class _Strict(BaseModel):
 
 
 class SystemFile(_Strict):
+    native_only: bool = False
+
     path: str
     kind: str
     sha256: str = ""
@@ -217,7 +219,7 @@ class System(_Strict):
         return [*([self.manifest] if self.manifest else []), *self.resolved.values()]
 
 
-StageKind = Literal["minimize", "dynamics", "single_point", "parameter_fit"]
+StageKind = Literal["minimize", "dynamics", "single_point", "parameter_fit", "native"]
 Regime = Literal["mm", "qmmm", "qm"]
 Ensemble = Literal["NVE", "NVT", "NPT"]
 
@@ -300,12 +302,45 @@ Restraints = Annotated[list[Restraint], BeforeValidator(_as_restraints), WithJso
         {"type": "string"}, {"type": "null"}]})]
 
 
+class NativeFile(_Strict):
+    """One approved source byte stream and its relative execution destination."""
+
+    source: str
+    destination: str
+    role: str = Field(min_length=1)
+    pin: Pin | None = None
+
+    @model_validator(mode="after")
+    def _destination(self) -> NativeFile:
+        if (self.destination.startswith("/") or "\\" in self.destination
+                or any(part in ("", ".", "..") for part in self.destination.split("/"))):
+            raise ValueError("native destination is a relative file path "
+                             "without empty/dot components")
+        return self
+
+
+class NativeInput(_Strict):
+    """A complete user-supplied input inventory, bound to one engine."""
+
+    engine: str = Field(min_length=1)
+    files: list[NativeFile] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _layout(self) -> NativeInput:
+        names = [file.destination for file in self.files]
+        if len(set(names)) != len(names) or any(
+                other.startswith(name + "/") for name in names for other in names):
+            raise ValueError("native destinations collide with a file or its parent")
+        return self
+
+
 class Stage(_Strict):
     """One physical transition of the system, in physical terms only; what an engine reads
     for it is compiled from these and the system (execution/stage.py)."""
 
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
     kind: StageKind
+    native: NativeInput | None = None
     regime: Regime = "mm"
     #: the stage whose collected run this one continues from: unset, the stage before it; an
     #: earlier one when stages branch; itself to extend a finished run
@@ -332,6 +367,15 @@ class Stage(_Strict):
         said = []
         if self.name in LOCKABLE:
             said.append(f"a stage is not named after a field ({self.name})")
+        if self.kind == "native":
+            if self.native is None:
+                said.append("native kind requires a complete native input inventory")
+            if any(getattr(self, key) is not None for key in (
+                    "ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps",
+                    "sampling_ps", "scan", "converge", "fit_mode")) or self.restraints:
+                said.append("native kind states its scientific operation in its input files")
+        if self.native and (self.starts_from or self.parameters_from):
+            said.append("native input owns its initialization and parameters explicitly")
         if self.kind == "dynamics":
             if self.ensemble is None:
                 said.append("dynamics runs in an ensemble: NVE, NVT or NPT")
@@ -343,7 +387,7 @@ class Stage(_Strict):
             said.append(f"{self.ensemble} holds a temperature: temperature_k")
         if self.ensemble == "NPT" and self.pressure_bar is None:
             said.append("NPT holds a pressure: pressure_bar")
-        if self.regime in ("qmmm", "qm") and self.qm_region is None:
+        if self.regime in ("qmmm", "qm") and self.qm_region is None and self.native is None:
             said.append(f"a {self.regime} stage names its QM region: qm_region")
         if self.fit_mode is not None and self.kind != "parameter_fit":
             said.append("fit_mode says what a parameter_fit moves")
@@ -652,11 +696,19 @@ class Mandate(_Strict):
                 fits.append(stage.name)
         return self
 
+    def pins(self) -> list[Pin]:
+        """Every auxiliary or native content pin; system roots are held separately."""
+        return [*self.system.pins(), *(file.pin for stage in self.method.stages if stage.native
+                                     for file in stage.native.files if file.pin is not None)]
+
     def body(self) -> dict:
         """The file's fields without the digest, in the order the file has them. What a
         field leaves unset is left out, so the file says only what was stated, and a
         mandate written before a field existed holds the digest it was approved with."""
         body = self.model_dump(mode="json", by_alias=True, exclude={"digest"})
+        for file in body["system"]["files"]:
+            if not file.get("native_only"):
+                file.pop("native_only", None)
         if self.schema_version >= 3:
             return _pruned(body)
         for key in ("manifest", "selections", "resolved"):
@@ -838,14 +890,14 @@ def compute_digest(ws, mandate: Mandate) -> str:
     h = hashlib.sha256(json.dumps(mandate.body(), sort_keys=True).encode())
     for f in mandate.system.files:
         h.update(f"\n{f.path}\0{file_hash(ws, f.path) or 'missing'}".encode())
-    for pin in mandate.system.pins():
+    for pin in mandate.pins():
         h.update(f"\n{pin.path}\0{file_hash(ws, pin.path) or 'missing'}".encode())
     return h.hexdigest()
 
 
 def pinned_changes(ws, mandate: Mandate) -> list[str]:
     """Each pinned file whose bytes are not the ones the mandate binds, or that is gone."""
-    return [pin.path for pin in mandate.system.pins() if file_hash(ws, pin.path) != pin.sha256]
+    return [pin.path for pin in mandate.pins() if file_hash(ws, pin.path) != pin.sha256]
 
 
 def pinned_manifest(ws, mandate: Mandate) -> Manifest | None:
@@ -1003,9 +1055,12 @@ def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: st
         path = _file(ws, f.path)
         inputs.append(ArtifactRef(path=f.path, role=f.kind, sha256=f.sha256,
                                   size_bytes=path.stat().st_size if path.is_file() else 0))
-    for pin in mandate.system.pins():
+    for pin in mandate.pins():
         path = _file(ws, pin.path)
-        inputs.append(ArtifactRef(path=pin.path, role="manifest" if pin.digest else "selection",
+        role = next((file.role for stage in mandate.method.stages if stage.native
+                     for file in stage.native.files if file.pin == pin),
+                    "manifest" if pin.digest else "selection")
+        inputs.append(ArtifactRef(path=pin.path, role=role,
                                   sha256=pin.sha256,
                                   size_bytes=path.stat().st_size if path.is_file() else 0))
     event = ProvenanceEvent(
@@ -1111,6 +1166,10 @@ def _measured_otherwise(ws, mandate: Mandate, tool: str, params: dict) -> list[F
 def stage_words(stage: Stage) -> str:
     """A stage in physical words: ``dynamics NPT, 300 K, 1 bar, 1000 ps, restrained:
     protein, ligand``."""
+    if stage.native:
+        return (f"native {stage.native.engine}: " + ", ".join(
+            f"{f.destination} ({f.role}, {f.pin.sha256 if f.pin else 'unpinned'})"
+            for f in stage.native.files))
     bits = [f"{stage.kind}" + (f" {stage.ensemble}" if stage.ensemble else "")
             + (f" ({stage.regime})" if stage.regime != "mm" else "")]
     temp = stage.temperature_k

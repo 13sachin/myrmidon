@@ -174,3 +174,46 @@ def test_pair_deliverable_line_names_the_property_and_atoms():
                            {"of": "protein", "residue": "A:42A", "name": "OG"}]})
     assert deliverable_words(item) == (
         "pair_distance of contact: ligand N1 to protein A:42A OG, over production")
+
+
+@pytest.mark.parametrize("destinations,valid", [
+    (["input.inp", "run.tpr", "data/one.psp", "data/two.psp"], True),
+    (["../input.inp"], False), (["/input.inp"], False), (["a\\b"], False),
+    (["a//b"], False), (["a/./b"], False), (["."], False), ([""], False),
+    (["same", "same"], False), (["a", "a/b"], False),
+])
+def test_native_destinations(destinations, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+    from myrmidon.core.mandate import NativeInput
+
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        NativeInput(engine="cpmd", files=[{"source": "source", "destination": name,
+                                          "role": "companion"} for name in destinations])
+
+
+@pytest.mark.parametrize("changed,destination,engine,unchanged", [
+    ("original", "input.inp", "cpmd", True),
+    ("pin", "input.inp", "cpmd", False),
+    ("original", "other.inp", "cpmd", False),
+    ("original", "input.inp", "other", False),
+])
+def test_native_bundle_identity(ws_ctx, changed, destination, engine, unchanged):
+    from myrmidon.core.mandate import Mandate, compute_digest, pin_file
+
+    ws = ws_ctx.workspace
+    original = ws.root / "original"
+    original.write_bytes(b"supplied bytes")
+    pin = pin_file(ws, "native.inp", original.read_bytes())
+    mandate = Mandate.model_validate({"question": "q", "method": {"stages": [{
+        "name": "run", "kind": "native", "regime": "qmmm", "native": {"engine": "cpmd",
+        "files": [{"source": "original", "destination": "input.inp", "role": "cpmd_input",
+                   "pin": pin.model_dump()}]}}]}})
+    digest = compute_digest(ws, mandate)
+    native = mandate.method.stages[0].native
+    native.engine = engine
+    native.files[0].destination = destination
+    {"original": original, "pin": ws.resolve(pin.path)}[changed].write_bytes(b"changed bytes")
+    assert (compute_digest(ws, mandate) == digest) == unchanged

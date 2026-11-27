@@ -345,3 +345,13 @@ def test_a_file_stated_anew_is_open_whatever_settled_its_earlier_statement(state
     _settle(ws, event)
     state()
     assert choice_met(ws, "shade", "a.txt")[1] is None
+
+
+@pytest.mark.parametrize("native_only,expected", [(True, None), (False, "input.inp")])
+def test_generated_system_source_excludes_native_enrollment(ws_ctx, native_only, expected):
+    from myrmidon.core.lineage import system_file
+    from myrmidon.core.mandate import Mandate
+
+    mandate = Mandate.model_validate({"question": "q", "system": {"files": [{
+        "path": "input.inp", "kind": "cpmd_input", "native_only": native_only}]}})
+    assert system_file(ws_ctx.workspace, mandate, "cpmd_input") == expected

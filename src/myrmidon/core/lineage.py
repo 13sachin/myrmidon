@@ -561,7 +561,8 @@ def system_file(ws, mandate, kind: str, stage: str | None = None) -> str | None:
     latest such call for the stage replaces it."""
     from myrmidon.core.contracts import RESELECTS
 
-    named = next((f.path for f in mandate.system.files if f.kind == kind), None)
+    named = next((f.path for f in mandate.system.files
+                  if f.kind == kind and not f.native_only), None)
     for tool in sorted(RESELECTS):
         selected = latest_outputs(ws, tool, stage).get(kind)
         if selected is None:

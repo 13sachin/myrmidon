@@ -44,7 +44,7 @@ from myrmidon.core.mandate import (
 )
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.validation import Finding
-from myrmidon.engines.registry import adapter_running
+from myrmidon.engines.registry import adapter, adapter_running
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
 
@@ -284,6 +284,8 @@ def flattened(template: Template, store: TemplateStore) -> tuple[dict[str, Form]
 def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
                   any_ensemble: bool = False) -> list[Template]:
     """The templates that tell an engine this kind of stage in this regime and ensemble."""
+    if stage.get("native"):
+        return []
     return store.matching(
         lambda t: stage.get("kind") in t.kinds and stage.get("regime", "mm") in t.regimes
         and (any_ensemble or not t.ensembles or stage.get("ensemble") is None
@@ -294,6 +296,8 @@ def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
 def running_adapter(stage):
     """The adapter of the engine that runs this stage: a coupled stage's main program. None
     for a stage no template tells an engine."""
+    if stage.native:
+        return adapter(stage.native.engine)
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
     return adapter_running([t.engine for t in templates if not t.auxiliary])
 
@@ -324,6 +328,8 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
     over the method's own."""
     ham = mandate.system.hamiltonian
     out = Methods()
+    if mandate.method.stages and all(s.native for s in mandate.method.stages):
+        return out
     known = {m.id: m for m in store.all()}
 
     def take(role: str, ref: str, overlay: dict[str, Any]) -> None:

@@ -641,3 +641,28 @@ def test_explicit_override_preserves_its_complete_header(stage, overrides, expec
     assert held == expected
     assert {key: compiled.origin[key] for key in held} == dict.fromkeys(expected, "user")
     assert all(compiled.evidence[key].source is None for key in held)
+
+
+def test_native_preview_without_template():
+    from myrmidon.core.mandate import Mandate
+    from myrmidon.knowledge.methods import Methods
+
+    mandate = Mandate.model_validate({"question": "q", "method": {"stages": [{
+        "name": "native", "kind": "native", "regime": "qmmm", "native": {
+            "engine": "cpmd", "files": [{"source": "a", "destination": "a",
+                                          "role": "cpmd_input"}]}}]}})
+    result = compile_mandate(mandate, templates=TemplateStore.builtin(), methods=Methods(),
+                            facts={}, atoms=None, paces=[], compute=ComputeDefaults())
+    assert result.problems == [] and result.requirements == []
+    assert result.unpriced == ["native"] and result.estimate_core_h == 0
+
+
+def test_native_and_generated_facts_stay_separate(ws_ctx):
+    from myrmidon.core.mandate import Mandate, SystemFile
+    from myrmidon.execution.gate import mandate_facts
+
+    path = ws_ctx.workspace.root / "opaque.inp"
+    path.write_text("unknown scientific input")
+    mandate = Mandate(question="q", system={"files": [SystemFile(
+        path="opaque.inp", kind="cpmd_input", native_only=True)]})
+    assert mandate_facts(ws_ctx, mandate).value == {}

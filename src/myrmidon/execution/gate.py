@@ -124,6 +124,8 @@ def mandate_facts(ctx: ToolContext, mandate: mandates.Mandate) -> Reading[dict]:
 
     files = {}
     for f in mandate.system.files:
+        if f.native_only:
+            continue
         path = ctx.workspace.resolve(f.path)
         if path.is_file():
             files.setdefault(f.kind, path)

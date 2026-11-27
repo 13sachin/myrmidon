@@ -862,3 +862,51 @@ def test_the_deliverable_schema_states_each_statistic_once():
 
     assert {name: _deliverable_schema().count(f"{name} (") for name in STATISTICS} == dict.fromkeys(
         STATISTICS, 1)
+
+
+def test_native_import_without_manifest(ws_ctx):
+    from myrmidon.core.mandate import compute_digest, read_mandate, record_approval
+    from myrmidon.core.tool import REGISTRY
+
+    ws = ws_ctx.workspace
+    (ws.root / "source.inp").write_text("opaque scientific bytes\n")
+    (ws.root / "source.tpr").write_bytes(b"compiled bytes")
+    params = {"question": "run supplied input", "ceiling_core_h": 2,
+        "stages": [{"name": "native", "kind": "native", "regime": "qmmm", "native": {
+            "engine": "cpmd", "files": [
+                {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
+                {"source": "source.tpr", "destination": "run.tpr", "role": "tpr"}]}}]}
+    obs = REGISTRY.call("mandate_write", ws_ctx, params)
+    assert obs.ok, obs.summary
+    held = read_mandate(ws)
+    assert held.status == "ready" and held.system.manifest is None
+    assert {file.kind for file in held.system.files if file.native_only} == {"cpmd_input", "tpr"}
+    record_approval(ws, held, approver="researcher", via="terminal")
+    (ws.root / "source.inp").write_text("external source changed")
+    assert compute_digest(ws, held) == held.digest
+    revised = REGISTRY.call("mandate_write", ws_ctx, {"revise": True, "reason": "new ceiling",
+                                                      "ceiling_core_h": 3})
+    assert revised.ok, revised.summary
+    kept = read_mandate(ws)
+    assert kept.method.stages[0].native.files == held.method.stages[0].native.files
+    assert all(file.native_only for file in kept.system.files)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_native_enrollment_does_not_survive_its_inventory(ws_ctx, shared):
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.tool import REGISTRY
+
+    ws = ws_ctx.workspace
+    (ws.root / "input.inp").write_text("native bytes")
+    roots = [{"path": "input.inp", "kind": "cpmd_input"}] * shared
+    first = REGISTRY.call("mandate_write", ws_ctx, {"question": "q", "ceiling_core_h": 1,
+        "system_files": roots, "stages": [{"name": "native", "kind": "native",
+        "native": {"engine": "cpmd", "files": [{"source": "input.inp",
+        "destination": "input.inp", "role": "cpmd_input"}]}}]})
+    assert first.ok, first.summary
+    assert [f.path for f in read_mandate(ws).system.files if not f.native_only] == (
+        ["input.inp"] * shared)
+    changed = REGISTRY.call("mandate_write", ws_ctx, {"revise": True, "stages": []})
+    assert changed.ok, changed.summary
+    assert len(read_mandate(ws).system.files) == int(shared)

@@ -605,7 +605,8 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
 
     out = MandateCompiled(notes=list(methods.missing),
                           problems=lock_problems(mandate, templates))
-    out.requirements = [f for regime in sorted({s.regime for s in mandate.method.stages})
+    generated_regimes = {s.regime for s in mandate.method.stages if not s.native}
+    out.requirements = [f for regime in sorted(generated_regimes)
                         for f in system_requirements(regime, facts)]
     out.requirements += solvent_findings(mandate, manifest)
     # the system's structure is where the first stage starts; a later one starts from what
@@ -616,6 +617,16 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     for at, stage in enumerate(mandate.method.stages):
         view = stage.model_dump(mode="json")
         lines = out.lines.setdefault(stage.name, [])
+        if stage.native:
+            lines.append(f"native {stage.native.engine}: supplied scientific bytes; "
+                         "interpretation coverage unverified")
+            lines += [f"{file.destination} ({file.role}): "
+                      f"{file.pin.sha256 if file.pin else 'unresolved source'}"
+                      for file in stage.native.files]
+            out.unpriced.append(stage.name)
+            out.priced[stage.name] = (
+                "native input: explicit walltime and bounded resources required")
+            continue
         found = templates_for(view, templates)
         if not found:
             if templates_for(view, templates, any_ensemble=True):
