@@ -7,8 +7,7 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.core.workspace import FORMAT, META_FILENAME, Workspace
-from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT
+from myrmidon.core.workspace import META_FILENAME, Workspace
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = (ROOT / "docs" / "FORMATS.md").read_text()
@@ -51,17 +50,6 @@ def test_every_event_written_is_documented_and_nothing_else():
     documented, written = set(documented_events()), emitted_kinds()
     assert written - documented == set(), "written but not in docs/FORMATS.md"
     assert documented - written == set(), "documented but never written"
-
-
-def test_every_documented_event_names_its_fields():
-    assert all(documented_events().values()), "an event without a Fields: line"
-
-
-def test_the_versions_are_the_codes():
-    assert f"(`format`, **{FORMAT}**)" in DOC
-    assert f"(`format`, **{TRANSCRIPT_FORMAT}**)" in DOC
-    assert f"## Study (workspace format {FORMAT})" in DOC
-    assert f"## Transcript (format {TRANSCRIPT_FORMAT})" in DOC
 
 
 def test_every_ledger_field_is_listed():

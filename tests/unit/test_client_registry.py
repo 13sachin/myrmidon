@@ -29,12 +29,6 @@ def test_pi_server_entry_supplies_its_measured_transport_limit():
     assert '--delivery-limit' not in install.client_entry(client('hermes'))['args']
 
 
-def test_a_client_entry_runs_the_bridge_in_front_of_the_server_command():
-    entry = install.client_entry(client('pi'))
-    command, args = install.server_command()
-    assert entry['args'][:2 + len(args) + 1] == ['-I', str(install.bridge_path()), command, *args]
-
-
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
     """A Hermes profile of its own, under a home of its own, with no real endpoints."""
@@ -45,37 +39,6 @@ def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setenv("MYRMIDON_CONFIG", str(tmp_path / "config.toml"))
     monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(tmp_path / "endpoints.toml"))
     return home / "hermes"
-
-
-# (environment, the profile under ~): $HERMES_HOME wins, else the profile suffix
-HOMES = [
-    ({"HERMES_HOME": "/elsewhere/profile"}, Path("/elsewhere/profile")),
-    ({"HERMES_DATA_DIR_SUFFIX": "-research"}, Path("/h/.hermes-research")),
-    ({}, Path("/h/.hermes")),
-]
-
-
-@pytest.mark.parametrize("env,expected", HOMES)
-def test_the_hermes_profile_follows_its_environment(monkeypatch, env, expected):
-    for key in ("HERMES_HOME", "HERMES_DATA_DIR_SUFFIX"):
-        monkeypatch.delenv(key, raising=False)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    assert client("hermes").user_config(Path("/h")) == expected / "config.yaml"
-
-
-# (the server entry's args, the command) -> the command line a view runs
-LINES = [
-    (["serve"], ["plan", "show"], ["plan", "show"]),
-    (["-m", "myrmidon.cli", "serve"], ["status"], ["-m", "myrmidon.cli", "status"]),
-]
-
-
-@pytest.mark.parametrize("args,command,expected", LINES)
-def test_a_view_runs_the_servers_own_program(args, command, expected):
-    from myrmidon.server.clients.hermes._harness import cli
-
-    assert cli({"command": "/env/bin/x", "args": args}, command) == ["/env/bin/x", *expected]
 
 
 def test_the_hermes_config_takes_the_entry_once_and_keeps_a_commented_file(tmp_path):

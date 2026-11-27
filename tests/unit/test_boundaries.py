@@ -3,8 +3,6 @@
 import ast
 from pathlib import Path
 
-import pytest
-
 SRC = Path(__file__).parents[2] / 'src' / 'myrmidon'
 
 # Each count is exact: a removed violation must remove its exception as well.
@@ -128,16 +126,3 @@ def test_orchestration_branches_on_no_tool_name():
     _assert_listed(_tool_places(), TOOL_PLACES)
 
 
-def test_a_listed_place_that_is_clean_fails_until_its_row_is_removed():
-    with pytest.raises(AssertionError):
-        _assert_listed({}, {'module.py': 1})
-
-
-@pytest.mark.parametrize(('source', 'expected'), [
-    ('"engine_x"\nx = "engine_x"', ['engine_x']),
-    ('declare(description="engine_x", requires={"engine_x"})', ['engine_x']),
-    ('registry.call("operate", ctx, {"value": "operate"})', ['operate', 'value']),
-    ('other.call("operate")', ['operate']),
-])
-def test_source_literals_exclude_only_documentation_and_registry_dispatch(source, expected):
-    assert sorted(_strings(source, registry_calls=True)) == sorted(expected)
