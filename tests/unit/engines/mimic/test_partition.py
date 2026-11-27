@@ -75,3 +75,43 @@ def test_native_selection_does_not_suppress_generated_partition(ws_ctx, native_o
     planned = prepare_partition(ws_ctx, mandate, mandate.method.stages[0], "coords.gro",
                                 "topology.top", lambda names: ["add id is 1"])
     assert (planned is not None) is native_only
+
+
+@pytest.fixture(params=[("missing", "act_bound", 3), ("no_library", "act_bound", 0),
+                       ("unread", "act", 0)])
+def unavailable_potentials(request, monkeypatch, tmp_path, pp_headers):
+    import shutil
+
+    case, recorded, missing_count = request.param
+    if case == "no_library":
+        monkeypatch.delenv("PP_LIBRARY_PATH")
+    if case == "unread":
+        library = tmp_path / "potentials"
+        shutil.copytree(pp_headers, library)
+        (library / "C_MT_BLYP.psp").write_text("unsupported header")
+        monkeypatch.setenv("PP_LIBRARY_PATH", str(library))
+    command = "add-bound resname is ACT" if recorded == "act_bound" else "add resname is ACT"
+    return recorded, missing_count, command
+
+
+def test_recorded_output_refuses_unavailable_potentials(ws_ctx, unavailable_potentials):
+    from tests.conftest import _study_before_selecting, prepqm_answers
+
+    from myrmidon.analysis.tools_qm_region import QMRegionParams
+    from myrmidon.engines.mimic.partition import partition_qm
+
+    recorded, missing_count, command = unavailable_potentials
+    _study_before_selecting(ws_ctx, [])
+    prepqm_answers(ws_ctx.process, recorded)
+    result = partition_qm(ws_ctx, QMRegionParams(
+        topology="01_input/acetone_equilibrated.top",
+        coords="01_input/acetone_equilibrated.gro",
+        selections=[command], padding_nm=0.4))
+    assert not result.ok
+    missing = [f.message for f in result.findings if f.id == "QM_ELEMENT_NOT_COVERED"]
+    assert "QM_PSEUDOPOTENTIAL_UNREAD" in {f.id for f in result.findings}
+    unread = [f for f in result.findings if f.id == "READER_DATA_UNREAD"]
+    assert unread
+    assert len(missing) == missing_count
+    assert any("C_MT_BLYP" in f.message for f in unread)
+    assert {a.role for a in result.artifacts} >= {"cpmd_input", "index", "provenance"}

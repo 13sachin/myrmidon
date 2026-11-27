@@ -1,0 +1,6 @@
+&ATOM
+ Z  =    1
+ ZV =    1
+ XC = 1312        .666667
+ TYPE = NORMCONSERVING NUMERIC
+&END

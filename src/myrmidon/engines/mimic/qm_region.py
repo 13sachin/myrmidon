@@ -11,11 +11,11 @@ from myrmidon.core.contracts import define_kind
 from myrmidon.core.manifest import Manifest, spans
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Check, Finding
+from myrmidon.engines.mimic.pseudopotentials import valence_electrons
 from myrmidon.engines.mimic.system import (
     electron_count,
     heavy_species_all_s,
     spin_state,
-    valence_electrons,
 )
 from myrmidon.engines.mimic.view import MimicView
 from myrmidon.errors import EngineNotFoundError
@@ -262,7 +262,7 @@ def region_findings(electrons: int | None, multiplicity: int | None,
     if (electrons is not None and multiplicity is not None
             and electrons % 2 != (multiplicity - 1) % 2):
         out.append(MULTIPLICITY_PARITY.finding(
-            f"multiplicity {multiplicity} for {electrons} electrons (all-electron count)",
+            f"multiplicity {multiplicity} for {electrons} electrons",
             means="a multiplicity of 2S+1 needs 2S unpaired electrons: an even count cannot be "
             "a doublet, an odd one cannot be a singlet; CPMD would run a state the region "
             "cannot have",

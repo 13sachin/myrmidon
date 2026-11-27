@@ -46,7 +46,7 @@ def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
     assert ADAPTER.observable_reader(name).over_segments is joined
 
 
-def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path):
+def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path, pp_headers):
     """A stage rendered from a partition (its CPMD input, the record the partition wrote
     beside it, as qm_region writes them) states the region's cut bonds."""
     from myrmidon.engines.mimic.qm_region import region_chemistry
@@ -63,7 +63,7 @@ def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_pa
 
 
 @pytest.mark.parametrize("text", ["{", "[]"])
-def test_unread_boundary_metadata_does_not_assert_an_electron_count(tmp_path, text):
+def test_unread_boundary_metadata_keeps_independent_pp_count_evidence(tmp_path, text, pp_headers):
     source = tmp_path / "qm.inp"
     source.write_text("&CPMD\n&END\n&SYSTEM\n CHARGE\n 0\n&END\n"
                       "&ATOMS\n*C_MT_BLYP.psp\n LMAX=P\n 1\n 0.0 0.0 0.0\n&END\n")
@@ -74,8 +74,8 @@ def test_unread_boundary_metadata_does_not_assert_an_electron_count(tmp_path, te
     assert reading.unread[0].section == "boundary atoms"
     stage = SimpleNamespace(qm_region=SimpleNamespace(charge=0, multiplicity=1))
     rendered = _stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": source}))
-    assert rendered.sidecar["electrons"] is None
-    assert rendered.sidecar["electrons_all"] is None
+    assert rendered.sidecar["electrons"] == 4
+    assert rendered.sidecar["electrons_all"] == 6
     view = model_view(Observation(ok=True, summary="rendered", findings=rendered.findings))
     unread = [f for f in view["findings"] if f["id"] == "READER_DATA_UNREAD"]
     assert unread[0]["details"]["file"] == str(side)
@@ -95,9 +95,9 @@ def test_absent_boundary_metadata_and_explicit_empty_selection_are_readable(tmp_
     assert reading.value is False and not reading.unread
 
 
-@pytest.mark.parametrize("boundary,valence,total", [(False, 24, 32), (True, None, None)])
+@pytest.mark.parametrize("boundary,valence,total", [(False, 24, 32), (True, 24, 32)])
 def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
-        tmp_path, boundary, valence, total):
+        tmp_path, boundary, valence, total, pp_headers):
     import json
     from pathlib import Path
     from types import SimpleNamespace
@@ -184,3 +184,16 @@ def test_a_coupled_logs_series_are_stated_with_their_units():
     assert {name: unit for name, (_, unit) in found.items()} == {
         "temperature": "K", "potential_energy": "Ha", "conserved_energy": "Ha"}
 
+
+
+def test_capped_species_parity_uses_actual_valence(tmp_path, pp_headers):
+    source = tmp_path / "qm.inp"
+    source.write_text("&CPMD\n&END\n&SYSTEM\n CHARGE\n 1\n&END\n"
+                      "&ATOMS\n*C_MT_BLYP\n LMAX=P\n 2\n 0 0 0\n 1 0 0\n"
+                      "*C_CAP_BLYP_KOMIN\n LMAX=P\n 1\n 2 0 0\n&END\n")
+    stage = SimpleNamespace(qm_region=SimpleNamespace(charge=1, multiplicity=1))
+    rendered = _stage_text(StageRender(stage, {}, {}, [], {"cpmd_input": source}))
+    assert (rendered.sidecar["electrons"], rendered.sidecar["electrons_all"]) == (8, 17)
+    assert "QM_MULTIPLICITY_PARITY" not in {f.id for f in rendered.findings}
+    assert [row["metadata"]["valence"] for row in
+            rendered.sidecar["pseudopotentials"]] == [4, 1]

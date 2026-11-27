@@ -1,0 +1,6 @@
+&ATOM  
+ Z  =    6
+ ZV =    1
+ XC = 1312        .666667
+ TYPE = NORMCONSERVING GOEDECKER     
+&END   

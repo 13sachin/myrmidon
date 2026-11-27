@@ -895,6 +895,7 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
     engine = adapter_rendering(kind)
     mandate = read_mandate(ctx.workspace) if rendered_stage else None
     extra: dict = {}
+    render_findings: list[Finding] = []
     if mandate is not None and engine.stage_text is not None:
         files = {k: ctx.workspace.resolve(path) for k in engine.partition_kinds
                  if (path := system_file(ctx, mandate, k, params.stage))}
@@ -903,7 +904,8 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
             files))
         target.write_text(text.text)
         extra = text.sidecar
-        findings = [*findings, *text.findings]
+        render_findings = text.findings
+        findings = [*findings, *render_findings]
     else:
         target.write_text(engine.render(resolution.values, resolution.origin, header))
 
@@ -935,6 +937,14 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
             sort_keys=True,
         )
     )
+
+    blocking = [f for f in render_findings if isinstance(f, Precondition)]
+    if blocking:
+        return refused([*blocking, *(f for f in render_findings if f not in blocking)],
+            summary="Rendered inputs retain blocking engine findings; preparation is incomplete",
+            sidecar=ctx.workspace.relpath(sidecar),
+            artifacts=[ArtifactRef.from_path(target, _rendered_kinds()[kind], root=root),
+                       ArtifactRef.from_path(sidecar, "provenance", root=root)])
 
     note = (
         f" (replaced symlink {ctx.workspace.relpath(link)} with a private copy of "

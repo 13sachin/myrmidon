@@ -26,6 +26,12 @@ from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd, qm_geometry
+from myrmidon.engines.mimic.pseudopotentials import (
+    pp_facts,
+    pp_requirements,
+    pp_table,
+    pseudopotential_species,
+)
 from myrmidon.engines.mimic.qm_region import (
     SELECTION_FILE,
     element_guess_findings,
@@ -111,17 +117,6 @@ def region_settings(mandate, stage) -> tuple[float | None, str]:
     region = stage.qm_region
     return (region.padding_nm if region and region.padding_nm else qm.get("qm_cell_padding_nm"),
             pp_table(qm))
-
-
-def pp_table(qm: dict) -> str:
-    """The pseudopotential table prepqm reads (``-pp``: element, file, boundary file, the
-    nonlocal type, LMAX, LOC), from a QM method's pseudopotential family and each element's
-    channels; empty when the method names neither."""
-    family, lmax = qm.get("pseudopotentials"), qm.get("pseudopotential_lmax") or {}
-    if not family or not lmax:
-        return ""
-    return "".join(f"{el} {el}_{family} - KLEINMAN-BYLANDER {channel} -\n"
-                   for el, channel in lmax.items())
 
 
 def atom_selections(spans: list[tuple[int, int]]) -> list[str]:
@@ -277,9 +272,9 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     stdin = "\n".join(params.selections) + f"\n{ctx.config.mimicpy_quit_cmd}\n"
     proc = process.run(ctx, "mimicpy", argv, stage, stdin=stdin)
     ndx, inp = stage / "index.ndx", stage / "cpmd.inp"
-    refused = _refused(ctx, params, argv, proc, inp, ndx)
-    if refused is not None:
-        return refused
+    rejection = _refused(ctx, params, argv, proc, inp, ndx)
+    if rejection is not None:
+        return rejection
     sections = parse_cpmd(inp.read_text())
     root = ctx.workspace.root
     selection = stage / SELECTION_FILE
@@ -308,6 +303,9 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
             findings.extend(element_guess_findings(manifest, selected, guessed))
     findings.extend(Finding.model_validate(f) for resolved in
                     getattr(params, "_resolved", {}).values() for f in resolved.get("findings", []))
+    pp = pseudopotential_species(sections, stage)
+    chemistry.update(pp_facts(pp.value, chemistry["charge"]))
+    findings.extend(pp.findings(ctx.workspace.relpath(inp)))
     sidecar = inp.with_name(inp.name + ".myrmidon.json")
     # what the components named resolved to, apart from the commands the call added itself
     named = {"components": params.model_dump(mode="json")["components"],
@@ -322,6 +320,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
                  *(ArtifactRef.from_path(path, "system_view", root=root)
                    for path in view.written)]
     uncovered, _ = pp_findings(sections, stage)
+    uncovered.extend(pp_requirements(pp))
     geometry = qm_geometry(sections, source=ctx.workspace.relpath(inp))
     geom = geometry.value or {}
     findings.extend(geometry.findings(ctx.workspace.relpath(inp)))
@@ -329,7 +328,7 @@ def partition_qm(ctx: ToolContext, params) -> Observation:
     if uncovered:
         return refused(
             [*uncovered, *findings],
-            summary="the QM region holds an element CPMD has no pseudopotential for here: "
+            summary="the QM region has missing or unread pseudopotential evidence: "
             + "; ".join(w.message for w in uncovered),
             command=argv, artifacts=artifacts,
             selections=params.selections, qm_atoms=qm_atoms,
@@ -390,7 +389,8 @@ def region_facts(cpmd_input: Path) -> Reading[dict]:
     except (OSError, ValueError) as exc:
         reading.skip("region record", str(record), str(exc))
         return reading
-    reading.value = {k: data[k] for k in ("cut_bonds", "charge", "multiplicity", "electrons")
+    reading.value = {k: data[k] for k in ("cut_bonds", "charge", "multiplicity", "electrons",
+                                        "pseudopotentials", "pseudopotential_library")
                      if k in data}
     if "cut_bonds" not in data:
         reading.skip("cut_bonds", str(record), "the partition record states no cut bonds")

@@ -87,6 +87,7 @@ def _boundary_atoms(system_input: Path) -> Reading[bool | None]:
 def _stage_text(request: StageRender) -> StageText:
     """A stage's run input: its purpose and method on the system the QM selection made once,
     with the stage's charge and spin; the template alone while no selection has run."""
+    from myrmidon.engines.mimic.pseudopotentials import pp_requirements, pseudopotential_species
     from myrmidon.knowledge.methods import spin_multiplicity
 
     stated = cpmd_input.render_cpmd_from_values(request.values, request.header)
@@ -99,17 +100,24 @@ def _stage_text(request: StageRender) -> StageText:
                                        cpmd_input.parse_cpmd(stated))
     sections = cpmd_input.set_spin(sections, charge, multiplicity)
     bound = _boundary_atoms(system_input)
-    electrons = (system.valence_electrons(sections, charge) if bound.value is False else None)
-    total = (system.electron_count(sections, charge) if bound.value is False else None)
     region = partition.region_facts(system_input)
+    pp = pseudopotential_species(sections, system_input.parent,
+                                        library=region.value.get("pseudopotential_library"))
+    valence, nuclear = pp.value["valence_sum"], pp.value["atomic_number_sum"]
+    electrons = valence - charge if valence is not None and charge is not None else None
+    total = nuclear - charge if nuclear is not None and charge is not None else None
     findings = bound.findings(str(system_input.with_name(
         system_input.name + ".myrmidon.json"))) + region.findings(str(system_input)) \
-        + qm_region.region_findings(total, multiplicity)
+        + pp.findings(str(system_input)) + pp_requirements(pp) \
+        + qm_region.region_findings(electrons, multiplicity)
     text = cpmd_input.render_cpmd(sections)
     held = {" ".join(k.upper().split()) for k in request.values}
     return StageText(text, findings=findings, sidecar={
         "charge": charge, "multiplicity": multiplicity, "electrons": electrons,
         "electrons_all": total, "cut_bonds": region.value.get("cut_bonds"),
+        "pseudopotentials": pp.value["species"],
+        "pseudopotential_library": region.value.get("pseudopotential_library") or (
+            str(system.pp_library().resolve()) if system.pp_library() else None),
         "system_input": system_input.name,
         "system_keys": sorted(k for k in cpmd_input.cpmd_values(text)
                               if " ".join(k.upper().split()) not in held)})

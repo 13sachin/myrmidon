@@ -273,13 +273,13 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
 
 
 # (the stage's stated multiplicity, what preparing it says)
-LEFT_OPEN = [(None, "QM_REGION_OPEN"), (2, None)]
+LEFT_OPEN = [(None, "QM_REGION_OPEN"), (1, None)]
 
 
 @pytest.mark.parametrize("multiplicity,code", LEFT_OPEN)
 def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_settled(
         ws_ctx, multiplicity, code):
-    """Written before the selection the mandate could not ask; preparing the stage still does."""
+    """An explicitly unresolved provenance record is consumed by stage preparation."""
     from tests.conftest import REGION
 
     region = {**REGION, **({"multiplicity": multiplicity} if multiplicity else {})}
@@ -288,9 +288,12 @@ def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_set
     assert written.ok, written.summary
     mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
                              approver="researcher", via="terminal")
-    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
-                          "add-bound resname is ACT")
-    assert selected.derived_multiplicity is None
+    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro")
+    side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
+                                        if a.role == "provenance"))
+    # Decision input fixture: no claim that the engine derived an unresolved spin.
+    side.write_text(json.dumps({**json.loads(side.read_text()), "multiplicity": None,
+                               "spin_why": "the supplied chemistry record leaves spin open"}))
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert prepared.ok is (code is None), prepared.summary
     assert (prepared.error.code if prepared.error else None) == code

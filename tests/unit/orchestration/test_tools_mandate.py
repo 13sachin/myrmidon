@@ -455,6 +455,8 @@ def test_a_measurement_otherwise_than_the_deliverables_sharing_its_first_paramet
 def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, engine):
     """A multiplicity the selected electrons do not decide is not the default's: the mandate
     waits until a stage states it."""
+    import json
+
     from tests.conftest import GROMACS_FIXTURES, QM_HAMILTONIAN, REGION, compiles, prepqm_answers
 
     stage = ws_ctx.workspace.stage("input")
@@ -462,11 +464,17 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
         shutil.copy(ACETONE / name, stage / name)
     shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
     top, gro = "01_input/acetone_equilibrated.top", "01_input/acetone_equilibrated.gro"
-    prepqm_answers(engine, "act_bound")
+    prepqm_answers(engine, "act")
     compiles(engine, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
-    assert REGISTRY.call("qm_region", ws_ctx, {
-        "topology": top, "coords": gro, "selections": ["add-bound resname is ACT"],
-        "padding_nm": 0.4}).ok
+    selected = REGISTRY.call("qm_region", ws_ctx, {
+        "topology": top, "coords": gro, "selections": ["add resname is ACT"],
+        "padding_nm": 0.4})
+    assert selected.ok, selected.summary
+    side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
+                                        if a.role == "provenance"))
+    # Decision input fixture, not an engine-derived chemical conclusion.
+    side.write_text(json.dumps({**json.loads(side.read_text()), "multiplicity": None,
+                               "spin_why": "the supplied chemistry record leaves spin open"}))
 
     def written(region):
         return REGISTRY.call("mandate_write", ws_ctx, {
@@ -549,8 +557,7 @@ def test_a_lock_on_the_spin_does_not_settle_an_open_charge(ws_ctx):
 
     call, _ = _study_before_selecting(ws_ctx, [_qmmm("first", qm_region={
         **REGION, "multiplicity": 1})])
-    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
-                          "add-bound resname is ACT")
+    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro")
     side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
                                          if a.role == "provenance"))
     side.write_text(json.dumps({**json.loads(side.read_text()), "charge": None}))
