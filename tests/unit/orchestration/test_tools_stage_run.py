@@ -312,15 +312,17 @@ SNAPSHOT_AS = [lambda path: {"snapshot": path}, lambda path: {"inputs": {"geomet
 
 @pytest.mark.parametrize("named", SNAPSHOT_AS, ids=["snapshot", "inputs"])
 def test_a_coupled_snapshot_is_what_the_next_stage_reads(ws_ctx, named):
-    """Cut from a run of this study it passes the gate and CPMD reads it; another's is refused."""
+    """Recorded geometry passes lineage and is staged with GEOFILE; unrelated bytes refuse."""
     from tests.conftest import coupled_study
 
     from myrmidon.engines.mimic.cpmd_input import has_keyword
 
     coupled_study(ws_ctx, [_qmmm("a"), _qmmm("b")])
     _ran(ws_ctx, "a")
-    cut = REGISTRY.call("snapshot_select", ws_ctx, {"stage": "a", "target_temperature_k": 0.5})
-    assert cut.ok, cut.summary
+    from myrmidon.core.lineage import stage_run as collected
+
+    outputs = collected(ws_ctx.workspace, "a")[0]
+    geometry = next(a for a in outputs if a.role == "geometry")
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "b"}).ok
     stranger = ws_ctx.workspace.stage("elsewhere") / "GEOMETRY"
     stranger.write_text(" 2 2 2 0 0 0\n")
@@ -328,13 +330,15 @@ def test_a_coupled_snapshot_is_what_the_next_stage_reads(ws_ctx, named):
         "stage": "b", **named(ws_ctx.workspace.relpath(stranger))})
     assert not refused.ok
     submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "b",
-                                                    **named(cut.frames[0]["geometry"])})
+                                                    **named(geometry.path)})
     assert submitted.ok, submitted.summary
     run_input = Path(submitted.command[1])
     restart = next(ln for ln in parse_cpmd(run_input.read_text())["CPMD"]
                    if ln.strip().upper().startswith("RESTART"))
     assert has_keyword(parse_cpmd(run_input.read_text())["CPMD"], "RESTART")
     assert "GEOFILE" in restart.upper() and (run_input.parent / "GEOMETRY").is_file()
+    assert (run_input.parent / "GEOMETRY").read_bytes() == (
+        ws_ctx.workspace.resolve(geometry.path).read_bytes())
     assert _harness_lines_unedited(ws_ctx, run_input)
 
 

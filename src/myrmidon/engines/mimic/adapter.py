@@ -215,6 +215,7 @@ ADAPTER = EngineAdapter(
     diagnose=collect.diagnose_log,
     cut_snapshots=trajectory.cut_snapshots,
     snapshot_files=("qm_trajectory",),
+    snapshot_inputs=("cpmd_input", "tpr"),
     run_input_kinds=("cpmd_input",),
     analysis_topology=reader.analysis_topology,
     join_trajectories=reader.join_trajectories,

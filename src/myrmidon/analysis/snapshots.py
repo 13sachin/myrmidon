@@ -38,7 +38,7 @@ class SnapshotSource(BaseModel):
                 or f"collects:{self.segment}" not in collection.knowledge_refs):
             raise StageRunError("the selected source has no matching recorded collection")
         run = StageRun(self.stage, ws.root, ())
-        held = [*collection.outputs, *submission.inputs]
+        held = [*collection.outputs, *submission.inputs, *submission.outputs]
         for artifact in [*self.files.values(), self.engine_ref]:
             if artifact not in held:
                 raise StageRunError("the selected file is not recorded for this segment")
@@ -51,7 +51,9 @@ def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
     """The selected segment's files, including its own atom-order source, never today's system."""
     selected = StageRun.select_segment(ws, stage=stage, run=run, segment=segment)
     part = selected.segments[0]
-    owners = [(a, ref) for a in adapters() for ref in part.inputs
+    submission = next(e for e in ws.ledger.events() if e.event_id == part.submission)
+    supplied = [*submission.outputs, *part.inputs]
+    owners = [(a, ref) for a in adapters() for ref in supplied
               if ref.role.split(".")[-1] in a.run_input_kinds]
     engine = adapter_running([a.name for a, _ in owners])
     engine_ref = next((ref for a, ref in owners if engine and a.name == engine.name), None)
@@ -64,21 +66,31 @@ def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
     if engine is None or engine_ref is None:
         raise StageRunError("the selected segment records no identifiable engine input or log")
     selected.verified(engine_ref)
-    trajectory = part.file("forces") or part.file("trajectory")
-    if trajectory is None:
-        raise StageRunError("the selected segment has no recorded trajectory")
-    selected.verified(trajectory)
-    atoms = next((a for a in part.inputs if a.role.split(".")[-1] == "structure"),
-                 part.file("structure"))
-    if atoms is None:
-        raise StageRunError("the selected segment records no atom-order structure")
-    selected.verified(atoms)
-    if structure and ws.resolve(structure) != ws.resolve(atoms.path):
-        raise StageRunError("the supplied structure is not the selected segment's "
-                            "atom-order source")
-    files = {"trajectory": trajectory, "structure": atoms}
+    files = {}
+    if engine.cut_snapshots:
+        if structure:
+            raise StageRunError("native snapshot names and atom order come from its recorded input")
+        for role in engine.snapshot_inputs:
+            candidates = [a for a in submission.outputs if a.role.split(".")[-1] == role]
+            if not candidates:
+                candidates = [a for a in part.inputs if a.role.split(".")[-1] == role]
+            if len(candidates) != 1:
+                raise StageRunError(f"selected native segment needs one recorded {role}")
+            files[role] = selected.verified(candidates[0])
+    else:
+        trajectory = part.file("forces") or part.file("trajectory")
+        if trajectory is None:
+            raise StageRunError("the selected segment has no recorded trajectory")
+        atoms = next((a for a in part.inputs if a.role.split(".")[-1] == "structure"),
+                     part.file("structure"))
+        if atoms is None:
+            raise StageRunError("the selected segment records no atom-order structure")
+        if structure and ws.resolve(structure) != ws.resolve(atoms.path):
+            raise StageRunError("the supplied structure is not the selected "
+                                "segment's atom-order source")
+        files = {"trajectory": selected.verified(trajectory), "structure": selected.verified(atoms)}
     unavailable = {}
-    roles = [("qm_trajectory", "qm_trajectory")]
+    roles = [(name, name) for name in engine.snapshot_files]
     if temperature:
         roles.append(("energies", "energies"))
     for name, role in roles:

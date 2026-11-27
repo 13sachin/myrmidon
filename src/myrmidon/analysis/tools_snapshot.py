@@ -27,6 +27,8 @@ from myrmidon.engines.registry import adapter, adapters
 
 
 class SnapshotSelectParams(BaseModel):
+    inputs: dict[str, str] = Field(default_factory=dict, description="raw native snapshot "
+        "source roles declared by its engine; a coupled source needs cpmd_input and tpr")
     engine: str = Field(default="", description="raw files: engine whose snapshot reader to use; "
                        "recorded sources identify their engine themselves")
     run: str = Field(default="", description="exact run_id (<stage>@<event>); unset: latest")
@@ -84,21 +86,45 @@ class SnapshotSelectParams(BaseModel):
             raise ValueError("select frames, time, temperature, or evenly spaced n_frames")
         if self.segment and not (self.run or self.stage):
             raise ValueError("a segment belongs to a named run or stage")
-        if (self.run or self.segment or (self.stage and not self.trajectory)) and (
+        if self.historical() and (
                 self.trajectory or self.qm_trajectory or self.energies or self.clock_file
-                or self.engine):
+                or self.engine or self.inputs):
             raise ValueError("historical selectors cannot override their recorded files")
         if (self.coords or self.targets_a or self.pair or self.rigid_group) and (
                 self.stage or self.run or self.segment or self.trajectory or self.qm_trajectory
-                or self.energies or self.clock_file or modes
+                or self.energies or self.clock_file or self.inputs or modes
                 or "n_frames" in self.model_fields_set):
             raise ValueError("displacement and trajectory selection are separate modes")
+        if not self.historical():
+            reader = self.reader()
+            allowed = set(reader.snapshot_inputs) if reader else set()
+            if set(self.inputs) - allowed:
+                raise ValueError(f"snapshot inputs accept only {sorted(allowed)}")
+            if reader and reader.cut_snapshots and (self.structure or self.trajectory):
+                raise ValueError("native snapshots use their TPR and native trajectory, not "
+                                 "structure or sampled-MM trajectory overrides")
         return self
+
+    def reader(self):
+        """The pinned or explicitly chosen snapshot adapter; raw native ambiguity refuses."""
+        named = self._source.engine if self._source else self.engine
+        if named:
+            try:
+                return adapter(named)
+            except KeyError as exc:
+                raise ValueError(f"no snapshot engine {named}") from exc
+        if self.qm_trajectory:
+            candidates = [a for a in adapters() if a.cut_snapshots and a.snapshot_files
+                          and all(getattr(self, name, None) for name in a.snapshot_files)]
+            if len(candidates) != 1:
+                raise ValueError("name the engine of these raw native files")
+            return candidates[0]
+        return None
 
     def historical(self) -> bool:
         """Whether this call names a recorded source rather than explicit files."""
         return self._recorded or bool(self.run or self.segment or (
-            self.stage and not self.trajectory))
+            self.stage and not (self.trajectory or self.qm_trajectory)))
 
     def sized(self, ctx: ToolContext) -> SnapshotSelectParams:
         """Resolve once before input hashing; a failed source stays a failure at execution."""
@@ -113,8 +139,17 @@ class SnapshotSelectParams(BaseModel):
             except StageRunError as exc:
                 made._source_error = str(exc)
                 return made
-            made = made.model_copy(update={name: ref.path for name, ref in source.files.items()})
+            engine = adapter(source.engine)
+            made = made.model_copy(update={
+                **{name: ref.path for name, ref in source.files.items()
+                   if name not in engine.snapshot_inputs},
+                "inputs": {name: source.files[name].path for name in engine.snapshot_inputs}})
             made._source = source
+            return made
+        if self.target_temperature_k is None:
+            made = made.model_copy(update={"energies": None})
+        reader = made.reader()
+        if reader and reader.cut_snapshots:
             return made
         mandate = read_mandate(ctx.workspace)
         return made.model_copy(update={"structure": self.structure or (
@@ -130,7 +165,8 @@ class SnapshotSelectParams(BaseModel):
     "or a pair displaced to target distances. A coupled stage's come as a matched GEOMETRY "
     "and .gro.",
     tags={"analysis"},
-    contract=Contract(consumes={"structure": ("structure", "tpr"), "trajectory": "trajectory",
+    contract=Contract(by_kind="inputs", consumes={
+                                "structure": ("structure", "tpr"), "trajectory": "trajectory",
                                 "coords": "structure", "qm_trajectory": "qm_trajectory",
                                 "energies": "energies", "clock_file": "log"}),
 )
@@ -148,29 +184,20 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
             return failed("SNAPSHOT_DISPLACEMENT_INCOMPLETE", "displacing needs coords, a pair "
                           "and targets_a", "coords and pair, with targets_a")
         return _observed(displaced_structures(ctx, params))
-    if params.stage and not params.trajectory:
-        return failed("STAGE_RUN_NO_TRAJECTORY", f"no collected run of stage {params.stage} "
-                      "wrote a trajectory", "trajectory: a file in place of the stage's")
-    if not params.trajectory:
-        return failed("SNAPSHOT_SOURCE_MISSING", "no stage and no trajectory to pick frames "
-                      "from", "stage, or trajectory")
-    if not params.structure:
-        return failed("SNAPSHOT_STRUCTURE_MISSING", "no structure defines the atom order",
-                      "structure: the .gro of the trajectory's atoms")
-    params._output_dir = output_directory(ctx, params)
-    named_engine = params._source.engine if params._source else params.engine
     try:
-        engine = adapter(named_engine) if named_engine else None
-    except KeyError:
-        return failed("SNAPSHOT_ENGINE_UNRESOLVED", f"no snapshot engine {named_engine}")
-    if engine is None and params.qm_trajectory:
-        candidates = [a for a in adapters() if a.cut_snapshots and a.snapshot_files
-                      and all(getattr(params, name, None) for name in a.snapshot_files)]
-        if len(candidates) != 1:
-            return failed("SNAPSHOT_ENGINE_UNRESOLVED", "name the engine of these raw files")
-        engine = candidates[0]
+        engine = params.reader()
+    except ValueError as exc:
+        return failed("SNAPSHOT_ENGINE_UNRESOLVED", str(exc))
+    native = engine is not None and engine.cut_snapshots is not None
+    if not native:
+        if not params.trajectory:
+            return failed("SNAPSHOT_SOURCE_MISSING", "no recorded or explicit trajectory")
+        if not params.structure:
+            return failed("SNAPSHOT_STRUCTURE_MISSING", "no structure defines the atom order")
+    params._output_dir = output_directory(ctx, params)
     if engine is not None and engine.cut_snapshots:
         missing = [name for name in engine.snapshot_files if not getattr(params, name, None)]
+        missing += sorted(set(engine.snapshot_inputs) - params.inputs.keys())
         if missing:
             return failed("SNAPSHOT_SOURCE_INCOMPLETE", f"{engine.name} needs {missing}")
         obs = engine.cut_snapshots(ctx, params)
@@ -185,13 +212,15 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
             for frame in obs.frames:
                 frame["source"] = {"mode": "recorded",
                                    **params._source.model_dump(mode="json")}
-            obs.inputs = [*params._source.files.values(), params._source.engine_ref]
+            obs.inputs = list(params._source.files.values())
+            if params._source.engine_ref not in obs.inputs:
+                obs.inputs.append(params._source.engine_ref)
         else:
             for frame in obs.frames:
                 frame["source"] = {"mode": "files", "engine": engine.name if engine else None,
                                    "trajectory": params.trajectory,
                                    "structure": params.structure,
-                                   "qm_trajectory": params.qm_trajectory,
+                                   "qm_trajectory": params.qm_trajectory, "inputs": params.inputs,
                                    "clock_file": params.clock_file}
         record = params._output_dir / "snapshots.json"
         record.write_text(json.dumps(obs.frames, indent=1) + "\n")

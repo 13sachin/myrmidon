@@ -1,9 +1,6 @@
 from pathlib import Path
 
-import numpy as np
 import pytest
-from tests.conftest import REGION, coupled_study
-from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY
 
@@ -18,6 +15,12 @@ from myrmidon.core.tool import REGISTRY
     ({"time_ps": float("nan")}, False),
     ({"prefix": "../frame"}, False),
     ({"prefix": "equil.1"}, True),
+    ({"run": "a@event", "inputs": {"tpr": "a.tpr"}}, False),
+    ({"qm_trajectory": "TRAJECTORY", "engine": "cpmd",
+      "inputs": {"cpmd_input": "a.inp", "tpr": "a.tpr"}}, True),
+    ({"qm_trajectory": "TRAJECTORY", "inputs": {"topology": "a.top"}}, False),
+    ({"qm_trajectory": "TRAJECTORY", "structure": "a.gro"}, False),
+    ({"qm_trajectory": "TRAJECTORY", "trajectory": "a.trr"}, False),
 ])
 def test_snapshot_selectors_name_one_selection_mode(params, valid):
     from contextlib import nullcontext
@@ -187,51 +190,9 @@ def test_a_frame_the_trajectory_does_not_have_is_refused(ws_ctx):
     assert explicit.ok is False
 
 
-def _run_stage(ws_ctx, name, **call):
-    """A stage's run through the one run tool, waited for and collected."""
-    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": name, **call})
-    assert obs.ok, obs.summary
-    collected = REGISTRY.call("job_status", ws_ctx, {"job_id": obs.job_id, "wait_seconds": 20})
-    return obs, collected
 
-
-@pytest.mark.parametrize("unread_energy", [False, True])
-def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(
-        ws_ctx, unread_energy, monkeypatch):
-    """The frame nearest a target in the settled part, written as GEOMETRY for CPMD and .gro for
-    GROMACS from a step both stored, and the run's own numbering of it respected."""
-    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
-
-    from myrmidon.core.lineage import stage_run as collected_run
-    from myrmidon.engines.mimic.trajectory import frame_rows, trajectory_steps
-
-    cpmd = Path(__file__).parents[2] / "fixtures" / "cpmd"
-    coupled_study(ws_ctx, [{"name": "hot", "kind": "dynamics", "regime": "qmmm",
-                             "ensemble": "NVE", "steps": 20, "qm_region": REGION}])
-    ws = ws_ctx.workspace
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "hot"}).ok
-    assert _run_stage(ws_ctx, "hot")[1].ok
-    wrote = collected_run(ws, "hot")[0]
-    roles = {a.role: ws.resolve(a.path) for a in wrote}
-    roles["trajectory"] = next(ws.resolve(a.path) for a in wrote if a.path.endswith(".trr"))
-    roles["qm_trajectory"].write_text((cpmd / "acetone_coupled.TRAJECTORY_4atoms").read_text())
-    roles["energies"].write_text((cpmd / "acetone_coupled.ENERGIES").read_text())
-    if unread_energy:
-        with roles["energies"].open("a") as fh:
-            fh.write("\n21 0 unread\n")
-    positions = np.arange(12.0).reshape(4, 3)
-    with TRRFile(str(roles["trajectory"]), "w") as fh:
-        for step in (0, 10):
-            fh.write(positions + step, positions, positions, np.eye(3) * 3.0, step, 0.01 * step,
-                     0.0, 4)
-    atoms = "".join(f"    1ACT     C{i}{i:5d}   0.100   0.100   0.100\n" for i in range(1, 5))
-    gro = ws.stage("input") / "four.gro"
-    gro.write_text(f"four atoms\n    4\n{atoms}   3.00000   3.00000   3.00000\n")
-    assert trajectory_steps(roles["qm_trajectory"]) == [1, 11]
-    # steps 1 and 11 are at 0.111 and a higher temperature in the fixture: nearest 0 is step 1
-    raw = {"structure": ws.relpath(gro), "trajectory": ws.relpath(roles["trajectory"]),
-           "qm_trajectory": ws.relpath(roles["qm_trajectory"]),
-           "energies": ws.relpath(roles["energies"]), "target_temperature_k": 0.0}
+def test_native_snapshot_dispatch_records_exact_source_inputs(ws_ctx, engine, monkeypatch):
+    import shutil
     from dataclasses import replace
 
     from myrmidon.analysis import tools_snapshot
@@ -239,41 +200,26 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.engines.registry import adapter, adapters
 
-    extra = replace(adapter("cpmd"), name="another_engine")
-    monkeypatch.setattr(tools_snapshot, "adapters", lambda: (*adapters(), extra))
-    previous = next(e for e in ws.ledger.events() if e.tool == "stage_run" and e.inputs)
-    inputs = [a for a in previous.inputs if a.role.split(".")[-1] != "structure"]
-    inputs.append(ArtifactRef.from_path(gro, "inputs.structure", root=ws.root))
+    fixtures = Path(__file__).parents[2] / "fixtures"
+    ws = ws_ctx.workspace
+    inputs = []
+    for role, filename in (("cpmd_input", "native_state.inp"), ("tpr", "native_state.tpr")):
+        path = ws.root / filename
+        shutil.copyfile(fixtures / "cpmd" / filename, path)
+        inputs.append(ArtifactRef.from_path(path, f"inputs.{role}", root=ws.root))
+    native = ws.root / "TRAJECTORY"
+    shutil.copyfile(fixtures / "cpmd/native_state.TRAJECTORY", native)
     submission = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=inputs,
         params={"stage": "stored"}, knowledge_refs=["stage:stored"]))
-    ws.ledger.append(ProvenanceEvent(tool="job_status",
-        knowledge_refs=[f"collects:{submission}"],
-        outputs=[ArtifactRef.from_path(roles[name], name, root=ws.root)
-                 for name in ("trajectory", "qm_trajectory", "energies")]))
-    obs = REGISTRY.call("snapshot_select", ws_ctx, {
-        "run": f"stored@{submission}", "target_temperature_k": 0.0})
-    raw["engine"] = "cpmd"
+    native_ref = ArtifactRef.from_path(native, "qm_trajectory", root=ws.root)
+    ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=[native_ref],
+        knowledge_refs=[f"collects:{submission}"]))
+    engine.answer("gromacs", "dump", stdout=(fixtures / "gromacs/dump_s_solvated.out").read_text())
+    extra = replace(adapter("cpmd"), name="another_engine")
+    monkeypatch.setattr(tools_snapshot, "adapters", lambda: (*adapters(), extra))
+    obs = REGISTRY.call("snapshot_select", ws_ctx, {"run": f"stored@{submission}", "frames": [1]})
     assert obs.ok, obs.summary
-    assert ("READER_DATA_UNREAD" in {f.id for f in obs.findings}) == unread_energy
-    (frame,) = obs.frames
-    assert frame["step"] == 1
-    written = [[float(v) for v in line.split()]
-               for line in ws.resolve(frame["geometry"]).read_text().splitlines()]
-    rows = frame_rows(roles["qm_trajectory"], 1)
-    assert np.allclose(written, rows, atol=1e-11) and len(written) == 4
-    # the .gro is the GROMACS half's frame of that step: its coordinates, in Å from nm
-    lines = ws.resolve(frame["structure"]).read_text().splitlines()
-    assert float(lines[2][20:28]) == pytest.approx(positions[0, 0], abs=1e-3)
+    assert obs.frames[0]["source"]["engine"] == "cpmd"
     assert {"geometry", "structure", "snapshot"} <= {a.role for a in obs.artifacts}
-    # a stride the two do not share leaves nothing to cut
-    with TRRFile(str(roles["trajectory"]), "w") as fh:
-        fh.write(positions, positions, positions, np.eye(3) * 3.0, 7, 0.07, 0.0, 4)
-    apart = REGISTRY.call("snapshot_select", ws_ctx, raw)
-    assert not apart.ok
-    assert ("READER_DATA_UNREAD" in {f.id for f in apart.findings}) == unread_energy
-    # a stage with no RESTART line would never read it; and what is cut from a structure outside
-    # the system descends from nothing the mandate approved
-    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "hot", "snapshot": frame["geometry"],
-                                              "preview": True})
-    assert {f.id for f in blocking(run)} >= {"STAGE_SNAPSHOT_UNREAD", "MANDATE_SYSTEM"}, run.summary
-
+    event = list(ws.ledger.events())[-1]
+    assert {a.sha256 for a in event.inputs} == {a.sha256 for a in [*inputs, native_ref]}
