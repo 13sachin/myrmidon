@@ -73,6 +73,17 @@ each deliverable; `snapshot_select` picks stored frames by `frames` or `time_ps`
 segment's physical clock), with `run` and `segment` for historical sources. Its state record
 says what is preserved; coordinate snapshots contain no electronic checkpoint.
 
+For coupled sources, GEOMETRY and GRO contain coordinates and velocities from the same full
+native frame. Its recorded submitted input and TPR establish atom order and the fixed
+orthorhombic cell; a sampled MM trajectory is not required. Raw source calls name
+`engine="cpmd"`, `qm_trajectory` and `inputs={"cpmd_input": "...", "tpr": "..."}`.
+Supply `clock_file` for physical time and `energies` for temperature selection. Index selection
+can retain an unavailable time. Fresh and reset-accumulator starts use the local native
+step counter; preserved accumulators without proven clock history cannot support time
+selection. Unsupported cell dynamics, incomplete native rows or missing mapping evidence
+refuse extraction. A snapshot is ionic state, not an electronic restart or a claim that a
+later stage uses the same Hamiltonian.
+
 ## Stop
 
 - The partition leaves the charge or the multiplicity open: ask; the answer goes into
