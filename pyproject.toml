@@ -139,7 +139,7 @@ layers = [
     "myrmidon.analysis",
     "myrmidon.engines.structure : myrmidon.engines.facts : myrmidon.engines.file_origin",
     "myrmidon.knowledge",
-    "myrmidon.engines.registry : myrmidon.engines.reading : myrmidon.engines.inputs : myrmidon.engines.process : myrmidon.engines.discovery : myrmidon.engines.synthetic",
+    "myrmidon.engines.registry : myrmidon.engines.qm : myrmidon.engines.partner : myrmidon.engines.reading : myrmidon.engines.inputs : myrmidon.engines.process : myrmidon.engines.discovery : myrmidon.engines.synthetic",
     "myrmidon.core",
     "myrmidon.config : myrmidon.errors : myrmidon.text : myrmidon.client_registry : myrmidon.client_entries",
 ]
@@ -155,7 +155,8 @@ source_modules = [
     "myrmidon.orchestration", "myrmidon.execution", "myrmidon.analysis",
     "myrmidon.knowledge", "myrmidon.core",
     "myrmidon.engines.structure", "myrmidon.engines.facts", "myrmidon.engines.file_origin",
-    "myrmidon.engines.registry", "myrmidon.engines.reading", "myrmidon.engines.inputs",
+    "myrmidon.engines.registry", "myrmidon.engines.qm", "myrmidon.engines.partner",
+    "myrmidon.engines.reading", "myrmidon.engines.inputs",
     "myrmidon.engines.process", "myrmidon.engines.discovery", "myrmidon.engines.synthetic",
     "myrmidon.config", "myrmidon.errors", "myrmidon.text", "myrmidon.client_registry",
     "myrmidon.client_entries",

@@ -1,0 +1,220 @@
+"""CPMD input preconditions and restart evidence."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.inputs import require_input, resolve_in_ws
+from myrmidon.engines.mimic.cpmd_input import (
+    cpmd_findings,
+    get_keyword,
+    parse_cpmd,
+)
+from myrmidon.engines.mimic.launch import (
+    GEOMETRY_NAME,
+)
+from myrmidon.engines.mimic.system import pp_findings
+from myrmidon.engines.reading import Reading
+from myrmidon.knowledge.catalog import for_engine
+
+
+def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: str | None,
+                     geometry_from: str | None) -> tuple[list[Finding], list[str]]:
+    """What stops a coupled run before it is booked, and what is worth saying of it."""
+    warnings: list[Finding] = []
+    checked = ["input_files", "cpmd_engine", "cpmd_sections", "charge_multiplicity", "qm_cell"]
+
+    cpmd_info = ctx.engines.get("cpmd")
+    if cpmd_info is None or not cpmd_info.available:
+        warnings.append(
+            Precondition(
+                id="CPMD_UNAVAILABLE",
+                message="CPMD is not available on this machine"
+                + (f" — {cpmd_info.hint}" if cpmd_info else ""),
+                suggestion="doctor says which engines this machine has; name the missing "
+                "one to the researcher",
+            )
+        )
+
+    inp, missing = require_input(ctx, "cpmd_input", cpmd_input, "INPUT_MISSING_CPMD",
+                                 f"cpmd input not found: {cpmd_input}")
+    if missing:
+        warnings.append(missing)
+        return warnings, checked
+    _, missing = require_input(ctx, "tpr", tpr, message=f"tpr not found: {tpr}")
+    if missing:
+        warnings.append(missing)
+
+    sections = parse_cpmd(inp.read_text())
+    warnings.extend(cpmd_findings(sections, for_engine(ctx.engines, "cpmd"),
+                                  restart_from, source=cpmd_input))
+    uncovered, ran = pp_findings(sections, inp.parent)
+    if ran:
+        checked.append("pseudopotentials")
+        warnings.extend(uncovered)
+    warnings.extend(_chemistry_findings(ctx, inp, sections))
+    checked.extend(("restart_available", "geometry_available"))
+    warnings.extend(_restart_findings(ctx, sections, restart_from, geometry_from))
+
+    return warnings, checked
+
+
+def _reviewed(sidecar: Path) -> Reading[bool]:
+    """Whether a sidecar records a spin review, with failures distinct from no record."""
+    import json
+
+    from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
+
+    reading = Reading(False)
+    if not sidecar.exists():
+        return reading
+    text = ""
+    try:
+        text = sidecar.read_text()
+        record = json.loads(text)
+        if not isinstance(record, dict):
+            raise ValueError("expected a spin review object")
+        reading.value = record.get("written_by") != PARTITION_TOOL
+    except (OSError, ValueError) as exc:
+        reading.skip("spin review", text.splitlines()[0] if text else str(sidecar), str(exc))
+    return reading
+
+
+def restart_as_recorded(ctx: ToolContext, restart, given: str) -> list[Finding]:
+    """The blocking finding when the restart a continuation names is not the file the
+    ledger recorded under that path. A continuation is the continuation of a recorded run
+    only while its restart hashes to what that run's collection recorded; a file replaced
+    since — by another run writing into the same directory, or by hand — makes a chain the
+    ledger cannot vouch for. A path no call ever produced has nothing to compare against
+    and passes: the ledger records it as this call's input."""
+    from myrmidon.core.artifacts import sha256_file
+
+    recorded = ctx.workspace.ledger.last_output(ctx.workspace.relpath(restart))
+    if recorded is None:
+        return []
+    now = sha256_file(restart)
+    if now == recorded.sha256:
+        return []
+    return [Precondition(
+        id="RESTART_NOT_AS_RECORDED",
+        message=f"{given} is not the file the ledger recorded at that path: it hashes to "
+                f"{now[:12]}…, the run that produced it recorded {recorded.sha256[:12]}…. "
+                "A continuation from it would not continue the run the ledger shows.",
+        suggestion="restart from the `restart` artifact job_status returned for the run "
+                   "you mean to continue; its directory holds only that run's files",
+    )]
+
+
+def coupled_geometry(ctx: ToolContext, geometry_from: str | None, restart_from: str | None):
+    """The GEOMETRY file a ``RESTART ... GEOFILE`` run reads its coordinates from: the one
+    named, else the one the previous segment wrote beside the restart it continues from;
+    None when there is none. CPMD stops in GEOFILE without it (real CPMD 4.3, coupled)."""
+    if geometry_from:
+        return resolve_in_ws(ctx, geometry_from)
+    if restart_from:
+        beside = resolve_in_ws(ctx, restart_from).parent / GEOMETRY_NAME
+        if beside.is_file():
+            return beside
+    return None
+
+
+def _chemistry_findings(ctx: ToolContext, inp: Path,
+                        sections: dict[str, list[str]]) -> list[Finding]:
+    """Required coupling syntax and explicit charge/spin review."""
+    warnings: list[Finding] = []
+    if "MIMIC" not in sections:
+        warnings.append(
+            Precondition(
+                id="CPMD_NO_MIMIC_SECTION",
+                message="input has no &MIMIC section — not a MiMiC run input",
+                suggestion="stage_prepare the coupled stage, which writes its input",
+            )
+        )
+    else:
+        if get_keyword(sections["MIMIC"], "PATHS") is None:
+            warnings.append(
+                Precondition(
+                    id="MIMIC_PATHS_MISSING",
+                    message="&MIMIC has no PATHS — the coupled programs cannot find "
+                    "each other",
+                    suggestion="stage_prepare the coupled stage, which writes its input",
+                )
+            )
+    system = sections.get("SYSTEM", [])
+    if get_keyword(system, "CHARGE") is None:
+        warnings.append(
+            Precondition(
+                id="QM_CHARGE_MISSING",
+                message="&SYSTEM has no CHARGE — stage_prepare the stage (charge must be "
+                "explicit, never assumed)",
+                suggestion="stage_prepare the stage",
+            )
+        )
+    multiplicity = get_keyword(system, "MULTIPLICITY")
+    sidecar = inp.with_name(inp.name + ".myrmidon.json")
+    review = _reviewed(sidecar) if multiplicity is None else Reading(True)
+    warnings.extend(review.findings(ctx.workspace.relpath(sidecar)))
+    if not review.value:
+        warnings.append(
+            Precondition(
+                id="QM_MULTIPLICITY_UNCONFIRMED",
+                message="the input states no multiplicity — stage_prepare the stage (closed-shell "
+                "runs carry it in the .myrmidon.json sidecar, open-shell runs in &SYSTEM)",
+                suggestion="stage_prepare the stage",
+            )
+        )
+    return warnings
+
+
+def _restart_findings(ctx: ToolContext, sections: dict[str, list[str]],
+                      restart_from: str | None, geometry_from: str | None) -> list[Finding]:
+    """Files required by the input's restart instructions."""
+    warnings: list[Finding] = []
+    wants_restart = any(
+        line.strip().upper().startswith("RESTART") for line in sections.get("CPMD", [])
+    )
+    if wants_restart and not restart_from:
+        warnings.append(
+            Precondition(
+                id="CPMD_RESTART_FILE_MISSING",
+                message="the run input asks to RESTART, and there is no restart to read: "
+                "CPMD reads the wavefunction from the file LATEST names in the working "
+                "directory and stops in ZHRWF with FILE NOT FOUND when it is not there.",
+                suggestion="collect the run the stage starts from: its restart is found in the "
+                "ledger; or name it, inputs {restart: <path>}",
+            )
+        )
+    if restart_from:
+        restart, missing = require_input(ctx, "restart_from", restart_from,
+                                         "INPUT_MISSING_RESTART",
+                                         f"restart file not found: {restart_from}")
+        if missing:
+            warnings.append(missing)
+        else:
+            warnings.extend(restart_as_recorded(ctx, restart, restart_from))
+
+    wants_geofile = any(
+        line.strip().upper().startswith("RESTART") and "GEOFILE" in line.upper()
+        for line in sections.get("CPMD", [])
+    )
+    if geometry_from:
+        _, missing = require_input(ctx, "geometry_from", geometry_from,
+                                   "INPUT_MISSING_GEOMETRY",
+                                   f"geometry file not found: {geometry_from}")
+        if missing:
+            warnings.append(missing)
+    elif wants_geofile and coupled_geometry(ctx, geometry_from, restart_from) is None:
+        warnings.append(
+            Precondition(
+                id="CPMD_GEOFILE_WITHOUT_GEOMETRY",
+                message="the run input's RESTART line has GEOFILE, so CPMD reads the ions' "
+                "coordinates from a GEOMETRY file in the working directory, and none was "
+                "named nor a GEOMETRY found beside the restart: CPMD "
+                "stops in GEOFILE with DO NOT READ OLD COORDINATES.",
+                suggestion="name the geometry to read: snapshot=<a snapshot_select geometry>",
+            )
+        )
+
+    return warnings

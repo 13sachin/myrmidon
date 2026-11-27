@@ -223,8 +223,11 @@ def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
         "topology": "01_input/acetone_equilibrated.top", "coords": gro, "padding_nm": 0.4,
         "components": ["cofactor"]}).ok  # no part of this system
     one = _select_on(ws_ctx, gro, stage="one", selections=[], components=["ligand", "ACT"])
-    assert [e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region"][-1].params[
-        "selections"] == ["add id >= 1 and id <= 10"]  # by its atoms, each once
+    recorded = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region"][-1]
+    assert recorded.params["components"] == ["ligand", "ACT"]
+    selection = next(a for a in recorded.outputs if a.role == "qm_selection")
+    assert ws_ctx.workspace.resolve(selection.path).read_text().splitlines() == [
+        "add id >= 1 and id <= 10"]  # by its atoms, each once
     assert one.qm_atoms == 10
     two = _select_on(ws_ctx, gro, stage="two",
                      selections=["add resname is ACT", "add resid is 2"])
@@ -269,7 +272,9 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
             assert (prepared.partition["qm_atoms"], prepared.partition["declared_charge"]) \
                 == (10, 0)
     partitions = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region"]
-    assert [p.params["selections"] for p in partitions] == [["add id >= 1 and id <= 10"]]
+    assert [ws_ctx.workspace.resolve(next(a.path for a in p.outputs
+            if a.role == "qm_selection")).read_text().splitlines() for p in partitions] == [
+                ["add id >= 1 and id <= 10"]]
 
 
 # (the stage's stated multiplicity, what preparing it says)
@@ -355,29 +360,29 @@ def test_stage_preparation_records_the_mandate_identity_it_compiled(ws_ctx, comp
 def test_a_coupled_stage_is_partitioned_by_the_tool_its_adapter_names(ws_ctx, monkeypatch):
     from types import SimpleNamespace
 
+    from myrmidon.core.mandate import Mandate, Stage
     from myrmidon.core.observation import Observation
-    from myrmidon.engines.registry import EngineAdapter
+    from myrmidon.engines.qm import PreparedPartition
     from myrmidon.execution import tools_stage as preparation
 
-    stage = SimpleNamespace(name="run")
-    mandate = object()
+    stage = Stage(name="run", kind="dynamics", ensemble="NVE", steps=1)
+    mandate = Mandate(question="q")
     expected = Observation(ok=True, summary="partitioned")
     requests, calls = [], []
 
-    def prepare(ctx, held, at, structure, topology, resolve_components):
-        requests.append((ctx, held, at, structure, topology))
-        return {"stage": at.name, "input": structure}, []
+    def prepare(ctx, request):
+        requests.append((ctx, request.mandate, request.stage, request.structure, request.topology))
+        return PreparedPartition({"stage": request.stage.name, "coords": request.structure})
 
-    owner = EngineAdapter(name="another", partition_tool="other_partition",
-                          prepare_partition=prepare)
-    monkeypatch.setattr(preparation, "adapter_with", lambda capability: owner)
+    owner = SimpleNamespace(tool="other_partition", prepare_partition=prepare)
+    monkeypatch.setattr(preparation, "qm_partitioner", lambda: owner)
     def call(name, ctx, params):
         calls.append((name, ctx, params))
         return expected
     monkeypatch.setattr(REGISTRY, "call", call)
     assert preparation._partition(ws_ctx, mandate, stage, "coords", "top") == (expected, [])
     assert requests == [(ws_ctx, mandate, stage, "coords", "top")]
-    assert calls == [("other_partition", ws_ctx, {"stage": "run", "input": "coords"})]
+    assert calls == [("other_partition", ws_ctx, {"stage": "run", "coords": "coords"})]
 
 
 def test_a_stage_with_no_partitioning_engine_is_prepared_without_one(
@@ -385,9 +390,7 @@ def test_a_stage_with_no_partitioning_engine_is_prepared_without_one(
     from myrmidon.execution import tools_stage as preparation
 
     _approved(ws_ctx, complex_system)
-    original = preparation.adapter_with
-    monkeypatch.setattr(preparation, "adapter_with", lambda capability: (
-        None if capability == "prepare_partition" else original(capability)))
+    monkeypatch.setattr(preparation, "qm_partitioner", lambda: None)
     prepared = _prepared(ws_ctx, complex_system, "none", stage="production")
     assert prepared.ok
     assert not [event for event in ws_ctx.workspace.ledger.events() if event.tool == "qm_region"]

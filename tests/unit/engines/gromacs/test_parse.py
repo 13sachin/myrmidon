@@ -41,12 +41,13 @@ def test_failed_collection_keeps_unread_averages(ws_ctx):
 
     from myrmidon.core.observation import JobState
     from myrmidon.engines.gromacs.collect import collect_run
+    from myrmidon.execution.backend import JobSpec
 
     stage = ws_ctx.workspace.stage("run")
     log = stage / "md.log"
     log.write_text(_averages(f"{'300':>15}{'bad':>15}"))
     record = SimpleNamespace(job_id="job", label="run", meta={"deffnm": "md"},
-                             spec=SimpleNamespace(cwd=str(stage), stderr="stderr"))
+                             spec=JobSpec(argv=["gmx", "mdrun"], cwd=str(stage), stderr="stderr"))
     obs = collect_run(ws_ctx, record, JobState.FAILED, 1)
     assert not obs.ok
     assert obs.findings[0].details["file"] == str(log)

@@ -132,14 +132,16 @@ def test_a_heavy_atom_left_at_lmax_s_is_said(acetone):
 
 
 @pytest.fixture
-def unresolved(selecting):
-    """A region one of whose components resolves to no atoms of these files."""
+def unresolved(ws_ctx):
+    """A public selection resolves to no atoms in an existing system manifest."""
+    from tests.conftest import planted_complex
+
     from myrmidon.analysis.tools_qm_region import QMRegionParams, qm_region
 
-    params = QMRegionParams(topology="01_prep/topol.top", coords="01_prep/conf.gro",
-                            selections=["add resname is ACT"], padding_nm=0.4)
-    params._unresolved = ["ligand: no such component"]
-    return qm_region(selecting, params)
+    files = planted_complex(ws_ctx)
+    params = QMRegionParams(topology=files["topology"], coords=files["structure"],
+                            components=["missing-component"], padding_nm=0.4)
+    return qm_region(ws_ctx, params)
 
 
 def test_a_component_that_resolves_to_no_atoms_fails_as_unresolved(unresolved):
@@ -158,16 +160,3 @@ def test_a_skewed_periodic_box_is_refused_before_partition(selecting):
     lines = path.read_text().splitlines()
     path.write_text("\n".join([*lines[:-1], "3 3 3 0 0 0 0 1 1"]) + "\n")
     assert _select(selecting, ["add id is 1"]).error.code == "QMMM_BOX_NOT_RECTANGULAR"
-
-
-def test_inline_qm_selection_is_sent_as_atom_ordinals(ws_ctx):
-    from tests.conftest import planted_complex
-
-    from myrmidon.analysis.tools_qm_region import region_selections
-    from myrmidon.core.manifest import SelectionDefinition
-
-    files = planted_complex(ws_ctx)
-    commands, errors, resolved = region_selections(ws_ctx, files["topology"],
-        files["structure"], [SelectionDefinition(of="ligand", atoms="heavy")])
-    assert errors == []
-    assert commands and all("id" in cmd and "resid" not in cmd for cmd in commands)

@@ -19,32 +19,21 @@ from myrmidon.engines.gromacs.parse import (
     walltime_diagnosis,
     warning_counts,
 )
+from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.jobstore import JobRecord
-from myrmidon.text import LOG_TAIL_LINES, tail
+from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
 
-#: the most of an engine's own error text a failed run's message carries, cut at a line end
-ERROR_CHARS = 1200
-#: the lines of the stderr and of the engine's log a failed run's log_tail ends with
-ERROR_TAIL_LINES = 20
 # the lines GROMACS heads its error block with, before its own words
 _BLOCK_HEAD = ("Program:", "Source file:", "MPI rank:", "Function:")
 _DASHES = re.compile(r"^-{10,}\s*$")
-
-
-def cut_at_line(text: str, limit: int = ERROR_CHARS) -> str:
-    """``text`` cut to at most ``limit`` characters at a line end."""
-    if len(text) <= limit:
-        return text
-    head = text[:limit]
-    return head[:head.rfind("\n")] if "\n" in head else head
 
 
 def error_block(stderr: str) -> str | None:
     """GROMACS's own words in the first error block of ``stderr`` (the text between two
     lines of dashes that holds ``Program:``): from the line after its ``Program:``,
     ``Source file:``, ``MPI rank:`` and ``Function:`` lines to the line before "For more
-    information", at most :data:`ERROR_CHARS`; None when the stderr holds no such block
+    information", at most :data:`myrmidon.text.ERROR_CHARS`; None when no such block is present
     (tests/fixtures/gromacs/mdrun_settle_crash.err)."""
     lines = stderr.splitlines()
     start = next((i for i, line in enumerate(lines) if line.startswith("Program:")), None)
@@ -69,16 +58,49 @@ def spec_deffnm(record: JobRecord) -> str:
     partner's own argv is checked before the default, or collection would report success
     having found none of the MM outputs.
     """
-    recorded = record.meta.get("deffnm")
-    if recorded:
-        return str(recorded)
-    argv = record.spec.argv
-    if "-deffnm" in argv:
-        return argv[argv.index("-deffnm") + 1]
-    for partner in record.spec.coupled or []:
-        if "-deffnm" in partner.argv:
-            return partner.argv[partner.argv.index("-deffnm") + 1]
+    prefix = record.meta.get("deffnm")
+    return _prefix(str(prefix) if prefix else None, tuple(record.spec.argv),
+                   tuple(tuple(p.argv) for p in record.spec.coupled or []))
+
+
+def partner_prefix(request: PartnerCollectionRequest) -> str:
+    """Recorded prefix first, then the engine arguments, including coupled commands."""
+    return _prefix(request.prefix, request.argv, tuple(p.argv for p in request.companions))
+
+
+def _prefix(prefix: str | None, argv: tuple[str, ...],
+            companion_argv: tuple[tuple[str, ...], ...]) -> str:
+    """The engine's output prefix from recorded command evidence."""
+    if prefix:
+        return prefix
+    for command in (argv, *companion_argv):
+        if "-deffnm" in command:
+            return command[command.index("-deffnm") + 1]
     return "md"
+
+
+def _partner_stderr(request: PartnerCollectionRequest) -> str:
+    """The recorded mdrun stream; the primary stream for a standalone process."""
+    if "mdrun" in request.argv:
+        return request.stderr
+    return next((p.stderr for p in request.companions if "mdrun" in p.argv), request.stderr)
+
+
+
+def collection_request(record: JobRecord, state: JobState,
+                       exit_code: int | None) -> PartnerCollectionRequest:
+    """Read the portable facts of a scheduler record for this engine's collector."""
+    resources = record.spec.resources
+    prefix = record.meta.get("deffnm")
+    return PartnerCollectionRequest(
+        cwd=Path(record.spec.cwd), job_id=record.job_id, label=record.label,
+        state=state, exit_code=exit_code, stderr=record.spec.stderr,
+        argv=tuple(record.spec.argv),
+        companions=tuple(PartnerCommand(tuple(p.argv), p.stdout, p.stderr)
+                         for p in record.spec.coupled or []),
+        prefix=str(prefix) if prefix else None,
+        resources=PartnerResources(resources.ntasks, resources.cpus_per_task,
+                                   resources.walltime_min, resources.partition))
 
 
 def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
@@ -128,13 +150,18 @@ def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:
 
 
 def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
-                    exit_code: int | None) -> Observation:
+                exit_code: int | None) -> Observation:
+    """Collect a scheduler record through the same portable partner request."""
+    return collect_partner(ctx, collection_request(record, state, exit_code))
+
+
+def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest) -> Observation:
     """A GROMACS run that has ended: its output files by role, or, when it failed, the
     tail of its log and stderr for the reader to diagnose, and the scheduler's word when
     it was a walltime kill."""
-    job_id = record.job_id
-    cwd = Path(record.spec.cwd)
-    deffnm = spec_deffnm(record)
+    state = request.state
+    cwd = request.cwd
+    deffnm = partner_prefix(request)
     outputs = sorted(cwd.glob(f"{deffnm}*"))
     artifacts = [
         ArtifactRef.from_path(p, ROLE_BY_SUFFIX[p.suffix], root=ctx.workspace.root)
@@ -146,59 +173,73 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
     if log_path.exists():
         log_text += log_path.read_text(errors="replace")
     engine_log = log_text
-    stderr_path = cwd / record.spec.stderr
+    stderr_path = cwd / _partner_stderr(request)
     stderr = stderr_path.read_text(errors="replace") if stderr_path.exists() else ""
     if stderr:
         log_text += "\n" + stderr
 
     if state is JobState.COMPLETED:
-        ran = run_facts(engine_log).value if engine_log else {}
-        if ran.get("minimisation_steps") == 0 and ran.get("minimisation_converged") is False:
-            return failed(
-                "MINIMISATION_DID_NOT_RUN",
-                f"{job_id} took no minimisation step and did not converge: its run input's "
-                f"step limit is nsteps = {parse_nsteps(engine_log)}, the largest force "
-                f"{ran.get('final_max_force_kj_mol_nm')} kJ/mol/nm",
-                "the step limit is the stage's steps: state them (mandate_write with "
-                "revise=true), or stage_prepare the stage with an nsteps override",
-                summary=f"{job_id} completed without minimising: 0 steps, not converged",
-                job_id=job_id, state=state.value, exit_code=exit_code, artifacts=artifacts,
-                log_tail=tail(engine_log, ERROR_TAIL_LINES))
-        progress = parse_progress(log_path)
-        from myrmidon.engines.gromacs.pace import gromacs_pace
-        from myrmidon.execution.pace import record_pace
+        return _completed(ctx, request, artifacts, log_path, engine_log)
+    return _failed(ctx, request, artifacts, log_path, engine_log, stderr_path, stderr, log_text)
 
-        pace, findings = gromacs_pace(log_path, record.spec.resources,
-                            f"{ctx.workspace.root.name} {record.label or job_id}")
-        if pace is not None:
-            record_pace(ctx.config.studies_root, pace)
-        if ran.get("minimisation_converged") is False:
-            tolerance = re.search(r"^\s*emtol\s*=\s*(\S+)", engine_log, re.MULTILINE)
-            findings = [*findings, Theirs(
-                id="MINIMISATION_NOT_CONVERGED",
-                message=f"the minimisation stopped after {ran.get('minimisation_steps')} steps "
-                f"without converging: largest force {ran.get('final_max_force_kj_mol_nm')} "
-                f"kJ/mol/nm against the tolerance emtol = "
-                f"{tolerance.group(1) if tolerance else 'unread'}",
-                suggestion="go on from what it left: stage_run with stage and through set "
-                "to the next stage; or minimise further: more steps for this stage "
-                "(mandate_write with revise=true)",
-                details={"steps": ran.get("minimisation_steps"),
-                         "final_max_force_kj_mol_nm": ran.get("final_max_force_kj_mol_nm"),
-                         "emtol": float(tolerance.group(1)) if tolerance else None})]
-        return Observation(
-            ok=True,
-            summary=f"{job_id} completed: {len(artifacts)} output artifact(s). "
-            "Analyze with observable_measure; do not report values not present in its "
-            "observations.",
-            job_id=job_id,
-            state=state.value,
-            exit_code=exit_code,
-            progress=progress,
-            findings=findings,
-            artifacts=artifacts,
-        )
 
+def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
+               artifacts: list[ArtifactRef], log_path: Path, engine_log: str) -> Observation:
+    """Completed engine work, including zero-step and unconverged minimisation evidence."""
+    job_id, state, exit_code = request.job_id, request.state, request.exit_code
+    ran = run_facts(engine_log).value if engine_log else {}
+    if ran.get("minimisation_steps") == 0 and ran.get("minimisation_converged") is False:
+        return failed(
+            "MINIMISATION_DID_NOT_RUN",
+            f"{job_id} took no minimisation step and did not converge: its run input's "
+            f"step limit is nsteps = {parse_nsteps(engine_log)}, the largest force "
+            f"{ran.get('final_max_force_kj_mol_nm')} kJ/mol/nm",
+            "the step limit is the stage's steps: state them (mandate_write with "
+            "revise=true), or stage_prepare the stage with an nsteps override",
+            summary=f"{job_id} completed without minimising: 0 steps, not converged",
+            job_id=job_id, state=state.value, exit_code=exit_code, artifacts=artifacts,
+            log_tail=tail(engine_log, ERROR_TAIL_LINES))
+    progress = parse_progress(log_path)
+    from myrmidon.engines.gromacs.pace import gromacs_pace
+    from myrmidon.execution.pace import record_pace
+
+    pace, findings = gromacs_pace(log_path, request.resources,
+                        f"{ctx.workspace.root.name} {request.label or job_id}")
+    if pace is not None:
+        record_pace(ctx.config.studies_root, pace)
+    if ran.get("minimisation_converged") is False:
+        tolerance = re.search(r"^\s*emtol\s*=\s*(\S+)", engine_log, re.MULTILINE)
+        findings = [*findings, Theirs(
+            id="MINIMISATION_NOT_CONVERGED",
+            message=f"the minimisation stopped after {ran.get('minimisation_steps')} steps "
+            f"without converging: largest force {ran.get('final_max_force_kj_mol_nm')} "
+            f"kJ/mol/nm against the tolerance emtol = "
+            f"{tolerance.group(1) if tolerance else 'unread'}",
+            suggestion="go on from what it left: stage_run with stage and through set "
+            "to the next stage; or minimise further: more steps for this stage "
+            "(mandate_write with revise=true)",
+            details={"steps": ran.get("minimisation_steps"),
+                     "final_max_force_kj_mol_nm": ran.get("final_max_force_kj_mol_nm"),
+                     "emtol": float(tolerance.group(1)) if tolerance else None})]
+    return Observation(
+        ok=True,
+        summary=f"{job_id} completed: {len(artifacts)} output artifact(s). "
+        "Analyze with observable_measure; do not report values not present in its "
+        "observations.",
+        job_id=job_id,
+        state=state.value,
+        exit_code=exit_code,
+        progress=progress,
+        findings=findings,
+        artifacts=artifacts,
+    )
+
+
+def _failed(ctx: ToolContext, request: PartnerCollectionRequest, artifacts: list[ArtifactRef],
+            log_path: Path, engine_log: str, stderr_path: Path, stderr: str,
+            log_text: str) -> Observation:
+    """Scheduler and engine failure evidence with measured timeout pace."""
+    job_id, state, exit_code = request.job_id, request.state, request.exit_code
     findings = run_facts(log_path.read_text(errors="replace")).findings(str(log_path)) \
         if log_path.is_file() else []
     diagnosis = None
@@ -206,8 +247,8 @@ def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
         from myrmidon.engines.gromacs.pace import stopped_pace
         from myrmidon.execution.pace import record_pace
 
-        pace, findings = stopped_pace(log_path, record.spec.resources,
-                            f"{ctx.workspace.root.name} {record.label or job_id}")
+        pace, findings = stopped_pace(log_path, request.resources,
+                            f"{ctx.workspace.root.name} {request.label or job_id}")
         if pace is not None:
             record_pace(ctx.config.studies_root, pace)
     if state is JobState.TIMEOUT or re.search(TIME_LIMIT, log_text):

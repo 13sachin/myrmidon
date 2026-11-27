@@ -15,6 +15,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.analysis.observables import property_named, schema_words
+from myrmidon.analysis.qm_region import open_chemistry
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import SelectionDefinition, selection_key
@@ -236,17 +237,6 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
             for m in out]
 
 
-def open_chemistry(ws, stages: list, decisions: list, selected_for: str | None = None
-                   ) -> tuple[list[str], list[Finding]]:
-    """What the latest QM partition (for a stage, if named) left open of the region's chemistry
-    and no stage or decision settles, as the engine that partitions a region asks it."""
-    from myrmidon.engines.registry import adapter_with
-
-    engine = adapter_with("region_questions")
-    generated = [stage for stage in stages if not stage.native]
-    return engine.region_questions(ws, generated, decisions, selected_for) if engine else ([], [])
-
-
 def _selection_files(ws, stated: set[str]) -> list[mandates.SystemFile]:
     """What the QM selection wrote is the system too, for a stage with a QM region: the kinds
     the call does not state, as the selection left them."""
@@ -254,9 +244,9 @@ def _selection_files(ws, stated: set[str]) -> list[mandates.SystemFile]:
     from myrmidon.engines.registry import adapters
 
     return [mandates.SystemFile(path=wrote[kind], kind=kind)
-            for engine in adapters() if engine.partition_tool
-            for wrote in [latest_outputs(ws, engine.partition_tool)]
-            for kind in engine.partition_kinds if kind in wrote and kind not in stated]
+            for engine in adapters() if engine.qm is not None
+            for wrote in [latest_outputs(ws, engine.qm.tool)]
+            for kind in engine.qm.kinds if kind in wrote and kind not in stated]
 
 
 def _spent(ctx: ToolContext) -> mandates.Spend:
@@ -901,9 +891,9 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         questions.append("How many core-hours may this study book at most?")
     if not params.system_files and not native_roots:
         questions.append("Which files are the system to simulate?")
-    chemistry_questions, chemistry_findings = open_chemistry(
-        ws, params.stages, params.decisions_yours)
-    questions += chemistry_questions
+    chemistry = open_chemistry(ws, params.stages, params.decisions_yours)
+    chemistry_findings = chemistry.findings
+    questions += chemistry.questions
     questions += params.questions
     from myrmidon.core.contracts import includes_of
 

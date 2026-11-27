@@ -63,12 +63,13 @@ def test_a_failed_run_states_the_engines_error_text_not_its_header(ws_ctx, stder
 
     from myrmidon.core.observation import JobState
     from myrmidon.engines.gromacs.collect import collect_run
+    from myrmidon.execution.backend import JobSpec
 
     stage = ws_ctx.workspace.stage("run")
     (stage / "md.log").write_text((GMX / "mdrun_settle_crash.log").read_text())
     (stage / "md.stderr").write_text((GMX / stderr).read_text() if stderr else "")
     record = SimpleNamespace(job_id="job", label="run", meta={"deffnm": "md"},
-                             spec=SimpleNamespace(cwd=str(stage), stderr="md.stderr"))
+                             spec=JobSpec(argv=["gmx", "mdrun"], cwd=stage, stderr="md.stderr"))
     obs = collect_run(ws_ctx, record, JobState.FAILED, 1)
     where = ws_ctx.workspace.relpath(stage / "md.stderr")
     assert (obs.error.code, obs.error.message, obs.error.hint,
@@ -94,12 +95,39 @@ def test_a_minimisation_of_no_steps_that_did_not_converge_is_a_failed_stage(ws_c
 
     from myrmidon.core.observation import JobState
     from myrmidon.engines.gromacs.collect import collect_run
-    from myrmidon.execution.backend import Resources
+    from myrmidon.execution.backend import JobSpec
 
     stage = ws_ctx.workspace.stage("em")
     (stage / "em.log").write_text((GMX / log).read_text())
-    record = SimpleNamespace(job_id="job", label="em", meta={"deffnm": "em"}, spec=SimpleNamespace(
-        cwd=str(stage), stderr="em.stderr", resources=Resources()))
+    record = SimpleNamespace(job_id="job", label="em", meta={"deffnm": "em"}, spec=JobSpec(
+        argv=["gmx", "mdrun"], cwd=stage, stderr="em.stderr"))
     obs = collect_run(ws_ctx, record, JobState.COMPLETED, 0)
     assert (obs.ok, obs.error.code if obs.error else None,
             [f.id for f in obs.findings if f.severity == "warn"]) == (ok, code, theirs)
+
+
+@pytest.mark.parametrize("recorded,argv,companions,prefix", [
+    ("kept", ("cpmd", "input.inp"), (("gmx", "mdrun", "-deffnm", "partner"),), "kept"),
+    (None, ("gmx", "mdrun", "-deffnm", "main"), (), "main"),
+    (None, ("cpmd", "input.inp"), (("gmx", "mdrun", "-deffnm", "partner"),), "partner"),
+    (None, ("gmx", "mdrun"), (), "md"),
+])
+def test_partner_collection_preserves_output_prefix_evidence(ws_ctx, recorded, argv,
+                                                            companions, prefix):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.collect import collect_partner
+    from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
+
+    stage = ws_ctx.workspace.stage("coupled")
+    log = stage / f"{prefix}.log"
+    log.write_bytes((GMX / "mdrun_settle_crash.log").read_bytes())
+    request = PartnerCollectionRequest(
+        cwd=stage, job_id="job", label="coupled", state=JobState.FAILED, exit_code=1,
+        resources=PartnerResources(1, 1, 10, None), stderr="partner.stderr",
+        argv=argv, companions=tuple(PartnerCommand(a, "partner.stdout", "partner.stderr")
+                                   for a in companions), prefix=recorded)
+    obs = collect_partner(ws_ctx, request)
+    assert [(a.path, a.sha256) for a in obs.artifacts] == [
+        (ws_ctx.workspace.relpath(log), sha256_file(log))]
+    assert obs.error.code == "GMX_MDRUN_FAILED"

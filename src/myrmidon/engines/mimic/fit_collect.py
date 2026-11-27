@@ -29,7 +29,7 @@ from myrmidon.engines.mimic.fm import (
     parse_validation_force_residuals,
     rerun_mdp_warnings,
 )
-from myrmidon.engines.mimic.partition import mimicpy_error
+from myrmidon.engines.mimic.partition_validation import mimicpy_error
 from myrmidon.engines.mimic.qm_region import mimicpy_bin
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import Layout, StageJob

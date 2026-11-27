@@ -1,0 +1,77 @@
+from pathlib import Path
+
+from tests.unit.engines.mimic.test_native import _native_stage
+
+FIXTURES = Path(__file__).parents[3] / "fixtures"
+
+
+def _told_to_read_geometry(tmp_path):
+    from myrmidon.engines.mimic.job import _reads_geometry
+
+    source = tmp_path / "restarting.inp"
+    source.write_text("&CPMD\n RESTART COORDINATES VELOCITIES WAVEFUNCTION\n&END\n")
+    run_dir = tmp_path / "01_hot"
+    run_dir.mkdir()
+    return source, _reads_geometry(source, run_dir)
+
+
+def test_a_restarting_input_is_told_to_read_the_snapshots_geometry(tmp_path):
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+
+    _, told = _told_to_read_geometry(tmp_path)
+    assert parse_cpmd(told.read_text())["CPMD"][0].strip().endswith("GEOFILE")
+
+
+def test_the_input_as_written_is_left_as_it_was(tmp_path):
+    source, _ = _told_to_read_geometry(tmp_path)
+    assert "GEOFILE" not in source.read_text()
+
+
+def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp_path):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.mimic.job import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    where = tmp_path / "researcher"
+    where.mkdir()
+    (where / "run.inp").write_text((FIXTURES / "mimic_stages" / "nve_test_run_real.inp")
+                                   .read_text())
+    (where / "mimic.tpr").write_text("run input\n")
+    job = build_job(ws_ctx, NS(kind="dynamics", name="nve"),
+                    {"cpmd_input": where / "run.inp", "tpr": where / "mimic.tpr"},
+                    Layout(ntasks=1, partner_ntasks=1),
+                    NS(resources=Resources, continue_run=False, snapshot=None))
+    assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
+
+
+def test_native_job_bundle_receipt(ws_ctx):
+    import json
+
+    from myrmidon.engines.mimic.job import build_job
+    from myrmidon.engines.mimic.native import prepare_native
+    from myrmidon.engines.registry import Layout
+    from myrmidon.orchestration.tools_stage_run import StageRunParams
+
+    content = b"! keep\r\n&MIMIC\r\nPATHS\r\n1\r\n/old\r\n&END\r\n&CPMD\r\nRESTART ALL\r\n&END\r\n"
+    stage = _native_stage(ws_ctx, content)
+    obs = prepare_native(ws_ctx, None, stage)
+    files = {key: ws_ctx.workspace.resolve(path) for key, path in obs.files.items()}
+    request = StageRunParams(stage=stage.name, cores=2, walltime_min=1,
+                            layout={"ntasks": 1, "partner_ntasks": 1, "cpus_per_task": 1})
+    first = build_job(ws_ctx, stage, files, Layout(1, 1, 1), request)
+    second = build_job(ws_ctx, stage, files, Layout(1, 1, 1), request)
+    assert first.spec.cwd != second.spec.cwd
+    assert len(first.spec.receipt_inputs) == 4
+    for file in stage.native.files:
+        original = ws_ctx.workspace.resolve(file.pin.path).read_bytes()
+        target = first.spec.cwd / file.destination
+        expected = (original.replace(b"/old", str(first.spec.cwd).encode())
+                    if file.role == "cpmd_input" else original)
+        assert target.read_bytes() == expected
+        assert str(target) in first.spec.receipt_inputs
+        record = json.loads(target.with_name(target.name + ".myrmidon.json").read_text())
+        assert record["source_sha256"] == file.pin.sha256
+    assert first.spec.coupled[0].argv[3] == str(first.spec.cwd / "run.tpr")
+    assert files["cpmd_input"].read_bytes() == content

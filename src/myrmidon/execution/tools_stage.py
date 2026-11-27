@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.tools_qm_region import region_selections
+from myrmidon.analysis.qm_region import preparation_request
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract, includes_of
 from myrmidon.core.evidence import StagePreparation
@@ -20,7 +20,13 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.inputs import resolve_in_ws, system_file
-from myrmidon.engines.registry import adapter, adapter_with, adapters, rendered_files
+from myrmidon.engines.registry import (
+    adapter,
+    adapter_with,
+    adapters,
+    qm_partitioner,
+    rendered_files,
+)
 from myrmidon.knowledge.methods import TemplateStore, templates_for
 
 adapters()  # each engine registers what collects its jobs
@@ -86,17 +92,15 @@ def _prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -
 def _partition(ctx: ToolContext, mandate, stage, structure: str | None,
                topology: str | None) -> tuple[Observation | None, list[ArtifactRef]]:
     """Call the partitioning tool when its adapter says this stage needs a new partition."""
-    engine = adapter_with("prepare_partition")
+    engine = qm_partitioner()
     if engine is None:
         return None, []
     topology = topology or system_file(ctx, mandate, "topology", stage.name)
     call = engine.prepare_partition(
-        ctx, mandate, stage, structure, topology,
-        lambda names: region_selections(ctx, topology, structure, names)[0])
+        ctx, preparation_request(ctx, mandate, stage, structure, topology))
     if call is None:
         return None, []
-    params, artifacts = call
-    return REGISTRY.call(engine.partition_tool, ctx, params), artifacts
+    return REGISTRY.call(engine.tool, ctx, call.parameters), call.artifacts
 
 
 def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) -> Observation:
@@ -175,8 +179,8 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     derived_index = None
     index_sources = []
     index_engine = adapter_with("stage_index")
-    partition_engine = adapter_with("prepare_partition")
-    region_index = (latest_outputs(ctx.workspace, partition_engine.partition_tool,
+    partition_engine = qm_partitioner()
+    region_index = (latest_outputs(ctx.workspace, partition_engine.tool,
                                    stage.name).get("index") if partition_engine else None)
     if stage.regime != "mm" and region_index and index_engine is not None:
         sources = [resolve_in_ws(ctx, p) for p in (index, region_index) if p]

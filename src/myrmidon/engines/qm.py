@@ -1,0 +1,102 @@
+"""Portable requests and results for quantum-region partitioning capabilities."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol, TypedDict
+
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.mandate import Decision, Mandate, Stage
+from myrmidon.core.manifest import SelectionDefinition
+from myrmidon.core.observation import Observation
+from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Finding
+from myrmidon.core.workspace import Workspace
+
+
+@dataclass(frozen=True)
+class SelectionEvidence:
+    sha256: str
+    manifest: str
+    findings: list[Finding] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class QMSelection:
+    commands: list[str] = field(default_factory=list)
+    unresolved: list[str] = field(default_factory=list)
+    evidence: dict[str, SelectionEvidence] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PartitionRequest:
+    """Internal resolved request; never exposed as a client parameter model."""
+
+    topology: str
+    coords: str
+    padding_nm: float
+    components: list[str | SelectionDefinition] = field(default_factory=list)
+    selections: list[str] = field(default_factory=list)
+    resolution: QMSelection = field(default_factory=QMSelection)
+    template: str | None = None
+    pp_info: str | None = None
+    atomtypes_map: dict[str, str] = field(default_factory=dict)
+    qm_group: str = "QMatoms"
+    stage: str = "qmmm"
+
+
+@dataclass(frozen=True)
+class PartitionPreparation:
+    mandate: Mandate
+    stage: Stage
+    structure: str | None
+    topology: str | None
+    selection: QMSelection
+    previous: dict[str, QMSelection] = field(default_factory=dict)
+
+
+class PartitionParameters(TypedDict, total=False):
+    topology: str
+    coords: str
+    components: list[str | SelectionDefinition]
+    stage: str
+    padding_nm: float
+    pp_info: str
+
+
+@dataclass(frozen=True)
+class PreparedPartition:
+    parameters: PartitionParameters
+    artifacts: list[ArtifactRef] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class RegionSettings:
+    padding_nm: float | None
+    pp_table: str
+
+
+@dataclass(frozen=True)
+class RegionQuestions:
+    questions: list[str] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+
+
+class QMPartitioner(Protocol):
+    """One coherent capability owns selection, partition preparation and its chemistry."""
+
+    tool: str
+    requires: frozenset[str]
+    kinds: tuple[str, ...]
+
+    def partition_qm(self, ctx: ToolContext, request: PartitionRequest) -> Observation: ...
+
+    def prepare_partition(self, ctx: ToolContext,
+                          request: PartitionPreparation) -> PreparedPartition | None: ...
+
+    def atom_selections(self, spans: list[tuple[int, int]]) -> list[str]: ...
+
+    def region_settings(self, mandate: Mandate, stage: Stage) -> RegionSettings: ...
+
+    def open_chemistry(self, ws: Workspace, stages: list[Stage], decisions: list[Decision],
+                       selected_for: str | None = None) -> RegionQuestions: ...

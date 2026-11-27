@@ -15,11 +15,12 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.observation import Observation
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
+from myrmidon.engines.partner import PartnerEngine
+from myrmidon.engines.qm import QMPartitioner
 from myrmidon.engines.reading import Reading
 
 # the roles of a run every tool asks for, by how the engines' collectors record them: the
@@ -350,34 +351,18 @@ class EngineAdapter:
     checks: tuple = ()
     #: the file kinds a stage's run of this engine reads
     run_reads: tuple[str, ...] = ()
-    #: (ctx, the partition call's parameters) -> the system split into its QM region and the
-    #: rest, with what the selection leaves of the region's chemistry
-    partition_qm: Callable[..., object] | None = None
+    #: Typed quantum-region partitioning, absent for engines without that capability.
+    qm: QMPartitioner | None = None
+    partner: PartnerEngine | None = None
     #: a method family -> installed species, or explicit unavailability
     library_species: Callable[..., object] | None = None
-    #: the registered tool that writes a partition, and the system file kinds it adds
-    partition_tool: str = ""
-    partition_requires: frozenset[str] = frozenset()
-    partition_kinds: tuple[str, ...] = ()
-    #: (ctx, mandate, stage, structure, topology, component resolver) -> call parameters;
-    #: None when an earlier partition still holds or the stage needs none
-    prepare_partition: Callable[..., tuple[dict, list[ArtifactRef]] | None] | None = None
     #: (system index or None, partition index, output path) -> the derived stage index
     stage_index: Callable[..., Path] | None = None
     #: (regime, system facts) -> requirements this engine cannot execute without
     system_requirements: Callable[..., list] | None = None
-    #: (1-based inclusive spans of atom ordinals) -> the selection commands that take exactly
-    #: those atoms into a QM region
-    select_atoms: Callable[..., list] | None = None
     #: (ctx, stage, frames asked) -> the frames a run of a scan stage computes; None for a
     #: stage that is no scan
     scan_frames: Callable[..., tuple[list | None, list[Finding]]] | None = None
-    #: (mandate, stage) -> (the padding in nm, the pseudopotential table, "" when the method
-    #: names none) the stage's QM region is partitioned with
-    region_settings: Callable[..., tuple] | None = None
-    #: (ws, stages, decisions, the stage selected for) -> what the latest partition left open
-    #: of the region's chemistry, as questions for the researcher
-    region_questions: Callable[..., tuple[list[str], list[Finding]]] | None = None
     #: (a manifest, the restraint requests: (label, atoms asked or None, target's atoms, the
     #: force constant stated or None)) -> the switches and generated rows that hold exactly them
     restraint_plan: Callable[..., object] | None = None
@@ -508,3 +493,8 @@ def run_kinds() -> frozenset[str]:
     """The file kinds a stage's run reads, under any engine: what its preparation wrote
     that no run reads (sidecars, provenance) is no input of it."""
     return frozenset(k for a in adapters() for k in a.run_reads)
+
+
+def qm_partitioner() -> QMPartitioner | None:
+    """The available quantum-region capability, without string-based member dispatch."""
+    return next((engine.qm for engine in adapters() if engine.qm is not None), None)

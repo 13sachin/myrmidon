@@ -897,7 +897,7 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
     extra: dict = {}
     render_findings: list[Finding] = []
     if mandate is not None and engine.stage_text is not None:
-        files = {k: ctx.workspace.resolve(path) for k in engine.partition_kinds
+        files = {k: ctx.workspace.resolve(path) for k in (engine.qm.kinds if engine.qm else ())
                  if (path := system_file(ctx, mandate, k, params.stage))}
         text = engine.stage_text(StageRender(
             mandate.method.stage(params.stage), resolution.values, resolution.origin, header,

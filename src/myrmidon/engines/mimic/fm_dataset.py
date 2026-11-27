@@ -21,7 +21,7 @@ from myrmidon.engines.mimic.fm import (
     parse_fmcheck_report,
     parse_h5info,
 )
-from myrmidon.engines.mimic.partition import mimicpy_error
+from myrmidon.engines.mimic.partition_validation import mimicpy_error
 from myrmidon.engines.mimic.qm_region import mimicpy_bin
 from myrmidon.engines.registry import DatasetRequest
 

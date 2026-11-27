@@ -210,11 +210,12 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     from myrmidon.core.mandate import read_mandate
     from myrmidon.core.tool import precheck
     from myrmidon.core.validation import Precondition
-    from myrmidon.engines.gromacs.common import gmx_bin
-    from myrmidon.engines.mimic.partition import PARTITION_TOOL, region_settings
+    from myrmidon.engines.mimic.partition_prepare import region_settings
+    from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
     from myrmidon.engines.mimic.qm_region import mimicpy_bin
     from myrmidon.engines.mimic.view import system_view
-    from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, StageJob, ViewFailed
+    from myrmidon.engines.partner import PartnerCommandRequest
+    from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, StageJob, ViewFailed, adapter
     from myrmidon.execution.backend import CoupledCmd, JobSpec
 
     ws = ctx.workspace
@@ -236,7 +237,15 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     region = stage.qm_region
     # each frame is partitioned as the stage's region was: by the call that made it, else as
     # the stage and its method state
-    padding, table = region_settings(read_mandate(ws), stage)
+    settings = region_settings(read_mandate(ws), stage)
+    padding, table = settings.padding_nm, settings.pp_table
+    partner = adapter("gromacs").partner
+    if partner is None:
+        precheck(ctx, [Precondition(id="MM_PARTNER_UNAVAILABLE",
+            message="The MM adapter has no coupled command capability", needs=["engine"],
+            suggestion="configure an MM engine with coupled partner support")])
+    command = partner.command(ctx, PartnerCommandRequest(
+        run_input=Path(RUN_TPR), prefix=stage.name))
     pp_info = (ws.resolve(selection.params["pp_info"])
                if selection and selection.params.get("pp_info") else None)
     if selection is None and table:
@@ -244,7 +253,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
         pp_info.write_text(table)
     driver = {
         "run_dir": str(run_dir), "frames": frames, "mimicpy": mimicpy_bin(ctx),
-        "gmx": gmx_bin(ctx), "data_dir": gmx.data_dir if gmx else None,
+        "gmx": command.argv[0], "data_dir": gmx.data_dir if gmx else None,
         "structure": str(inputs["structure"]), "trajectory": str(inputs["trajectory"]),
         "view": {"source": str(view.source), "topology": str(view.topology),
                  "record": str(view.record), "changed": list(view.changed)},
@@ -271,7 +280,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
             "cpmd_input", "mdp", "trajectory", "topology", "qm_selection") if k in inputs)],
         resources=request.resources(),
         coupled=[CoupledCmd(
-            argv=[gmx_bin(ctx), "mdrun", "-s", RUN_TPR, "-deffnm", stage.name],
+            argv=list(command.argv),
             mpi_ranks=layout.partner_ntasks, stdout=f"{stage.name}.stdout",
             stderr=f"{stage.name}.stderr")])
     return StageJob(

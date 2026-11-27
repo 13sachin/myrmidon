@@ -497,7 +497,7 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
     assert unread[0]["details"]["file"] == side
     assert unread[0]["details"]["section"] == "region chemistry"
     from myrmidon.core.mandate import read_mandate
-    from myrmidon.engines.mimic.collect import prepare_findings
+    from myrmidon.engines.mimic.preparation import prepare_findings
 
     mandate = read_mandate(ws_ctx.workspace)
     findings = prepare_findings(ws_ctx, mandate, mandate.method.stages[0], gro)

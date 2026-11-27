@@ -8,18 +8,27 @@ from pathlib import Path
 
 from myrmidon.engines.mimic import (
     batch,
-    collect,
     cpmd_input,
     diagnostics,
+    input_validation,
+    job,
     layout,
+    native,
     pace,
     partition,
+    partition_record,
+    preparation,
     qm_region,
     reader,
+    run_reader,
+    run_validation,
     simulated,
     system,
     trajectory,
     view,
+)
+from myrmidon.engines.mimic import (
+    collect as collect,
 )
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
@@ -53,9 +62,9 @@ def _input_findings(ctx, named: str, path: Path, tpr: str | None) -> InputCheck 
     stage = mandate.method.stage(stage_name) if mandate and stage_name else None
     inputs, input_findings = {}, []
     if stage is not None:
-        inputs, input_findings = collect.stage_inputs(
+        inputs, input_findings = preparation.stage_inputs(
             ctx, mandate, stage, {"cpmd_input": named}, False)
-    findings, checked = collect.coupled_findings(
+    findings, checked = input_validation.coupled_findings(
         ctx, named, tpr or named, inputs.get("restart"), inputs.get("geometry"))
     return InputCheck("cpmd", "MiMiC", [*input_findings, *findings], checked)
 
@@ -100,7 +109,7 @@ def _stage_text(request: StageRender) -> StageText:
                                        cpmd_input.parse_cpmd(stated))
     sections = cpmd_input.set_spin(sections, charge, multiplicity)
     bound = _boundary_atoms(system_input)
-    region = partition.region_facts(system_input)
+    region = partition_record.region_facts(system_input)
     pp = pseudopotential_species(sections, system_input.parent,
                                         library=region.value.get("pseudopotential_library"))
     valence, nuclear = pp.value["valence_sum"], pp.value["atomic_number_sum"]
@@ -216,11 +225,11 @@ ADAPTER = EngineAdapter(
     run_log=_run_log,
     resolve_layout=layout.resolve_layout,
     layout_facts=layout.layout_facts,
-    stage_inputs=collect.stage_inputs,
-    job_findings=collect.job_findings,
-    size_walltime=collect.size_walltime,
-    build_job=collect.build_job,
-    diagnose=collect.diagnose_log,
+    stage_inputs=preparation.stage_inputs,
+    job_findings=run_validation.job_findings,
+    size_walltime=pace.size_walltime,
+    build_job=job.build_job,
+    diagnose=run_reader.diagnose_log,
     cut_snapshots=trajectory.cut_snapshots,
     snapshot_files=("qm_trajectory",),
     snapshot_inputs=("cpmd_input", "tpr"),
@@ -232,17 +241,10 @@ ADAPTER = EngineAdapter(
     frame_times=reader.frame_times,
     run_reads=("cpmd_input", "tpr", "restart", "geometry", "structure", "mdp", "trajectory",
                "topology", "qm_selection"),
-    partition_qm=partition.partition_qm,
-    partition_tool=partition.PARTITION_TOOL,
-    partition_requires=frozenset({"mimicpy"}),
-    partition_kinds=("cpmd_input", "index", "qm_selection"),
-    prepare_partition=partition.prepare_partition,
-    select_atoms=partition.atom_selections,
-    region_settings=partition.region_settings,
+    qm=partition,
     scan_frames=batch.scan_frames,
-    region_questions=partition.open_chemistry,
-    prepare_findings=collect.prepare_findings,
-    prepare_native=collect.prepare_native,
+    prepare_findings=preparation.prepare_findings,
+    prepare_native=native.prepare_native,
     input_findings=_input_findings,
     checks=(*cpmd_input.CHECKS, *qm_region.CHECKS),
 )
