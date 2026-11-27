@@ -75,6 +75,42 @@ def clock(log: Path) -> Reading[Clock | None]:
     return read
 
 
+
+def native_frame_times(sections: dict, steps: list[int], log: Path | None) -> Reading[dict | None]:
+    """Post-update native counters on a proved reset, constant-step BO clock; unknown stays so."""
+    from myrmidon.engines.mimic.cpmd_input import get_keyword
+    from myrmidon.engines.mimic.trajectory import ATOMIC_TIME_PS
+
+    read = Reading(None)
+    if log is None:
+        read.skip("native clock", "no clock log", "physical time is unavailable")
+        return read
+    ticks = clock(log)
+    read.unread.extend(ticks.unread)
+    if ticks.value is None:
+        return read
+    lines = [" ".join(line.upper().split()) for line in sections.get("CPMD", [])]
+    restarts = [line.split() for line in lines if line.startswith("RESTART")]
+    if ("MOLECULAR DYNAMICS BO" not in lines or lines.count("TIMESTEP") != 1
+            or len(restarts) > 1
+            or any({"ALL", "ACCUMULATORS"} & set(words) for words in restarts)):
+        read.skip("native clock", " | ".join(lines),
+                  "retained or unknown counter history has no established elapsed-time origin")
+        return read
+    try:
+        given = float(get_keyword(lines, "TIMESTEP"))
+        logged = ticks.value.step_ps / AU_TIME_PS
+        if (not math.isfinite(given) or given <= 0 or not math.isfinite(logged)
+                or not math.isclose(given, logged, rel_tol=1e-6)):
+            raise ValueError("native input and actual logged ionic timestep disagree")
+    except (TypeError, ValueError) as exc:
+        read.skip("native clock", str(exc), "constant ionic timestep is unconfirmed")
+        return read
+    read.value = {"times": [s * logged * ATOMIC_TIME_PS for s in steps],
+                  "origin": "segment_local_reset_counter"}
+    return read
+
+
 def frame_steps(trajectory: Path) -> Reading[list[int] | None]:
     """The GROMACS step of each frame of a .trr or .xtc, in order."""
     from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile

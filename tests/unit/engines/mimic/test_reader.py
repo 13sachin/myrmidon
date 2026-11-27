@@ -124,3 +124,19 @@ def test_a_coupled_stage_is_analysed_with_the_topology_its_run_inputs_record_nam
     read = analysis_topology(ws_ctx, run)
     assert (read.value and ws_ctx.workspace.relpath(read.value),
             [u.section for u in read.unread]) == (analysed, unread)
+
+
+@pytest.mark.parametrize("restart,available", [
+    ("", True), ("RESTART COORDINATES VELOCITIES WAVEFUNCTION", True),
+    ("RESTART ACCUMULATORS", False), ("RESTART ALL", False),
+])
+def test_native_clock_requires_a_proved_reset_counter(tmp_path, restart, available):
+    from myrmidon.engines.mimic.reader import native_frame_times
+
+    log = tmp_path / "cpmd.out"
+    log.write_text((EXCERPT / "cpmd.out").read_text())
+    found = native_frame_times({"CPMD": ["MOLECULAR DYNAMICS BO", "TIMESTEP", "10", restart]},
+                               [1, 11], log)
+    assert (found.value is not None, bool(found.unread)) == (available, not available)
+    assert ((found.value or {}).get("times") or []) == [10 * 2.418884326505e-5,
+                                                       110 * 2.418884326505e-5] * available

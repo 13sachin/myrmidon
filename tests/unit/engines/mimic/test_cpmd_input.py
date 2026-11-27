@@ -255,3 +255,17 @@ def test_exact_native_cell_preserves_dimensions_and_refuses_cosines(cell, valid)
     assert (result.value is not None, bool(result.unread)) == (valid, not valid)
     assert ((result.value or {}).get("cell_bohr") or []) == [
         20.512345, 20.512345 * 1.1, 20.512345 * .9] * valid
+
+
+@pytest.mark.parametrize("text,valid", [
+    ("&CPMD\nMIMIC\n&END\n", True),
+    ("&CPMD\nMIMIC\n&END\n&CPMD\n&END\n", False),
+    ("&MIMIC\n&CPMD\n&END\n", False),
+    ("&SYSTEM\nCELL\n1 1 1\n", False),
+    ("&END\n", False),
+])
+def test_native_state_sections_refuse_ambiguous_structure(text, valid):
+    from contextlib import nullcontext
+
+    with nullcontext() if valid else pytest.raises(ValueError):
+        assert parse_cpmd(text, unique=True)["CPMD"] == ["MIMIC"]

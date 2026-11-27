@@ -2,9 +2,9 @@
 written as the GEOMETRY file a later stage starts from, and the steps it shares with the frames
 of the GROMACS half (tests/fixtures/cpmd/acetone_coupled.*).
 
-TRAJECTORY holds every atom, QM and MM, each line ``step x y z vx vy vz`` in atomic units, at
-steps 1, 1 + N, 1 + 2N for a stride N; the GROMACS half numbers the same frames 0, N, 2N. GEOMETRY
-is one such frame without the step.
+TRAJECTORY holds every atom, QM and MM, each line ``step x y z vx vy vz`` in atomic units.
+Its counter labels the post-integration state. GEOMETRY is that frame without its step; a
+structure derives from those same rows through the native atom map, origin and units.
 """
 
 from __future__ import annotations
@@ -36,9 +36,10 @@ def native_atom_order(sections: dict, identity: dict):
         return result
     try:
         cpmd = [" ".join(line.upper().split()) for line in sections.get("CPMD", [])]
-        if "MOLECULAR DYNAMICS BO" not in cpmd or any(
+        if ("MOLECULAR DYNAMICS BO" not in cpmd
+                or any("PARRINELLO" in line and "RAHMAN" in line for line in cpmd) or any(
                 line.startswith(("TRAJECTORY", "CELL", "DUMMY"))
-                and line != "TRAJECTORY SAMPLE" for line in cpmd):
+                and line != "TRAJECTORY SAMPLE" for line in cpmd)):
             raise ValueError("native state needs complete fixed-cell BO output")
         if identity["integrator"] != "mimic" or identity["alchemical"] or any(
                 p != "Atom" for p in identity["particles"]):
@@ -83,19 +84,24 @@ def native_atom_order(sections: dict, identity: dict):
     return result
 
 
-def gromacs_step(cpmd_step: int) -> int:
-    """The step the GROMACS half numbers a CPMD step's frame with."""
-    return cpmd_step - 1
-
-
 def trajectory_steps(path: Path) -> list[int]:
     """The steps TRAJECTORY stores, in order."""
+    import math
+
     steps: list[int] = []
     with path.open() as fh:
         for line in fh:
-            first = line.split(None, 1)[0] if line.strip() else ""
-            if first.isdigit() and (not steps or steps[-1] != int(first)):
-                steps.append(int(first))
+            if not line.strip():
+                continue
+            cols = line.split()
+            if len(cols) != 7 or not cols[0].isdigit() or int(cols[0]) <= 0 or not all(
+                    math.isfinite(float(v)) for v in cols[1:]):
+                raise ValueError("native trajectory needs a positive step and six finite values")
+            step = int(cols[0])
+            if not steps or steps[-1] != step:
+                if steps and step <= steps[-1]:
+                    raise ValueError("native trajectory steps repeat or run backwards")
+                steps.append(step)
     return steps
 
 
@@ -119,108 +125,137 @@ def write_geometry(rows: list[list[float]], path: Path) -> None:
 
 
 def cut_snapshots(ctx, request):
-    """A coupled run's frames as matched pairs: GEOMETRY for CPMD and a .gro for GROMACS, cut at
-    a step both engines stored, so neither starts from the other's past."""
+    """One complete native physical state written as GEOMETRY and MM-ordered GRO."""
+    import hashlib
+    import json
+
     import MDAnalysis as mda
     import numpy as np
 
-    from myrmidon.analysis.snapshots import closest_to_target, evenly_spaced
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.observation import Observation, failed
-    from myrmidon.engines.inputs import resolve_in_ws
-    from myrmidon.engines.mimic.reader import frame_steps
-
-    if request.output != "structures":
-        return failed("SNAPSHOT_OUTPUT_UNSUPPORTED", "matched coupled snapshots write structures",
-                      "output: structures")
-    qm_path = resolve_in_ws(ctx, request.qm_trajectory)
-    temps, findings = {}, []
-    if request.target_temperature_k is not None:
-        if not request.energies:
-            return failed("SNAPSHOT_NO_TEMPERATURES", "temperature selection needs ENERGIES")
-        energy_reading = parse_energies(resolve_in_ws(ctx, request.energies).read_text())
-        temps = energy_reading.value
-        findings = energy_reading.findings(request.energies)
-    trr = resolve_in_ws(ctx, request.trajectory)
-    steps_read = frame_steps(trr)
-    findings += steps_read.findings(request.trajectory)
-    if steps_read.value is None:
-        return failed("SNAPSHOT_TRAJECTORY_UNREAD", "the MM frame steps are unread",
-                      findings=findings)
-    mm_steps = steps_read.value
-    common = [s for s in trajectory_steps(qm_path) if gromacs_step(s) in mm_steps]
-    if request.target_temperature_k is not None:
-        common = [s for s in common if s in temps]
-    if not common:
-        return failed("SNAPSHOT_NO_COMMON_STEP", "the requested sources hold no matched frames",
-                      findings=findings)
     from myrmidon.analysis.snapshots import (
-        frame_state,
+        closest_to_target,
+        evenly_spaced,
         nearest_time,
         output_directory,
         selection_record,
     )
-    from myrmidon.engines.mimic.reader import clock
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.observation import Observation, failed
+    from myrmidon.engines.inputs import resolve_in_ws
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.reader import native_frame_times
+    from myrmidon.engines.registry import adapter
 
-    times = None
+    if request.output != "structures":
+        return failed("SNAPSHOT_OUTPUT_UNSUPPORTED", "native snapshots write structures")
+    inputs = getattr(request, "inputs", {})
+    if not {"tpr", "cpmd_input"} <= inputs.keys():
+        return failed("SNAPSHOT_SOURCE_INCOMPLETE", "native extraction needs its TPR and input")
+    qm_path = resolve_in_ws(ctx, request.qm_trajectory)
+    tpr = resolve_in_ws(ctx, inputs["tpr"])
+    native_input = resolve_in_ws(ctx, inputs["cpmd_input"])
+    try:
+        sections = parse_cpmd(native_input.read_text(), unique=True)
+    except (OSError, ValueError) as exc:
+        # No data lost: source-section ambiguity refuses rather than asserting fixed state.
+        return failed("SNAPSHOT_SOURCE_INCOMPLETE", str(exc))
+    identity = adapter("gromacs").compiled_atom_identity(ctx, tpr)
+    findings = identity.findings(inputs["tpr"])
+    if identity.value is None:
+        return failed("SNAPSHOT_MAPPING_UNAVAILABLE", "compiled atom identity is unread",
+                      findings=findings)
+    mapped = native_atom_order(sections, identity.value)
+    findings += mapped.findings(inputs["cpmd_input"])
+    if mapped.value is None:
+        return failed("SNAPSHOT_MAPPING_UNAVAILABLE", "native mapping or fixed cell is unread",
+                      findings=findings)
+    try:
+        steps = trajectory_steps(qm_path)
+    except (OSError, ValueError) as exc:
+        # No data lost: an incomplete native trajectory refuses with its concrete cause.
+        return failed("SNAPSHOT_GEOMETRY_UNREAD", str(exc), findings=findings)
+    if not steps:
+        return failed("SNAPSHOT_GEOMETRY_UNREAD", "the native trajectory holds no frames",
+                      findings=findings)
+    temps = {}
+    candidates = list(range(len(steps)))
+    if request.target_temperature_k is not None:
+        if not request.energies:
+            return failed("SNAPSHOT_NO_TEMPERATURES", "temperature selection needs ENERGIES")
+        reading = parse_energies(resolve_in_ws(ctx, request.energies).read_text())
+        temps = reading.value
+        findings += reading.findings(request.energies)
+        candidates = [i for i, step in enumerate(steps) if step in temps]
+        if not candidates:
+            return failed("SNAPSHOT_NO_COMMON_STEP", "no native frame has a readable temperature",
+                          findings=findings)
     clock_file = getattr(request, "clock_file", None)
-    if clock_file:
-        ticks = clock(resolve_in_ws(ctx, clock_file))
-        findings += ticks.findings(clock_file)
-        if ticks.value is not None:
-            times = [gromacs_step(s) * ticks.value.step_ps for s in common]
+    timing = native_frame_times(sections, steps,
+        resolve_in_ws(ctx, clock_file) if clock_file else None)
+    findings += timing.findings(clock_file or inputs["cpmd_input"])
+    times = timing.value["times"] if timing.value else []
     requested_time = getattr(request, "time_ps", None)
     if requested_time is not None:
         try:
-            picks = [nearest_time(times or [], requested_time)]
+            picks = [nearest_time(times, requested_time)]
         except ValueError as exc:
-            # No data lost: selection refuses with the missing or out-of-range time evidence.
+            # No data lost: unavailable or out-of-range clocks refuse with their evidence.
             return failed("SNAPSHOT_TIME_UNAVAILABLE", str(exc), findings=findings)
     elif request.target_temperature_k is not None:
-        picks = [closest_to_target([temps[s] for s in common], request.target_temperature_k)]
-    elif request.frames:
-        picks = list(request.frames)
+        picks = [candidates[closest_to_target([temps[steps[i]] for i in candidates],
+                                              request.target_temperature_k)]]
     else:
-        picks = evenly_spaced(len(common), request.n_frames)
-    past = [i for i in picks if not 0 <= i < len(common)]
+        picks = list(request.frames) or evenly_spaced(len(steps), request.n_frames)
+    past = [i for i in picks if not 0 <= i < len(steps)]
     if past:
-        return failed("SNAPSHOT_FRAMES_OUT_OF_RANGE", f"frame index out of range {past}",
-                      f"set frames within 0..{len(common) - 1}", n_total=len(common),
+        return failed("SNAPSHOT_FRAMES_OUT_OF_RANGE", f"native frame index out of range {past}",
                       findings=findings)
-    stage = output_directory(ctx, request)
-    root = ctx.workspace.root
-    u = mda.Universe(str(resolve_in_ws(ctx, request.structure)), str(trr))
+    u = mda.Universe(str(tpr))
+    count = len(u.atoms)
+    if count != identity.value["natoms"]:
+        return failed("SNAPSHOT_MAPPING_UNAVAILABLE", "TPR readers disagree on atom count")
+    u.load_new(np.zeros((1, count, 3), dtype=np.float32))
     prepared = []
     for pick in picks:
-        step = common[pick]
-        try:
-            rows = frame_rows(qm_path, step)
-        except ValueError as exc:
-            # No data lost: incomplete geometry refuses rather than writing a partial state.
-            return failed("SNAPSHOT_GEOMETRY_UNREAD", str(exc), findings=findings)
-        if len(rows) != len(u.atoms) or not np.isfinite(rows).all():
-            return failed("SNAPSHOT_GEOMETRY_UNREAD", "QM and MM frame atom rows disagree",
+        rows = np.asarray(frame_rows(qm_path, steps[pick]))
+        if rows.shape != (count, 6) or not np.isfinite(rows).all():
+            return failed("SNAPSHOT_GEOMETRY_UNREAD", "native frame has incomplete atom state",
                           findings=findings)
-        prepared.append((pick, step, rows))
+        prepared.append((pick, rows))
+    mapping = mapped.value
+    order = np.asarray(mapping["native_to_mm"]) - 1
+    stage = output_directory(ctx, request)
     frames, artifacts = [], []
-    for pick, step, rows in prepared:
-        geometry = stage / f"{request.prefix}_{step}.GEOMETRY"
-        write_geometry(rows, geometry)
-        gro = stage / f"{request.prefix}_{step}.gro"
-        native_index = mm_steps.index(gromacs_step(step))
-        ts = u.trajectory[native_index]
+    for pick, rows in prepared:
+        step = steps[pick]
+        geometry, gro = (stage / f"{request.prefix}_{step}.{suffix}"
+                         for suffix in ("GEOMETRY", "gro"))
+        write_geometry(rows.tolist(), geometry)
+        positions, velocities = np.empty((count, 3)), np.empty((count, 3))
+        positions[order] = (rows[:, :3] + mapping["shift_bohr"]) * BOHR_NM * 10
+        velocities[order] = rows[:, 3:] * BOHR_NM * 10 / ATOMIC_TIME_PS
+        u.atoms.positions = positions
+        u.trajectory.ts.velocities = velocities
+        u.dimensions = [*(np.asarray(mapping["box_nm"]) * 10), 90, 90, 90]
         u.atoms.write(str(gro))
+        state = {"coordinates": "available", "velocities": "available",
+                 "electronic_state": "not_included"}
         frames.append({**selection_record(request, pick, times[pick] if times else None),
-                       "native_index": native_index, "step": step,
-                       "mm_step": gromacs_step(step), "temperature_k": temps.get(step),
-                       "state": {"geometry": {"coordinates": "available",
-                                              "velocities": "available", "box": "not_included"},
-                                 "structure": frame_state(ts), "electronic_state": "not_included"},
-                       "precision": "GRO coordinate precision; GEOMETRY twelve decimal places",
-                       "geometry": ctx.workspace.relpath(geometry),
-                       "structure": ctx.workspace.relpath(gro)})
-        artifacts += [ArtifactRef.from_path(geometry, "geometry", root=root),
-                      ArtifactRef.from_path(gro, "structure", root=root)]
+            "time_origin": timing.value["origin"] if timing.value else "unavailable",
+            "native_index": pick, "step": step, "temperature_k": temps.get(step),
+            "state": {"geometry": {**state, "box": "not_included"},
+                      "structure": {**state, "box": "available"},
+                      "electronic_state": "not_included"},
+            "mapping": {"sha256": hashlib.sha256(
+                            json.dumps(mapping, sort_keys=True).encode()).hexdigest(),
+                        "input": inputs["cpmd_input"], "tpr": inputs["tpr"],
+                        "tpr_sha256": identity.value["sha256"],
+                        "coordinates": "native_plus_half_mm_minus_qm_cell", "bohr_nm": BOHR_NM,
+                        "atomic_time_ps": ATOMIC_TIME_PS},
+            "precision": "GRO positions 0.001 nm, velocities 0.0001 nm/ps; native 12 decimals",
+            "geometry": ctx.workspace.relpath(geometry), "structure": ctx.workspace.relpath(gro)})
+        artifacts += [ArtifactRef.from_path(geometry, "geometry", root=ctx.workspace.root),
+                      ArtifactRef.from_path(gro, "structure", root=ctx.workspace.root)]
     u.trajectory.close()
     return Observation(ok=True, frames=frames, artifacts=artifacts, findings=findings,
-                       summary=f"{len(frames)} matched snapshot(s) of {len(common)} stored frames")
+                       summary=f"{len(frames)} snapshot(s) from {len(steps)} stored native states")

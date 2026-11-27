@@ -18,21 +18,27 @@ _SECTION_RE = re.compile(r"^\s*&(\w+)", re.IGNORECASE)
 _END_RE = re.compile(r"^\s*&END", re.IGNORECASE)
 
 
-def parse_cpmd(text: str) -> dict[str, list[str]]:
-    """Split a CPMD input into {SECTION: [lines]} (section names uppercased)."""
+def parse_cpmd(text: str, *, unique: bool = False) -> dict[str, list[str]]:
+    """Split native sections; unique mode refuses ambiguous sections for state derivation."""
     sections: dict[str, list[str]] = {}
     current: str | None = None
     for line in text.splitlines():
         if _END_RE.match(line):
+            if unique and current is None:
+                raise ValueError("source has an unmatched section end")
             current = None
             continue
         m = _SECTION_RE.match(line)
+        if unique and m and (current is not None or m.group(1).upper() in sections):
+            raise ValueError(f"source has a repeated or nested section: {m.group(1)}")
         if m and current is None:
             current = m.group(1).upper()
             sections.setdefault(current, [])
             continue
         if current is not None:
             sections[current].append(line.rstrip())
+    if unique and current is not None:
+        raise ValueError(f"source has an unclosed section: {current}")
     return sections
 
 
@@ -274,8 +280,8 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, ex
         nums = all_nums[:3]
         if len(nums) < 3 or not all(math.isfinite(v) for v in nums):
             raise ValueError("invalid cell dimensions")
-    except ValueError:
-        reading.skip("&SYSTEM/CELL", cell_line, "expected three finite cell dimensions",
+    except ValueError as exc:
+        reading.skip("&SYSTEM/CELL", cell_line, str(exc),
                      file=source)
         return reading
     if not coords or coord_read.unread:
