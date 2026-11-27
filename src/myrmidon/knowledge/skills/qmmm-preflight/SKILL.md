@@ -35,7 +35,12 @@ Into `decisions_yours`, quoted:
   atoms within a distance of another) — or for a region they cannot express, `qm_region`'s
   own `selections`, naming this system's own residues and atoms;
 - whether a selection that cuts a covalent bond is acceptable, and its boundary treatment
-  (`add-bound` marks a boundary atom; the harness places no link atom);
+  (`qm_region.boundaries` names original core/cap atoms with `{of, residue, name}`;
+  each cap is added once by `add-bound`, and the harness places no link atom). State physical
+  charge and multiplicity explicitly. Supported C–C cuts require every core-to-outside bond
+  to be declared, ordinary core and monovalent carbon cap potentials, and verified source
+  connectivity. Preparation reports MM charge remaining in each affected residue; it does
+  not redistribute that charge or round it into the QM charge;
 - the QM method when the question names one, and the ceiling.
 
 Into `decisions_proposed`, with the source: the charge `mandate_write` read from the

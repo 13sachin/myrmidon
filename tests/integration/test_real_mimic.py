@@ -31,14 +31,11 @@ KILL_MIN, STORE, EXTEND_PS = 3, 10, 0.01
 # step; the st26_fm_gcc build carries the propin broadcast fix. Set to 1 on unpatched builds.
 CPMD_RANKS = int(os.environ.get("MYRMIDON_TEST_CPMD_RANKS", "4"))
 
-pytestmark = [
-    pytest.mark.mimic,
-    pytest.mark.timeout(3600),
-    pytest.mark.skipif(
-        not all(ENGINES[e].available for e in ("gromacs", "cpmd", "mimicpy")),
-        reason="real CPMD + GROMACS + mimicpy not all available",
-    ),
-]
+pytestmark = [pytest.mark.mimic, pytest.mark.timeout(3600)]
+requires_mimic = pytest.mark.skipif(
+    not all(ENGINES[e].available for e in ("gromacs", "cpmd", "mimicpy")),
+    reason="real CPMD + GROMACS + mimicpy not all available",
+)
 
 
 @pytest.fixture
@@ -77,6 +74,7 @@ def wait_job(ctx, job_id, timeout=2400):
     raise AssertionError(f"{job_id} did not finish within {timeout}s")
 
 
+@requires_mimic
 def test_acetone_qmmm_chain(ctx, approve_mandate):
     call(ctx, "study_create", name="acetone-qmmm", description="real MiMiC integration")
     ws = ctx.workspace
@@ -183,6 +181,7 @@ def _stopped_and_continued(ctx):
         2, True, True, 2, [])
 
 
+@requires_mimic
 def test_acetone_reference_over_frames(ctx, approve_mandate):
     """Reference forces over a classical run's frames, with no QM region selected by hand:
     the mandate's charge is the topology's, stage_prepare partitions the region from the
@@ -232,6 +231,7 @@ AWKWARD = Path(__file__).parent.parent / "fixtures" / "awkward_system" / "1kli_e
 COUPLED = Path(__file__).parent.parent / "fixtures" / "mimic_stage" / "coupled_excerpt"
 
 
+@requires_mimic
 def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_mandate):
     """The engines' conformance: two chains, insertion codes beside the plain number they
     follow (184A, 184), an ion and a ligand, through every tool from inputs to analysis with
@@ -345,6 +345,7 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     assert {p: sha256_file(p) for p in held} == held
 
 
+@requires_mimic
 def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
     """A supplied mode and unchanged local PP, under ordinary approval and receipts."""
     import hashlib
@@ -424,4 +425,284 @@ def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
         "submitted_hashes": submitted_hashes, "factors": {"QM": 0.99, "MM": 0.98},
         "companion_consumption": "source-backed inference: unique approved local reference, "
             "library absence, unchanged receipt bytes, PP INFO and successful execution",
+    }, indent=2))
+
+
+def _covalent_pins(config):
+    """Check externally supplied inputs and complete PP bytes before and after the proof."""
+    import hashlib
+
+    potentials = config["pseudopotentials"].values()
+    assert {pin["scheme"] for pin in potentials} >= {"KLEINMAN", "GOEDECKER"}
+    for pin in potentials:
+        assert pin["lmax"] in {"S", "P"} and pin["element"]
+    pins = [*config["inputs"].values(), *potentials]
+    for pin in pins:
+        path = Path(pin["path"])
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == pin["sha256"], str(path)
+
+
+def _compiled_mm_dump(text):
+    """Expand gmx dump molecule blocks; keep interaction parameters and multiplicities.
+
+    Do not depend on -sys: some supported GROMACS versions wire that option to -param.
+    Connectivity has its own list even when its dummy parameter points at another type.
+    """
+    import re
+    from collections import Counter
+
+    assert not re.search(r"bIntermolecularInteractions\s*=\s*true", text)
+    blocks = re.findall(r"molblock \(\d+\):\s+moltype\s*=\s*(\d+)[^\n]*\n"
+                        r"\s*#molecules\s*=\s*(\d+)", text)
+    parts = re.split(r"^   moltype \((\d+)\):\s*$", text, flags=re.M)
+    molecules = {}
+    for offset in range(1, len(parts), 2):
+        body = parts[offset + 1]
+        charges = {int(i): (float(q), float(qb)) for i, q, qb in re.findall(
+            r"atom\[\s*(\d+)\]=\{type=.*?\bq=\s*([^,]+),.*?\bqB=\s*([^,]+),", body)}
+        assert sorted(charges) == list(range(len(charges))) and charges
+        section, interactions = "", []
+        for line in body.splitlines():
+            title = re.match(r"^      (\S[^:]*):$", line)
+            if title:
+                section = title[1]
+            row = re.match(r"^\s*\d+ type=\d+ \([^)]+\)\s+((?:\d+\s+)+)(.*)$", line)
+            if re.match(r"^\s*\d+ type=", line):
+                assert row, line
+            if row:
+                atoms = tuple(map(int, row[1].split()))
+                assert atoms and max(atoms) < len(charges)
+                interactions.append((section, atoms, " ".join(row[2].split())))
+        molecules[int(parts[offset])] = (charges, interactions)
+    charges, interactions, base = {}, Counter(), 1
+    for molecule, count in blocks:
+        local, terms = molecules[int(molecule)]
+        for _ in range(int(count)):
+            charges.update({base + atom: q for atom, q in local.items()})
+            interactions.update((kind, tuple(base + atom for atom in atoms), params)
+                                for kind, atoms, params in terms)
+            base += len(local)
+    total = re.search(r"#atoms\s*=\s*(\d+)", text)
+    assert total and len(charges) == int(total[1]) and interactions
+    return charges, interactions
+
+
+def _covalent_mm_proof(ctx, prepared, inputs, expected):
+    """Same MDP/topology/coordinates → classical baseline and coupled compiled readback."""
+    import re
+    from collections import Counter
+
+    from myrmidon.engines.gromacs.common import run_gmx
+
+    ws = ctx.workspace
+    directory = ws.stage("compiled-proof")
+    mdp = ws.resolve(prepared.files["mdp"]).read_text()
+    mdp = re.sub(r"(?im)^\s*integrator\s*=.*$", "integrator = md", mdp)
+    mdp = re.sub(r"(?im)^\s*qmmm-grps\s*=.*\n?", "", mdp)
+    (directory / "baseline.mdp").write_text(mdp)
+    baseline = directory / "baseline.tpr"
+    result = run_gmx(ctx, ["grompp", "-f", str(directory / "baseline.mdp"),
+                          "-c", str(inputs["structure"]), "-p", str(inputs["topology"]),
+                          "-o", str(baseline), "-po", str(directory / "baseline-out.mdp")],
+                     directory)
+    (directory / "grompp.log").write_text(result.stdout + result.stderr)
+    assert result.returncode == 0, result.stderr
+    dumps = []
+    for name, tpr in [("baseline", baseline), ("coupled", ws.resolve(prepared.files["tpr"]))]:
+        result = run_gmx(ctx, ["dump", "-s", str(tpr), "-param"], directory)
+        assert result.returncode == 0, result.stderr
+        (directory / f"{name}.dump").write_text(result.stdout)
+        dumps.append(_compiled_mm_dump(result.stdout))
+    (original, before), (coupled, after) = dumps
+    qm = set(expected["core_ids"] + expected["cap_ids"])
+    assert original.keys() == coupled.keys() and qm <= original.keys()
+    for atom, charges in original.items():
+        assert coupled[atom] == pytest.approx((0, 0) if atom in qm else charges, abs=1e-7)
+    assert sum(coupled[i][0] for i in expected["excluded_ids"]) == pytest.approx(
+        expected["leftover_charge"], abs=1e-6)
+    mixed = lambda terms: Counter({term: n for term, n in terms.items()  # noqa: E731
+                                  if 0 < len(set(term[1]) & qm) < len(set(term[1]))})
+    assert mixed(before) and mixed(before) == mixed(after)
+    for key in ("mixed_angle", "mixed_dihedral", "qm_angle", "qm_dihedral"):
+        atoms = tuple(expected[key])
+        old = Counter({term: n for term, n in before.items() if term[1] == atoms})
+        new = Counter({term: n for term, n in after.items() if term[1] == atoms})
+        assert old, key
+        assert new == (old if key.startswith("mixed") else Counter()), key
+    cut = set(expected["cut_bond"])
+    assert any(set(term[1]) == cut and term[0] == "Bond" for term in before)
+    assert any(set(term[1]) == cut and term[0] == "Connect Bonds" for term in after)
+    assert not any(set(term[1]) == cut and term[0] != "Connect Bonds" for term in after)
+
+
+def _covalent_overlap_proof(text, species, config):
+    """Join global MM IDs to ordered native species through CPMD's actual OVERLAPS map."""
+    import re
+
+    expected = config["expected"]
+    native_species = [name for name, _, count in species for _ in range(int(count))]
+    start = re.search(r"^\s*OVERLAPS\s*\n\s*(\d+)\s*\n", text, re.M)
+    assert start and int(start[1]) == expected["qm_atoms"]
+    rows = [list(map(int, line.split())) for line in
+            text[start.end():].splitlines()[:int(start[1])]]
+    assert all(len(row) == 4 and row[0] == 2 and row[2] == 1 for row in rows)
+    assert sorted(row[3] for row in rows) == list(range(1, len(native_species) + 1))
+    assert sorted(row[1] for row in rows) == sorted(expected["core_ids"] + expected["cap_ids"])
+    assigned = {row[1]: native_species[row[3] - 1] for row in rows}
+    assert assigned == {int(atom): name for atom, name in expected["atom_potentials"].items()}
+    cap = expected["boundary_potential"]
+    assert config["pseudopotentials"][cap]["scheme"] == "GOEDECKER"
+    assert all(assigned[atom] == cap for atom in expected["cap_ids"])
+    assert all(assigned[atom] != cap for atom in expected["core_ids"])
+
+
+
+def _covalent_native_proof(native, config):
+    """Read species/counts from native input and valences independently from pinned PP bytes."""
+    import json
+    import re
+    from collections import Counter
+
+    expected = config["expected"]
+    text = native.read_text()
+    species = re.findall(r"^\s*\*(\S+)[^\n]*\n\s*LMAX\s*=\s*(\w+)[^\n]*\n"
+                         r"\s*(\d+)\s*$", text, re.M)
+    _covalent_overlap_proof(text, species, config)
+    counts = Counter()
+    valence = 0
+    for name, lmax, count in species:
+        counts[name] += int(count)
+        pp = Path(config["pseudopotentials"][name]["path"]).read_text()
+        atom = pp.split("&ATOM", 1)[1].split("&END", 1)[0]
+        match = re.search(r"\bZV\s*=\s*([\d.]+)", atom)
+        assert match, name
+        valence += int(count) * float(match[1])
+        assert lmax == config["pseudopotentials"][name]["lmax"]
+    assert dict(counts) == expected["species_counts"]
+    assert sum(counts.values()) == expected["qm_atoms"]
+    assert valence == expected["valence_sum"]
+    assert valence - expected["charge"] == expected["electrons"]
+    assert re.search(r"^\s*CHARGE\s*\n\s*" + str(expected["charge"]) + r"\s*$", text, re.M)
+    assert "OPTIMIZE WAVEFUNCTION" in text and "MOLECULAR DYNAMICS" not in text
+    assert not re.search(r"^\s*LSD\s*$", text, re.M)
+    record = json.loads(native.with_name(native.name + ".myrmidon.json").read_text())
+    assert record["electrons"] == expected["electrons"]
+    assert record["charge"] == expected["charge"]
+    assert record["multiplicity"] == expected["multiplicity"]
+    assert {s["name"]: s["count"] for s in record["pseudopotentials"]} == dict(counts)
+    for species in record["pseudopotentials"]:
+        pin, actual = config["pseudopotentials"][species["name"]], species["metadata"]
+        assert actual and actual["sha256"] == pin["sha256"]
+        assert Path(actual["path"]).resolve() == Path(pin["path"]).resolve()
+
+
+def _covalent_stdout_proof(text, config):
+    """Use engine stdout, independent of the product's diagnostics and prepared metadata."""
+    import re
+
+    expected = config["expected"]
+    for label, key in [("NUMBER OF ELECTRONS", "electrons"), ("CHARGE", "charge"),
+                       ("NUMBER OF STATES", "states")]:
+        match = re.search(rf"^\s*{label}:\s*([+-]?[\d.]+)", text, re.M)
+        assert match and float(match[1]) == expected[key], label
+    for pin in config["pseudopotentials"].values():
+        pp = Path(pin["path"]).read_text()
+        info = pp.split("&INFO", 1)[1].split("&END", 1)[0]
+        fingerprint = [line[:66].strip() for line in info.splitlines() if line.strip()]
+        assert fingerprint and all(line in text for line in fingerprint)
+        if pin["scheme"]:
+            assert re.search(r"^\s*\*\s+" + re.escape(pin["element"]) + r"\s+[^\n]*\b"
+                             + re.escape(pin["scheme"]) + r"\b", text, re.M)
+    facts = _covalent_optimization(text)
+    assert facts["criterion"] <= 1e-6
+    return facts
+
+
+def _covalent_optimization(text):
+    """Read terminal optimization facts without filtering out malformed numeric values."""
+    import math
+    import re
+
+    header = re.search(r"^\s*NFI\s+GEMAX\s+CNORM\s+ETOT\s+DETOT\s+TCPU\s*$", text, re.M)
+    assert header and "FINAL RESULTS" in text[header.end():]
+    table = text[header.end():].split("FINAL RESULTS", 1)[0]
+    rows = [line.split() for line in table.splitlines() if re.match(r"^\s*\d+\s", line)]
+    assert rows and all(len(row) == 6 for row in rows)
+    # Read every numeric row before testing the final one: never skip NaN, overflow
+    # stars or a malformed terminal row and accidentally accept an earlier result.
+    numbers = [[float(value) for value in row] for row in rows]
+    assert all(math.isfinite(value) for row in numbers for value in row)
+    criterion = re.search(r"CONVERGENCE CRITERIA FOR WAVEFUNCTION OPTIMIZATION:\s*(\S+)", text)
+    assert criterion and math.isfinite(float(criterion[1]))
+    assert 0 <= numbers[-1][1] <= float(criterion[1]) and float(criterion[1]) > 0
+    totals = [line for line in text.splitlines() if re.search(r"\bTOTAL ENERGY\s*=", line)]
+    assert totals
+    terminal = re.search(r"\bTOTAL ENERGY\s*=\s*(\S+)\s+A\.U\.\s*$", totals[-1])
+    assert terminal and math.isfinite(float(terminal[1]))
+    assert "PROGRAM CPMD ENDED" in text
+    assert not re.search(r"^\s*NFI\s+TEMPP\b", text, re.M)
+    return {"scf_iterations": int(numbers[-1][0]), "gemax": numbers[-1][1],
+            "criterion": float(criterion[1]), "energy_au": float(terminal[1])}
+
+
+
+def test_covalent_boundary_single_point(ctx, approve_mandate):
+    """Opt-in externally pinned chemistry → compiled charge/bond oracle → converged cap PP."""
+    import json
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.engines.gromacs.index import ndx_groups
+    from myrmidon.execution.jobs import existing_jobstore
+
+    location = os.environ.get("MYRMIDON_TEST_COVALENT_CONFIG")
+    if not location:
+        pytest.skip("set MYRMIDON_TEST_COVALENT_CONFIG to a pinned runtime fixture")
+    config = json.loads(Path(location).read_text())
+    assert all(ENGINES[e].available for e in ("gromacs", "cpmd", "mimicpy")), ENGINES
+    _covalent_pins(config)
+    expected, resources = config["expected"], config["planned_resources"]
+    assert expected["multiplicity"] == 1 and expected["states"] * 2 == expected["electrons"]
+    call(ctx, "study_create", name="covalent-boundary", description="real single-point proof")
+    ws = ctx.workspace
+    inputs = {}
+    for role, suffix in [("structure", ".gro"), ("topology", ".top")]:
+        inputs[role] = ws.stage("inputs") / (role + suffix)
+        shutil.copyfile(config["inputs"][role]["path"], inputs[role])
+    approve_mandate(ctx, "Verify a covalent QM boundary with one converged single point",
+        resources["reservation_core_h"],
+        stages=[{"name": "proof", "kind": "single_point", "regime": "qmmm", "steps": 300,
+                 "qm_region": {"components": config["core"],
+                    "boundaries": [config["boundary_atoms"]], "charge": expected["charge"],
+                    "multiplicity": expected["multiplicity"]}}],
+        hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
+                     "coupling": {"scheme": "mimic"}},
+        **{role: ws.relpath(path) for role, path in inputs.items()})
+    prepared = call(ctx, "stage_prepare", stage="proof", overrides={
+        "&CPMD/CONVERGENCE ORBITALS": "1.0E-6", "&CPMD/MAXSTEP": "300",
+        "&CPMD/MAXITER": "300"})
+    native = ws.resolve(prepared.files["cpmd_input"])
+    groups = dict(ndx_groups(native.with_name("index.ndx").read_text()))
+    assert sorted(groups["QMatoms"]) == sorted(expected["core_ids"] + expected["cap_ids"])
+    assert not set(groups["QMatoms"]) & set(expected["excluded_ids"])
+    _covalent_native_proof(native, config)
+    _covalent_mm_proof(ctx, prepared, inputs, expected)
+    _covalent_pins(config)
+    job = call(ctx, "stage_run", stage="proof",
+               cores=resources["cpmd_ranks"] + resources["gromacs_ranks"],
+               walltime_min=resources["walltime_min"])
+    done = wait_job(ctx, job.job_id)
+    assert done.state == "COMPLETED" and done.ok, f"{done.summary}\n{done.log_tail or ''}"
+    record = existing_jobstore(ws).get(job.job_id)
+    run = Path(record.spec.cwd)
+    _covalent_native_proof(run / record.spec.argv[1], config)
+    convergence = _covalent_stdout_proof((run / "cpmd.out").read_text(errors="replace"), config)
+    _covalent_pins(config)
+    (ws.root / "covalent-evidence.json").write_text(json.dumps({
+        "job_id": job.job_id, "run_directory": str(run), "convergence": convergence,
+        "verified": expected, "source_inputs": config["inputs"],
+        "pseudopotentials": config["pseudopotentials"],
+        "dependency_check": "external PP bytes checked before preparation, launch and after run",
+        "output_sha256": sha256_file(run / "cpmd.out"),
+        "submitted_input_sha256": sha256_file(run / record.spec.argv[1]),
+        "compiled_tpr_sha256": sha256_file(ws.resolve(prepared.files["tpr"])),
     }, indent=2))

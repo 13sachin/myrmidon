@@ -82,14 +82,14 @@ def _parse_env0(payload: bytes) -> dict[str, str]:
     return env
 
 
-def capture_env(script: Path, timeout: int = 120) -> dict[str, str]:
-    """Source ``script`` in a child login bash and return what it *contributed*: the
-    variables it set or changed relative to the login environment, not the whole thing.
-
-    Raises RuntimeError when the script cannot be sourced (exit 97 from the wrapper), bash
-    is unavailable, or a sentinel is missing (a login profile that swallowed the output)."""
+def _capture(script: Path, timeout: int, cwd: Path | None = None) -> bytes:
+    """Capture the login baseline and sourced environment without modifying this process."""
+    command = _CAPTURE if cwd is None else 'set -e\ncd "$2"\n' + _CAPTURE
+    argv = ["bash", "-lc", command, "bash", str(script)]
+    if cwd is not None:
+        argv.append(str(cwd))
     proc = subprocess.run(
-        ["bash", "-lc", _CAPTURE, "bash", str(script)],
+        argv,
         capture_output=True, timeout=timeout, env=os.environ.copy(),
     )
     if proc.returncode == 97:
@@ -101,9 +101,30 @@ def capture_env(script: Path, timeout: int = 120) -> dict[str, str]:
     if _SENTINEL not in proc.stdout or _SENTINEL_AFTER not in proc.stdout:
         raise RuntimeError("no environment captured — the login shell produced no `env -0` "
                            "output (check the shell profile)")
-    base_bytes, after_bytes = proc.stdout.rsplit(_SENTINEL, 1)[1].split(_SENTINEL_AFTER, 1)
+    return proc.stdout
+
+
+def capture_env(script: Path, timeout: int = 120) -> dict[str, str]:
+    """Return variables contributed by the script relative to its login environment."""
+    payload = _capture(script, timeout)
+    base_bytes, after_bytes = payload.rsplit(_SENTINEL, 1)[1].split(_SENTINEL_AFTER, 1)
     base, after = _parse_env0(base_bytes), _parse_env0(after_bytes)
     return {k: v for k, v in after.items() if base.get(k) != v}
+
+
+def capture_env_values(script: Path, names: tuple[str, ...], cwd: Path,
+                       timeout: int = 60) -> dict[str, str | None]:
+    """Read final named variables after sourcing, preserving explicit unsets as None.
+
+    The returned subset is evidence for a launch, not an environment update. Unlike a
+    contribution diff it cannot resurrect an inherited value that the script removes.
+    """
+    try:
+        payload = _capture(script.expanduser().resolve(), timeout, cwd)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"environment capture exceeded {timeout} seconds") from exc
+    after = _parse_env0(payload.rsplit(_SENTINEL_AFTER, 1)[1])
+    return {name: after.get(name) for name in names}
 
 
 def apply_env_script(script: Path | str | None) -> EnvScriptStatus:

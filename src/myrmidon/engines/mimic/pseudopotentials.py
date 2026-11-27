@@ -111,7 +111,8 @@ def pseudopotential_metadata(name: str, run_dir: Path | None = None, *,
         if not xc or not float(xc[0]).is_integer():
             raise ValueError("unread XC generation code")
         kind = " ".join(fields["TYPE"].upper().split())
-        if kind not in {"NORMCONSERVING NUMERIC", "NORMCONSERVING GOEDECKER"}:
+        if kind not in {"NORMCONSERVING NUMERIC", "NORMCONSERVING NUMERICAL MT",
+                        "NORMCONSERVING GOEDECKER"}:
             raise ValueError(f"unsupported pseudopotential type {kind}")
         reading.value = {"name": name, "path": str(path.resolve()),
             "sha256": sha256(content).hexdigest(), "atomic_number": int(z),
@@ -210,3 +211,15 @@ def pp_requirements(reading: Reading[SpeciesCounts]) -> list[Precondition]:
         needs=["pp_info"],
         suggestion="supply the exact supported potential files and prepare the region again; "
                    "electron counts are not inferred from element names")]
+
+
+def missing_pp_findings(reading: Reading[SpeciesCounts]) -> list[Precondition]:
+    """Preserve missing-species diagnostics from the exact lookup already performed."""
+    return [Precondition(
+        id="QM_ELEMENT_NOT_COVERED",
+        message=f"The QM species {u.first_row} has no potential file at {u.file}; "
+                "CPMD would stop with ECPFILE NOT FOUND after the job starts",
+        suggestion="supply the exact method potential in the selected library and prepare again",
+        details={"species": u.first_row, "searched": u.file})
+        for u in reading.unread if u.section == "pseudopotential"
+        and u.reason == "file absent from selected library and run directory"]

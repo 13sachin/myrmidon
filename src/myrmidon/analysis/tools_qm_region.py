@@ -9,7 +9,8 @@ from myrmidon.engines.registry import qm_partitioner
 
 @tool(
     "qm_region",
-    report_params=('coords', 'selections', 'padding_nm', 'template'),
+    report_params=('coords', 'components', 'boundaries', 'charge', 'multiplicity',
+                   'selections', 'padding_nm', 'template'),
     description="Select the QM region; writes the system's CPMD input, the QM index group and "
     "the selection file, and says the charge, multiplicity and electrons the selection leaves "
     "and the elements guessed for atom types the topology gives no atomic number for.",

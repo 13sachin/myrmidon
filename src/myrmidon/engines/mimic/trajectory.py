@@ -51,24 +51,15 @@ def native_atom_order(sections: dict, identity: dict):
         if len(identity["types"]) != count or len(identity["particles"]) != count:
             raise ValueError("compiled atom identity is incomplete")
         mimic = [line.strip() for line in sections.get("MIMIC", []) if line.strip()]
-        for key in ("OVERLAPS", "PATHS", "BOX"):
-            if sum(line.upper() == key for line in mimic) != 1:
-                raise ValueError(f"source needs one unambiguous {key}")
-        if get_keyword(mimic, "PATHS") != "1":
-            raise ValueError("only one MM client has a native mapping")
-        start = next(i for i, line in enumerate(mimic) if line.upper() == "OVERLAPS")
-        n_qm = int(mimic[start + 1])
-        rows = [list(map(int, row.split())) for row in mimic[start + 2:start + 2 + n_qm]]
-        if n_qm != geometry.value["n_atoms"] or len(rows) != n_qm or any(
-                len(row) != 4 or row[0] != 2 or row[2] != 1 for row in rows):
-            raise ValueError("native QM atoms and one-client overlaps disagree")
-        if start + 2 + n_qm < len(mimic) and mimic[start + 2 + n_qm][0].isdigit():
-            raise ValueError("unaccounted overlap rows")
-        targets = [row[3] for row in rows]
-        qm = [row[1] for row in sorted(rows, key=lambda row: row[3])]
-        if sorted(targets) != list(range(1, n_qm + 1)) or len(set(qm)) != n_qm or any(
-                not 1 <= i <= count for i in qm):
-            raise ValueError("overlaps are not a one-to-one QM identity")
+        from myrmidon.engines.mimic.atom_mapping import qm_atom_order
+
+        if sum(line.upper() == "BOX" for line in mimic) != 1:
+            raise ValueError("source needs one unambiguous BOX")
+        mapped = qm_atom_order(sections, geometry.value["n_atoms"], count)
+        if mapped.unread:
+            result.unread.extend(mapped.unread)
+            return result
+        qm = mapped.value
         remaining = set(range(1, count + 1)) - set(qm)
         order = qm + sorted(remaining, key=lambda i: (identity["types"][i - 1], i))
         box = [float(x) for x in get_keyword(mimic, "BOX").split()]

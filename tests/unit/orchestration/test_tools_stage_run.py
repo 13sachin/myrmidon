@@ -202,7 +202,12 @@ def test_a_coupled_stage_compiles_on_the_coordinates_its_region_was_selected_on(
     for named in ({}, {"structure": left}):
         refused = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first", **named})
         assert refused.error.code == "QM_REGION_ON_OTHER_COORDINATES"
-    selected = _select_on(ws_ctx, left)
+    from myrmidon.engines.mimic.partition_prepare import region_settings
+
+    held = read_mandate(ws_ctx.workspace)
+    table = ws_ctx.workspace.root / "current_pp_info.dat"
+    table.write_text(region_settings(held, held.method.stages[1]).pp_table)
+    selected = _select_on(ws_ctx, left, pp_info=ws_ctx.workspace.relpath(table))
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert prepared.ok, prepared.summary
     held = read_mandate(ws_ctx.workspace)

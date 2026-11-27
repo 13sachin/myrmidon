@@ -1,0 +1,117 @@
+"""Sanitized original-atom fragment graph and recorded PP header chemistry."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from myrmidon.core.mandate import QMBoundary
+from myrmidon.core.manifest import Component, Manifest, ResidueLabel, TemplateAtom
+from myrmidon.engines.mimic.boundary import boundary_assignment, validate_boundary
+from myrmidon.engines.partner import TopologyGraph
+from myrmidon.engines.qm import PartitionRequest, QMSelection, ResolvedBoundary
+
+POTENTIALS = {**{f"{e}.pp_name": f"{e}_MT_BLYP.psp" for e in "CHNO"},
+              "C.pp_bound_name": "C_CAP_BLYP_KOMIN"}
+
+
+@pytest.fixture
+def covalent_region():
+    # Original residue charges and connectivity; component identities are generic.
+    fragment = [("N", -.4157), ("H", .2719), ("CA", -.0249), ("HA", .0843),
+                ("CB", .2117), ("HB1", .0352), ("HB2", .0352), ("OG", -.6546),
+                ("HG", .4275), ("C", .5973), ("O", -.5679)]
+    ligand = [("C1", -.2619), ("C2", -.082), ("C3", -.116), ("C4", -.058),
+              ("C5", -.116), ("C6", -.082), ("C7", .5234), ("N1", -.4691),
+              ("N2", -.4532), ("H1", .149), ("H2", .170), ("H3", .170),
+              ("H4", .170), ("H5", .149), ("H6", .3267), ("H7", .3267),
+              ("H8", .3267), ("H9", .3267)]
+    templates = {key: [TemplateAtom(name=n, charge=q, element=n[0], resname=key, resnr=1)
+                       for n, q in rows] for key, rows in (("FRG", fragment), ("LIG", ligand))}
+    manifest = Manifest(n_atoms=29, templates=templates, components=[
+        Component(id="FRG#1", molecule="FRG", kind="protein", index=1, start=1,
+                  atoms_per_copy=11, residues=[ResidueLabel(offset=0, resname="FRG", number=1)]),
+        Component(id="LIG#1", molecule="LIG", kind="ligand", index=1, start=12,
+                  atoms_per_copy=18, residues=[ResidueLabel(offset=0, resname="LIG", number=2)])])
+    edges = {(1, 2), (1, 3), (3, 4), (3, 5), (3, 10), (5, 6), (5, 7), (5, 8), (8, 9),
+             (10, 11), (12, 13), (12, 17), (12, 18), (13, 14), (13, 21), (14, 15),
+             (14, 22), (15, 16), (15, 23), (16, 17), (16, 24), (17, 25), (18, 19),
+             (18, 20), (19, 26), (19, 27), (20, 28), (20, 29)}
+    graph = TopologyGraph(tuple(n for n, _ in fragment + ligand),
+                          tuple(q for _, q in fragment + ligand), frozenset(edges), "source")
+    pair = QMBoundary(core={"of": "FRG#1", "name": "CB"}, cap={"of": "FRG#1", "name": "CA"})
+    core = (*range(5, 10), *range(12, 30))
+    request = PartitionRequest("top", "gro", .4, boundaries=[pair], charge=1, multiplicity=1,
+        resolution=QMSelection(atoms=core, boundaries=(ResolvedBoundary(5, 3),), manifest=manifest))
+    return request, graph
+
+
+def test_covalent_core_cap_and_leftover_charge(covalent_region):
+    from myrmidon.engines.mimic.pseudopotentials import pseudopotential_species
+
+    request, graph = covalent_region
+    state = validate_boundary(request, graph, POTENTIALS)
+    assert state.core == (*range(5, 10), *range(12, 30))
+    assert state.leftovers[0].atoms == (1, 2, 4, 10, 11)
+    assert state.leftovers[0].charge == pytest.approx(-.0301)
+    assert state.leftovers[1].charge == 0
+    order = [5, *range(12, 19), 6, 7, 9, *range(21, 30), 19, 20, 8, 3]
+    sections = {"MIMIC": ["PATHS", "1", "run", "OVERLAPS", "24",
+                 *(f"2 {atom} 1 {i}" for i, atom in enumerate(order, 1))], "ATOMS": []}
+    for name, count in (("C_MT_BLYP.psp", 8), ("H_MT_BLYP.psp", 12), ("N_MT_BLYP.psp", 2),
+                        ("O_MT_BLYP.psp", 1), ("C_CAP_BLYP_KOMIN", 1)):
+        sections["ATOMS"].extend([f"*{name}", "LMAX=P", str(count), *(["0 0 0"] * count)])
+    library = Path(__file__).parents[3] / "fixtures/mimic_topology/pp_headers"
+    counts = pseudopotential_species(sections, library=library, environ={})
+    assert not counts.unread
+    selected = sorted(order)
+    result = boundary_assignment(request, state, sections, counts.value, selected)
+    assert not result.unread
+    assert counts.value["valence_sum"] - request.charge == 60
+    assignments = {a["atom"]: a for a in result.value["atom_pseudopotentials"]}
+    assert assignments[5]["potential"] == "C_MT_BLYP.psp"
+    assert assignments[3]["potential"] == "C_CAP_BLYP_KOMIN"
+    # Same total species counts cannot hide a cap/core swap.
+    sections["MIMIC"][-24], sections["MIMIC"][-1] = "2 3 1 1", "2 5 1 24"
+    assert boundary_assignment(request, state, sections, counts.value, selected).unread
+
+
+@pytest.mark.parametrize("pairs,core,charge,spin,message", [
+    ((ResolvedBoundary(5, 3), ResolvedBoundary(5, 3)), tuple(range(5, 10)), 1, 1, "distinct"),
+    ((ResolvedBoundary(5, 4),), tuple(range(5, 10)), 1, 1, "bonded"),
+    ((ResolvedBoundary(5, 6),), (5, 7, 8, 9), 1, 1, "carbon"),
+    ((ResolvedBoundary(5, 3),), (5, 6, 7, 8), 1, 1, "all core"),
+    ((ResolvedBoundary(5, 3),), tuple(range(3, 10)), 1, 1, "outside"),
+    ((ResolvedBoundary(5, 3),), tuple(range(5, 10)), None, 1, "explicit"),
+    ((ResolvedBoundary(5, 3),), tuple(range(5, 10)), 1, None, "explicit"),
+])
+def test_boundary_refuses_unverified_membership_and_chemistry(
+        covalent_region, pairs, core, charge, spin, message):
+    request, graph = covalent_region
+    request = replace(request, resolution=replace(request.resolution, boundaries=pairs,
+        atoms=(*core, *range(12, 30))), boundaries=request.boundaries * len(pairs),
+        charge=charge, multiplicity=spin)
+    with pytest.raises(ValueError, match=message):
+        validate_boundary(request, graph, POTENTIALS)
+
+
+@pytest.mark.parametrize("copy_index", [1, 2])
+def test_population_boundary_remainder_names_only_the_affected_copy(covalent_region, copy_index):
+    request, graph = covalent_region
+    manifest = request.resolution.manifest.model_copy(deep=True)
+    manifest.components[0].copies = 2
+    manifest.components[1].start = 23
+    manifest.n_atoms = 40
+    fragment = {(a, b) for a, b in graph.edges if b <= 11}
+    repeated = fragment | {(a + 11, b + 11) for a, b in graph.edges}
+    graph = replace(graph, names=(*graph.names[:11], *graph.names),
+                    charges=(*graph.charges[:11], *graph.charges), edges=frozenset(repeated))
+    offset = (copy_index - 1) * 11
+    resolution = replace(request.resolution, manifest=manifest,
+        atoms=(*(i + offset for i in range(5, 10)), *range(23, 41)),
+        boundaries=(ResolvedBoundary(5 + offset, 3 + offset),))
+    state = validate_boundary(replace(request, resolution=resolution), graph, POTENTIALS)
+    assert len(state.leftovers) == 2
+    assert state.leftovers[0].label == f"FRG#{copy_index} FRG"
+    assert state.leftovers[0].atoms == tuple(i + offset for i in (1, 2, 4, 10, 11))
+    assert state.leftovers[0].charge == pytest.approx(-.0301)

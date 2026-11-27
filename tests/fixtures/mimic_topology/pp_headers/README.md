@@ -20,3 +20,10 @@ and metadata do not establish a method cutoff or physical validation.
 | `N_MT_BLYP.psp` | `1490c3e47c7a8281ade3002e305684cae0a6bf7009118b502bf00ae3285992ca` | `fe06ceedd82980cad1ae346d53357609a92e4c4a2ee2dc01bf993056781b16c7` |
 | `O_MT_BLYP` | `8b84374e9ffc481f12b5b2ed2ae1834e49da84ced316d7d8f8c887c0a028b992` | `58af561d5c30f3813d83a087a16cd9516c0d8ef82da920dada61a36a649fbd6c` |
 | `O_MT_BLYP.psp` | `19daaa38a42236576316a4fd883e4597c0f569f2aac36d57f4bedcc77c842f85` | `424dc8aa4764e5ee2c101eaee78c183b6d17188c68219defae8c90f42afe9c7e` |
+
+The bare `O_MT_BLYP` excerpt retains the installed header label
+`TYPE = NORMCONSERVING NUMERICAL MT` verbatim. CPMD's `recpnew_utils.mod.F90`
+reads the ATOM fields and selects the numerical potential reader from the POTENTIAL
+section (the installed complete file starts that section with grid size 146).
+The supported header label preserves this file's Z=8 and ZV=6 metadata; it does not
+establish projector channels or a method recommendation.

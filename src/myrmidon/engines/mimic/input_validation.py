@@ -15,13 +15,15 @@ from myrmidon.engines.mimic.cpmd_input import (
 from myrmidon.engines.mimic.launch import (
     GEOMETRY_NAME,
 )
+from myrmidon.engines.mimic.pp_runtime import PPLookup, launch_lookup
 from myrmidon.engines.mimic.system import pp_findings
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import for_engine
 
 
 def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: str | None,
-                     geometry_from: str | None) -> tuple[list[Finding], list[str]]:
+                     geometry_from: str | None, *, pp_lookup: PPLookup | None = None
+                     ) -> tuple[list[Finding], list[str]]:
     """What stops a coupled run before it is booked, and what is worth saying of it."""
     warnings: list[Finding] = []
     checked = ["input_files", "cpmd_engine", "cpmd_sections", "charge_multiplicity", "qm_cell"]
@@ -50,7 +52,13 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
     sections = parse_cpmd(inp.read_text())
     warnings.extend(cpmd_findings(sections, for_engine(ctx.engines, "cpmd"),
                                   restart_from, source=cpmd_input))
-    uncovered, ran = pp_findings(sections, inp.parent)
+    lookup = Reading(pp_lookup) if pp_lookup is not None else launch_lookup(ctx, inp.parent)
+    warnings.extend(lookup.findings(str(inp)))
+    library = lookup.value.library
+    if library is not None and not library.is_absolute():
+        library = inp.parent / library
+    environment = {"CPMD_PP_LIBRARY_PATH": str(library)} if library is not None else {}
+    uncovered, ran = pp_findings(sections, inp.parent, environment)
     if ran:
         checked.append("pseudopotentials")
         warnings.extend(uncovered)

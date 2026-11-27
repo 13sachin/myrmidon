@@ -44,7 +44,13 @@ from pydantic import (
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import PreparedForm, Reference
-from myrmidon.core.manifest import Manifest, ResolvedSelection, SelectionDefinition, read_manifest
+from myrmidon.core.manifest import (
+    Manifest,
+    NamedAtom,
+    ResolvedSelection,
+    SelectionDefinition,
+    read_manifest,
+)
 from myrmidon.core.observable import (
     Align,
     AtomFilter,
@@ -224,6 +230,13 @@ Regime = Literal["mm", "qmmm", "qm"]
 Ensemble = Literal["NVE", "NVT", "NPT"]
 
 
+class QMBoundary(_Strict):
+    """An original MM atom capped across its explicit bond to a QM core atom."""
+
+    core: NamedAtom
+    cap: NamedAtom
+
+
 class QMRegion(_Strict):
     """The atoms a stage treats quantum mechanically — components, groups or selections
     (a schema 2 file's ``subsystems``) — with the region's chemistry."""
@@ -236,6 +249,7 @@ class QMRegion(_Strict):
     #: unset, what the region's electrons decide, as the QM selection read them
     multiplicity: int | None = Field(default=None, ge=1)
     padding_nm: float | None = None
+    boundaries: list[QMBoundary] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 class Ramp(_Strict):

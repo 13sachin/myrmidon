@@ -18,8 +18,8 @@ from myrmidon.engines.mimic import (
     partition,
     partition_record,
     preparation,
-    qm_region,
     reader,
+    region_chemistry,
     run_reader,
     run_validation,
     simulated,
@@ -111,22 +111,25 @@ def _stage_text(request: StageRender) -> StageText:
     bound = _boundary_atoms(system_input)
     region = partition_record.region_facts(system_input)
     pp = pseudopotential_species(sections, system_input.parent,
-                                        library=region.value.get("pseudopotential_library"))
+                                library=region.value.get("pseudopotential_library"), environ={})
     valence, nuclear = pp.value["valence_sum"], pp.value["atomic_number_sum"]
     electrons = valence - charge if valence is not None and charge is not None else None
     total = nuclear - charge if nuclear is not None and charge is not None else None
     findings = bound.findings(str(system_input.with_name(
         system_input.name + ".myrmidon.json"))) + region.findings(str(system_input)) \
         + pp.findings(str(system_input)) + pp_requirements(pp) \
-        + qm_region.region_findings(electrons, multiplicity)
+        + region_chemistry.region_findings(electrons, multiplicity)
     text = cpmd_input.render_cpmd(sections)
     held = {" ".join(k.upper().split()) for k in request.values}
     return StageText(text, findings=findings, sidecar={
         "charge": charge, "multiplicity": multiplicity, "electrons": electrons,
         "electrons_all": total, "cut_bonds": region.value.get("cut_bonds"),
         "pseudopotentials": pp.value["species"],
-        "pseudopotential_library": region.value.get("pseudopotential_library") or (
-            str(system.pp_library().resolve()) if system.pp_library() else None),
+        "pseudopotential_library": region.value.get("pseudopotential_library"),
+        **{k: region.value[k] for k in ("boundaries", "core_atoms", "mm_residue_remainders",
+            "atom_pseudopotentials", "connectivity_sha256", "potential_table",
+                                        "boundary_source_sha256")
+           if k in region.value},
         "system_input": system_input.name,
         "system_keys": sorted(k for k in cpmd_input.cpmd_values(text)
                               if " ".join(k.upper().split()) not in held)})
@@ -246,5 +249,5 @@ ADAPTER = EngineAdapter(
     prepare_findings=preparation.prepare_findings,
     prepare_native=native.prepare_native,
     input_findings=_input_findings,
-    checks=(*cpmd_input.CHECKS, *qm_region.CHECKS),
+    checks=(*cpmd_input.CHECKS, *region_chemistry.CHECKS),
 )

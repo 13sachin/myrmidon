@@ -20,6 +20,7 @@ from myrmidon.engines.mimic.launch import (
 )
 from myrmidon.engines.mimic.native import native_bundle, native_key
 from myrmidon.engines.mimic.pace import _continuing
+from myrmidon.engines.mimic.pp_runtime import checked_launch, retain_dependencies
 from myrmidon.engines.partner import PartnerCommandRequest, PartnerEngine
 from myrmidon.engines.registry import StageJob, adapter
 from myrmidon.execution.backend import CoupledCmd, JobSpec
@@ -38,7 +39,8 @@ def _reads_geometry(run_input: Path, run_dir: Path) -> Path:
 def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request) -> StageJob:
     """A coupled stage as a job: CPMD and GROMACS started together in a directory of their own,
     never reused, since CPMD's output names are fixed and a second run would erase the first."""
-    from myrmidon.engines.mimic.batch import is_scan, scan_job
+    from myrmidon.engines.mimic.batch import is_scan
+    from myrmidon.engines.mimic.batch_job import scan_job
 
     if getattr(stage, "native", None) is not None:
         from myrmidon.engines.file_origin import copy_native, sidecar_path
@@ -74,6 +76,7 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         return scan_job(ctx, stage, inputs, layout, request)
     root = ctx.workspace.root
     run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
+    checked_launch(ctx, inputs["cpmd_input"], run_dir)
     run_input, aligned = align_mimic_paths(inputs["cpmd_input"], run_dir)
     if request.continue_run:
         run_input = _continuing(run_input, run_dir, ctx, request, stage)
@@ -88,9 +91,14 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         geometry = inputs.get("geometry") or coupled_geometry(
             ctx, None, ctx.workspace.relpath(inputs["restart"]) if "restart" in inputs else None)
         staged.append(stage_geometry(geometry, run_dir))
+    checked = checked_launch(ctx, run_input, run_dir)
+    if run_input.parent != run_dir:
+        run_input = rewrite_for_run(run_input, run_dir / run_input.name, run_input.read_text())
+    provenance = retain_dependencies(run_input, checked)
     threads = {"OMP_NUM_THREADS": str(layout.cpus_per_task)}
     spec = JobSpec(
-        argv=[ctx.engines["cpmd"].path, str(run_input)], cwd=run_dir, stdout="cpmd.out",
+        argv=[ctx.engines["cpmd"].path, str(run_input), str(checked.lookup.library)],
+        cwd=run_dir, stdout="cpmd.out",
         stderr="cpmd.err", mpi_ranks=layout.ntasks, env=threads,
         # what the node reads: the run input as aligned into the run directory, the tpr, and
         # the restart and geometry staged beside them
@@ -98,8 +106,10 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         resources=request.resources(),
         coupled=[partner_command(ctx, inputs["tpr"], stage.name, layout.partner_ntasks)])
     return StageJob(
-        spec=spec, kind="mimic", label=f"stage:{stage.name}", meta={"deffnm": stage.name},
-        artifacts=[ArtifactRef.from_path(run_input, "cpmd_input", root=root)],
+        spec=spec, kind="mimic", label=f"stage:{stage.name}",
+        meta={"deffnm": stage.name, "pseudopotential_library": str(checked.lookup.library)},
+        artifacts=[ArtifactRef.from_path(run_input, "cpmd_input", root=root),
+                   ArtifactRef.from_path(provenance, "provenance", root=root)],
         summary=f"CPMD x{layout.ntasks} + GROMACS x{layout.partner_ntasks} in "
         f"{ctx.workspace.relpath(run_dir)}" + (f". {aligned}" if aligned else ""))
 

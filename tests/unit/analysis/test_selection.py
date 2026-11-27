@@ -276,3 +276,17 @@ def test_manifest_fallback_uses_shared_roots_before_kind_collapse(
     monkeypatch.setattr(facts, "system_manifest", lambda ctx, files: seen.append(files))
     assert mandate_manifest(ws_ctx, mandate) is None
     assert seen == [{"topology": ws.resolve(expected)}]
+
+
+def test_boundary_endpoints_are_pinned_with_other_mandate_references():
+    from myrmidon.analysis.selection import references
+    from myrmidon.core.mandate import Mandate
+    from myrmidon.core.manifest import SelectionDefinition
+
+    mandate = Mandate(question="q", method={"stages": [{"name": "qm", "kind": "single_point",
+        "regime": "qmmm", "qm_region": {"components": ["solute"], "boundaries": [{
+            "core": {"of": "protein", "residue": "A:42", "name": "CB"},
+            "cap": {"of": "protein", "residue": "A:42", "name": "CA"}}]}}]})
+    assert references(mandate) == ["solute",
+        SelectionDefinition(of="protein", residues=["A:42"], names=["CB"]),
+        SelectionDefinition(of="protein", residues=["A:42"], names=["CA"])]

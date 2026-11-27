@@ -463,6 +463,8 @@ def references(mandate) -> list[str | int | SelectionDefinition]:
     targets and QM components, its deliverables' sides, and its named selections."""
     out = [r.target for s in mandate.method.stages for r in s.restraints]
     out += [c for s in mandate.method.stages if s.qm_region for c in s.qm_region.components]
+    out += [endpoint.selection() for s in mandate.method.stages if s.qm_region
+            for pair in s.qm_region.boundaries for endpoint in (pair.core, pair.cap)]
     out += [n for d in mandate.deliverables
             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n]
     out += list(mandate.system.selections)

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from myrmidon.core.manifest import Context
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.gromacs.collect import collect_partner, partner_prefix
 from myrmidon.engines.gromacs.common import gmx_bin
@@ -13,12 +14,32 @@ from myrmidon.engines.partner import (
     PartnerCommandRequest,
     PartnerEngine,
     PartnerFacts,
+    TopologyGraph,
 )
 from myrmidon.engines.reading import Reading
 
 
 class GromacsPartner:
     """The executable arguments and evidence owned by the MM engine."""
+
+    def topology_graph(self, ctx: ToolContext, topology: Path, structure: Path,
+                       context: Context) -> Reading[TopologyGraph | None]:
+        from myrmidon.engines.gromacs.topology_graph import topology_graph
+
+        return topology_graph(ctx, topology, structure, context)
+
+    def index_atoms(self, path: Path, group: str) -> Reading[tuple[int, ...]]:
+        from myrmidon.engines.gromacs.index import ndx_groups
+
+        result: Reading[tuple[int, ...]] = Reading(())
+        try:
+            groups = [atoms for name, atoms in ndx_groups(path.read_text()) if name == group]
+            if len(groups) != 1 or not groups[0] or len(set(groups[0])) != len(groups[0]):
+                raise ValueError("expected one nonempty QM group with unique atom IDs")
+            result.value = tuple(groups[0])
+        except (OSError, ValueError) as exc:
+            result.skip("QM index group", group, str(exc), file=str(path))
+        return result
 
     def command(self, ctx: ToolContext, request: PartnerCommandRequest) -> PartnerCommand:
         return PartnerCommand(

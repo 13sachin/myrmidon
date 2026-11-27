@@ -49,8 +49,11 @@ def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
 def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path, pp_headers):
     """A stage rendered from a partition (its CPMD input, the record the partition wrote
     beside it, as qm_region writes them) states the region's cut bonds."""
-    from myrmidon.engines.mimic.qm_region import region_chemistry
+    from myrmidon.engines.mimic.region_chemistry import region_chemistry
 
+    for header in pp_headers.iterdir():
+        if header.name != "README.md":
+            shutil.copyfile(header, tmp_path / header.name)
     source = tmp_path / "qm.inp"
     source.write_text("&CPMD\n&END\n&SYSTEM\n CHARGE\n 0\n&END\n"
                       "&ATOMS\n*C_MT_BLYP.psp\n LMAX=P\n 1\n 0.0 0.0 0.0\n&END\n")
@@ -64,6 +67,9 @@ def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_pa
 
 @pytest.mark.parametrize("text", ["{", "[]"])
 def test_unread_boundary_metadata_keeps_independent_pp_count_evidence(tmp_path, text, pp_headers):
+    for header in pp_headers.iterdir():
+        if header.name != "README.md":
+            shutil.copyfile(header, tmp_path / header.name)
     source = tmp_path / "qm.inp"
     source.write_text("&CPMD\n&END\n&SYSTEM\n CHARGE\n 0\n&END\n"
                       "&ATOMS\n*C_MT_BLYP.psp\n LMAX=P\n 1\n 0.0 0.0 0.0\n&END\n")
@@ -106,6 +112,9 @@ def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
     from myrmidon.engines.registry import StageRender
 
     prepqm = Path(__file__).parents[3] / "fixtures" / "mimicpy"
+    for header in pp_headers.iterdir():
+        if header.name != "README.md":
+            shutil.copyfile(header, tmp_path / header.name)
     inp = tmp_path / "input.inp"
     inp.write_text((prepqm / "prepqm_acetone.inp").read_text())
     inp.with_name(inp.name + ".myrmidon.json").write_text(json.dumps({"boundary_atoms": boundary}))
@@ -187,6 +196,9 @@ def test_a_coupled_logs_series_are_stated_with_their_units():
 
 
 def test_capped_species_parity_uses_actual_valence(tmp_path, pp_headers):
+    for header in pp_headers.iterdir():
+        if header.name != "README.md":
+            shutil.copyfile(header, tmp_path / header.name)
     source = tmp_path / "qm.inp"
     source.write_text("&CPMD\n&END\n&SYSTEM\n CHARGE\n 1\n&END\n"
                       "&ATOMS\n*C_MT_BLYP\n LMAX=P\n 2\n 0 0 0\n 1 0 0\n"

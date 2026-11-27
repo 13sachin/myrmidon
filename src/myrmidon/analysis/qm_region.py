@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.mandate import Decision, Mandate, Stage, read_mandate
+from myrmidon.core.mandate import Decision, Mandate, QMBoundary, Stage, read_mandate
 from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, precheck
@@ -16,6 +16,7 @@ from myrmidon.engines.qm import (
     PartitionRequest,
     QMSelection,
     RegionQuestions,
+    ResolvedBoundary,
     SelectionEvidence,
 )
 from myrmidon.engines.registry import qm_partitioner
@@ -26,6 +27,9 @@ class QMRegionParams(BaseModel):
         "components, groups, named selections or inline definitions: "
         "{of: protein, residues: ['A:42A'], atoms: sidechain}; residue labels use the "
         "deposit's numbering. Each adds exactly its resolved atoms before raw selections"))
+    boundaries: list[QMBoundary] = Field(default_factory=list)
+    charge: int | None = None
+    multiplicity: int | None = Field(default=None, ge=1)
     topology: str = Field(description="GROMACS topology (.top)")
     coords: str = Field(description="coordinate file (.gro)")
     selections: list[str] = Field(default_factory=list, description=(
@@ -48,6 +52,9 @@ class QMRegionParams(BaseModel):
     def _names_atoms(self) -> QMRegionParams:
         if not (self.selections or self.components):
             raise ValueError("name the region's atoms: selections, components or both")
+        if self.boundaries and self.selections:
+            raise ValueError("explicit boundaries require semantic core components "
+                             "without raw commands")
         return self
 
     def request(self, resolution: QMSelection) -> PartitionRequest:
@@ -56,11 +63,13 @@ class QMRegionParams(BaseModel):
             padding_nm=self.padding_nm, components=self.components,
             selections=[*resolution.commands, *self.selections], resolution=resolution,
             template=self.template, pp_info=self.pp_info, atomtypes_map=self.atomtypes_map,
+            boundaries=self.boundaries, charge=self.charge, multiplicity=self.multiplicity,
             qm_group=self.qm_group, stage=self.stage)
 
 
 def region_selections(ctx: ToolContext, topology: str, coords: str,
-                      names: list[str | SelectionDefinition]
+                      names: list[str | SelectionDefinition],
+                      boundaries: list[QMBoundary] = ()
                       ) -> QMSelection:
     """(the selection commands the named atoms come to, why a name does not resolve, what
     each name resolved to): the atoms the mandate pinned for each name, else the ones the
@@ -105,12 +114,30 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
     # each atom once: prepqm takes an atom added twice into the region twice
     spans = (union(manifest, found_all, "+".join(selection_key(n) for n in names)).spans
              if found_all else [])
-    return QMSelection(engine.atom_selections(spans), unresolved, resolved)
+    pairs = []
+    for boundary in boundaries:
+        endpoints = []
+        for endpoint in (boundary.core, boundary.cap):
+            name = endpoint.selection()
+            found = (mandate_selection(ctx, mandate, name, manifest) if mandate is not None
+                     else resolve(manifest, name, ws=ctx.workspace))
+            if isinstance(found, SelectionFinding) or sum(b - a + 1 for a, b in found.spans) != 1:
+                unresolved.append(f"{endpoint.words()}: boundary endpoint must resolve to one atom")
+                continue
+            endpoints.append(found.spans[0][0])
+            resolved[selection_key(name)] = SelectionEvidence(
+                found.digest, found.manifest, list(found.findings))
+        if len(endpoints) == 2:
+            pairs.append(ResolvedBoundary(*endpoints))
+    atoms = tuple(i for a, b in spans for i in range(a, b + 1))
+    return QMSelection(engine.atom_selections(spans), unresolved, resolved,
+                       atoms, tuple(pairs), manifest)
 
 
 def partition_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     engine = qm_partitioner()
-    selection = region_selections(ctx, params.topology, params.coords, params.components)
+    selection = region_selections(ctx, params.topology, params.coords, params.components,
+                                  params.boundaries)
     if selection.unresolved:
         return failed("QM_COMPONENT_UNRESOLVED",
                       f"cannot select {'; '.join(selection.unresolved)}",
@@ -131,12 +158,14 @@ def preparation_request(ctx: ToolContext, mandate: Mandate, stage: Stage,
     engine = qm_partitioner()
     if not structure or not topology or stage.qm_region is None or engine is None:
         return PartitionPreparation(mandate, stage, structure, topology, QMSelection())
-    selection = region_selections(ctx, topology, structure, stage.qm_region.components)
+    selection = region_selections(ctx, topology, structure, stage.qm_region.components,
+                                  stage.qm_region.boundaries)
     previous = {}
     for event in ctx.workspace.ledger.events():
         if event.tool == engine.tool and event.ok and event.kind == "call":
             previous[event.event_id] = region_selections(
-                ctx, topology, structure, event.params.get("components") or [])
+                ctx, topology, structure, event.params.get("components") or [],
+                [QMBoundary.model_validate(b) for b in event.params.get("boundaries", [])])
     return PartitionPreparation(mandate, stage, structure, topology, selection, previous)
 
 

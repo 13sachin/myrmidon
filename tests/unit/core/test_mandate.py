@@ -243,3 +243,16 @@ def test_missing_native_pin_changes_approval_identity(ws_ctx):
     ws_ctx.workspace.resolve(pin.path).unlink()
     assert compute_digest(ws_ctx.workspace, mandate) != digest
     assert pinned_changes(ws_ctx.workspace, mandate)
+
+
+def test_empty_boundary_schema_preserves_legacy_body_and_explicit_pairs_roundtrip():
+    from myrmidon.core.mandate import QMRegion
+
+    region = QMRegion(components=["solute"], charge=0)
+    assert "boundaries" not in region.model_dump(mode="json")
+    pair = {"core": {"of": "fragment", "name": "CB"},
+            "cap": {"of": "fragment", "name": "CA"}}
+    specified = QMRegion(components=["solute"], boundaries=[pair])
+    assert specified.model_dump(mode="json")["boundaries"] == [
+        {key: {**value, "residue": ""} for key, value in pair.items()}]
+    assert specified.charge is None and specified.multiplicity is None

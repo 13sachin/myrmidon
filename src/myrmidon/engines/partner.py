@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from myrmidon.core.manifest import Context
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.reading import Reading
@@ -67,8 +68,23 @@ class PartnerFacts:
     integrator: str | None
 
 
+@dataclass(frozen=True)
+class TopologyGraph:
+    """Global atom identities and complete supported covalent edges from source topology."""
+
+    names: tuple[str, ...]
+    charges: tuple[float, ...]
+    edges: frozenset[tuple[int, int]]
+    source_sha256: str
+
+
 class PartnerEngine(Protocol):
     """Launch, collection and compiled-input reading for a coupled partner."""
+
+    def topology_graph(self, ctx: ToolContext, topology: Path, structure: Path,
+                       context: Context) -> Reading[TopologyGraph | None]: ...
+
+    def index_atoms(self, path: Path, group: str) -> Reading[tuple[int, ...]]: ...
 
     def command(self, ctx: ToolContext, request: PartnerCommandRequest) -> PartnerCommand: ...
 

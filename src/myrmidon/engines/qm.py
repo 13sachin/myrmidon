@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from typing import Protocol, TypedDict
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.mandate import Decision, Mandate, Stage
-from myrmidon.core.manifest import SelectionDefinition
+from myrmidon.core.mandate import Decision, Mandate, QMBoundary, Stage
+from myrmidon.core.manifest import Manifest, SelectionDefinition
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
@@ -22,10 +22,19 @@ class SelectionEvidence:
 
 
 @dataclass(frozen=True)
+class ResolvedBoundary:
+    core: int
+    cap: int
+
+
+@dataclass(frozen=True)
 class QMSelection:
     commands: list[str] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)
     evidence: dict[str, SelectionEvidence] = field(default_factory=dict)
+    atoms: tuple[int, ...] = ()
+    boundaries: tuple[ResolvedBoundary, ...] = ()
+    manifest: Manifest | None = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,9 @@ class PartitionRequest:
     template: str | None = None
     pp_info: str | None = None
     atomtypes_map: dict[str, str] = field(default_factory=dict)
+    boundaries: list[QMBoundary] = field(default_factory=list)
+    charge: int | None = None
+    multiplicity: int | None = None
     qm_group: str = "QMatoms"
     stage: str = "qmmm"
 
@@ -56,12 +68,16 @@ class PartitionPreparation:
 
 
 class PartitionParameters(TypedDict, total=False):
+    selections: list[str]
     topology: str
     coords: str
     components: list[str | SelectionDefinition]
     stage: str
     padding_nm: float
     pp_info: str
+    boundaries: list[QMBoundary]
+    charge: int | None
+    multiplicity: int | None
 
 
 @dataclass(frozen=True)

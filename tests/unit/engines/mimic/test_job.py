@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from tests.unit.engines.mimic.test_native import _native_stage
+from tests.unit.engines.mimic.test_pp_runtime import record_potentials
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 
@@ -27,7 +28,8 @@ def test_the_input_as_written_is_left_as_it_was(tmp_path):
     assert "GEOFILE" not in source.read_text()
 
 
-def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp_path):
+def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(
+        ws_ctx, tmp_path, pp_headers):
     from types import SimpleNamespace as NS
 
     from myrmidon.engines.mimic.job import build_job
@@ -39,11 +41,18 @@ def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_
     (where / "run.inp").write_text((FIXTURES / "mimic_stages" / "nve_test_run_real.inp")
                                    .read_text())
     (where / "mimic.tpr").write_text("run input\n")
+    prepared = record_potentials(ws_ctx, where / "run.inp")
     job = build_job(ws_ctx, NS(kind="dynamics", name="nve"),
                     {"cpmd_input": where / "run.inp", "tpr": where / "mimic.tpr"},
                     Layout(ntasks=1, partner_ntasks=1),
                     NS(resources=Resources, continue_run=False, snapshot=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
+    assert job.spec.argv[2] == str(pp_headers.resolve())
+    assert job.meta["pseudopotential_library"] == str(pp_headers.resolve())
+    import json
+
+    written = json.loads(Path(job.spec.argv[1] + ".myrmidon.json").read_text())
+    assert written["pseudopotentials"] == prepared["pseudopotentials"]
 
 
 def test_native_job_bundle_receipt(ws_ctx):

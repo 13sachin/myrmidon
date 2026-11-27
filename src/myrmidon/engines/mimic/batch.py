@@ -20,7 +20,6 @@ from pathlib import Path
 
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
-from myrmidon.knowledge.methods import spin_multiplicity
 
 PREPARED_FILENAME = "prepared.json"
 #: what a scan's collection says of each frame, beside the frames' directories
@@ -48,6 +47,7 @@ def prepare(p: dict) -> list[dict]:
     import MDAnalysis as mda
 
     from myrmidon.engines.mimic.cpmd_input import apply_method, parse_cpmd, render_cpmd, set_spin
+    from myrmidon.engines.mimic.pp_runtime import frame_dependencies
     from myrmidon.engines.mimic.qm_region import prepqm_argv
     from myrmidon.engines.mimic.view import MimicView
 
@@ -69,6 +69,8 @@ def prepare(p: dict) -> list[dict]:
     for frame in p["frames"]:
         work = run_dir / point_name(frame)
         work.mkdir(parents=True, exist_ok=True)
+        for stale in (RUN_INPUT, RUN_TPR, "cpmd.inp", "index.ndx"):
+            (work / stale).unlink(missing_ok=True)
         coords = work / "frame.gro"
         try:
             if u is None:
@@ -91,6 +93,8 @@ def prepare(p: dict) -> list[dict]:
         if ok:
             sections = apply_method(parse_cpmd((work / "cpmd.inp").read_text()), method)
             sections = set_spin(sections, p["charge"], p["multiplicity"])
+            ok = frame_dependencies(sections, work, p, log)
+        if ok:
             (work / RUN_INPUT).write_text(render_cpmd(sections))
             grompp = [p["gmx"], "grompp", "-f", p["mdp"], "-c", coords, "-p", view.source,
                       "-n", work / "index.ndx", "-o", work / RUN_TPR,
@@ -98,6 +102,9 @@ def prepare(p: dict) -> list[dict]:
             # GROMACS reads the system's own topology, in its directory so its #includes
             # resolve; the view differs from it in the residue column alone
             ok = _run(grompp, view.source.parent, log) and (work / RUN_TPR).is_file()
+        if not ok:
+            for incomplete in (RUN_INPUT, RUN_TPR):
+                (work / incomplete).unlink(missing_ok=True)
         out.append({"index": int(frame), "point": point_name(frame), "prepared": bool(ok)})
     (run_dir / PREPARED_FILENAME).write_text(json.dumps({"frames": out}, indent=1) + "\n")
     return out
@@ -204,91 +211,6 @@ def scan_frames(ctx, stage, asked: list[int]) -> tuple[list[int] | None, list[Fi
     return frames_to_run(ctx, stage, asked) if is_scan(stage) else (None, [])
 
 
-def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
-    """The frames this run computes, as one job: the prelude prepares a directory per frame
-    with the partition the stage's region was made with, and CPMD and GROMACS run in each."""
-    from myrmidon.core.mandate import read_mandate
-    from myrmidon.core.tool import precheck
-    from myrmidon.core.validation import Precondition
-    from myrmidon.engines.mimic.partition_prepare import region_settings
-    from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
-    from myrmidon.engines.mimic.qm_region import mimicpy_bin
-    from myrmidon.engines.mimic.view import system_view
-    from myrmidon.engines.partner import PartnerCommandRequest
-    from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, StageJob, ViewFailed, adapter
-    from myrmidon.execution.backend import CoupledCmd, JobSpec
-
-    ws = ctx.workspace
-    try:  # made at mandate_write for the system the stage runs on, so reused here
-        view = system_view(ctx, {"topology": inputs["topology"],
-                                 "structure": inputs["structure"]})
-    except ViewFailed as exc:  # No data lost: its cause is the refusal's message
-        precheck(ctx, [Precondition(
-            id=HARNESS_CONVERSION_FAILED, message=f"the frames cannot be partitioned: {exc}",
-            suggestion="Myrmidon could not derive the form of the system MiMiC reads: a "
-            "harness limitation to report with its cause, not a file to repair")])
-    frames, findings = frames_to_run(ctx, stage, getattr(request, "frames", []))
-    made = [ev for ev in ws.ledger.events()
-            if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
-    selection = next((ev for ev in reversed(made) if ev.params.get("stage") == stage.name),
-                     made[-1] if made else None)
-    run_dir = ws.run_dir(ws.stage(stage.name), f"{stage.name}_frames")
-    gmx = ctx.engines.get("gromacs")
-    region = stage.qm_region
-    # each frame is partitioned as the stage's region was: by the call that made it, else as
-    # the stage and its method state
-    settings = region_settings(read_mandate(ws), stage)
-    padding, table = settings.padding_nm, settings.pp_table
-    partner = adapter("gromacs").partner
-    if partner is None:
-        precheck(ctx, [Precondition(id="MM_PARTNER_UNAVAILABLE",
-            message="The MM adapter has no coupled command capability", needs=["engine"],
-            suggestion="configure an MM engine with coupled partner support")])
-    command = partner.command(ctx, PartnerCommandRequest(
-        run_input=Path(RUN_TPR), prefix=stage.name))
-    pp_info = (ws.resolve(selection.params["pp_info"])
-               if selection and selection.params.get("pp_info") else None)
-    if selection is None and table:
-        pp_info = run_dir / "pp_info.dat"
-        pp_info.write_text(table)
-    driver = {
-        "run_dir": str(run_dir), "frames": frames, "mimicpy": mimicpy_bin(ctx),
-        "gmx": command.argv[0], "data_dir": gmx.data_dir if gmx else None,
-        "structure": str(inputs["structure"]), "trajectory": str(inputs["trajectory"]),
-        "view": {"source": str(view.source), "topology": str(view.topology),
-                 "record": str(view.record), "changed": list(view.changed)},
-        "mdp": str(inputs["mdp"]),
-        "method_input": str(inputs["cpmd_input"]),
-        "selections": (inputs["qm_selection"].read_text().split("\n")
-                       if "qm_selection" in inputs else []),
-        "padding_nm": selection.params.get("padding_nm") if selection else padding,
-        "pp_info": str(pp_info) if pp_info else None,
-        "atomtypes_map": selection.params.get("atomtypes_map", {}) if selection else {},
-        "qm_group": selection.params.get("qm_group", "QMatoms") if selection else "QMatoms",
-        "quit_cmd": ctx.config.mimicpy_quit_cmd,
-        "charge": region.charge, "multiplicity": spin_multiplicity(region.multiplicity)}
-    driver["selections"] = [c for c in driver["selections"] if c.strip()]
-    params_file = run_dir / "frames_params.json"
-    params_file.write_text(json.dumps(driver, indent=1) + "\n")
-    threads = {"OMP_NUM_THREADS": str(layout.cpus_per_task)}
-    spec = JobSpec(
-        argv=[ctx.engines["cpmd"].path, RUN_INPUT], cwd=run_dir, stdout="cpmd.out",
-        stderr="cpmd.err", mpi_ranks=layout.ntasks, env=threads,
-        prelude=[sys.executable, "-m", "myrmidon.engines.mimic.batch", str(params_file)],
-        points=[point_name(f) for f in frames], point_reads=[RUN_INPUT, RUN_TPR],
-        receipt_inputs=[str(params_file), *(str(inputs[k]) for k in (
-            "cpmd_input", "mdp", "trajectory", "topology", "qm_selection") if k in inputs)],
-        resources=request.resources(),
-        coupled=[CoupledCmd(
-            argv=list(command.argv),
-            mpi_ranks=layout.partner_ntasks, stdout=f"{stage.name}.stdout",
-            stderr=f"{stage.name}.stderr")])
-    return StageJob(
-        spec=spec, kind="mimic_scan", label=f"stage:{stage.name}:{len(frames)} frames",
-        meta={"deffnm": stage.name, "frames": frames,
-              "findings": [f.model_dump(mode="json") for f in findings]},
-        summary=f"{len(frames)} frame(s) of {inputs['trajectory'].name}, each partitioned by "
-        f"prepqm and run coupled, in {ws.relpath(run_dir)}")
 
 
 def _prepared_frames(path: Path) -> Reading[dict[int, bool]]:

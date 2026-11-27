@@ -212,24 +212,37 @@ def test_a_stated_multiplicity_the_regions_electrons_cannot_have_is_said(ws_ctx)
     assert "QM_MULTIPLICITY_PARITY" in {f.id for f in prepared.findings}
 
 
+
+def _method_table(ctx, held):
+    from myrmidon.engines.mimic.partition_prepare import region_settings
+
+    table = ctx.workspace.root / "current_pp_info.dat"
+    table.write_text(region_settings(held, held.method.stages[0]).pp_table)
+    return ctx.workspace.relpath(table)
+
+
 def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
     """Two selections a mandate holds, each read by the stage it was made for."""
     from myrmidon.analysis.tools_dataset import DatasetCollectParams
     from myrmidon.engines.inputs import system_file
 
     call, mandates = _study_before_selecting(ws_ctx, [_qmmm("one"), _qmmm("two", starts_from="")])
+    planned = mandates.Mandate(question="q", system={"hamiltonian": call["hamiltonian"]},
+                               method={"stages": call["stages"]})
+    pp_info = _method_table(ws_ctx, planned)
     gro = "01_input/acetone_equilibrated.gro"
     assert not REGISTRY.call("qm_region", ws_ctx, {
         "topology": "01_input/acetone_equilibrated.top", "coords": gro, "padding_nm": 0.4,
         "components": ["cofactor"]}).ok  # no part of this system
-    one = _select_on(ws_ctx, gro, stage="one", selections=[], components=["ligand", "ACT"])
+    one = _select_on(ws_ctx, gro, stage="one", selections=[], components=["ligand", "ACT"],
+                     pp_info=pp_info)
     recorded = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region"][-1]
     assert recorded.params["components"] == ["ligand", "ACT"]
     selection = next(a for a in recorded.outputs if a.role == "qm_selection")
     assert ws_ctx.workspace.resolve(selection.path).read_text().splitlines() == [
         "add id >= 1 and id <= 10"]  # by its atoms, each once
     assert one.qm_atoms == 10
-    two = _select_on(ws_ctx, gro, stage="two",
+    two = _select_on(ws_ctx, gro, stage="two", pp_info=pp_info,
                      selections=["add resname is ACT", "add resid is 2"])
     picks = {name: {a.role: a.path for a in obs.artifacts}
              for name, obs in (("one", one), ("two", two))}
@@ -293,12 +306,20 @@ def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_set
     assert written.ok, written.summary
     mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
                              approver="researcher", via="terminal")
-    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro")
+    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
+                          pp_info=_method_table(ws_ctx, read_mandate(ws_ctx.workspace)))
     side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
                                         if a.role == "provenance"))
     # Decision input fixture: no claim that the engine derived an unresolved spin.
     side.write_text(json.dumps({**json.loads(side.read_text()), "multiplicity": None,
                                "spin_why": "the supplied chemistry record leaves spin open"}))
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import new_event_id
+
+    original = ws_ctx.workspace.ledger.get(selected.provenance_id)
+    ws_ctx.workspace.ledger.append(original.model_copy(update={"event_id": new_event_id(),
+        "outputs": [ArtifactRef.from_path(side, "provenance", root=ws_ctx.workspace.root)
+                    if ref.role == "provenance" else ref for ref in original.outputs]}))
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert prepared.ok is (code is None), prepared.summary
     assert (prepared.error.code if prepared.error else None) == code
@@ -318,6 +339,7 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
                                    "regime": "qmmm", "ensemble": "NVE", "steps": 10,
                                    "qm_region": REGION}])
     ws = ws_ctx.workspace
+    _select_on(ws_ctx, "01_input/acetone_equilibrated.gro", pp_info=_method_table(ws_ctx, held))
     own = ws.stage("input") / "own.ndx"
     own.write_text("[ Custom ]\n1 2\n")
     region = ws.resolve(latest_outputs(ws, "qm_region")["index"])

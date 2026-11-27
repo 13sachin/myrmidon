@@ -1,12 +1,15 @@
 """Execute the typed MiMiC quantum partition capability through focused owners."""
 
+from dataclasses import replace
 from pathlib import Path
 
+from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext, precheck
-from myrmidon.core.validation import Finding
+from myrmidon.core.tool import Refused, ToolContext, precheck
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.engines.inputs import resolve_in_ws
+from myrmidon.engines.mimic.boundary import BoundaryState, boundary_refusal, validate_boundary
 from myrmidon.engines.mimic.cpmd_input import qm_geometry
 from myrmidon.engines.mimic.partition_prepare import prepare_partition as prepare_partition
 from myrmidon.engines.mimic.partition_prepare import region_settings as region_settings
@@ -17,12 +20,12 @@ from myrmidon.engines.mimic.partition_record import (
 )
 from myrmidon.engines.mimic.partition_record import open_chemistry as open_chemistry
 from myrmidon.engines.mimic.partition_validation import command_findings, output_refusal
-from myrmidon.engines.mimic.pseudopotentials import pp_requirements
-from myrmidon.engines.mimic.qm_region import mimicpy_bin, prepqm_argv
-from myrmidon.engines.mimic.system import pp_findings, qm_pseudopotentials
-from myrmidon.engines.mimic.view import system_view
+from myrmidon.engines.mimic.pseudopotentials import missing_pp_findings, pp_requirements
+from myrmidon.engines.mimic.qm_region import mimicpy_bin, parse_pp_info, prepqm_argv
+from myrmidon.engines.mimic.system import qm_pseudopotentials
+from myrmidon.engines.mimic.view import MimicView, system_view
 from myrmidon.engines.qm import PartitionRequest
-from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, ViewFailed
+from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, ViewFailed, adapter
 
 tool = PARTITION_TOOL
 requires = frozenset({"mimicpy"})
@@ -62,6 +65,7 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
             summary="the QM region could not be partitioned: Myrmidon could not give prepqm "
             "the system's topology in the form it reads",
             selections=params.selections)
+    params, boundary = _boundary_request(ctx, params, view, coords)
     argv = prepqm_argv(
         mimicpy_bin(ctx), view, coords, stage, params.qm_group, params.padding_nm, data_dir,
         resolve_in_ws(ctx, params.template) if params.template else None,
@@ -72,8 +76,32 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
     rejection = output_refusal(ctx, params, argv, proc, inp, ndx)
     if rejection is not None:
         return rejection
-    record = record_partition(ctx, params, proc, stage, view, topology, coords)
+    record = record_partition(ctx, params, proc, stage, view, topology, coords, boundary)
     return partition_observation(ctx, params, argv, inp, record)
+
+
+def _boundary_request(ctx: ToolContext, params: PartitionRequest, view: MimicView,
+                      coords: Path) -> tuple[PartitionRequest, BoundaryState | None]:
+    if not params.boundaries:
+        return params, None
+    manifest = params.resolution.manifest
+    partner = adapter("gromacs").partner
+    if manifest is None or partner is None:
+        raise Refused([boundary_refusal(
+            "boundary graph requires a resolved manifest and MM partner")])
+    graph = partner.topology_graph(ctx, view.topology, coords, manifest.context)
+    if graph.value is None or graph.unread:
+        raise Refused([boundary_refusal("topology connectivity is unread"),
+                       *graph.findings(str(view.topology))])
+    try:
+        potentials = parse_pp_info(resolve_in_ws(ctx, params.pp_info)) if params.pp_info else {}
+        state = validate_boundary(params, graph.value, potentials)
+    except ValueError as exc:
+        # No data lost: the precise source/chemistry mismatch is the blocking finding.
+        raise Refused([boundary_refusal(str(exc))]) from exc
+    state = replace(state, source_identity=sha256_file(view.record))
+    commands = [*params.selections, *(f"add-bound id is {p.cap}" for p in state.pairs)]
+    return replace(params, selections=commands), state
 
 
 def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list[str],
@@ -83,8 +111,8 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
     pp, artifacts = record.potentials, record.artifacts
     declared_charge, rounded_from = record.declared_charge, record.rounded_from
     guessed, resolved_commands = record.guessed, record.resolved_commands
-    uncovered, _ = pp_findings(sections, inp.parent)
-    uncovered.extend(pp_requirements(pp))
+    uncovered = [*missing_pp_findings(pp), *pp_requirements(pp)]
+    uncovered.extend(f for f in findings if isinstance(f, Precondition))
     geometry = qm_geometry(sections, source=ctx.workspace.relpath(inp))
     geom = geometry.value or {}
     findings.extend(geometry.findings(ctx.workspace.relpath(inp)))
@@ -98,7 +126,7 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
             selections=params.selections, qm_atoms=qm_atoms,
             pseudopotentials=qm_pseudopotentials(sections),
         )
-    if rounded_from is not None:
+    if rounded_from is not None and not params.boundaries:
         findings.append(Finding(
             id="QM_CHARGE_ROUNDED",
             message=f"the selected atoms' MM charges sum to {rounded_from:g}, which prepqm "

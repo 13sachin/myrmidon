@@ -6,6 +6,7 @@ from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 @pytest.mark.parametrize("name,z,valence,kind", [
     ("C_MT_BLYP", 6, 4, "NUMERIC"), ("C_CAP_BLYP_KOMIN", 6, 1, "GOEDECKER"),
     ("Mg_MT_BLYP_SEMI.psp", 12, 10, "NUMERIC"),
+    ("O_MT_BLYP", 8, 6, "NUMERICAL MT"),
 ])
 def test_actual_pseudopotential_valences_include_cap_and_semicore(
         pp_headers, name, z, valence, kind):

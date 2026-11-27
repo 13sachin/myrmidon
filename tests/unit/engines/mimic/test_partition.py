@@ -30,7 +30,7 @@ def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monk
     assert "QM_ELEMENT_GUESS_DIFFERS" in {f.id for f in result.findings}
 
 
-@pytest.fixture(params=[("missing", "act_bound", 3), ("no_library", "act_bound", 0),
+@pytest.fixture(params=[("missing", "act_bound", 3), ("no_library", "act_bound", 3),
                        ("unread", "act", 0)])
 def unavailable_potentials(request, monkeypatch, tmp_path, pp_headers):
     import shutil
@@ -70,3 +70,37 @@ def test_recorded_output_refuses_unavailable_potentials(ws_ctx, unavailable_pote
     assert len(missing) == missing_count
     assert any("C_MT_BLYP" in f.message for f in unread)
     assert {a.role for a in result.artifacts} >= {"cpmd_input", "index", "provenance"}
+
+
+def test_unread_boundary_graph_refuses_even_in_judged_mode(ws_ctx, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pytest
+    from tests.conftest import complex_manifest
+
+    from myrmidon.core.mandate import QMBoundary
+    from myrmidon.core.tool import CALL_CHECKS, Refused
+    from myrmidon.engines.mimic import partition
+    from myrmidon.engines.mimic.view import MimicView
+    from myrmidon.engines.qm import PartitionRequest, QMSelection
+    from myrmidon.engines.reading import Reading
+
+    unread = Reading(None)
+    unread.skip("bonds", "2 5 99", "unsupported connectivity function")
+    partner = SimpleNamespace(topology_graph=lambda *args: unread)
+    monkeypatch.setattr(partition, "adapter", lambda name: SimpleNamespace(partner=partner))
+    request = PartitionRequest("top", "gro", .4, boundaries=[QMBoundary(
+        core={"of": "protein", "name": "CB"}, cap={"of": "protein", "name": "CA"})],
+        resolution=QMSelection(manifest=complex_manifest()))
+    token = CALL_CHECKS.set("judged")
+    try:
+        with pytest.raises(Refused) as caught:
+            partition._boundary_request(ws_ctx, request,
+                MimicView(Path("top"), Path("top"), Path("view.json")), Path("gro"))
+    finally:
+        CALL_CHECKS.reset(token)
+    assert [f.id for f in caught.value.findings] == ["QM_BOUNDARY_UNVERIFIED", "READER_DATA_UNREAD"]
+    assert caught.value.findings[1].details == {
+        "file": "top", "section": "bonds", "count": 1, "first_row": "2 5 99",
+        "reason": "unsupported connectivity function"}
