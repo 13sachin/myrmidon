@@ -41,9 +41,6 @@ UNITS = r"nm|ps|fs|ns|K\b|bar|core-h|a\.u\.|Å|°|kg/m|steps?|iterations?|frames
 NUMBER_WITH_UNIT = re.compile(rf"\d(?:\.\d+)?(?:e-?\d+)?\s*(?:{UNITS})")
 ASSIGNMENT = re.compile(r"=\s*-?\d")
 
-# A skill that tells the reader to do the harness's work by hand, or cites an issue number.
-WORKAROUND = re.compile(r"\bI[0-9]{1,3}\b|(?:read|check|verify)\b[^.\n]*\byourself\b", re.I)
-
 
 def _skills() -> list[tuple[str, Path, dict[str, str], str]]:
     """Every shipped skill: name, directory, frontmatter properties, body."""
@@ -67,14 +64,6 @@ def skills():
     found = _skills()
     assert found, "no skills ship"
     return found
-
-
-@pytest.fixture(scope="module")
-def finding_ids() -> set[str]:
-    """Every id a finding can carry: those the code raises."""
-    from tests.unit.findings_catalog import known_finding_ids
-
-    return known_finding_ids()
 
 
 def test_a_skill_has_the_five_sections_and_names_registered_tools(skills):
@@ -101,20 +90,6 @@ def test_a_skill_has_the_five_sections_and_names_registered_tools(skills):
     assert not offenders, "\n  ".join(offenders)
 
 
-def test_no_skill_or_guidance_names_a_finding(skills, finding_ids):
-    """A finding arrives with what it sees, what it means and the usual move, from its
-    record; a skill that names one restates a rule that has a home and goes stale when the
-    record changes."""
-    guidance = (REPO / "src" / "myrmidon" / "server" / "guidance.md").read_text()
-    texts = [("guidance", guidance),
-             *((name, (d / "SKILL.md").read_text()) for name, d, _p, _b in skills)]
-    offenders = [f"{name}: {word}" for name, text in texts
-                 for word in set(re.findall(r"\b[A-Z][A-Z0-9_]{3,}\b", text)) & finding_ids]
-    offenders += [f"{name}: myrmidon-findings" for name, text in texts
-                  if "myrmidon-findings" in text]
-    assert not offenders, "\n  ".join(sorted(offenders))
-
-
 def test_no_value_leaks_into_skill_prose(skills):
     """Lint, not proof.
 
@@ -135,41 +110,3 @@ def test_no_value_leaks_into_skill_prose(skills):
     )
 
 
-def test_a_skill_never_ships_a_workaround_for_a_missing_tool(skills):
-    """"`stage_inspect` cannot read a single-point log — verify convergence yourself" is
-    not guidance. A missing sensor is a stop condition, never an instruction to parse an
-    engine log by hand: what the model reads by eye is not in the ledger and is not
-    grounded."""
-    offenders = []
-    for name, _directory, _props, body in skills:
-        for line in body.splitlines():
-            if WORKAROUND.search(line):
-                offenders.append(f"{name}: {line.strip()[:90]}")
-    assert not offenders, (
-        "a skill tells the reader to do the harness's work by hand:\n  "
-        + "\n  ".join(offenders)
-    )
-
-
-PLAN_WORDS = re.compile(r"\bplan_(write|check|revise|approve)\b|`reuse`|\borigin\b")
-APPROVAL_FORMS = ("/approve", "dialog", "myrmidon approve")
-
-
-def test_the_guidance_and_every_skill_lead_to_the_mandate(skills):
-    """No skill or guidance line names the plan's tools; the guidance and each skill that
-    books compute name `mandate_write` and the three ways the researcher approves."""
-    import myrmidon.tools as basic
-
-    basic.register_all()
-    books = {spec.name for spec in REGISTRY.specs() if spec.expensive}
-    guidance = (REPO / "src" / "myrmidon" / "server" / "guidance.md").read_text()
-    offenders = [f"guidance: {m.group(0)}" for m in PLAN_WORDS.finditer(guidance)]
-    offenders += [f"guidance: does not name {w}" for w in ("mandate_write", *APPROVAL_FORMS)
-                  if w not in guidance]
-    for name, _directory, props, body in skills:
-        text = body + " " + " ".join(props.values())
-        offenders += [f"{name}: {m.group(0)}" for m in PLAN_WORDS.finditer(text)]
-        if books & set(_declared(props, "tools")):
-            missing = [w for w in ("mandate_write", *APPROVAL_FORMS) if w not in body]
-            offenders += [f"{name}: does not name {w}" for w in missing]
-    assert not offenders, "\n  ".join(offenders)

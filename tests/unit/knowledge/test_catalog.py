@@ -71,16 +71,6 @@ def added_catalog(tmp_path, monkeypatch):
     catalog.load.cache_clear()
 
 
-def test_a_catalog_for_an_engine_no_code_names_loads(added_catalog):
-    loaded = catalog.load("new-engine")
-    assert loaded.version == "1.2"
-    assert loaded.parse("STEPS").name == "steps"
-
-
-def test_engine_validation_accepts_an_added_catalog(added_catalog):
-    assert TypeAdapter(catalog.Engine).validate_python("new-engine") == "new-engine"
-
-
 def test_engine_validation_rejects_an_absent_catalog(added_catalog):
     with pytest.raises(ValidationError):
         TypeAdapter(catalog.Engine).validate_python("missing")

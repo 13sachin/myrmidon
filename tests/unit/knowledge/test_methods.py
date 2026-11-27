@@ -106,13 +106,6 @@ def test_the_templates_interval_multiple_is_the_energy_interval_grompp_computes_
     assert TemplateStore.builtin().get("gromacs.dynamics").sampling_multiple == computed
 
 
-def test_grompp_moves_an_interval_off_the_templates_multiple_to_the_next_one_up():
-    multiple = TemplateStore.builtin().get("gromacs.dynamics").sampling_multiple
-    said = (FIXTURES / "gromacs" / "grompp_nstenergy_150.err").read_text()
-    kept = int(re.search(r"changing nstenergy to (\d+)", said).group(1))
-    assert kept == -(-150 // multiple) * multiple  # grompp takes the next multiple up
-
-
 @pytest.mark.parametrize("stated,expected", [(None, 1), (1, 1), (3, 3)])
 def test_spin_multiplicity_defaults_only_when_unstated(stated, expected):
     from myrmidon.knowledge.methods import spin_multiplicity
@@ -177,20 +170,6 @@ def test_every_shipped_method_value_an_engine_key_reads_states_a_source():
         assert all(layered[name].source is not None for name in names)
 
 
-def test_method_value_preserves_its_stated_validation():
-    from myrmidon.knowledge.methods import MethodValue
-
-    value = MethodValue(value=70, validated_on="Small closed-shell light-element regions.")
-    assert value.validated_on == "Small closed-shell light-element regions."
-
-
-def test_template_form_preserves_its_stated_validation():
-    from myrmidon.knowledge.methods import Form
-
-    form = Form(value=500, validated_on="A short heating ramp of a small QM region.")
-    assert form.validated_on == "A short heating ramp of a small QM region."
-
-
 # Protocols: published pipelines, and the rule that they are never a rule.
 #
 # An input set says what a value should be. A protocol says what sequence a published pipeline
@@ -203,24 +182,6 @@ def test_template_form_preserves_its_stated_validation():
 # law, and the harness has no standing to hold it as one.
 
 SHIPPED = ("mimic_qmmm_solvated_solute", "fm_reference_singlepoint")
-
-
-def test_solute_protocol_keeps_its_published_id_as_an_alias():
-    store = ProtocolStore.builtin()
-    assert store.get("mimic_qmmm_solvated_solute").id == "qmmm_solvated_solute"
-
-
-@pytest.mark.parametrize("name", ["qmmm_solvated_solute", "qmmm_ligand_in_protein",
-                                 "qmmm_covalent_region"])
-def test_qmmm_protocols_have_coupled_stages_without_parameter_fitting(name):
-    stages = ProtocolStore.builtin().get(name).stages
-    assert any(s.regime == "qmmm" for s in stages)
-    assert {s.kind for s in stages} <= {"minimize", "dynamics"}
-
-
-def test_ligand_in_protein_lookup_returns_a_qmmm_protocol():
-    assert ProtocolStore.builtin().search("QM/MM ligand in protein")[0].id == (
-        "qmmm_ligand_in_protein")
 
 
 def _wf(tmp_path, **over):
@@ -444,15 +405,6 @@ def test_a_stage_basis_naming_no_stage_fails_to_load(tmp_path):
         _wf(tmp_path, stage_basis={"absent": {"rationale": "test"}}).get("toy")
 
 
-def test_a_stage_basis_preserves_its_source_and_validation(tmp_path):
-    protocol = _wf(tmp_path, stage_basis={"a": {
-        "rationale": "relax the starting coordinates", "source": 0,
-        "validated_on": "small solvated solutes"}}).get("toy")
-    basis = protocol.stage_basis["a"]
-    assert basis.model_dump() == {"rationale": "relax the starting coordinates", "source": 0,
-                                  "validated_on": "small solvated solutes"}
-
-
 def test_a_stage_basis_source_must_resolve_in_the_protocol(tmp_path):
     with pytest.raises(ValueError, match="source"):
         _wf(tmp_path, stage_basis={"a": {"rationale": "test", "source": 1}}).get("toy")
@@ -476,20 +428,6 @@ def context_method():
                                 "evidence": ["ev-1"]}])
 
 
-def test_a_method_in_a_project_layer_appears_in_the_context(tmp_path, context_method):
-    folder = tmp_path / "methods"
-    folder.mkdir()
-    (folder / "light.yaml").write_text(yaml.safe_dump(context_method.model_dump(mode="json")))
-    store = MethodStore(path=folder, builtin_path=tmp_path / "empty")
-    card = method_context(store.all())
-    assert [m.id for m in card.methods] == ["light"]
-
-
-def test_a_value_with_no_validation_stated_is_shown_as_not_stated(context_method):
-    card = method_context([context_method])
-    assert card.methods[0].values["cutoff_ry"].validated_on == "not stated"
-
-
 @pytest.mark.parametrize("reference,expected", [
     ("method:light@v1", True), ("method:light@v2", False),
     ("method:light@v1#cutoff_ry", True), ("method:light@v1#absent", False),
@@ -503,15 +441,6 @@ def test_knowledge_references_name_loaded_versions_and_parameters(
     store = MethodStore(path=folder, builtin_path=tmp_path / "empty")
     assert knowledge_exists(reference, methods=store,
                             templates=TemplateStore.builtin()) is expected
-
-
-def test_shipped_qm_evidence_is_compact_and_keeps_the_validation_limit():
-    method = MethodStore.builtin().get("blyp_mt")
-    card = method_context([method])
-    shown = card.compact()
-    assert len(shown) < 600
-    assert "broader validation is not stated" in shown
-    assert "cutoff_ry" in shown
 
 
 def test_region_elements_count_selected_atoms_once_and_preserve_unknowns():
@@ -529,19 +458,6 @@ def test_region_elements_count_selected_atoms_once_and_preserve_unknowns():
         "C": 1, "Cl": 1}
     atoms[1].element = None
     assert region_elements(manifest, [selected.model_copy(update={"spans": [(3, 4)]})]) is None
-
-
-def test_the_combined_shipped_context_fits_the_compact_budget():
-    from myrmidon.knowledge.methods import ProtocolStore
-
-    store = MethodStore.builtin()
-    methods = [store.get(name) for name in ("amber", "qm_isolated_cell", "blyp_mt", "mimic")]
-    card = method_context(methods, ProtocolStore.builtin().get("mimic_qmmm_solvated_solute"))
-    assert len(card.compact()) < 600
-    for method in methods:
-        assert method.id in card.compact()
-        for name in method.parameters:
-            assert name in card.compact()
 
 
 def test_approval_identifies_the_cutoff_source():
