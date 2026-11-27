@@ -372,7 +372,7 @@ class Stage(_Strict):
                 said.append("native kind requires a complete native input inventory")
             if any(getattr(self, key) is not None for key in (
                     "ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps",
-                    "sampling_ps", "scan", "converge", "fit_mode")) or self.restraints:
+                    "sampling_ps", "scan", "converge", "fit_mode", "qm_region")) or self.restraints:
                 said.append("native kind states its scientific operation in its input files")
         if self.native and (self.starts_from or self.parameters_from):
             said.append("native input owns its initialization and parameters explicitly")

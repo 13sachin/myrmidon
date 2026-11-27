@@ -94,7 +94,8 @@ def native_bundle(ctx, stage) -> tuple[dict[str, Path], list[Finding], dict]:
     try:
         native_path_edit(content, ctx.workspace.root)
     except ValueError as exc:
-        stop(str(exc))  # Explicit transport limitation; no scientific content is discarded.
+        # No data lost: the complete transport error becomes a blocking finding below.
+        stop(str(exc))
     library = pp_library()
     coverage["pseudopotential_library"] = str(library) if library else None
     # Optional dependency coverage, not a renderer or a condition on scientific mode.
@@ -435,6 +436,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
             if (file.pin is None or path is None or not path.is_file()
                     or sha256_file(path) != file.pin.sha256):
                 findings.append(Precondition(id="NATIVE_PREPARATION_CHANGED",
+                    suggestion=f"stage_prepare stage={stage.name}",
                     message=f"{file.destination} has no unchanged prepared copy; "
                             f"stage_prepare stage={stage.name}"))
             elif path is not None:
@@ -498,11 +500,14 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
                 not path.is_file() or sha256_file(path) != sha256_file(expected[key])
                 for key, path in inputs.items() if key in expected):
             found.append(Precondition(id="NATIVE_INPUT_IDENTITY",
+                suggestion=f"stage_prepare stage={stage.name}; submit without input overrides",
                 message="submitted native files do not match the complete approved inventory"))
         for name in ("cpmd", "gromacs"):
             engine = ctx.engines.get(name)
             if engine is None or not engine.available:
                 found.append(Precondition(id="NATIVE_ENGINE_UNAVAILABLE",
+                    suggestion="doctor lists missing engines; configure the required binary "
+                               "before retrying",
                     message=f"native transport requires available {name}"))
         if not found:
             from myrmidon.engines.gromacs.run import tpr_facts
@@ -511,11 +516,15 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             found.extend(facts.findings(str(inputs["tpr"])))
             if facts.value.get("integrator") != "mimic":
                 found.append(Precondition(id="NATIVE_PARTNER_INTEGRATOR",
+                    suggestion="supply a TPR compiled for MiMiC, then revise and approve "
+                               "the inventory",
                     message="the supplied TPR must identify the MiMiC integrator for the "
                             "coupled process to communicate; read "
                             + repr(facts.value.get("integrator"))))
         if stage.kind != "native":
             found.append(Precondition(id="NATIVE_ASSERTION_UNREAD",
+                suggestion="revise to kind=native with explicit engine-key decisions, or use a "
+                           "generated stage",
                 message="this adapter cannot yet verify high-level physical stage assertions "
                         "against arbitrary native syntax; use kind=native with explicit "
                         "engine-key decisions, or a generated stage"))

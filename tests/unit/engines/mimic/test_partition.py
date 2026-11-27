@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from myrmidon.engines.mimic.partition import mimicpy_error
 
 MIMICPY = Path(__file__).parents[3] / "fixtures" / "mimicpy"
@@ -57,3 +59,19 @@ def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monk
                             selections=["add id is 1"], padding_nm=0.4)
     result = partition.partition_qm(replace(ws_ctx, process=engine), params)
     assert "QM_ELEMENT_GUESS_DIFFERS" in {f.id for f in result.findings}
+
+
+@pytest.mark.parametrize("native_only", [False, True])
+def test_native_selection_does_not_suppress_generated_partition(ws_ctx, native_only):
+    from myrmidon.core.mandate import Mandate
+    from myrmidon.engines.mimic.partition import prepare_partition
+
+    ws = ws_ctx.workspace
+    (ws.root / "coords.gro").write_text("partition-request coordinate input")
+    mandate = Mandate(question="q", system={"files": [{"path": "selection.json",
+        "kind": "qm_selection", "native_only": native_only}]}, method={"stages": [{
+            "name": "generated", "kind": "minimize", "regime": "qmmm", "steps": 10,
+            "qm_region": {"components": ["solute"], "charge": 0}}]})
+    planned = prepare_partition(ws_ctx, mandate, mandate.method.stages[0], "coords.gro",
+                                "topology.top", lambda names: ["add id is 1"])
+    assert (planned is not None) is native_only

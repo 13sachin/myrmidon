@@ -110,6 +110,9 @@ class StageRunParams(BaseModel):
                 ctx, mandate, stage, stage_files(ctx.workspace, stage.name), False)
             if self.inputs:
                 findings.append(Precondition(id="NATIVE_INPUT_OVERRIDE",
+                    needs=["inputs"],
+                    suggestion="leave inputs unset; revise and approve the inventory "
+                               "to replace files",
                     message="native inputs come only from the approved inventory; revise it "
                             "to replace a file"))
             files = {key: ctx.workspace.resolve(path) for key, path in inputs.items()}
@@ -119,6 +122,7 @@ class StageRunParams(BaseModel):
             found = engine.resolve_layout(cores, reading.value)
             if found.cores > cores:
                 findings.append(Precondition(id="NATIVE_LAYOUT_CAPACITY",
+                    needs=["cores"],
                     message=f"native coupled layout requires {found.cores} cores, given {cores}"))
             return self.model_copy(update={"inputs": inputs, "cores": cores, "layout": {
                 "ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
@@ -223,6 +227,8 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
     if stage.native is not None:
         if engine.prepare_native is None:
             return [Precondition(id="NATIVE_TRANSPORT_UNAVAILABLE",
+                suggestion="use this engine through a generated stage, or choose an adapter with "
+                           "native transport in a revised mandate",
                 message=f"{engine.name} has no native input transport")]
         found = []
         if params.walltime_min is None:
@@ -232,6 +238,8 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
         if params.continue_run or params.extend_ps or params.snapshot or params.frames \
                 or params.fit_mode != "both":
             found.append(Precondition(id="NATIVE_TRANSFORMATION_UNAVAILABLE",
+                suggestion="leave continuation, extension, snapshot and frame overrides unset; "
+                           "revise and approve the complete native input instead",
                 message="native execution preserves the supplied initialization; approve a "
                         "revised bundle for restart, extension or snapshot instructions"))
         return [*found, *engine.job_findings(

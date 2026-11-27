@@ -480,6 +480,8 @@ def mandate_manifest(ctx, mandate) -> Manifest | None:
         return pinned_manifest(ctx.workspace, mandate)
     files = {}
     for f in mandate.system.files:
+        if f.native_only:
+            continue
         path = ctx.workspace.resolve(f.path)
         if path.is_file():
             files.setdefault(f.kind, path)

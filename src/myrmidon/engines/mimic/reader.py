@@ -294,7 +294,7 @@ def _system(ctx, run) -> dict[str, Path]:
 
     mandate = read_mandate(ctx.workspace)
     files = {f.kind: f.path for f in (mandate.system.files if mandate else [])
-             if f.kind in ("topology", "structure")}
+             if f.kind in ("topology", "structure") and not f.native_only}
     for kind in ("topology", "structure"):
         recorded = run.file(kind)
         if recorded is not None:

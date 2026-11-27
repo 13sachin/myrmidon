@@ -655,6 +655,8 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
                          if ws.resolve(path).is_file())
         if sum(expected.values()) != len(stage.native.files) or actual != expected:
             findings.append(Precondition(id="NATIVE_INPUT_IDENTITY",
+                suggestion="stage_prepare the native stage again; revise and approve its inventory "
+                           "to change its files",
                 message="native submission must contain every approved inventory member "
                         "at its approved bytes"))
     followed, reached = [], False

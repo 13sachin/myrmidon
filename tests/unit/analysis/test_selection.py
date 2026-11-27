@@ -257,3 +257,22 @@ def test_an_index_group_resolves_to_its_atoms(system):
     manifest, ws = system
     indexed = manifest.model_copy(update={"index_groups": {"QMatoms": [(3, 4), (7, 9)]}})
     assert resolve(indexed.sealed(), "QMatoms", ws=ws).spans == [(3, 4), (7, 9)]
+
+
+@pytest.mark.parametrize("native_only,expected", [(True, "shared.top"), (False, "native.top")])
+def test_manifest_fallback_uses_shared_roots_before_kind_collapse(
+        ws_ctx, monkeypatch, native_only, expected):
+    from myrmidon.analysis.selection import mandate_manifest
+    from myrmidon.core.mandate import Mandate
+    from myrmidon.engines import facts
+
+    ws = ws_ctx.workspace
+    for name in ("shared.top", "native.top"):
+        (ws.root / name).write_text("selection-owner input")
+    mandate = Mandate(question="q", system={"files": [
+        {"path": "native.top", "kind": "topology", "native_only": native_only},
+        {"path": "shared.top", "kind": "topology"}]})
+    seen = []
+    monkeypatch.setattr(facts, "system_manifest", lambda ctx, files: seen.append(files))
+    assert mandate_manifest(ws_ctx, mandate) is None
+    assert seen == [{"topology": ws.resolve(expected)}]
