@@ -15,8 +15,8 @@ def cpmd_pace(cpmd_out: Path, run_input: Path | None, resources, where: str
               ) -> tuple[Pace | None, list[Finding]]:
     """The seconds per QM/MM step a coupled run's CPMD log states, for the QM atoms its run
     input holds and the booking it ran on."""
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
     from myrmidon.engines.mimic.diagnostics import seconds_per_step
 
     if run_input is None:
@@ -73,8 +73,8 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     """(minutes, why) a coupled stage needs, from its input's MAXSTEP (a continuation: the
     steps its last run left, or those an extension adds) at the seconds per step measured
     here on the same QM region and cutoff, else at the machine's reference step."""
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
     from myrmidon.engines.mimic.cpmd_input import qm_geometry
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
     from myrmidon.execution.pace import booked_minutes, qm_walltime, read_paces, study_paces
     from myrmidon.knowledge.catalog import load
 
@@ -120,7 +120,7 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
 
 def _steps_of(sections: dict, length_ps: float) -> int:
     """The MD steps that make up a length, at the input's own time step."""
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
     from myrmidon.knowledge.methods import PS_PER
 
     step_au = float((keyword_value(sections, "&CPMD/TIMESTEP") or "5").split()[0])
@@ -142,7 +142,7 @@ def _steps_left(ctx, stage, sections: dict, facts: dict) -> int:
     what that run was asked less what it did, and a run killed part-way resumes from its last
     STORE, which is what the restart holds."""
     from myrmidon.core.lineage import stage_left
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     last = next((a.path for a in stage_left(ctx.workspace, stage.name)
                  if a.role == "cpmd_input"), None)
@@ -159,7 +159,7 @@ def _continuing(run_input: Path, run_dir: Path, ctx, request, stage) -> Path:
     """The run input as a continuation runs it, in the run's own directory, with its sidecar: a
     RESTART line if it has none; the steps it has left, or those an extension adds; a ramp and
     its thermostat from the temperature the last run reached, on to the same target."""
-    from myrmidon.engines.mimic.cpmd_deck import has_keyword, keyword_value, set_keyword
+    from myrmidon.engines.mimic.cpmd_values import has_keyword, keyword_value, set_keyword
 
     sections = parse_cpmd(run_input.read_text())
     if not has_keyword(sections, "CPMD", "RESTART"):

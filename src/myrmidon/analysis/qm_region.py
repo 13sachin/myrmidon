@@ -175,6 +175,6 @@ def open_chemistry(ws: Workspace, stages: list[Stage], decisions: list[Decision]
                    selected_for: str | None = None) -> RegionQuestions:
     """Ask the partition capability about chemistry the generated stages leave open."""
     engine = qm_partitioner()
-    generated = [stage for stage in stages if not stage.native]
+    generated = [stage for stage in stages if not (stage.seed and stage.seed.compiled)]
     return (engine.open_chemistry(ws, generated, decisions, selected_for)
             if engine else RegionQuestions())

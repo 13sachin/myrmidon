@@ -29,11 +29,12 @@ def layout_facts(inputs: Mapping, _stage=None) -> Reading[dict]:
     """What a coupled run's layout reads from its inputs: the QM cell and cutoff its run input
     states, and the atoms its MM half divides."""
     from myrmidon.engines.gromacs.layout import layout_facts as classical
+    from myrmidon.engines.mimic.supplied import coupled_seed
     from myrmidon.engines.mimic.system import system_facts
 
-    if getattr(_stage, "native", None) is not None:
-        from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    if coupled_seed(_stage):  # a supplied cell is not reconstructed
         from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+        from myrmidon.engines.mimic.cpmd_values import keyword_value
 
         mm = classical({"tpr": inputs.get("tpr")})
         reading = Reading(dict(mm.value), list(mm.unread))
@@ -45,8 +46,8 @@ def layout_facts(inputs: Mapping, _stage=None) -> Reading[dict]:
                 reading.unread.extend(cutoff.unread)
                 if cutoff.value is not None and cutoff.value > 0:
                     reading.value["cutoff_ry"] = cutoff.value
-        reading.skip("native layout coverage", "supplied native cell",
-                     "mesh plane limit is unverified; native cell state is not reconstructed")
+        reading.skip("supplied layout coverage", "supplied cell",
+                     "mesh plane limit is unverified; a supplied cell is not reconstructed")
         return reading
     mm = classical({"structure": inputs.get("structure")})
     qm = system_facts(inputs.get("cpmd_input"), {"qm_size"})

@@ -108,7 +108,7 @@ def place_companions(ws: Workspace, stage: Stage, stage_dir: Path) -> list[Artif
     provenance."""
     import tempfile
 
-    from myrmidon.engines.file_origin import copy_native, sidecar_path
+    from myrmidon.engines.file_origin import copy_supplied, sidecar_path
 
     files = stage.seed.companions if stage.seed is not None else []
     if not files:
@@ -116,7 +116,7 @@ def place_companions(ws: Workspace, stage: Stage, stage_dir: Path) -> list[Artif
     where = Path(tempfile.mkdtemp(prefix="companions-", dir=stage_dir))
     out = []
     for file in files:
-        target = copy_native(ws.resolve(file.pin.path), where / file.destination,
+        target = copy_supplied(ws.resolve(file.pin.path), where / file.destination,
                              file.pin.sha256)
         out += [ArtifactRef.from_path(target, COMPANION + file.destination, root=ws.root),
                 ArtifactRef.from_path(sidecar_path(target.parent, target.name), "provenance",
@@ -153,7 +153,7 @@ def stage_companions(ws: Workspace, stage: Stage, inputs: dict[str, Path],
     """A run's companions placed in its directory under their destinations, each copied from
     its checked bytes with its provenance (``companion_findings`` held first)."""
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.engines.file_origin import copy_native
+    from myrmidon.engines.file_origin import copy_supplied
 
     out = []
     for file in stage.seed.companions if stage.seed else []:
@@ -169,6 +169,65 @@ def stage_companions(ws: Workspace, stage: Stage, inputs: dict[str, Path],
                 "name of a file the run writes", suggestion="give it a destination of its "
                 "own in a revised seed")])
         else:
-            copy_native(source, target, sha256_file(source))
+            copy_supplied(source, target, sha256_file(source))
         out.append(ArtifactRef.from_path(target, COMPANION + file.destination, root=ws.root))
     return out
+
+
+def prepare_compiled(ctx, stage: Stage, overrides: dict, findings: list[Finding]):
+    """A compiled seed prepared: every supplied file copied as approved into a directory of
+    its own, the caller's keys set in the deck an engine splices (``DeckSplicer``) as
+    recorded byte splices; no file is rendered and no run input compiled. A key no supplied
+    deck takes (an mdp key of a compiled tpr), or one with no single place in its deck, stops
+    the preparation, as do the engines' own ``findings``."""
+    import tempfile
+
+    from myrmidon.core.observation import Observation, ToolError
+    from myrmidon.engines.file_origin import copy_supplied, sidecar_path
+    from myrmidon.engines.registry import adapters
+
+    ws = ctx.workspace
+    found = list(findings)
+    by_kind = {a.splicer[0]: a for a in adapters() if a.splicer is not None
+               and stage.seed.deck(a.splicer[0]) is not None}
+    taken: dict[str, dict] = {kind: {} for kind in by_kind}
+    for key, value in overrides.items():
+        kind = next((k for k, a in by_kind.items() if a.reads_key and a.reads_key(key)), None)
+        if kind is None:
+            found.append(Precondition(id="SEED_OVERRIDE_UNREAD", message=f"{key}: no deck of "
+                         f"stage {stage.name}'s compiled seed takes it", suggestion="seed the "
+                         "deck it is compiled from (an mdp in the tpr's place) to set it"))
+            continue
+        taken[kind][key] = value
+    splices = {}
+    for kind, keys in taken.items():
+        made = by_kind[kind].splicer[1].splice(
+            ws.resolve(stage.seed.deck(kind).pin.path).read_bytes(), keys)
+        if made.refused:
+            found.append(Precondition(id="SEED_OVERRIDE_UNPLACED", message=made.refused,
+                                      suggestion="name the keyword as the deck states it, once"))
+        found += made.findings
+        splices[kind] = list(made.splices)
+    stopping = [f for f in found if isinstance(f, Precondition)]
+    if stopping:
+        return Observation(ok=False, summary=stopping[0].message, findings=found,
+                           error=ToolError(code=stopping[0].id, message=stopping[0].message,
+                                           hint=stopping[0].suggestion or ""))
+    where = Path(tempfile.mkdtemp(prefix="supplied-", dir=ws.stage(stage.name)))
+    files, artifacts, inputs = {}, [], []
+    for file in stage.seed.files:
+        role = file.role if file.role != "companion" else COMPANION + file.destination
+        source = ws.resolve(file.pin.path)
+        target = copy_supplied(source, where / file.destination, file.pin.sha256,
+                             splices=splices.get(file.role) or None)
+        files[role] = ws.relpath(target)
+        inputs.append(ArtifactRef.from_path(source, role, root=ws.root))
+        artifacts += [ArtifactRef.from_path(target, role, root=ws.root),
+                      ArtifactRef.from_path(sidecar_path(target.parent, target.name),
+                                            "provenance", root=ws.root)]
+    set_keys = sum(len(s.keys) for made in splices.values() for s in made)
+    return Observation(
+        ok=True, summary=f"stage {stage.name}'s compiled seed prepared as approved"
+        + (f", {set_keys} key(s) of yours set in it as recorded splices" if set_keys else ""),
+        files=files, artifacts=artifacts, inputs=inputs, findings=found,
+        origin={key: "user" for key in overrides}, refs=[f"stage:{stage.name}"])

@@ -601,13 +601,16 @@ def test_an_empty_region_has_unknown_coverage(applicability_method):
                       LibrarySpecies(elements={"H", "C"})).verdict == "unknown"
 
 
-def test_native_adapter_without_template():
+# (a compiled seed's decks; the engine that runs it): the main program of a coupled seed
+@pytest.mark.parametrize("roles, engine", [(["cpmd_input", "tpr"], "cpmd"), (["tpr"], "gromacs")])
+def test_a_compiled_seed_runs_on_the_engine_its_files_are_read_by(roles, engine):
     from myrmidon.core.mandate import Stage
     from myrmidon.knowledge.methods import running_adapter
 
-    stage = Stage(name="native", kind="native", native={"engine": "cpmd", "files": [
-        {"source": "a", "destination": "a", "role": "companion"}]})
-    assert running_adapter(stage).name == "cpmd"
+    stage = Stage(name="supplied", kind="task", regime="qmmm" if "cpmd_input" in roles
+                  else "mm", seed={"files": [{"source": r, "destination": r, "role": r}
+                                             for r in roles]})
+    assert running_adapter(stage).name == engine
 
 
 # (a key a site template states; whether the template loads). A key the engine itself does

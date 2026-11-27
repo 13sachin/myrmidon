@@ -36,8 +36,7 @@ def prepare_partition(ctx: ToolContext,
         return None
     made = [ev for ev in ws.ledger.events()
             if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
-    if not made and any(f.kind == "qm_selection" and not f.native_only
-                        for f in mandate.system.files):
+    if not made and any(f.kind == "qm_selection" for f in mandate.system.files):
         return None
     settings = region_settings(mandate, stage)
     padding, table = settings.padding_nm, settings.pp_table

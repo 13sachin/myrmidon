@@ -44,7 +44,7 @@ def test_a_continuation_asks_only_what_is_left_of_the_stage(ws_ctx, monkeypatch)
     from tests.conftest import coupled_study, wait_for
 
     from myrmidon.core.lineage import stage_left
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
     from myrmidon.execution import pace as pricing
 
     booked: list[int] = []
@@ -77,7 +77,7 @@ def test_a_continued_ramp_climbs_on_from_where_the_run_reached(ws_ctx):
     from tests.conftest import coupled_study
 
     from myrmidon.core.lineage import stage_left
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
     from myrmidon.engines.mimic.diagnostics import cpmd_facts
 
     ramp = {"start_k": 50, "to_k": 300, "rate_k_per_au": 0.01}
@@ -99,7 +99,7 @@ def test_a_coupled_stage_continues_from_its_restart(ws_ctx):
     the input's time step. With no length, a stage that reached every step has nothing left."""
     from tests.conftest import coupled_study, wait_for
 
-    from myrmidon.engines.mimic.cpmd_deck import has_keyword, keyword_value
+    from myrmidon.engines.mimic.cpmd_values import has_keyword, keyword_value
     from myrmidon.knowledge.methods import PS_PER
 
     coupled_study(ws_ctx, [_qmmm("a")])

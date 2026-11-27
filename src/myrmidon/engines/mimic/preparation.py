@@ -7,7 +7,12 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.mimic.cpmd_input import (
     parse_cpmd,
 )
-from myrmidon.engines.mimic.native import native_bundle, native_key
+from myrmidon.engines.mimic.supplied import (
+    coupled_seed,
+    seed_findings,
+    supplied_files,
+    supplied_key,
+)
 
 
 def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -> list[Finding]:
@@ -21,7 +26,7 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
     from myrmidon.engines.mimic.partition_record import PARTITION_TOOL, open_chemistry
 
     if stage.qm_region is None:
-        return []
+        return seed_findings(ctx, stage)
     if stage.qm_region.charge is None:  # the researcher's to state, or the topology's to read
         return [Precondition(
             id="QM_REGION_OPEN",
@@ -105,25 +110,10 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     divides. An input with no RESTART line starts fresh and reads neither."""
     from myrmidon.core.lineage import stage_left, stage_parameters, stage_run, system_file
     from myrmidon.engines.mimic.batch import frames_in, is_scan
-    from myrmidon.engines.mimic.cpmd_deck import has_keyword
+    from myrmidon.engines.mimic.cpmd_values import has_keyword
 
-    if getattr(stage, "native", None) is not None:
-        from myrmidon.core.artifacts import derived_from
-
-        sources, findings, _ = native_bundle(ctx, stage)
-        chosen = {}
-        for file in stage.native.files:
-            key = native_key(file)
-            path = ctx.workspace.resolve(prepared[key]) if key in prepared else None
-            if (file.pin is None or path is None or key not in sources
-                    or not derived_from(path, sources[key], file.pin.sha256)):
-                findings.append(Precondition(id="NATIVE_PREPARATION_CHANGED",
-                    suggestion=f"stage_prepare stage={stage.name}",
-                    message=f"{file.destination} has no unchanged prepared copy; "
-                            f"stage_prepare stage={stage.name}"))
-            elif path is not None:
-                chosen[key] = ctx.workspace.relpath(path)
-        return chosen, findings
+    if coupled_seed(stage):  # transported as approved: nothing beside it is read
+        return _supplied_inputs(ctx, stage, prepared)
     out: dict[str, str] = {}
     findings: list[Finding] = []
     named = next((f.path for f in mandate.system.files if f.kind == "structure"), None)
@@ -166,3 +156,23 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
         if kind in left and kind not in prepared:
             out[kind] = left[kind]
     return out, findings
+
+
+def _supplied_inputs(ctx: ToolContext, stage, prepared: dict) -> tuple[dict, list[Finding]]:
+    """A coupled compiled seed's run inputs: its prepared copies, each standing for its pin
+    (``core/lineage.py::supplied_identity``)."""
+    from myrmidon.core.lineage import supplied_identity
+
+    _, findings, _ = supplied_files(ctx, stage)
+    chosen = {}
+    for file in stage.seed.files:
+        key = supplied_key(file)
+        path = ctx.workspace.resolve(prepared[key]) if key in prepared else None
+        if file.pin is None or path is None or not supplied_identity(
+                ctx.workspace, stage.name, path, file.pin):
+            findings.append(Precondition(id="SEED_PREPARATION_CHANGED",
+                suggestion=f"stage_prepare stage={stage.name}",
+                message=f"{file.destination} has no unchanged prepared copy"))
+        else:
+            chosen[key] = ctx.workspace.relpath(path)
+    return chosen, findings

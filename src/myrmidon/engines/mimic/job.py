@@ -18,9 +18,9 @@ from myrmidon.engines.mimic.launch import (
     stage_geometry,
     stage_restart,
 )
-from myrmidon.engines.mimic.native import native_bundle, native_key
 from myrmidon.engines.mimic.pace import _continuing
 from myrmidon.engines.mimic.pp_runtime import checked_launch, retain_dependencies
+from myrmidon.engines.mimic.supplied import coupled_seed, supplied_files
 from myrmidon.engines.partner import PartnerCommandRequest, PartnerEngine
 from myrmidon.engines.registry import StageJob, adapter
 from myrmidon.execution.backend import CoupledCmd, JobSpec
@@ -42,47 +42,8 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     from myrmidon.engines.mimic.batch import is_scan
     from myrmidon.engines.mimic.batch_job import scan_job
 
-    if getattr(stage, "native", None) is not None:
-        from myrmidon.engines.file_origin import copy_native, sidecar_path
-
-        root = ctx.workspace.root
-        run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
-        staged, artifacts = {}, []
-        from myrmidon.core.artifacts import derived_from, sha256_file
-
-        sources, _, _ = native_bundle(ctx, stage)
-        for file in stage.native.files:  # each the approved bytes or their recorded splices
-            key = native_key(file)
-            target = run_dir / file.destination
-            source = sources.get(key)
-            if source is None or not derived_from(inputs[key], source, file.pin.sha256):
-                from myrmidon.core.tool import Refused
-                from myrmidon.core.validation import Precondition
-
-                raise Refused([Precondition(id="NATIVE_INPUT_IDENTITY",
-                    message=f"{file.destination} is neither the approved bytes nor their "
-                    "recorded splices", suggestion=f"stage_prepare stage={stage.name}")])
-            if file.role == "cpmd_input":
-                target, _ = align_mimic_paths(inputs[key], run_dir, native=True,
-                    target=target, expected_sha256=sha256_file(inputs[key]))
-            else:
-                copy_native(inputs[key], target, file.pin.sha256)
-            staged[key] = target
-            artifacts.extend([ArtifactRef.from_path(target, key, root=root),
-                ArtifactRef.from_path(sidecar_path(target.parent, target.name),
-                                      "provenance", root=root)])
-        _, _, coverage = native_bundle(ctx, stage)
-        spec = JobSpec(argv=[ctx.engines["cpmd"].path, str(staged["cpmd_input"])],
-            cwd=run_dir, stdout="cpmd.out", stderr="cpmd.err", mpi_ranks=layout.ntasks,
-            env={"OMP_NUM_THREADS": str(layout.cpus_per_task)}, resources=request.resources(),
-            receipt_inputs=[str(path) for path in staged.values()],
-            coupled=[partner_command(ctx, staged["tpr"], stage.name, layout.partner_ntasks)])
-        return StageJob(spec=spec, kind="mimic", label=f"stage:{stage.name}",
-            meta={"deffnm": stage.name, "native_coverage": coverage}, artifacts=artifacts,
-            findings=[Finding(id="NATIVE_SCIENCE_UNVERIFIED", message=
-                "Native scientific bytes are preserved; scientific interpretation and "
-                "external runtime dependencies remain unverified", details=coverage)],
-            summary=f"supplied native input in {ctx.workspace.relpath(run_dir)}")
+    if coupled_seed(stage):
+        return _supplied_job(ctx, stage, inputs, layout, request)
     if is_scan(stage):
         return scan_job(ctx, stage, inputs, layout, request)
     root = ctx.workspace.root
@@ -123,6 +84,50 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
                    ArtifactRef.from_path(provenance, "provenance", root=root)],
         summary=f"CPMD x{layout.ntasks} + GROMACS x{layout.partner_ntasks} in "
         f"{ctx.workspace.relpath(run_dir)}" + (f". {aligned}" if aligned else ""))
+
+
+def _supplied_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout,
+                  request) -> StageJob:
+    """A coupled compiled seed as a job: its CPMD input and tpr copied into a run directory of
+    their own, each held to its pin (``core/lineage.py::supplied_identity``), the CPMD input's
+    &MIMIC PATHS its one recorded execution edit; its companions follow (``stage_companions``)."""
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import supplied_identity
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.validation import Precondition
+    from myrmidon.engines.file_origin import copy_supplied, sidecar_path
+
+    root = ctx.workspace.root
+    run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
+    staged, artifacts = {}, []
+    for role in ("cpmd_input", "tpr"):
+        file = stage.seed.deck(role)
+        if not supplied_identity(ctx.workspace, stage.name, inputs[role], file.pin):
+            raise Refused([Precondition(id="SEED_INPUT_IDENTITY",
+                message=f"{file.destination} is neither the approved bytes nor the splices "
+                "its preparation recorded", suggestion=f"stage_prepare stage={stage.name}")])
+        target = run_dir / file.destination
+        if role == "cpmd_input":
+            target, _ = align_mimic_paths(inputs[role], run_dir, supplied=True, target=target,
+                                          expected_sha256=sha256_file(inputs[role]))
+        else:
+            copy_supplied(inputs[role], target, file.pin.sha256)
+        staged[role] = target
+        artifacts += [ArtifactRef.from_path(target, role, root=root),
+                      ArtifactRef.from_path(sidecar_path(target.parent, target.name),
+                                            "provenance", root=root)]
+    _, _, coverage = supplied_files(ctx, stage)
+    spec = JobSpec(argv=[ctx.engines["cpmd"].path, str(staged["cpmd_input"])],
+        cwd=run_dir, stdout="cpmd.out", stderr="cpmd.err", mpi_ranks=layout.ntasks,
+        env={"OMP_NUM_THREADS": str(layout.cpus_per_task)}, resources=request.resources(),
+        receipt_inputs=[str(path) for path in staged.values()],
+        coupled=[partner_command(ctx, staged["tpr"], stage.name, layout.partner_ntasks)])
+    return StageJob(spec=spec, kind="mimic", label=f"stage:{stage.name}",
+        meta={"deffnm": stage.name, "seed_coverage": coverage}, artifacts=artifacts,
+        findings=[Finding(id="SEED_SCIENCE_UNVERIFIED", details=coverage, message=(
+            "the supplied scientific bytes are preserved; their interpretation and external "
+            "runtime dependencies remain unverified"))],
+        summary=f"supplied coupled input in {ctx.workspace.relpath(run_dir)}")
 
 
 def partner_engine() -> PartnerEngine:

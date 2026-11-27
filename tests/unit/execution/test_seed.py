@@ -87,3 +87,88 @@ def test_a_companion_runs_only_as_approved(ws_ctx, held, given, codes):
     inputs = {"companion:plumed.dat": beside} if held is not None else {}
     beside.write_bytes(held or b"")
     assert [f.id for f in companion_findings(ws, stage, inputs, given)] == codes
+
+
+VDW_SECTION = (b"&VDW\n EMPIRICAL CORRECTION\n  VDW PARAMETERS\n  ALL DFT-D2\n"
+               b" END EMPIRICAL CORRECTION\n&END\n")
+
+
+def _compiled(ws_ctx, monkeypatch, overrides):
+    from tests.unit.engines.mimic.test_supplied import supplied_stage
+
+    from myrmidon.execution.seed import prepare_compiled
+
+    monkeypatch.delenv("CPMD_PP_LIBRARY_PATH", raising=False)
+    monkeypatch.delenv("PP_LIBRARY_PATH", raising=False)
+    stage = supplied_stage(ws_ctx)
+    return stage, prepare_compiled(ws_ctx, stage, overrides, [])
+
+
+def _supplied():
+    from tests.unit.engines.mimic.test_supplied import SUPPLIED
+
+    return SUPPLIED
+
+
+# (the caller's overrides; the prepared CPMD input). Every byte the keys do not set is the
+# supplied one: other sections, comments, indentation, the &MIMIC CUTOFF DISTANCE beside
+# &SYSTEM's CUTOFF; removing what the input does not state changes nothing.
+@pytest.mark.parametrize("overrides, prepared", [
+    ({}, _supplied()),
+    ({"&SYSTEM/CUTOFF": "90."}, _supplied().replace(b" CUTOFF\n  70\n", b" CUTOFF\n  90.\n")),
+    ({"&CPMD/MAXSTEP": None}, _supplied().replace(b" MAXSTEP\n  20\n", b"")),
+    ({"&CPMD/LSD": True}, _supplied().replace(b"  1\n&END\n\n&SYSTEM",
+                                              b"  1\n LSD\n&END\n\n&SYSTEM")),
+    ({"&VDW/EMPIRICAL CORRECTION": "VDW PARAMETERS\nALL DFT-D2"}, _supplied() + VDW_SECTION),
+    ({"&CPMD/LSD": None, "&VDW/EMPIRICAL CORRECTION": False}, _supplied()),
+], ids=["none", "cutoff", "removed", "added_keyword", "added_section", "absent_removed"])
+def test_a_compiled_seed_takes_overrides_as_recorded_splices(ws_ctx, monkeypatch, overrides,
+                                                              prepared):
+    from myrmidon.core.artifacts import derived_from
+
+    stage, obs = _compiled(ws_ctx, monkeypatch, overrides)
+    ws = ws_ctx.workspace
+    written = ws.resolve(obs.files["cpmd_input"])
+    pin = stage.seed.deck("cpmd_input").pin
+    copies = {role: ws.resolve(path).read_bytes() for role, path in obs.files.items()
+              if role != "cpmd_input"}
+    assert (written.read_bytes(), derived_from(written, ws.resolve(pin.path), pin.sha256),
+            copies) == (prepared, True, {
+                f.role if f.role != "companion" else f"companion:{f.destination}":
+                ws.resolve(f.pin.path).read_bytes() for f in stage.seed.files
+                if f.role != "cpmd_input"})
+
+
+# (keys with no single place in a compiled seed; the refusal)
+@pytest.mark.parametrize("overrides, code", [
+    ({"&MIMIC/PATHS": "/elsewhere"}, "SEED_OVERRIDE_UNPLACED"),
+    ({"&CPMD/NOSE IONS": "300. 3000.", "&CPMD/NOSE IONS MASSIVE": "300. 3000."},
+     "SEED_OVERRIDE_UNPLACED"),
+    ({"nsteps": 100}, "SEED_OVERRIDE_UNREAD"),
+], ids=["execution_owned", "one_keyword_twice", "a_key_of_the_compiled_tpr"])
+def test_a_key_with_no_single_place_in_a_compiled_seed_stops(ws_ctx, monkeypatch, overrides,
+                                                             code):
+    assert _compiled(ws_ctx, monkeypatch, overrides)[1].error.code == code
+
+
+def test_a_spliced_input_is_staged_with_its_paths_and_holds_only_as_recorded(ws_ctx,
+                                                                             monkeypatch):
+    from myrmidon.core.artifacts import derived_from, sha256_file
+    from myrmidon.engines.mimic.launch import align_mimic_paths
+
+    ws = ws_ctx.workspace
+    stage, obs = _compiled(ws_ctx, monkeypatch, {"&SYSTEM/CUTOFF": "90."})
+    prepared = ws.resolve(obs.files["cpmd_input"])
+    run_dir = ws.stage("supplied") / "run"
+    run_dir.mkdir()
+    staged, _ = align_mimic_paths(prepared, run_dir, supplied=True,
+                                  expected_sha256=sha256_file(prepared))
+    pin = stage.seed.deck("cpmd_input").pin
+    pinned = ws.resolve(pin.path)
+    held = derived_from(prepared, pinned, pin.sha256)
+    prepared.chmod(0o644)
+    prepared.write_bytes(prepared.read_bytes().replace(b"  90.\n", b"  95.\n"))
+    assert (staged.read_bytes(), held, derived_from(prepared, pinned, pin.sha256)) == (
+        _supplied().replace(b"  70\n", b"  90.\n").replace(
+            b"PATHS\n        1\n.\n", f"PATHS\n        1\n{run_dir.resolve()}\n".encode()),
+        True, False)

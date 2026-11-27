@@ -21,14 +21,13 @@ from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.inputs import resolve_in_ws, system_file
 from myrmidon.engines.registry import (
-    NativePreparation,
     adapter,
     adapter_with,
     adapters,
     qm_partitioner,
     rendered_files,
 )
-from myrmidon.execution.seed import place_companions, seed_deck_findings
+from myrmidon.execution.seed import place_companions, prepare_compiled, seed_deck_findings
 from myrmidon.knowledge.methods import TemplateStore, templates_for
 
 adapters()  # each engine registers what collects its jobs
@@ -115,10 +114,10 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
 @tool(
     "stage_prepare",
     report_params=('stage', 'structure', 'topology', 'max_warn'),
-    description="Prepare a mandate stage's engine inputs and checks. A stage compiles its "
-    "physical settings with value provenance; a supplied (native) inventory is copied as "
-    "approved, its CPMD input with the overrides set in it as recorded edits. overrides "
-    "set any engine key, section or block on either.",
+    description="Prepare a mandate stage's engine inputs and checks, with value provenance, "
+    "on its seed's decks where it has them; a compiled seed (a tpr, a complete CPMD input) "
+    "is copied as approved, overrides set as recorded edits. overrides set any engine key, "
+    "section or block.",
     tags={"mandate", "run"},
     expensive=True,
     contract=Contract(consumes={"structure": "structure", "topology": "topology",
@@ -134,18 +133,15 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                         + (f"; its stages: {names}" if names else ""),
                         "MANDATE_STAGE_UNKNOWN", [])
     prepared_under = compute_digest(ctx.workspace, mandate)
-    if stage.native is not None:
+    if stage.seed is not None and stage.seed.compiled:
         if any((params.structure, params.topology, params.index, params.restraint_reference,
                 params.max_warn)):
-            return _refused("a supplied inventory carries its own compiled system: "
-                            "structure, topology, index and restraints are its files; revise "
-                            "the inventory to change them", "NATIVE_SYSTEM_SUPPLIED", [],
+            return _refused("a compiled seed carries its own system: structure, topology, "
+                            "index and restraints are its tpr's; revise the seed to change "
+                            "them", "SEED_SYSTEM_COMPILED", [],
                             "set its engine keys with overrides")
-        engine = adapter(stage.native.engine)
-        if engine.prepare_native is None:
-            return _refused(f"{engine.name} has no native preparation transport",
-                            "NATIVE_TRANSPORT_UNAVAILABLE", [])
-        obs = engine.prepare_native(ctx, NativePreparation(mandate, stage, params.overrides))
+        obs = prepare_compiled(ctx, stage, params.overrides,
+                               _prepare_findings(ctx, mandate, stage, None))
         if obs.ok:
             obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
         return obs

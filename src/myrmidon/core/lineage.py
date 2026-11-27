@@ -570,7 +570,7 @@ def system_file(ws, mandate, kind: str, stage: str | None = None) -> str | None:
     from myrmidon.core.contracts import RESELECTS
 
     named = next((f.path for f in mandate.system.files
-                  if f.kind == kind and not f.native_only), None)
+                  if f.kind == kind), None)
     for tool in sorted(RESELECTS):
         selected = latest_outputs(ws, tool, stage).get(kind)
         if selected is None:
@@ -623,28 +623,46 @@ def stages_run(ws) -> set[str]:
     return out
 
 
-def _native_identity(ws, stage, params: dict) -> list:
-    """A supplied inventory's submission: every approved member, each its approved bytes or
-    a replay of the splices recorded beside it."""
-    from collections import Counter
+def supplied_identity(ws, stage: str, path, pin) -> bool:
+    """Whether ``path`` stands for a supplied file's approved ``pin``: its bytes, or those bytes
+    with the splices recorded beside it (``core/artifacts.py::derived_from``) where the copy
+    and its record are what a preparation of ``stage`` under the approved mandate wrote, so a
+    record written by anything else stands for nothing."""
+    from myrmidon.core.artifacts import derived_from, sha256_file
+    from myrmidon.core.evidence import StagePreparation
+    from myrmidon.core.mandate import compute_digest, read_mandate
 
-    from myrmidon.core.artifacts import derived_from
+    source = ws.resolve(pin.path)
+    if not derived_from(path, source, pin.sha256):
+        return False
+    if path.read_bytes() == source.read_bytes():
+        return True
+    mandate = read_mandate(ws)
+    digest = compute_digest(ws, mandate) if mandate is not None else ""
+    record = path.with_name(path.name + ".myrmidon.json")
+    wrote = {(a.path, a.sha256) for ev in stage_preparations(ws, stage)
+             if isinstance(ev.result, StagePreparation) and ev.result.mandate_digest == digest
+             for a in ev.outputs}
+    return all((ws.relpath(p), sha256_file(p)) in wrote for p in (path, record))
+
+
+def _supplied_identity(ws, stage, params: dict) -> list:
+    """A compiled seed's submission: every supplied file at its approved bytes or the recorded
+    splices a preparation of the stage wrote (``supplied_identity``)."""
     from myrmidon.core.validation import Precondition
 
-    supplied = [ws.resolve(path) for path in params.get("inputs", {}).values()]
-    pins = [file.pin for file in stage.native.files if file.pin]
-    expected = Counter(pin.sha256 for pin in pins)
-    # each submitted file stands for the approved pin it is, or is recorded splices of
-    actual = Counter(next((pin.sha256 for pin in pins
-                           if derived_from(path, ws.resolve(pin.path), pin.sha256)), None)
-                     for path in supplied)
-    if sum(expected.values()) != len(stage.native.files) or actual != expected:
-        return [Precondition(id="NATIVE_INPUT_IDENTITY",
-            suggestion="stage_prepare the native stage again; revise and approve its inventory "
-                       "to change its files",
-            message="native submission must contain every approved inventory member "
-                    "at its approved bytes or their recorded splices")]
-    return []
+    supplied = params.get("inputs", {})
+    keys = {(f.role if f.role != "companion" else f"companion:{f.destination}"): f
+            for f in stage.seed.files}
+    if all(file.pin is not None and key in supplied
+           and supplied_identity(ws, stage.name, ws.resolve(supplied[key]), file.pin)
+           for key, file in keys.items()):
+        return []
+    return [Precondition(id="SEED_INPUT_IDENTITY",
+        suggestion=f"stage_prepare stage={stage.name}; revise and approve the seed to change "
+                   "its files",
+        message="a compiled seed's submission holds every supplied file at its approved bytes "
+                "or the splices its preparation recorded")]
 
 
 def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
@@ -661,15 +679,19 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
     from myrmidon.core.validation import Finding, Precondition
 
     lin = lineage(ws)
-    system = {f.sha256 for f in mandate.system.files}
-    names = ", ".join(f.path for f in mandate.system.files) or "none"
+    # the approved system: its files, and the files a stage's seed supplies, by their pins
+    seeded = [f for s in mandate.method.stages for f in (s.seed.files if s.seed else [])
+              if f.pin is not None]
+    system = {f.sha256 for f in mandate.system.files} | {f.pin.sha256 for f in seeded}
+    names = ", ".join([*(f.path for f in mandate.system.files),
+                       *(f.pin.path for f in seeded)]) or "none"
     revise = ("If that is intended: mandate_write with revise=true and the reason, and the "
               "researcher approves the revision.")
     inputs = consumed_inputs(params, ws.root, ws.origin)
     findings: list[Finding] = []
     stage = mandate.method.stage(params.get("stage"))
-    if stage is not None and stage.native is not None:
-        findings += _native_identity(ws, stage, params)
+    if stage is not None and stage.seed is not None and stage.seed.compiled:
+        findings += _supplied_identity(ws, stage, params)
     followed, reached = [], False
     for ref in inputs:
         kind = kind_read(tool, ref.role) or ""
@@ -851,7 +873,8 @@ def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
     findings = []
     for path, sha, kind in files:
         stage = mandate.method.stage(lin.stage_of(path, sha))
-        if not aimed or lin.rendered_from(path, sha) or (stage and stage.native):
+        if not aimed or lin.rendered_from(path, sha) or (stage and stage.seed
+                                                         and stage.seed.compiled):
             continue
         file = ws.resolve(path)
         try:

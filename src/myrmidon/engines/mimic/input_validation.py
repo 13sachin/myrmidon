@@ -7,11 +7,11 @@ from pathlib import Path
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import require_input, resolve_in_ws
-from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import (
     cpmd_findings,
     parse_cpmd,
 )
+from myrmidon.engines.mimic.cpmd_values import value_line
 from myrmidon.engines.mimic.launch import (
     GEOMETRY_NAME,
 )

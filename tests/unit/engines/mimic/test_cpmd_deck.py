@@ -3,14 +3,9 @@
 import pytest
 
 from myrmidon.engines.mimic.cpmd_compose import apply_method, set_spin
-from myrmidon.engines.mimic.cpmd_deck import (
-    atoms_species,
-    deck_values,
-    keyword_identity,
-    keyword_value,
-    sections_from_values,
-)
+from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_identity
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
+from myrmidon.engines.mimic.cpmd_values import deck_values, keyword_value, sections_from_values
 
 VDW = "VDW PARAMETERS\nALL DFT-D2"
 NOSE = "2\n300. 3000. 1 10\n300. 3000. 11 20"

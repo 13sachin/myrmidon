@@ -109,9 +109,9 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
 
     def expect(kind: str, stage: str | None):
         declared = held.method.stage(stage)
-        if declared is not None and declared.native is not None:
-            return {}, [f"native high-level lock {field} is unread: {said}; use an explicit "
-                        "engine-key decision where supported" for field, _, said
+        if declared is not None and declared.seed is not None and declared.seed.compiled:
+            return {}, [f"a compiled seed's high-level lock {field} is unread: {said}; use an "
+                        "explicit engine-key decision where supported" for field, _, said
                         in mandates.locks_on(held, stage)]
         engine = engine_of.get(kind)
         if engine is None:
@@ -129,8 +129,6 @@ def mandate_facts(ctx: ToolContext, mandate: mandates.Mandate) -> Reading[dict]:
 
     files = {}
     for f in mandate.system.files:
-        if f.native_only:
-            continue
         path = ctx.workspace.resolve(f.path)
         if path.is_file():
             files.setdefault(f.kind, path)

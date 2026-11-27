@@ -847,7 +847,7 @@ def _qmmm_stage(**over):
 
 
 @pytest.fixture
-def native_study(ws_ctx):
+def supplied_study(ws_ctx):
     """Approved supplied bytes and prepared copies; no compiler or simulation is invoked."""
     from myrmidon.core.mandate import read_mandate, record_approval
     from myrmidon.core.tool import REGISTRY
@@ -862,14 +862,13 @@ def native_study(ws_ctx):
     (ws.root / "companion").write_bytes(b"declared companion bytes\n")
     obs = REGISTRY.call("mandate_write", ws_ctx, {
         "question": "execute supplied inputs", "ceiling_core_h": 10, "stages": [{
-            "name": "native", "kind": "native", "regime": "qmmm", "native": {
-                "engine": "cpmd", "files": [
-                    {"source": "supplied.inp", "destination": "input.inp", "role": "cpmd_input"},
-                    {"source": "supplied.tpr", "destination": "run.tpr", "role": "tpr"},
-                    {"source": "companion", "destination": "extra/data", "role": "companion"}
-                ]}}]})
+            "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
+                {"source": "supplied.inp", "destination": "input.inp", "role": "cpmd_input"},
+                {"source": "supplied.tpr", "destination": "run.tpr", "role": "tpr"},
+                {"source": "companion", "destination": "extra/data", "role": "companion"}
+            ]}}]})
     assert obs.ok, obs.summary
     record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "native"})
+    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "supplied"})
     assert obs.ok, obs.summary
     return ws_ctx

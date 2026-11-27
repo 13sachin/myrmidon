@@ -159,7 +159,7 @@ def rewrite_for_run(source: Path, target: Path, text: str, by: str = "harness") 
     return target
 
 
-def copy_native(source: Path, target: Path, expected: str, *, edit: dict | None = None,
+def copy_supplied(source: Path, target: Path, expected: str, *, edit: dict | None = None,
                 splices: list[Splice] | None = None) -> Path:
     """Copy approved user bytes, recording any explicit execution-only byte replacement and
     the caller's own keys as byte splices (``core/artifacts.py::apply_splices``).
@@ -174,7 +174,7 @@ def copy_native(source: Path, target: Path, expected: str, *, edit: dict | None 
         raise ValueError("an execution edit is made on a prepared copy, never with splices")
     original = source.read_bytes()
     if sha256(original).hexdigest() != expected:
-        raise ValueError(f"native source changed: {source}")
+        raise ValueError(f"supplied source changed: {source}")
     content = apply_splices(original, splices) if splices else original
     if edit is not None:
         offset = edit["offset"]
@@ -185,7 +185,7 @@ def copy_native(source: Path, target: Path, expected: str, *, edit: dict | None 
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("xb") as stream:
         stream.write(content)
-    record = {"written_by": "native_input", "origin": "user", "source": str(source),
+    record = {"written_by": "supplied_input", "origin": "user", "source": str(source),
               "source_sha256": expected, "sha256": sha256(content).hexdigest(),
               "execution_edit": edit,
               **({"splices": [s.record() for s in splices]} if splices else {})}

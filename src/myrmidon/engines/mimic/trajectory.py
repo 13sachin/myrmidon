@@ -24,8 +24,8 @@ def native_atom_order(sections: dict, identity: dict):
     """
     import math
 
-    from myrmidon.engines.mimic.cpmd_deck import value_line
     from myrmidon.engines.mimic.cpmd_input import qm_geometry
+    from myrmidon.engines.mimic.cpmd_values import value_line
     from myrmidon.engines.reading import Reading
 
     geometry = qm_geometry(sections, exact=True)

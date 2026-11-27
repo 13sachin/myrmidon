@@ -1,6 +1,6 @@
 """Exact one-client OVERLAPS identity, ordered by explicit QM target IDs."""
 
-from myrmidon.engines.mimic.cpmd_deck import value_line
+from myrmidon.engines.mimic.cpmd_values import value_line
 from myrmidon.engines.reading import Reading
 
 

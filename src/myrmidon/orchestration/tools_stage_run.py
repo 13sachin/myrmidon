@@ -105,32 +105,6 @@ class StageRunParams(BaseModel):
         engine = _engine_of(stage)
         if engine is None or self.walks():
             return self
-        if stage.native is not None and engine.prepare_native is None:
-            return self
-        if stage.native is not None:
-            inputs, findings = engine.stage_inputs(
-                ctx, mandate, stage, stage_files(ctx.workspace, stage.name), False)
-            if self.inputs:
-                findings.append(Precondition(id="NATIVE_INPUT_OVERRIDE",
-                    needs=["inputs"],
-                    suggestion="leave inputs unset; revise and approve the inventory "
-                               "to replace files",
-                    message="native inputs come only from the approved inventory; revise it "
-                            "to replace a file"))
-            files = {key: ctx.workspace.resolve(path) for key, path in inputs.items()}
-            _, node = ctx.config.compute.billing(self.partition)
-            cores = self.cores or node.cores_per_node
-            reading = engine.layout_facts(files, stage)
-            found = engine.resolve_layout(cores, reading.value)
-            if found.cores > cores:
-                findings.append(Precondition(id="NATIVE_LAYOUT_CAPACITY",
-                    needs=["cores"],
-                    message=f"native coupled layout requires {found.cores} cores, given {cores}"))
-            return self.model_copy(update={"inputs": inputs, "cores": cores, "layout": {
-                "ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
-                "partner_ntasks": found.partner_ntasks, "why": found.why,
-                "findings": [f.model_dump(mode="json") for f in [
-                    *findings, *found.findings, *reading.findings("native layout coverage")]]}})
         begins = mandate.method.starts_from(stage)
         # a stage that starts from itself extends a run that left something to extend; until one
         # has, its run is a first run
@@ -150,8 +124,12 @@ class StageRunParams(BaseModel):
         cores = self.cores or node.cores_per_node
         layout_reading = engine.layout_facts(files, stage)
         found = engine.resolve_layout(cores, layout_reading.value)
+        # a compiled seed's layout is its own to fit: no smaller one is compiled for it
+        capacity = [Precondition(id="STAGE_LAYOUT_CAPACITY", needs=["cores"], message=(
+            f"stage {stage.name}'s layout takes {found.cores} cores, given {cores}"))
+                    ] if found.cores > cores and stage.seed and stage.seed.compiled else []
         minutes, why = self.walltime_min, ""
-        if minutes is None and stage.kind != "task":  # a task's operation has no pace
+        if minutes is None and not _unpriced(stage):  # nothing it runs has a pace
             minutes, why = engine.size_walltime(ctx, stage, files, found, found.cores,
                                                 self.extend_ps, continuing, self.frames)
             minutes = minutes or ctx.config.compute.unmeasured_walltime_min
@@ -173,7 +151,8 @@ class StageRunParams(BaseModel):
                        "partner_ntasks": found.partner_ntasks, "why": found.why,
                        "walltime_why": why,
                        "findings": [f.model_dump(mode="json")
-                                    for f in [*found.findings, *frame_findings, *input_findings,
+                                    for f in [*capacity, *found.findings, *frame_findings,
+                                              *input_findings,
                                               *layout_reading.findings("layout inputs")]]}})
 
 
@@ -227,34 +206,22 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
                              suggestion="doctor says which engines this machine has; name "
                              "the missing one to the researcher")]
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
-    if stage.native is not None:
-        if engine.prepare_native is None:
-            return [Precondition(id="NATIVE_TRANSPORT_UNAVAILABLE",
-                suggestion="use this engine through a generated stage, or choose an adapter with "
-                           "native transport in a revised mandate",
-                message=f"{engine.name} has no native input transport")]
-        found = []
-        if params.walltime_min is None:
-            found.append(Precondition(id="NATIVE_WALLTIME_REQUIRED",
-                message="native execution has no measured sizing rule; specify walltime_min",
-                needs=["walltime_min"]))
-        if params.continue_run or params.extend_ps or params.snapshot or params.frames \
-                or params.fit_mode != "both":
-            found.append(Precondition(id="NATIVE_TRANSFORMATION_UNAVAILABLE",
-                suggestion="leave continuation, extension, snapshot and frame overrides unset; "
-                           "revise and approve the complete native input instead",
-                message="native execution preserves the supplied initialization; approve a "
-                        "revised bundle for restart, extension or snapshot instructions"))
-        return [*found, *engine.job_findings(
-            ctx, stage, files, params.walltime_min or 1, params.extend_ps, params.continue_run)]
+    if (stage.seed is not None and stage.seed.compiled
+            and (params.continue_run or params.extend_ps or params.snapshot or params.frames
+                 or params.fit_mode != "both")):
+        return [Precondition(id="SEED_TRANSFORMATION_UNAVAILABLE",
+            suggestion="leave continuation, extension, snapshot and frame overrides unset; "
+                       "revise and approve the seed instead",
+            message="a compiled seed carries its own initialization; approve a revised seed "
+                    "for restart, extension or snapshot instructions")]
     unknown = sorted(k for k in set(files) - run_kinds() if not k.startswith(COMPANION))
     prepared = stage_files(ctx.workspace, stage.name)  # a companion other than these is given
     seeded = companion_findings(ctx.workspace, stage, files, {
         k: v for k, v in params.inputs.items() if k.startswith(COMPANION) and v != prepared.get(k)})
-    if stage.kind == "task" and params.walltime_min is None:
-        seeded.append(Precondition(id="TASK_WALLTIME_REQUIRED", needs=["walltime_min"],
-                                   message=f"stage {stage.name} runs an engine operation no "
-                                   "template prices: state its walltime_min"))
+    if _unpriced(stage) and params.walltime_min is None:
+        seeded.append(Precondition(id="STAGE_WALLTIME_REQUIRED", needs=["walltime_min"],
+                                   message=f"stage {stage.name} runs what no template prices "
+                                   "(an engine task, a compiled seed): state its walltime_min"))
     if seeded:
         return seeded
     if unknown:
@@ -343,7 +310,11 @@ def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
     layout = Layout(params.layout["ntasks"], params.layout["cpus_per_task"],
                     params.layout["partner_ntasks"], params.layout["why"])
     job = engine.build_job(ctx, stage, files, layout, params)
-    job.artifacts += stage_companions(ctx.workspace, stage, files, Path(job.spec.cwd))
+    placed = stage_companions(ctx.workspace, stage, files, Path(job.spec.cwd))
+    job.artifacts += placed
+    if placed and job.spec.receipt_inputs:  # what the node reads is hashed, companions too
+        job.spec.receipt_inputs = [*job.spec.receipt_inputs,
+                                   *(str(ctx.workspace.resolve(a.path)) for a in placed)]
     job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
     walltime_why = params.layout.get("walltime_why")
     return Observation(
@@ -354,6 +325,11 @@ def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
         command=job.spec.argv, artifacts=job.artifacts, findings=job.findings,
         job_id=job_id, state="QUEUED",
         core_h_estimate=est, refs=[f"stage:{stage.name}"])
+
+
+def _unpriced(stage) -> bool:
+    """A stage no template prices: an engine task, or a compiled seed."""
+    return stage.kind == "task" or (stage.seed is not None and stage.seed.compiled)
 
 
 def _stopping(obs: Observation) -> bool:

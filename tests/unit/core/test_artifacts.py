@@ -27,7 +27,7 @@ def test_a_copy_is_the_approved_bytes_or_their_recorded_splices(tmp_path, source
     approved, prepared = tmp_path / "approved.inp", tmp_path / "prepared.inp"
     approved.write_bytes(source)
     prepared.write_bytes(copy)
-    if splices is not None:  # the record copy_native writes beside its copy
+    if splices is not None:  # the record copy_supplied writes beside its copy
         (tmp_path / "prepared.inp.myrmidon.json").write_text(json.dumps({
             "source_sha256": hashlib.sha256(APPROVED).hexdigest(),
             "sha256": hashlib.sha256(APPROVED.replace(b"  70", b"  90.")).hexdigest(),

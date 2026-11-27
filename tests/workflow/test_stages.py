@@ -315,20 +315,20 @@ def test_a_walk_includes_each_stages_inspected_summary(ws_ctx, complex_system):
                                                               strict=True)] == [True] * 2
 
 
-def test_native_stage_workflow(native_study):
+def test_a_compiled_seed_workflow(supplied_study):
     """Supplied approval → preparation → booking → collected evidence, without grompp."""
     from myrmidon.execution.jobs import existing_jobstore
 
-    ctx, ws = native_study, native_study.workspace
-    job = REGISTRY.call("stage_run", ctx, {"stage": "native", "cores": 2, "walltime_min": 1})
+    ctx, ws = supplied_study, supplied_study.workspace
+    job = REGISTRY.call("stage_run", ctx, {"stage": "supplied", "cores": 2, "walltime_min": 1})
     assert job.ok, job.summary
     record = existing_jobstore(ws).get(job.job_id)
     assert len(record.spec.receipt_inputs) == 3
-    assert record.meta["native_coverage"]["science"] == "unverified"
+    assert record.meta["seed_coverage"]["science"] == "unverified"
     done = REGISTRY.call("job_status", ctx, {"job_id": job.job_id, "wait_seconds": 30})
     assert done.ok, done.summary
     assert {a.role for a in done.artifacts} >= {"qm_log", "qm_trajectory"}
-    inspected = REGISTRY.call("stage_inspect", ctx, {"stage": "native"})
+    inspected = REGISTRY.call("stage_inspect", ctx, {"stage": "supplied"})
     assert inspected.ok, inspected.summary
     submission = ws.ledger.get(job.provenance_id)
     assert submission.mandate == read_mandate(ws).digest

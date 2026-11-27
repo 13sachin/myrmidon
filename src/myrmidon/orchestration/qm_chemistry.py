@@ -31,7 +31,7 @@ def region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
                 if path.endswith(".qm_region.charge")}
     asked = []
     for stage in mandate.method.stages:
-        if stage.native:
+        if stage.seed and stage.seed.compiled:  # its QM region is its own CPMD input's
             continue
         region = stage.qm_region
         path = f"{stage.name}.qm_region.charge"

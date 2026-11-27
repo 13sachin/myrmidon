@@ -1,26 +1,6 @@
 import pytest
 
 
-@pytest.mark.parametrize("native_only", [False, True])
-def test_native_selection_does_not_suppress_generated_partition(ws_ctx, native_only):
-    from myrmidon.core.mandate import Mandate
-    from myrmidon.engines.mimic.partition_prepare import prepare_partition
-    from myrmidon.engines.qm import PartitionPreparation, QMSelection
-
-    ws = ws_ctx.workspace
-    (ws.root / "coords.gro").write_text("partition-request coordinate input")
-    mandate = Mandate(question="q", system={"files": [{"path": "selection.json",
-        "kind": "qm_selection", "native_only": native_only}]}, method={"stages": [{
-            "name": "generated", "kind": "minimize", "regime": "qmmm", "steps": 10,
-            "qm_region": {"components": ["solute"], "charge": 0}}]})
-    planned = prepare_partition(ws_ctx, PartitionPreparation(
-        mandate, mandate.method.stages[0], "coords.gro", "topology.top",
-        QMSelection(commands=["add id is 1"])))
-    assert (planned is not None) is native_only
-
-
-
-
 @pytest.fixture
 def recorded_partition(ws_ctx, request):
     import json

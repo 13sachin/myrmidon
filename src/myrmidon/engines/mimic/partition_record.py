@@ -18,8 +18,8 @@ from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.mimic.boundary import BoundaryState, boundary_assignment, boundary_refusal
 from myrmidon.engines.mimic.cpmd_compose import set_spin
-from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
+from myrmidon.engines.mimic.cpmd_values import value_line
 from myrmidon.engines.mimic.pp_runtime import prepared_potentials
 from myrmidon.engines.mimic.pseudopotentials import SpeciesCounts, pp_facts
 from myrmidon.engines.mimic.qm_region import (

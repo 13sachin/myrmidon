@@ -78,7 +78,7 @@ def clock(log: Path) -> Reading[Clock | None]:
 
 def native_frame_times(sections: dict, steps: list[int], log: Path | None) -> Reading[dict | None]:
     """Post-update native counters on a proved reset, constant-step BO clock; unknown stays so."""
-    from myrmidon.engines.mimic.cpmd_deck import value_line
+    from myrmidon.engines.mimic.cpmd_values import value_line
     from myrmidon.engines.mimic.trajectory import ATOMIC_TIME_PS
 
     read = Reading(None)
@@ -294,7 +294,7 @@ def _system(ctx, run) -> dict[str, Path]:
 
     mandate = read_mandate(ctx.workspace)
     files = {f.kind: f.path for f in (mandate.system.files if mandate else [])
-             if f.kind in ("topology", "structure") and not f.native_only}
+             if f.kind in ("topology", "structure")}
     for kind in ("topology", "structure"):
         recorded = run.file(kind)
         if recorded is not None:

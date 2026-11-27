@@ -605,7 +605,8 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
 
     out = MandateCompiled(notes=list(methods.missing),
                           problems=lock_problems(mandate, templates))
-    generated_regimes = {s.regime for s in mandate.method.stages if not s.native}
+    generated_regimes = {s.regime for s in mandate.method.stages
+                         if not (s.seed and s.seed.compiled)}
     out.requirements = [f for regime in sorted(generated_regimes)
                         for f in system_requirements(regime, facts)]
     out.requirements += solvent_findings(mandate, manifest)
@@ -617,15 +618,15 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     for at, stage in enumerate(mandate.method.stages):
         view = stage.model_dump(mode="json")
         lines = out.lines.setdefault(stage.name, [])
-        if stage.native:
-            lines.append(f"native {stage.native.engine}: supplied scientific bytes; "
-                         "interpretation coverage unverified")
+        if stage.seed and stage.seed.compiled:
+            lines.append("compiled seed: supplied scientific bytes; interpretation coverage "
+                         "unverified")
             lines += [f"{file.destination} ({file.role}): "
                       f"{file.pin.sha256 if file.pin else 'unresolved source'}"
-                      for file in stage.native.files]
+                      for file in stage.seed.files]
             out.unpriced.append(stage.name)
             out.priced[stage.name] = (
-                "native input: explicit walltime and bounded resources required")
+                "compiled seed: explicit walltime and bounded resources required")
             continue
         found = templates_for(view, templates)
         if not found:

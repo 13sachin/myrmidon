@@ -13,9 +13,9 @@ from myrmidon.engines.mimic.cpmd_deck import (
     blocks,
     key_form,
     keyword_identity,
-    keyword_lines,
     scan_sections,
 )
+from myrmidon.engines.mimic.cpmd_values import keyword_lines
 from myrmidon.knowledge.catalog import Catalog
 
 #: the keys the run's execution owns: where the coupled programs meet is the job's directory

@@ -15,12 +15,11 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
+from typing import Protocol
 
-from myrmidon.core.mandate import Mandate, Stage
+from myrmidon.core.artifacts import Splice
 from myrmidon.core.observable import Extracted, Series
-from myrmidon.core.observation import Observation
 from myrmidon.core.stage_run import declare_role
-from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.partner import PartnerEngine
 from myrmidon.engines.qm import QMPartitioner
@@ -244,13 +243,20 @@ def renumbered_message(topology: str, raw: list[str]) -> str:
 
 
 @dataclass(frozen=True)
-class NativePreparation:
-    """A supplied inventory's stage to prepare, under its mandate, and the engine keys the
-    caller sets in it (``&SECTION/KEYWORD -> value``)."""
+class SpliceResult:
+    """A caller's engine keys set in a supplied deck as byte splices, and what the engine's
+    catalog says of the keys; ``refused`` names why a key has no single place in it."""
 
-    mandate: Mandate | None
-    stage: Stage
-    overrides: Mapping[str, object] = field(default_factory=dict)
+    splices: tuple[Splice, ...] = ()
+    findings: tuple[Finding, ...] = ()
+    refused: str = ""
+
+
+class DeckSplicer(Protocol):
+    """An engine's own grammar for setting keys in a supplied deck without touching any
+    other byte of it."""
+
+    def splice(self, content: bytes, overrides: Mapping[str, object]) -> SpliceResult: ...
 
 
 @dataclass(frozen=True)
@@ -406,9 +412,8 @@ class EngineAdapter:
     write_restraints: Callable[..., tuple] | None = None
     #: (ctx, mandate, stage, the structure it starts from) -> what stops the stage's render
     prepare_findings: Callable[..., list] | None = None
-    #: Record supplied native files without rendering or invoking a compiler, the caller's
-    #: keys set in them as recorded splices.
-    prepare_native: Callable[[ToolContext, NativePreparation], Observation] | None = None
+    #: the deck kind this engine sets a caller's keys in by recorded splices, and how
+    splicer: tuple[str, DeckSplicer] | None = None
     #: (ctx, ligand_parametrize's parameters) -> a small molecule as this engine reads it: its
     #: coordinates, molecule file, topology and heavy-atom restraints
     parametrize_ligand: Callable[..., object] | None = None

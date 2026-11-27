@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from tests.unit.engines.mimic.test_native import _native_stage
 from tests.unit.engines.mimic.test_pp_runtime import record_potentials
+from tests.unit.engines.mimic.test_supplied import supplied_stage
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 
@@ -55,34 +55,35 @@ def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(
     assert written["pseudopotentials"] == prepared["pseudopotentials"]
 
 
-def test_native_job_bundle_receipt(ws_ctx):
+def test_a_compiled_seed_job_stages_its_bundle_as_approved(ws_ctx):
     import json
 
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.engines.mimic.job import build_job
-    from myrmidon.engines.mimic.native import prepare_native
     from myrmidon.engines.registry import Layout
+    from myrmidon.execution.seed import prepare_compiled, stage_companions
     from myrmidon.orchestration.tools_stage_run import StageRunParams
 
     content = b"! keep\r\n&MIMIC\r\nPATHS\r\n1\r\n/old\r\n&END\r\n&CPMD\r\nRESTART ALL\r\n&END\r\n"
-    stage = _native_stage(ws_ctx, content)
-    from myrmidon.engines.registry import NativePreparation
-
-    obs = prepare_native(ws_ctx, NativePreparation(None, stage))
+    stage = supplied_stage(ws_ctx, content)
+    obs = prepare_compiled(ws_ctx, stage, {}, [])
     files = {key: ws_ctx.workspace.resolve(path) for key, path in obs.files.items()}
     request = StageRunParams(stage=stage.name, cores=2, walltime_min=1,
                             layout={"ntasks": 1, "partner_ntasks": 1, "cpus_per_task": 1})
     first = build_job(ws_ctx, stage, files, Layout(1, 1, 1), request)
     second = build_job(ws_ctx, stage, files, Layout(1, 1, 1), request)
+    stage_companions(ws_ctx.workspace, stage, files, first.spec.cwd)
     assert first.spec.cwd != second.spec.cwd
-    assert len(first.spec.receipt_inputs) == 4
-    for file in stage.native.files:
+    assert len(first.spec.receipt_inputs) == 2
+    for file in stage.seed.files:
         original = ws_ctx.workspace.resolve(file.pin.path).read_bytes()
         target = first.spec.cwd / file.destination
         expected = (original.replace(b"/old", str(first.spec.cwd).encode())
                     if file.role == "cpmd_input" else original)
         assert target.read_bytes() == expected
-        assert str(target) in first.spec.receipt_inputs
+        assert file.role == "companion" or str(target) in first.spec.receipt_inputs
         record = json.loads(target.with_name(target.name + ".myrmidon.json").read_text())
-        assert record["source_sha256"] == file.pin.sha256
+        assert record["source_sha256"] in (file.pin.sha256, sha256_file(files[
+            file.role if file.role != "companion" else f"companion:{file.destination}"]))
     assert first.spec.coupled[0].argv[3] == str(first.spec.cwd / "run.tpr")
     assert files["cpmd_input"].read_bytes() == content

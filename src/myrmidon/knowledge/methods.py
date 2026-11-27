@@ -44,7 +44,7 @@ from myrmidon.core.mandate import (
 )
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.validation import Finding
-from myrmidon.engines.registry import adapter, adapter_running
+from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
 
@@ -296,8 +296,9 @@ def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
     """The templates that tell an engine this kind of stage in this regime and ensemble; for a
     seeded stage, each deck no template renders, of an engine the regime runs, is a template
     of its own (``seed_template``)."""
-    if stage.get("native"):
-        return []
+    seed = stage.get("seed") or {}
+    if any(file.get("role") == "tpr" for file in seed.get("files", [])):
+        return []  # a compiled seed is transported, never rendered
     found = store.matching(
         lambda t: stage.get("kind") in t.kinds and stage.get("regime", "mm") in t.regimes
         and (any_ensemble or not t.ensembles or stage.get("ensemble") is None
@@ -307,7 +308,7 @@ def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
     regime = stage.get("regime", "mm")
     # a deck of an engine some shipped template tells this regime: a CPMD input on a classical
     # stage is read by nothing, and the stage's preparation says so (SEED_DECK_UNREAD)
-    seeded = [seed_template(stage, file) for file in (stage.get("seed") or {}).get("files", [])
+    seeded = [seed_template(stage, file) for file in seed.get("files", [])
               if (deck := seed_renders(file.get("role", ""))) and deck[1] not in rendered
               and store.matching(lambda t, e=deck[0]: t.engine == e and regime in t.regimes)]
     return [*found, *(t for t in seeded if engine is None or t.engine == engine)]
@@ -328,10 +329,14 @@ def seed_template(stage: dict, file: dict) -> Template:
 
 
 def running_adapter(stage):
-    """The adapter of the engine that runs this stage: a coupled stage's main program. None
-    for a stage no template tells an engine."""
-    if stage.native:
-        return adapter(stage.native.engine)
+    """The adapter of the engine that runs this stage: a coupled stage's main program, a
+    compiled seed's by the engines its files are read by. None for a stage no template or
+    seed tells an engine."""
+    if stage.seed is not None and stage.seed.compiled:
+        from myrmidon.engines.registry import adapters
+
+        return adapter_running([a.name for a in adapters() for f in stage.seed.files
+                                if f.role in a.run_input_kinds])
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
     return adapter_running([t.engine for t in templates if not t.auxiliary])
 
@@ -362,7 +367,7 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
     over the method's own."""
     ham = mandate.system.hamiltonian
     out = Methods()
-    if mandate.method.stages and all(s.native for s in mandate.method.stages):
+    if mandate.method.stages and all(s.seed and s.seed.compiled for s in mandate.method.stages):
         return out
     known = {m.id: m for m in store.all()}
 

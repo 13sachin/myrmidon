@@ -20,8 +20,8 @@ from tests.conftest import (
 from myrmidon.core import mandate as mandates
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+from myrmidon.engines.mimic.cpmd_values import value_line
 
 
 @pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
@@ -81,8 +81,8 @@ COUPLED = [
 @pytest.mark.parametrize("stage", [s["name"] for s in COUPLED])
 def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx, stage):
     """A complete run input and its compiled MM half; the charge and spin are the stage's."""
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     coupled_study(ws_ctx, COUPLED)
     obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage})
@@ -492,7 +492,7 @@ def test_a_failed_partition_reaches_stage_prepare_with_its_cause(ws_ctx):
     assert held.read_bytes() == before
 
 
-def test_native_prepare_without_template(ws_ctx):
+def test_a_compiled_seed_is_prepared_without_rendering_or_compiling(ws_ctx):
     from pathlib import Path
 
     from myrmidon.core.mandate import record_approval
@@ -504,22 +504,22 @@ def test_native_prepare_without_template(ws_ctx):
                                                   .read_bytes())
     written = REGISTRY.call("mandate_write", ws_ctx, {
         "question": "run supplied input", "ceiling_core_h": 2, "stages": [{
-            "name": "native", "kind": "native", "regime": "qmmm", "native": {
-                "engine": "cpmd", "files": [
-                    {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
-                    {"source": "source.tpr", "destination": "run.tpr", "role": "tpr"}]}}]})
+            "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
+                {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
+                {"source": "source.tpr", "destination": "run.tpr", "role": "tpr"}]}}]})
     assert written.ok, written.summary
     record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "native"})
+    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "supplied"})
     assert obs.ok, obs.summary
-    assert obs.result.stage == "native"
-    assert obs.coverage["science"] == "unverified"
-    assert ws.resolve(obs.files["cpmd_input"]).read_bytes() == (ws.root / "source.inp").read_bytes()
-    assert not any(event.tool in {"grompp", "qm_region_apply", "inputset_apply"}
+    coverage = next(f.details for f in obs.findings if f.id == "SEED_SCIENCE_UNVERIFIED")
+    assert (obs.result.stage, coverage["science"],
+            ws.resolve(obs.files["cpmd_input"]).read_bytes()) == (
+        "supplied", "unverified", (ws.root / "source.inp").read_bytes())
+    assert not any(event.tool in {"grompp", "qm_region", "inputset_apply"}
                    for event in ws.ledger.events())
-    refused = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "native",
+    refused = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "supplied",
                                                       "structure": "source.inp"})
-    assert refused.error.code == "NATIVE_SYSTEM_SUPPLIED"
+    assert refused.error.code == "SEED_SYSTEM_COMPILED"
 
 
 PULLED = {"pull": "yes", "pull-ngroups": 2, "pull-ncoords": 2, "pull-group1-name": "Protein",
@@ -548,7 +548,8 @@ BEYOND_TEMPLATE = {
 
 
 def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
-    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 50, "qm_region": {
@@ -591,7 +592,8 @@ OPTIMISATION = """&CPMD
 
 
 def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
-    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value, section_blocks
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, section_blocks
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     ws = ws_ctx.workspace
     (ws.root / "optimise.inp").write_text(OPTIMISATION)
@@ -638,7 +640,7 @@ def test_a_classical_task_no_template_states_runs_its_seed_through_grompp(ws_ctx
 
 # (the walltime the call states; the refusal, None when the task is submitted with its
 # companion in the run directory): a task no template prices runs for the time it is given
-@pytest.mark.parametrize("walltime, code", [(None, "TASK_WALLTIME_REQUIRED"), (30, None)])
+@pytest.mark.parametrize("walltime, code", [(None, "STAGE_WALLTIME_REQUIRED"), (30, None)])
 def test_a_seeded_task_runs_with_its_companion_for_the_time_it_is_given(ws_ctx, complex_system,
                                                                         walltime, code):
     from pathlib import Path

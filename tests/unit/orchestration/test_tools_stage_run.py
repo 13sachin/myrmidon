@@ -28,6 +28,7 @@ from tests.conftest import (
 )
 from tests.unit.findings_catalog import blocking
 
+from myrmidon.core.lineage import stage_files
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
@@ -320,7 +321,7 @@ def test_a_coupled_snapshot_is_what_the_next_stage_reads(ws_ctx, named):
     """Recorded geometry passes lineage and is staged with GEOFILE; unrelated bytes refuse."""
     from tests.conftest import coupled_study
 
-    from myrmidon.engines.mimic.cpmd_deck import has_keyword
+    from myrmidon.engines.mimic.cpmd_values import has_keyword
 
     coupled_study(ws_ctx, [_qmmm("a"), _qmmm("b")])
     _ran(ws_ctx, "a")
@@ -440,8 +441,8 @@ def test_an_extension_without_continuing_is_refused(ws_ctx, nvt_ran_once):
 def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
     """A coupled stage continues a run's restart, unless the run it starts from left none."""
     from myrmidon.core.lineage import stage_run as collected
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
     coupled_study(ws_ctx, [
         {"name": "em", "kind": "minimize", "steps": 100},
@@ -782,37 +783,73 @@ def test_a_walk_stops_after_a_minimisation_that_did_not_converge(ws_ctx, calls, 
 
 
 @pytest.mark.parametrize("options,code", [
-    ({}, "NATIVE_WALLTIME_REQUIRED"),
-    ({"walltime_min": 1, "cores": 1}, "NATIVE_LAYOUT_CAPACITY"),
-    ({"walltime_min": 1, "continue_run": True}, "NATIVE_TRANSFORMATION_UNAVAILABLE"),
-    ({"walltime_min": 1, "extend_ps": 1}, "NATIVE_TRANSFORMATION_UNAVAILABLE"),
-    ({"walltime_min": 1, "snapshot": "anything"}, "NATIVE_TRANSFORMATION_UNAVAILABLE"),
-    ({"walltime_min": 1, "inputs": {"tpr": "other"}}, "NATIVE_INPUT_OVERRIDE"),
+    ({}, "STAGE_WALLTIME_REQUIRED"),
+    ({"walltime_min": 1, "cores": 1}, "STAGE_LAYOUT_CAPACITY"),
+    ({"walltime_min": 1, "continue_run": True}, "SEED_TRANSFORMATION_UNAVAILABLE"),
+    ({"walltime_min": 1, "extend_ps": 1}, "SEED_TRANSFORMATION_UNAVAILABLE"),
+    ({"walltime_min": 1, "snapshot": "anything"}, "SEED_TRANSFORMATION_UNAVAILABLE"),
+    ({"walltime_min": 1, "inputs": {"tpr": "other"}}, "SEED_INPUT_IDENTITY"),
 ])
-def test_native_run_resource_and_transform_contract(native_study, options, code):
+def test_a_compiled_seeds_run_resource_and_transform_contract(supplied_study, options, code):
     from myrmidon.orchestration.tools_stage_run import StageRunParams, _run_findings
 
-    params = StageRunParams(stage="native", **options).sized(native_study)
-    assert code in {f.id for f in _run_findings(native_study, params)}
+    (supplied_study.workspace.root / "other").write_bytes(b"other")
+    params = StageRunParams(stage="supplied", **options).sized(supplied_study)
+    assert code in {f.id for f in _run_findings(supplied_study, params)}
 
 
-# (the overrides the native stage was prepared with last; the CUTOFF the submitted input
+# (the overrides the compiled seed was prepared with last; the CUTOFF the submitted input
 # states): a copy with the caller's keys recorded as splices of the approved bytes is the
-# approved inventory at the gate, and it is what the job reads
+# approved seed at the gate, and it is what the job reads, its companion beside it
 @pytest.mark.parametrize("overrides, cutoff", [({}, "70"), ({"&SYSTEM/CUTOFF": "90."}, "90.")],
                          ids=["as_supplied", "spliced"])
-def test_a_spliced_native_input_is_submitted_as_the_approved_inventory(native_study, overrides,
-                                                                       cutoff):
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+def test_a_spliced_compiled_seed_is_submitted_as_approved(supplied_study, overrides, cutoff):
+    from myrmidon.engines.mimic.cpmd_values import keyword_value
 
-    REGISTRY.call("stage_prepare", native_study, {"stage": "native", "overrides": overrides})
-    run = REGISTRY.call("stage_run", native_study,
-                        {"stage": "native", "walltime_min": 5, "cores": 2})
-    ws = native_study.workspace
-    read = next(ws.resolve(i.path) for i in _calls_events(native_study)[-1].inputs
+    REGISTRY.call("stage_prepare", supplied_study, {"stage": "supplied", "overrides": overrides})
+    run = REGISTRY.call("stage_run", supplied_study,
+                        {"stage": "supplied", "walltime_min": 5, "cores": 2})
+    ws = supplied_study.workspace
+    read = next(ws.resolve(i.path) for i in _calls_events(supplied_study)[-1].inputs
                 if i.role == "inputs.cpmd_input")
-    assert (run.ok, keyword_value(parse_cpmd(read.read_text()), "&SYSTEM/CUTOFF")) == (
-        True, cutoff), run.summary
+    companion = next((a for a in run.artifacts if a.role == "companion:extra/data"), None)
+    assert (run.ok, keyword_value(parse_cpmd(read.read_text()), "&SYSTEM/CUTOFF"),
+            ws.resolve(companion.path).read_bytes() if companion else None) == (
+        True, cutoff, b"declared companion bytes\n"), run.summary
+
+
+# (how the submitted CPMD input came to be): only a copy and splice record that a preparation
+# of the stage wrote, under the approved mandate, stand for the approved bytes
+@pytest.mark.parametrize("forged", ["written_beside", "rewritten_in_place"])
+def test_a_splice_record_no_preparation_wrote_is_refused(supplied_study, forged):
+    import json
+    import shutil
+
+    from myrmidon.core.artifacts import Splice, sha256_file
+
+    ws = supplied_study.workspace
+    REGISTRY.call("stage_prepare", supplied_study, {"stage": "supplied",
+                                                    "overrides": {"&SYSTEM/CUTOFF": "90."}})
+    prepared = ws.resolve(stage_files(ws, "supplied")["cpmd_input"])
+    pin = read_mandate(ws).method.stage("supplied").seed.deck("cpmd_input").pin
+    original = ws.resolve(pin.path).read_bytes()
+    at = original.index(b"  70\n")  # a self-consistent record of another edit
+    forgery = Splice(at, b"  70\n", b"  10\n", ("&SYSTEM/CUTOFF",))
+    target = prepared if forged == "rewritten_in_place" else ws.root / "forged" / "input.inp"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target != prepared:
+        shutil.copy(prepared, target)
+    target.chmod(0o644)
+    target.write_bytes(original[:at] + forgery.new + original[at + len(forgery.old):])
+    sidecar = target.with_name(target.name + ".myrmidon.json")
+    if sidecar.exists():
+        sidecar.chmod(0o644)
+    sidecar.write_text(json.dumps({"source_sha256": pin.sha256, "sha256": sha256_file(target),
+                                   "splices": [forgery.record()]}))
+    run = REGISTRY.call("stage_run", supplied_study, {
+        "stage": "supplied", "walltime_min": 5, "cores": 2,
+        "inputs": {"cpmd_input": ws.relpath(target)}})
+    assert run.error.code == "SEED_INPUT_IDENTITY", (run.error.code, run.summary)
 
 
 def _calls_events(ctx):

@@ -16,8 +16,9 @@ from pathlib import Path
 from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.mimic.cpmd_compose import PREPQM_KEYWORDS
-from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
+from myrmidon.engines.mimic.cpmd_deck import atoms_species
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
+from myrmidon.engines.mimic.cpmd_values import keyword_value
 from myrmidon.engines.mimic.pseudopotentials import pp_library
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact

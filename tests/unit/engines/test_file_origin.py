@@ -167,10 +167,10 @@ def test_origin_render_keeps_findings_without_parameter_rows():
 
 
 @pytest.mark.parametrize("problem", ["changed", "span", "collision"])
-def test_native_copy_does_not_overwrite_or_accept_changed_bytes(tmp_path, problem):
+def test_a_supplied_copy_does_not_overwrite_or_accept_changed_bytes(tmp_path, problem):
     from hashlib import sha256
 
-    from myrmidon.engines.file_origin import copy_native
+    from myrmidon.engines.file_origin import copy_supplied
 
     source, target = tmp_path / "source", tmp_path / "target"
     source.write_bytes(b"original")
@@ -183,5 +183,5 @@ def test_native_copy_does_not_overwrite_or_accept_changed_bytes(tmp_path, proble
     else:
         target.write_bytes(b"keep")
     with pytest.raises((ValueError, FileExistsError)):
-        copy_native(source, target, digest, edit=edit)
+        copy_supplied(source, target, digest, edit=edit)
     assert not target.exists() if problem != "collision" else target.read_bytes() == b"keep"

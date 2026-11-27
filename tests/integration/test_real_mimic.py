@@ -254,8 +254,8 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     from myrmidon.core.manifest import SelectionDefinition, manifest_location, read_manifest
     from myrmidon.engines.gromacs.index import ndx_groups
     from myrmidon.engines.mimic.batch import prepare
-    from myrmidon.engines.mimic.cpmd_deck import value_line
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.cpmd_values import value_line
     from myrmidon.engines.mimic.reader import AU_TIME_PS, join_trajectories
     from myrmidon.engines.mimic.system import qm_elements
     from myrmidon.engines.mimic.view import system_view
@@ -347,7 +347,7 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
 
 
 @requires_mimic
-def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
+def test_a_compiled_seed_with_dual_annealing_and_a_local_companion(ctx, approve_mandate):
     """A supplied mode and unchanged local PP, under ordinary approval and receipts."""
     import hashlib
     import json
@@ -356,7 +356,7 @@ def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
     from myrmidon.engines.mimic.system import pp_library
     from myrmidon.execution.jobs import existing_jobstore
 
-    call(ctx, "study_create", name="native-annealing", description="supplied MiMiC input")
+    call(ctx, "study_create", name="supplied-annealing", description="supplied MiMiC input")
     ws = ctx.workspace
     source = ws.stage("supplied")
     recorded = Path(__file__).parents[1] / "fixtures" / "cpmd"
@@ -381,11 +381,12 @@ def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
                  for name, destination, role in [("supplied.inp", "input.inp", "cpmd_input"),
                     ("supplied.tpr", "run.tpr", "tpr"), (local_name, local_name, "companion")]]
     held = approve_mandate(ctx, "Run supplied dual ionic annealing and local pseudopotential",
-        32, stages=[{"name": "native", "kind": "native", "regime": "qmmm",
-                     "native": {"engine": "cpmd", "files": inventory}}])
-    prepared = call(ctx, "stage_prepare", stage="native")
-    assert prepared.coverage["science"] == "unverified"
-    job = call(ctx, "stage_run", stage="native", cores=CPMD_RANKS + 1, walltime_min=5)
+        32, stages=[{"name": "supplied", "kind": "task", "regime": "qmmm",
+                     "seed": {"files": inventory}}])
+    prepared = call(ctx, "stage_prepare", stage="supplied")
+    assert next(f.details for f in prepared.findings
+                if f.id == "SEED_SCIENCE_UNVERIFIED")["science"] == "unverified"
+    job = call(ctx, "stage_run", stage="supplied", cores=CPMD_RANKS + 1, walltime_min=5)
     done = wait_job(ctx, job.job_id)
     assert done.state == "COMPLETED" and done.ok, f"{done.summary}\n{done.log_tail or ''}"
     record = existing_jobstore(ws).get(job.job_id)
@@ -406,7 +407,7 @@ def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
     receipts = {row.split("  ", 1)[1]: row.split("  ", 1)[0]
                 for row in before.read_text().splitlines()}
     source_hashes, submitted_hashes = {}, {}
-    for file in held.method.stages[0].native.files:
+    for file in held.method.stages[0].seed.files:
         original = ws.resolve(file.pin.path).read_bytes()
         actual = (run / file.destination).read_bytes()
         source_hashes[file.destination] = hashlib.sha256(original).hexdigest()
@@ -416,11 +417,11 @@ def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
         if file.role != "cpmd_input":
             assert actual == original
     assert (run / local_name).read_bytes() == pp_bytes
-    inspected = call(ctx, "stage_inspect", stage="native")
+    inspected = call(ctx, "stage_inspect", stage="supplied")
     assert inspected.finished_normally and inspected.md_steps_completed == MAXSTEPS
     call(ctx, "file_read", path=ws.relpath(run / "cpmd.out"))
     call(ctx, "file_read", path=ws.relpath(run / "cpmd.err"))
-    (ws.root / "native-evidence.json").write_text(json.dumps({
+    (ws.root / "supplied-evidence.json").write_text(json.dumps({
         "job_id": job.job_id, "library": str(library), "local_name": local_name,
         "library_name_absent": True, "source_hashes": source_hashes,
         "submitted_hashes": submitted_hashes, "factors": {"QM": 0.99, "MM": 0.98},

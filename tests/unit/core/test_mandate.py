@@ -182,25 +182,26 @@ def test_pair_deliverable_line_names_the_property_and_atoms():
     (["a//b"], False), (["a/./b"], False), (["."], False), ([""], False),
     (["same", "same"], False), (["a", "a/b"], False),
 ])
-def test_native_destinations(destinations, valid):
+def test_supplied_destinations(destinations, valid):
     from contextlib import nullcontext
 
     from pydantic import ValidationError
 
-    from myrmidon.core.mandate import NativeInput
+    from myrmidon.core.mandate import StageSeed
 
     with nullcontext() if valid else pytest.raises(ValidationError):
-        NativeInput(engine="cpmd", files=[{"source": "source", "destination": name,
-                                          "role": "companion"} for name in destinations])
+        StageSeed(files=[{"source": "source", "destination": name, "role": "companion"}
+                         for name in destinations])
 
 
-@pytest.mark.parametrize("changed,destination,engine,unchanged", [
-    ("original", "input.inp", "cpmd", True),
-    ("pin", "input.inp", "cpmd", False),
-    ("original", "other.inp", "cpmd", False),
-    ("original", "input.inp", "other", False),
+@pytest.mark.parametrize("changed,destination,role,unchanged", [
+    ("original", "input.inp", "cpmd_input", True),
+    ("pin", "input.inp", "cpmd_input", False),
+    ("original", "other.inp", "cpmd_input", False),
+    ("original", "input.inp", "companion", False),
 ])
-def test_native_bundle_identity(ws_ctx, changed, destination, engine, unchanged):
+def test_a_seeds_identity_is_its_pinned_bytes_and_places(ws_ctx, changed, destination, role,
+                                                         unchanged):
     from myrmidon.core.mandate import Mandate, compute_digest, pin_file
 
     ws = ws_ctx.workspace
@@ -208,13 +209,14 @@ def test_native_bundle_identity(ws_ctx, changed, destination, engine, unchanged)
     original.write_bytes(b"supplied bytes")
     pin = pin_file(ws, "native.inp", original.read_bytes())
     mandate = Mandate.model_validate({"question": "q", "method": {"stages": [{
-        "name": "run", "kind": "native", "regime": "qmmm", "native": {"engine": "cpmd",
-        "files": [{"source": "original", "destination": "input.inp", "role": "cpmd_input",
-                   "pin": pin.model_dump()}]}}]}})
+        "name": "run", "kind": "task", "regime": "qmmm", "seed": {"files": [
+            {"source": "original", "destination": "input.inp", "role": "cpmd_input",
+             "pin": pin.model_dump()}, {"source": "t", "destination": "run.tpr",
+                                        "role": "tpr", "pin": pin.model_dump()}]}}]}})
     digest = compute_digest(ws, mandate)
-    native = mandate.method.stages[0].native
-    native.engine = engine
-    native.files[0].destination = destination
+    seed = mandate.method.stages[0].seed
+    seed.files[0].role = role
+    seed.files[0].destination = destination
     {"original": original, "pin": ws.resolve(pin.path)}[changed].write_bytes(b"changed bytes")
     assert (compute_digest(ws, mandate) == digest) == unchanged
 
@@ -222,23 +224,25 @@ def test_native_bundle_identity(ws_ctx, changed, destination, engine, unchanged)
 @pytest.mark.parametrize("fields", [{"steps": 10}, {"ensemble": "NVE"},
                                      {"starts_from": "previous"}, {"parameters_from": "other"},
                                      {"qm_region": {"components": ["solute"], "charge": 0}}])
-def test_native_stage_does_not_silently_transform_its_bundle(fields):
+def test_a_compiled_seed_does_not_silently_transform_its_bundle(fields):
     from pydantic import ValidationError
 
     from myrmidon.core.mandate import Stage
 
+    stage = {"name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
+        {"source": "a", "destination": "a", "role": "cpmd_input"},
+        {"source": "b", "destination": "b", "role": "tpr"}]}}
     with pytest.raises(ValidationError):
-        Stage(name="native", kind="native", regime="qmmm", native={"engine": "cpmd", "files": [
-            {"source": "a", "destination": "a", "role": "cpmd_input"}]}, **fields)
+        Stage.model_validate({**stage, **fields, "kind": "dynamics" if "steps" in fields
+                              or "ensemble" in fields else "task"})
 
 
-def test_missing_native_pin_changes_approval_identity(ws_ctx):
+def test_a_missing_seed_pin_changes_approval_identity(ws_ctx):
     from myrmidon.core.mandate import compute_digest, pin_file, pinned_changes
 
-    pin = pin_file(ws_ctx.workspace, "native.inp", b"supplied")
-    mandate = Mandate(question="q", method={"stages": [{"name": "native", "kind": "native",
-        "native": {"engine": "cpmd", "files": [{"source": "a", "destination": "a",
-                    "role": "cpmd_input", "pin": pin}]}}]})
+    pin = pin_file(ws_ctx.workspace, "supplied.mdp", b"supplied")
+    mandate = Mandate(question="q", method={"stages": [{"name": "supplied", "kind": "task",
+        "seed": {"files": [{"source": "a", "destination": "a", "role": "mdp", "pin": pin}]}}]})
     digest = compute_digest(ws_ctx.workspace, mandate)
     ws_ctx.workspace.resolve(pin.path).unlink()
     assert compute_digest(ws_ctx.workspace, mandate) != digest
@@ -259,7 +263,7 @@ def test_empty_boundary_schema_preserves_legacy_body_and_explicit_pairs_roundtri
 
 
 DECK = {"source": "run.mdp", "destination": "run.mdp", "role": "mdp"}
-NATIVE = {"native": {"engine": "gromacs", "files": [DECK]}}
+TPR = {"source": "run.tpr", "destination": "run.tpr", "role": "tpr"}
 
 
 # (a stage's kind, its seed's files, what else it carries; whether a mandate can hold it)
@@ -268,11 +272,14 @@ NATIVE = {"native": {"engine": "gromacs", "files": [DECK]}}
     ("minimize", [DECK, {**DECK, "destination": "x.dat", "role": "companion"}], {}, True),
     ("task", [{**DECK, "role": "companion"}], {}, False),
     ("minimize", [DECK, {**DECK, "destination": "other.mdp"}], {}, False),
-    ("minimize", [DECK], NATIVE, False),
+    ("task", [DECK, TPR], {}, False),
+    ("task", [TPR], {}, True),
+    ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}],
+     {"regime": "qmmm", "qm_region": {"components": ["ligand"]}}, False),
 ], ids=["task_with_deck", "deck_and_companion", "task_without_deck", "two_decks_of_one_engine",
-        "seed_beside_native"])
-def test_a_seed_states_one_deck_per_engine_and_never_beside_a_native_inventory(kind, files,
-                                                                               extra, valid):
+        "an_mdp_beside_its_tpr", "compiled_tpr", "a_qm_region_beside_a_compiled_seed"])
+def test_a_seed_states_one_deck_per_engine_and_a_compiled_one_its_own_system(kind, files,
+                                                                              extra, valid):
     from contextlib import nullcontext
 
     from pydantic import ValidationError

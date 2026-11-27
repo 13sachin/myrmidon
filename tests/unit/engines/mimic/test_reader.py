@@ -140,16 +140,3 @@ def test_native_clock_requires_a_proved_reset_counter(tmp_path, restart, availab
     assert (found.value is not None, bool(found.unread)) == (available, not available)
     assert ((found.value or {}).get("times") or []) == [10 * 2.418884326505e-5,
                                                        110 * 2.418884326505e-5] * available
-
-
-@pytest.mark.parametrize("native_only,expected", [(True, "shared.top"), (False, "native.top")])
-def test_analysis_system_fallback_does_not_use_native_companions(ws_ctx, native_only, expected):
-    from myrmidon.core.mandate import Mandate, write_mandate
-    from myrmidon.engines.mimic.reader import _system
-
-    ws = ws_ctx.workspace
-    write_mandate(ws, Mandate(question="q", system={"files": [
-        {"path": "shared.top", "kind": "topology"},
-        {"path": "native.top", "kind": "topology", "native_only": native_only}]}))
-    assert _system(ws_ctx, SimpleNamespace(file=lambda kind: None)) == {
-        "topology": ws.resolve(expected)}

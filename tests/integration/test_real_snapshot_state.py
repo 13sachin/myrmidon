@@ -27,8 +27,8 @@ from tests.integration.test_real_mimic import (
 from myrmidon.core.lineage import stage_segments
 from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.common import run_gmx
-from myrmidon.engines.mimic.cpmd_deck import keyword_value
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+from myrmidon.engines.mimic.cpmd_values import keyword_value
 
 ctx = _ctx
 

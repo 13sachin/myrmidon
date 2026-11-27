@@ -3,15 +3,8 @@ purpose and method on it, and the region's charge and spin."""
 
 from __future__ import annotations
 
-from myrmidon.engines.mimic.cpmd_deck import (
-    Block,
-    blocks,
-    drop_keyword,
-    has_keyword,
-    keyword_identity,
-    set_keyword,
-    split_atoms,
-)
+from myrmidon.engines.mimic.cpmd_deck import Block, blocks, keyword_identity, split_atoms
+from myrmidon.engines.mimic.cpmd_values import drop_keyword, has_keyword, set_keyword
 from myrmidon.knowledge.catalog import Catalog
 
 #: the keywords mimicpy's prepqm writes from the system and the researcher's charge: the QM

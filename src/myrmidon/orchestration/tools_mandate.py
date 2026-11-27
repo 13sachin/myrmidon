@@ -134,6 +134,7 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
     not ``*``, or a key nothing on its target reads — the tool's or the booking's
     parameters, the engine keys of the set's engine, any of these for ``*`` — is checked
     against nothing at submission: the researcher would approve a lock that holds nothing."""
+    from myrmidon.engines.registry import adapters
     from myrmidon.execution.backend import Resources
     from myrmidon.knowledge.catalog import engines, for_engine, installed_version
     from myrmidon.knowledge.inputsets import rendering_engine
@@ -153,7 +154,10 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
                          if not t.auxiliary]
             for stage in stages or [] if stage.name not in known}
     known |= set(told)
-    native = {s.name: s.native.engine for s in stages or [] if s.native}
+    # a compiled seed's decks are read by the engines whose run inputs they are
+    compiled = {s.name: next(a.name for a in adapters() for f in s.seed.files
+                           if f.role in a.run_input_kinds)
+              for s in stages or [] if s.seed and s.seed.compiled}
     catalogs = {}
     for engine in engines():
         try:
@@ -166,8 +170,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
             ctx.engines, catalog.engine)) != "unknown"
 
     def read_on(target: str, key: str) -> bool:
-        if target in native:
-            catalog = catalogs.get(native[target])
+        if target in compiled:
+            catalog = catalogs.get(compiled[target])
             return catalog is not None and known_to(catalog, key)
         if target in told:
             return any(read_on(template, key) for template in told[target])
@@ -190,8 +194,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
 
     def readable(target: str) -> list[str]:
         """The keys a target reads, for the nearest-spelling suggestion."""
-        if target in native:
-            catalog = catalogs.get(native[target])
+        if target in compiled:
+            catalog = catalogs.get(compiled[target])
             return list(catalog.keys) if catalog is not None else []
         if target in told:
             return [key for template in told[target] for key in readable(template)]
@@ -274,8 +278,7 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     reading = mandate_facts(ctx, mandate) if facts is None else Reading(facts)
     facts = reading.value
     ff = facts.get("forcefield")
-    structure = next((f for f in mandate.system.files
-                      if f.kind == "structure" and not f.native_only), None)
+    structure = next((f for f in mandate.system.files if f.kind == "structure"), None)
     manifest = mandate_manifest(ctx, mandate)
     sides = {selection_key(ref): mandate_selection(ctx, mandate, ref, manifest)
              for ref in references(mandate)}
@@ -404,8 +407,6 @@ def _bind(ctx: ToolContext, mandate: mandates.Mandate) -> tuple[list[str], dict 
     ws = ctx.workspace
     files = {}
     for f in mandate.system.files:
-        if f.native_only:
-            continue
         path = ws.resolve(f.path)
         if path.is_file():
             files.setdefault(f.kind, path)
@@ -445,8 +446,7 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
     if preview:
         from myrmidon.engines.facts import system_manifest
 
-        files = {f.kind: ctx.workspace.resolve(f.path) for f in mandate.system.files
-                 if not f.native_only}
+        files = {f.kind: ctx.workspace.resolve(f.path) for f in mandate.system.files}
         manifest = system_manifest(ctx, files, cached_only=True) if files else None
     else:
         manifest = mandate_manifest(ctx, mandate)
@@ -580,8 +580,7 @@ def _carried(params: MandateWriteParams, held: mandates.Mandate) -> MandateWrite
     stated = {k for k in params.model_fields_set if k != "question" or params.question.strip()}
     held_fields = {
         "question": held.question, "system_description": s.description,
-        "system_files": [SystemFileIn(path=f.path, kind=f.kind) for f in s.files
-                         if not f.native_only],
+        "system_files": [SystemFileIn(path=f.path, kind=f.kind) for f in s.files],
         "selections": {**_selections_of(s.subsystems), **s.selections},
         **({} if "system_files" in stated else {"hamiltonian": s.hamiltonian}),
         "protocol": held.method.protocol, "stages": held.method.stages,
@@ -642,7 +641,8 @@ def _unread_dropped(mandate: mandates.Mandate) -> list[str]:
     said = []
     for at, path, item, _ in unread_locks(mandate, TemplateStore.default()):
         on, _ = mandates.lock_path(path)
-        if any(s.native and (on == "*" or s.name == on) for s in mandate.method.stages):
+        if any(s.seed and s.seed.compiled and (on == "*" or s.name == on)
+               for s in mandate.method.stages):
             continue
         decision = mandate.decisions.yours[at]
         held = decision.locks.get(path)
@@ -698,7 +698,7 @@ def _pinned(ctx: ToolContext, files: list, prior: list) -> list:
         carried = any(file.pin is not None and file.pin == old.pin and file.source == old.source
                       for old in prior)
         source, missing = require_input(
-            ctx, "native", file.pin.path if carried and file.pin else file.source)
+            ctx, "seed", file.pin.path if carried and file.pin else file.source)
         if missing:
             raise ValueError(missing.message)
         if not source.is_file():
@@ -714,35 +714,19 @@ def _pinned(ctx: ToolContext, files: list, prior: list) -> list:
     return out
 
 
-def _native_sources(ctx, params, existing):
-    """Pin each stage's supplied files (a native inventory, a seed) once; only a previously
-    held pin replaces its source."""
-    from myrmidon.engines.registry import adapter
-
-    ws = ctx.workspace
+def _seed_sources(ctx, params, existing):
+    """Pin each stage's seed files once; only a previously held pin replaces its source."""
     held = {s.name: s for s in existing.method.stages} if existing else {}
-    stages, enrolled = [], []
+    stages = []
     for stage in params.stages:
         prior = held.get(stage.name)
-        if stage.native:
-            adapter(stage.native.engine)
-            files = _pinned(ctx, stage.native.files, prior.native.files
-                            if prior is not None and prior.native else [])
-            enrolled += [mandates.SystemFile(path=f.pin.path, kind=f.role, native_only=True)
-                         for f in files]
-            stage = stage.model_copy(update={"native": stage.native.model_copy(
-                update={"files": files})})
         if stage.seed:
             stage = stage.model_copy(update={"seed": stage.seed.model_copy(update={
                 "files": _pinned(ctx, stage.seed.files, prior.seed.files
                                  if prior is not None and prior.seed else [])})})
         stages.append(stage)
-    # Explicit shared roots keep their location and relative dependency context.
-    roots = params.system_files
-    shared = {(ws.resolve(file.path).resolve(), file.kind) for file in roots}
-    enrolled = [file for file in enrolled
-                if (ws.resolve(file.path).resolve(), file.kind) not in shared]
-    return params.model_copy(update={"stages": stages, "system_files": roots}), enrolled
+    return params.model_copy(update={"stages": stages})
+
 
 def _system_views(ctx: ToolContext, params: MandateWriteParams
                   ) -> tuple[list[ArtifactRef], Observation | None]:
@@ -758,7 +742,8 @@ def _system_views(ctx: ToolContext, params: MandateWriteParams
     if "topology" not in files:
         return [], None
     engines = {a.name: a for stage in params.stages
-               if not stage.native and (a := running_adapter(stage)) is not None
+               if not (stage.seed and stage.seed.compiled)
+               and (a := running_adapter(stage)) is not None
                and a.system_view is not None}
     wrote: list[ArtifactRef] = []
     for engine in engines.values():
@@ -807,9 +792,9 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         d.model_copy(update={"property": property_named(d.property)}) if d.property else d
         for d in params.deliverables]})
     try:
-        params, native_roots = _native_sources(ctx, params, existing)
+        params = _seed_sources(ctx, params, existing)
     except (ValueError, OSError, KeyError) as exc:
-        return failed("NATIVE_INPUT_UNRESOLVED", str(exc))
+        return failed("SEED_INPUT_UNRESOLVED", str(exc))
     missing = [f.path for f in params.system_files if not ws.resolve(f.path).is_file()]
     if missing:
         return failed("MANDATE_SYSTEM_FILE_MISSING", "no such system file(s): "
@@ -846,7 +831,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     questions = []
     if params.ceiling_core_h is None:
         questions.append("How many core-hours may this study book at most?")
-    if not params.system_files and not native_roots:
+    if not params.system_files and not any(s.seed and s.seed.compiled for s in params.stages):
         questions.append("Which files are the system to simulate?")
     chemistry = open_chemistry(ws, params.stages, params.decisions_yours)
     chemistry_findings = chemistry.findings
@@ -855,12 +840,10 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     from myrmidon.core.contracts import includes_of
 
     files = [mandates.SystemFile(path=ws.relpath(at), kind=f.kind, source=ws.sibling_path(at))
-             for f in params.system_files for at in [ws.resolve(f.path)]] + native_roots
-    if any(s.qm_region is not None and not s.native for s in params.stages):
+             for f in params.system_files for at in [ws.resolve(f.path)]]
+    if any(s.qm_region is not None for s in params.stages):
         files += _selection_files(ws, {f.kind for f in files})
     for f in list(files):  # generated/shared roots own their discovered includes
-        if f.native_only:
-            continue
         for path in includes_of(f.kind, ws.resolve(f.path)):
             if ws.relpath(path) not in {x.path for x in files}:
                 files.append(mandates.SystemFile(path=ws.relpath(path), kind="itp",

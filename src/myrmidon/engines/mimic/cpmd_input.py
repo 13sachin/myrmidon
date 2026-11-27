@@ -11,14 +11,12 @@ import re
 from myrmidon.core.contracts import declare_alias, declare_identity, define_kind
 from myrmidon.core.validation import Check, Finding
 from myrmidon.engines.mimic.cpmd_compose import PREPQM_KEYWORDS
-from myrmidon.engines.mimic.cpmd_deck import (
-    atoms_species,
+from myrmidon.engines.mimic.cpmd_deck import atoms_species, scan_sections, section_blocks
+from myrmidon.engines.mimic.cpmd_values import (
     deck_values,
     find_block,
     has_keyword,
     keyword_value,
-    scan_sections,
-    section_blocks,
     sections_from_values,
     set_keyword,
     value_line,

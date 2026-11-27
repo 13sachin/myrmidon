@@ -10,9 +10,9 @@ from myrmidon.engines.mimic.cpmd_input import (
     parse_cpmd,
 )
 from myrmidon.engines.mimic.input_validation import coupled_findings
-from myrmidon.engines.mimic.native import native_bundle, native_key
 from myrmidon.engines.mimic.pace import _last_log_facts, _steps_left
 from myrmidon.engines.mimic.pp_runtime import check_dependencies
+from myrmidon.engines.mimic.supplied import coupled_seed, supplied_files, supplied_key
 from myrmidon.engines.reading import Reading
 
 
@@ -22,8 +22,8 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     state it restarts from. A continuation's RESTART line is added when its job is built."""
     from myrmidon.engines.mimic.batch import is_scan
 
-    if getattr(stage, "native", None) is not None:
-        return _native_findings(ctx, stage, inputs)
+    if coupled_seed(stage):
+        return _supplied_findings(ctx, stage, inputs)
     if is_scan(stage):
         found = _scan_findings(ctx, stage, inputs)
         if "cpmd_input" in inputs and inputs["cpmd_input"].is_file():
@@ -66,44 +66,50 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     return found
 
 
-def _native_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Finding]:
-    """Native inventory identity and engine communication preconditions."""
-    from myrmidon.core.artifacts import derived_from
+#: the stage terms a supplied CPMD input cannot be held to: its own instructions state them
+_TERMS = ("ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps", "sampling_ps",
+          "scan", "converge")
 
-    expected, found, _ = native_bundle(ctx, stage)
-    pins = {native_key(file): file.pin.sha256 for file in stage.native.files if file.pin}
+
+def _supplied_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Finding]:
+    """A coupled compiled seed's submission: every supplied deck its approved bytes or its
+    preparation's recorded splices, both engines here, a tpr compiled for MiMiC, and no stage
+    term the harness would have to read off the supplied instructions."""
+    from myrmidon.core.lineage import supplied_identity
+
+    expected, found, _ = supplied_files(ctx, stage)
+    pins = {supplied_key(file): file.pin for file in stage.seed.files if file.pin}
     if set(inputs) != set(expected) or any(
-            not derived_from(path, expected[key], pins.get(key, ""))
-            for key, path in inputs.items() if key in expected):
-        found.append(Precondition(id="NATIVE_INPUT_IDENTITY",
+            not supplied_identity(ctx.workspace, stage.name, path, pins[key])
+            for key, path in inputs.items() if key in pins):
+        found.append(Precondition(id="SEED_INPUT_IDENTITY",
             suggestion=f"stage_prepare stage={stage.name}; submit without input overrides",
-            message="submitted native files do not match the complete approved inventory"))
+            message="submitted files are not the approved seed or its recorded splices"))
     for name in ("cpmd", "gromacs"):
         engine = ctx.engines.get(name)
         if engine is None or not engine.available:
-            found.append(Precondition(id="NATIVE_ENGINE_UNAVAILABLE",
+            found.append(Precondition(id="SEED_ENGINE_UNAVAILABLE",
                 suggestion="doctor lists missing engines; configure the required binary "
                            "before retrying",
-                message=f"native transport requires available {name}"))
+                message=f"a coupled compiled seed requires available {name}"))
     if not found:
         from myrmidon.engines.mimic.job import partner_engine
 
         facts = partner_engine().facts(ctx, inputs["tpr"])
         found.extend(facts.findings(str(inputs["tpr"])))
         if facts.value.integrator != "mimic":
-            found.append(Precondition(id="NATIVE_PARTNER_INTEGRATOR",
-                suggestion="supply a TPR compiled for MiMiC, then revise and approve "
-                           "the inventory",
+            found.append(Precondition(id="SEED_PARTNER_INTEGRATOR",
+                suggestion="supply a TPR compiled for MiMiC, then revise and approve the seed",
                 message="the supplied TPR must identify the MiMiC integrator for the "
                         "coupled process to communicate; read "
                         + repr(facts.value.integrator)))
-    if stage.kind != "native":
-        found.append(Precondition(id="NATIVE_ASSERTION_UNREAD",
-            suggestion="revise to kind=native with explicit engine-key decisions, or use a "
-                       "generated stage",
-            message="this adapter cannot yet verify high-level physical stage assertions "
-                    "against arbitrary native syntax; use kind=native with explicit "
-                    "engine-key decisions, or a generated stage"))
+    stated = [term for term in _TERMS if getattr(stage, term, None) is not None]
+    if stated or stage.restraints:
+        found.append(Precondition(id="SEED_ASSERTION_UNREAD",
+            suggestion="state the operation in the seed and leave the stage's terms unset "
+                       "(kind task), or seed a deck the harness compiles",
+            message=f"stage {stage.name} states {', '.join(stated or ['restraints'])}, which "
+                    "the harness cannot hold a supplied CPMD input to"))
     return found
 
 
