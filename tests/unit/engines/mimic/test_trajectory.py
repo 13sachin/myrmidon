@@ -1,16 +1,15 @@
+import pytest
+
 from myrmidon.engines.mimic.trajectory import parse_energies
 
 
-def test_a_matched_snapshot_records_its_source_state(ws_ctx):
+@pytest.fixture
+def matched_frames(ws_ctx):
     from pathlib import Path
     from types import SimpleNamespace
 
     import numpy as np
-    import pytest
-    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
-
-    from myrmidon.engines.mimic.reader import AU_TIME_PS
-    from myrmidon.engines.mimic.trajectory import cut_snapshots
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
 
     ws = ws_ctx.workspace
     fixture = Path(__file__).parents[3] / "fixtures" / "cpmd"
@@ -23,12 +22,56 @@ def test_a_matched_snapshot_records_its_source_state(ws_ctx):
     with TRRFile(str(ws.root / "frames.trr"), "w") as out:
         for step in (0, 10):
             out.write(np.zeros((4, 3)), None, None, np.eye(3) * 3, step, float(step), 0., 4)
-    request = SimpleNamespace(qm_trajectory="TRAJECTORY", energies=None,
+    with XTCFile(str(ws.root / "frames.xtc"), "w") as out:
+        for step in (0, 10):
+            out.write(np.zeros((4, 3)), np.eye(3) * 3, step, float(step))
+    return SimpleNamespace(qm_trajectory="TRAJECTORY", energies=None,
         trajectory="frames.trr", structure="atoms.gro", clock_file="clock.out",
-        time_ps=100 * AU_TIME_PS, target_temperature_k=None, frames=[], n_frames=3,
+        time_ps=None, target_temperature_k=None, frames=[0], n_frames=3,
         output_stage="frames", prefix="frame", output="structures")
-    result = cut_snapshots(ws_ctx, request)
-    assert result.ok
+
+
+@pytest.mark.parametrize("updates,files,error,unread", [
+    ({}, {}, None, False),
+    ({"time_ps": 0., "frames": []}, {}, None, False),
+    ({"trajectory": "frames.xtc", "time_ps": 0., "frames": []}, {}, None, False),
+    ({"energies": "ENERGIES"}, {"ENERGIES": "1 0 unread\n"}, None, False),
+    ({"energies": "ENERGIES", "time_ps": 0., "frames": []},
+     {"ENERGIES": "1 0 unread\n"}, None, False),
+    ({"clock_file": None}, {}, None, False),
+    ({"clock_file": None, "time_ps": 0., "frames": []}, {},
+     "SNAPSHOT_TIME_UNAVAILABLE", False),
+    ({}, {"clock.out": "unread clock\n"}, None, True),
+    ({"time_ps": 0., "frames": []}, {"clock.out": "unread clock\n"},
+     "SNAPSHOT_TIME_UNAVAILABLE", True),
+    ({"target_temperature_k": 300., "frames": []}, {}, "SNAPSHOT_NO_TEMPERATURES", False),
+    ({"target_temperature_k": 300., "frames": [], "energies": "ENERGIES"},
+     {"ENERGIES": "1 0 unread\n"}, "SNAPSHOT_NO_COMMON_STEP", True),
+    ({}, {"TRAJECTORY": "2 0 0 0 0 0 0\n"}, "SNAPSHOT_NO_COMMON_STEP", False),
+    ({}, {"TRAJECTORY": "1 0 0 0 0 0 0\n"}, "SNAPSHOT_GEOMETRY_UNREAD", False),
+    ({}, {"TRAJECTORY": "1 unread 0 0 0 0 0\n"}, "SNAPSHOT_GEOMETRY_UNREAD", False),
+    ({}, {"frames.trr": "not a trajectory\n"}, "SNAPSHOT_TRAJECTORY_UNREAD", True),
+])
+def test_a_matched_snapshot_records_its_source_state(ws_ctx, matched_frames, updates, files,
+                                                    error, unread):
+    from myrmidon.engines.mimic.trajectory import cut_snapshots
+
+    for name, text in files.items():
+        (ws_ctx.workspace.root / name).write_text(text)
+    vars(matched_frames).update(updates)
+    result = cut_snapshots(ws_ctx, matched_frames)
+    assert (result.ok, getattr(result.error, "code", None),
+            "READER_DATA_UNREAD" in {f.id for f in result.findings}) == (
+        error is None, error, unread)
+
+
+def test_a_matched_snapshot_keeps_the_native_step_and_written_state(ws_ctx, matched_frames):
+    from myrmidon.engines.mimic.reader import AU_TIME_PS
+    from myrmidon.engines.mimic.trajectory import cut_snapshots
+
+    matched_frames.frames = []
+    matched_frames.time_ps = 100 * AU_TIME_PS
+    result = cut_snapshots(ws_ctx, matched_frames)
     frame, = result.frames
     assert (frame["step"], frame["native_index"], frame["time_ps"]) == (
         11, 1, pytest.approx(100 * AU_TIME_PS))

@@ -39,10 +39,13 @@ def test_snapshot_selection_records_the_pinned_source(ws_ctx):
     ws = ws_ctx.workspace
     gro, trr = ws.root / "old.gro", ws.root / "old.trr"
     gro.write_text(MINI_GRO)
+    mdp = ws.root / "old.mdp"
+    mdp.write_text("integrator = md\n")
     _write_trr(trr, gro)
     submission = ws.ledger.append(ProvenanceEvent(tool="stage_run",
         params={"stage": "md"}, knowledge_refs=["stage:md"],
-        inputs=[ArtifactRef.from_path(gro, "inputs.structure", root=ws.root)]))
+        inputs=[ArtifactRef.from_path(gro, "inputs.structure", root=ws.root),
+                ArtifactRef.from_path(mdp, "inputs.mdp", root=ws.root)]))
     collection = ws.ledger.append(ProvenanceEvent(tool="job_status",
         knowledge_refs=[f"collects:{submission}"],
         outputs=[ArtifactRef.from_path(trr, "trajectory", root=ws.root)]))
@@ -193,7 +196,8 @@ def _run_stage(ws_ctx, name, **call):
 
 
 @pytest.mark.parametrize("unread_energy", [False, True])
-def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx, unread_energy):
+def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(
+        ws_ctx, unread_energy, monkeypatch):
     """The frame nearest a target in the settled part, written as GEOMETRY for CPMD and .gro for
     GROMACS from a step both stored, and the run's own numbering of it respected."""
     from MDAnalysis.lib.formats.libmdaxdr import TRRFile
@@ -228,7 +232,27 @@ def test_a_snapshot_of_a_coupled_run_is_one_step_cut_from_both_engines(ws_ctx, u
     raw = {"structure": ws.relpath(gro), "trajectory": ws.relpath(roles["trajectory"]),
            "qm_trajectory": ws.relpath(roles["qm_trajectory"]),
            "energies": ws.relpath(roles["energies"]), "target_temperature_k": 0.0}
-    obs = REGISTRY.call("snapshot_select", ws_ctx, raw)
+    from dataclasses import replace
+
+    from myrmidon.analysis import tools_snapshot
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.engines.registry import adapter, adapters
+
+    extra = replace(adapter("cpmd"), name="another_engine")
+    monkeypatch.setattr(tools_snapshot, "adapters", lambda: (*adapters(), extra))
+    previous = next(e for e in ws.ledger.events() if e.tool == "stage_run" and e.inputs)
+    inputs = [a for a in previous.inputs if a.role.split(".")[-1] != "structure"]
+    inputs.append(ArtifactRef.from_path(gro, "inputs.structure", root=ws.root))
+    submission = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=inputs,
+        params={"stage": "stored"}, knowledge_refs=["stage:stored"]))
+    ws.ledger.append(ProvenanceEvent(tool="job_status",
+        knowledge_refs=[f"collects:{submission}"],
+        outputs=[ArtifactRef.from_path(roles[name], name, root=ws.root)
+                 for name in ("trajectory", "qm_trajectory", "energies")]))
+    obs = REGISTRY.call("snapshot_select", ws_ctx, {
+        "run": f"stored@{submission}", "target_temperature_k": 0.0})
+    raw["engine"] = "cpmd"
     assert obs.ok, obs.summary
     assert ("READER_DATA_UNREAD" in {f.id for f in obs.findings}) == unread_energy
     (frame,) = obs.frames

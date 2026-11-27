@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import adapter, adapter_owning, adapter_running, adapters
 from myrmidon.engines.structure import gro
 
 
@@ -24,6 +25,8 @@ class SnapshotSource(BaseModel):
     segment: str
     collection: str
     status: str
+    engine: str
+    engine_ref: ArtifactRef
     files: dict[str, ArtifactRef]
     unavailable: dict[str, str] = Field(default_factory=dict)
 
@@ -36,7 +39,7 @@ class SnapshotSource(BaseModel):
             raise StageRunError("the selected source has no matching recorded collection")
         run = StageRun(self.stage, ws.root, ())
         held = [*collection.outputs, *submission.inputs]
-        for artifact in self.files.values():
+        for artifact in [*self.files.values(), self.engine_ref]:
             if artifact not in held:
                 raise StageRunError("the selected file is not recorded for this segment")
             run.verified(artifact)
@@ -48,6 +51,19 @@ def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
     """The selected segment's files, including its own atom-order source, never today's system."""
     selected = StageRun.select_segment(ws, stage=stage, run=run, segment=segment)
     part = selected.segments[0]
+    owners = [(a, ref) for a in adapters() for ref in part.inputs
+              if ref.role.split(".")[-1] in a.run_input_kinds]
+    engine = adapter_running([a.name for a, _ in owners])
+    engine_ref = next((ref for a, ref in owners if engine and a.name == engine.name), None)
+    if engine is None:
+        from myrmidon.engines.registry import adapter_of_file
+
+        engine_ref = part.file("log")
+        engine = (adapter_of_file(ws.resolve(selected.verified(engine_ref).path))
+                  if engine_ref is not None else None)
+    if engine is None or engine_ref is None:
+        raise StageRunError("the selected segment records no identifiable engine input or log")
+    selected.verified(engine_ref)
     trajectory = part.file("forces") or part.file("trajectory")
     if trajectory is None:
         raise StageRunError("the selected segment has no recorded trajectory")
@@ -69,7 +85,10 @@ def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
         artifact = part.file(role)
         if artifact is not None:
             files[name] = selected.verified(artifact)
-    clock = part.file("log") if "qm_trajectory" in files else None
+    missing = set(engine.snapshot_files) - files.keys()
+    if missing:
+        raise StageRunError(f"{engine.name} snapshot requires recorded {sorted(missing)}")
+    clock = part.file("log") if engine.cut_snapshots is not None else None
     if clock is not None:
         try:
             files["clock_file"] = selected.verified(clock)
@@ -80,7 +99,8 @@ def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
             unavailable["clock_file"] = str(exc)
     return SnapshotSource(run_id=selected.run_id, stage=selected.stage,
                           segment=part.submission, collection=part.collection,
-                          status=selected.status, files=files, unavailable=unavailable)
+                          status=selected.status, engine=engine.name, engine_ref=engine_ref,
+                          files=files, unavailable=unavailable)
 
 
 class Snapshots(BaseModel):
@@ -173,7 +193,11 @@ def picked_frames(ctx, request) -> PickedFrames:
     u = mda.Universe(str(resolve_in_ws(ctx, request.structure)),
                      str(resolve_in_ws(ctx, request.trajectory)))
     n_total = len(u.trajectory)
-    stored_clock = Path(request.trajectory).suffix.lower() in (".trr", ".xtc")
+    source = getattr(request, "_source", None)
+    named_engine = source.engine if source else getattr(request, "engine", "")
+    engine = adapter(named_engine) if named_engine else adapter_owning(Path(request.trajectory))
+    stored_clock = engine is not None and (
+        Path(request.trajectory).suffix.lower() in engine.stored_time_suffixes)
     requested_time = getattr(request, "time_ps", None)
     try:
         times = [float(ts.time) for ts in u.trajectory] if stored_clock else []

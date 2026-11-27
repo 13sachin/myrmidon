@@ -23,10 +23,12 @@ from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.stage_run import StageRunError
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import system_file
-from myrmidon.engines.registry import adapters
+from myrmidon.engines.registry import adapter, adapters
 
 
 class SnapshotSelectParams(BaseModel):
+    engine: str = Field(default="", description="raw files: engine whose snapshot reader to use; "
+                       "recorded sources identify their engine themselves")
     run: str = Field(default="", description="exact run_id (<stage>@<event>); unset: latest")
     segment: str = Field(default="", description="submission event of one segment in that run")
     time_ps: float | None = Field(default=None, allow_inf_nan=False,
@@ -83,7 +85,8 @@ class SnapshotSelectParams(BaseModel):
         if self.segment and not (self.run or self.stage):
             raise ValueError("a segment belongs to a named run or stage")
         if (self.run or self.segment or (self.stage and not self.trajectory)) and (
-                self.trajectory or self.qm_trajectory or self.energies or self.clock_file):
+                self.trajectory or self.qm_trajectory or self.energies or self.clock_file
+                or self.engine):
             raise ValueError("historical selectors cannot override their recorded files")
         if (self.coords or self.targets_a or self.pair or self.rigid_group) and (
                 self.stage or self.run or self.segment or self.trajectory or self.qm_trajectory
@@ -155,11 +158,22 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
         return failed("SNAPSHOT_STRUCTURE_MISSING", "no structure defines the atom order",
                       "structure: the .gro of the trajectory's atoms")
     params._output_dir = output_directory(ctx, params)
-    if params.qm_trajectory:
-        cutters = [a.cut_snapshots for a in adapters() if a.cut_snapshots]
-        if len(cutters) != 1:
-            return failed("SNAPSHOT_ENGINE_UNRESOLVED", "no unambiguous matched-frame reader")
-        obs = cutters[0](ctx, params)
+    named_engine = params._source.engine if params._source else params.engine
+    try:
+        engine = adapter(named_engine) if named_engine else None
+    except KeyError:
+        return failed("SNAPSHOT_ENGINE_UNRESOLVED", f"no snapshot engine {named_engine}")
+    if engine is None and params.qm_trajectory:
+        candidates = [a for a in adapters() if a.cut_snapshots and a.snapshot_files
+                      and all(getattr(params, name, None) for name in a.snapshot_files)]
+        if len(candidates) != 1:
+            return failed("SNAPSHOT_ENGINE_UNRESOLVED", "name the engine of these raw files")
+        engine = candidates[0]
+    if engine is not None and engine.cut_snapshots:
+        missing = [name for name in engine.snapshot_files if not getattr(params, name, None)]
+        if missing:
+            return failed("SNAPSHOT_SOURCE_INCOMPLETE", f"{engine.name} needs {missing}")
+        obs = engine.cut_snapshots(ctx, params)
     elif params.target_temperature_k is not None:
         return failed("SNAPSHOT_NO_TEMPERATURES", "a target temperature picks from a coupled "
                       "run's own temperatures, and this run wrote none",
@@ -171,10 +185,11 @@ def snapshot_select(ctx: ToolContext, params: SnapshotSelectParams) -> Observati
             for frame in obs.frames:
                 frame["source"] = {"mode": "recorded",
                                    **params._source.model_dump(mode="json")}
-            obs.inputs = list(params._source.files.values())
+            obs.inputs = [*params._source.files.values(), params._source.engine_ref]
         else:
             for frame in obs.frames:
-                frame["source"] = {"mode": "files", "trajectory": params.trajectory,
+                frame["source"] = {"mode": "files", "engine": engine.name if engine else None,
+                                   "trajectory": params.trajectory,
                                    "structure": params.structure,
                                    "qm_trajectory": params.qm_trajectory,
                                    "clock_file": params.clock_file}

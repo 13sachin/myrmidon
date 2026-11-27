@@ -54,12 +54,12 @@ def cut_snapshots(ctx, request):
     a step both engines stored, so neither starts from the other's past."""
     import MDAnalysis as mda
     import numpy as np
-    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
 
     from myrmidon.analysis.snapshots import closest_to_target, evenly_spaced
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation, failed
     from myrmidon.engines.inputs import resolve_in_ws
+    from myrmidon.engines.mimic.reader import frame_steps
 
     if request.output != "structures":
         return failed("SNAPSHOT_OUTPUT_UNSUPPORTED", "matched coupled snapshots write structures",
@@ -73,8 +73,12 @@ def cut_snapshots(ctx, request):
         temps = energy_reading.value
         findings = energy_reading.findings(request.energies)
     trr = resolve_in_ws(ctx, request.trajectory)
-    with TRRFile(str(trr)) as fh:
-        mm_steps = [frame.step for frame in fh]
+    steps_read = frame_steps(trr)
+    findings += steps_read.findings(request.trajectory)
+    if steps_read.value is None:
+        return failed("SNAPSHOT_TRAJECTORY_UNREAD", "the MM frame steps are unread",
+                      findings=findings)
+    mm_steps = steps_read.value
     common = [s for s in trajectory_steps(qm_path) if gromacs_step(s) in mm_steps]
     if request.target_temperature_k is not None:
         common = [s for s in common if s in temps]
@@ -101,6 +105,7 @@ def cut_snapshots(ctx, request):
         try:
             picks = [nearest_time(times or [], requested_time)]
         except ValueError as exc:
+            # No data lost: selection refuses with the missing or out-of-range time evidence.
             return failed("SNAPSHOT_TIME_UNAVAILABLE", str(exc), findings=findings)
     elif request.target_temperature_k is not None:
         picks = [closest_to_target([temps[s] for s in common], request.target_temperature_k)]

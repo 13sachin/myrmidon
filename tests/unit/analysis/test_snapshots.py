@@ -56,6 +56,7 @@ def test_a_recorded_snapshot_source_verifies_its_files(ws_ctx, change, structure
 
     ids = planted_segments(ws_ctx, "md", [{"trajectory": ("md/old.trr", "old frames"),
                                           "structure": ("md/old.gro", "old atoms"),
+                                          "log": ("md/md.log", "GROMACS - gmx mdrun\n"),
                                           "energies": ("md/ENERGIES", "old energies")}])
     source = recorded_source(ws_ctx.workspace, run=f"md@{ids[0]}")
     from myrmidon.core.provenance import ProvenanceEvent
@@ -111,3 +112,33 @@ def test_a_displaced_atom_stands_at_the_target_distance_on_its_axis(ws_ctx):
         output_stage="disp"))
     moved = gro.read(ws_ctx.workspace.root / made.windows[0]["coords"])
     assert moved.positions_nm[1][0] == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize("companions,valid", [({}, False), ({"qm_trajectory": "frames"}, True)])
+def test_a_coupled_source_requires_its_recorded_matched_state(ws_ctx, companions, valid):
+    from contextlib import nullcontext
+
+    from myrmidon.analysis.snapshots import recorded_source
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.stage_run import StageRunError
+
+    ws = ws_ctx.workspace
+    inputs = []
+    for role in ("cpmd_input", "tpr", "structure"):
+        path = ws.root / role
+        path.write_text(role)
+        inputs.append(ArtifactRef.from_path(path, f"inputs.{role}", root=ws.root))
+    submission = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=inputs,
+        params={"stage": "coupled"}, knowledge_refs=["stage:coupled"]))
+    outputs = []
+    for role, content in {"trajectory": "frames", **companions}.items():
+        path = ws.root / role
+        path.write_text(content)
+        outputs.append(ArtifactRef.from_path(path, role, root=ws.root))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=outputs,
+        knowledge_refs=[f"collects:{submission}"]))
+    with nullcontext() if valid else pytest.raises(StageRunError):
+        source = recorded_source(ws, run=f"coupled@{submission}")
+        assert (source.engine, source.engine_ref.role) == ("cpmd", "inputs.cpmd_input")
+        source.verify(ws)

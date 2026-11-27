@@ -287,6 +287,12 @@ class EngineAdapter:
     resolve_layout: Callable[..., object] | None = None
     #: (ctx, request) -> matched snapshots cut from a run this engine's stage left
     cut_snapshots: Callable[..., object] | None = None
+    #: companion parameter names required to extract one matched configuration
+    snapshot_files: tuple[str, ...] = ()
+    #: executable input artifact kinds that identify this engine in a recorded submission
+    run_input_kinds: tuple[str, ...] = ()
+    #: trajectory formats that store physical timestamps without an external clock
+    stored_time_suffixes: tuple[str, ...] = ()
     #: (a stage's inputs by kind, the stage) -> the facts its layout is resolved from
     layout_facts: Callable[..., Reading[dict]] | None = None
     #: (ctx, mandate, stage, the inputs prepared for it, a run asked to continue?) -> what else
