@@ -19,6 +19,9 @@ from myrmidon.core.tool import REGISTRY
     ({"qm_trajectory": "TRAJECTORY", "engine": "cpmd",
       "inputs": {"cpmd_input": "a.inp", "tpr": "a.tpr"}}, True),
     ({"qm_trajectory": "TRAJECTORY", "inputs": {"topology": "a.top"}}, False),
+    ({"qm_trajectory": "TRAJECTORY", "inputs": {"tpr": "a.tpr"}}, False),
+    ({"qm_trajectory": "TRAJECTORY", "inputs": {"cpmd_input": "a.inp"}}, False),
+    ({"qm_trajectory": "TRAJECTORY"}, False),
     ({"qm_trajectory": "TRAJECTORY", "structure": "a.gro"}, False),
     ({"qm_trajectory": "TRAJECTORY", "trajectory": "a.trr"}, False),
 ])

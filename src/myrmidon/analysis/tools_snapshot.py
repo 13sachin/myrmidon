@@ -100,6 +100,8 @@ class SnapshotSelectParams(BaseModel):
             allowed = set(reader.snapshot_inputs) if reader else set()
             if set(self.inputs) - allowed:
                 raise ValueError(f"snapshot inputs accept only {sorted(allowed)}")
+            if allowed - self.inputs.keys():
+                raise ValueError(f"snapshot inputs require {sorted(allowed)}")
             if reader and reader.cut_snapshots and (self.structure or self.trajectory):
                 raise ValueError("native snapshots use their TPR and native trajectory, not "
                                  "structure or sampled-MM trajectory overrides")

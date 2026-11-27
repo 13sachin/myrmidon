@@ -1,6 +1,4 @@
-"""What a coupled run leaves of its frames: CPMD's ENERGIES and TRAJECTORY read, a stored step
-written as the GEOMETRY file a later stage starts from, and the steps it shares with the frames
-of the GROMACS half (tests/fixtures/cpmd/acetone_coupled.*).
+"""Native coupled frames: CPMD TRAJECTORY ionic state, selected directly or by ENERGIES.
 
 TRAJECTORY holds every atom, QM and MM, each line ``step x y z vx vy vz`` in atomic units.
 Its counter labels the post-integration state. GEOMETRY is that frame without its step; a
