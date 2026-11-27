@@ -4,6 +4,8 @@ to target distances; and how many frames a trajectory holds over what time."""
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from pydantic import BaseModel, Field
 
@@ -126,6 +128,35 @@ def closest_to_target(values: list[float], target: float, tail_fraction: float =
     return min(range(start, len(values)), key=lambda i: abs(values[i] - target))
 
 
+def nearest_time(times: list[float], target: float) -> int:
+    """The nearest stored time, earliest on a tie; outside or unavailable clocks refuse."""
+    if (not times or not all(math.isfinite(t) for t in [*times, target])
+            or target < min(times) or target > max(times)):
+        raise ValueError("requested time is outside the available finite frame times")
+    return min(range(len(times)), key=lambda i: (abs(times[i] - target), times[i], i))
+
+
+def frame_state(ts) -> dict[str, str]:
+    """State a coordinate writer can preserve from this actual frame, without electronic state."""
+    return {"coordinates": "available" if ts.has_positions else "unavailable",
+            "velocities": "available" if ts.has_velocities else "unavailable",
+            "box": "available" if ts.dimensions is not None
+            and np.isfinite(ts.dimensions).all() and all(ts.dimensions[:3] > 0)
+            else "unavailable", "electronic_state": "not_included"}
+
+
+def selection_record(request, index: int, time: float | None) -> dict:
+    """The stored frame's time and selection mode, including a requested time's offset."""
+    asked = getattr(request, "time_ps", None)
+    record = {"index": index, "native_index": index, "time_ps": time,
+              "time_origin": "segment_native_clock",
+              "selection": "time" if asked is not None else "indices" if request.frames
+              else "temperature" if request.target_temperature_k is not None else "evenly_spaced"}
+    if asked is not None:
+        record |= {"requested_time_ps": asked, "time_difference_ps": time - asked}
+    return record
+
+
 def picked_frames(ctx, request) -> PickedFrames:
     """Frames of a trajectory by index or evenly spaced, as a .gro each or one trajectory in the
     order asked, its ``frames`` the record of what was picked."""
@@ -136,7 +167,13 @@ def picked_frames(ctx, request) -> PickedFrames:
     u = mda.Universe(str(resolve_in_ws(ctx, request.structure)),
                      str(resolve_in_ws(ctx, request.trajectory)))
     n_total = len(u.trajectory)
-    indices = list(request.frames) or evenly_spaced(n_total, request.n_frames)
+    requested_time = getattr(request, "time_ps", None)
+    try:
+        indices = ([nearest_time([float(ts.time) for ts in u.trajectory], requested_time)]
+                   if requested_time is not None else
+                   list(request.frames) or evenly_spaced(n_total, request.n_frames))
+    except ValueError as exc:
+        return PickedFrames(ok=False, n_total=n_total, summary=str(exc))
     past = [i for i in indices if i < 0 or i >= n_total]
     if past:
         return PickedFrames(ok=False, n_total=n_total, summary=f"frame index out of range "
@@ -150,15 +187,16 @@ def picked_frames(ctx, request) -> PickedFrames:
             for i in indices:
                 ts = u.trajectory[i]
                 writer.write(u.atoms)
-                frames.append({"index": i, "time_ps": float(ts.time),
-                               "path": ctx.workspace.relpath(whole)})
+                frames.append({**selection_record(request, i, float(ts.time)),
+                               "state": frame_state(ts), "path": ctx.workspace.relpath(whole)})
         artifacts.append(ArtifactRef.from_path(whole, "trajectory", root=root))
     else:
         for i in indices:
             ts = u.trajectory[i]
             out = stage / f"{request.prefix}_{i}.gro"
             u.atoms.write(str(out))
-            frames.append({"index": i, "time_ps": float(ts.time),
+            frames.append({**selection_record(request, i, float(ts.time)),
+                           "state": frame_state(ts), "precision": "GRO coordinate precision",
                            "path": ctx.workspace.relpath(out)})
             artifacts.append(ArtifactRef.from_path(out, "structure", root=root))
     return PickedFrames(

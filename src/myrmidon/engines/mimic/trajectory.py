@@ -53,6 +53,7 @@ def cut_snapshots(ctx, request):
     """A coupled run's frames as matched pairs: GEOMETRY for CPMD and a .gro for GROMACS, cut at
     a step both engines stored, so neither starts from the other's past."""
     import MDAnalysis as mda
+    import numpy as np
     from MDAnalysis.lib.formats.libmdaxdr import TRRFile
 
     from myrmidon.analysis.snapshots import closest_to_target, evenly_spaced
@@ -60,48 +61,87 @@ def cut_snapshots(ctx, request):
     from myrmidon.core.observation import Observation, failed
     from myrmidon.engines.inputs import resolve_in_ws
 
+    if request.output != "structures":
+        return failed("SNAPSHOT_OUTPUT_UNSUPPORTED", "matched coupled snapshots write structures",
+                      "output: structures")
     qm_path = resolve_in_ws(ctx, request.qm_trajectory)
-    energy_reading = parse_energies(resolve_in_ws(ctx, request.energies).read_text())
-    temps = energy_reading.value
-    findings = energy_reading.findings(request.energies)
+    temps, findings = {}, []
+    if request.target_temperature_k is not None:
+        if not request.energies:
+            return failed("SNAPSHOT_NO_TEMPERATURES", "temperature selection needs ENERGIES")
+        energy_reading = parse_energies(resolve_in_ws(ctx, request.energies).read_text())
+        temps = energy_reading.value
+        findings = energy_reading.findings(request.energies)
     trr = resolve_in_ws(ctx, request.trajectory)
     with TRRFile(str(trr)) as fh:
         mm_steps = [frame.step for frame in fh]
-    common = [s for s in trajectory_steps(qm_path) if gromacs_step(s) in mm_steps and s in temps]
-    if not common:
-        return failed("SNAPSHOT_NO_COMMON_STEP", "the two engines stored no step in common: a "
-                      "stage writes both at one stride unless its input was edited",
-                      findings=findings)
+    common = [s for s in trajectory_steps(qm_path) if gromacs_step(s) in mm_steps]
     if request.target_temperature_k is not None:
+        common = [s for s in common if s in temps]
+    if not common:
+        return failed("SNAPSHOT_NO_COMMON_STEP", "the requested sources hold no matched frames",
+                      findings=findings)
+    from myrmidon.analysis.snapshots import frame_state, nearest_time, selection_record
+    from myrmidon.engines.mimic.reader import clock
+
+    times = None
+    clock_file = getattr(request, "clock_file", None)
+    if clock_file:
+        ticks = clock(resolve_in_ws(ctx, clock_file))
+        findings += ticks.findings(clock_file)
+        if ticks.value is not None:
+            times = [gromacs_step(s) * ticks.value.step_ps for s in common]
+    requested_time = getattr(request, "time_ps", None)
+    if requested_time is not None:
+        try:
+            picks = [nearest_time(times or [], requested_time)]
+        except ValueError as exc:
+            return failed("SNAPSHOT_TIME_UNAVAILABLE", str(exc), findings=findings)
+    elif request.target_temperature_k is not None:
         picks = [closest_to_target([temps[s] for s in common], request.target_temperature_k)]
     elif request.frames:
         picks = list(request.frames)
-        past = [i for i in picks if not 0 <= i < len(common)]
-        if past:
-            return failed("SNAPSHOT_FRAMES_OUT_OF_RANGE", f"frame index out of range {past}: "
-                          f"the run has {len(common)} common frames",
-                          f"set frames within 0..{len(common) - 1}", n_total=len(common),
-                          findings=findings)
     else:
         picks = evenly_spaced(len(common), request.n_frames)
+    past = [i for i in picks if not 0 <= i < len(common)]
+    if past:
+        return failed("SNAPSHOT_FRAMES_OUT_OF_RANGE", f"frame index out of range {past}",
+                      f"set frames within 0..{len(common) - 1}", n_total=len(common),
+                      findings=findings)
     stage = ctx.workspace.stage(request.output_stage)
     root = ctx.workspace.root
     u = mda.Universe(str(resolve_in_ws(ctx, request.structure)), str(trr))
-    frames, artifacts = [], []
+    prepared = []
     for pick in picks:
         step = common[pick]
+        try:
+            rows = frame_rows(qm_path, step)
+        except ValueError as exc:
+            # No data lost: incomplete geometry refuses rather than writing a partial state.
+            return failed("SNAPSHOT_GEOMETRY_UNREAD", str(exc), findings=findings)
+        if len(rows) != len(u.atoms) or not np.isfinite(rows).all():
+            return failed("SNAPSHOT_GEOMETRY_UNREAD", "QM and MM frame atom rows disagree",
+                          findings=findings)
+        prepared.append((pick, step, rows))
+    frames, artifacts = [], []
+    for pick, step, rows in prepared:
         geometry = stage / f"{request.prefix}_{step}.GEOMETRY"
-        write_geometry(frame_rows(qm_path, step), geometry)
+        write_geometry(rows, geometry)
         gro = stage / f"{request.prefix}_{step}.gro"
-        u.trajectory[mm_steps.index(gromacs_step(step))]
+        native_index = mm_steps.index(gromacs_step(step))
+        ts = u.trajectory[native_index]
         u.atoms.write(str(gro))
-        frames.append({"step": step, "temperature_k": temps[step],
+        frames.append({**selection_record(request, pick, times[pick] if times else None),
+                       "native_index": native_index, "step": step,
+                       "mm_step": gromacs_step(step), "temperature_k": temps.get(step),
+                       "state": {"geometry": {"coordinates": "available",
+                                              "velocities": "available", "box": "not_included"},
+                                 "structure": frame_state(ts), "electronic_state": "not_included"},
+                       "precision": "GRO coordinate precision; GEOMETRY twelve decimal places",
                        "geometry": ctx.workspace.relpath(geometry),
                        "structure": ctx.workspace.relpath(gro)})
         artifacts += [ArtifactRef.from_path(geometry, "geometry", root=root),
                       ArtifactRef.from_path(gro, "structure", root=root)]
-    return Observation(
-        ok=True, frames=frames, artifacts=artifacts, findings=findings,
-        summary=f"{len(frames)} matched snapshot(s) of {len(common)} common steps: "
-        + ", ".join(f"step {f['step']} at {f['temperature_k']:g} K" for f in frames)
-        + ". stage_run takes the geometry as snapshot=<path>")
+    u.trajectory.close()
+    return Observation(ok=True, frames=frames, artifacts=artifacts, findings=findings,
+                       summary=f"{len(frames)} matched snapshot(s) of {len(common)} stored frames")

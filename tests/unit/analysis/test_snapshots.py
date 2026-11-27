@@ -6,6 +6,21 @@ from myrmidon.analysis.snapshots import closest_to_target, displaced_structures,
 from myrmidon.engines.structure import gro
 
 
+@pytest.mark.parametrize("times,target,expected", [
+    ([0., 2., 4.], 2., 1), ([0., 2., 4.], 3.5, 2),
+    ([0., 2., 4.], 1., 0), ([0., 2.], 3., None),
+    ([], 0., None), ([0., float("nan")], 0., None),
+    ([0., 1.], float("inf"), None),
+])
+def test_a_time_selects_an_actually_stored_frame(times, target, expected):
+    from contextlib import nullcontext
+
+    from myrmidon.analysis.snapshots import nearest_time
+
+    with pytest.raises(ValueError) if expected is None else nullcontext():
+        assert nearest_time(times, target) == expected
+
+
 @pytest.mark.parametrize("change,structure,valid", [
     (None, None, True), ("md/old.trr", None, False),
     ("md/old.gro", None, False), (None, "other.gro", False),
