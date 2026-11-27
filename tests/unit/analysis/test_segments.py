@@ -1,4 +1,8 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from subprocess import CompletedProcess
+from threading import Barrier, Event, Lock
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -56,6 +60,66 @@ def test_a_segment_changed_since_its_run_is_not_joined(ws_ctx):
     run = _run(ws_ctx, _trajectories(2))
     (ws_ctx.workspace.root / "md/0/md.xtc").write_text("other frames")
     assert joined(ws_ctx, run, "trajectory").error
+
+
+@pytest.mark.parametrize("later_exit,errors", [(0, [False, False]), (1, [False, True])])
+def test_concurrent_trajectory_publication(ws_ctx, monkeypatch, later_exit, errors):
+    from myrmidon.analysis import segments
+
+    run = _run(ws_ctx, _trajectories(2))
+    writing, published, lock = Barrier(2), Event(), Lock()
+    paths, existed = [], []
+
+    def join(_ctx, _parts, path, *, continuous):
+        with lock:
+            number = len(paths)
+            paths.append(path)
+            existed.append(path.exists())
+            assert path.suffix == ".xtc"
+            path.write_bytes(b"complete trajectory")
+        writing.wait(timeout=10)
+        if number:
+            assert published.wait(timeout=10)
+        return CompletedProcess(["join"], [0, later_exit][number], stderr="")
+
+    monkeypatch.setattr(segments, "engine_reading",
+                        lambda *_: (SimpleNamespace(join_trajectories=join), ""))
+
+    def measure():
+        try:
+            return joined(ws_ctx, run, "trajectory")
+        finally:
+            published.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(measure) for _ in range(2)]
+        results = [future.result(timeout=20) for future in futures]
+    assert sorted(bool(result.error) for result in results) == errors
+    assert existed == [False, False]
+    assert len(set(paths)) == 2
+    assert all(not path.exists() for path in paths)
+    successful = [result for result in results if not result.error]
+    assert len({result.path for result in successful}) == 1
+    assert (ws_ctx.workspace.root / successful[0].path).read_bytes() == b"complete trajectory"
+
+
+def test_trajectory_writer_exception_cleans_its_partial_output(ws_ctx, monkeypatch):
+    from myrmidon.analysis import segments
+
+    run = _run(ws_ctx, _trajectories(2))
+    paths = []
+
+    def join(_ctx, _parts, path, *, continuous):
+        paths.append(path)
+        path.write_bytes(b"partial trajectory")
+        raise OSError("writer stopped")
+
+    monkeypatch.setattr(segments, "engine_reading",
+                        lambda *_: (SimpleNamespace(join_trajectories=join), ""))
+    with pytest.raises(OSError):
+        joined(ws_ctx, run, "trajectory")
+    assert len(paths) == 1
+    assert not paths[0].exists()
 
 
 def _energy(ctx, rel, times, value, text="energy file"):

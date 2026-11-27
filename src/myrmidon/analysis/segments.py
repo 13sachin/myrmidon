@@ -122,19 +122,18 @@ def _trajectory(ctx: ToolContext, run: StageRun, out: Joined) -> Joined:
     path = ws.stage(run.stage) / f"{run.stage}_joined_{digest}{Path(out.parts[-1].path).suffix}"
     if path.is_file():
         return _written(ctx, out, path, "trajectory", fresh=False)
-    # written under another name and moved into place whole: a file of the joined name is
-    # always a finished join
-    writing = path.with_name(f".{path.stem}.writing{path.suffix}")
-    proc = joiner.join_trajectories(ctx, [ws.resolve(a.path) for a in out.parts], writing,
-                                    continuous=True)
-    out.command = list(proc.args)
-    if proc.returncode != 0 or not writing.is_file():
-        writing.unlink(missing_ok=True)
-        out.error = (f"joining stage {run.stage}'s {len(out.parts)} segments failed "
-                     f"(exit {proc.returncode})")
-        out.log_tail = (proc.stderr or "")[-2000:]
-        return out
-    writing.replace(path)
+    # Each writer owns its temporary output; only a finished join is published.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.stem}.writing-") as temp:
+        writing = Path(temp) / path.name
+        proc = joiner.join_trajectories(ctx, [ws.resolve(a.path) for a in out.parts], writing,
+                                        continuous=True)
+        out.command = list(proc.args)
+        if proc.returncode != 0 or not writing.is_file():
+            out.error = (f"joining stage {run.stage}'s {len(out.parts)} segments failed "
+                         f"(exit {proc.returncode})")
+            out.log_tail = (proc.stderr or "")[-2000:]
+            return out
+        writing.replace(path)
     return _written(ctx, out, path, "trajectory")
 
 
