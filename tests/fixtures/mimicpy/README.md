@@ -1,11 +1,11 @@
 # Recorded mimicpy output
 
 MiMiCPy's `prepqm`, run on a login node: what it printed (`.out`, `.err`), the CPMD input it
-wrote (`.inp`) and its index (`.ndx`); the run directory is written `/run`. The cases `act`,
-`act_less_o1`, `ids` and `act_and_water` ran with `-pp pp_info.dat` added, the `blyp_mt`
-preset's table as the harness writes it (H, C, N, O files, the carbon cap, LMAX S/P/P/P); the
-others ran without a table, so each species is MiMiCPy's default `{El}_MT_BLYP.psp` with
-`LMAX=S` (`_BOUNDARY.psp` for a cap).
+wrote (`.inp`) and its index (`.ndx`); the run directory is written `/run`. The cases
+`act_table`, `ids_table` and `act_and_water_table` are `act`, `ids` and `act_and_water` run with
+`-pp pp_info.dat` added, the `blyp_mt` preset's table as the harness writes it (H, C, N, O
+files, the carbon cap, LMAX S/P/P/P); every other case ran without a table, so each species is
+MiMiCPy's default `{El}_MT_BLYP.psp` with `LMAX=S` (`_BOUNDARY.psp` for a cap).
 
 | files | command |
 |---|---|
