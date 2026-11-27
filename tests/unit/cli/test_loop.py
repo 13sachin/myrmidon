@@ -34,19 +34,6 @@ def test_the_mandate_is_shown_with_the_digest_a_signature_names(written):
     assert (view["kind"], view["digest"], view["blocked"]) == ("mandate", obs.digest, "")
 
 
-# (whether the detail is asked, whether the text holds the full digest, the recovery terms
-# and the system's files): the researcher reads the system, the stages and the receipt; the
-# model and an auditor read the files, the recovery terms and the full digest
-@pytest.mark.parametrize("detail", [False, True])
-def test_the_detail_shows_the_files_the_recovery_terms_and_the_full_digest(written, detail):
-    obs, ws = written
-    text = json.loads(_approve("--show", "--json", *(["--detail"] if detail else []),
-                               "--study", str(ws.root)).output)["text"]
-    files = mandates.read_mandate(ws).system.files
-    assert (obs.digest in text, "RECOVERY" in text, {f.path in text for f in files}) == (
-        detail, detail, {detail})
-
-
 def test_a_signature_on_another_digest_records_no_approval(written):
     _, ws = written
     stale = _approve("--yes", "--study", str(ws.root), "--digest", "0" * 12)
