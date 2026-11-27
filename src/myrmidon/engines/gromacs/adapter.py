@@ -48,12 +48,13 @@ def _system_facts(files: Mapping[str, Path], data_dir: Path | None,
 
 def _input_findings(ctx, _named: str, path: Path, _tpr: str | None) -> InputCheck | None:
     """An mdp's checks against the engine's catalog and what its rules know."""
-    from myrmidon.knowledge.catalog import for_engine
+    from myrmidon.knowledge.catalog import for_engine, installed_version
 
     if path.suffix.lower() != ".mdp":
         return None
     findings, checked = mdp.validate_mdp(mdp.parse_mdp_file(path),
-                                         for_engine(ctx.engines, "gromacs"))
+                                         for_engine(ctx.engines, "gromacs"),
+                                         installed_version(ctx.engines, "gromacs"))
     return InputCheck("mdp", "MDP", findings, checked)
 
 

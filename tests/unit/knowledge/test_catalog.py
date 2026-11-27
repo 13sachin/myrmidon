@@ -122,6 +122,8 @@ def test_an_item_its_caller_changes_does_not_reach_the_next_caller(tmp_path):
     ("awh2-dim1-force-constant", "awh1-dim1-force-constant"),
     ("awh3-dim2-start", "awh1-dim1-start"), ("pull-ncoords", "pull-ncoords"),
     ("userint2", "userint2"), ("couple-lambda0", "couple-lambda0"),
+    ("rot-k3", "rot-k0"), ("rot-fit-method12", "rot-fit-method0"), ("rot-nstrout", "rot-nstrout"),
+    ("iontype2-name", "iontype0-name"), ("iontype1-in-b", "iontype0-in-B"),
     ("pull-group0-name", None), ("pull-group2-colour", None),
 ])
 def test_indexed_mdp_keys_resolve_to_their_catalogued_entry(key, entry):
@@ -147,3 +149,17 @@ def test_a_cpmd_key_is_known_unknown_or_left_to_the_engine(key, reads):
     from myrmidon.knowledge.catalog import load
 
     assert load("cpmd").reads(key, written=True) == reads
+
+
+# (an mdp key, the GROMACS version this machine runs; what the shipped catalog knows of it).
+# Absence is grompp's own word only for the version the catalog was written from.
+@pytest.mark.parametrize("key, installed, reads", [
+    ("density-guided-simulation-group", "2021.6", "known"),
+    ("qmmm-cp2k-active", "2021.6", "unknown"),
+    ("qmmm-cp2k-active", "2023.3", "unverified"),
+    ("qmmm-cp2k-active", None, "unverified"),
+])
+def test_an_mdp_key_the_catalog_lacks_is_unknown_only_to_its_own_version(key, installed, reads):
+    from myrmidon.knowledge.catalog import load
+
+    assert load("gromacs").reads(key, written=True, installed=installed) == reads

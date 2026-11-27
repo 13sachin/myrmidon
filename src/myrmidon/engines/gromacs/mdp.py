@@ -114,10 +114,12 @@ def _same(a: str, b: str) -> bool:
         return a.strip().lower() == b.strip().lower()
 
 
-def key_status(params: dict[str, str], catalog: Catalog) -> list[dict]:
-    """Each key as the version's catalog sees it — obsolete, renamed, unknown, decided by
-    nothing the harness reasons about (out_of_scope), or known — what
-    ``catalog_findings`` reads."""
+def key_status(params: dict[str, str], catalog: Catalog, installed: str | None = None
+               ) -> list[dict]:
+    """Each key as the version's catalog sees it — obsolete, renamed, unknown (grompp of the
+    ``installed`` version, the catalog's own, reads no such key), unverified (a catalog of
+    another version, or none known, lacks it: grompp validates it), decided by nothing the
+    harness reasons about (out_of_scope), or known — what ``catalog_findings`` reads."""
     from myrmidon.knowledge.methods import decided_keys
 
     decided = decided_keys("gromacs")
@@ -127,7 +129,7 @@ def key_status(params: dict[str, str], catalog: Catalog) -> list[dict]:
         entry = catalog.get(name)
         status = ("obsolete" if name in catalog.obsolete
                   else "renamed" if name in catalog.renamed
-                  else "unknown" if entry is None
+                  else catalog.reads(name, installed=installed) if entry is None
                   else "out_of_scope" if canonical(entry.name) not in decided
                   and not (entry.default is not None and _same(value, entry.default))
                   else "known")
@@ -146,6 +148,7 @@ KEY_CHECKS = {
     "renamed": Check(id="MDP_KEY_RENAMED", sources=(_MDP_OPTIONS,)),
     "out_of_scope": Check(id="MDP_KEY_OUT_OF_SCOPE", sources=(_MDP_OPTIONS,)),
     "unknown": Check(id="MDP_KEY_UNKNOWN", sources=(_MDP_OPTIONS,)),
+    "unverified": Check(id="MDP_KEY_UNVERIFIED", sources=(_MDP_OPTIONS,)),
 }
 MIMIC_NO_QMMM_GRPS = Check(id="MDP_MIMIC_NO_QMMM_GRPS", sources=(_MIMIC_MANUAL,))
 # a thermostat or constraints on the GROMACS half of a coupled run is physics the engine gets
@@ -232,12 +235,12 @@ def mdp_findings(params: dict[str, str]) -> list[Finding]:
 
 
 def validate_mdp(params: dict[str, str], catalog: Catalog | None = None,
-                 ) -> tuple[list[Finding], list[str]]:
+                 installed: str | None = None) -> tuple[list[Finding], list[str]]:
     """What GROMACS does silently with an mdp, and its keys as the version's catalog (the
     newest shipped when none is given) reads them; and the checks that ran."""
     catalog = catalog or load("gromacs")
     keys = catalog_findings(
-        key_status(params, catalog), catalog, KEY_CHECKS, noun="key",
+        key_status(params, catalog, installed), catalog, KEY_CHECKS, noun="key",
         unknown_means="grompp stops on an unknown key, unless max_warn hides the warning and "
         "the value is silently dropped")
     return [*mdp_findings(params), *keys], ["engine_checks", "key_catalog"]

@@ -305,18 +305,21 @@ class Catalog(BaseModel):
         name = canonical(key)
         return self.keys.get(name) or self.keys.get(first_index(name))
 
-    def reads(self, key: str, *, written: bool = False
+    def reads(self, key: str, *, written: bool = False, installed: str | None = None
               ) -> Literal["known", "unknown", "unverified"]:
         """What the catalog knows of a key as an input writes it: ``known`` (indexed),
-        ``unknown`` (the engine's own list of what it reads has no such key: grompp's for an
-        mdp, a parsed CPMD section's), or ``unverified`` (a section the catalog has not read
-        the parser of: the engine itself validates it)."""
+        ``unknown`` (the engine's own list of what it reads has no such key: a parsed CPMD
+        section's, or grompp's when the catalog was written from the ``installed`` version),
+        or ``unverified`` (a section whose parser the catalog has not read, an mdp key of
+        another version or of an engine whose version is unknown: the engine validates it)."""
         if self.parse(key, written=written) is not None:
             return "known"
-        if self.key_syntax == "sectioned" and (key.startswith("&") or not written):
+        if self.key_syntax == "sectioned":
+            if written and not key.startswith("&"):
+                return "unknown"
             section = key.lstrip("&").partition("/")[0].strip().upper()
             return "unknown" if section in self.parsed_sections else "unverified"
-        return "unknown"
+        return "unknown" if installed == self.version else "unverified"
 
     def parse(self, key: str, *, written: bool = False) -> EngineKey | None:
         """Read a key's spelling; written keys must include the section marker."""
@@ -426,22 +429,26 @@ def canonical(key: str) -> str:
     return str(key).strip().lower().replace("-", "_")
 
 
-#: the mdp option families grompp numbers from 1 (pull groups and coordinates, AWH biases
-#: and their dimensions), as their canonical prefixes; the catalog holds each family's first
-#: member (mdout.mdp and the manual both write index 1)
-INDEXED = (re.compile(r"^(awh)(\d+)(_dim)(\d+)_"),
-           re.compile(r"^(pull_group|pull_coord|awh)(\d+)_"))
+#: the indexed mdp option families as their canonical form and the index grompp numbers each
+#: from: pull groups and coordinates, AWH biases and their dimensions from 1; enforced
+#: rotation groups and swapped ion types from 0. The catalog holds each family's first member
+#: (mdout.mdp and the manual both write it)
+INDEXED = (
+    (re.compile(r"^(awh)(\d+)(_dim)(\d+)(_.+)$"), 1),
+    (re.compile(r"^(pull_group|pull_coord|awh)(\d+)(_.+)$"), 1),
+    (re.compile(r"^(iontype)(\d+)(_.+)$"), 0),
+    (re.compile(r"^(rot_[a-z_]+?)(\d+)()$"), 0),
+)
 
 
 def first_index(name: str) -> str:
-    """A canonical indexed key with each index of its family 1 (``awh2_dim3_start`` ->
-    ``awh1_dim1_start``); any other key as it is. Identity is never this: the key keeps its own
-    index (``canonical``)."""
-    for pattern in INDEXED:
+    """A canonical indexed key with each index of its family its first (``awh2_dim3_start`` ->
+    ``awh1_dim1_start``, ``rot_k3`` -> ``rot_k0``); any other key as it is. Identity is never
+    this: the key keeps its own index (``canonical``)."""
+    for pattern, first in INDEXED:
         match = pattern.match(name)
-        if match and all(int(g) >= 1 for g in match.groups()[1::2]):
-            head = "".join(g if i % 2 == 0 else "1" for i, g in enumerate(match.groups()))
-            return head + "_" + name[match.end():]
+        if match and all(int(g) >= first for g in match.groups()[1::2] if g.isdigit()):
+            return "".join(str(first) if i % 2 else g for i, g in enumerate(match.groups()))
     return name
 
 
@@ -480,6 +487,13 @@ def load(engine: Engine, version: str | None = None) -> Catalog:
     data = yaml.load((CATALOG_DIR / f"{engine}-{chosen}.yaml").read_text(), Loader=YAML_LOADER)
     return Catalog.model_validate(data)
 
+
+
+def installed_version(engines: dict | None, engine: str) -> str | None:
+    """The version this machine discovered of an engine; None when it has none."""
+    info = (engines or {}).get(engine)
+    version = getattr(info, "version", None)
+    return None if version in (None, "", "unknown") else version
 
 
 def for_engine(engines: dict, engine: Engine) -> Catalog:

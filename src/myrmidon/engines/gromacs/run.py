@@ -215,12 +215,13 @@ def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path],
     and to those restraints, and what it is to them is written beside the run input. None
     while the stage's structure or topology is not yet there."""
     from myrmidon.engines.gromacs.mdp import parse_mdp_file, validate_mdp
-    from myrmidon.knowledge.catalog import for_engine
+    from myrmidon.knowledge.catalog import for_engine, installed_version
 
     structure, topology = files.get("structure"), files.get("topology")
     if structure is None or topology is None:
         return None
-    found, _ = validate_mdp(parse_mdp_file(mdp), for_engine(ctx.engines, "gromacs"))
+    found, _ = validate_mdp(parse_mdp_file(mdp), for_engine(ctx.engines, "gromacs"),
+                            installed_version(ctx.engines, "gromacs"))
     if max_warn > 0:
         found.append(Finding(
             id="GROMPP_MAXWARN",

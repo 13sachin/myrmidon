@@ -67,6 +67,18 @@ def test_an_mdp_is_checked_against_the_rules_that_apply_to_it(mdp, raised, absen
     assert not (absent & set(found))
 
 
+# (the GROMACS version this machine runs; the finding a key the 2021.6 catalog lacks raises)
+@pytest.mark.parametrize("installed, code", [("2021.6", "MDP_KEY_UNKNOWN"),
+                                             ("2023.3", "MDP_KEY_UNVERIFIED"),
+                                             (None, "MDP_KEY_UNVERIFIED")])
+def test_a_key_the_catalog_lacks_is_unknown_only_to_its_own_version(installed, code):
+    from myrmidon.knowledge.catalog import load
+
+    warnings, _ = validate_mdp(parse_mdp(MD + "qmmm-cp2k-active = true\n"), load("gromacs"),
+                               installed)
+    assert [w.id for w in warnings if w.id.startswith("MDP_KEY_UN")] == [code]
+
+
 def test_invalid_output_interval_is_unknown_with_evidence():
     from myrmidon.core.contracts import props_of_values
 

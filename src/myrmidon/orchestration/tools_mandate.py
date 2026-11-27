@@ -135,7 +135,7 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
     parameters, the engine keys of the set's engine, any of these for ``*`` — is checked
     against nothing at submission: the researcher would approve a lock that holds nothing."""
     from myrmidon.execution.backend import Resources
-    from myrmidon.knowledge.catalog import engines, load
+    from myrmidon.knowledge.catalog import engines, for_engine, installed_version
     from myrmidon.knowledge.inputsets import rendering_engine
     from myrmidon.knowledge.methods import TemplateStore, templates_for
 
@@ -157,12 +157,13 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
     catalogs = {}
     for engine in engines():
         try:
-            catalogs[engine] = load(engine)
+            catalogs[engine] = for_engine(ctx.engines or {}, engine)
         except Exception:  # noqa: BLE001 — an engine with no shipped catalog reads nothing
             continue
 
     def known_to(catalog, key: str) -> bool:  # an unverified key is the engine's to read
-        return catalog.reads(key, written=True) != "unknown"
+        return catalog.reads(key, written=True, installed=installed_version(
+            ctx.engines, catalog.engine)) != "unknown"
 
     def read_on(target: str, key: str) -> bool:
         if target in native:

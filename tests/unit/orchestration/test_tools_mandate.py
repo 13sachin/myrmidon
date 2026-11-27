@@ -380,6 +380,7 @@ READ = [
     ("*", {"&LINRES/CONVERGENCE": "1.0E-5", "&RESP/POLAK": True}),
     ("*", {"&PIMD/TROTTER DIMENSION": 8, "&EXTE/ANY KEYWORD": 1}),
     ("*", {"pull-coord2-k": 1000}),  # an indexed mdp key of the catalogued family
+    ("*", {"rot-k1": 500, "density-guided-simulation-group": "Protein"}),
 ]
 UNREAD = [
     ("script_run", {"max_segments": 5}),
@@ -407,6 +408,18 @@ def test_a_decision_nothing_reads_is_refused(box, target, keys):
 #: one classical stage a decision can name
 NVT = [{"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
         "duration_ps": 100}]
+
+
+# (the GROMACS version this machine runs; whether a lock on an mdp key the 2021.6 catalog
+# lacks is written): grompp of another version is the one to read it
+@pytest.mark.parametrize("version, written", [("2021.6", False), ("2023.3", True)])
+def test_a_lock_on_an_mdp_key_of_another_version_is_left_to_grompp(box, version, written):
+    from myrmidon.engines.discovery import EngineInfo
+
+    ctx = replace(box, engines={**box.engines, "gromacs": EngineInfo(
+        name="gromacs", path="gmx", version=version, available=True)})
+    assert _box(ctx, decisions_yours=[{"said": "x", "target": "*",
+                                       "keys": {"qmmm-cp2k-active": "true"}}]).ok is written
 
 
 def test_a_decision_on_a_key_its_stage_renders_is_written(box):
