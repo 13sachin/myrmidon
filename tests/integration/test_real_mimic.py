@@ -362,7 +362,8 @@ def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
     assert library is not None, "the actual CPMD pseudopotential library must be known"
     potential = library / "C_MT_BLYP"
     assert potential.is_file(), "use the unchanged potential named by the recorded input"
-    local_name = f"carbon_{uuid.uuid4().hex}.psp"
+    local_name = f"carbon_{uuid.uuid4().hex[:12]}.psp"
+    assert len(local_name.encode()) <= 40  # CPMD stores the species filename in 40 bytes.
     assert not (library / local_name).exists()
     pp_bytes = potential.read_bytes()
     (source / local_name).write_bytes(pp_bytes)
