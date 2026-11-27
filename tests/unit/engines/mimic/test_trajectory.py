@@ -114,6 +114,10 @@ _OVERLAPS = ["2 11 1 1", "2 12 1 2", "2 13 1 3"]
     (_OVERLAPS, ["PARRINELLO-RAHMAN NPT"], False),
     (_OVERLAPS, ["PARRINELLO RAHMAN"], False),
     (_OVERLAPS, ["TRAJECTORY SMALL"], False),
+    (_OVERLAPS, ["RESTART COORDINATES VELOCITIES WAVEFUNCTION"], True),
+    (_OVERLAPS, ["RESTART CELL"], False),
+    (_OVERLAPS, ["RESTART ALL"], False),
+    (_OVERLAPS, ["RANDOMIZE CELL", "0.01"], False),
 ])
 def test_native_state_mapping_uses_compiled_atom_identity(overlaps, extra, valid):
     from pathlib import Path

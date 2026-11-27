@@ -34,6 +34,11 @@ def native_atom_order(sections: dict, identity: dict):
         return result
     try:
         cpmd = [" ".join(line.upper().split()) for line in sections.get("CPMD", [])]
+        for line in cpmd:
+            tokens = line.split()
+            if tokens and ((tokens[0] == "RESTART" and {"CELL", "ALL"} & set(tokens[1:]))
+                           or (tokens[0] == "RANDOMIZE" and "CELL" in tokens[1:])):
+                raise ValueError("restored or randomized cell needs an executed-cell witness")
         if ("MOLECULAR DYNAMICS BO" not in cpmd
                 or any("PARRINELLO" in line and "RAHMAN" in line for line in cpmd) or any(
                 line.startswith(("TRAJECTORY", "CELL", "DUMMY"))

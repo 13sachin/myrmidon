@@ -250,10 +250,24 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, ex
 
     Reads {cell_bohr, extent_bohr, min_vacuum_bohr, n_atoms}, or None when the
     input has no CELL or no coordinates. Handles ``CELL`` (a, b/a, c/a, cosines),
-    ``CELL ABSOLUTE`` (a, b, c) and the ``ANGSTROM`` unit switch.
+    ``CELL ABSOLUTE`` (a, b, c) and the ``ANGSTROM`` unit switch. Exact extraction
+    requires unique CELL/SYMMETRY declarations and explicit SYMMETRY 0.
     """
     reading: Reading[dict | None] = Reading(None)
     system = sections.get("SYSTEM", [])
+    if exact:
+        keys = [" ".join(line.upper().split()) for line in system]
+        cells = [key for key in keys if key.startswith("CELL")]
+        symmetries = [key for key in keys if key.startswith("SYMMETRY")]
+        if len(cells) != 1 or symmetries != ["SYMMETRY"]:
+            reading.skip("&SYSTEM", "CELL/SYMMETRY",
+                         "exact conversion requires one CELL and one SYMMETRY declaration",
+                         file=source)
+            return reading
+        if get_keyword(system, "SYMMETRY") != "0":
+            reading.skip("&SYSTEM/SYMMETRY", get_keyword(system, "SYMMETRY") or "",
+                         "exact conversion supports only explicit SYMMETRY 0", file=source)
+            return reading
     cell_line = None
     cell_key = ""
     absolute = False

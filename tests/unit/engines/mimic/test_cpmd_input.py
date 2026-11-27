@@ -242,15 +242,26 @@ def test_coordinates_are_counted_separately_for_each_species():
     assert read.value["extent_bohr"] == [2, 3, 4]
 
 
-@pytest.mark.parametrize("cell,valid", [("20.512345 1.1 0.9 0 0 0", True),
-                                        ("20.5 1.1 0.9 0.1 0 0", False)])
-def test_exact_native_cell_preserves_dimensions_and_refuses_cosines(cell, valid):
+@pytest.mark.parametrize("cell,symmetry,extra,valid", [
+    ("20.512345 1.1 0.9 0 0 0", "0", [], True),
+    ("20.5 1.1 0.9 0.1 0 0", "0", [], False),
+    ("20.5 1.1 0.9 0 0 0", "1", [], False),
+    ("20.5 1.1 0.9 0 0 0", "6", [], False),
+    ("20.5 1.1 0.9 0 0 0", "8", [], False),
+    ("20.5 1.1 0.9 0 0 0", "", [], False),
+    ("20.5 1.1 0.9 0 0 0", "0", ["CELL", "30 1 1 0 0 0"], False),
+    ("20.5 1.1 0.9 0 0 0", "0", ["SYMMETRY", "0"], False),
+])
+def test_exact_native_cell_preserves_dimensions_and_refuses_cosines(cell, symmetry, extra, valid):
     from pathlib import Path
 
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 
     path = Path(__file__).parents[3] / "fixtures/cpmd/native_state.inp"
-    sections = parse_cpmd(path.read_text().replace("20.5 1.1 0.9 0.0 0.0 0.0", cell))
+    text = path.read_text().replace("20.5 1.1 0.9 0.0 0.0 0.0", cell)
+    text = text.replace(" SYMMETRY\n  0", " SYMMETRY\n  " + symmetry)
+    sections = parse_cpmd(text)
+    sections["SYSTEM"].extend(extra)
     result = qm_geometry(sections, exact=True)
     assert (result.value is not None, bool(result.unread)) == (valid, not valid)
     assert ((result.value or {}).get("cell_bohr") or []) == [
