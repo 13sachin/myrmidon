@@ -111,7 +111,7 @@ def test_changed_library_refreshes_without_replacing_manual_atoms_or_sources(
 
     request, _ = recorded_partition
     library = tmp_path / "new-library"
-    shutil.copytree(Path(__file__).parents[3] / "fixtures/mimic_topology/pp_headers", library)
+    shutil.copytree(Path(__file__).parents[3] / "fixtures/mimic_topology/pp_potentials", library)
     monkeypatch.setenv("CPMD_PP_LIBRARY_PATH", str(library))
     prepared = prepare_partition(ws_ctx, request)
     assert prepared is not None

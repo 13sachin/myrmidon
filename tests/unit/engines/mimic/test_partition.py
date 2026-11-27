@@ -32,7 +32,7 @@ def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monk
 
 @pytest.fixture(params=[("missing", "act_bound", 3), ("no_library", "act_bound", 3),
                        ("unread", "act", 0)])
-def unavailable_potentials(request, monkeypatch, tmp_path, pp_headers):
+def unavailable_potentials(request, monkeypatch, tmp_path, pp_potentials):
     import shutil
 
     case, recorded, missing_count = request.param
@@ -40,7 +40,7 @@ def unavailable_potentials(request, monkeypatch, tmp_path, pp_headers):
         monkeypatch.delenv("PP_LIBRARY_PATH")
     if case == "unread":
         library = tmp_path / "potentials"
-        shutil.copytree(pp_headers, library)
+        shutil.copytree(pp_potentials, library)
         (library / "C_MT_BLYP.psp").write_text("unsupported header")
         monkeypatch.setenv("PP_LIBRARY_PATH", str(library))
     command = "add-bound resname is ACT" if recorded == "act_bound" else "add resname is ACT"

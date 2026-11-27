@@ -19,7 +19,7 @@ CHEMISTRY = [
 
 @pytest.mark.parametrize("selections,charge,multiplicity,electrons", CHEMISTRY)
 def test_a_selection_derives_spin_only_when_its_electrons_decide_it(
-        selections, charge, multiplicity, electrons, pp_headers):
+        selections, charge, multiplicity, electrons, pp_potentials):
     sections = parse_cpmd((PREPQM / "prepqm_acetone.inp").read_text())
     chemistry, _ = region_chemistry(sections, charge, selections, {})
     assert (chemistry["multiplicity"], chemistry["electrons"]) == (multiplicity, electrons)

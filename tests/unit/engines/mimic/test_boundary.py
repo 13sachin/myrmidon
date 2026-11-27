@@ -61,7 +61,7 @@ def test_covalent_core_cap_and_leftover_charge(covalent_region):
     for name, count in (("C_MT_BLYP.psp", 8), ("H_MT_BLYP.psp", 12), ("N_MT_BLYP.psp", 2),
                         ("O_MT_BLYP.psp", 1), ("C_CAP_BLYP_KOMIN", 1)):
         sections["ATOMS"].extend([f"*{name}", "LMAX=P", str(count), *(["0 0 0"] * count)])
-    library = Path(__file__).parents[3] / "fixtures/mimic_topology/pp_headers"
+    library = Path(__file__).parents[3] / "fixtures/mimic_topology/pp_potentials"
     counts = pseudopotential_species(sections, library=library, environ={})
     assert not counts.unread
     selected = sorted(order)

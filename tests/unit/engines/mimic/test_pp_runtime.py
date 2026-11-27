@@ -25,11 +25,11 @@ def record_potentials(ctx, inp):
 
 
 @pytest.fixture
-def prepared(ws_ctx, pp_headers, monkeypatch):
+def prepared(ws_ctx, pp_potentials, monkeypatch):
     directory = ws_ctx.workspace.stage("qm")
     library = directory / "library"
     library.mkdir()
-    for path in pp_headers.iterdir():
+    for path in pp_potentials.iterdir():
         if path.is_file():
             (library / path.name).write_bytes(path.read_bytes())
     monkeypatch.setenv("PP_LIBRARY_PATH", str(library))

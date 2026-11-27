@@ -46,12 +46,12 @@ def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
     assert ADAPTER.observable_reader(name).over_segments is joined
 
 
-def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path, pp_headers):
+def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path, pp_potentials):
     """A stage rendered from a partition (its CPMD input, the record the partition wrote
     beside it, as qm_region writes them) states the region's cut bonds."""
     from myrmidon.engines.mimic.region_chemistry import region_chemistry
 
-    for header in pp_headers.iterdir():
+    for header in pp_potentials.iterdir():
         if header.name != "README.md":
             shutil.copyfile(header, tmp_path / header.name)
     source = tmp_path / "qm.inp"
@@ -66,8 +66,9 @@ def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_pa
 
 
 @pytest.mark.parametrize("text", ["{", "[]"])
-def test_unread_boundary_metadata_keeps_independent_pp_count_evidence(tmp_path, text, pp_headers):
-    for header in pp_headers.iterdir():
+def test_unread_boundary_metadata_keeps_independent_pp_count_evidence(tmp_path, text,
+                                                                    pp_potentials):
+    for header in pp_potentials.iterdir():
         if header.name != "README.md":
             shutil.copyfile(header, tmp_path / header.name)
     source = tmp_path / "qm.inp"
@@ -103,7 +104,7 @@ def test_absent_boundary_metadata_and_explicit_empty_selection_are_readable(tmp_
 
 @pytest.mark.parametrize("boundary,valence,total", [(False, 24, 32), (True, 24, 32)])
 def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
-        tmp_path, boundary, valence, total, pp_headers):
+        tmp_path, boundary, valence, total, pp_potentials):
     import json
     from pathlib import Path
     from types import SimpleNamespace
@@ -112,7 +113,7 @@ def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
     from myrmidon.engines.registry import StageRender
 
     prepqm = Path(__file__).parents[3] / "fixtures" / "mimicpy"
-    for header in pp_headers.iterdir():
+    for header in pp_potentials.iterdir():
         if header.name != "README.md":
             shutil.copyfile(header, tmp_path / header.name)
     inp = tmp_path / "input.inp"
@@ -195,8 +196,8 @@ def test_a_coupled_logs_series_are_stated_with_their_units():
 
 
 
-def test_capped_species_parity_uses_actual_valence(tmp_path, pp_headers):
-    for header in pp_headers.iterdir():
+def test_capped_species_parity_uses_actual_valence(tmp_path, pp_potentials):
+    for header in pp_potentials.iterdir():
         if header.name != "README.md":
             shutil.copyfile(header, tmp_path / header.name)
     source = tmp_path / "qm.inp"

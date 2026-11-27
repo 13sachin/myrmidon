@@ -29,7 +29,7 @@ def test_the_input_as_written_is_left_as_it_was(tmp_path):
 
 
 def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(
-        ws_ctx, tmp_path, pp_headers):
+        ws_ctx, tmp_path, pp_potentials):
     from types import SimpleNamespace as NS
 
     from myrmidon.engines.mimic.job import build_job
@@ -47,8 +47,8 @@ def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(
                     Layout(ntasks=1, partner_ntasks=1),
                     NS(resources=Resources, continue_run=False, snapshot=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
-    assert job.spec.argv[2] == str(pp_headers.resolve())
-    assert job.meta["pseudopotential_library"] == str(pp_headers.resolve())
+    assert job.spec.argv[2] == str(pp_potentials.resolve())
+    assert job.meta["pseudopotential_library"] == str(pp_potentials.resolve())
     import json
 
     written = json.loads(Path(job.spec.argv[1] + ".myrmidon.json").read_text())

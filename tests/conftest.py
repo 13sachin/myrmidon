@@ -49,16 +49,17 @@ ENGINES = {name: EngineInfo(name=name, path=path, version=version, available=Tru
 
 
 @pytest.fixture
-def pp_headers(monkeypatch):
-    """Recorded metadata-only snippets for unit readers, never an engine-run library."""
-    library = Path(__file__).parent / "fixtures" / "mimic_topology" / "pp_headers"
+def pp_potentials(monkeypatch):
+    """Recorded ATOM, INFO and POTENTIAL blocks of installed potentials for the readers, never
+    an engine-run library."""
+    library = Path(__file__).parent / "fixtures" / "mimic_topology" / "pp_potentials"
     monkeypatch.delenv("CPMD_PP_LIBRARY_PATH", raising=False)
     monkeypatch.setenv("PP_LIBRARY_PATH", str(library))
     return library
 
 
 @pytest.fixture
-def ctx(tmp_path, engine, pp_headers):
+def ctx(tmp_path, engine, pp_potentials):
     """A ToolContext wired for tests: engines named but never run (quick calls answered by
     ``engine``), study workspaces under tmp, and runs booked on SimulatedBackend."""
     import myrmidon.tools as basic

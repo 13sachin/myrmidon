@@ -1,0 +1,14 @@
+&ATOM  
+ Z  =    6
+ ZV =    1
+ XC = 1312        .666667
+ TYPE = NORMCONSERVING CAR     
+&END   
+&INFO  
+&END  
+&POTENTIAL  
+    CAR
+              0.47149495
+    0.355       21.175785  -15.649171
+    0.43810795  -6.374549 2.381723 
+&END  

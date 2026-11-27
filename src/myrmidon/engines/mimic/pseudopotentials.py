@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict
 
 from myrmidon.core.validation import Precondition
+from myrmidon.engines.mimic.pp_library import read_potential
 from myrmidon.engines.reading import Reading
 
 
@@ -54,14 +54,12 @@ def pp_library(environ: Mapping[str, str] = os.environ) -> Path | None:
 def pseudopotential_metadata(name: str, run_dir: Path | None = None, *,
                              library: Path | str | None = None,
                              environ: Mapping[str, str] = os.environ) -> Reading[PPMetadata | None]:
-    """Read the exact library-first CPMD species file's supported ATOM header and hash.
+    """Read the exact library-first CPMD species file's ATOM header and hash (``pp_library``).
 
     CPMD stores its species filename in 40 bytes. One selected library is searched, then
     the literal filename in the actual run directory; lower-priority libraries are not tried.
     This is a freshness observation of an external file, not an immutable input pin.
     """
-    from hashlib import sha256
-
     reading: Reading[PPMetadata | None] = Reading(None)
     selected = Path(library) if library is not None else pp_library(environ)
     if selected is not None and not selected.is_absolute():
@@ -83,46 +81,16 @@ def pseudopotential_metadata(name: str, run_dir: Path | None = None, *,
         reading.skip("pseudopotential", name, "file absent from selected library and run directory",
                      file=", ".join(map(str, candidates)) or name)
         return reading
-    text = ""
-    try:
-        content = path.read_bytes()
-        text = content.decode()
-        lines = text.splitlines()
-        starts = [i for i, line in enumerate(lines) if line.strip().upper() == "&ATOM"]
-        if len(starts) != 1:
-            raise ValueError("expected one ATOM header")
-        start = starts[0]
-        end = next((i for i in range(start + 1, len(lines))
-                    if lines[i].strip().startswith("&")), len(lines))
-        if end == len(lines) or lines[end].strip().upper() != "&END":
-            raise ValueError("unterminated ATOM header")
-        fields = {}
-        for line in lines[start + 1:end]:
-            match = re.match(r"\s*(ZV|Z|XC|TYPE)\s*(?:=)?\s+(.+?)\s*$", line, re.I)
-            if match:
-                key, value = match[1].upper(), match[2]
-                if key in fields:
-                    raise ValueError(f"duplicate header field {key}")
-                fields[key] = value
-        z, zv = float(fields["Z"]), float(fields["ZV"])
-        xc = fields["XC"].split()
-        if not z.is_integer() or not zv.is_integer() or not 0 < zv <= z <= 118:
-            raise ValueError("unsupported atomic number or noninteger valence")
-        if not xc or not float(xc[0]).is_integer():
-            raise ValueError("unread XC generation code")
-        kind = " ".join(fields["TYPE"].upper().split())
-        if kind not in {"NORMCONSERVING NUMERIC", "NORMCONSERVING NUMERICAL MT",
-                        "NORMCONSERVING GOEDECKER"}:
-            raise ValueError(f"unsupported pseudopotential type {kind}")
-        reading.value = {"name": name, "path": str(path.resolve()),
-            "sha256": sha256(content).hexdigest(), "atomic_number": int(z),
-            "valence": int(zv), "xc": fields["XC"], "type": kind,
+    record = read_potential(path)
+    reading.unread.extend(record.unread)
+    if record.value is not None:
+        found = record.value
+        reading.value = {"name": name, "path": found["path"], "sha256": found["sha256"],
+            "atomic_number": found["atomic_number"], "valence": found["valence"],
+            "xc": found["xc"], "type": found["type"],
             "library": str(selected.resolve()) if selected is not None else None,
             "resolution": "library" if library_file is not None and path == library_file
                           else "local"}
-    except (OSError, UnicodeError, ValueError, KeyError) as exc:
-        reading.skip("pseudopotential header", text.splitlines()[0] if text else str(path),
-                     str(exc), file=str(path))
     return reading
 
 

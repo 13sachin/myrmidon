@@ -1,0 +1,31 @@
+&ATOM  
+ Z  =    6
+ ZV =    1
+ XC = 1312        .666667
+ TYPE = NORMCONSERVING GOEDECKER     
+&END   
+&INFO  
+ Exchange-correlation functional     : BLYP
+
+       r(loc)         C(1)         C(2)
+       0.7211       9.9068      -2.5466
+
+         r(s)         h(s)
+       0.5120      -3.5081
+
+         r(p)         h(p)
+       1.4664       0.2316
+
+ Reference:
+
+ - S. Komin, and D. Sebastiani,
+   J. Chem. Theory Comput. 5, 1490-1498 (2009)
+&END  
+&POTENTIAL  
+GOEDECKER
+ 1                                   LMAX
+ .7211                                 RC
+ 2       9.9068     -2.5466     #C  C1 C2
+         0.5120  1  -3.5081       H(s) 11
+         1.4664  1   0.2316       H(p) 11
+&END  

@@ -151,7 +151,7 @@ def test_an_observable_query_returns_its_contract_per_engine(ws_ctx):
 
 
 def test_reused_partition_unread_potential_refuses_render_with_files_retained(
-        ws_ctx, pp_headers, tmp_path, monkeypatch):
+        ws_ctx, pp_potentials, tmp_path, monkeypatch):
     import shutil
 
     from tests.conftest import REGION, coupled_study
@@ -159,7 +159,7 @@ def test_reused_partition_unread_potential_refuses_render_with_files_retained(
     from myrmidon.execution.tools_inputsets import InputSetApplyParams, inputset_apply
 
     library = tmp_path / "potentials"
-    shutil.copytree(pp_headers, library)
+    shutil.copytree(pp_potentials, library)
     monkeypatch.setenv("PP_LIBRARY_PATH", str(library))
     coupled_study(ws_ctx, [{"name": "prod", "kind": "dynamics", "regime": "qmmm",
                            "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
