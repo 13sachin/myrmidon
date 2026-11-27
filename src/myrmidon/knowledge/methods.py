@@ -294,7 +294,8 @@ def seed_renders(role: str) -> tuple[str, str] | None:
 def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
                   any_ensemble: bool = False) -> list[Template]:
     """The templates that tell an engine this kind of stage in this regime and ensemble; for a
-    seeded stage, each deck no template renders is a template of its own (``seed_template``)."""
+    seeded stage, each deck no template renders, of an engine the regime runs, is a template
+    of its own (``seed_template``)."""
     if stage.get("native"):
         return []
     found = store.matching(
@@ -303,8 +304,12 @@ def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
              or stage.get("ensemble") in t.ensembles)
         and (engine is None or t.engine == engine))
     rendered = {t.renders for t in found}
+    regime = stage.get("regime", "mm")
+    # a deck of an engine some shipped template tells this regime: a CPMD input on a classical
+    # stage is read by nothing, and the stage's preparation says so (SEED_DECK_UNREAD)
     seeded = [seed_template(stage, file) for file in (stage.get("seed") or {}).get("files", [])
-              if (deck := seed_renders(file.get("role", ""))) and deck[1] not in rendered]
+              if (deck := seed_renders(file.get("role", ""))) and deck[1] not in rendered
+              and store.matching(lambda t, e=deck[0]: t.engine == e and regime in t.regimes)]
     return [*found, *(t for t in seeded if engine is None or t.engine == engine)]
 
 

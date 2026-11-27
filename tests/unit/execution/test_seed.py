@@ -46,15 +46,20 @@ def _stage(regime, files):
                                  else None, "seed": {"files": files}})
 
 
-# (the stage's regime, its seed's deck; the file kinds its templates render; the refusal)
-@pytest.mark.parametrize("regime, role, rendered, codes", [
-    ("mm", "cpmd_input", {"mdp"}, ["SEED_DECK_UNREAD"]),
-    ("qmmm", "cpmd_input", {"mdp", "cpmd_input"}, []),
+# (the stage's regime, its seed's deck; the refusal). A deck of an engine the stage's regime
+# does not run is read by nothing.
+@pytest.mark.parametrize("regime, role, codes", [
+    ("mm", "cpmd_input", ["SEED_DECK_UNREAD"]),
+    ("qmmm", "cpmd_input", []),
 ], ids=["qm_deck_on_classical_stage", "qm_deck_on_coupled_stage"])
-def test_a_seed_deck_no_template_renders_stops_the_stage(regime, role, rendered, codes):
+def test_a_seed_deck_no_template_renders_stops_the_stage(regime, role, codes):
+    from myrmidon.engines.registry import rendered_files
     from myrmidon.execution.seed import seed_deck_findings
+    from myrmidon.knowledge.methods import TemplateStore, templates_for
 
     stage = _stage(regime, [{"source": "a", "destination": "a", "role": role}])
+    rendered = {rendered_files()[t.renders][0] for t in templates_for(
+        stage.model_dump(mode="json"), TemplateStore.default())}
     assert [f.id for f in seed_deck_findings(stage, rendered)] == codes
 
 

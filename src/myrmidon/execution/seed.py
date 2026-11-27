@@ -159,7 +159,16 @@ def stage_companions(ws: Workspace, stage: Stage, inputs: dict[str, Path],
     for file in stage.seed.companions if stage.seed else []:
         source = inputs[COMPANION + file.destination]
         target = run_dir / file.destination
-        if target.resolve() != source.resolve():
+        if target.resolve() == source.resolve():
+            pass
+        elif target.exists():
+            from myrmidon.core.tool import Refused
+
+            raise Refused([Precondition(
+                id="SEED_COMPANION_COLLIDES", message=f"companion {file.destination} has the "
+                "name of a file the run writes", suggestion="give it a destination of its "
+                "own in a revised seed")])
+        else:
             copy_native(source, target, sha256_file(source))
         out.append(ArtifactRef.from_path(target, COMPANION + file.destination, root=ws.root))
     return out
