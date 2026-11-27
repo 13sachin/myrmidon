@@ -54,7 +54,8 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         for file in stage.native.files:  # each the approved bytes or their recorded splices
             key = native_key(file)
             target = run_dir / file.destination
-            if not derived_from(inputs[key], sources[key], file.pin.sha256):
+            source = sources.get(key)
+            if source is None or not derived_from(inputs[key], source, file.pin.sha256):
                 from myrmidon.core.tool import Refused
                 from myrmidon.core.validation import Precondition
 
