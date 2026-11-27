@@ -46,7 +46,9 @@ class StagePrepareParams(BaseModel):
         "structure the stage starts from")
     overrides: dict = Field(default_factory=dict, description="engine keys to set yourself, "
                             "each recorded as origin 'user' and said; every other value is "
-                            "the mandate's, the method's or the system's")
+                            "the mandate's, the method's or the system's. A CPMD key is "
+                            "'&SECTION/KEYWORD' with its value lines as one string (a block's "
+                            "body, an &ATOMS sub-block); true for a keyword alone")
     max_warn: int = Field(default=0, description="warnings the compile of the run input may "
                           "suppress: each is a physics decision")
 
@@ -111,9 +113,10 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
 @tool(
     "stage_prepare",
     report_params=('stage', 'structure', 'topology', 'max_warn'),
-    description="Prepare a mandate stage's engine inputs and checks. Native stages copy the "
-    "approved complete inventory unchanged and report validation coverage/external dependencies; "
-    "generated stages compile physical settings with value provenance.",
+    description="Prepare a mandate stage's engine inputs and checks. A stage compiles its "
+    "physical settings with value provenance; a supplied (native) inventory is copied as "
+    "approved, its CPMD input with the overrides set in it as recorded edits. overrides "
+    "set any engine key, section or block on either.",
     tags={"mandate", "run"},
     expensive=True,
     contract=Contract(consumes={"structure": "structure", "topology": "topology",
@@ -131,14 +134,16 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     prepared_under = compute_digest(ctx.workspace, mandate)
     if stage.native is not None:
         if any((params.structure, params.topology, params.index, params.restraint_reference,
-                params.overrides, params.max_warn)):
-            return _refused("native preparation uses only the approved complete inventory; "
-                            "revise it to change inputs", "NATIVE_INPUT_OVERRIDE", [])
+                params.max_warn)):
+            return _refused("a supplied inventory carries its own compiled system: "
+                            "structure, topology, index and restraints are its files; revise "
+                            "the inventory to change them", "NATIVE_SYSTEM_SUPPLIED", [],
+                            "set its engine keys with overrides")
         engine = adapter(stage.native.engine)
         if engine.prepare_native is None:
             return _refused(f"{engine.name} has no native preparation transport",
                             "NATIVE_TRANSPORT_UNAVAILABLE", [])
-        obs = engine.prepare_native(ctx, mandate, stage)
+        obs = engine.prepare_native(ctx, mandate, stage, params.overrides)
         if obs.ok:
             obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
         return obs

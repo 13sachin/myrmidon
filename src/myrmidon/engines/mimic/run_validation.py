@@ -68,11 +68,11 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
 
 def _native_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Finding]:
     """Native inventory identity and engine communication preconditions."""
-    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.artifacts import derived_from
 
     expected, found, _ = native_bundle(ctx, stage)
     if set(inputs) != set(expected) or any(
-            not path.is_file() or sha256_file(path) != sha256_file(expected[key])
+            not derived_from(path, expected[key])
             for key, path in inputs.items() if key in expected):
         found.append(Precondition(id="NATIVE_INPUT_IDENTITY",
             suggestion=f"stage_prepare stage={stage.name}; submit without input overrides",

@@ -108,15 +108,15 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     from myrmidon.engines.mimic.cpmd_input import has_keyword
 
     if getattr(stage, "native", None) is not None:
-        from myrmidon.core.artifacts import sha256_file
+        from myrmidon.core.artifacts import derived_from
 
-        _, findings, _ = native_bundle(ctx, stage)
+        sources, findings, _ = native_bundle(ctx, stage)
         chosen = {}
         for file in stage.native.files:
             key = native_key(file)
             path = ctx.workspace.resolve(prepared[key]) if key in prepared else None
-            if (file.pin is None or path is None or not path.is_file()
-                    or sha256_file(path) != file.pin.sha256):
+            if (file.pin is None or path is None or key not in sources
+                    or not derived_from(path, sources[key])):
                 findings.append(Precondition(id="NATIVE_PREPARATION_CHANGED",
                     suggestion=f"stage_prepare stage={stage.name}",
                     message=f"{file.destination} has no unchanged prepared copy; "

@@ -48,12 +48,14 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         root = ctx.workspace.root
         run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
         staged, artifacts = {}, []
-        for file in stage.native.files:
+        from myrmidon.core.artifacts import sha256_file
+
+        for file in stage.native.files:  # each the approved bytes or their recorded splices
             key = native_key(file)
             target = run_dir / file.destination
             if file.role == "cpmd_input":
                 target, _ = align_mimic_paths(inputs[key], run_dir, native=True,
-                    target=target, expected_sha256=file.pin.sha256)
+                    target=target, expected_sha256=sha256_file(inputs[key]))
             else:
                 copy_native(inputs[key], target, file.pin.sha256)
             staged[key] = target

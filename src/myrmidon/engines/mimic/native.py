@@ -74,13 +74,41 @@ def native_bundle(ctx, stage) -> tuple[dict[str, Path], list[Finding], dict]:
     return files, findings, coverage
 
 
-def prepare_native(ctx, mandate, stage) -> Observation:
-    """Record exclusive copies of an approved native inventory without generating input."""
+def _override_splices(content: bytes, overrides: dict) -> tuple[list[dict], list[Finding]]:
+    """The splices that set the caller's keys in the supplied CPMD input, and what the
+    catalog knows of each key (``knowledge/catalog.py::Catalog.reads``); a key with no single
+    place in the input is a stop naming why."""
+    from myrmidon.engines.mimic.cpmd_input import KEY_CHECKS
+    from myrmidon.engines.mimic.cpmd_splice import override_splices
+    from myrmidon.knowledge.catalog import catalog_findings, load
+
+    if not overrides:
+        return [], []
+    catalog = load("cpmd")
+    try:
+        splices = override_splices(content, overrides, catalog)
+    except ValueError as exc:  # No data lost: the cause is the refusal's message
+        return [], [Precondition(id="NATIVE_OVERRIDE_UNPLACED", message=str(exc),
+                                 suggestion="name the keyword as the input states it, once")]
+    keys = [{"label": key, "name": key, "status": status, "version": catalog.version}
+            for key in overrides if (status := catalog.reads(key, written=True)) != "known"]
+    return splices, catalog_findings(keys, catalog, KEY_CHECKS, noun="keyword",
+                                     unknown_means="CPMD lists it among the unknown keywords "
+                                     "and runs without it")
+
+
+def prepare_native(ctx, mandate, stage, overrides: dict | None = None) -> Observation:
+    """Record exclusive copies of an approved native inventory without generating input: the
+    supplied CPMD input with the caller's ``overrides`` set in it as recorded byte splices,
+    every other byte as approved."""
     import tempfile
 
     from myrmidon.engines.file_origin import copy_native, sidecar_path
 
     files, findings, coverage = native_bundle(ctx, stage)
+    splices, said = ([], []) if findings else _override_splices(
+        files["cpmd_input"].read_bytes(), overrides or {})
+    findings += [f for f in said if isinstance(f, Precondition)]
     if findings:
         return Observation(ok=False, summary=findings[0].message, findings=findings,
                            error=ToolError(code=findings[0].id, message=findings[0].message))
@@ -89,13 +117,17 @@ def prepare_native(ctx, mandate, stage) -> Observation:
     for file in stage.native.files:
         key = native_key(file)
         source = files[key]
-        target = copy_native(source, directory / file.destination, file.pin.sha256)
+        target = copy_native(source, directory / file.destination, file.pin.sha256,
+                             splices=splices if key == "cpmd_input" else None)
         prepared[key] = ctx.workspace.relpath(target)
         inputs.append(ArtifactRef.from_path(source, key, root=ctx.workspace.root))
         artifacts.extend([ArtifactRef.from_path(target, key, root=ctx.workspace.root),
                           ArtifactRef.from_path(sidecar_path(target.parent, target.name),
                                                 "provenance", root=ctx.workspace.root)])
-    return Observation(ok=True, summary=f"Native inventory prepared for {stage.name}; "
-                       "scientific interpretation is unverified", files=prepared,
-                       artifacts=artifacts, inputs=inputs, coverage=coverage,
+    set_keys = [key for splice in splices for key in splice["keys"]]
+    return Observation(ok=True, summary=f"Native inventory prepared for {stage.name}"
+                       + (f" with {len(set_keys)} key(s) of yours set in its CPMD input"
+                          if set_keys else "") + "; scientific interpretation is unverified",
+                       files=prepared, artifacts=artifacts, inputs=inputs, coverage=coverage,
+                       findings=said, origin={key: "user" for key in overrides or {}},
                        refs=[f"stage:{stage.name}"])

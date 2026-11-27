@@ -794,3 +794,26 @@ def test_native_run_resource_and_transform_contract(native_study, options, code)
 
     params = StageRunParams(stage="native", **options).sized(native_study)
     assert code in {f.id for f in _run_findings(native_study, params)}
+
+
+# (the overrides the native stage was prepared with last; the CUTOFF the submitted input
+# states): a copy with the caller's keys recorded as splices of the approved bytes is the
+# approved inventory at the gate, and it is what the job reads
+@pytest.mark.parametrize("overrides, cutoff", [({}, "70"), ({"&SYSTEM/CUTOFF": "90."}, "90.")],
+                         ids=["as_supplied", "spliced"])
+def test_a_spliced_native_input_is_submitted_as_the_approved_inventory(native_study, overrides,
+                                                                       cutoff):
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+
+    REGISTRY.call("stage_prepare", native_study, {"stage": "native", "overrides": overrides})
+    run = REGISTRY.call("stage_run", native_study,
+                        {"stage": "native", "walltime_min": 5, "cores": 2})
+    ws = native_study.workspace
+    read = next(ws.resolve(i.path) for i in _calls_events(native_study)[-1].inputs
+                if i.role == "inputs.cpmd_input")
+    assert (run.ok, keyword_value(parse_cpmd(read.read_text()), "&SYSTEM/CUTOFF")) == (
+        True, cutoff), run.summary
+
+
+def _calls_events(ctx):
+    return [e for e in ctx.workspace.ledger.events() if e.tool == "stage_run" and e.ok]

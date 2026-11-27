@@ -70,3 +70,62 @@ def _native_stage(ws_ctx, content):
                                pin=pin_file(ws_ctx.workspace, Path(destination).name, data)))
     return Stage(name="native", kind="native", regime="qmmm",
                  native=NativeInput(engine="cpmd", files=files))
+
+
+SUPPLIED = (FIXTURES / "cpmd" / "native_state.inp").read_bytes()
+VDW_SECTION = (b"&VDW\n EMPIRICAL CORRECTION\n  VDW PARAMETERS\n  ALL DFT-D2\n"
+               b" END EMPIRICAL CORRECTION\n&END\n")
+
+
+# (the caller's overrides; the prepared CPMD input, None when the call is refused). Every
+# byte the keys do not set is the supplied one: other sections, comments, indentation, the
+# &MIMIC CUTOFF DISTANCE beside &SYSTEM's CUTOFF.
+@pytest.mark.parametrize("overrides, prepared", [
+    ({}, SUPPLIED),
+    ({"&SYSTEM/CUTOFF": "90."}, SUPPLIED.replace(b" CUTOFF\n  70\n", b" CUTOFF\n  90.\n")),
+    ({"&CPMD/MAXSTEP": None}, SUPPLIED.replace(b" MAXSTEP\n  20\n", b"")),
+    ({"&CPMD/LSD": True}, SUPPLIED.replace(b"  1\n&END\n\n&SYSTEM", b"  1\n LSD\n&END\n\n&SYSTEM")),
+    ({"&VDW/EMPIRICAL CORRECTION": "VDW PARAMETERS\nALL DFT-D2"}, SUPPLIED + VDW_SECTION),
+    ({"&MIMIC/PATHS": "/elsewhere"}, None),
+], ids=["none", "cutoff", "removed", "added_keyword", "added_section", "execution_owned"])
+def test_a_supplied_input_takes_overrides_as_recorded_splices(ws_ctx, monkeypatch, overrides,
+                                                               prepared):
+    from myrmidon.core.artifacts import derived_from
+    from myrmidon.engines.mimic.native import prepare_native
+
+    monkeypatch.delenv("CPMD_PP_LIBRARY_PATH", raising=False)
+    monkeypatch.delenv("PP_LIBRARY_PATH", raising=False)
+    stage = _native_stage(ws_ctx, SUPPLIED)
+    obs = prepare_native(ws_ctx, None, stage, overrides)
+    ws = ws_ctx.workspace
+    written = ws.resolve(obs.files["cpmd_input"]) if obs.ok else None
+    pinned = ws.resolve(stage.native.files[0].pin.path)
+    assert (written.read_bytes() if written else obs.error.code,
+            derived_from(written, pinned) if written else None) == (
+        (prepared, True) if prepared is not None else ("NATIVE_OVERRIDE_UNPLACED", None))
+
+
+def test_a_spliced_input_is_staged_with_its_paths_and_holds_only_as_recorded(ws_ctx,
+                                                                             monkeypatch):
+    from myrmidon.core.artifacts import derived_from, sha256_file
+    from myrmidon.engines.mimic.launch import align_mimic_paths
+    from myrmidon.engines.mimic.native import prepare_native
+
+    monkeypatch.delenv("CPMD_PP_LIBRARY_PATH", raising=False)
+    monkeypatch.delenv("PP_LIBRARY_PATH", raising=False)
+    ws = ws_ctx.workspace
+    stage = _native_stage(ws_ctx, SUPPLIED)
+    prepared = ws.resolve(prepare_native(ws_ctx, None, stage, {
+        "&SYSTEM/CUTOFF": "90."}).files["cpmd_input"])
+    run_dir = ws.stage("native") / "run"
+    run_dir.mkdir()
+    staged, _ = align_mimic_paths(prepared, run_dir, native=True,
+                                  expected_sha256=sha256_file(prepared))
+    pinned = ws.resolve(stage.native.files[0].pin.path)
+    held = derived_from(prepared, pinned)
+    prepared.chmod(0o644)
+    prepared.write_bytes(prepared.read_bytes().replace(b"  90.\n", b"  95.\n"))
+    assert (staged.read_bytes(), held, derived_from(prepared, pinned)) == (
+        SUPPLIED.replace(b"  70\n", b"  90.\n").replace(
+            b"PATHS\n        1\n.\n", f"PATHS\n        1\n{run_dir.resolve()}\n".encode()),
+        True, False)

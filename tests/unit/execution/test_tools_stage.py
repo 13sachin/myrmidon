@@ -516,9 +516,9 @@ def test_native_prepare_without_template(ws_ctx):
     assert ws.resolve(obs.files["cpmd_input"]).read_bytes() == (ws.root / "source.inp").read_bytes()
     assert not any(event.tool in {"grompp", "qm_region_apply", "inputset_apply"}
                    for event in ws.ledger.events())
-    refused = REGISTRY.call("stage_prepare", ws_ctx,
-                            {"stage": "native", "overrides": {"anything": 1}})
-    assert not refused.ok and refused.error.code == "NATIVE_INPUT_OVERRIDE"
+    refused = [REGISTRY.call("stage_prepare", ws_ctx, {"stage": "native", **call}).error.code
+               for call in ({"overrides": {"anything": 1}}, {"structure": "source.inp"})]
+    assert refused == ["NATIVE_OVERRIDE_UNPLACED", "NATIVE_SYSTEM_SUPPLIED"]
 
 
 PULLED = {"pull": "yes", "pull-ngroups": 2, "pull-ncoords": 2, "pull-group1-name": "Protein",

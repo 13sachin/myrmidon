@@ -195,3 +195,40 @@ def fresh_path(path: Path) -> Path:
     while (candidate := path.with_name(f"{path.stem}_{n}{path.suffix}")).exists():
         n += 1
     return candidate
+
+
+def apply_splices(content: bytes, splices: list[dict]) -> bytes:
+    """``content`` with each recorded splice (``offset``, ``old_hex``, ``new_hex``) made, the
+    spans named in the original's offsets; raises ValueError where a span is not the bytes the
+    splice names or two spans overlap."""
+    out, end = content, len(content) + 1
+    for splice in sorted(splices, key=lambda s: s["offset"], reverse=True):
+        offset = splice["offset"]
+        old, new = bytes.fromhex(splice["old_hex"]), bytes.fromhex(splice["new_hex"])
+        if offset < 0 or offset + len(old) > min(end, len(content)) \
+                or content[offset:offset + len(old)] != old:
+            raise ValueError(f"splice at byte {offset} does not match its source span")
+        out = out[:offset] + new + out[offset + len(old):]
+        end = offset
+    return out
+
+
+def derived_from(path: Path, source: Path) -> bool:
+    """Whether ``path`` is ``source``'s bytes, or ``source`` with exactly the splices the
+    record beside ``path`` (``<path>.myrmidon.json``: ``source_sha256``, ``sha256``,
+    ``splices``) names: a supplied file with a caller's recorded edits."""
+    import json
+
+    if not path.is_file() or not source.is_file():
+        return False
+    data = path.read_bytes()
+    original = source.read_bytes()
+    if data == original:
+        return True
+    try:
+        record = json.loads(path.with_name(path.name + ".myrmidon.json").read_text())
+        return (record.get("source_sha256") == hashlib.sha256(original).hexdigest()
+                and record.get("sha256") == hashlib.sha256(data).hexdigest()
+                and apply_splices(original, record.get("splices") or []) == data)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False  # No data lost: an unread or unreplayable record derives nothing

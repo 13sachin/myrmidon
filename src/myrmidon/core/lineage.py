@@ -647,12 +647,15 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
     if stage is not None and stage.native is not None:
         from collections import Counter
 
-        from myrmidon.core.artifacts import sha256_file
+        from myrmidon.core.artifacts import derived_from
 
-        supplied = params.get("inputs", {})
-        expected = Counter(file.pin.sha256 for file in stage.native.files if file.pin)
-        actual = Counter(sha256_file(ws.resolve(path)) for path in supplied.values()
-                         if ws.resolve(path).is_file())
+        supplied = [ws.resolve(path) for path in params.get("inputs", {}).values()]
+        pins = [file.pin for file in stage.native.files if file.pin]
+        expected = Counter(pin.sha256 for pin in pins)
+        # each submitted file stands for the approved pin it is, or is recorded splices of
+        actual = Counter(next((pin.sha256 for pin in pins
+                               if derived_from(path, ws.resolve(pin.path))), None)
+                         for path in supplied)
         if sum(expected.values()) != len(stage.native.files) or actual != expected:
             findings.append(Precondition(id="NATIVE_INPUT_IDENTITY",
                 suggestion="stage_prepare the native stage again; revise and approve its inventory "

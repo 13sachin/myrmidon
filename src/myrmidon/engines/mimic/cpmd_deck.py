@@ -69,6 +69,10 @@ def blocks(section: str, lines: list[str], catalog: Catalog | None = None) -> li
     i = 0
     while i < len(lines):
         line = lines[i]
+        if section == "ATOMS" and line.lstrip().startswith("*"):  # a species ends a keyword
+            out.append(Block("", (line,)))
+            i += 1
+            continue
         if not KEYWORD_LINE.match(line):
             if out and out[-1].keyword and not out[-1].closed:
                 out[-1] = Block(out[-1].keyword, (*out[-1].lines, line))
