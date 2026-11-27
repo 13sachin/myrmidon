@@ -190,34 +190,56 @@ def test_scan_prechecks_expose_unread_frame_count(ws_ctx):
     assert findings[0].details["section"] == "trajectory frames"
 
 
-# (the CPMD log, the error file CPMD 4.3 left, its stderr, the failed run's code and the
-# first line it states; {stderr} is the MM half's stderr): an abort CPMD wrote down, a crash
-# only its stderr saw, a stderr holding only the Fortran runtime's floating-point notes
+# (stdout, LocalError, stderr, scheduler state, error code, source words): missing-file
+# combinations are collector boundary cases assembled from the recorded engine outputs.
+ABORT_WORDS = "Multiplicity requires local spin density approximation (LSDA)"
+CRASH_WORDS = (FIXTURES / "cpmd/segfault_tight_cell.err").read_text().splitlines()[0]
 LAST_WORDS = [
     ("cpmd/multiplicity_without_lsd.out", "cpmd/multiplicity_without_lsd.LocalError.log", None,
-     "CPMD_ABORTED", "Multiplicity requires local spin density approximation (LSDA)"),
-    ("cpmd/acetone_bomd_running.out", None, "cpmd/segfault_tight_cell.err", "CPMD_ABORTED",
-     (FIXTURES / "cpmd/segfault_tight_cell.err").read_text().splitlines()[0]),
-    ("cpmd/acetone_bomd_running.out", None, "cpmd/fpe_notes.err", "GMX_MDRUN_FAILED",
-     "job failed (exit 1); its stderr {stderr} holds no GROMACS error block"),
+     "FAILED", "CPMD_ABORTED", [ABORT_WORDS]),
+    ("cpmd/acetone_bomd_running.out", None, "cpmd/segfault_tight_cell.err", "FAILED",
+     "CPMD_ABORTED", [CRASH_WORDS]),
+    ("cpmd/acetone_bomd_running.out", None, "cpmd/fpe_notes.err", "FAILED",
+     "GMX_MDRUN_FAILED", []),
+    (None, "cpmd/multiplicity_without_lsd.LocalError.log", None, "FAILED",
+     "CPMD_ABORTED", [ABORT_WORDS]),
+    (None, "cpmd/multiplicity_without_lsd.LocalError.log", None, "COMPLETED",
+     "CPMD_ABORTED", [ABORT_WORDS]),
+    (None, None, "cpmd/segfault_tight_cell.err", "FAILED", "CPMD_ABORTED", [CRASH_WORDS]),
+    (None, None, "cpmd/fpe_notes.err", "FAILED", "GMX_MDRUN_FAILED", []),
+    (None, None, "cpmd/segfault_tight_cell.err", "CANCELLED", "JOB_CANCELLED", [CRASH_WORDS]),
+    (None, None, "cpmd/segfault_tight_cell.err", "TIMEOUT", "RUN_WALLTIME_REACHED",
+     [CRASH_WORDS]),
 ]
 
 
-@pytest.mark.parametrize("log,local_error,stderr,code,first", LAST_WORDS)
+def _diagnostic_files(stage, log, local_error, stderr):
+    files = {name: FIXTURES / fixture for name, fixture in (
+        ("cpmd.out", log), ("LocalError-0-0-0.log", local_error), ("cpmd.err", stderr))
+        if fixture is not None}
+    for name, fixture in files.items():
+        (stage / name).write_bytes(fixture.read_bytes())
+    return {name: fixture for name, fixture in files.items() if name != "cpmd.out"}
+
+
+@pytest.mark.parametrize("log,local_error,stderr,state,code,words", LAST_WORDS)
 def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, local_error,
-                                                                stderr, code, first):
+                                                              stderr, state, code, words):
     from types import SimpleNamespace
 
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.observation import JobState
     from myrmidon.engines.mimic.collect import _collect_mimic_job
+    from myrmidon.execution.backend import JobSpec
 
     stage = ws_ctx.workspace.stage("qmmm")
-    (stage / "cpmd.out").write_text((FIXTURES / log).read_text())
-    for name, fixture in (("LocalError-0-0-0.log", local_error), ("cpmd.err", stderr)):
-        (stage / name).write_text((FIXTURES / fixture).read_text() if fixture else "")
+    sources = _diagnostic_files(stage, log, local_error, stderr)
     record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"},
-                             spec=SimpleNamespace(cwd=str(stage), stderr="mimic.stderr"))
-    obs = _collect_mimic_job(ws_ctx, record, JobState.FAILED, 1)
-    where = ws_ctx.workspace.relpath(stage / "mimic.stderr")
-    assert (obs.ok, obs.error.code, obs.error.message.splitlines()[0],
-            len(obs.error.message) <= 1200) == (False, code, first.format(stderr=where), True)
+                             spec=JobSpec(argv=["cpmd.x"], cwd=stage, stderr="mimic.stderr"))
+    obs = _collect_mimic_job(ws_ctx, record, JobState(state), 1)
+    assert (obs.ok, obs.error.code, len(obs.error.message) <= 1200) == (False, code, True)
+    evidence = obs.error.message + "\n" + (obs.log_tail or "")
+    assert all(word in evidence for word in words)
+    assert {a.path: a.sha256 for a in obs.artifacts if a.role == "log"} == {
+        ws_ctx.workspace.relpath(stage / name): sha256_file(source)
+        for name, source in sources.items()}

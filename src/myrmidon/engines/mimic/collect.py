@@ -686,7 +686,17 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
         ))
     cwd = Path(record.spec.cwd)
     root = ctx.workspace.root
+    err = cwd / "cpmd.err"
+    for diagnostic in (err, *sorted(cwd.glob("LocalError-*.log"))):
+        if diagnostic.is_file():
+            obs.artifacts.append(ArtifactRef.from_path(diagnostic, "log", root=root))
+    cpmd_error = read_local_errors(cwd)
+    if cpmd_error and not obs.diagnosis:
+        obs.ok = False
+        obs.diagnosis = f"CPMD aborted: {cpmd_error}"
+        obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
     cpmd_out = cwd / "cpmd.out"
+    text = ""
     if cpmd_out.exists():
         obs.artifacts.append(ArtifactRef.from_path(cpmd_out, "qm_log", root=root))
         # CPMD's own error file witnesses an abort whatever the exit code says, and a run
@@ -696,11 +706,6 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
         # what the cause is read from, so a failed run carries it along with the GROMACS
         # half's
         text = cpmd_out.read_text(errors="replace")
-        cpmd_error = read_local_errors(cwd)
-        if cpmd_error and not obs.diagnosis:
-            obs.ok = False
-            obs.diagnosis = f"CPMD aborted: {cpmd_error}"
-            obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
         facts = parse_cpmd_output(text)
         if state.value == "COMPLETED":
             from myrmidon.engines.mimic.pace import cpmd_pace, cpmd_run_input
@@ -716,19 +721,18 @@ def _collect_mimic_job(ctx: ToolContext, record, state, exit_code) -> Observatio
             obs.diagnosis = ("CPMD ended before it did what it was asked: "
                              + incomplete_run_note(facts))
             obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
-        if not obs.ok:
-            words = cpmd_last_words(cwd)
-            # the QM program's own words stand for a run that stopped on an error; a
-            # walltime kill or a cancellation keeps its own code and words
-            if words and (obs.error is None or obs.error.code == "GMX_MDRUN_FAILED"):
-                obs.error = ToolError(code="CPMD_ABORTED", message=words)
-            err = cwd / "cpmd.err"
-            obs.log_tail = "\n".join(part for part in (
-                obs.log_tail,
-                "--- cpmd.err ---" if err.is_file() else "",
-                tail(err.read_text(errors="replace"), ERROR_TAIL_LINES) if err.is_file()
-                else "",
-                "--- cpmd.out ---", tail(text, ERROR_TAIL_LINES)) if part)
+    if not obs.ok:
+        words = cpmd_last_words(cwd)
+        # The scheduler's timeout or cancellation stays the cause; the engine's own
+        # words remain available even when stdout was never written.
+        if words and (obs.error is None or obs.error.code == "GMX_MDRUN_FAILED"):
+            obs.error = ToolError(code="CPMD_ABORTED", message=words)
+        obs.log_tail = "\n".join(part for part in (
+            obs.log_tail,
+            "--- CPMD error ---" if words else "", words,
+            "--- cpmd.err ---" if err.is_file() else "",
+            tail(err.read_text(errors="replace"), ERROR_TAIL_LINES) if err.is_file() else "",
+            "--- cpmd.out ---" if text else "", tail(text, ERROR_TAIL_LINES)) if part)
     for fm_json in force_references(cwd):
         obs.artifacts.append(ArtifactRef.from_path(fm_json, "fm_reference", root=root))
     # what the next segment restarts from, and what a decision about it reads. Without
