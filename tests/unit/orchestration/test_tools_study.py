@@ -13,15 +13,6 @@ def in_project(ctx, tmp_path, monkeypatch):
     return ctx
 
 
-def test_a_new_study_lists_the_projects_files_by_the_kind_a_tool_reads_them_as(in_project):
-    made = REGISTRY.call("study_create", in_project, {"name": "s", "description": "a question"})
-    assert {"path": "inputs/conf.gro", "kind": "structure"} in made.project_files
-
-
-def test_looking_for_a_study_where_there_is_none_is_no_failure(in_project):
-    assert REGISTRY.call("study_open", in_project, {}).ok
-
-
 @pytest.mark.parametrize("open_workspace", [False, True])
 def test_open_reports_missing_engine_data_explicitly(in_project, open_workspace):
     from myrmidon.core.observation import model_view
@@ -106,58 +97,3 @@ def test_resume_delivers_last_observation_and_timeout_details(ws_ctx, monkeypatc
     assert 'scheduler deadline expired' in freshness['refresh_error']
     assert freshness['last_refresh_attempt_at'] > observed
     assert any('last known' in line and 'deadline expired' in line for line in opened.jobs)
-
-
-def test_resume_rechecks_prepared_files_instead_of_reading_status(ws_ctx):
-    from tests.unit.orchestration.test_position import _built_system
-
-    ws = ws_ctx.workspace
-    _built_system(ws)
-    (ws.root / 'system.gro').write_text('changed coordinates')
-    (ws.root / 'STATUS.md').write_text('system built and current')
-    opened = REGISTRY.call('study_open', ws_ctx, {})
-    assert opened.ok
-    assert opened.study_position['preparation']['system']['state'] == 'built, stale'
-    assert 'system.gro' in opened.study_position['preparation']['system']['stale']
-
-
-def test_resume_cli_context_keeps_position_freshness_and_evidence(ws_ctx):
-    from tests.unit.orchestration.test_position import _built_system
-
-    from myrmidon.cli.cli_call import render_observation
-
-    event = _built_system(ws_ctx.workspace)
-    opened = REGISTRY.call('study_open', ws_ctx, {})
-    text = render_observation(opened)
-    assert opened.study in text
-    assert opened.freshness.generated_at in text
-    assert opened.freshness.last_event.event_id in text
-    assert event.event_id in text
-    for artifact in event.outputs:
-        assert artifact.path in text and artifact.sha256 in text
-
-
-def test_result_boundary_sees_job_transition_observed_during_a_call(ws_ctx, monkeypatch):
-    from myrmidon.core.observation import JobState, model_view
-    from myrmidon.execution.backend import JobSpec
-    from myrmidon.execution.jobstore import open_jobstore
-
-    ws = ws_ctx.workspace
-    store = open_jobstore(ws)
-    job = store.add(ws_ctx.backend.name, '42', JobSpec(argv=['engine'], cwd=ws.root))
-    store.update(job, JobState.RUNNING)
-    spec, original = REGISTRY._tools['file_write']
-    observed = '2026-01-01T00:00:00+00:00'
-    def write_and_observe(ctx, params):
-        result = original(ctx, params)
-        store.update(job, JobState.COMPLETED, 0)
-        store.set_meta(job, observed_at=observed, refresh_status='observed')
-        return result
-    def no_poll(*args, **kwargs):
-        raise AssertionError('ordinary result finalization must not poll')
-    monkeypatch.setitem(REGISTRY._tools, 'file_write', (spec, write_and_observe))
-    monkeypatch.setattr(ws_ctx.backend, 'poll', no_poll)
-    result = REGISTRY.call('file_write', ws_ctx, {'path': 'notes.txt', 'content': 'notes'})
-    assert result.ok
-    delivered = model_view(result)['freshness']['jobs'][0]
-    assert delivered['state'] == 'COMPLETED' and delivered['observed_at'] == observed

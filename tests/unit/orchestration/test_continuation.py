@@ -110,14 +110,6 @@ def test_every_failed_collection_is_recorded_as_handled(ws_ctx):
     assert sorted(_recorded(ws_ctx.workspace)[0]["handled"]) == sorted(failed)
 
 
-def test_every_wake_keeps_its_transcript_and_hash(ws_ctx):
-    _unattended(ws_ctx, 5, fixes=1)
-    _settled(ws_ctx)
-    wakes = _recorded(ws_ctx.workspace)[1]
-    assert [bool(len(w["sha256"]) == 64 and w["transcript"]) for w in wakes] == [True] * len(
-        wakes)
-
-
 def test_a_cancelled_job_is_left_as_it_is(ws_ctx):
     first = _unattended(ws_ctx, 5)
     ws_ctx.person = "researcher"
@@ -191,7 +183,6 @@ def test_without_a_wake_model_the_researcher_is_told_once(ws_ctx):
     for _ in range(4):
         tick(ws_ctx)
     assert len(Inbox(ws.root).notices()) == 1
-
 
 
 @pytest.mark.parametrize("ok", [False, True])

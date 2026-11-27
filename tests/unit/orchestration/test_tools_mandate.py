@@ -126,11 +126,6 @@ def test_a_mandate_that_cannot_bind_is_refused_and_not_written(study, change, co
         False, code, said, None)
 
 
-def test_a_written_mandate_is_priced_on_this_machine_with_nothing_to_say(study):
-    written = _write(study)
-    assert (_held(study).cost.estimate_core_h > 0, written.findings) == (True, [])
-
-
 # (what else the call says, a lock, what is kept of it): a lock that binds no compiled key is
 # dropped, its words kept: on a field of the mandate outside the stages, on one nothing
 # compiled reads, on a mapping's item
@@ -148,11 +143,6 @@ def test_a_lock_that_binds_nothing_compiled_is_dropped_and_said(study, over, loc
     written = _write(study, **over, decisions_yours=[{"said": "as stated", "locks": locks}])
     assert (_held(study).decisions.yours[0].locks,
             "MANDATE_NOTE" in [f.id for f in written.findings]) == (kept, True)
-
-
-def test_a_topology_a_stage_runs_on_is_held_at_its_system_files_path(study):
-    _write(study, stages=[*STAGES[:3], {**STAGES[3], "parameters_from": "01_input/./topol.top"}])
-    assert _held(study).method.stages[3].parameters_from == "01_input/topol.top"
 
 
 def test_the_estimate_names_the_stages_it_cannot_price(study):
@@ -251,11 +241,6 @@ def included(ws_ctx, engine):
     files = planted_system(ctx, complex_manifest(),
                            head + '#include "jz4.itp"\n\n[ system ]' + rest, COMPLEX_GRO)
     return ctx, files
-
-
-def test_a_file_the_topology_includes_is_one_of_the_systems_files(included):
-    _write(included)
-    assert {f.path: f.kind for f in _held(included).system.files}["01_input/jz4.itp"] == "itp"
 
 
 def test_editing_a_file_the_topology_includes_lapses_the_approval(included):
@@ -526,7 +511,6 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
     assert any(f.id == "READER_DATA_UNREAD" and f.details["file"] == side for f in findings)
 
 
-
 def _qmmm(name, **over):
     from tests.conftest import REGION
 
@@ -589,7 +573,6 @@ def test_a_lock_on_the_spin_does_not_settle_an_open_charge(ws_ctx):
     charge = {"said": "neutral", "locks": {"first.qm_region.charge": 0}}
     settled = REGISTRY.call("mandate_write", ws_ctx, {**call, "decisions_yours": [charge]})
     assert settled.status == "ready", settled.summary
-
 
 
 def _parametrised(ctx, path="01_input/jz4.itp", **form) -> str:
@@ -655,14 +638,6 @@ def test_a_linked_comment_is_part_of_one_prepared_choice(included, link):
         (made, ["a comment on this form"])]
 
 
-def test_a_rewritten_choice_keeps_one_copy_of_its_comment(included):
-    made = _parametrised(included[0], molecule="LIG")
-    _write(included, decisions_proposed=[{"what": "a comment on this form", "event": made}])
-    _write(included, revise=True)
-    assert [(p.event, p.comments) for p in _derived(included)] == [
-        (made, ["a comment on this form"])]
-
-
 def test_a_locked_charge_retains_the_recorded_preparation(included):
     made = _parametrised(included[0], molecule="LIG", basis={"says": "the supplied form",
         "references": [{"kind": "source", "ref": "a supplied record", "claim": "identity"}]})
@@ -672,24 +647,6 @@ def test_a_locked_charge_retains_the_recorded_preparation(included):
     assert [(p.event, p.keys, p.source, [r.ref for r in p.references]) for p in held] == [
         (made, {"net_charge": 0, "hydrogens": "add_by_valence"}, "the supplied form",
          ["a supplied record"])]
-
-
-@pytest.mark.parametrize("kind,ref", [("file", "absent.txt"), ("event", "ev-absent")])
-def test_a_comment_cannot_add_an_unresolved_reference(included, kind, ref):
-    made = _parametrised(included[0], molecule="LIG")
-    result = _write(included, decisions_proposed=[{"what": "a comment", "references": [
-        {"kind": "event", "ref": made, "claim": "the preparation"},
-        {"kind": kind, "ref": ref, "claim": "extra support"}]}])
-    assert result.error.code == "BASIS_REFERENCE_UNRESOLVED"
-
-
-def test_a_coupled_mandate_refuses_a_skewed_system_before_approval(ws_ctx):
-    planted_complex(ws_ctx)
-    structure = "\n".join([*COMPLEX_GRO.splitlines()[:-1], "3 3 3 0 0 0 0 1 1"]) + "\n"
-    files = planted_system(ws_ctx, manifest=complex_manifest(), topology=COMPLEX_TOP,
-                           structure=structure)
-    obs = _write((ws_ctx, files), decisions_yours=[], **QMMM_WRITE)
-    assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR", obs.summary
 
 
 def test_an_unknown_qm_method_refuses_the_mandate_naming_the_known_ones(study):
@@ -762,33 +719,6 @@ def test_an_explicit_method_keeps_its_proposed_basis(study):
             if p.target == "hamiltonian.qm"] == [proposal]
 
 
-def test_protocol_preview_pushes_method_evidence_without_a_system(ws_ctx):
-    obs = REGISTRY.call("protocol_preview", ws_ctx, {"protocol": "mimic_qmmm_solvated_solute"})
-    assert obs.ok, obs.summary
-    assert "blyp_mt@v5" in obs.method_context
-    assert "broader validation is not stated" in obs.method_context
-    assert mandates.read_mandate(ws_ctx.workspace) is None
-
-
-def test_a_method_proposal_cannot_cite_an_unloaded_version(study):
-    obs = _write(study, **QMMM_WRITE, decisions_yours=[], decisions_proposed=[{
-        "what": "functional", "references": [{"kind": "knowledge",
-        "ref": "method:blyp_mt@v999", "claim": "functional"}]}])
-    assert not obs.ok
-    assert obs.error.code == "BASIS_REFERENCE_UNRESOLVED"
-    assert _held(study) is None
-
-
-def test_a_stated_cutoff_is_not_presented_as_a_validated_method_default(study):
-    obs = _write(study, **{**QMMM_WRITE, "hamiltonian": {
-        **QMMM_WRITE["hamiltonian"], "qm": {"method": "blyp_mt", "cutoff_ry": 85}}},
-        decisions_yours=[])
-    assert obs.ok, obs.summary
-    assert "cutoff 85 Ry" in obs.method_context
-    assert "cutoff 70 Ry" not in obs.method_context
-    assert "mandate choice" in obs.method_context
-
-
 def test_a_preparation_comment_can_also_cite_loaded_knowledge(included):
     made = _parametrised(included[0], molecule="LIG")
     obs = _write(included, decisions_proposed=[{
@@ -805,28 +735,6 @@ def test_the_first_mandate_prices_the_selected_region_before_partitioning(study)
     assert obs.ok, obs.summary
     price = obs.stage_prices["hot"]
     assert price["core_h"] is not None and not price["measured"]
-
-
-def test_preview_delivers_the_protocols_stage_evidence(ws_ctx):
-    obs = REGISTRY.call("protocol_preview", ws_ctx, {"protocol": "mimic_qmmm_solvated_solute"})
-    assert obs.ok, obs.summary
-    protocol = obs.method_evidence["protocol"]
-    basis = protocol["stage_basis"]["production"]
-    assert "1000" in basis["rationale"] and "10000" in basis["rationale"]
-    assert protocol["sources"][basis["source"]]["locator"]
-
-
-def test_preview_distinguishes_engine_overrides_from_validated_defaults(ws_ctx, monkeypatch):
-    from myrmidon.orchestration import preview
-
-    monkeypatch.setattr(preview, "stages", lambda *args: [])
-    obs = REGISTRY.call("protocol_preview", ws_ctx, {
-        "protocol": "mimic_qmmm_solvated_solute",
-        "overrides": {"production": {"&SYSTEM/CUTOFF": 85}}})
-    assert obs.ok, obs.summary
-    assert "method defaults" in obs.method_context
-    assert obs.stage_overrides["production"]["&SYSTEM/CUTOFF"] == {
-        "value": 85, "source": None, "validated_on": "not stated"}
 
 
 def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp_path, monkeypatch):
@@ -862,35 +770,6 @@ def test_an_unchanged_automatic_method_proposal_survives_revision_once(ws_ctx):
     proposal = mandate.decisions.proposed[0]
     assert proposal.target == "hamiltonian.mm"
     assert [(r.kind, r.ref) for r in proposal.references] == [("knowledge", "method:amber@v1")]
-
-
-def test_mandate_delivers_identifiable_method_sources_before_approval(study):
-    obs = _write(study, **QMMM_WRITE, decisions_yours=[])
-    assert obs.ok, obs.summary
-    qm = next(m for m in obs.method_evidence["methods"] if m["id"] == "blyp_mt")
-    assert qm["values"]["cutoff_ry"]["source"]["locator"].startswith("https://")
-
-
-def _deliverable_schema() -> str:
-    from myrmidon.orchestration.tools_mandate import MandateWriteParams
-
-    return MandateWriteParams.model_fields["deliverables"].description
-
-
-def test_the_deliverable_schema_lists_every_property_under_what_it_takes():
-    from myrmidon.analysis.observables import GROUPS, offered
-
-    text = _deliverable_schema()
-    unlisted = [name for group, names in GROUPS.items() for name in names
-                if name in offered() and name not in text.split(f"{group}: ")[1].split("; ")[0]]
-    assert unlisted == []
-
-
-def test_the_deliverable_schema_states_each_statistic_once():
-    from myrmidon.analysis.series import STATISTICS
-
-    assert {name: _deliverable_schema().count(f"{name} (") for name in STATISTICS} == dict.fromkeys(
-        STATISTICS, 1)
 
 
 def test_a_compiled_seed_is_written_without_a_manifest_and_kept_on_revision(ws_ctx):

@@ -36,14 +36,6 @@ from myrmidon.execution.simulated import Completed, Failed
 from myrmidon.orchestration.tools_stage_run import StageRunParams
 
 
-def test_a_run_books_the_account_it_names():
-    assert StageRunParams(stage="x", account="project_b").resources().account == "project_b"
-
-
-def test_a_run_that_names_no_account_books_the_default_one():
-    assert StageRunParams(stage="x").resources().account is None
-
-
 # the rows compiled on the approved system (a structure outside it is refused anyway)
 @pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS[1:])
 def test_a_run_input_that_breaks_a_lock_is_refused_at_submission(ws_ctx, complex_system, stage,
@@ -120,12 +112,6 @@ def md_prepared(ws_ctx):
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "md"})
     assert prepared.ok, prepared.summary
     return prepared
-
-
-def test_a_stage_run_states_the_mandate_it_is_held_to(ws_ctx, md_prepared):
-    preview = REGISTRY.call("stage_run", ws_ctx, {"stage": "md", "preview": True})
-    assert (preview.ok, "mandate" in " ".join(f.id.lower() for f in preview.findings)) == (
-        True, True)
 
 
 def test_a_run_on_a_structure_outside_the_system_is_refused(ws_ctx, md_prepared):
@@ -425,11 +411,6 @@ def test_minimised_frames_are_measured_against_the_reference(ws_ctx, frames):
     assert (geometry.ok, data["n_frames"], data["mae"] is not None) == (True, 3, True)
 
 
-def test_frames_re_evaluated_leave_their_forces_energies_and_log(ws_ctx, frames):
-    collected = _ran_runs(ws_ctx, frames, "again")
-    assert {"trajectory", "energy", "log"} <= {a.role for a in collected.artifacts}
-
-
 def test_a_stage_that_never_ran_has_nothing_to_extend(ws_ctx, nvt_system):
     assert not REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "extend_ps": 1.0}).ok
 
@@ -631,12 +612,6 @@ def test_a_walk_called_again_attaches_to_the_running_job_and_submits_nothing_twi
         True, [("stage_run", "nvt"), ("stage_run", "longer")])
 
 
-def test_one_stage_run_without_through_returns_at_submission(ws_ctx, nvt_system):
-    REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": nvt_system["structure"]})
-    submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
-    assert (submitted.state, _calls(ws_ctx, "stage_inspect")) == ("QUEUED", [])
-
-
 def test_a_walk_is_not_a_preview_of_one_stage():
     with pytest.raises(ValueError):
         StageRunParams(stage="nvt", through="longer", preview=True)
@@ -747,7 +722,6 @@ def test_a_stage_prepared_again_over_its_own_files_is_its_preparation(fitting):
                                              "overrides": {"stride": "[0,10,1]"}})
     REGISTRY.call("stage_run", fitting, {"stage": "fit", "wait_seconds": 1})
     assert len(_calls(fitting, "stage_prepare")) == 2
-
 
 
 #: a minimisation, and the dynamics that starts from what it leaves

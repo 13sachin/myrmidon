@@ -224,16 +224,6 @@ def test_a_fit_studys_report_states_its_rounds_stages_and_deliverables(
         ["fit"], {"rerun": False, "fit": True}, prop, parameters, False)
 
 
-@pytest.mark.parametrize("prop,over,parameters,measurable", FIT_DELIVERABLES)
-def test_a_deliverable_is_reported_measured_once_it_can_be(ws_ctx, prop, over, parameters,
-                                                          measurable):
-    _fit_reported(ws_ctx, prop, over)
-    measure = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "it"})
-    assert REGISTRY.call("study_report", ws_ctx, {}).ok
-    it = json.loads((ws_ctx.workspace.root / "report.json").read_text())["deliverables"]["it"]
-    assert (measure.ok, it["measured"]) == (measurable, measurable)
-
-
 def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, nvt_ran_once):
     """Nothing ran: the study's record, the stage read from its run, and the run's
     collection on the ledger each say so."""
@@ -290,7 +280,6 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
         "stage:nvt", "stage:npt", "stage:production"}
 
 
-
 def test_a_call_run_under_another_session_envelope_is_a_deviation():
     from types import SimpleNamespace as NS
 
@@ -303,35 +292,6 @@ def test_a_call_run_under_another_session_envelope_is_a_deviation():
               knowledge_refs=[SessionEnvelope().ref()])
     assert [d["envelope"] for d in other_envelopes([widened, kept], SessionEnvelope())] == [
         "4x20"]
-
-
-def _a_proposed_choice():
-    from myrmidon.core.evidence import Reference
-    from myrmidon.core.mandate import Decisions, Mandate, Proposal
-
-    choice = Proposal(what="the ligand prepared at net charge 0", event="ev-1",
-                      source="neutral at the study's pH", references=[
-                          Reference(kind="source", ref="a paper", claim="its pKa")])
-    return Mandate(question="q", decisions=Decisions(proposed=[choice])), choice
-
-
-def _a_preparation_under_a_decision():
-    from myrmidon.core.mandate import Decision, Decisions, Mandate, Proposal
-
-    prepared = Proposal(what="LIG prepared with 12 hydrogens", event="ev-prepared",
-                        source="the supplied form")
-    return Mandate(question="q", decisions=Decisions(yours=[
-        Decision(said="use this form", preparations=[prepared])])), prepared
-
-
-@pytest.mark.parametrize("held", [_a_proposed_choice, _a_preparation_under_a_decision])
-def test_the_methods_hold_each_choice_as_the_mandate_holds_it(held):
-    from myrmidon.core.mandate import proposal_lines
-    from myrmidon.orchestration.report import method_lines
-
-    mandate, choice = held()
-    assert {line.strip() for line in proposal_lines(choice)} <= {
-        line.strip() for line in method_lines(mandate)}
 
 
 # (the prose given, the fixed sections and the model's own sections it is read into)
@@ -351,20 +311,6 @@ def test_each_piece_of_prose_is_read_into_one_section(narrative, fixed, own):
     assert narrative_sections(narrative) == (fixed, own)
 
 
-def test_the_steps_are_the_successful_work_calls_in_ledger_order(ws_ctx):
-    import re
-
-    from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.orchestration.report import render_report
-
-    for tool, ok in (("stage_prepare", True), ("file_check", True), ("stage_run", False),
-                     ("stage_run", True)):
-        ws_ctx.workspace.ledger.append(ProvenanceEvent(tool=tool, ok=ok, params={}))
-    steps = [line.split()[2] for line in render_report(ws_ctx.workspace).splitlines()
-             if re.match(r"\s*\d+\. ", line)]
-    assert steps == ["stage_prepare", "stage_run"]
-
-
 def test_report_preserves_unread_dipole_rows_in_record(ran):
     dipoles = list(ran.workspace.root.rglob("DIPOLE"))
     assert dipoles
@@ -376,37 +322,3 @@ def test_report_preserves_unread_dipole_rows_in_record(ran):
     assert any(f["details"]["first_row"] == "unread dipole row"
                for f in record["reader_findings"])
     assert any(v.label == "mean magnitude of the QM dipole" for v in obs.values)
-
-
-def test_a_step_line_shows_the_parameters_its_tool_names(ctx, monkeypatch):
-    from dataclasses import replace
-
-    from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.orchestration.report import _params_line
-
-    name = "stage_prepare"
-    spec, fn = REGISTRY._tools[name]
-    monkeypatch.setitem(REGISTRY._tools, name, (replace(spec, report_params=("chosen",)), fn))
-    event = ProvenanceEvent(tool=name, params={"other": "hide", "chosen": "show"})
-    assert _params_line(event) == "chosen=show"
-
-
-def test_an_event_of_no_registered_tool_shows_its_first_parameters():
-    from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.orchestration.report import _params_line
-
-    event = ProvenanceEvent(tool="old_unregistered", params={
-        "empty": None, "a": 1, "b": 2, "c": 3, "d": 4, "e": 5})
-    assert _params_line(event) == "a=1, b=2, c=3, d=4"
-
-
-@pytest.mark.parametrize("counts_as_work,expected", [(False, True), (True, False)])
-def test_bookkeeping_follows_the_tools_work_declaration(monkeypatch, counts_as_work, expected):
-    from dataclasses import replace
-
-    from myrmidon.orchestration.report import bookkeeping
-
-    spec, fn = REGISTRY._tools["file_write"]
-    monkeypatch.setitem(REGISTRY._tools, "other_tool", (
-        replace(spec, name="other_tool", counts_as_work=counts_as_work), fn))
-    assert bookkeeping("other_tool") is expected

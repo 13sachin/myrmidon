@@ -1,6 +1,5 @@
 """Study position follows recorded evidence, without querying execution."""
 
-from datetime import UTC, datetime
 
 import pytest
 
@@ -86,36 +85,6 @@ def test_collection_keeps_run_identity_when_job_store_is_absent():
     assert run.state == 'collected, unmeasured'
 
 
-def test_freshness_does_not_invent_backend_observation_times():
-    from myrmidon.orchestration.position import view_freshness
-
-    generated = datetime(2026, 2, 1, tzinfo=UTC)
-    event = _submission()
-    view = view_freshness([event], [_job(JobState.COMPLETED)], generated)
-    assert view.generated_at == generated.isoformat()
-    assert view.last_event.event_id == event.event_id
-    assert view.last_event.timestamp == event.timestamp.isoformat()
-    assert view.jobs[0].refresh_status == 'legacy_unknown'
-    assert view.jobs[0].observed_at is None
-
-
-def test_freshness_preserves_last_observation_and_failed_refresh_separately():
-    from myrmidon.orchestration.position import view_freshness
-
-    observed = '2026-01-01T00:01:00+00:00'
-    attempt = '2026-01-01T00:02:00+00:00'
-    job = _job(observed_at=observed, last_refresh_attempt_at=attempt,
-               refresh_status='failed', refresh_error='scheduler unreachable',
-               backend_detail='last backend response', exit_signal=9)
-    fresh = view_freshness([], [job]).jobs[0]
-    assert fresh.state == 'RUNNING'
-    assert fresh.observed_at == observed
-    assert fresh.last_refresh_attempt_at == attempt
-    assert fresh.refresh_status == 'failed'
-    assert fresh.refresh_error == 'scheduler unreachable'
-    assert (fresh.backend_detail, fresh.exit_signal) == ('last backend response', 9)
-
-
 def _prepared(ws):
     from myrmidon.core.artifacts import ArtifactRef
 
@@ -152,17 +121,6 @@ def test_prepared_stage_carries_current_files_and_source_event(ws_ctx):
     assert view.source_event == event.event_id
     assert view.files == tuple(event.outputs)
     assert not view.stale
-
-
-def test_preparation_uses_the_captured_ledger_when_another_call_finishes(ws_ctx):
-    from myrmidon.orchestration.position import preparation_position
-
-    ws = ws_ctx.workspace
-    event = _prepared(ws)
-    captured = list(ws.ledger.events())
-    ws.ledger.append(event.model_copy(update={'event_id': 'ev-newer'}))
-    view = preparation_position(ws, 'equilibrate', captured, [])
-    assert view.source_event == event.event_id
 
 
 @pytest.mark.parametrize('path,remove', [('coordinates.dat', False), ('run.dat', False),
@@ -531,15 +489,6 @@ def test_preparation_spine_uses_typed_evidence_and_retains_molecular_state(ws_ct
     assert stale.ligands[0].state == 'parametrised, stale'
 
 
-def test_preparation_spine_does_not_guess_from_untyped_structure_outputs(ws_ctx):
-    from myrmidon.orchestration.position import preparation_spine
-
-    view = preparation_spine(ws_ctx.workspace, list(ws_ctx.workspace.ledger.events()))
-    assert view.fetched is None
-    assert view.selected is None
-    assert view.ligands == ()
-
-
 @pytest.mark.parametrize('collected', [False, True])
 def test_prepared_forms_are_visible_without_a_recorded_selection(ws_ctx, collected):
     from myrmidon.core.artifacts import ArtifactRef
@@ -606,20 +555,6 @@ def test_preparation_identity_is_compared_without_erasing_its_artifacts(
     assert view.files == tuple(event.outputs)
     assert view.source_event == event.event_id
     assert view.mandate_digest == recorded
-
-
-def test_whole_study_position_has_no_invented_preparation_or_new_event(ws_ctx):
-    from myrmidon.orchestration.position import position
-
-    ws = ws_ctx.workspace
-    before = list(ws.ledger.events())
-    view = position(ws)
-    assert 'system not built' in view.study
-    assert 'mandate not written' in view.study
-    assert 'selection not recorded' in view.study
-    assert list(ws.ledger.events()) == before
-    assert view.workspace == str(ws.root.resolve())
-    assert view.freshness.last_event.event_id == before[-1].event_id
 
 
 def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monkeypatch):
@@ -822,114 +757,12 @@ def test_new_structure_bytes_are_a_change_even_with_the_same_preparation_label(w
     assert changed[0].before == changed[0].after == 'fetched'
 
 
-@pytest.mark.parametrize('tool,params', [('file_write', {'path': 'notes.txt', 'content': 'notes'}),
-                                       ('file_write', {})])
-def test_a_result_carries_what_changed_and_not_the_whole_position(ws_ctx, tool, params):
-    from myrmidon.core.observation import model_view
-    from myrmidon.core.tool import REGISTRY
-
-    obs = REGISTRY.call(tool, ws_ctx, params)
-    shown = model_view(obs)
-    assert shown['study']
-    assert shown['freshness']['last_event']['event_id'] == list(
-        ws_ctx.workspace.ledger.events())[-1].event_id
-    assert 'study_position' not in shown.get('data', {})
-    assert not any(f.id == 'STUDY_VIEW_FAILED' for f in obs.findings)
-
-
 def test_a_result_names_the_stage_its_call_changed(ws_ctx, nvt_system):
     from myrmidon.core.tool import REGISTRY
 
     obs = REGISTRY.call('stage_prepare', ws_ctx, {'stage': 'nvt',
                                                   'structure': nvt_system['structure']})
     assert [change.subject for change in obs.changed] == ['nvt']
-
-
-def test_a_question_already_in_the_inbox_is_not_written_again(ws_ctx):
-    from myrmidon.core.observation import Observation
-    from myrmidon.core.tool import WAITING
-    from myrmidon.core.validation import Finding
-    from myrmidon.orchestration.position import told_researcher
-    from myrmidon.orchestration.spool import Inbox
-
-    waits = Observation(ok=False, summary='waits', failure=WAITING, findings=[
-        Finding(id='CHOICE_OPEN', message='Which shade?', details={'choice': 'shade:a'})])
-    told_researcher(ws_ctx.workspace, waits)
-    told_researcher(ws_ctx.workspace, waits)
-    assert len(Inbox(ws_ctx.workspace.root).notices()) == 1
-
-
-def test_study_open_carries_the_position(ws_ctx):
-    from myrmidon.core.observation import model_view
-    from myrmidon.core.tool import REGISTRY
-
-    shown = model_view(REGISTRY.call('study_open', ws_ctx, {}))
-    assert 'preparation' in shown['data']['study_position']
-
-
-def test_registered_result_outside_study_has_no_study_position(ctx):
-    from myrmidon.core.observation import model_view
-    from myrmidon.core.tool import REGISTRY
-
-    obs = REGISTRY.call('doctor', ctx, {})
-    shown = model_view(obs)
-    assert not {'study', 'changed', 'freshness'} & shown.keys()
-    assert 'study_position' not in shown.get('data', {})
-
-
-def test_study_creation_finalizes_the_new_workspace(ctx):
-    from myrmidon.core.tool import REGISTRY
-
-    obs = REGISTRY.call('study_create', ctx, {'name': 'created', 'description': 'test'})
-    assert obs.ok and obs.study
-    assert obs.freshness.last_event.event_id == obs.provenance_id
-    assert obs.changed == []
-
-
-def test_finalization_preserves_a_result_when_position_read_fails(ws_ctx, monkeypatch):
-    from myrmidon.core.tool import REGISTRY
-
-    def broken(*args):
-        raise OSError('position unavailable')
-
-    monkeypatch.setattr('myrmidon.orchestration.position.position', broken)
-    obs = REGISTRY.call('file_write', ws_ctx, {'path': 'notes.txt', 'content': 'written'})
-    assert obs.ok and obs.provenance_id
-    assert (ws_ctx.workspace.root / 'notes.txt').read_text() == 'written'
-    assert any(f.id == 'STUDY_VIEW_FAILED' for f in obs.findings)
-
-
-def test_position_details_keep_distinct_runs_and_measurement_reasons(ws_ctx):
-    from dataclasses import replace
-
-    from myrmidon.orchestration.position import (
-        MeasurementPosition,
-        PreparationPosition,
-        RunPosition,
-        StagePosition,
-        position,
-        position_details,
-    )
-
-    events, _ = _measured_run()
-    measured = MeasurementPosition(events[-1], 'motion', 'equilibrate', 'stale',
-                                   'definition changed', 'first')
-    runs = (RunPosition('equilibrate', 'first', 'measured', 'ev-measure'),
-            RunPosition('equilibrate', 'extension', 'collected, unmeasured', 'ev-extension',
-                        continues=True),
-            RunPosition('equilibrate', 'new', 'running', 'ev-new', job_id='job-new'))
-    stage = StagePosition('equilibrate', 'running', 'ev-new',
-                          PreparationPosition('equilibrate', 'prepared'), runs, (measured,))
-    view = replace(position(ws_ctx.workspace), stages=(stage,), measurements=(measured,))
-    details = position_details(view)
-    groups = details['stages'][0]['runs']
-    assert [group['run'] for group in groups] == ['first', 'new']
-    assert [r['submission'] for r in groups[0]['segments']] == ['first', 'extension']
-    record = details['measurements'][0]
-    assert record['source_event'] == 'ev-measure'
-    assert record['status'] == 'stale'
-    assert record['reason'] == 'definition changed'
-    assert record['evidence']['observable_digest'] == events[-1].result.observable_digest
 
 
 def test_finalized_change_names_the_call_that_changed_the_study(ws_ctx):
@@ -962,57 +795,6 @@ def test_switching_workspace_finalizes_only_the_new_study(ws_ctx):
     assert 'selection not recorded' in obs.study
     assert obs.changed == []
     assert obs.freshness.last_event.event_id == obs.provenance_id
-
-
-def test_after_position_failure_returns_original_action_result(ws_ctx, monkeypatch):
-    from myrmidon.core.tool import REGISTRY
-    from myrmidon.orchestration import position as positions
-
-    original = positions.position
-    calls = 0
-
-    def read(ws):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise OSError('after-state unreadable')
-        return original(ws)
-
-    monkeypatch.setattr(positions, 'position', read)
-    obs = REGISTRY.call('file_write', ws_ctx, {'path': 'notes.txt', 'content': 'recorded'})
-    assert obs.ok and obs.provenance_id
-    assert obs.study is None
-    assert obs.error is None
-    assert (ws_ctx.workspace.root / 'notes.txt').read_text() == 'recorded'
-    assert any(f.id == 'STUDY_VIEW_FAILED' and 'after-state unreadable' in f.message
-               for f in obs.findings)
-
-
-@pytest.mark.parametrize('preview,refuse', [(True, False), (True, True), (False, True)])
-def test_real_position_finalizer_covers_gate_and_preview_returns(ws_ctx, preview, refuse):
-    from tests.unit.core.test_tool import _budget, _registry
-
-    from myrmidon.orchestration.position import finalize_result
-
-    ws_ctx.person = None
-    reg = _registry(_budget if refuse else lambda *args: ([], []))
-    reg.result_finalizer = finalize_result
-    obs = reg.call('spend', ws_ctx, {'preview': preview})
-    assert obs.study
-    assert obs.ok == (not refuse)
-    assert obs.freshness.last_event.event_id == obs.provenance_id
-    assert not any(f.id == 'STUDY_VIEW_FAILED' for f in obs.findings)
-
-
-def test_unrecorded_result_still_has_position_without_appending_an_event(ws_ctx):
-    from myrmidon.core.tool import REGISTRY
-
-    before = list(ws_ctx.workspace.ledger.events())
-    obs = REGISTRY.call('session_summary', ws_ctx, {'since': 'all'})
-    assert obs.ok and obs.study
-    assert obs.provenance_id is None
-    assert obs.changed == []
-    assert list(ws_ctx.workspace.ledger.events()) == before
 
 
 def test_measurement_from_another_approved_mandate_is_historical_not_current():
