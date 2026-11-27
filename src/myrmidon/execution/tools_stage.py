@@ -107,9 +107,9 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
 @tool(
     "stage_prepare",
     report_params=('stage', 'structure', 'topology', 'max_warn'),
-    description="Compile a mandate stage into everything its run reads, in one call: its "
-    "engine files (each value's origin in a sidecar), complete with what the system holds, "
-    "and the compiled run input; the engine's own checks come back as findings.",
+    description="Prepare a mandate stage's engine inputs and checks. Native stages copy the "
+    "approved complete inventory unchanged and report validation coverage/external dependencies; "
+    "generated stages compile physical settings with value provenance.",
     tags={"mandate", "run"},
     expensive=True,
     contract=Contract(consumes={"structure": "structure", "topology": "topology",

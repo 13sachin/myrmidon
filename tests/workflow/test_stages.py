@@ -313,3 +313,25 @@ def test_a_walk_includes_each_stages_inspected_summary(ws_ctx, complex_system):
             for s in ("em", "production")]
     assert [f"({headline})" in line for line, headline in zip(walked.walked, said,
                                                               strict=True)] == [True] * 2
+
+
+def test_native_stage_workflow(native_study):
+    """Supplied approval → preparation → booking → collected evidence, without grompp."""
+    from myrmidon.execution.jobs import existing_jobstore
+
+    ctx, ws = native_study, native_study.workspace
+    job = REGISTRY.call("stage_run", ctx, {"stage": "native", "cores": 2, "walltime_min": 1})
+    assert job.ok, job.summary
+    record = existing_jobstore(ws).get(job.job_id)
+    assert len(record.spec.receipt_inputs) == 3
+    assert record.meta["native_coverage"]["science"] == "unverified"
+    done = REGISTRY.call("job_status", ctx, {"job_id": job.job_id, "wait_seconds": 30})
+    assert done.ok, done.summary
+    assert {a.role for a in done.artifacts} >= {"qm_log", "qm_trajectory"}
+    inspected = REGISTRY.call("stage_inspect", ctx, {"stage": "native"})
+    assert inspected.ok, inspected.summary
+    submission = ws.ledger.get(job.provenance_id)
+    assert submission.mandate == read_mandate(ws).digest
+    assert len(submission.inputs) == 3
+    assert not any(event.tool in {"grompp", "qm_region", "inputset_apply"}
+                   for event in ws.ledger.events())

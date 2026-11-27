@@ -343,3 +343,84 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
         times = [round(f.time / (10 * AU_TIME_PS), 3) for f in frames]
     assert (joined.returncode, times) == (0, [0, 41, 82])
     assert {p: sha256_file(p) for p in held} == held
+
+
+def test_native_dual_annealing_and_local_companion(ctx, approve_mandate):
+    """A supplied mode and unchanged local PP, under ordinary approval and receipts."""
+    import hashlib
+    import json
+    import re
+
+    from myrmidon.engines.mimic.system import pp_library
+    from myrmidon.execution.jobs import existing_jobstore
+
+    call(ctx, "study_create", name="native-annealing", description="supplied MiMiC input")
+    ws = ctx.workspace
+    source = ws.stage("supplied")
+    recorded = Path(__file__).parents[1] / "fixtures" / "cpmd"
+    library = pp_library()
+    assert library is not None, "the actual CPMD pseudopotential library must be known"
+    potential = library / "C_MT_BLYP"
+    assert potential.is_file(), "use the unchanged potential named by the recorded input"
+    local_name = f"carbon_{uuid.uuid4().hex}.psp"
+    assert not (library / local_name).exists()
+    pp_bytes = potential.read_bytes()
+    (source / local_name).write_bytes(pp_bytes)
+    content = (recorded / "native_state.inp").read_bytes()
+    assert content.count(b" ANNEALING IONS\n  0.95\n") == 1
+    assert content.count(b"*C_MT_BLYP ") == 1
+    content = content.replace(b" ANNEALING IONS\n  0.95\n",
+                              b" ANNEALING IONS DUAL\n  0.99 0.98\n")
+    content = content.replace(b"*C_MT_BLYP ", b"*" + local_name.encode() + b" ")
+    (source / "supplied.inp").write_bytes(content)
+    shutil.copyfile(recorded / "native_state.tpr", source / "supplied.tpr")
+    inventory = [{"source": ws.relpath(source / name), "destination": destination, "role": role}
+                 for name, destination, role in [("supplied.inp", "input.inp", "cpmd_input"),
+                    ("supplied.tpr", "run.tpr", "tpr"), (local_name, local_name, "companion")]]
+    held = approve_mandate(ctx, "Run supplied dual ionic annealing and local pseudopotential",
+        32, stages=[{"name": "native", "kind": "native", "regime": "qmmm",
+                     "native": {"engine": "cpmd", "files": inventory}}])
+    prepared = call(ctx, "stage_prepare", stage="native")
+    assert prepared.coverage["science"] == "unverified"
+    job = call(ctx, "stage_run", stage="native", cores=CPMD_RANKS + 1, walltime_min=5)
+    done = wait_job(ctx, job.job_id)
+    assert done.state == "COMPLETED" and done.ok, f"{done.summary}\n{done.log_tail or ''}"
+    record = existing_jobstore(ws).get(job.job_id)
+    run = Path(record.spec.cwd)
+    text = (run / "cpmd.out").read_text(errors="replace")
+    assert "SIMULATED ANNEALING OF QM/MM WITH DUAL FACTORS" in text
+    for subsystem, expected in [("QM", 0.99), ("MM", 0.98)]:
+        match = re.search(rf"SCALING FACTOR FOR {subsystem} SUBSYSTEM:\s*([\d.]+)", text)
+        assert match and float(match[1]) == expected
+    assert not (library / local_name).exists()
+    info = pp_bytes.decode().split("&INFO", 1)[1].split("&END", 1)[0]
+    carbon_info = next(line[:66].strip() for line in info.splitlines() if "Atomic Symbol" in line)
+    assert carbon_info in text
+    assert content.count(b"\n.\n") == 1
+    assert (run / "input.inp").read_bytes() == content.replace(
+        b"\n.\n", b"\n" + str(run.resolve()).encode() + b"\n")
+    before = Path(record.spec.receipt) / "input_hashes.before"
+    receipts = {row.split("  ", 1)[1]: row.split("  ", 1)[0]
+                for row in before.read_text().splitlines()}
+    source_hashes, submitted_hashes = {}, {}
+    for file in held.method.stages[0].native.files:
+        original = ws.resolve(file.pin.path).read_bytes()
+        actual = (run / file.destination).read_bytes()
+        source_hashes[file.destination] = hashlib.sha256(original).hexdigest()
+        submitted_hashes[file.destination] = hashlib.sha256(actual).hexdigest()
+        assert source_hashes[file.destination] == file.pin.sha256
+        assert receipts[str(run / file.destination)] == submitted_hashes[file.destination]
+        if file.role != "cpmd_input":
+            assert actual == original
+    assert (run / local_name).read_bytes() == pp_bytes
+    inspected = call(ctx, "stage_inspect", stage="native")
+    assert inspected.finished_normally and inspected.md_steps_completed == MAXSTEPS
+    call(ctx, "file_read", path=ws.relpath(run / "cpmd.out"))
+    call(ctx, "file_read", path=ws.relpath(run / "cpmd.err"))
+    (ws.root / "native-evidence.json").write_text(json.dumps({
+        "job_id": job.job_id, "library": str(library), "local_name": local_name,
+        "library_name_absent": True, "source_hashes": source_hashes,
+        "submitted_hashes": submitted_hashes, "factors": {"QM": 0.99, "MM": 0.98},
+        "companion_consumption": "source-backed inference: unique approved local reference, "
+            "library absence, unchanged receipt bytes, PP INFO and successful execution",
+    }, indent=2))

@@ -43,7 +43,8 @@ class StageRunParams(BaseModel):
         f"unset, none for one stage and {WALK_SECONDS} through several")
     walltime_min: int | None = Field(
         default=None, ge=1, description="scheduler time limit; unset, sized from the stage's "
-        "length at the pace measured on this machine, within what the partition grants")
+        "length at the pace measured on this machine, within what the partition grants. "
+        "Required explicitly for native stages")
     cores: int | None = Field(
         default=None, ge=1, description="cores to divide among the engine's ranks and threads; "
         "unset, one node of the partition, which is what a whole-node partition bills")
@@ -66,7 +67,8 @@ class StageRunParams(BaseModel):
                                  "a coupled stage to start from in place of the restart's")
     inputs: dict[str, str] = Field(
         default_factory=dict, description="files by kind, each read in place of what the ledger "
-        "says the stage reads (trajectory, restart, geometry, ...); the rest are resolved")
+        "says the stage reads (trajectory, restart, geometry, ...); the rest are resolved. "
+        "Native stages accept only their approved inventory, without overrides")
     layout: dict = Field(default_factory=dict, description="filled by the harness: the ranks and "
                          "threads the engine's rules chose, and why")
 
@@ -303,9 +305,9 @@ def _source_findings(ctx: ToolContext, params: StageRunParams, files: dict) -> l
 @tool(
     "stage_run",
     report_params=('stage', 'cores', 'walltime_min', 'continue_run', 'extend_ps'),
-    description="Submit a mandate stage's run under the approved mandate (inputs and starting "
-    "state from the ledger, ranks and walltime sized); returns a job_id for job_status. With "
-    "through: walk the stages in order, each prepared, run, collected, inspected, measured.",
+    description="Run an approved stage, or walk stages with through. Native stages require "
+    "walltime_min and preserve approved scientific bytes, recording execution-path edits. "
+    "Returns job_id; job_status retains logs/errors and file_read reads them.",
     tags={"mandate", "run"},
     expensive=True,
     contract=Contract(by_kind="inputs", consumes={"snapshot": "geometry"}),
