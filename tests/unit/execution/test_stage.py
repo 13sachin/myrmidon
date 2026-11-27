@@ -8,8 +8,7 @@ from myrmidon.core.lineage import satisfies
 from myrmidon.core.mandate import Mandate, Ramp, Stage
 from myrmidon.core.manifest import ResolvedSelection
 from myrmidon.engines.facts import system_facts
-from myrmidon.engines.qm import QMScience
-from myrmidon.execution.pace import Pace, price_stage
+from myrmidon.execution.pace import price_stage
 from myrmidon.execution.stage import (
     Frames,
     Sampled,
@@ -486,37 +485,32 @@ def test_a_coupled_mandate_checks_the_system_box(shape, code):
     assert [f.id for f in compiled.requirements] == ([code] if code else [])
 
 
-def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
+def test_a_coupled_stage_is_priced_by_the_engine_its_template_runs(monkeypatch):
+    """With no pricer bound to the study, the template's engine prices its QM steps."""
+    from types import SimpleNamespace
+
+    from myrmidon.engines import registry
+    from myrmidon.engines.qm import PricedSteps
     from myrmidon.execution import pace as pricing
-    from myrmidon.execution import qm_pace as qm_pricing
-    from myrmidon.knowledge.catalog import Catalog
 
     mandate = Mandate.model_validate({"question": "q", "system": QMMM,
                                       "method": {"stages": [_qmmm_stage(steps=1000)]}})
     template = TemplateStore.builtin().get("cpmd.dynamics").model_copy(update={
         "engine": "another", "pricing": {"throughput": "s_per_step"}})
     monkeypatch.setattr(pricing, "templates_for", lambda *args: [template])
-    seen = []
+    asked = []
 
-    def cost_model(engine):
-        seen.append(engine)
-        assert engine == "another"
-        return Catalog(engine=engine, version="1", key_syntax="flat", sources=[], keys={},
-                       decomposition={"qm_step_cost": {
-                           "planewave_prefactor": 0.01, "fft_weight": 1.0,
-                           "orthogonalisation_weight": 1.0, "cores": 0.0}})
+    class Pricer:
+        def price(self, stage, steps, cores, compute, margin):
+            asked.append((stage.name, steps, cores))
+            return PricedSteps(100.0, "its own model", True)
 
-    monkeypatch.setattr(qm_pricing, "load", cost_model)
-    region = QMScience("GGA_XC_BLYP", 24, 6000.0, 70.0)
+    owner = SimpleNamespace(qm_method=SimpleNamespace(pricer=lambda *args: Pricer()))
+    monkeypatch.setattr(registry, "adapter", lambda name: owner if name == "another" else None)
     priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
                          methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
-                         paces=[Pace(engine="another", atoms=10, cores=12, s_per_step=4,
-                                     cutoff_ry=70.0, functional="GGA_XC_BLYP", n_electrons=24,
-                                     qm_box_volume_bohr3=6000.0)], qm=region,
-                         compute=ComputeDefaults(cores_per_node=48, node_exclusive=True))
-    assert priced.measured
-    assert priced.walltime_min == 105
-    assert seen
+                         paces=[], compute=ComputeDefaults(cores_per_node=48, node_exclusive=True))
+    assert (priced.measured, priced.walltime_min, asked) == (True, 105, [("prod", 1000, 48)])
 
 
 def test_the_poisson_solver_is_read_from_the_qm_method():

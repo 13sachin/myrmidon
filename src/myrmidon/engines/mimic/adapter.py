@@ -32,7 +32,8 @@ from myrmidon.engines.mimic import (
 from myrmidon.engines.mimic import (
     collect as collect,
 )
-from myrmidon.engines.mimic.pp_select import MimicSpecies
+from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH
+from myrmidon.engines.mimic.qm_method import MimicQM
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     EngineAdapter,
@@ -116,7 +117,8 @@ def _seed_species(stage, path: Path | None) -> list:
 def _stage_text(request: StageRender) -> StageText:
     """A stage's run input: its purpose and method on the system the QM selection made once,
     with the stage's charge and spin; the template alone while no selection has run."""
-    from myrmidon.engines.mimic.pseudopotentials import pp_requirements, pseudopotential_species
+    from myrmidon.engines.mimic.partition_validation import pp_requirements
+    from myrmidon.engines.mimic.pp_library import pseudopotential_species
     from myrmidon.knowledge.methods import spin_multiplicity
 
     stated = cpmd_input.render_cpmd_from_values(request.values, request.header)
@@ -221,7 +223,7 @@ OBSERVABLE_READERS = {
 }
 
 ADAPTER = EngineAdapter(
-    species=MimicSpecies(),
+    qm_method=MimicQM(),
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
@@ -271,5 +273,5 @@ ADAPTER = EngineAdapter(
     prepare_findings=preparation.prepare_findings,
     splicer=supplied.SPLICER,
     input_findings=_input_findings,
-    checks=(*cpmd_input.CHECKS, *region_chemistry.CHECKS),
+    checks=(*cpmd_input.CHECKS, *region_chemistry.CHECKS, XC_MISMATCH),
 )

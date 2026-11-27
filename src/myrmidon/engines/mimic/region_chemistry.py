@@ -1,7 +1,7 @@
 """Quantum-region electron, spin and element evidence from prepared species."""
 
 from myrmidon.core.validation import Check, Finding
-from myrmidon.engines.mimic.pseudopotentials import valence_electrons
+from myrmidon.engines.mimic.pp_library import pseudopotential_species
 from myrmidon.engines.mimic.system import electron_count, heavy_species_all_s, spin_state
 
 
@@ -21,7 +21,8 @@ def region_chemistry(sections: dict[str, list[str]], charge: int | None,
         why = "the selected atoms' topology charges sum to no integer, so the charge is open"
     else:
         multiplicity, why = spin_state(sections, charge)
-        electrons = valence_electrons(sections, charge)
+        valence = pseudopotential_species(sections).value["valence_sum"]
+        electrons = valence - charge if valence is not None else None
         total = electron_count(sections, charge)
     chemistry = {"charge": charge, "multiplicity": multiplicity, "spin_why": why,
                  "boundary_atoms": bound, "cut_bonds": cut,

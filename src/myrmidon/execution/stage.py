@@ -47,7 +47,7 @@ from myrmidon.core.mandate import (
     restraint_key,
 )
 from myrmidon.core.validation import Finding
-from myrmidon.engines.qm import QMScience
+from myrmidon.engines.qm import QMStepPricer
 from myrmidon.engines.registry import adapter
 from myrmidon.execution.pace import Pace, Price, price_stage
 from myrmidon.knowledge.catalog import SystemFact, ValueBasis, load
@@ -593,7 +593,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                     facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
                     compute, invariants: list = (), sides: dict | None = None,
                     manifest=None, ws=None,
-                    qm_science: dict[str, QMScience] | None = None) -> MandateCompiled:
+                    qm: QMStepPricer | None = None) -> MandateCompiled:
     """Every stage compiled by each template that tells an engine it: the keys its
     physical terms set, what only a render supplies, what the stage as stated cannot be
     told at all; and its price on this machine. ``invariants`` relate values of its stages
@@ -653,7 +653,7 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                          + (f"; set at render: {', '.join(later)}" if later else ""))
         price = price_stage(mandate, stage, templates=templates, methods=methods, atoms=atoms,
                             paces=paces, compute=compute,
-                            qm=(qm_science or {}).get(stage.name))
+                            qm=qm)
         out.prices[stage.name] = price
         out.priced[stage.name] = (f"{price.core_h:g} core-h ({price.walltime_min} min): "
                                   if price.core_h is not None else "") + price.basis

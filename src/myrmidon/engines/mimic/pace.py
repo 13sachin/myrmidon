@@ -1,47 +1,15 @@
 """Coupled-step rates read from CPMD output and its run input."""
 
-import math
 from pathlib import Path
 
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.file_origin import rewrite_for_run
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
-from myrmidon.engines.qm import QMScience
+from myrmidon.engines.mimic.qm_cost import input_region
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.pace import Pace
-
-
-def input_science(sections: dict, valence: int | None, source: str) -> Reading[QMScience]:
-    """A CPMD input's step-cost facts: its &DFT FUNCTIONAL, its electrons (``valence``, the
-    species' summed potential valences, less its &SYSTEM CHARGE), its cell's volume and its
-    atoms' extent in bohr, its &SYSTEM CUTOFF; what it does not state stays None."""
-    from myrmidon.engines.mimic.cpmd_input import qm_geometry
-    from myrmidon.engines.mimic.cpmd_values import keyword_value
-
-    geometry = qm_geometry(sections, source=source)
-    reading: Reading[QMScience] = Reading(QMScience(None, None, None, None), geometry.unread)
-    numbers = {}
-    for key in ("&SYSTEM/CUTOFF", "&SYSTEM/CHARGE"):
-        value = keyword_value(sections, key)
-        try:
-            numbers[key] = float(value.split()[0]) if value else None
-        except ValueError as exc:
-            reading.skip(key, value, str(exc), file=source)
-            numbers[key] = None
-    charge = numbers["&SYSTEM/CHARGE"] if keyword_value(sections, "&SYSTEM/CHARGE") else 0.0
-    cell = (geometry.value or {}).get("cell_bohr")
-    extent = (geometry.value or {}).get("extent_bohr")
-    functional = keyword_value(sections, "&DFT/FUNCTIONAL")
-    reading.value = QMScience(
-        functional=" ".join(functional.split()) if functional else None,
-        n_electrons=(valence - int(charge)) if valence is not None and charge is not None
-        else None,
-        volume_bohr3=math.prod(cell[:3]) if cell else None, cutoff_ry=numbers["&SYSTEM/CUTOFF"],
-        extent_bohr=tuple(extent[:3]) if extent else None,
-        basis=f"electrons and cell of {Path(source).name}")
-    return reading
 
 
 def cpmd_pace(cpmd_out: Path, run_input: Path | None, resources, where: str
@@ -70,7 +38,7 @@ def cpmd_pace(cpmd_out: Path, run_input: Path | None, resources, where: str
     geometry = qm_geometry(sections, source=str(run_input)).value
     if seconds.value is None or not geometry:
         return None, findings  # a step is priced by the QM region it was measured on
-    science = input_science(sections, _checked_valence(run_input), str(run_input))
+    science = input_region(sections, _checked_valence(run_input), str(run_input))
     findings.extend(science.findings(str(run_input)))
     region = science.value
     return Pace(engine="cpmd", atoms=geometry["n_atoms"],
@@ -118,8 +86,8 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     here on the same functional, electrons, cell and cutoff, else at the machine's reference
     step scaled to them."""
     from myrmidon.engines.mimic.cpmd_values import keyword_value
-    from myrmidon.execution.pace import booked_minutes, read_paces, study_paces
-    from myrmidon.execution.qm_pace import qm_walltime
+    from myrmidon.engines.mimic.qm_cost import qm_walltime
+    from myrmidon.execution.pace import MARGIN, booked_minutes, read_paces, study_paces
     from myrmidon.knowledge.catalog import load
 
     if "cpmd_input" not in inputs:
@@ -145,14 +113,14 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     chosen, frame_findings = (frames_to_run(ctx, stage, frames or [])
                               if is_scan(stage) else ([0], []))
     counts = prepared_potentials(ctx, sections, inputs["cpmd_input"].parent)
-    science = input_science(sections, counts.value["valence_sum"], str(inputs["cpmd_input"]))
+    region = input_region(sections, counts.value["valence_sum"], str(inputs["cpmd_input"]))
     frame_findings.extend([*counts.findings(str(inputs["cpmd_input"])),
-                           *science.findings(str(inputs["cpmd_input"]))])
+                           *region.findings(str(inputs["cpmd_input"]))])
     paces, pace_findings = study_paces(ctx.workspace)
-    minutes, why, _ = qm_walltime(
-        engine="cpmd", steps=length, points=[science.value] * max(len(chosen), 1),
-        cores=cores, paces=[*paces, *read_paces(ctx.config.studies_root)],
-        compute=ctx.config.compute)
+    priced = qm_walltime(length, [region.value] * max(len(chosen), 1), cores,
+                         [*paces, *read_paces(ctx.config.studies_root)], ctx.config.compute,
+                         MARGIN)
+    minutes, why = priced.minutes, priced.basis
     if frame_findings or pace_findings:
         why += "; " + "; ".join(f.message for f in [*frame_findings, *pace_findings])
     least = ctx.config.compute.unmeasured_walltime_min

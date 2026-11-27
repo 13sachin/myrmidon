@@ -14,14 +14,13 @@ from __future__ import annotations
 import json
 import math
 import os
-from dataclasses import replace
 from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
 from myrmidon.core.mandate import Hamiltonian, Mandate, Method, Stage, System
 from myrmidon.core.validation import Finding
-from myrmidon.engines.qm import QMScience
+from myrmidon.engines.qm import QMStepPricer
 from myrmidon.knowledge.catalog import load
 from myrmidon.knowledge.methods import (
     Methods,
@@ -179,7 +178,7 @@ def booked_minutes(minutes: float, start: float = 2.0) -> int:
 
 def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
                 methods: Methods, atoms: int | None, paces: list[Pace], compute,
-                margin: float = MARGIN, qm: QMScience | None = None) -> Price:
+                margin: float = MARGIN, qm: QMStepPricer | None = None) -> Price:
     """A stage's booking, one node of the default partition: its walltime from the
     template's fixed walltime, or from its length at the pace measured on this machine
     (the study's own runs first, then the machine's cache), scaled to the system's atoms
@@ -219,20 +218,18 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
         if not steps:
             price.basis = "unpriced: no length"
             return price
-        values = {k: v for k, (v, _) in methods.values.get("qm", {}).items()}
-        science = qm or QMScience(functional=values.get("functional"), n_electrons=None,
-                                  volume_bohr3=None, cutoff_ry=None)
-        if science.cutoff_ry is None and values.get("cutoff_ry"):
-            science = replace(science, cutoff_ry=float(values["cutoff_ry"]))
-        from myrmidon.execution.qm_pace import qm_walltime, scan_points
+        from myrmidon.engines.registry import adapter
 
-        minutes, price.basis, price.measured = qm_walltime(
-            engine=engine, steps=steps, points=scan_points(stage, science),
-            cores=billing.cores_per_node, paces=paces, compute=compute, margin=margin)
+        owner = adapter(engine) if engine else None
+        pricer = qm or (owner.qm_method.pricer(None, mandate, None)
+                        if owner is not None and owner.qm_method is not None else None)
+        if pricer is None:
+            price.basis = f"unpriced: {engine or 'no engine'} prices no QM step"
+            return price
+        priced = pricer.price(stage, steps, billing.cores_per_node, compute, margin)
+        minutes, price.basis, price.measured = priced.minutes, priced.basis, priced.measured
         if not price.measured:
             minutes = max(minutes, compute.unmeasured_walltime_min)
-        if science.basis:
-            price.basis += f"; {science.basis}"
     else:
         price.basis = "unpriced: no template prices this stage"
         return price

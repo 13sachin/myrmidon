@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from myrmidon.core.invariants import Invariant, InvariantResult, evaluate_invariants
 from myrmidon.core.mandate import (
+    QM,
     Deliverable,
     Hamiltonian,
     Mandate,
@@ -433,13 +434,36 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
                 + "): its constants (step, cutoffs, electrostatics) go in "
                 "~/.config/myrmidon/methods/")
     if ham.qm is not None:
-        from myrmidon.knowledge.qm_method import take_qm
-
-        take_qm(out, ham.qm, known)
+        _take_qm(out, ham.qm, known)
     if ham.coupling is not None:
         take("coupling", ham.coupling.scheme, {
             name: getattr(ham.coupling, name) for name in ("multipole_order", "cutoff_bohr")})
     return out
+
+
+def _take_qm(out: Methods, qm: QM, known: dict[str, MethodSpec]) -> None:
+    """The QM part's values in three layers: the base numerics, the preset ``qm.method``
+    over them, the mandate's own choices over both; a per-element map merges by element."""
+    layers = [m for m in known.values() if m.kind == "qm" and m.base][:1]
+    if qm.method:
+        preset = known.get(qm.method)
+        if preset is None or preset.kind != "qm" or preset.base:
+            out.missing.append(f"no qm method {qm.method!r}; known: " + ", ".join(sorted(
+                k for k, m in known.items() if m.kind == "qm" and not m.base)))
+            return
+        layers.append(preset)
+    values = {k: (v.value, f"method:{s.ref}") for s in layers for k, v in s.parameters.items()}
+    for field, stated in qm.model_dump(exclude={"method"}, exclude_none=True).items():
+        key = "pseudopotentials" if field == "pseudopotential_family" else field
+        under = values.get(key)
+        origin = f"mandate:hamiltonian.qm.{field}"
+        if isinstance(stated, dict) and under and isinstance(under[0], dict):
+            values[key] = ({**under[0], **stated}, f"{origin} over {under[1]}")
+        elif stated != {}:
+            values[key] = (stated, origin)
+    if layers:
+        out.specs["qm"], out.layers["qm"] = layers[-1], layers
+    out.values["qm"] = values
 
 
 def timestep_key(template: Template, templates: TemplateStore) -> tuple[str, str] | None:

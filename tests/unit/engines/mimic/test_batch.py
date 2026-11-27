@@ -232,8 +232,9 @@ def test_scan_rejects_equal_count_ordinary_and_capped_carbon_assignment_swap(
         scan_preparation):
     from myrmidon.engines.mimic import batch
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.partition_record import pp_facts
+    from myrmidon.engines.mimic.pp_library import pseudopotential_species
     from myrmidon.engines.mimic.pp_runtime import dependencies_match, species_assignment
-    from myrmidon.engines.mimic.pseudopotentials import pp_facts, pseudopotential_species
 
     scan = scan_preparation
     template = ("&MIMIC\nPATHS\n1\n/run\nOVERLAPS\n2\n2 1 1 1\n2 2 1 2\n&END\n"

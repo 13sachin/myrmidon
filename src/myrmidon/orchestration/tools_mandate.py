@@ -146,6 +146,11 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
     booking = {spec.name: spec for spec in REGISTRY.specs() if books(spec)}
     backends = {"slurm", "local", str(getattr(ctx.config, "backend", ""))}
     known = {"*", *backends, *booking}
+    # a finding a researcher's decision accepts: its keys are the evidence it is bound to
+    from myrmidon.engines.registry import adapters
+
+    decided = {check.id for owner in adapters() for check in owner.checks if check.decided}
+    known |= decided
     sets = {s.id: s for s in ctx.inputsets.all()} if ctx.inputsets is not None else {}
     # a template a stage is told with renders files the gate reads by its id, as a purpose
     # set's are; one only extended (kinds: []) is never what a render cites
@@ -172,6 +177,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
             ctx.engines, catalog.engine)) != "unknown"
 
     def read_on(target: str, key: str) -> bool:
+        if target in decided:
+            return True
         if target in compiled:
             catalog = catalogs.get(compiled[target])
             return catalog is not None and known_to(catalog, key)
@@ -266,15 +273,16 @@ def _spent(ctx: ToolContext) -> mandates.Spend:
 def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = None):
     """The mandate's stages compiled and priced (execution/stage.py) over the facts its
     system files hold (read here unless given) and the paces measured on this machine."""
+    from myrmidon.engines.registry import adapter_with
     from myrmidon.engines.structure.prepare import atom_count
     from myrmidon.execution.gate import mandate_facts
     from myrmidon.execution.pace import read_paces, study_paces
     from myrmidon.execution.stage import MandateCompiled, compile_mandate
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
-    from myrmidon.orchestration.qm_species import region_species, stage_science
 
     if not mandate.method.stages and not mandate.deliverables:
         return MandateCompiled()
+    owner = adapter_with("qm_method")
     from myrmidon.analysis.selection import mandate_manifest, mandate_selection, references
 
     ws = ctx.workspace
@@ -294,8 +302,8 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
         paces=[*paces, *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute, invariants=_protocol_invariants(ctx, mandate),
         sides=sides, manifest=manifest, ws=ws,
-        qm_science=stage_science(ctx, mandate, methods, manifest,
-                                 region_species(ctx, mandate, methods, manifest)))
+        qm=owner.qm_method.pricer(ctx, mandate, manifest)
+        if owner is not None and owner.qm_method is not None else None)
     result.notes.extend(f.message for f in [*pace_findings, *reading.findings("system"),
                                           *count_read.findings(structure.path if structure
                                                                else "structure")])
@@ -444,9 +452,9 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
     """The knowledge card with the region's potentials resolved by the engine, and that
     resolution (None without a QM part)."""
     from myrmidon.analysis.selection import mandate_manifest
+    from myrmidon.engines.registry import adapter_with
     from myrmidon.execution.tools_inputsets import protocol_of
-    from myrmidon.knowledge.methods import method_context
-    from myrmidon.orchestration.qm_species import region_species
+    from myrmidon.knowledge.methods import MethodFit, method_context
 
     if preview:
         from myrmidon.engines.facts import system_manifest
@@ -455,14 +463,19 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
         manifest = system_manifest(ctx, files, cached_only=True) if files else None
     else:
         manifest = mandate_manifest(ctx, mandate)
-    species = region_species(ctx, mandate, methods, manifest)
+    owner = adapter_with("qm_method")
+    evidence = (owner.qm_method.evidence(ctx, mandate, manifest)
+                if owner is not None and owner.qm_method is not None and "qm" in methods.values
+                else None)
     qm = methods.specs.get("qm")
+    fit = (MethodFit(verdict=evidence.verdict, elements=list(evidence.elements),
+                     reason=evidence.reason) if evidence else None)
     card = method_context(
         methods.layered(), protocol_of(ctx, mandate),
-        fits={qm.id: species.fit()} if qm and species else None,
-        findings={qm.id: list(species.plan.findings)} if qm and species else None,
+        fits={qm.id: fit} if qm and fit else None,
+        findings={qm.id: list(evidence.findings)} if qm and evidence else None,
         choices={m.id: methods.values[role] for role, m in methods.specs.items()})
-    return card, species
+    return card, evidence
 
 
 def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
@@ -478,18 +491,14 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
     precheck(ctx, [Precondition(id="MANDATE_METHOD_UNKNOWN", message=message,
                                suggestion="name a loaded method for this role",
                                needs=["hamiltonian"]) for message in methods.missing])
-    card, species = _method_card(ctx, mandate, methods)
+    card, evidence = _method_card(ctx, mandate, methods)
     findings = []
-    if species is not None:
-        from myrmidon.orchestration.qm_species import cutoff_coverage, scan_runs
-
-        precheck(ctx, list(species.plan.refusals))
-        findings.extend(species.plan.findings)
-        findings.extend(cutoff_coverage(mandate, species.plan, scan_runs(ctx, mandate)))
-        fit = species.fit()
-        if fit.verdict == "unknown":
-            findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN",
-                                    message=f"{fit.reason}: " + ", ".join(fit.elements)))
+    if evidence is not None:
+        precheck(ctx, list(evidence.refusals))
+        findings.extend(evidence.findings)
+        if evidence.verdict == "unknown":
+            findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN", message=f"{evidence.reason}: "
+                                    + ", ".join(evidence.elements)))
     mandate.system.hamiltonian.evidence = card.approval_lines()
     derived = {p.target: p for p in mandate.decisions.proposed if p.derived}
     mandate.decisions.proposed = [p for p in mandate.decisions.proposed if not p.derived]

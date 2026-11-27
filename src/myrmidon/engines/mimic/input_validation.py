@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import require_input, resolve_in_ws
@@ -15,8 +16,14 @@ from myrmidon.engines.mimic.cpmd_values import value_line
 from myrmidon.engines.mimic.launch import (
     GEOMETRY_NAME,
 )
-from myrmidon.engines.mimic.pp_checks import deck_channel_findings, deck_xc_findings
+from myrmidon.engines.mimic.pp_library import (
+    L_LETTERS,
+    lval,
+    pseudopotential_metadata,
+    read_potential,
+)
 from myrmidon.engines.mimic.pp_runtime import PPLookup, launch_lookup
+from myrmidon.engines.mimic.pseudopotentials import Accepted, Plan, Row, check_row, xc_accepted
 from myrmidon.engines.mimic.system import pp_findings
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import for_engine
@@ -63,24 +70,13 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
     if ran:
         checked.append("pseudopotentials")
         warnings.extend(uncovered)
-        warnings.extend(deck_channel_findings(sections, inp.parent, library))
-        warnings.extend(deck_xc_findings(sections, inp.parent, library, _acknowledged(ctx)))
+        warnings.extend(deck_findings(sections, inp.parent, library, xc_accepted(
+            read_mandate(ctx.workspace) if ctx.workspace else None)))
     warnings.extend(_chemistry_findings(ctx, inp, sections))
     checked.extend(("restart_available", "geometry_available"))
     warnings.extend(_restart_findings(ctx, sections, restart_from, geometry_from))
 
     return warnings, checked
-
-
-def _acknowledged(ctx: ToolContext) -> tuple:
-    """The XC acknowledgements the study's mandate records."""
-    from myrmidon.core.mandate import Mandate, read_mandate
-    from myrmidon.engines.qm import XCAck
-
-    mandate = read_mandate(ctx.workspace) if ctx.workspace else None
-    qm = mandate.system.hamiltonian.qm if isinstance(mandate, Mandate) else None
-    return tuple(XCAck(a.functional, a.pseudopotential, a.sha256)
-                 for a in (qm.xc_acknowledgements if qm else []))
 
 
 def _reviewed(sidecar: Path) -> Reading[bool]:
@@ -239,3 +235,39 @@ def _restart_findings(ctx: ToolContext, sections: dict[str, list[str]],
         )
 
     return warnings
+
+
+def _lread(line: str) -> str | None:
+    """A species' LMAX as CPMD's ``lread`` reads it: the one letter right after ``LMAX``'s
+    ``=`` (``LMAX = P`` reads a space), else a leading integer; None when CPMD knows none."""
+    upper = line.upper()
+    if "LMAX" in upper:
+        at = upper.find("=", upper.find("LMAX"))
+        letter = upper[at + 1:at + 2] if at >= 0 else ""
+        return letter if letter and lval(letter) is not None else None
+    first = line.split()[:1]
+    return (L_LETTERS[int(first[0])] if first and first[0].isdigit()
+            and int(first[0]) < len(L_LETTERS) else None)
+
+
+def deck_findings(sections: dict[str, list[str]], run_dir: Path | None, library: Path | None,
+                  accepted: Accepted) -> list[Finding]:
+    """Each &ATOMS species of a deck checked as a plan's row is: its LMAX against the file's
+    columns and, under the XC driver, its XC against the deck's own FUNCTIONAL."""
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species
+    from myrmidon.engines.mimic.cpmd_values import has_keyword, keyword_value
+
+    functional = keyword_value(sections, "&DFT/FUNCTIONAL")
+    driver = has_keyword(sections, "DFT", "XC_DRIVER")
+    plan = Plan(None)
+    lines = [line for line in atoms_species(sections) if line.split("#", 1)[0].strip()]
+    for line, below in zip(lines, [*lines[1:], ""][:len(lines)], strict=True):
+        tokens = line.strip()[1:].split() if line.lstrip().startswith("*") else []
+        found = (pseudopotential_metadata(tokens[0], run_dir, library=library, environ={})
+                 if tokens else Reading(None))
+        record = read_potential(Path(found.value["path"])).value if found.value else None
+        if record is not None:
+            check_row(plan, Row(str(record["atomic_number"]), "core", tokens[0]), record,
+                      _lread(below), None,
+                      " ".join(functional.split()) if functional and driver else None, accepted)
+    return [f for f in plan.refusals if f.id != "QM_PP_LMAX_REQUIRED"]

@@ -6,20 +6,6 @@
 &END   
 &INFO  
  Exchange-correlation functional     : BLYP
-
-       r(loc)         C(1)         C(2)
-       0.7211       9.9068      -2.5466
-
-         r(s)         h(s)
-       0.5120      -3.5081
-
-         r(p)         h(p)
-       1.4664       0.2316
-
- Reference:
-
- - S. Komin, and D. Sebastiani,
-   J. Chem. Theory Comput. 5, 1490-1498 (2009)
 &END  
 &POTENTIAL  
 GOEDECKER

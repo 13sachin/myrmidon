@@ -21,10 +21,11 @@ from myrmidon.engines.mimic.partition_record import (
 from myrmidon.engines.mimic.partition_record import open_chemistry as open_chemistry
 from myrmidon.engines.mimic.partition_validation import (
     command_findings,
+    missing_pp_findings,
     output_refusal,
+    pp_requirements,
     renumbered_findings,
 )
-from myrmidon.engines.mimic.pseudopotentials import missing_pp_findings, pp_requirements
 from myrmidon.engines.mimic.qm_region import mimicpy_bin, parse_pp_info, prepqm_argv
 from myrmidon.engines.mimic.system import qm_pseudopotentials
 from myrmidon.engines.mimic.view import MimicView, system_view

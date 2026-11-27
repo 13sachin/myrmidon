@@ -11,10 +11,9 @@ from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.file_origin import read_sidecar
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-from myrmidon.engines.mimic.pseudopotentials import (
+from myrmidon.engines.mimic.pp_library import (
     Species,
     SpeciesCounts,
-    pp_facts,
     pp_library,
     pseudopotential_species,
 )
@@ -120,6 +119,8 @@ def check_dependencies(ctx: ToolContext, run_input: Path,
 def dependencies_match(expected: list[Species] | None, library: str | None,
                        current: Reading[SpeciesCounts]) -> bool:
     """Whether all prepared species identities match readable current dependency evidence."""
+    from myrmidon.engines.mimic.partition_record import pp_facts
+
     actual = current.value["species"]
     return (not current.unread and isinstance(expected, list) and bool(expected) and bool(actual)
             and _identity(expected) == _identity(actual)

@@ -10,8 +10,8 @@ def recorded_partition(ws_ctx, request):
     from myrmidon.core.mandate import Mandate
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.partition_record import pp_facts
     from myrmidon.engines.mimic.pp_runtime import prepared_potentials
-    from myrmidon.engines.mimic.pseudopotentials import pp_facts
     from myrmidon.engines.qm import PartitionPreparation, QMSelection
 
     params, commands, mutation, reuse = request.param

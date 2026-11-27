@@ -47,3 +47,30 @@ def test_absent_spin_review_is_unconfirmed_without_parse_failure(tmp_path):
 
     reading = _reviewed(tmp_path / "absent.json")
     assert reading.value is False and not reading.unread
+
+
+# (the deck's species, its LMAX line, its FUNCTIONAL under the XC driver; whether a decision
+# accepts the mismatch) -> what refuses it before submission. CPMD's lread reads the one letter
+# after LMAX's '=' and ignores a LOC above LMAX; a Goedecker header's LMAX is the one run.
+@pytest.mark.parametrize("species,channel,functional,accepted,refused", [
+    ("C_MT_BLYP.psp", "LMAX=P", "GGA_XC_BLYP", False, []),
+    ("C_MT_BLYP.psp", "LMAX=F", "GGA_XC_BLYP", False, ["QM_PP_LMAX_EXCEEDS_CHANNELS"]),
+    ("C_MT_BLYP.psp", "3 -1 -1", "GGA_XC_BLYP", False, ["QM_PP_LMAX_EXCEEDS_CHANNELS"]),
+    ("H_MT_BLYP.psp", "LMAX=D", "GGA_XC_BLYP", False, ["QM_PP_LMAX_EXCEEDS_CHANNELS"]),
+    ("C_MT_BLYP.psp", "LMAX = F", "GGA_XC_BLYP", False, []),
+    ("C_MT_BLYP.psp", "LMAX=P LOC=F", "GGA_XC_BLYP", False, []),
+    ("C_CAP_BLYP_KOMIN", "LMAX=F", "GGA_XC_BLYP", False, []),
+    ("C_MT_BLYP.psp", "LMAX=P", "GGA_XC_PBE", False, ["QM_PP_XC_MISMATCH"]),
+    ("C_MT_BLYP.psp", "LMAX=P", "GGA_XC_PBE", True, []),
+])
+def test_a_decks_species_cpmd_cannot_run_refuse_before_submission(
+        pp_potentials, species, channel, functional, accepted, refused):
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.input_validation import deck_findings
+    from myrmidon.engines.mimic.pp_library import read_potential
+
+    sha = read_potential(pp_potentials / species).value["sha256"]
+    sections = parse_cpmd(f"&DFT\n XC_DRIVER\n FUNCTIONAL {functional}\n&END\n&ATOMS\n"
+                          f"*{species} KLEINMAN-BYLANDER\n {channel}\n 1\n 0.0 0.0 0.0\n&END\n")
+    decided = {(functional, species, sha)} if accepted else set()
+    assert [f.id for f in deck_findings(sections, None, pp_potentials, decided)] == refused

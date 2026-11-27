@@ -1,27 +1,25 @@
-"""The potential files of one CPMD library directory, read the way CPMD reads them.
-
-CPMD (``recpnew_utils.mod.F90``) reads ``&ATOM`` as Z, ZV, the XC code with its Slater
-alpha, and TYPE; it picks the potential's reader from the first line of ``&POTENTIAL``:
-``GOEDECK`` reads a header integer ``h`` (``lmax = h + 1``, overriding the ``&ATOMS`` LMAX)
-and then ``h`` nonlocal projector lines; anything other than ``BHS`` or ``CAR`` is a numeric
-table, a mesh count and then per row ``r`` and one column per angular channel, of which a run
-reads LMAX + 1. A file's columns are the channels it offers, not the LMAX it is used with.
-"""
+"""CPMD potential files read as ``recpnew_utils.mod.F90`` reads them, a library directory
+indexed by them, and the species an input's &ATOMS names found as CPMD finds them. The first
+line of &POTENTIAL picks the reader: ``GOEDECK`` reads a header ``h`` (LMAX, whatever &ATOMS
+says) and ``h`` projector lines; anything but ``BHS``/``CAR`` is a numeric table whose columns
+after ``r`` are the channels a file offers, of which a run reads LMAX + 1."""
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 from myrmidon.engines.reading import Reading
 
 #: CPMD's angular-momentum letters, in ``lval`` order (``ratom_utils.mod.F90``)
 L_LETTERS = "SPDFGH"
-_TYPES = {"NORMCONSERVING NUMERIC", "NORMCONSERVING NUMERICAL MT", "NORMCONSERVING GOEDECKER"}
 _INFO_LMAX = re.compile(r"\bLMAX\s*=\s*([SPDFGH])\b", re.I)
 
 
@@ -59,6 +57,30 @@ class PPRecord(TypedDict):
     potential: NumericPotential | GoedeckerPotential
 
 
+class PPMetadata(TypedDict):
+    name: str
+    path: str
+    sha256: str
+    atomic_number: int
+    valence: int
+    xc: str
+    type: str
+    library: str | None
+    resolution: str
+
+
+class Species(TypedDict):
+    name: str
+    count: int
+    metadata: PPMetadata | None
+
+
+class SpeciesCounts(TypedDict):
+    species: list[Species]
+    valence_sum: int | None
+    atomic_number_sum: int | None
+
+
 class PPIndex(TypedDict):
     directory: str
     records: dict[str, PPRecord]  # by file name, sorted
@@ -69,26 +91,6 @@ def lval(letter: str) -> int | None:
     """CPMD's angular momentum of an LMAX/LOC letter; None for a letter CPMD does not know."""
     index = L_LETTERS.find(letter.strip().upper()[:1]) if letter.strip() else -1
     return index if index >= 0 else None
-
-
-def _blocks(lines: list[str]) -> dict[str, list[str]]:
-    """Each ``&NAME`` block's lines up to its ``&END``; a repeated or open block is refused."""
-    out: dict[str, list[str]] = {}
-    name: str | None = None
-    for line in lines:
-        head = line.strip().upper()
-        if name is None and head.startswith("&") and not head.startswith("&END"):
-            name = head.split()[0][1:]
-            if name in out:
-                raise ValueError(f"repeated &{name} block")
-            out[name] = []
-        elif name is not None and head.startswith("&END"):
-            name = None
-        elif name is not None:
-            out[name].append(line)
-    if name is not None:
-        raise ValueError(f"unterminated &{name} block")
-    return out
 
 
 def _header(rows: list[str]) -> dict[str, str]:
@@ -103,10 +105,6 @@ def _header(rows: list[str]) -> dict[str, str]:
     return fields
 
 
-def _numbers(line: str) -> list[float]:
-    return [float(token.replace("D", "E").replace("d", "e")) for token in line.split()]
-
-
 def _numeric(rows: list[str]) -> NumericPotential:
     first = rows[0].upper()
     logscale = "LOGSCALE" in first or ("ECHELLE" in first and "LOG" in first)
@@ -117,7 +115,8 @@ def _numeric(rows: list[str]) -> NumericPotential:
     table = [row for row in rows[at + 1:] if row.strip()]
     if len(table) < mesh:
         raise ValueError(f"mesh states {mesh} rows, {len(table)} present")
-    widths = {len(_numbers(row)) for row in table[:mesh]}
+    widths = {len([float(x.replace('D', 'E')) for x in row.upper().split()])
+              for row in table[:mesh]}
     if len(widths) != 1 or min(widths) < 2:
         raise ValueError("mesh rows hold different or too few columns")
     return {"format": "numeric", "mesh": mesh, "logscale": logscale,
@@ -154,7 +153,7 @@ def _read(path: str, _mtime: int, _size: int) -> Reading[PPRecord | None]:
     try:
         content = Path(path).read_bytes()
         text = content.decode()
-        blocks = _blocks(text.splitlines())
+        blocks = parse_cpmd(text)
         if "ATOM" not in blocks or "POTENTIAL" not in blocks or not blocks["POTENTIAL"]:
             raise ValueError("no &ATOM and &POTENTIAL blocks")
         fields = _header(blocks["ATOM"])
@@ -165,8 +164,6 @@ def _read(path: str, _mtime: int, _size: int) -> Reading[PPRecord | None]:
         if not xc or not float(xc[0]).is_integer():
             raise ValueError("unread XC generation code")
         kind = " ".join(fields["TYPE"].upper().split())
-        if kind not in _TYPES:
-            raise ValueError(f"unsupported pseudopotential type {kind}")
         first = blocks["POTENTIAL"][0].upper()
         if "BHS" in first or "CAR" in first:
             raise ValueError(f"unsupported analytic potential {first.strip()}")
@@ -205,7 +202,95 @@ def index_library(directory: Path) -> Reading[PPIndex]:
     return reading
 
 
-def name_variants(index: PPIndex, stem: str) -> list[str]:
-    """The installed spellings CPMD would open for one species stem: bare first, then .psp."""
-    names = [stem, f"{stem}.psp"]
-    return [n for n in names if n in index["records"] or n in index["unread"]]
+def pp_library(environ: Mapping[str, str] = os.environ) -> Path | None:
+    """Where CPMD looks for pseudopotentials: CPMD_PP_LIBRARY_PATH, else PP_LIBRARY_PATH
+    (the engine environment sets them); None when neither is set."""
+    for var in ("CPMD_PP_LIBRARY_PATH", "PP_LIBRARY_PATH"):
+        if environ.get(var):
+            return Path(environ[var])
+    return None
+
+
+def pseudopotential_metadata(name: str, run_dir: Path | None = None, *,
+                             library: Path | str | None = None,
+                             environ: Mapping[str, str] = os.environ) -> Reading[PPMetadata | None]:
+    """Read the exact library-first CPMD species file's ATOM header and hash (``pp_library``).
+
+    CPMD stores its species filename in 40 bytes. One selected library is searched, then
+    the literal filename in the actual run directory; lower-priority libraries are not tried.
+    This is a freshness observation of an external file, not an immutable input pin.
+    """
+    reading: Reading[PPMetadata | None] = Reading(None)
+    selected = Path(library) if library is not None else pp_library(environ)
+    if selected is not None and not selected.is_absolute():
+        if run_dir is None:
+            reading.skip("pseudopotential library", str(selected),
+                         "relative library needs the actual run directory")
+            return reading
+        selected = run_dir / selected
+    # CPMD concatenates its library prefix; an absolute species token does not reset it.
+    library_file = Path(str(selected) + "/" + name) if selected is not None else None
+    candidates = [library_file] if library_file is not None else []
+    if run_dir is not None:
+        candidates.append(run_dir / name)
+    if len(name.encode()) > 40 or "\x00" in name:
+        reading.skip("pseudopotential", name, "CPMD species filename exceeds its 40-byte field")
+        return reading
+    path = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if path is None:
+        reading.skip("pseudopotential", name, "file absent from selected library and run directory",
+                     file=", ".join(map(str, candidates)) or name)
+        return reading
+    record = read_potential(path)
+    reading.unread.extend(record.unread)
+    if record.value is not None:
+        found = record.value
+        reading.value = {"name": name, "path": found["path"], "sha256": found["sha256"],
+            "atomic_number": found["atomic_number"], "valence": found["valence"],
+            "xc": found["xc"], "type": found["type"],
+            "library": str(selected.resolve()) if selected is not None else None,
+            "resolution": "library" if library_file is not None and path == library_file
+                          else "local"}
+    return reading
+
+
+def pseudopotential_species(sections: dict[str, list[str]], run_dir: Path | None = None, *,
+                            library: Path | str | None = None,
+                            environ: Mapping[str, str] = os.environ) -> Reading[SpeciesCounts]:
+    """Each actual ATOMS species and count, retaining ordinary and capped atoms separately."""
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species
+    from myrmidon.engines.mimic.cpmd_input import _coordinates
+
+    lines = [line for line in atoms_species(sections) if line.split("#", 1)[0].strip()]
+    coordinates = _coordinates(lines, None)
+    reading: Reading[SpeciesCounts] = Reading(
+        {"species": [], "valence_sum": None, "atomic_number_sum": None},
+        list(coordinates.unread))
+    if coordinates.unread or not lines:
+        if not lines:
+            reading.skip("ATOMS species", "", "no atoms were declared")
+        return reading
+    for i, line in enumerate(lines):
+        if not line.lstrip().startswith("*"):
+            continue
+        # The existing coordinate reader validated header, LMAX, count and coordinate rows.
+        tokens = line.strip()[1:].split()
+        if not tokens:
+            reading.skip("ATOMS species", line, "missing pseudopotential filename")
+            continue
+        name = tokens[0]
+        count = int(lines[i + 2].split("#", 1)[0])
+        metadata = pseudopotential_metadata(name, run_dir, library=library, environ=environ)
+        reading.unread.extend(metadata.unread)
+        reading.value["species"].append({"name": name, "count": count,
+                                          "metadata": metadata.value})
+    if not reading.unread:
+        valence, nuclear = 0, 0
+        for row in reading.value["species"]:
+            species_metadata = row["metadata"]
+            if species_metadata is not None:
+                valence += row["count"] * species_metadata["valence"]
+                nuclear += row["count"] * species_metadata["atomic_number"]
+        reading.value["valence_sum"] = valence
+        reading.value["atomic_number_sum"] = nuclear
+    return reading

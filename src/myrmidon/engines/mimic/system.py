@@ -19,7 +19,7 @@ from myrmidon.engines.mimic.cpmd_compose import PREPQM_KEYWORDS
 from myrmidon.engines.mimic.cpmd_deck import atoms_species
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.cpmd_values import keyword_value
-from myrmidon.engines.mimic.pseudopotentials import pp_library
+from myrmidon.engines.mimic.pp_library import pp_library
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
 from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS, ELEMENTS

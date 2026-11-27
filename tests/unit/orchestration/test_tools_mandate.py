@@ -381,6 +381,8 @@ READ = [
     ("*", {"&PIMD/TROTTER DIMENSION": 8, "&EXTE/ANY KEYWORD": 1}),
     ("*", {"pull-coord2-k": 1000}),  # an indexed mdp key of the catalogued family
     ("*", {"rot-k1": 500, "density-guided-simulation-group": "Protein"}),
+    # a finding a decision accepts, its keys the evidence it is bound to
+    ("QM_PP_XC_MISMATCH", {"functional": "GGA_XC_PBE", "C_MT_BLYP": "a" * 64}),
 ]
 UNREAD = [
     ("script_run", {"max_segments": 5}),

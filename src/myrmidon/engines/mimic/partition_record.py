@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import declare_identity
@@ -20,8 +21,8 @@ from myrmidon.engines.mimic.boundary import BoundaryState, boundary_assignment, 
 from myrmidon.engines.mimic.cpmd_compose import set_spin
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
 from myrmidon.engines.mimic.cpmd_values import value_line
+from myrmidon.engines.mimic.pp_library import Species, SpeciesCounts
 from myrmidon.engines.mimic.pp_runtime import prepared_potentials
-from myrmidon.engines.mimic.pseudopotentials import SpeciesCounts, pp_facts
 from myrmidon.engines.mimic.qm_region import (
     SELECTION_FILE,
     guessed_elements,
@@ -36,6 +37,23 @@ from myrmidon.engines.reading import Reading
 
 PARTITION_TOOL = "qm_region"
 declare_identity("qm_selection", replaced_by=PARTITION_TOOL)
+
+
+class PPFacts(TypedDict):
+    pseudopotentials: list[Species]
+    pseudopotential_library: str | None
+    electrons: int | None
+
+
+def pp_facts(counts: SpeciesCounts, charge: int | None) -> PPFacts:
+    """The observed potential identities and electron count a partition records."""
+    libraries = {metadata["library"] for row in counts["species"]
+                 if (metadata := row["metadata"]) is not None}
+    library = next(iter(libraries)) if len(libraries) == 1 else None
+    total = counts["valence_sum"]
+    return {"pseudopotentials": counts["species"],
+            "pseudopotential_library": library,
+            "electrons": total - charge if total is not None and charge is not None else None}
 
 
 @dataclass

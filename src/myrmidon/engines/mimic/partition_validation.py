@@ -6,9 +6,11 @@ from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.mimic.pp_library import SpeciesCounts
 from myrmidon.engines.mimic.qm_region import rejected_commands, unknown_commands
 from myrmidon.engines.process import Completed
 from myrmidon.engines.qm import PartitionRequest
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     RESIDUE_NUMBERS,
     SystemView,
@@ -102,3 +104,28 @@ def output_refusal(ctx: ToolContext, params: PartitionRequest, argv: list[str],
             **_kept_log(ctx, inp.parent, argv, proc.stdout, proc.stderr),
         )
     return None
+
+
+def pp_requirements(reading: Reading[SpeciesCounts]) -> list[Precondition]:
+    """Generated inputs require readable actual species valences before being accepted."""
+    if not reading.unread:
+        return []
+    return [Precondition(
+        id="QM_PSEUDOPOTENTIAL_UNREAD",
+        message="The generated QM input has unavailable or unsupported potential metadata: "
+                + "; ".join(f"{u.file or u.first_row}: {u.reason}" for u in reading.unread),
+        needs=["pp_info"],
+        suggestion="supply the exact supported potential files and prepare the region again; "
+                   "electron counts are not inferred from element names")]
+
+
+def missing_pp_findings(reading: Reading[SpeciesCounts]) -> list[Precondition]:
+    """Preserve missing-species diagnostics from the exact lookup already performed."""
+    return [Precondition(
+        id="QM_ELEMENT_NOT_COVERED",
+        message=f"The QM species {u.first_row} has no potential file at {u.file}; "
+                "CPMD would stop with ECPFILE NOT FOUND after the job starts",
+        suggestion="supply the exact method potential in the selected library and prepare again",
+        details={"species": u.first_row, "searched": u.file})
+        for u in reading.unread if u.section == "pseudopotential"
+        and u.reason == "file absent from selected library and run directory"]

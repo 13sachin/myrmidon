@@ -44,15 +44,15 @@ def test_a_continuation_asks_only_what_is_left_of_the_stage(ws_ctx, monkeypatch)
     from tests.conftest import coupled_study, wait_for
 
     from myrmidon.core.lineage import stage_left
+    from myrmidon.engines.mimic import qm_cost as pricing
     from myrmidon.engines.mimic.cpmd_values import keyword_value
-    from myrmidon.execution import qm_pace as pricing
 
     booked: list[int] = []
     priced = pricing.qm_walltime
 
-    def booking(**kw):
-        booked.append(kw["steps"])
-        return priced(**kw)
+    def booking(steps, *args):
+        booked.append(steps)
+        return priced(steps, *args)
 
     killed = (Path(__file__).parents[1] / "fixtures" / "cpmd" / "mimic_heating_berendsen.out"
               ).read_text()

@@ -47,7 +47,7 @@ def covalent_region():
 
 
 def test_covalent_core_cap_and_leftover_charge(covalent_region):
-    from myrmidon.engines.mimic.pseudopotentials import pseudopotential_species
+    from myrmidon.engines.mimic.pp_library import pseudopotential_species
 
     request, graph = covalent_region
     state = validate_boundary(request, graph, POTENTIALS)

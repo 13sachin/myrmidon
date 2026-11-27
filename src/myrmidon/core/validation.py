@@ -80,7 +80,8 @@ class Theirs(Finding):
 class Check(BaseModel):
     """One finding a check can raise, as knowledge a reviewer audits: its id, where it was
     learned (a fixture of what an engine did, or the manual that says so), the fixture's
-    SHA-256 when its first source is one, and whether the call stops on it."""
+    SHA-256 when its first source is one, whether the call stops on it, and whether a
+    researcher's decision may accept it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -88,6 +89,9 @@ class Check(BaseModel):
     sources: tuple[str, ...]
     sha256: str = ""
     stops: bool = False
+    #: a researcher's decision targeting this id accepts the finding for the evidence its
+    #: keys state (``mandate.decisions``), as no caller's acknowledgement can
+    decided: bool = False
 
     def finding(self, message: str, *, means: str = "", suggestion: str = "",
                 assumption: str = "") -> Finding:

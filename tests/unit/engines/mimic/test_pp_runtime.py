@@ -4,12 +4,12 @@ from pathlib import Path
 import pytest
 
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+from myrmidon.engines.mimic.partition_record import pp_facts
 from myrmidon.engines.mimic.pp_runtime import (
     check_dependencies,
     launch_lookup,
     prepared_potentials,
 )
-from myrmidon.engines.mimic.pseudopotentials import pp_facts
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 
@@ -174,7 +174,7 @@ def test_unread_dependency_record_retains_its_sidecar_source(ws_ctx, prepared, t
 
 
 def test_missing_species_findings_use_exact_unread_evidence_only(ws_ctx, prepared):
-    from myrmidon.engines.mimic.pseudopotentials import missing_pp_findings
+    from myrmidon.engines.mimic.partition_validation import missing_pp_findings
 
     inp, library, record = prepared
     missing, invalid = [row["name"] for row in record["pseudopotentials"][:2]]
