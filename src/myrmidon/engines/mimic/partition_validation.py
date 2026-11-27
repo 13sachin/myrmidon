@@ -9,6 +9,12 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.mimic.qm_region import rejected_commands, unknown_commands
 from myrmidon.engines.process import Completed
 from myrmidon.engines.qm import PartitionRequest
+from myrmidon.engines.registry import (
+    RESIDUE_NUMBERS,
+    SystemView,
+    renumbered_message,
+    residue_number_selections,
+)
 from myrmidon.text import tail
 
 
@@ -26,6 +32,22 @@ def command_findings(params: PartitionRequest) -> list[Finding]:
         suggestion="'delete SEL' removes atoms; each command is one verb and one selection",
     )]
 
+
+
+def renumbered_findings(params: PartitionRequest, view: SystemView) -> list[Finding]:
+    """Refuse a raw command that names residues by number when the view prepqm reads numbered
+    them anew: prepqm would select the view's residue of that number, not the deposit's. The
+    commands the harness wrote from resolved atoms name ids, which the view never changes."""
+    if RESIDUE_NUMBERS not in view.changed:
+        return []
+    raw = residue_number_selections(params.selections)
+    if not raw:
+        return []
+    return [Precondition(
+        id="QM_SELECTION_RESIDUE_RENUMBERED",
+        message=renumbered_message(params.topology, raw),
+        suggestion="components with deposit labels ({of: protein, residues: ['A:SER195']}), "
+        "or selections by 'id'", needs=["components", "selections"])]
 
 def mimicpy_error(stdout: str, stderr: str, otherwise: str) -> str:
     """What a MiMiCPy command that stopped names as the cause: the Python error it raised,

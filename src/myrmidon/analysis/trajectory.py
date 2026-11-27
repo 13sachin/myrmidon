@@ -11,7 +11,6 @@ box split it, and that is said."""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Literal
 
@@ -142,27 +141,22 @@ def _hydrogens(group) -> int:
         return int(sum(1 for n in group.names if str(n).lstrip("0123456789").startswith("H")))
 
 
-#: an MDAnalysis selection keyword that names residues by the topology's residue column
-_RESIDUE_NUMBER_WORDS = re.compile(r"\b(resid|resnum)\b")
-
-
 def residue_numbers_refused(topology: Path, selections: list[str]) -> str:
     """Why ``selections`` cannot be read against ``topology``: an engine's view of the system
     numbered its residues anew (``engines/registry.py::view_changes``), so a residue number
-    in a selection names the view's residue, not the deposit's; one number of the deposit can
-    name two residues (``184`` and ``184A``, or two chains), so it is never translated. ""
-    where the selections read as written."""
-    from myrmidon.engines.registry import RESIDUE_NUMBERS, view_changes
+    in a selection names the view's residue, not the deposit's. "" where the selections read
+    as written."""
+    from myrmidon.engines.registry import (
+        RESIDUE_NUMBERS,
+        renumbered_message,
+        residue_number_selections,
+        view_changes,
+    )
 
     if RESIDUE_NUMBERS not in view_changes(topology):
         return ""
-    raw = [s for s in selections if s and _RESIDUE_NUMBER_WORDS.search(s)]
-    if not raw:
-        return ""
-    return (f"{topology.name} numbers the system's residues anew for its engine, so the residue "
-            f"numbers in {', '.join(repr(s) for s in raw)} are not the deposit's: name the "
-            "residue by its deposit label (A:SER195), a subsystem or a pair, which the "
-            "manifest resolves to the same atoms on every engine")
+    raw = residue_number_selections(selections)
+    return renumbered_message(topology.name, raw) if raw else ""
 
 
 def _selection_error(selection: str, exc: Exception) -> str:

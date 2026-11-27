@@ -104,3 +104,27 @@ def test_unread_boundary_graph_refuses_even_in_judged_mode(ws_ctx, monkeypatch):
     assert caught.value.findings[1].details == {
         "file": "top", "section": "bonds", "count": 1, "first_row": "2 5 99",
         "reason": "unsupported connectivity function"}
+
+
+def test_raw_residue_numbers_are_refused_on_a_renumbered_view(ws_ctx, engine, monkeypatch):
+    """A raw residue number on a view numbered anew stops before prepqm reads it."""
+    from dataclasses import replace
+    from pathlib import Path
+
+    import pytest
+
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.mimic import partition
+    from myrmidon.engines.mimic.view import MimicView
+    from myrmidon.engines.qm import PartitionRequest
+
+    monkeypatch.setattr(partition, "system_view", lambda ctx, files: MimicView(
+        Path(files["topology"]), Path(files["topology"]), Path("view.json"),
+        changed=("resnr",)))
+    (ws_ctx.workspace.root / "topol.top").write_text("topology input")
+    (ws_ctx.workspace.root / "conf.gro").write_text("structure input")
+    with pytest.raises(Refused) as caught:
+        partition.partition_qm(replace(ws_ctx, process=engine), PartitionRequest(
+            "topol.top", "conf.gro", .4, selections=["add resid is 195"]))
+    assert ([f.id for f in caught.value.findings], engine.argv("mimicpy", "prepqm")) == (
+        ["QM_SELECTION_RESIDUE_RENUMBERED"], [])

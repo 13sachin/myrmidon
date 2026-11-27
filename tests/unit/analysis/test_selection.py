@@ -114,6 +114,30 @@ def test_inline_sidechain_uses_the_deposited_insertion_code():
     assert resolve(_sidechain_system(), spec).atoms() == [4, 5, 6]
 
 
+def _insertion_coded_system():
+    """Trypsin's ALA 183, GLY 184A and TYR 184 in atom order (tests/fixtures/mimic_topology),
+    two atoms each, numbered 1 to 3 by the structure."""
+    rows = [("ALA", 1, "N"), ("ALA", 1, "CA"), ("GLY", 2, "N"), ("GLY", 2, "CA"),
+            ("TYR", 3, "N"), ("TYR", 3, "CA")]
+    return Manifest(n_atoms=len(rows), templates={"P": [
+        TemplateAtom(name=n, resname=rn, resnr=nr, charge=0) for rn, nr, n in rows]},
+        components=[Component(id="P#1", molecule="P", kind="protein", index=1, start=1,
+            atoms_per_copy=len(rows), residues=[
+                ResidueLabel(offset=0, resname="ALA", number=1, label="A:ALA183"),
+                ResidueLabel(offset=2, resname="GLY", number=2, label="A:GLY184A"),
+                ResidueLabel(offset=4, resname="TYR", number=3, label="A:TYR184")])],
+        groups={"protein": ["P#1"]},
+        correspondence={"deposit": Correspondence(status="verified")}).sealed()
+
+
+@pytest.mark.parametrize("residue, atoms", [
+    ("A:184A", [3, 4]), ("A:GLY184A", [3, 4]), ("A:184", [5, 6]), ("A:TYR184", [5, 6]),
+], ids=["insertion_code", "insertion_code_named", "plain_number", "plain_number_named"])
+def test_a_deposit_label_selects_its_own_residue_beside_an_insertion_code(residue, atoms):
+    spec = SelectionDefinition.model_validate({"of": "protein", "residues": [residue]})
+    assert resolve(_insertion_coded_system(), spec).atoms() == atoms
+
+
 def test_proline_sidechain_carries_its_ring_finding():
     spec = SelectionDefinition.model_validate({"of": "protein", "atoms": "sidechain"})
     assert [f.id for f in resolve(_sidechain_system("PRO"), spec).findings] == [

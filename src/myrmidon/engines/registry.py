@@ -10,6 +10,7 @@ this layer names it.
 from __future__ import annotations
 
 import importlib
+import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cache
@@ -217,6 +218,28 @@ def view_changes(topology: Path) -> tuple[str, ...]:
         return ()
     return tuple(held.get("changed") or ())
 
+
+
+#: a selection word that names residues by a topology's residue column: MDAnalysis's
+#: ``resid`` and ``resnum``, MiMiCPy's ``resid``
+_RESIDUE_NUMBER_WORDS = re.compile(r"\b(resid|resnum)\b", re.IGNORECASE)
+
+
+def residue_number_selections(selections: list[str]) -> list[str]:
+    """The selections that name residues by number: on a view whose residue column was
+    numbered anew (``RESIDUE_NUMBERS`` among its changes) each names the view's residue, not
+    the deposit's, and one deposit number can name two residues (``184`` and ``184A``, or two
+    chains), so none is ever translated."""
+    return [s for s in selections if s and _RESIDUE_NUMBER_WORDS.search(s)]
+
+
+def renumbered_message(topology: str, raw: list[str]) -> str:
+    """Why residue-number selections cannot be read against a renumbered view, and what
+    names the same atoms on every engine."""
+    return (f"{topology} numbers the system's residues anew for its engine, so the residue "
+            f"numbers in {', '.join(repr(s) for s in raw)} are not the deposit's: name the "
+            "residue by its deposit label (A:SER195), a subsystem or a pair, which the "
+            "manifest resolves to the same atoms on every engine, or the atoms by id")
 
 @dataclass(frozen=True)
 class EngineAdapter:

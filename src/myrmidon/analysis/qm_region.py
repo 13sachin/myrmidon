@@ -35,7 +35,9 @@ class QMRegionParams(BaseModel):
     selections: list[str] = Field(default_factory=list, description=(
         "expert MiMiCPy commands: 'add SEL', 'add-bound SEL', 'delete SEL', 'clear'. "
         "SEL uses 'KEYWORD is VALUE' (resname, resid, name, id) joined by and/or. "
-        "resid is the engine's sequential number, not the deposited residue label"))
+        "resid reads the topology's residue column and is refused where the system's "
+        "residue numbers are not plain integers (insertion codes): name residues by deposit "
+        "label in components"))
     padding_nm: float = Field(gt=0, description=(
         "vacuum between the QM atoms and the QM cell wall, per side (nm); prepqm's default of 0 "
         "crashes CPMD; 0.3-0.5 nm is typical for an isolated-molecule Poisson solver"))

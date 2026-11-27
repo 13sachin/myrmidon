@@ -19,7 +19,11 @@ from myrmidon.engines.mimic.partition_record import (
     record_partition,
 )
 from myrmidon.engines.mimic.partition_record import open_chemistry as open_chemistry
-from myrmidon.engines.mimic.partition_validation import command_findings, output_refusal
+from myrmidon.engines.mimic.partition_validation import (
+    command_findings,
+    output_refusal,
+    renumbered_findings,
+)
 from myrmidon.engines.mimic.pseudopotentials import missing_pp_findings, pp_requirements
 from myrmidon.engines.mimic.qm_region import mimicpy_bin, parse_pp_info, prepqm_argv
 from myrmidon.engines.mimic.system import qm_pseudopotentials
@@ -65,6 +69,9 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
             summary="the QM region could not be partitioned: Myrmidon could not give prepqm "
             "the system's topology in the form it reads",
             selections=params.selections)
+    renumbered = renumbered_findings(params, view)
+    if renumbered:  # a silent wrong residue in any check mode: always a stop
+        raise Refused(renumbered)
     params, boundary = _boundary_request(ctx, params, view, coords)
     argv = prepqm_argv(
         mimicpy_bin(ctx), view, coords, stage, params.qm_group, params.padding_nm, data_dir,
