@@ -443,7 +443,10 @@ def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = N
 def _take_qm(out: Methods, qm: QM, known: dict[str, MethodSpec]) -> None:
     """The QM part's values in three layers: the base numerics, the preset ``qm.method``
     over them, the mandate's own choices over both; a per-element map merges by element."""
-    layers = [m for m in known.values() if m.kind == "qm" and m.base][:1]
+    layers = [m for m in known.values() if m.kind == "qm" and m.base]
+    if len(layers) > 1:
+        out.missing.append("several base QM methods: " + ", ".join(m.id for m in layers))
+        return
     if qm.method:
         preset = known.get(qm.method)
         if preset is None or preset.kind != "qm" or preset.base:
@@ -457,7 +460,7 @@ def _take_qm(out: Methods, qm: QM, known: dict[str, MethodSpec]) -> None:
         origin = f"mandate:hamiltonian.qm.{field}"
         if isinstance(stated, dict) and under and isinstance(under[0], dict):
             values[field] = ({**under[0], **stated}, f"{origin} over {under[1]}")
-        elif stated != {}:
+        else:
             values[field] = (stated, origin)
     if layers:
         out.specs["qm"], out.layers["qm"] = layers[-1], layers

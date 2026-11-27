@@ -303,3 +303,15 @@ def test_a_qm_part_named_by_its_preset_is_hashed_as_it_was_approved(schema):
         "system": {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70}}}})
     assert mandate.body()["system"]["hamiltonian"]["qm"] == {"method": "blyp_mt",
                                                              "cutoff_ry": 70.0}
+
+
+
+@pytest.mark.parametrize("lmax", [{"C": "p"}, {"C": "X"}])
+def test_an_lmax_cpmd_reads_as_no_channel_is_refused(lmax):
+    """CPMD reads the channel letter case-sensitively: a lowercase one is no channel."""
+    from pydantic import ValidationError
+
+    from myrmidon.core.mandate import QM
+
+    with pytest.raises(ValidationError):
+        QM(method="blyp_mt", pseudopotential_lmax=lmax)

@@ -193,7 +193,7 @@ def _left(ctx, stage, role="structure"):
 def test_a_coupled_stage_compiles_on_the_coordinates_its_region_was_selected_on(ws_ctx):
     """After a classical run the region has to be selected again: naming the run's structure is
     no way round that, the render reads the new selection, and other atoms are not approved."""
-    from tests.conftest import coupled_study
+    from tests.conftest import coupled_study, prepqm_answers
 
     from myrmidon.engines.inputs import system_file
 
@@ -218,6 +218,7 @@ def test_a_coupled_stage_compiles_on_the_coordinates_its_region_was_selected_on(
     assert run.ok, run.summary
     _select_on(ws_ctx, left,
                selections=["add resname is ACT", "add resid is 2"])
+    prepqm_answers(ws_ctx.process, "act_and_water_table")  # the stage's own call has a table
     other = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert other.error.code == "QM_SELECTION_NOT_APPROVED"
 
@@ -552,7 +553,7 @@ def test_an_automatically_partitioned_stage_can_run_under_its_approved_system(ws
     REGISTRY.call("mandate_write", ws_ctx, call)
     held = mandates.read_mandate(ws_ctx.workspace)
     mandates.record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
-    prepqm_answers(ws_ctx.process, "ids")
+    prepqm_answers(ws_ctx.process, "ids_table")
     REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "first"})
     assert submitted.ok, submitted.model_dump()

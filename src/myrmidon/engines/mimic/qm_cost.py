@@ -13,7 +13,7 @@ from myrmidon.config import ComputeDefaults
 from myrmidon.core.mandate import Mandate, Stage
 from myrmidon.core.manifest import Manifest
 from myrmidon.core.tool import ToolContext
-from myrmidon.engines.qm import PricedSteps
+from myrmidon.engines.qm import PricedSteps, QMEvidence
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.pace import Pace, pace_for
 from myrmidon.knowledge.catalog import load
@@ -160,6 +160,20 @@ def pricer(ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
     paces = ([*study_paces(ctx.workspace)[0], *read_paces(ctx.config.studies_root)]
              if study and ctx else [])
     return MimicPricer(out, paces)
+
+
+class MimicQM:
+    """The QM method capability: its potentials' evidence and its stages' pricer."""
+
+    def evidence(self, ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
+                 ) -> QMEvidence:
+        from myrmidon.engines.mimic.pseudopotentials import evidence
+
+        return evidence(ctx, mandate, manifest)
+
+    def pricer(self, ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
+               ) -> MimicPricer:
+        return pricer(ctx, mandate, manifest)
 
 
 def input_region(sections: dict, valence: int | None, source: str) -> Reading[Region]:

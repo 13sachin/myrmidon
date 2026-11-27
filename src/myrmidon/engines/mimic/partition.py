@@ -26,10 +26,12 @@ from myrmidon.engines.mimic.partition_validation import (
     pp_requirements,
     renumbered_findings,
 )
+from myrmidon.engines.mimic.pp_library import SpeciesCounts
 from myrmidon.engines.mimic.qm_region import mimicpy_bin, parse_pp_info, prepqm_argv
 from myrmidon.engines.mimic.system import qm_pseudopotentials
 from myrmidon.engines.mimic.view import MimicView, system_view
 from myrmidon.engines.qm import PartitionRequest
+from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, ViewFailed, adapter
 
 tool = PARTITION_TOOL
@@ -112,6 +114,23 @@ def _boundary_request(ctx: ToolContext, params: PartitionRequest, view: MimicVie
     return replace(params, selections=commands), state
 
 
+def _unchosen(ctx: ToolContext, params: PartitionRequest, pp: Reading[SpeciesCounts]
+              ) -> list[Precondition]:
+    """A species prepqm wrote that the call's table names nowhere: prepqm's own default
+    (``{El}_MT_BLYP.psp``, LMAX S) for an element the table lacks."""
+    if not params.pp_info:
+        return []
+    named = {v for k, v in parse_pp_info(resolve_in_ws(ctx, params.pp_info)).items()
+             if k.endswith((".pp_name", ".pp_bound_name"))}
+    return [Precondition(
+        id="QM_PP_SPECIES_UNCHOSEN", needs=["hamiltonian.qm"],
+        message=f"prepqm wrote {row['name']}, which the potential table names nowhere: its "
+                "default for an element the choices lack",
+        suggestion="state the element's file and LMAX in hamiltonian.qm and prepare again",
+        details={"species": row["name"]}) for row in pp.value["species"]
+        if row["name"] not in named]
+
+
 def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list[str],
                           inp: Path, record: PartitionRecord) -> Observation:
     """Report retained partition evidence, refusing unread PP metadata before acceptance."""
@@ -119,7 +138,7 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
     pp, artifacts = record.potentials, record.artifacts
     declared_charge, rounded_from = record.declared_charge, record.rounded_from
     guessed, resolved_commands = record.guessed, record.resolved_commands
-    uncovered = [*missing_pp_findings(pp), *pp_requirements(pp)]
+    uncovered = [*missing_pp_findings(pp), *pp_requirements(pp), *_unchosen(ctx, params, pp)]
     uncovered.extend(f for f in findings if isinstance(f, Precondition))
     geometry = qm_geometry(sections, source=ctx.workspace.relpath(inp))
     geom = geometry.value or {}

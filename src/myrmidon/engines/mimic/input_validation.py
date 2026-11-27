@@ -238,13 +238,13 @@ def _restart_findings(ctx: ToolContext, sections: dict[str, list[str]],
 
 
 def _lread(line: str) -> str | None:
-    """A species' LMAX as CPMD's ``lread`` reads it: the one letter right after ``LMAX``'s
-    ``=`` (``LMAX = P`` reads a space), else a leading integer; None when CPMD knows none."""
-    upper = line.upper()
-    if "LMAX" in upper:
-        at = upper.find("=", upper.find("LMAX"))
-        letter = upper[at + 1:at + 2] if at >= 0 else ""
-        return letter if letter and lval(letter) is not None else None
+    """A species' LMAX as CPMD's ``lread`` reads it, case and all: the one character right
+    after ``LMAX``'s ``=`` (``LMAX = P`` reads a space), else a leading integer; None when
+    CPMD reads no channel from it."""
+    if "LMAX" in line:
+        at = line.find("=", line.find("LMAX"))
+        letter = line[at + 1:at + 2] if at >= 0 else ""
+        return letter if lval(letter) is not None else None
     first = line.split()[:1]
     return (L_LETTERS[int(first[0])] if first and first[0].isdigit()
             and int(first[0]) < len(L_LETTERS) else None)
@@ -252,8 +252,9 @@ def _lread(line: str) -> str | None:
 
 def deck_findings(sections: dict[str, list[str]], run_dir: Path | None, library: Path | None,
                   accepted: Accepted) -> list[Finding]:
-    """Each &ATOMS species of a deck checked as a plan's row is: its LMAX against the file's
-    columns and, under the XC driver, its XC against the deck's own FUNCTIONAL."""
+    """Each &ATOMS species of a deck checked as a plan's row is: an LMAX CPMD reads a channel
+    from, within the file's columns, and, under the XC driver, its XC against the deck's own
+    FUNCTIONAL."""
     from myrmidon.engines.mimic.cpmd_deck import atoms_species
     from myrmidon.engines.mimic.cpmd_values import has_keyword, keyword_value
 
@@ -269,4 +270,4 @@ def deck_findings(sections: dict[str, list[str]], run_dir: Path | None, library:
         if record is not None:
             check_row(plan, str(record["atomic_number"]), tokens[0], record, _lread(below),
                       " ".join(functional.split()) if functional and driver else None, accepted)
-    return [f for f in plan.refusals if f.id != "QM_PP_LMAX_REQUIRED"]
+    return plan.refusals

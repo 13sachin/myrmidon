@@ -194,10 +194,10 @@ class QM(_Strict):
         if not self.method and not self.functional:
             raise ValueError("hamiltonian.qm needs a functional or a method preset")
         for name in ("pseudopotential_lmax", "pseudopotential_loc"):
-            bad = {el: v for el, v in getattr(self, name).items()
-                   if v.strip().upper() not in _CHANNELS}
+            bad = {el: v for el, v in getattr(self, name).items() if v not in _CHANNELS}
             if bad:
-                raise ValueError(f"{name}: {bad} is no channel letter (S, P, D, F, G, H)")
+                raise ValueError(f"{name}: {bad} is no channel letter; CPMD reads only S, P, "
+                                 "D, F, G or H, in capitals")
         return self
 
 

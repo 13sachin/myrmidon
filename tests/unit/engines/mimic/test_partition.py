@@ -128,3 +128,28 @@ def test_raw_residue_numbers_are_refused_on_a_renumbered_view(ws_ctx, engine, mo
             "topol.top", "conf.gro", .4, selections=["add resid is 195"]))
     assert ([f.id for f in caught.value.findings], engine.argv("mimicpy", "prepqm")) == (
         ["QM_SELECTION_RESIDUE_RENUMBERED"], [])
+
+
+def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
+    """prepqm writes its own {El}_MT_BLYP.psp at LMAX S for an element its table lacks: the
+    recorded output without a table, given the preset's table, names files the table does not."""
+    from tests.conftest import _study_before_selecting, prepqm_answers
+
+    from myrmidon.analysis.tools_qm_region import QMRegionParams
+    from myrmidon.core.mandate import Mandate
+    from myrmidon.engines.mimic.partition import partition_qm
+    from myrmidon.engines.mimic.pseudopotentials import pp_table, qm_values
+    from myrmidon.engines.qm import QMSelection
+
+    _study_before_selecting(ws_ctx, [])
+    table = ws_ctx.workspace.root / "pp_info.dat"
+    table.write_text(pp_table(qm_values(Mandate.model_validate({
+        "question": "q", "system": {"hamiltonian": {"qm": {"method": "blyp_mt"}}}}))))
+    prepqm_answers(ws_ctx.process, "act")
+    result = partition_qm(ws_ctx, QMRegionParams(
+        topology="01_input/acetone_equilibrated.top", coords="01_input/acetone_equilibrated.gro",
+        selections=["add resname is ACT"], padding_nm=0.4,
+        pp_info=ws_ctx.workspace.relpath(table)).request(QMSelection()))
+    assert sorted(f.details["species"] for f in result.findings
+                  if f.id == "QM_PP_SPECIES_UNCHOSEN") == [
+        "C_MT_BLYP.psp", "H_MT_BLYP.psp", "O_MT_BLYP.psp"]

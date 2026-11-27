@@ -162,7 +162,7 @@ def test_reused_partition_unread_potential_refuses_render_with_files_retained(
     monkeypatch.setenv("PP_LIBRARY_PATH", str(library))
     coupled_study(ws_ctx, [{"name": "prod", "kind": "dynamics", "regime": "qmmm",
                            "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
-    (library / "C_MT_BLYP.psp").write_text("unsupported header")
+    (library / "C_MT_BLYP").write_text("unsupported header")
     result = inputset_apply(ws_ctx, InputSetApplyParams(stage="prod", output="render/prod.inp"))
     assert not result.ok
     assert result.error.code == "QM_PSEUDOPOTENTIAL_UNREAD"

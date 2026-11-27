@@ -424,7 +424,7 @@ def test_a_protocols_stages_are_built_on_the_system_and_priced_for_its_length(
     """Given the built system, each prepared stage is rendered and built by the engine's
     preprocessor in a throwaway study — the study's ledger records none of it — and a run
     is priced for the length the study sets."""
-    prepqm_answers(ws_ctx.process, "ids")  # the region each coupled stage partitions
+    prepqm_answers(ws_ctx.process, "ids_table")  # the region each coupled stage partitions
     before = len(list(ws_ctx.workspace.ledger.events()))
     obs = REGISTRY.call("protocol_preview", ws_ctx, {
         "protocol": "mimic_qmmm_solvated_solute", **solvated,

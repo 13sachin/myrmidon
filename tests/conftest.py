@@ -515,7 +515,7 @@ def coupled_study(ws_ctx, stages, project: Path | None = None, **extra):
     for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
         (stage / name).write_text((ACETONE / name).read_text())
     shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
-    prepqm_answers(ws_ctx.process, "act")
+    prepqm_answers(ws_ctx.process, "act_table")
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
     rel = ws.relpath
     if project is not None:  # named as the researcher names them, from the project
@@ -771,7 +771,10 @@ def _select_on(ctx, coords, selection="add resname is ACT", **over):
     from tests.conftest import prepqm_answers
 
     selections = over.get("selections") or [selection]
-    prepqm_answers(ctx.process, RECORDED.get(tuple(selections), "ids"))
+    case = RECORDED.get(tuple(selections), "ids")
+    # prepqm given a table writes its files; without one, its own defaults
+    table = over.get("pp_info") and (MIMICPY_FIXTURES / f"prepqm_sel_{case}_table.inp").is_file()
+    prepqm_answers(ctx.process, f"{case}_table" if table else case)
     selected = REGISTRY.call("qm_region", ctx, {
         "topology": "01_input/acetone_equilibrated.top", "coords": coords,
         "selections": [selection], "padding_nm": 0.4, **over})

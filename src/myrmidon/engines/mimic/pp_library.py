@@ -23,7 +23,6 @@ L_LETTERS = "SPDFGH"
 class Potential(TypedDict):
     format: Literal["numeric", "goedecker"]
     channels: list[str]  # numeric: one letter per column, S first
-    mesh: int | None  # numeric: the rows it states
     lmax: str | None  # goedecker: the LMAX its header makes CPMD run
 
 
@@ -65,8 +64,9 @@ class SpeciesCounts(TypedDict):
 
 
 def lval(letter: str) -> int | None:
-    """CPMD's angular momentum of an LMAX/LOC letter; None for a letter CPMD does not know."""
-    index = L_LETTERS.find(letter.strip().upper()[:1]) if letter.strip() else -1
+    """CPMD's angular momentum of an LMAX/LOC letter, compared as ``lval`` compares it, case
+    and all; None for a letter CPMD does not know."""
+    index = L_LETTERS.find(letter) if len(letter) == 1 else -1
     return index if index >= 0 else None
 
 
@@ -79,15 +79,14 @@ def _potential(rows: list[str]) -> Potential:
         header = int(lines[1].split()[0])
         if not 0 <= header < len(L_LETTERS):
             raise ValueError(f"Goedecker LMAX header {header}")
-        return {"format": "goedecker", "channels": [], "mesh": None, "lmax": L_LETTERS[header]}
+        return {"format": "goedecker", "channels": [], "lmax": L_LETTERS[header]}
     at = 1 if "LOGSCALE" in first or ("ECHELLE" in first and "LOG" in first) else 0
     mesh = int(lines[at].split()[0])
     table = lines[at + 1:at + 1 + mesh]
     widths = {len([float(x.replace("D", "E")) for x in row.upper().split()]) for row in table}
     if len(table) < mesh or len(widths) != 1 or min(widths) < 2:
         raise ValueError(f"mesh states {mesh} rows; {len(table)} rows of {sorted(widths)} columns")
-    return {"format": "numeric", "channels": list(L_LETTERS[:widths.pop() - 1]), "mesh": mesh,
-            "lmax": None}
+    return {"format": "numeric", "channels": list(L_LETTERS[:widths.pop() - 1]), "lmax": None}
 
 
 def read_potential(path: Path) -> Reading[PPRecord | None]:

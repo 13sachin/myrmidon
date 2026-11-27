@@ -294,7 +294,7 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
     assert {"first.qm_region.charge", "second.qm_region.charge"} <= {
         lock for p in held.decisions.proposed for lock in p.locks}
     mandates.record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
-    prepqm_answers(ws_ctx.process, "ids")
+    prepqm_answers(ws_ctx.process, "ids_table")
     for name in ("first", "second"):
         prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": name})
         assert prepared.ok, prepared.summary
@@ -441,7 +441,7 @@ def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
     call, _ = _study_before_selecting(ws_ctx, [
         _qmmm("first", qm_region={"components": ["solute"]})])
     REGISTRY.call("mandate_write", ws_ctx, call)
-    prepqm_answers(ws_ctx.process, "ids")
+    prepqm_answers(ws_ctx.process, "ids_table")
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     partition = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region")
     table = next(i for i in partition.inputs if i.path.endswith("pp_info.dat"))
