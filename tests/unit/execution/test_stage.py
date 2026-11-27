@@ -488,6 +488,7 @@ def test_a_coupled_mandate_checks_the_system_box(shape, code):
 
 def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
     from myrmidon.execution import pace as pricing
+    from myrmidon.execution import qm_pace as qm_pricing
     from myrmidon.knowledge.catalog import Catalog
 
     mandate = Mandate.model_validate({"question": "q", "system": QMMM,
@@ -505,7 +506,7 @@ def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
                            "planewave_prefactor": 0.01, "fft_weight": 1.0,
                            "orthogonalisation_weight": 1.0, "cores": 0.0}})
 
-    monkeypatch.setattr(pricing, "load", cost_model)
+    monkeypatch.setattr(qm_pricing, "load", cost_model)
     region = QMScience("GGA_XC_BLYP", 24, 6000.0, 70.0)
     priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
                          methods=methods_for(mandate, MethodStore.builtin()), atoms=None,

@@ -118,7 +118,8 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     here on the same functional, electrons, cell and cutoff, else at the machine's reference
     step scaled to them."""
     from myrmidon.engines.mimic.cpmd_values import keyword_value
-    from myrmidon.execution.pace import booked_minutes, qm_walltime, read_paces, study_paces
+    from myrmidon.execution.pace import booked_minutes, read_paces, study_paces
+    from myrmidon.execution.qm_pace import qm_walltime
     from myrmidon.knowledge.catalog import load
 
     if "cpmd_input" not in inputs:

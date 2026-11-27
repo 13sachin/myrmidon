@@ -481,11 +481,11 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
     card, species = _method_card(ctx, mandate, methods)
     findings = []
     if species is not None:
-        from myrmidon.orchestration.qm_species import collected_stages, cutoff_coverage
+        from myrmidon.orchestration.qm_species import cutoff_coverage, scan_runs
 
         precheck(ctx, list(species.plan.refusals))
         findings.extend(species.plan.findings)
-        findings.extend(cutoff_coverage(mandate, species.plan, collected_stages(ctx, mandate)))
+        findings.extend(cutoff_coverage(mandate, species.plan, scan_runs(ctx, mandate)))
         fit = species.fit()
         if fit.verdict == "unknown":
             findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN",

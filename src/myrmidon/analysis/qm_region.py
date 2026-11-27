@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from pathlib import Path
+
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.mandate import Decision, Mandate, QMBoundary, Stage, read_mandate
@@ -180,7 +183,8 @@ def open_chemistry(ws: Workspace, stages: list[Stage], decisions: list[Decision]
             if engine else RegionQuestions())
 
 
-def atoms_extent_bohr(structure, ordinals) -> tuple[float, float, float] | None:
+def atoms_extent_bohr(structure: Path, ordinals: Iterable[int]
+                      ) -> tuple[float, float, float] | None:
     """The extent along x, y and z, in bohr, of these 1-based atoms of a coordinate file
     (MDAnalysis reads it); None when it cannot be read or holds none of them."""
     import MDAnalysis as mda

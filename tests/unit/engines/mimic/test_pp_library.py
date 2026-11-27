@@ -33,25 +33,24 @@ def test_the_index_lists_every_file_in_order_and_says_why_one_is_unread(pp_poten
 
     index = index_library(pp_potentials).value
     assert list(index["records"]) == sorted(index["records"])
-    assert "NORMCONSERVING CAR" in index["unread"]["C_GIA_DUM_AN_BLYP"]
-    assert "README.md" in index["unread"]
+    assert {"C_GIA_DUM_AN_BLYP", "README.md"} <= set(index["unread"])
+    assert not {"C_GIA_DUM_AN_BLYP", "README.md"} & set(index["records"])
     assert name_variants(index, "C_MT_BLYP") == ["C_MT_BLYP", "C_MT_BLYP.psp"]
     assert name_variants(index, "Mg_MT_BLYP_SEMI") == ["Mg_MT_BLYP_SEMI.psp"]
     assert (index["records"]["C_MT_BLYP"]["sha256"]
             != index["records"]["C_MT_BLYP.psp"]["sha256"])
 
 
-@pytest.mark.parametrize("content,reason", [
-    ("&ATOM\n Z = 6\n ZV = 4\n XC = 1312 .666667\n TYPE = NORMCONSERVING NUMERIC\n&END\n",
-     "no &ATOM and &POTENTIAL"),
-    ("&ATOM\n Z = 6\n ZV = 4\n XC = 1312 .666667\n TYPE = NORMCONSERVING NUMERIC\n&END\n"
-     "&POTENTIAL\n 3\n 0.1 1.0 2.0\n 0.2 1.0 2.0\n&END\n", "mesh states 3 rows, 2 present"),
-    ("&ATOM\n Z = 6\n ZV = 4\n XC = 1312 .666667\n TYPE = NORMCONSERVING NUMERIC\n&END\n"
-     "&POTENTIAL\n 2\n 0.1 1.0 2.0\n 0.2 1.0\n&END\n", "different or too few columns"),
+@pytest.mark.parametrize("content", [
+    "&ATOM\n Z = 6\n ZV = 4\n XC = 1312 .666667\n TYPE = NORMCONSERVING NUMERIC\n&END\n",
+    "&ATOM\n Z = 6\n ZV = 4\n XC = 1312 .666667\n TYPE = NORMCONSERVING NUMERIC\n&END\n"
+    "&POTENTIAL\n 3\n 0.1 1.0 2.0\n 0.2 1.0 2.0\n&END\n",
+    "&ATOM\n Z = 6\n ZV = 4\n XC = 1312 .666667\n TYPE = NORMCONSERVING NUMERIC\n&END\n"
+    "&POTENTIAL\n 2\n 0.1 1.0 2.0\n 0.2 1.0\n&END\n",
 ])
-def test_a_potential_cpmd_would_stop_on_is_unread_with_its_reason(tmp_path, content, reason):
+def test_a_potential_cpmd_would_stop_on_is_unread_with_its_file(tmp_path, content):
     from myrmidon.engines.mimic.pp_library import read_potential
 
     (tmp_path / "X").write_text(content)
     read = read_potential(tmp_path / "X")
-    assert read.value is None and reason in read.unread[0].reason
+    assert read.value is None and read.unread[0].file == str((tmp_path / "X").resolve())

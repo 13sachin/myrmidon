@@ -32,8 +32,17 @@ class _Plan:
         self.rows: list[SpeciesRow] = []
         self.refusals: list[Finding] = []
         self.findings: list[Finding] = []
+        #: whether the element in hand is one a region holds; a choice no region uses is
+        #: said, never refused
+        self.required = True
 
     def refuse(self, code: str, message: str, suggestion: str, **details) -> None:
+        if not self.required:
+            self.findings.append(Finding(
+                id="QM_PP_UNUSED_CHOICE_UNAVAILABLE",
+                message=message + "; no region holds this element, so nothing runs with it",
+                suggestion=suggestion, sources=[_SOURCE], details={**details, "code": code}))
+            return
         self.refusals.append(Precondition(id=code, message=message, suggestion=suggestion,
                                           needs=["hamiltonian.qm"], sources=[_SOURCE],
                                           details=details))
@@ -91,6 +100,13 @@ def _channels(plan: _Plan, row: SpeciesRow, record: PPRecord, lmax: str | None,
                         f"{len(potential['projectors'])} projector line(s); "
                         f"{potential['lines_unread']} further line(s) are not read",
                 sources=[_SOURCE], details={"file": row.name, "lmax": potential["lmax"]}))
+        if lmax is not None and lmax.upper() != potential["lmax"]:
+            plan.findings.append(Finding(
+                id="QM_PP_GOEDECKER_LMAX",
+                message=f"{row.name}: LMAX={lmax} is chosen for {row.element}; CPMD runs its "
+                        f"Goedecker header's LMAX {potential['lmax']} instead",
+                sources=[_SOURCE], details={"file": row.name, "chosen": lmax,
+                                            "runs": potential["lmax"]}))
         return SpeciesRow(**{**row.__dict__, "lmax": potential["lmax"], "loc": None})
     channels = potential["channels"]
     if lmax is None:
@@ -102,21 +118,27 @@ def _channels(plan: _Plan, row: SpeciesRow, record: PPRecord, lmax: str | None,
                     element=row.element, file=row.name, channels=channels,
                     info_lmax=record["info_lmax"])
         return None
-    for word, letter in (("LMAX", lmax), ("LOC", loc)):
-        if letter is not None and (lval(letter) or 0) >= len(channels):
-            plan.refuse("QM_PP_LMAX_EXCEEDS_CHANNELS",
-                        f"{word}={letter} for {row.element} needs more channels than "
-                        f"{row.name} offers ({','.join(channels)}); CPMD stops reading it "
-                        "after the job starts",
-                        f"choose an LMAX of at most {channels[-1]} or another file",
-                        element=row.element, file=row.name, channels=channels, chosen=letter)
-            return None
-    if loc is not None and (lval(loc) or 0) > (lval(lmax) or 0):
+    if (lval(lmax) or 0) >= len(channels):
         plan.refuse("QM_PP_LMAX_EXCEEDS_CHANNELS",
-                    f"LOC={loc} is above LMAX={lmax} for {row.element}",
-                    "choose a LOC at most the LMAX", element=row.element, file=row.name)
+                    f"LMAX={lmax} for {row.element} needs more channels than {row.name} "
+                    f"offers ({','.join(channels)}); CPMD stops reading it after the job starts",
+                    f"choose an LMAX of at most {channels[-1]} or another file",
+                    element=row.element, file=row.name, channels=channels, chosen=lmax)
         return None
-    return SpeciesRow(**{**row.__dict__, "lmax": lmax, "loc": loc})
+    return SpeciesRow(**{**row.__dict__, "lmax": lmax, "loc": _loc(plan, row, lmax, loc)})
+
+
+def _loc(plan: _Plan, row: SpeciesRow, lmax: str, loc: str | None) -> str | None:
+    """The LOC CPMD keeps: one above LMAX is dropped for LMAX + 1 (``ratom_utils.mod.F90``),
+    and said."""
+    if loc is None or (lval(loc) or 0) <= (lval(lmax) or 0):
+        return loc
+    plan.findings.append(Finding(
+        id="QM_PP_LOC_IGNORED",
+        message=f"LOC={loc} is above LMAX={lmax} for {row.element}; CPMD ignores it",
+        sources=["https://gitlab.com/mimic-project/cpmd/-/blob/72922c3/src/ratom_utils.mod.F90"],
+        details={"element": row.element, "file": row.name, "loc": loc, "lmax": lmax}))
+    return None
 
 
 def _species(plan: _Plan, element: str, role: Role, choices: QMChoices,
@@ -135,7 +157,14 @@ def _species(plan: _Plan, element: str, role: Role, choices: QMChoices,
         return
     row = SpeciesRow(element=element, role=role, name=name, source=source)
     if index is None:
-        plan.rows.append(row)
+        lmax = choices.lmax.get(element)
+        if lmax is None and role == "core":
+            plan.refuse("QM_PP_LMAX_REQUIRED", f"No LMAX is chosen for {element}",
+                        f"state hamiltonian.qm.pseudopotential_lmax.{element}",
+                        element=element, file=name)
+            return
+        plan.rows.append(SpeciesRow(**{**row.__dict__, "lmax": lmax,
+                                       "loc": choices.loc.get(element)}))
         return
     record = index["records"].get(name)
     if record is None:
@@ -162,14 +191,17 @@ def _species(plan: _Plan, element: str, role: Role, choices: QMChoices,
 
 
 def plan_species(choices: QMChoices, core: Mapping[str, int], caps: Mapping[str, int],
-                 index: PPIndex | None) -> SpeciesPlan:
-    """Each core and cap element's file, LMAX and LOC, in element order, with every refusal;
-    an unknown library (``index`` None) leaves files named but unread."""
+                 index: PPIndex | None, *, regions_known: bool = True) -> SpeciesPlan:
+    """Each core and cap element's file, LMAX and LOC, in the order given, with every
+    refusal. An element counted 0 is only chosen: when the regions are known it is resolved
+    but never refused. An unknown library (``index`` None) leaves files named but unread."""
     plan = _Plan(index["directory"] if index is not None else None)
     roles: tuple[tuple[Role, Mapping[str, int]], ...] = (("core", core), ("boundary", caps))
     for role, elements in roles:
-        for element in sorted(elements):
+        for element, count in elements.items():
+            plan.required = count > 0 or not regions_known
             _species(plan, element, role, choices, index)
+    plan.required = True
     refusals, findings = xc_check(tuple(plan.rows), choices)
     plan.refusals += refusals
     plan.findings += findings
@@ -183,7 +215,7 @@ def pp_table(plan: SpeciesPlan) -> str:
     core = {r.element: r for r in plan.rows if r.role == "core"}
     caps = {r.element: r for r in plan.rows if r.role == "boundary"}
     lines = []
-    for element in sorted({*core, *caps}):
+    for element in dict.fromkeys([*core, *caps]):
         row, cap = core.get(element), caps.get(element)
         lmax = (row.lmax if row else None) or (cap.lmax if cap else None) or "-"
         loc = (row.loc if row else None) or "-"
@@ -196,15 +228,17 @@ class MimicSpecies:
     """The adapter's species capability: the launch environment's library, indexed."""
 
     def resolve_species(self, ctx: ToolContext, choices: QMChoices, core: Mapping[str, int],
-                        caps: Mapping[str, int]) -> SpeciesPlan:
+                        caps: Mapping[str, int], *, regions_known: bool = True) -> SpeciesPlan:
         from myrmidon.engines.mimic.pp_runtime import launch_lookup
 
-        lookup = launch_lookup(ctx, ctx.workspace.root if ctx.workspace else Path.cwd())
+        # a preview has no study: the environment script runs where studies live
+        lookup = launch_lookup(ctx, ctx.workspace.root if ctx.workspace
+                               else Path(ctx.config.studies_root).expanduser())
         library = lookup.value.library
         reading = index_library(library) if library is not None and library.is_absolute() \
             else None
         if reading is None or reading.unread:
-            plan = plan_species(choices, core, caps, None)
+            plan = plan_species(choices, core, caps, None, regions_known=regions_known)
             why = ("the launch environment cannot be read" if lookup.unread else
                    "no absolute library is configured" if reading is None else
                    reading.unread[0].reason)
@@ -213,4 +247,4 @@ class MimicSpecies:
                 message=f"The pseudopotential library is unknown: {why}; files are named, "
                         "not read", suggestion="configure PP_LIBRARY_PATH in the engine "
                         "environment")))
-        return plan_species(choices, core, caps, reading.value)
+        return plan_species(choices, core, caps, reading.value, regions_known=regions_known)

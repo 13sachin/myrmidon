@@ -15,7 +15,7 @@ from myrmidon.engines.mimic.cpmd_values import value_line
 from myrmidon.engines.mimic.launch import (
     GEOMETRY_NAME,
 )
-from myrmidon.engines.mimic.pp_checks import deck_channel_findings
+from myrmidon.engines.mimic.pp_checks import deck_channel_findings, deck_xc_findings
 from myrmidon.engines.mimic.pp_runtime import PPLookup, launch_lookup
 from myrmidon.engines.mimic.system import pp_findings
 from myrmidon.engines.reading import Reading
@@ -64,11 +64,23 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
         checked.append("pseudopotentials")
         warnings.extend(uncovered)
         warnings.extend(deck_channel_findings(sections, inp.parent, library))
+        warnings.extend(deck_xc_findings(sections, inp.parent, library, _acknowledged(ctx)))
     warnings.extend(_chemistry_findings(ctx, inp, sections))
     checked.extend(("restart_available", "geometry_available"))
     warnings.extend(_restart_findings(ctx, sections, restart_from, geometry_from))
 
     return warnings, checked
+
+
+def _acknowledged(ctx: ToolContext) -> tuple:
+    """The XC acknowledgements the study's mandate records."""
+    from myrmidon.core.mandate import Mandate, read_mandate
+    from myrmidon.engines.qm import XCAck
+
+    mandate = read_mandate(ctx.workspace) if ctx.workspace else None
+    qm = mandate.system.hamiltonian.qm if isinstance(mandate, Mandate) else None
+    return tuple(XCAck(a.functional, a.pseudopotential, a.sha256)
+                 for a in (qm.xc_acknowledgements if qm else []))
 
 
 def _reviewed(sidecar: Path) -> Reading[bool]:

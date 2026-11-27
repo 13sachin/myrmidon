@@ -10,7 +10,7 @@ from typing import Literal
 
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.mimic.pp_library import PPRecord
-from myrmidon.engines.qm import QMChoices, SpeciesRow
+from myrmidon.engines.qm import QMChoices, SpeciesRow, XCAck
 from myrmidon.knowledge.catalog import load
 
 Hard = Literal["semicore", "goedecker"]
@@ -89,8 +89,9 @@ def xc_check(rows: tuple[SpeciesRow, ...], choices: QMChoices
 
 
 def _channel_line(line: str) -> tuple[int | None, int | None]:
-    """(LMAX, LOC) of a species' second line as CPMD's ``lread`` reads it: ``LMAX=L`` and
-    ``LOC=L`` by letter, else leading integers."""
+    """(LMAX, LOC) of a species' second line as CPMD's ``lread`` reads it: with ``LMAX``, the
+    one letter right after each word's ``=`` (``LMAX = P`` reads a space, no channel); else
+    leading integers. A letter CPMD does not know is None."""
     from myrmidon.engines.mimic.pp_library import lval
 
     upper = line.upper()
@@ -99,17 +100,19 @@ def _channel_line(line: str) -> tuple[int | None, int | None]:
             at = upper.find(word)
             if at < 0:
                 return None
-            value = upper[at:].split("=", 1)[1].strip()[:1] if "=" in upper[at:] else ""
-            return lval(value) if value else None
+            equals = upper.find("=", at)
+            return lval(upper[equals + 1:equals + 2]) if equals >= 0 else None
         return letter("LMAX"), letter("LOC")
     numbers = [int(t) for t in line.split()[:2] if t.lstrip("-").isdigit()]
     return (numbers[0] if numbers else None,
             numbers[1] if len(numbers) > 1 and numbers[1] >= 0 else None)
 
 
-def deck_channel_findings(sections: dict[str, list[str]], run_dir, library) -> list[Finding]:
-    """A species line whose LMAX or LOC needs more columns than its numeric file holds: CPMD
-    stops reading it after the job starts (``recpnew_utils.mod.F90:360-363``)."""
+def deck_channel_findings(sections: dict[str, list[str]], run_dir: Path | None,
+                          library: Path | None) -> list[Finding]:
+    """A species line whose LMAX needs more columns than its numeric file holds: CPMD stops
+    reading it after the job starts (``recpnew_utils.mod.F90:360-363``). A LOC above LMAX is
+    one CPMD ignores (``ratom_utils.mod.F90``), so only LMAX decides."""
     from myrmidon.engines.mimic.cpmd_deck import atoms_species
     from myrmidon.engines.mimic.pp_library import L_LETTERS, read_potential
     from myrmidon.engines.mimic.pseudopotentials import pseudopotential_metadata
@@ -125,15 +128,42 @@ def deck_channel_findings(sections: dict[str, list[str]], run_dir, library) -> l
         if record is None or record["potential"]["format"] != "numeric":
             continue
         channels = record["potential"]["channels"]
-        lmax, loc = _channel_line(lines[i + 1])
-        for word, value in (("LMAX", lmax), ("LOC", loc)):
-            if value is not None and value >= len(channels):
-                out.append(Precondition(
-                    id="QM_PP_LMAX_EXCEEDS_CHANNELS",
-                    message=f"&ATOMS {name}: {word}={L_LETTERS[value] if value < 6 else value} "
-                            f"needs more channels than the file offers "
-                            f"({','.join(channels)}); CPMD stops reading it after the job "
-                            "starts", suggestion="lower the species' LMAX or choose another "
-                            "file", sources=[_SOURCE],
-                    details={"file": name, "channels": channels, word.lower(): value}))
+        lmax, _ = _channel_line(lines[i + 1])
+        if lmax is not None and lmax >= len(channels):
+            out.append(Precondition(
+                id="QM_PP_LMAX_EXCEEDS_CHANNELS",
+                message=f"&ATOMS {name}: LMAX={L_LETTERS[lmax] if lmax < 6 else lmax} needs "
+                        f"more channels than the file offers ({','.join(channels)}); CPMD "
+                        "stops reading it after the job starts",
+                suggestion="lower the species' LMAX or choose another file", sources=[_SOURCE],
+                details={"file": name, "channels": channels, "lmax": lmax}))
     return out
+
+
+def deck_xc_findings(sections: dict[str, list[str]], run_dir: Path | None, library: Path | None,
+                     acknowledgements: tuple[XCAck, ...]) -> list[Finding]:
+    """A deck's species generated with another XC than its own &DFT FUNCTIONAL, unless the
+    mandate acknowledges that functional for that file's bytes. Only a deck that names its
+    functional through the XC driver is compared: that is the comparison this table holds."""
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species
+    from myrmidon.engines.mimic.cpmd_values import has_keyword, keyword_value
+    from myrmidon.engines.mimic.pp_library import read_potential
+    from myrmidon.engines.mimic.pseudopotentials import pseudopotential_metadata
+
+    functional = keyword_value(sections, "&DFT/FUNCTIONAL")
+    if not functional or not has_keyword(sections, "DFT", "XC_DRIVER"):
+        return []
+    rows = []
+    for line in atoms_species(sections):
+        tokens = line.strip()[1:].split() if line.lstrip().startswith("*") else []
+        if not tokens:
+            continue
+        found = pseudopotential_metadata(tokens[0], run_dir, library=library, environ={})
+        record = read_potential(Path(found.value["path"])).value if found.value else None
+        if record is not None:
+            rows.append(SpeciesRow(element=str(record["atomic_number"]), role="core",
+                                   name=tokens[0], source="deck", sha256=record["sha256"],
+                                   xc_code=record["xc_code"], xc_alpha=record["xc_alpha"]))
+    refusals, _ = xc_check(tuple(rows), QMChoices(" ".join(functional.split()), None,
+                                                  acknowledgements=acknowledgements))
+    return refusals

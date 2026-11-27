@@ -143,10 +143,10 @@ class QMChoices:
     acknowledgements: tuple[XCAck, ...] = ()
 
     def elements(self) -> tuple[dict[str, int], dict[str, int]]:
-        """Every element given a file or a channel, and every cap element: the rows a region
-        holds whatever atoms it selects."""
-        return ({el: 0 for el in sorted({*self.species, *self.lmax, *self.loc})},
-                {el: 0 for el in sorted(self.boundaries)})
+        """Every element given a file or a channel, and every cap element, counted 0 and in
+        the order the choices state them: the rows a table holds whatever atoms are selected."""
+        return ({el: 0 for el in [*self.lmax, *self.species, *self.loc]},
+                {el: 0 for el in self.boundaries})
 
 
 @dataclass(frozen=True)
@@ -194,7 +194,8 @@ class QMSpecies(Protocol):
     """Resolve a region's species from the QM choices against the run's library."""
 
     def resolve_species(self, ctx: ToolContext, choices: QMChoices, core: Mapping[str, int],
-                        caps: Mapping[str, int]) -> SpeciesPlan: ...
+                        caps: Mapping[str, int], *, regions_known: bool = True
+                        ) -> SpeciesPlan: ...
 
 
 @dataclass(frozen=True)

@@ -174,7 +174,8 @@ def region_settings(ctx: ToolContext, mandate: Mandate, stage: Stage,
     element of the selection and its caps, resolved against the run's library. The table does
     not change with the selection when its elements are all chosen ones."""
     from myrmidon.engines.mimic.pp_select import MimicSpecies, pp_table
-    from myrmidon.knowledge.methods import MethodStore, element_counts, methods_for, qm_choices
+    from myrmidon.knowledge.methods import MethodStore, element_counts, methods_for
+    from myrmidon.knowledge.qm_method import qm_choices
 
     methods = methods_for(mandate, MethodStore.default(), None)
     qm = {name: value for name, (value, _) in methods.values.get("qm", {}).items()}
@@ -184,10 +185,13 @@ def region_settings(ctx: ToolContext, mandate: Mandate, stage: Stage,
     if choices is None:
         return RegionSettings(padding, "")
     core, caps = choices.elements()
+    known = selection is not None and selection.manifest is not None
     if selection is not None and selection.manifest is not None:
         for counts, atoms in ((core, selection.atoms), (caps, [b.cap for b in
                                                                selection.boundaries])):
-            for element, n in (element_counts(selection.manifest, atoms) or {}).items():
+            found = element_counts(selection.manifest, atoms)
+            known = known and found is not None
+            for element, n in sorted((found or {}).items()):
                 counts[element] = counts.get(element, 0) + n
-    plan = MimicSpecies().resolve_species(ctx, choices, core, caps)
+    plan = MimicSpecies().resolve_species(ctx, choices, core, caps, regions_known=known)
     return RegionSettings(padding, pp_table(plan), plan)

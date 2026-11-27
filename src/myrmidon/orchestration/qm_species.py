@@ -10,7 +10,8 @@ from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Theirs
 from myrmidon.engines.qm import QMScience, SpeciesPlan
-from myrmidon.knowledge.methods import MethodFit, Methods, element_counts, qm_choices
+from myrmidon.knowledge.methods import MethodFit, Methods, element_counts
+from myrmidon.knowledge.qm_method import qm_choices
 
 
 @dataclass(frozen=True)
@@ -87,20 +88,25 @@ def region_species(ctx: ToolContext, mandate: Mandate, methods: Methods,
     core, caps = choices.elements()
     for region in regions.values():
         if region is not None:
-            for element, n in region.core.items():
+            for element, n in sorted(region.core.items()):
                 core[element] = core.get(element, 0) + n
-            for element, n in region.caps.items():
+            for element, n in sorted(region.caps.items()):
                 caps[element] = caps.get(element, 0) + n
-    return RegionSpecies(owner.species.resolve_species(ctx, choices, core, caps), regions)
+    known = bool(regions) and all(r is not None for r in regions.values())
+    return RegionSpecies(owner.species.resolve_species(ctx, choices, core, caps,
+                                                       regions_known=known), regions)
 
 
 CUTOFF_SCAN = "hamiltonian.qm.cutoff_ry"
 
 
-def cutoff_coverage(mandate: Mandate, plan: SpeciesPlan, collected: set[str]) -> list[Finding]:
+def cutoff_coverage(mandate: Mandate, plan: SpeciesPlan, ran: dict[str, set[str]]
+                    ) -> list[Finding]:
     """For each semicore or Goedecker potential the regions take: no stage of the mandate
-    scans ``hamiltonian.qm.cutoff_ry`` (uncalibrated), a scan stage that has collected no run
-    (pending), or one that has (measured) — with the files, hashes and cutoffs it covers."""
+    scans ``hamiltonian.qm.cutoff_ry`` (uncalibrated); a scan stage with no collected run
+    (pending); one whose run used these files' bytes (measured; ``ran``: stage -> the sha256s
+    its run input's checked species held) or other bytes (stale), with the files, hashes and
+    cutoffs it covers."""
     hard = [r for r in plan.rows if r.hard]
     if not hard:
         return []
@@ -120,23 +126,40 @@ def cutoff_coverage(mandate: Mandate, plan: SpeciesPlan, collected: set[str]) ->
             details={"coverage": "none", "species": species})]
     out: list[Finding] = []
     for name, scan in scans:
-        coverage = "measured" if name in collected else "pending"
+        used = ran.get(name)
+        coverage = ("pending" if used is None else "measured"
+                    if {r.sha256 for r in hard} <= used else "stale")
+        said = {"pending": "it has not run, so the cutoff is not yet calibrated",
+                "measured": "its collected run used these files",
+                "stale": "its collected run used other potential bytes"}[coverage]
         out.append(Finding(
             id=f"QM_CUTOFF_{coverage.upper()}",
             message=f"{names}: stage {name} scans {CUTOFF_SCAN} over "
-                    f"{', '.join(map(str, scan.values))} Ry"
-                    + ("; its run is collected" if coverage == "measured"
-                       else "; it has not run, so the cutoff is not yet calibrated"),
+                    f"{', '.join(map(str, scan.values))} Ry; {said}",
             details={"coverage": coverage, "stage": name, "species": species,
-                     "cutoffs": list(scan.values)}))
+                     "cutoffs": list(scan.values), "ran_with": sorted(used or [])}))
     return out
 
 
-def collected_stages(ctx: ToolContext, mandate: Mandate) -> set[str]:
-    """The stages whose latest run left collected outputs in this study."""
+def scan_runs(ctx: ToolContext, mandate: Mandate) -> dict[str, set[str]]:
+    """Each cutoff-scan stage with a collected run: the sha256s of the species its run
+    input's launch checked, kept in the input's sidecar."""
     from myrmidon.core.lineage import stage_left
+    from myrmidon.engines.file_origin import read_sidecar
 
-    return {s.name for s in mandate.method.stages if stage_left(ctx.workspace, s.name)}
+    out: dict[str, set[str]] = {}
+    for stage in mandate.method.stages:
+        if not (stage.scan and stage.scan.parameter == CUTOFF_SCAN):
+            continue
+        left = stage_left(ctx.workspace, stage.name)
+        if not left:
+            continue
+        rows = [row for a in left if a.role == "cpmd_input"
+                for row in (read_sidecar(ctx.workspace.root, a.path).value or {}).get(
+                    "pseudopotentials") or []]
+        out[stage.name] = {row["metadata"]["sha256"] for row in rows
+                           if isinstance(row, dict) and row.get("metadata")}
+    return out
 
 
 def stage_science(ctx: ToolContext, mandate: Mandate, methods: Methods,
@@ -147,7 +170,7 @@ def stage_science(ctx: ToolContext, mandate: Mandate, methods: Methods,
     the selected atoms' extent in the system's structure plus twice the stage's padding (as
     prepqm sizes it). What is not known stays None."""
     from myrmidon.analysis.qm_region import atoms_extent_bohr
-    from myrmidon.execution.pace import NM_BOHR
+    from myrmidon.execution.qm_pace import NM_BOHR
 
     choices = qm_choices(methods)
     if choices is None:
