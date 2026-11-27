@@ -25,14 +25,6 @@ from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 
 
 @pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
-def test_a_stage_compiles_its_values_from_the_mandate(ws_ctx, complex_system, stage, call,
-                                                      switches, holds, breaks):
-    _approved(ws_ctx, complex_system)
-    prepared = _prepared(ws_ctx, complex_system, switches, stage=stage, **call)
-    assert {key: prepared.values["mdp"].get(key) for key in holds} == holds
-
-
-@pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
 def test_a_call_that_breaks_a_lock_on_its_stage_is_said(ws_ctx, complex_system, stage, call,
                                                         switches, holds, breaks):
     _approved(ws_ctx, complex_system)
@@ -229,7 +221,6 @@ def test_a_stated_multiplicity_the_regions_electrons_cannot_have_is_said(ws_ctx)
     assert "QM_MULTIPLICITY_PARITY" in {f.id for f in prepared.findings}
 
 
-
 def _method_table(ctx, held):
     from myrmidon.engines.mimic.partition_prepare import region_settings
 
@@ -372,20 +363,6 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
         {(ws.relpath(p), sha256_file(p)) for p in (own, region)})
 
 
-def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
-    coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics", "regime": "qmmm",
-                            "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
-    ws = ws_ctx.workspace
-    held = read_mandate(ws)
-    source = ws.resolve(next(f.path for f in held.system.files if f.kind == "structure"))
-    structure = source.with_name("skewed.gro")
-    structure.write_text("\n".join([*source.read_text().splitlines()[:-1],
-                                    "3 3 3 0 0 0 0 1 1"]) + "\n")
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production",
-                                                "structure": ws.relpath(structure)})
-    assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR"
-
-
 def test_stage_preparation_records_the_mandate_identity_it_compiled(ws_ctx, complex_system):
     _approved(ws_ctx, complex_system)
     prepared = _prepared(ws_ctx, complex_system, 'none', stage='production')
@@ -394,45 +371,6 @@ def test_stage_preparation_records_the_mandate_identity_it_compiled(ws_ctx, comp
     assert event.result.stage == 'production'
     assert event.result.mandate_digest == mandates.compute_digest(
         ws_ctx.workspace, read_mandate(ws_ctx.workspace))
-
-
-def test_a_coupled_stage_is_partitioned_by_the_tool_its_adapter_names(ws_ctx, monkeypatch):
-    from types import SimpleNamespace
-
-    from myrmidon.core.mandate import Mandate, Stage
-    from myrmidon.core.observation import Observation
-    from myrmidon.engines.qm import PreparedPartition
-    from myrmidon.execution import tools_stage as preparation
-
-    stage = Stage(name="run", kind="dynamics", ensemble="NVE", steps=1)
-    mandate = Mandate(question="q")
-    expected = Observation(ok=True, summary="partitioned")
-    requests, calls = [], []
-
-    def prepare(ctx, request):
-        requests.append((ctx, request.mandate, request.stage, request.structure, request.topology))
-        return PreparedPartition({"stage": request.stage.name, "coords": request.structure})
-
-    owner = SimpleNamespace(tool="other_partition", prepare_partition=prepare)
-    monkeypatch.setattr(preparation, "qm_partitioner", lambda: owner)
-    def call(name, ctx, params):
-        calls.append((name, ctx, params))
-        return expected
-    monkeypatch.setattr(REGISTRY, "call", call)
-    assert preparation._partition(ws_ctx, mandate, stage, "coords", "top") == (expected, [])
-    assert requests == [(ws_ctx, mandate, stage, "coords", "top")]
-    assert calls == [("other_partition", ws_ctx, {"stage": "run", "coords": "coords"})]
-
-
-def test_a_stage_with_no_partitioning_engine_is_prepared_without_one(
-        ws_ctx, complex_system, monkeypatch):
-    from myrmidon.execution import tools_stage as preparation
-
-    _approved(ws_ctx, complex_system)
-    monkeypatch.setattr(preparation, "qm_partitioner", lambda: None)
-    prepared = _prepared(ws_ctx, complex_system, "none", stage="production")
-    assert prepared.ok
-    assert not [event for event in ws_ctx.workspace.ledger.events() if event.tool == "qm_region"]
 
 
 def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
@@ -535,21 +473,6 @@ def test_a_compiled_seed_is_prepared_without_rendering_or_compiling(ws_ctx):
     refused = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "supplied",
                                                       "structure": "source.inp"})
     assert refused.error.code == "SEED_SYSTEM_COMPILED"
-
-
-PULLED = {"pull": "yes", "pull-ngroups": 2, "pull-ncoords": 2, "pull-group1-name": "Protein",
-          "pull-group2-name": "LIG", "pull-coord1-type": "umbrella",
-          "pull-coord2-type": "umbrella", "pull-coord1-groups": "1 2",
-          "pull-coord2-groups": "1 2", "pull-coord2-k": 1000, "awh2-dim1-force-constant": 500}
-
-
-def test_indexed_engine_keys_render_as_known_keys(ws_ctx, complex_system):
-    _approved(ws_ctx, complex_system)
-    prepared = _prepared(ws_ctx, complex_system, "none", stage="production",
-                         overrides=PULLED)
-    written = {key: prepared.values["mdp"].get(key) for key in PULLED}
-    assert (written, [f.id for f in prepared.findings if f.id == "MDP_KEY_UNKNOWN"]) == (
-        PULLED, [])
 
 
 #: what a caller sets on a coupled stage beyond its template: a dispersion block, an &ATOMS

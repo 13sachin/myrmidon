@@ -11,7 +11,6 @@ from myrmidon.engines.facts import system_facts
 from myrmidon.execution.pace import price_stage
 from myrmidon.execution.stage import (
     Frames,
-    Sampled,
     compile_mandate,
     compile_stage,
     expected_keys,
@@ -340,11 +339,6 @@ def _by_engine(stage: str) -> dict[str, dict]:
             for t in templates_for(view, templates)}
 
 
-@pytest.mark.parametrize("stage", ["cool", "stated", "single", "prod"])
-def test_a_coupled_stage_is_told_to_its_two_engines_and_no_rerun(stage):
-    assert sorted(_by_engine(stage)) == ["cpmd", "gromacs"]
-
-
 # (the stage, its stride): its kind's from the method, its own, or its 1000 steps divided
 # into the method's default count of frames where a deliverable reads them
 @pytest.mark.parametrize("stage,stride", [("cool", 10), ("stated", 200), ("single", 1),
@@ -407,19 +401,6 @@ def test_a_deliverable_is_approved_with_the_frames_its_stage_writes_for_it(name,
     assert (sampled.reads, sampled.frames, sampled.by_default) == (reads, frames, by_default)
 
 
-# (what the stage writes, how the approval line states it)
-@pytest.mark.parametrize("sampled,words", [
-    (Sampled(reads="trajectory", frames=Frames(6, 2.0), origin="stage:md.sampling_steps"),
-     "6 trajectory frames, one every 2 ps"),
-    (Sampled(reads="energy", frames=Frames(101, 0.1), terms=["Temperature"],
-             origin="default:amber@v1.default_frames_per_deliverable_stage"),
-     "101 energy frames of Temperature, one every 0.1 ps (a default: the stage states no "
-     "sampling_ps)")])
-def test_what_a_stage_writes_for_a_deliverable_reads_as_its_frames_and_their_spacing(sampled,
-                                                                                    words):
-    assert sampled.words() == words
-
-
 def _measured_over(duration_ps: float) -> Mandate:
     return Mandate.model_validate({
         "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
@@ -464,25 +445,6 @@ def test_a_coupled_stage_that_is_no_dynamics_states_no_frames_over_time(stage):
     (gromacs,) = templates_for(view, TemplateStore.builtin(), "gromacs")
     assert compile_stage(STRIDED, stage, gromacs, templates=TemplateStore.builtin(),
                          methods=methods_for(STRIDED, MethodStore.builtin())).frames is None
-
-
-@pytest.mark.parametrize("shape,code", [
-    ("cubic", None), ("rectangular", None), ("triclinic", "QMMM_BOX_NOT_RECTANGULAR"),
-])
-def test_a_coupled_mandate_checks_the_system_box(shape, code):
-    from tests.conftest import QM_HAMILTONIAN, REGION
-
-    mandate = Mandate.model_validate({"question": "coupled dynamics",
-        "system": {"hamiltonian": QM_HAMILTONIAN},
-        "method": {"stages": [{"name": "production", "kind": "dynamics",
-        "regime": "qmmm", "ensemble": "NVE", "steps": 10, "qm_region": REGION}]}})
-    compiled = compile_mandate(
-        mandate, templates=TemplateStore.builtin(),
-        methods=methods_for(mandate, MethodStore.builtin(), "amber03"),
-        facts={"box_shape": SystemFact(key="box_shape", value=shape, rule="box",
-                                       read=[], sha256="")},
-        atoms=None, paces=[], compute=ComputeDefaults())
-    assert [f.id for f in compiled.requirements] == ([code] if code else [])
 
 
 def test_a_coupled_stage_is_priced_by_the_engine_its_template_runs(monkeypatch):

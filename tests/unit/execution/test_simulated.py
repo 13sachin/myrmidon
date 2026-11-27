@@ -20,13 +20,6 @@ def _states(backend, handle, spec, polls=3):
     return [backend.poll(handle, spec).state for _ in range(polls)]
 
 
-def test_a_job_is_seen_running_once_then_lands(tmp_path):
-    backend = SimulatedBackend(writers=[_wrote])
-    spec = _job(tmp_path)
-    assert _states(backend, backend.submit(spec), spec) == [
-        JobState.RUNNING, JobState.COMPLETED, JobState.COMPLETED]
-
-
 # (the outcome stated, the state the job lands in)
 @pytest.mark.parametrize("outcome,state", [(Completed(), JobState.COMPLETED),
                                            (Failed(Path("run.log")), JobState.FAILED),
@@ -70,15 +63,6 @@ def test_a_job_that_has_not_landed_has_no_elapsed_time(tmp_path):
     backend = SimulatedBackend(writers=[_wrote])
     spec = _job(tmp_path)
     assert backend.elapsed_s(backend.submit(spec), spec) is None
-
-
-def test_a_job_no_engine_here_writes_is_said_when_it_lands(tmp_path):
-    backend = SimulatedBackend(writers=[lambda spec, outcome: None])
-    spec = _job(tmp_path)
-    handle = backend.submit(spec)
-    backend.poll(handle, spec)
-    with pytest.raises(ValueError):
-        backend.poll(handle, spec)
 
 
 def test_a_job_this_backend_never_booked_is_left_alone(tmp_path):

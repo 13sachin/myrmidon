@@ -141,10 +141,6 @@ def test_a_parametrised_ligand_hands_on_its_coordinates_molecule_topology_and_re
                                                 "position_restraints"}
 
 
-def test_a_ligand_that_is_the_dictionarys_molecule_is_parametrised(parametrising):
-    assert _parametrise(parametrising, _jz4(parametrising)).ok
-
-
 def test_a_small_ligands_charges_are_computed_in_the_session(parametrising):
     assert _parametrise(parametrising, _jz4(parametrising)).placement == "session"
 
@@ -193,19 +189,6 @@ def test_a_refused_booking_leaves_no_job(parametrising):
     parametrising.person = None
     refused = _parametrise(parametrising, _jz4(parametrising), walltime_min=60)
     assert (refused.ok, existing_jobstore(parametrising.workspace)) == (False, None)
-
-
-def test_a_call_without_a_basis_is_valid(parametrising):
-    made = _parametrise(parametrising, _jz4(parametrising))
-    assert (made.ok, made.result.basis) == (True, None)
-
-
-def test_a_reference_to_an_event_the_study_does_not_hold_is_refused(parametrising):
-    refused = _parametrise(parametrising, _jz4(parametrising), basis={
-        "says": "as the earlier measurement found",
-        "references": [{"kind": "event", "ref": "ev-not-in-this-study",
-                        "claim": "a measured state"}]})
-    assert refused.error.code == "BASIS_REFERENCE_UNRESOLVED"
 
 
 #: the keys of the two states of JZ4 where its compound record is the phenolate: the

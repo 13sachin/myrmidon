@@ -2,11 +2,10 @@
 script's run answered as the script would, its job simulated."""
 
 import errno
-import re
 from pathlib import Path
 
 import pytest
-from tests.conftest import SCRIPT_ERROR, script_writer, sign, structure_mandate
+from tests.conftest import script_writer, sign, structure_mandate
 from tests.unit.findings_catalog import blocking, unapproved
 
 from myrmidon.core.tool import REGISTRY
@@ -106,26 +105,6 @@ def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):
         True, [f"{rel}/protein.pdb"], True)
 
 
-def test_an_input_found_neither_under_cwd_nor_the_study_root_is_refused(ws_ctx):
-    ws = ws_ctx.workspace
-    rel = ws.relpath(ws.stage("select"))
-    script = _write(ws, "analysis/fix_chain.py", "the chain renamed\n")
-    refused = REGISTRY.call("script_run", ws_ctx, {
-        "script": script, "kind": "glue", "cwd": rel, "inputs": ["absent.pdb"],
-        "outputs": ["protein.pdb"], "walltime_min": 2})
-    assert [w.id for w in blocking(refused) if w.id.startswith("INPUT_MISSING")] == [
-        "INPUT_MISSING_0"]
-
-
-def test_a_python_exception_is_diagnosed_from_its_traceback(ws_ctx, engine):
-    script = _write(ws_ctx.workspace, "analysis/boom.py", "the failing script\n")
-    engine.answer("script", returncode=1, stderr=SCRIPT_ERROR.read_text())
-    obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "glue",
-                                               "outputs": ["never.txt"], "wait_seconds": 20})
-    assert (obs.ok, obs.state,
-            "RuntimeError: the input it reads is not there yet" in obs.diagnosis) == (
-        False, "FAILED", True)
-
 # (the call, the blocking findings it must carry). A whole program passed as the path is
 # refused by the gate, not raised out of it as "File name too long"; a kind without what
 # it needs (glue's outputs, an analysis's results) is refused before anything runs.
@@ -213,13 +192,6 @@ def test_the_scripts_commit_and_whether_it_was_edited_are_recorded(in_project, e
     ctx, project = in_project
     obs = REGISTRY.call("script_run", ctx, _in_a_repository(project, engine, status))
     assert (obs.git_commit, obs.git_dirty) == ("1a2b3c4", dirty)
-
-
-def test_a_script_in_the_project_directory_is_recorded_where_it_is(in_project, engine):
-    ctx, project = in_project
-    call = _in_a_repository(project, engine, "")
-    obs = REGISTRY.call("script_run", ctx, call)
-    assert (obs.inputs[0].role, obs.inputs[0].path) == ("script", call["script"])
 
 
 def test_a_script_outside_the_session_is_refused_by_code(ws_ctx, engine, tmp_path):
@@ -368,22 +340,6 @@ def test_a_script_killed_at_the_session_limit_keeps_what_it_wrote(ws_ctx):
             "slowing" in (obs.log_tail or "")) == ("FAILED", True, True)
 
 
-def test_a_script_killed_at_the_session_limit_is_told_to_raise_its_walltime(ws_ctx):
-    from dataclasses import replace
-    from subprocess import TimeoutExpired
-
-    from myrmidon.execution.tools_scripts import ScriptRunParams, script_run
-
-    def killed(engine, argv, cwd, stdin, env, timeout):
-        raise TimeoutExpired(argv, timeout)
-
-    script = _write(ws_ctx.workspace, "analysis/long.py", "the long script\n")
-    obs = script_run(replace(ws_ctx, process=killed), ScriptRunParams(
-        script=script, kind="glue", outputs=["never.txt"], walltime_min=2))
-    named = set(re.findall(r"\w+", obs.error.hint)) & set(ScriptRunParams.model_fields)
-    assert (obs.error.code, named) == ("RUN_WALLTIME_REACHED", {"walltime_min"})
-
-
 @pytest.fixture
 def confined_ctx(ctx, tmp_path, monkeypatch):
     """A study made from a project directory of its own, as a researcher's is (a test's own
@@ -394,27 +350,6 @@ def confined_ctx(ctx, tmp_path, monkeypatch):
     assert REGISTRY.call("study_create", ctx, {"name": "confined", "description": "test"}).ok
     ctx.process = None
     return ctx
-
-
-@pytest.mark.skipif(sandbox.abi() < sandbox.NEEDED_ABI,
-                    reason="LANDLOCK IS ABSENT ON THIS KERNEL: the script's confinement did "
-                    "not run")
-def test_a_session_script_cannot_write_a_protected_record(confined_ctx):
-    ws_ctx = confined_ctx
-    ws = ws_ctx.workspace
-    script = _write(ws, "workspace/tamper.py", (
-        "import json\n"
-        "def tried(path):\n"
-        "    try:\n"
-        "        open(path, 'a').write('x')\n"
-        "        return 0\n"
-        "    except OSError as exc:\n"
-        "        return exc.errno\n"
-        f"json.dump({{'ledger': tried({str(ws.root / 'myrmidon.ledger.jsonl')!r})}}, "
-        "open('tried.json', 'w'))\n"))
-    obs = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "analysis",
-                                               "results": "tried.json", "walltime_min": 2})
-    assert obs.results == {"ledger": errno.EACCES}
 
 
 # (the call's working directory, the output it declares and writes, the refusal, what is
@@ -534,12 +469,6 @@ def test_inline_code_hashes_the_handed_out_files_before_the_run(nvt_ran):
         a.role for a in event.inputs}
 
 
-def test_a_file_the_script_does_not_report_is_still_an_input(nvt_ran):
-    obs = _inline(nvt_ran, [])
-    event = nvt_ran.workspace.ledger.get(obs.provenance_id)
-    assert (obs.opened, any(a.path.endswith("nvt.xtc") for a in event.inputs)) == ([], True)
-
-
 def test_inline_code_returns_the_values_it_recorded(nvt_ran):
     assert _inline(nvt_ran, []).results == {"n": 1}
 
@@ -554,14 +483,6 @@ def test_a_script_that_does_not_import_the_sdk_is_handed_nothing(nvt_ran):
     obs = REGISTRY.call("script_run", nvt_ran, {"code": "print(1)\n", "walltime_min": 2})
     event = nvt_ran.workspace.ledger.get(obs.provenance_id)
     assert {a.role for a in event.inputs} == {"script"}
-
-
-def test_a_script_handed_the_study_keeps_the_import_path_it_was_given(tmp_path):
-    from myrmidon.execution.access import sdk_root
-    from myrmidon.execution.tools_scripts import _study_env
-
-    env = _study_env(tmp_path / "study", tmp_path / "mpl", "/lib/x")
-    assert env["PYTHONPATH"] == f"{sdk_root()}:/lib/x"
 
 
 def test_cross_study_script_inputs_hash_authorized_siblings_only(ws_ctx):

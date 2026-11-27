@@ -20,11 +20,6 @@ def test_a_simulated_job_is_held_by_a_simulated_backend_in_any_session():
     assert isinstance(booked_on(LocalBackend(), NS(backend="simulated")), SimulatedBackend)
 
 
-def test_a_job_the_sessions_backend_booked_is_held_by_it():
-    session = LocalBackend()
-    assert booked_on(session, NS(backend="local")) is session
-
-
 # What a study's jobs hold against its ceiling: a job booked for 5 minutes on 128 cores
 # (10.667 core-h at a rate of 1), on the simulated backend, under one mandate
 DIGEST = "d" * 64

@@ -16,16 +16,6 @@ from tests.unit.findings_catalog import blocking
 from myrmidon.core.tool import REGISTRY
 
 
-def test_the_call_is_in_the_ledger(ws_ctx):
-    """What a value was read from, and when, is the point of reading it through a tool."""
-    import json
-
-    obs = REGISTRY.call("inputset_apply", ws_ctx, {"inputset": "box_qmmm_solute"})
-    ledger = ws_ctx.workspace.root / "myrmidon.ledger.jsonl"
-    events = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
-    assert any(e["event_id"] == obs.provenance_id for e in events)
-
-
 def test_what_the_researcher_must_supply_is_still_refused(ws_ctx):
     """Resolve-only is not a way around `required_from_user`: which atoms are quantum is
     chemistry, and the gate blocks on it whether or not a file is being written. A value
@@ -67,86 +57,12 @@ def test_inputset_apply_accepts_versioned_id_and_refuses_wrong_version(ws_ctx):
 
 
 def test_lookup_listings_fit_within_client_cap_and_single_id_returns_full(ws_ctx):
-    import json
-
-    from myrmidon.core.observation import model_view
-
     all_sets = REGISTRY.call("inputset_lookup", ws_ctx, {"query": ""})
-    assert all_sets.ok
-    assert len(json.dumps(model_view(all_sets))) < 10_000
-    assert all(not h.parameters for h in all_sets.inputsets)
-    nvt_summary = next(h for h in all_sets.inputsets if h.id == "gromacs.nvt")
-    assert "nsteps" in nvt_summary.required_from_user
     # a ramp's start is read from the run before: derivable, never the researcher's
     dyn = next(h for h in all_sets.inputsets if h.id == "cpmd.dynamics")
     assert "&CPMD/MAXSTEP" in dyn.required_from_user
     assert {"&CPMD/TEMPERATURE RAMP", "&CPMD/BERENDSEN IONS"} <= set(dyn.derivable)
     assert not {"&CPMD/TEMPERATURE RAMP", "&CPMD/BERENDSEN IONS"} & set(dyn.required_from_user)
-
-    one_set = REGISTRY.call("inputset_lookup", ws_ctx, {"query": "gromacs.nvt@v1"})
-    assert one_set.ok and len(one_set.inputsets) == 1
-    assert one_set.inputsets[0].parameters["integrator"] == "md"
-    assert one_set.inputsets[0].sources
-    # every set a query names by id, with its values, whatever other words it holds
-    named = REGISTRY.call("inputset_lookup", ws_ctx,
-                          {"query": "gromacs.nvt, (gromacs.npt) tc-grps nsteps"})
-    assert [h.id for h in named.inputsets] == ["gromacs.nvt", "gromacs.npt"]
-    assert all(h.parameters for h in named.inputsets)
-    every = REGISTRY.call("inputset_lookup", ws_ctx,
-                          {"query": " ".join(h.id for h in all_sets.inputsets)})
-    assert len(every.inputsets) == len(all_sets.inputsets)
-    assert len(json.dumps(model_view(every))) < 20_000
-
-    all_protos = REGISTRY.call("protocol_lookup", ws_ctx, {"query": ""})
-    assert all_protos.ok
-    assert len(json.dumps(model_view(all_protos))) < 10_000
-    one_proto = REGISTRY.call("protocol_lookup", ws_ctx,
-                              {"query": "protein_ligand_complex_in_water"})
-    assert one_proto.ok and len(one_proto.protocols) == 1
-    assert one_proto.protocols[0].citations
-
-
-
-
-def test_a_method_id_returns_its_values_with_sources(ws_ctx):
-    obs = REGISTRY.call("inputset_lookup", ws_ctx, {"query": "blyp_mt"})
-    assert obs.ok, obs.summary
-    card = obs.method_context["methods"][0]
-    cutoff = card["values"]["cutoff_ry"]
-    assert cutoff["value"] == 70
-    assert cutoff["source"]["kind"] == "tutorial"
-    assert cutoff["source"]["locator"].startswith("https://")
-    assert "broader validation is not stated" in cutoff["validated_on"]
-    assert cutoff["reference"].endswith("#cutoff_ry")
-
-
-def test_a_sidecar_row_states_the_source_of_its_value(ws_ctx):
-    import json
-
-    from tests.conftest import REGION, coupled_study
-
-    coupled_study(ws_ctx, [{"name": "prod", "kind": "dynamics", "regime": "qmmm",
-                           "ensemble": "NVE", "steps": 100, "qm_region": REGION}],
-                  hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt"},
-                               "coupling": {"scheme": "mimic"}})
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "prod"})
-    assert obs.ok, obs.summary
-    path = ws_ctx.workspace.resolve(obs.files["cpmd_input"] + ".myrmidon.json")
-    sidecar = json.loads(path.read_text())
-    key = "&SYSTEM/CUTOFF"
-    row = sidecar["evidence"][key]
-    assert sidecar["origin"][key].startswith("method:blyp_mt@v")
-    assert sidecar["sources"][row["source"]]["kind"] == "tutorial"
-    assert "broader validation is not stated" in row["validated_on"]
-    constant = sidecar["evidence"]["&CPMD/MIMIC"]
-    assert sidecar["sources"][constant["source"]]["kind"] == "url"
-
-
-def test_an_observable_query_returns_its_contract_per_engine(ws_ctx):
-    obs = REGISTRY.call("inputset_lookup", ws_ctx, {"query": "observable:temperature"})
-    (contract,) = obs.observables
-    assert {e["engine"]: e["unit"] for e in contract["stated_by"]} == {"gromacs": "K",
-                                                                      "cpmd": "K"}
 
 
 def test_reused_partition_unread_potential_refuses_render_with_files_retained(

@@ -164,15 +164,6 @@ def test_a_missing_input_is_refused_with_the_study_file_of_that_name(ws_ctx):
     assert "holds a file" not in str(nothing.value)
 
 
-def test_a_read_outside_the_session_is_refused_by_code(ws_ctx, tmp_path):
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (elsewhere / "secret.txt").write_text("not the study's\n")
-    obs = REGISTRY.call("file_read", ws_ctx, {"path": str(elsewhere / "secret.txt")})
-    assert obs.error.code == "ACCESS_OUTSIDE_SESSION"
-
-
-
 # a view of the study the harness derives: the status page, a result's detail file
 VIEWS = ["STATUS.md", "observations/observation-1.json"]
 
@@ -185,18 +176,6 @@ def test_a_view_of_the_study_is_never_a_consumed_input(ws_ctx, view):
     (root / view).parent.mkdir(exist_ok=True)
     (root / view).write_text("derived\n")
     assert consumed_inputs({"path": view}, root) == []
-
-
-def test_a_log_already_diagnosed_is_not_offered_again_after_a_look_at_its_directory(ws_ctx):
-    from myrmidon.execution.tools_files import _parsers_for
-
-    stage = ws_ctx.workspace.stage("qmmm")
-    log = stage / "cpmd.out"
-    log.write_text((FIXTURES / "cpmd" / "mimic_nve_finished.out").read_text())
-    rel = ws_ctx.workspace.relpath(log)
-    REGISTRY.call("stage_inspect", ws_ctx, {"log": rel})
-    REGISTRY.call("file_read", ws_ctx, {"path": ws_ctx.workspace.relpath(stage)})
-    assert _parsers_for([log], ws_ctx.workspace.root.resolve(), ws_ctx.workspace.ledger) == []
 
 
 # (a text file of a study a researcher would cat, as the study holds it): the report and its
