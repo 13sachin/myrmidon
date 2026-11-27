@@ -54,7 +54,9 @@ protocol states.
 The preflight runs in the session and spends nothing:
 
 1. `mandate_write` names the structure and topology as the system; the Hamiltonian
-   (`hamiltonian.qm` with the method and any cutoff to converge, `hamiltonian.coupling`); the
+   (`hamiltonian.qm`: a functional and potentials, from a preset `method` and per-element
+   `pseudopotential_species`/`_lmax`/`_boundaries` it lacks, and any cutoff to converge;
+   `hamiltonian.coupling`); the
    coupled stages in physical terms, each with `regime: qmmm`, its `starts_from` when it
    branches, and its `qm_region`: the components that are quantum, the multiplicity when the
    researcher states one, `padding_nm` when not the method's; a cutoff scan as a stage with a

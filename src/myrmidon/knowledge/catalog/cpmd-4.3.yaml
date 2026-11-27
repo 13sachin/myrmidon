@@ -40,9 +40,10 @@ decomposition:
   - 5
   - 7
   mm_share: 6
-  qm_step_scaling:
-    qm_atoms: 2.0
-    cutoff_ry: 1.5
+  qm_step_cost:
+    planewave_prefactor: 0.008443
+    fft_weight: 1.0
+    orthogonalisation_weight: 1.0
     cores: -0.5
   single_point_steps: 10
   xc_pseudo_codes:

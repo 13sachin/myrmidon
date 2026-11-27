@@ -8,6 +8,7 @@ from myrmidon.core.lineage import satisfies
 from myrmidon.core.mandate import Mandate, Ramp, Stage
 from myrmidon.core.manifest import ResolvedSelection
 from myrmidon.engines.facts import system_facts
+from myrmidon.engines.qm import QMScience
 from myrmidon.execution.pace import Pace, price_stage
 from myrmidon.execution.stage import (
     Frames,
@@ -500,13 +501,17 @@ def test_a_coupled_stage_is_priced_from_its_own_engines_cost_model(monkeypatch):
         seen.append(engine)
         assert engine == "another"
         return Catalog(engine=engine, version="1", key_syntax="flat", sources=[], keys={},
-                       decomposition={"qm_step_scaling": {"cores": 0.0}})
+                       decomposition={"qm_step_cost": {
+                           "planewave_prefactor": 0.01, "fft_weight": 1.0,
+                           "orthogonalisation_weight": 1.0, "cores": 0.0}})
 
     monkeypatch.setattr(pricing, "load", cost_model)
+    region = QMScience("GGA_XC_BLYP", 24, 6000.0, 70.0)
     priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
                          methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
                          paces=[Pace(engine="another", atoms=10, cores=12, s_per_step=4,
-                                     cutoff_ry=70.0)], qm_atoms=10,
+                                     cutoff_ry=70.0, functional="GGA_XC_BLYP", n_electrons=24,
+                                     qm_box_volume_bohr3=6000.0)], qm=region,
                          compute=ComputeDefaults(cores_per_node=48, node_exclusive=True))
     assert priced.measured
     assert priced.walltime_min == 105
@@ -592,29 +597,6 @@ def test_a_mandate_cutoff_keeps_no_validation_claim_from_the_default():
     assert compiled.values["&SYSTEM/CUTOFF"] == 85
     assert compiled.evidence["&SYSTEM/CUTOFF"].source is None
     assert compiled.evidence["&SYSTEM/CUTOFF"].validated_on == "not stated"
-
-
-def test_an_unpartitioned_region_is_priced_on_its_atoms_in_the_manifest():
-    from myrmidon.core.manifest import Component, Manifest
-
-    manifest = Manifest(n_atoms=18, components=[Component(
-        id="region", molecule="solute", kind="ligand", index=1, start=1, atoms_per_copy=18)])
-    selection = ResolvedSelection(manifest=manifest.digest, reference="region", spans=[(1, 18)])
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM, "method": {"stages": [
-        _qmmm_stage(qm_region={"components": ["region", "overlap"], "charge": 0})]}})
-    methods = methods_for(mandate, MethodStore.builtin())
-    templates = TemplateStore.builtin()
-    compute = ComputeDefaults()
-    compiled = compile_mandate(mandate, templates=templates, methods=methods, facts={},
-                               atoms=18, paces=[], compute=compute, manifest=manifest,
-                               sides={"region": selection, "overlap": selection.model_copy(
-                                   update={"reference": "overlap", "spans": [(1, 4)]})})
-    price = compiled.prices["prod"]
-    expected = price_stage(mandate, mandate.method.stage("prod"), templates=templates,
-                           methods=methods, atoms=18, paces=[], compute=compute, qm_atoms=18)
-    assert price == expected
-    assert "to 18 QM atoms" in price.basis
-    assert "exponents are unmeasured" in price.basis
 
 
 _RESTART_HEADER = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"

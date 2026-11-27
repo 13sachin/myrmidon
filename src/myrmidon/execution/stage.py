@@ -46,8 +46,8 @@ from myrmidon.core.mandate import (
     locks_on,
     restraint_key,
 )
-from myrmidon.core.manifest import ResolvedSelection, selection_key
 from myrmidon.core.validation import Finding
+from myrmidon.engines.qm import QMScience
 from myrmidon.engines.registry import adapter
 from myrmidon.execution.pace import Pace, Price, price_stage
 from myrmidon.knowledge.catalog import SystemFact, ValueBasis, load
@@ -592,7 +592,8 @@ STARTING_STATE = frozenset({"continuation", "gen-vel"})
 def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Methods,
                     facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
                     compute, invariants: list = (), sides: dict | None = None,
-                    manifest=None, ws=None) -> MandateCompiled:
+                    manifest=None, ws=None,
+                    qm_science: dict[str, QMScience] | None = None) -> MandateCompiled:
     """Every stage compiled by each template that tells an engine it: the keys its
     physical terms set, what only a render supplies, what the stage as stated cannot be
     told at all; and its price on this machine. ``invariants`` relate values of its stages
@@ -650,17 +651,9 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                      if k in forms and forms[k].depends()]
             lines.append(f"{template.id}: " + (", ".join(shown) or "nothing of the stage's")
                          + (f"; set at render: {', '.join(later)}" if later else ""))
-        qm_fact = facts.get("qm_atoms")
-        qm_atoms = int(qm_fact.value) if qm_fact else None
-        references = stage.qm_region.components if stage.qm_region else []
-        selected = [(sides or {}).get(selection_key(n)) for n in references]
-        if selected and manifest is not None and all(
-                isinstance(s, ResolvedSelection) and s.manifest == manifest.digest
-                for s in selected):
-            qm_atoms = len({a for s in selected for a in s.atoms()})
         price = price_stage(mandate, stage, templates=templates, methods=methods, atoms=atoms,
                             paces=paces, compute=compute,
-                            qm_atoms=qm_atoms)
+                            qm=(qm_science or {}).get(stage.name))
         out.prices[stage.name] = price
         out.priced[stage.name] = (f"{price.core_h:g} core-h ({price.walltime_min} min): "
                                   if price.core_h is not None else "") + price.basis

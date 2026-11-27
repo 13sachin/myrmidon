@@ -56,7 +56,11 @@ class MandateWriteParams(BaseModel):
         "system_build and this tool's manifest show")
     hamiltonian: mandates.Hamiltonian | None = Field(
         default=None, description="how the energy is computed: mm (a method id; read from "
-        "the topology's force field when omitted), qm {method, cutoff_ry}, coupling "
+        "the topology's force field when omitted); qm {functional (libxc name), "
+        "pseudopotential_family, pseudopotential_species {El: file}, pseudopotential_lmax "
+        "{El: S|P|D|F}, pseudopotential_loc, pseudopotential_boundaries {El: cap file}, "
+        "cutoff_ry, xc_acknowledgements [{functional, pseudopotential, sha256}]}, where "
+        "method (e.g. blyp_mt) is a preset filling only what is left unset; coupling "
         "{scheme, multipole_order, cutoff_bohr}")
     protocol: str = Field(default="", description="the published sequence followed, as "
                           "<id>@v<N>")
@@ -267,6 +271,7 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     from myrmidon.execution.pace import read_paces, study_paces
     from myrmidon.execution.stage import MandateCompiled, compile_mandate
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
+    from myrmidon.orchestration.qm_species import region_species, stage_science
 
     if not mandate.method.stages and not mandate.deliverables:
         return MandateCompiled()
@@ -282,13 +287,15 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
              for ref in references(mandate)}
     paces, pace_findings = study_paces(ws)
     count_read = atom_count(ws.resolve(structure.path)) if structure else Reading(None)
+    methods = methods_for(mandate, MethodStore.default(), ff.value if ff else None)
     result = compile_mandate(
-        mandate, templates=TemplateStore.default(),
-        methods=methods_for(mandate, MethodStore.default(), ff.value if ff else None),
+        mandate, templates=TemplateStore.default(), methods=methods,
         facts=facts, atoms=count_read.value,
         paces=[*paces, *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute, invariants=_protocol_invariants(ctx, mandate),
-        sides=sides, manifest=manifest, ws=ws)
+        sides=sides, manifest=manifest, ws=ws,
+        qm_science=stage_science(ctx, mandate, methods, manifest,
+                                 region_species(ctx, mandate, methods, manifest)))
     result.notes.extend(f.message for f in [*pace_findings, *reading.findings("system"),
                                           *count_read.findings(structure.path if structure
                                                                else "structure")])

@@ -195,3 +195,18 @@ class QMSpecies(Protocol):
 
     def resolve_species(self, ctx: ToolContext, choices: QMChoices, core: Mapping[str, int],
                         caps: Mapping[str, int]) -> SpeciesPlan: ...
+
+
+@dataclass(frozen=True)
+class QMScience:
+    """What one QM step's cost is keyed on: the functional, the electrons (potential
+    valences less the charge), the QM cell's volume in bohr³ and the plane-wave cutoff in Ry;
+    ``extent_bohr`` is the QM atoms' extent, from which a padding scan's cells follow. Any of
+    them unknown is None, never estimated from atom counts."""
+
+    functional: str | None
+    n_electrons: int | None
+    volume_bohr3: float | None
+    cutoff_ry: float | None
+    extent_bohr: tuple[float, float, float] | None = None
+    basis: str = ""  # where the electrons and the volume were read

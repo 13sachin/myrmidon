@@ -2,30 +2,38 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from myrmidon.core.mandate import Mandate
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Theirs
-from myrmidon.engines.qm import SpeciesPlan
+from myrmidon.engines.qm import QMScience, SpeciesPlan
 from myrmidon.knowledge.methods import MethodFit, Methods, element_counts, qm_choices
 
-Counts = tuple[dict[str, int], dict[str, int]]
+
+@dataclass(frozen=True)
+class Region:
+    """A stage's QM atoms (core and caps, 1-based) and each side's element counts."""
+
+    core: dict[str, int]
+    caps: dict[str, int]
+    atoms: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class RegionSpecies:
-    """One plan over every region's elements, and each stage's core and cap element counts
-    (None where a stage's atoms or their elements are unresolved)."""
+    """One plan over every region's elements, and each stage's region (None where a stage's
+    atoms or their elements are unresolved)."""
 
     plan: SpeciesPlan
-    regions: dict[str, Counts | None] = field(default_factory=dict)
+    regions: dict[str, Region | None] = field(default_factory=dict)
 
     def fit(self) -> MethodFit:
         """Whether the regions' potentials resolve: refused, unknown, or compatible."""
-        elements = sorted({el for counts in self.regions.values() if counts
-                           for side in counts for el in side})
+        elements = sorted({el for region in self.regions.values() if region
+                           for el in (*region.core, *region.caps)})
         if self.plan.refusals:
             return MethodFit(verdict="incompatible", elements=elements,
                              reason="; ".join(f.message for f in self.plan.refusals))
@@ -37,11 +45,11 @@ class RegionSpecies:
 
 
 def region_counts(ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
-                  ) -> dict[str, Counts | None]:
-    """Each QM stage's core and cap element counts, from its pinned selections."""
+                  ) -> dict[str, Region | None]:
+    """Each QM stage's atoms and core and cap element counts, from its pinned selections."""
     from myrmidon.analysis.selection import mandate_selection
 
-    out: dict[str, Counts | None] = {}
+    out: dict[str, Region | None] = {}
     for stage in mandate.method.stages:
         region = stage.qm_region
         if region is None or stage.regime == "mm":
@@ -57,9 +65,12 @@ def region_counts(ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
         if len(core_sel) != len(found) or len(cap_sel) != len(caps):
             out[stage.name] = None
             continue
-        core = element_counts(manifest, [a for s in core_sel for a in s.atoms()])
-        capped = element_counts(manifest, [a for s in cap_sel for a in s.atoms()])
-        out[stage.name] = (core, capped) if core is not None and capped is not None else None
+        core_atoms = [a for s in core_sel for a in s.atoms()]
+        cap_atoms = [a for s in cap_sel for a in s.atoms()]
+        core = element_counts(manifest, core_atoms)
+        capped = element_counts(manifest, cap_atoms)
+        out[stage.name] = (Region(core, capped, tuple(sorted({*core_atoms, *cap_atoms})))
+                           if core is not None and capped is not None else None)
     return out
 
 
@@ -74,11 +85,11 @@ def region_species(ctx: ToolContext, mandate: Mandate, methods: Methods,
         return None
     regions = region_counts(ctx, mandate, manifest)
     core, caps = choices.elements()
-    for counts in regions.values():
-        if counts is not None:
-            for element, n in counts[0].items():
+    for region in regions.values():
+        if region is not None:
+            for element, n in region.core.items():
                 core[element] = core.get(element, 0) + n
-            for element, n in counts[1].items():
+            for element, n in region.caps.items():
                 caps[element] = caps.get(element, 0) + n
     return RegionSpecies(owner.species.resolve_species(ctx, choices, core, caps), regions)
 
@@ -126,3 +137,39 @@ def collected_stages(ctx: ToolContext, mandate: Mandate) -> set[str]:
     from myrmidon.core.lineage import stage_left
 
     return {s.name for s in mandate.method.stages if stage_left(ctx.workspace, s.name)}
+
+
+def stage_science(ctx: ToolContext, mandate: Mandate, methods: Methods,
+                  manifest: Manifest | None, species: RegionSpecies | None
+                  ) -> dict[str, QMScience]:
+    """Each QM stage's step-cost facts before it is prepared: the functional and cutoff the
+    choices give; the electrons, its region's potential valences less its charge; its cell,
+    the selected atoms' extent in the system's structure plus twice the stage's padding (as
+    prepqm sizes it). What is not known stays None."""
+    from myrmidon.analysis.qm_region import atoms_extent_bohr
+    from myrmidon.execution.pace import NM_BOHR
+
+    choices = qm_choices(methods)
+    if choices is None:
+        return {}
+    structure = next((f.path for f in mandate.system.files if f.kind == "structure"), None)
+    default_padding = (methods.values.get("qm", {}).get("qm_cell_padding_nm") or (None,))[0]
+    out: dict[str, QMScience] = {}
+    for stage in mandate.method.stages:
+        if stage.qm_region is None or stage.regime == "mm":
+            continue
+        region = species.regions.get(stage.name) if species else None
+        valence = species.plan.valence(region.core, region.caps) if species and region else None
+        charge = stage.qm_region.charge
+        extent = (atoms_extent_bohr(ctx.workspace.resolve(structure), region.atoms)
+                  if region and structure else None)
+        padding = stage.qm_region.padding_nm or default_padding
+        volume = (math.prod(e + 2 * float(padding) * NM_BOHR for e in extent)
+                  if extent and padding else None)
+        out[stage.name] = QMScience(
+            functional=choices.functional, cutoff_ry=choices.cutoff_ry,
+            n_electrons=valence - charge if valence is not None and charge is not None
+            else None, volume_bohr3=volume, extent_bohr=extent,
+            basis=f"cell from the selected atoms' extent in {structure} and {padding} nm "
+                  "padding per side" if volume else "")
+    return out

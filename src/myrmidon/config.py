@@ -77,14 +77,19 @@ class PartitionCompute(BaseModel):
 
 
 class PlausibleStep(BaseModel):
-    """What one coupled QM/MM step plausibly takes on this machine, for a QM region of a stated
-    size at a stated cutoff on a stated number of cores: the reference a first coupled run is
-    booked from, scaled to its own region (the catalog's ``qm_step_scaling``), before any step
-    has been measured here. The default is a measurement: a median 3.2 s per step of a 10-atom QM
-    region at 70 Ry on 5 cores (tests/fixtures/cpmd/acetone_coupled.ENERGIES)."""
+    """What one coupled QM/MM step plausibly takes on this machine, for a QM region of stated
+    electrons and cell volume at a stated cutoff on a stated number of cores: the reference a
+    first coupled run is booked from, scaled to its own region by the engine's step model (the
+    catalog's ``qm_step_cost``), before any step has been measured here. The default is a
+    median 3.2 s per step of the 10-atom acetone region (24 electrons, BLYP) at 70 Ry on 5
+    cores (tests/fixtures/cpmd/acetone_coupled.ENERGIES); that run's own cell is not recorded,
+    so its volume is the tutorial region's prepared cell, 6370.5 bohr³
+    (tests/fixtures/cpmd/mimic_nve_test.out)."""
 
     s_per_step: float = Field(default=3.2, gt=0)
-    qm_atoms: int = Field(default=10, gt=0)
+    functional: str = "GGA_XC_BLYP"
+    n_electrons: int = Field(default=24, gt=0)
+    volume_bohr3: float = Field(default=6370.5, gt=0)
     cutoff_ry: float = Field(default=70.0, gt=0)
     cores: int = Field(default=5, gt=0)
 

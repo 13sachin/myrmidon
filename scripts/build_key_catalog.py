@@ -361,10 +361,15 @@ DECOMPOSITION = {
         "dd_primes": [2, 3, 5, 7],
         # one rank in this many goes to the MM partner: the QM half dominates a coupled step
         "mm_share": 6,
-        # exponents of one coupled step's seconds: plane-wave DFT grows about with the square
-        # of the QM atoms over a sub-hundred-atom region, with the mesh's points in the cutoff,
-        # and scales well short of linearly in cores once ranks approach the mesh's planes
-        "qm_step_scaling": {"qm_atoms": 2.0, "cutoff_ry": 1.5, "cores": -0.5},
+        # one Born-Oppenheimer step's work over N plane waves and n electrons: the orbitals'
+        # FFTs, fft_weight * n * N * ln N, and their orthogonalisation, orthogonalisation_weight
+        # * n^2 * N; N = planewave_prefactor * V * E^(3/2) (V in bohr^3, E in Ry), the
+        # Gamma-point half sphere CPMD prints as NUMBER OF PLANE WAVES FOR WAVEFUNCTION CUTOFF
+        # (31496 at 6370.5 bohr^3 and 70 Ry, 48091 at 9727.3, tests/fixtures/cpmd/
+        # mimic_nve_test.out and mimic_nve_finished.out). The weights are unmeasured; the
+        # seconds scale well short of linearly in cores once ranks approach the mesh's planes
+        "qm_step_cost": {"planewave_prefactor": 0.008443, "fft_weight": 1.0,
+                         "orthogonalisation_weight": 1.0, "cores": -0.5},
         # a wavefunction optimised from a cold start takes about this many extrapolated BO
         # steps' worth of iterations
         "single_point_steps": 10,

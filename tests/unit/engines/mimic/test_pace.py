@@ -74,3 +74,27 @@ def test_timing_evidence_survives_an_unread_run_input(tmp_path):
     assert any(f.details.get("section") == "MD step timing" for f in findings)
 
 
+
+
+# (the species the launch checked, kept beside the run input; the charge it states) -> the
+# electrons the measured step is keyed on; no checked species, none
+@pytest.mark.parametrize("species,charge,electrons", [
+    ([{"name": "H_MT_BLYP.psp", "count": 2, "metadata": {"valence": 1}}], "", 2),
+    ([{"name": "H_MT_BLYP.psp", "count": 2, "metadata": {"valence": 1}}], " CHARGE\n 1\n", 1),
+    (None, "", None),
+])
+def test_a_measured_step_is_keyed_on_its_runs_electrons_cell_and_cutoff(timed_input, species,
+                                                                        charge, electrons):
+    import json
+
+    log, inp = timed_input
+    inp.write_text(inp.read_text().replace("&END\n&ATOMS", f"{charge}&END\n&DFT\n FUNCTIONAL "
+                                           "GGA_XC_BLYP\n&END\n&ATOMS", 1))
+    if species is not None:
+        (inp.parent / (inp.name + ".myrmidon.json")).write_text(
+            json.dumps({"written_by": "inputset_apply", "inputset": "cpmd.dynamics",
+                        "pseudopotentials": species}))
+    log.write_text("1 300.0 -10.0 -9.0 0.0 2.0\n")
+    pace, _ = cpmd_pace(log, inp, Resources(ntasks=1), "here")
+    assert (pace.functional, pace.n_electrons, pace.qm_box_volume_bohr3, pace.cutoff_ry) == (
+        "GGA_XC_BLYP", electrons, 8000.0, 80.0)

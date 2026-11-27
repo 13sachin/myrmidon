@@ -178,3 +178,20 @@ def open_chemistry(ws: Workspace, stages: list[Stage], decisions: list[Decision]
     generated = [stage for stage in stages if not (stage.seed and stage.seed.compiled)]
     return (engine.open_chemistry(ws, generated, decisions, selected_for)
             if engine else RegionQuestions())
+
+
+def atoms_extent_bohr(structure, ordinals) -> tuple[float, float, float] | None:
+    """The extent along x, y and z, in bohr, of these 1-based atoms of a coordinate file
+    (MDAnalysis reads it); None when it cannot be read or holds none of them."""
+    import MDAnalysis as mda
+    import numpy as np
+
+    atoms = sorted(set(ordinals))
+    try:
+        positions = mda.Universe(str(structure)).atoms.positions
+    except (OSError, ValueError, IndexError):
+        return None
+    if not atoms or atoms[-1] > len(positions):
+        return None
+    span = np.ptp(positions[np.array(atoms) - 1], axis=0) / 0.529177210903  # Å per bohr
+    return float(span[0]), float(span[1]), float(span[2])
