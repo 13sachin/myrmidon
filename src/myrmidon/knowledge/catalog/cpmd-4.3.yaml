@@ -4,16 +4,28 @@ key_syntax: sectioned
 version: '4.3'
 sources:
 - kind: engine_manual
-  text: the CPMD manual's \keyword entries for the sections a MiMiC run writes
+  text: the CPMD manual's \keyword entries, every section it documents
   locator: https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/doc/manual/manual.tex
   sha256: 55973736175bc4d9cec569b6d9a787b171fb0739b830de40cbc18ef4f5f335c7
 - kind: engine_source
-  text: 'CPMD''s input parsers, for the other spellings each keyword accepts: control_utils.mod.F90, dftin_utils.mod.F90,
-    mimic_wrapper.mod.F90, ratom_utils.mod.F90, sysin_utils.mod.F90'
+  text: 'CPMD''s input parsers, for the other spellings each keyword accepts and the keywords each section
+    reads: control_utils.mod.F90, dftin_utils.mod.F90, lr_in_utils.mod.F90, mimic_wrapper.mod.F90, pi_cntl_utils.mod.F90,
+    propin_utils.mod.F90, ratom_utils.mod.F90, sysin_utils.mod.F90, vdwin_utils.mod.F90'
   locator: https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/src
-  sha256: 1b996a770abce2a8c1c18e2b4dcc36b28fc69444053aeef783a2ad0e1c36bac9
+  sha256: 8ae76ed5e2873e1d278407a1206dbd28c6345bf6dd6223e2937c4f33ca8be94a
 obsolete: []
 renamed: {}
+parsed_sections:
+- ATOMS
+- CPMD
+- DFT
+- LINRES
+- MIMIC
+- PIMD
+- PROP
+- SYSTEM
+- TDDFT
+- VDW
 decomposition:
   thread_counts:
   - 1
@@ -55,13 +67,14 @@ keys:
     default: null
     aliases: []
     doc: doc/manual/manual.tex:2237
-  ATOMS/CONSTRAINTS ... END CONSTRAINTS:
-    name: CONSTRAINTS ... END CONSTRAINTS
+  ATOMS/CONSTRAINTS:
+    name: CONSTRAINTS
     section: ATOMS
     options: ''
     default: null
     aliases: []
     doc: doc/manual/manual.tex:2268
+    block: true
   ATOMS/DUMMY ATOMS:
     name: DUMMY ATOMS
     section: ATOMS
@@ -83,13 +96,14 @@ keys:
     default: null
     aliases: []
     doc: doc/manual/manual.tex:3421
-  ATOMS/METADYNAMICS ... END METADYNAMICS:
-    name: METADYNAMICS ... END METADYNAMICS
+  ATOMS/METADYNAMICS:
+    name: METADYNAMICS
     section: ATOMS
     options: ''
     default: null
     aliases: []
     doc: doc/manual/manual.tex:3909
+    block: true
   ATOMS/MOVIE TYPE:
     name: MOVIE TYPE
     section: ATOMS
@@ -97,13 +111,50 @@ keys:
     default: null
     aliases: []
     doc: doc/manual/manual.tex:4006
-  ATOMS/VELOCITIES ... END VELOCITIES:
-    name: VELOCITIES ... END VELOCITIES
+  ATOMS/VELOCITIES:
+    name: VELOCITIES
     section: ATOMS
     options: ''
     default: null
     aliases: []
     doc: doc/manual/manual.tex:5866
+    block: true
+  CLASSIC/FORCE FIELD:
+    name: FORCE FIELD
+    section: CLASSIC
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3017
+    block: true
+  CLASSIC/FREEZE QUANTUM:
+    name: FREEZE QUANTUM
+    section: CLASSIC
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3052
+  CLASSIC/FULL TRAJECTORY:
+    name: FULL TRAJECTORY
+    section: CLASSIC
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3056
+  CLASSIC/PRINT COORDINATES:
+    name: PRINT COORDINATES
+    section: CLASSIC
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4663
+  CLASSIC/PRINT FF:
+    name: PRINT FF
+    section: CLASSIC
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4671
   CPMD/ALEXANDER MIXING:
     name: ALEXANDER MIXING
     section: CPMD
@@ -2086,6 +2137,127 @@ keys:
     - USE_DRIVER
     - USE_XC_DRIVER
     doc: src/dftin_utils.mod.F90:343
+  HARDNESS/DIAGONAL:
+    name: DIAGONAL
+    section: HARDNESS
+    options: '[OFF]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2604
+  HARDNESS/ORBITALS:
+    name: ORBITALS
+    section: HARDNESS
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4317
+  HARDNESS/REFATOM:
+    name: REFATOM
+    section: HARDNESS
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4875
+  LINRES/CONVERGENCE:
+    name: CONVERGENCE
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:151
+  LINRES/DIFF FORMULA:
+    name: DIFF FORMULA
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2607
+  LINRES/GAUGE:
+    name: GAUGE
+    section: LINRES
+    options: '{PARA,GEN,ALL}'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3152
+  LINRES/HTHRS:
+    name: HTHRS
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3332
+  LINRES/MAXSTEP:
+    name: MAXSTEP
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:108
+  LINRES/OPTIMIZER:
+    name: OPTIMIZER
+    section: LINRES
+    options: '[SD,DIIS,PCG,AUTO]'
+    default: null
+    aliases:
+    - OPTIMIZATION
+    doc: doc/manual/manual.tex:4305
+  LINRES/QS_LIMIT:
+    name: QS_LIMIT
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:159
+  LINRES/STEPLENGTH:
+    name: STEPLENGTH
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5317
+  LINRES/TAMM-DANCOFF:
+    name: TAMM-DANCOFF
+    section: LINRES
+    options: ''
+    default: null
+    aliases:
+    - DIAGONALIZER
+    doc: src/lr_in_utils.mod.F90:183
+  LINRES/THAUTO:
+    name: THAUTO
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5552
+  LINRES/XC_ANALYTIC:
+    name: XC_ANALYTIC
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:94
+  LINRES/XC_DD_ANALYTIC:
+    name: XC_DD_ANALYTIC
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:97
+  LINRES/XC_EPS:
+    name: XC_EPS
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:100
+  LINRES/ZDIIS:
+    name: ZDIIS
+    section: LINRES
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:6055
   MIMIC/BOX:
     name: BOX
     section: MIMIC
@@ -2156,6 +2328,656 @@ keys:
     default: null
     aliases: []
     doc: doc/manual/manual.tex:5601
+  PATH/ALPHA:
+    name: ALPHA
+    section: PATH
+    options: ''
+    default: '0.2'
+    aliases: []
+    doc: doc/manual/manual.tex:1751
+  PATH/FACTOR:
+    name: FACTOR
+    section: PATH
+    options: ''
+    default: '1.0'
+    aliases: []
+    doc: doc/manual/manual.tex:2926
+  PATH/NEQUI:
+    name: NEQUI
+    section: PATH
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4045
+  PATH/NLOOP:
+    name: NLOOP
+    section: PATH
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4075
+  PATH/NPREVIOUS:
+    name: NPREVIOUS
+    section: PATH
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4231
+  PATH/REPLICA NUMBER:
+    name: REPLICA NUMBER
+    section: PATH
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4922
+  PIMD/CENTROID DYNAMICS:
+    name: CENTROID DYNAMICS
+    section: PIMD
+    options: ''
+    default: null
+    aliases:
+    - CMD
+    doc: doc/manual/manual.tex:2086
+  PIMD/CLASSICAL TEST:
+    name: CLASSICAL TEST
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2161
+  PIMD/DEBROGLIE:
+    name: DEBROGLIE
+    section: PIMD
+    options: '[CENTROID]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2532
+  PIMD/FACMASS:
+    name: FACMASS
+    section: PIMD
+    options: ''
+    default: '1.0'
+    aliases: []
+    doc: doc/manual/manual.tex:2913
+  PIMD/GENERATE REPLICAS:
+    name: GENERATE REPLICAS
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3191
+  PIMD/GLE_LAMBDA:
+    name: GLE_LAMBDA
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: src/pi_cntl_utils.mod.F90:235
+  PIMD/INITIALIZATION:
+    name: INITIALIZATION
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3360
+  PIMD/NORMAL MODES:
+    name: NORMAL MODES
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4118
+  PIMD/OUTPUT:
+    name: OUTPUT
+    section: PIMD
+    options: '[ALL, GROUPS, PARENT]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4328
+  PIMD/PRINT LEVEL:
+    name: PRINT LEVEL
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4683
+  PIMD/PROCESSOR GROUPS:
+    name: PROCESSOR GROUPS
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4706
+  PIMD/READ REPLICAS:
+    name: READ REPLICAS
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4861
+  PIMD/RING-POLYMER DYNAMICS:
+    name: RING-POLYMER DYNAMICS
+    section: PIMD
+    options: ''
+    default: null
+    aliases:
+    - RPMD
+    doc: doc/manual/manual.tex:4799
+  PIMD/STAGING:
+    name: STAGING
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5272
+  PIMD/TROTTER DIMENSION:
+    name: TROTTER DIMENSION
+    section: PIMD
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5665
+  PROP/3-CENTER CUTOFF:
+    name: 3-CENTER CUTOFF
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: src/propin_utils.mod.F90:332
+  PROP/4-CENTER CUTOFF:
+    name: 4-CENTER CUTOFF
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: src/propin_utils.mod.F90:339
+  PROP/AVERAGED POTENTIAL:
+    name: AVERAGED POTENTIAL
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:1800
+  PROP/CHARGES:
+    name: CHARGES
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2136
+  PROP/CONDUCTIVITY:
+    name: CONDUCTIVITY
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2208
+  PROP/CORE SPECTRA:
+    name: CORE SPECTRA
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2351
+  PROP/CUBECENTER:
+    name: CUBECENTER
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2443
+  PROP/CUBEFILE:
+    name: CUBEFILE
+    section: PROP
+    options: ORBITALS,DENSITY HALFMESH
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2450
+  PROP/DIPOLE MOMENT:
+    name: DIPOLE MOMENT
+    section: PROP
+    options: '[BERRY, RS]'
+    default: null
+    aliases:
+    - DIPOLE
+    doc: doc/manual/manual.tex:2643
+  PROP/EFG:
+    name: EFG
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: src/propin_utils.mod.F90:485
+  PROP/EPR:
+    name: EPR
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: src/propin_utils.mod.F90:482
+  PROP/EXCITED DIPOLE:
+    name: EXCITED DIPOLE
+    section: PROP
+    options: ''
+    default: null
+    aliases:
+    - DIPOLE
+    doc: doc/manual/manual.tex:2840
+  PROP/G_SPACE_LOC:
+    name: G_SPACE_LOC
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: src/propin_utils.mod.F90:488
+  PROP/LDOS:
+    name: LDOS
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3737
+  PROP/LOCAL DIPOLE:
+    name: LOCAL DIPOLE
+    section: PROP
+    options: ''
+    default: null
+    aliases:
+    - DIPOLE
+    doc: doc/manual/manual.tex:3781
+  PROP/LOCALIZE:
+    name: LOCALIZE
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3796
+  PROP/NOPRINT ORBITALS:
+    name: NOPRINT ORBITALS
+    section: PROP
+    options: ''
+    default: null
+    aliases:
+    - NOPRINT
+    doc: doc/manual/manual.tex:4115
+  PROP/OPTIMIZE SLATER EXPONENTS:
+    name: OPTIMIZE SLATER EXPONENTS
+    section: PROP
+    options: ''
+    default: null
+    aliases:
+    - OPTIMIZE SLATER
+    doc: doc/manual/manual.tex:4290
+  PROP/POLARIZABILITY:
+    name: POLARIZABILITY
+    section: PROP
+    options: ''
+    default: null
+    aliases:
+    - POLARISABILITIES
+    - POLARISABILITY
+    - POLARIZABILITIES
+    doc: doc/manual/manual.tex:4543
+  PROP/POPULATION ANALYSIS:
+    name: POPULATION ANALYSIS
+    section: PROP
+    options: '[MULLIKEN, DAVIDSON],[n-CENTER]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4552
+  PROP/PROJECT HARMONICS:
+    name: PROJECT HARMONICS
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: src/propin_utils.mod.F90:188
+  PROP/PROJECT WAVEFUNCTION:
+    name: PROJECT WAVEFUNCTION
+    section: PROP
+    options: ''
+    default: null
+    aliases:
+    - PROJECT WAVEFUNCTIONS
+    doc: doc/manual/manual.tex:4737
+  PROP/TRANSITION MOMENT:
+    name: TRANSITION MOMENT
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5647
+  PROP/n-CENTER CUTOFF:
+    name: n-CENTER CUTOFF
+    section: PROP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:6074
+  PTDDFT/ACCURACY:
+    name: ACCURACY
+    section: PTDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:1741
+  PTDDFT/PIPULSE:
+    name: PIPULSE
+    section: PTDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4483
+  PTDDFT/RESTFILE:
+    name: RESTFILE
+    section: PTDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5037
+  QMMM/AMBER:
+    name: AMBER
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9494
+  QMMM/ARRAYSIZES:
+    name: ARRAYSIZES
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9503
+    block: true
+  QMMM/BOX TOLERANCE:
+    name: BOX TOLERANCE
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9517
+  QMMM/BOX WALLS:
+    name: BOX WALLS
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9529
+  QMMM/CAPPING:
+    name: CAPPING
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9552
+  QMMM/CHARGE...:
+    name: CHARGE...
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9561
+  QMMM/COORDINATES:
+    name: COORDINATES
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9460
+  QMMM/ELECTROSTATIC COUPLING:
+    name: ELECTROSTATIC COUPLING
+    section: QMMM
+    options: '[LONG RANGE]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9570
+  QMMM/ESPWEIGHT:
+    name: ESPWEIGHT
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9611
+  QMMM/EXCLUSION:
+    name: EXCLUSION
+    section: QMMM
+    options: '{GROMOS,LIST{NORESP}}'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9615
+  QMMM/FLEXIBLE WATER:
+    name: FLEXIBLE WATER
+    section: QMMM
+    options: '[ALL,BONDTYPE]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9627
+  QMMM/FORCEMATCH:
+    name: FORCEMATCH
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9656
+    block: true
+  QMMM/GROMOS:
+    name: GROMOS
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9748
+  QMMM/HIRSHFELD:
+    name: HIRSHFELD
+    section: QMMM
+    options: '[ON,OFF]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9754
+  QMMM/INPUT:
+    name: INPUT
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9467
+  QMMM/MAXNN:
+    name: MAXNN
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9759
+  QMMM/NOSPLIT:
+    name: NOSPLIT
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9768
+  QMMM/RESTART TRAJECTORY:
+    name: RESTART TRAJECTORY
+    section: QMMM
+    options: '[FRAME {num},FILE ''{fname}'',REVERSE]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9794
+  QMMM/SAMPLE INTERACTING:
+    name: SAMPLE INTERACTING
+    section: QMMM
+    options: '[OFF,DCD]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9803
+  QMMM/SPLIT:
+    name: SPLIT
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9817
+  QMMM/TIMINGS:
+    name: TIMINGS
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9826
+  QMMM/TOPOLOGY:
+    name: TOPOLOGY
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9474
+  QMMM/UPDATE LIST:
+    name: UPDATE LIST
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9831
+  QMMM/VERBOSE:
+    name: VERBOSE
+    section: QMMM
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9839
+  QMMM/WRITE LOCALTEMP:
+    name: WRITE LOCALTEMP
+    section: QMMM
+    options: '[STEP {nfi_lt}]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:9843
+  RESP/CG-ANALYTIC:
+    name: CG-ANALYTIC
+    section: RESP
+    options: ''
+    default: '3'
+    aliases: []
+    doc: doc/manual/manual.tex:2101
+  RESP/CG-FACTOR:
+    name: CG-FACTOR
+    section: RESP
+    options: ''
+    default: '0.8'
+    aliases: []
+    doc: doc/manual/manual.tex:2108
+  RESP/DISCARD:
+    name: DISCARD
+    section: RESP
+    options: '[OFF, PARTIAL, TOTAL, LINEAR]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2658
+  RESP/EIGENSYSTEM:
+    name: EIGENSYSTEM
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2743
+  RESP/EPR:
+    name: EPR
+    section: RESP
+    options: options, see response_p.inc
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2805
+  RESP/FUKUI:
+    name: FUKUI
+    section: RESP
+    options: '[N=nf]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3132
+  RESP/HARDNESS:
+    name: HARDNESS
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3249
+  RESP/INTERACTION:
+    name: INTERACTION
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3383
+  RESP/KEEPREALSPACE:
+    name: KEEPREALSPACE
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3433
+  RESP/KPERT:
+    name: KPERT
+    section: RESP
+    options: '[MONKHORSTPACK,SCALE]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3468
+  RESP/LANCZOS:
+    name: LANCZOS
+    section: RESP
+    options: '[CONTINUE,DETAILS]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3618
+  RESP/NMR:
+    name: NMR
+    section: RESP
+    options: options, see response_p.inc
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4079
+  RESP/NOOPT:
+    name: NOOPT
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4109
+  RESP/OACP:
+    name: OACP
+    section: RESP
+    options: '[DENSITY, REF_DENSITY, FORCE]'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4240
+  RESP/PHONON:
+    name: PHONON
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4480
+  RESP/POLAK:
+    name: POLAK
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4537
+  RESP/RAMAN:
+    name: RAMAN
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4838
+  RESP/TIGHTPREC:
+    name: TIGHTPREC
+    section: RESP
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5563
   SYSTEM/ACCEPTOR:
     name: ACCEPTOR
     section: SYSTEM
@@ -2487,3 +3309,265 @@ keys:
     default: null
     aliases: []
     doc: doc/manual/manual.tex:6059
+  TDDFT/DAVIDSON PARAMETER:
+    name: DAVIDSON PARAMETER
+    section: TDDFT
+    options: ''
+    default: null
+    aliases:
+    - DAVIDSON PARAMETERS
+    doc: src/lr_in_utils.mod.F90:173
+  TDDFT/DAVIDSON RDIIS:
+    name: DAVIDSON RDIIS
+    section: TDDFT
+    options: ''
+    default: '20'
+    aliases: []
+    doc: doc/manual/manual.tex:2522
+  TDDFT/DIAGONALIZER:
+    name: DIAGONALIZER
+    section: TDDFT
+    options: '{DAVIDSON,NONHERMIT,PCG} [MINIMIZE]'
+    default: not to use line minimization
+    aliases:
+    - DIAGONALIZATION
+    doc: doc/manual/manual.tex:2593
+  TDDFT/EXTPOT:
+    name: EXTPOT
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2871
+  TDDFT/FORCE STATE:
+    name: FORCE STATE
+    section: TDDFT
+    options: ''
+    default: null
+    aliases:
+    - STATE
+    doc: doc/manual/manual.tex:3026
+  TDDFT/ISC-SHTDDFT:
+    name: ISC-SHTDDFT
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:377
+  TDDFT/LOCALIZATION:
+    name: LOCALIZATION
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3789
+  TDDFT/LR-TDDFT:
+    name: LR-TDDFT
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3821
+  TDDFT/LZ-SHTDDFT:
+    name: LZ-SHTDDFT
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:3855
+  TDDFT/MOLECULAR STATES:
+    name: MOLECULAR STATES
+    section: TDDFT
+    options: ''
+    default: null
+    aliases:
+    - STATES
+    doc: doc/manual/manual.tex:3996
+  TDDFT/NACV_FULL:
+    name: NACV_FULL
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:375
+  TDDFT/OSCILLATOR STRENGTH:
+    name: OSCILLATOR STRENGTH
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:349
+  TDDFT/OUTPUT:
+    name: OUTPUT
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:363
+  TDDFT/PCG PARAMETER:
+    name: PCG PARAMETER
+    section: TDDFT
+    options: ''
+    default: null
+    aliases:
+    - PCG PARAMETERS
+    doc: doc/manual/manual.tex:4447
+  TDDFT/PROPERTY:
+    name: PROPERTY
+    section: TDDFT
+    options: '{ STATE }'
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4792
+  TDDFT/RANDOMIZE:
+    name: RANDOMIZE
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:233
+  TDDFT/REORDER:
+    name: REORDER
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:4910
+  TDDFT/REORDER LOCAL:
+    name: REORDER LOCAL
+    section: TDDFT
+    options: ''
+    default: null
+    aliases:
+    - LOCAL
+    doc: doc/manual/manual.tex:4897
+  TDDFT/ROTATION PARAMETER:
+    name: ROTATION PARAMETER
+    section: TDDFT
+    options: ''
+    default: null
+    aliases:
+    - ROTATION PARAMETERS
+    doc: doc/manual/manual.tex:5095
+  TDDFT/SH_LCT:
+    name: SH_LCT
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:395
+  TDDFT/STORE_V_AB:
+    name: STORE_V_AB
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:278
+  TDDFT/T-SHTDDFT:
+    name: T-SHTDDFT
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5456
+  TDDFT/TAMM-DANCOFF:
+    name: TAMM-DANCOFF
+    section: TDDFT
+    options: '[SUBSPACE,OPTIMIZE]'
+    default: null
+    aliases:
+    - TAMM DANCOFF
+    doc: doc/manual/manual.tex:5485
+  TDDFT/TD_METHOD_A:
+    name: TD_METHOD_A
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:302
+  TDDFT/USE_LIN_LIN:
+    name: USE_LIN_LIN
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:285
+  TDDFT/WRITE_V_AB:
+    name: WRITE_V_AB
+    section: TDDFT
+    options: ''
+    default: null
+    aliases: []
+    doc: src/lr_in_utils.mod.F90:281
+  VDW/DCACP Z:
+    name: DCACP Z
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: src/vdwin_utils.mod.F90:110
+  VDW/DCACP Z=z:
+    name: DCACP Z=z
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:2557
+  VDW/EMPIRICAL CORRECTION:
+    name: EMPIRICAL CORRECTION
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: src/vdwin_utils.mod.F90:80
+    block: true
+  VDW/INCLUDE_METALS:
+    name: INCLUDE_METALS
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: src/vdwin_utils.mod.F90:107
+  VDW/NO_CONTRIBUTION:
+    name: NO_CONTRIBUTION
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: src/vdwin_utils.mod.F90:91
+  VDW/VDW DCACP:
+    name: VDW DCACP
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5723
+  VDW/VDW PARAMETERS:
+    name: VDW PARAMETERS
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5726
+  VDW/VDW-CELL:
+    name: VDW-CELL
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5792
+  VDW/VDW-CUTOFF:
+    name: VDW-CUTOFF
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5788
+  VDW/WANNIER CORRECTION:
+    name: WANNIER CORRECTION
+    section: VDW
+    options: ''
+    default: null
+    aliases: []
+    doc: doc/manual/manual.tex:5804
+    block: true

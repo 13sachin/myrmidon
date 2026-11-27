@@ -275,6 +275,7 @@ class EngineKey(BaseModel):
     options: str = ""  # CPMD: the options the manual lists
     aliases: list[str] = Field(default_factory=list)  # CPMD: other spellings it accepts
     written: bool = True  # GROMACS: mdout.mdp writes it whatever the input says
+    block: bool = False  # CPMD: it opens lines its own END line closes (END CONSTRAINTS)
     doc: str = ""
 
 
@@ -285,6 +286,9 @@ class Catalog(BaseModel):
     sources: list[Source]
     obsolete: list[str] = Field(default_factory=list)
     renamed: dict[str, str] = Field(default_factory=dict)
+    #: CPMD: the sections whose parser was read, so a keyword of one of them the catalog
+    #: lacks is one the engine does not read; a keyword of any other section is unverified
+    parsed_sections: list[str] = Field(default_factory=list)
     #: how a run of this engine divides among ranks and threads (engines/<engine>/layout.py),
     #: and how a QM step's cost scales: constants of the engine, not of a machine
     decomposition: dict[str, Any] = Field(default_factory=dict)
@@ -300,6 +304,19 @@ class Catalog(BaseModel):
             return self.keys.get(key.upper())
         name = canonical(key)
         return self.keys.get(name) or self.keys.get(first_index(name))
+
+    def reads(self, key: str, *, written: bool = False
+              ) -> Literal["known", "unknown", "unverified"]:
+        """What the catalog knows of a key as an input writes it: ``known`` (indexed),
+        ``unknown`` (the engine's own list of what it reads has no such key: grompp's for an
+        mdp, a parsed CPMD section's), or ``unverified`` (a section the catalog has not read
+        the parser of: the engine itself validates it)."""
+        if self.parse(key, written=written) is not None:
+            return "known"
+        if self.key_syntax == "sectioned" and (key.startswith("&") or not written):
+            section = key.lstrip("&").partition("/")[0].strip().upper()
+            return "unknown" if section in self.parsed_sections else "unverified"
+        return "unknown"
 
     def parse(self, key: str, *, written: bool = False) -> EngineKey | None:
         """Read a key's spelling; written keys must include the section marker."""
@@ -353,6 +370,12 @@ def catalog_findings(keys: list[dict], catalog: Catalog, checks: dict[str, Check
             out.append(check.finding(f"{label}: {engine} reads no such {noun}",
                                      means=unknown_means,
                                      suggestion=f"check the spelling of {label} in the manual"))
+        elif key["status"] == "unverified":
+            out.append(check.finding(
+                f"{label}: unverified by the {engine} catalog; validated by the engine",
+                means="the catalog has not read this section's parser: the key is written as "
+                "given, and the engine's own output says whether it read it",
+                suggestion=f"read {label} in the engine's output after the run"))
         elif key["status"] == "obsolete":
             out.append(check.finding(f"{label}: an obsolete {noun}; {engine} ignores it",
                                      means="the value written there has no effect on the run",

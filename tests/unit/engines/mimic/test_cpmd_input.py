@@ -280,3 +280,22 @@ def test_native_state_sections_refuse_ambiguous_structure(text, valid):
 
     with nullcontext() if valid else pytest.raises(ValueError):
         assert parse_cpmd(text, unique=True)["CPMD"] == ["MIMIC"]
+
+
+# (a section of a CPMD input; the catalog statuses of its keywords). A block's body and a
+# keyword's value lines are its own, never keywords of the section.
+@pytest.mark.parametrize("text, statuses", [
+    ("&VDW\n EMPIRICAL CORRECTION\n  VDW PARAMETERS\n   ALL DFT-D2\n END EMPIRICAL CORRECTION\n"
+     "&END\n", ["out_of_scope"]),
+    ("&CPMD\n NOSE IONS LOCAL\n  2\n  300. 3000. 1 10\n  300. 3000. 11 20\n&END\n",
+     ["known"]),
+    ("&CPMD\n TIMESTEPS IONS\n  4\n&END\n", ["unknown"]),
+    ("&EXTE\n ANY KEYWORD\n  1\n&END\n", ["unverified"]),
+    ("&ATOMS\n*C_MT_BLYP.psp\n LMAX=P\n 1\n 0. 0. 0.\n&END\n", []),
+], ids=["vdw_block", "multi_line_value", "parsed_section_unknown", "unindexed_section",
+        "atoms_species"])
+def test_every_section_is_checked_against_the_catalog_keyword_by_keyword(text, statuses):
+    from myrmidon.engines.mimic.cpmd_input import keyword_status
+    from myrmidon.knowledge.catalog import load
+
+    assert [k["status"] for k in keyword_status(parse_cpmd(text), load("cpmd"))] == statuses

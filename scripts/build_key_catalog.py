@@ -31,15 +31,24 @@ DST = ROOT / "src" / "myrmidon" / "knowledge" / "catalog"
 DOCS = ROOT / "src" / "myrmidon" / "knowledge" / "docs"
 FIXTURES = ROOT / "tests" / "fixtures" / "gromacs"
 
-#: The CPMD sections a MiMiC run writes, and the parser that reads each one.
+#: The CPMD sections whose parser dispatches on keyword_contains, and the parser (its file,
+#: and the subroutine where a file reads several sections): a keyword of one of these
+#: sections the catalog lacks is one CPMD itself does not read.
 CPMD_PARSERS = {
-    "CPMD": "control_utils.mod.F90",
-    "SYSTEM": "sysin_utils.mod.F90",
-    "DFT": "dftin_utils.mod.F90",
-    "MIMIC": "mimic_wrapper.mod.F90",
-    "ATOMS": "ratom_utils.mod.F90",
+    "CPMD": ("control_utils.mod.F90", None),
+    "SYSTEM": ("sysin_utils.mod.F90", None),
+    "DFT": ("dftin_utils.mod.F90", None),
+    "MIMIC": ("mimic_wrapper.mod.F90", None),
+    "ATOMS": ("ratom_utils.mod.F90", None),
+    "VDW": ("vdwin_utils.mod.F90", "vdwin"),
+    "PROP": ("propin_utils.mod.F90", "propin"),
+    "LINRES": ("lr_in_utils.mod.F90", "lr_in"),
+    "TDDFT": ("lr_in_utils.mod.F90", "tddft_input"),
+    "PIMD": ("pi_cntl_utils.mod.F90", "pi_cntl"),
 }
-
+#: a manual keyword that opens a block its own END line closes (CONSTRAINTS ... END
+#: CONSTRAINTS): catalogued by its opening words, marked a block
+_BLOCK = re.compile(r"^(.*?)\s*\.\.\.\s*END\b.*$")
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -236,18 +245,37 @@ def parser_keywords(text: str) -> list[tuple[int, list[tuple[str, ...]]]]:
     return out
 
 
+def _subroutine(text: str, name: str | None) -> str:
+    """The text of one subroutine of a source file (its contained procedures with it); the
+    whole file when no name is given."""
+    if name is None:
+        return text
+    start = re.search(rf"^\s*SUBROUTINE\s+{name}\b", text, re.M | re.I)
+    end = re.search(rf"^\s*END\s+SUBROUTINE\s+{name}\b", text, re.M | re.I)
+    return text[start.start():end.end()]
+
+
+def _parser_sources(cpmd: Path) -> list[Path]:
+    return [cpmd / "src" / f for f in sorted({f for f, _ in CPMD_PARSERS.values()})]
+
+
 def cpmd_catalog(cpmd: Path, commit: str) -> dict:
     manual = cpmd / "doc" / "manual" / "manual.tex"
-    entries = [e for e in manual_keywords(manual.read_text()) if e["section"] in CPMD_PARSERS]
-    branches = {sec: parser_keywords((cpmd / "src" / f).read_text(errors="replace"))
-                for sec, f in CPMD_PARSERS.items()}
+    entries = manual_keywords(manual.read_text())
+    for e in entries:
+        block = _BLOCK.match(e["name"])
+        e["block"] = block is not None
+        e["name"] = block.group(1) if block else e["name"]
+    branches = {sec: parser_keywords(_subroutine(
+        (cpmd / "src" / f).read_text(errors="replace"), sub))
+        for sec, (f, sub) in CPMD_PARSERS.items()}
     named = {(e["section"], frozenset(e["name"].split())) for e in entries}
     keys: dict[str, dict] = {}
     claimed: set[tuple[str, int]] = set()
     for e in entries:
         words = frozenset(e["name"].split())
         aliases = set()
-        for line, alts in branches[e["section"]]:
+        for line, alts in branches.get(e["section"], ()):
             sets = [frozenset(a) for a in alts]
             if any(s == words for s in sets):
                 aliases |= {" ".join(a) for a in alts if frozenset(a) != words}
@@ -262,6 +290,7 @@ def cpmd_catalog(cpmd: Path, commit: str) -> dict:
             "name": e["name"], "section": e["section"], "options": e["options"],
             "default": e["default"], "aliases": sorted(aliases),
             "doc": f"doc/manual/manual.tex:{e['line']}",
+            **({"block": True} if e["block"] else {}),
         })
     # what the parser accepts and the manual does not describe (a fork's own keywords)
     for sec, found in branches.items():
@@ -272,8 +301,16 @@ def cpmd_catalog(cpmd: Path, commit: str) -> dict:
             keys[f"{sec}/{name}"] = {
                 "name": name, "section": sec, "options": "", "default": None,
                 "aliases": sorted({" ".join(a) for a in alts[1:]}),
-                "doc": f"src/{CPMD_PARSERS[sec]}:{line}",
+                "doc": f"src/{CPMD_PARSERS[sec][0]}:{line}",
             }
+    # a keyword only the parser names that the manual's text closes with its own END line
+    # (a block the parser reads in a subroutine of its own: EMPIRICAL CORRECTION); a keyword
+    # the manual describes is a block only as its entry says
+    text = manual.read_text()
+    for key in keys.values():
+        if key["doc"].startswith("src/") and re.search(
+                rf"\bEND\s+{re.escape(key['name'])}\b", text):
+            key["block"] = True
     version = re.search(r"CPMD (\d+\.\d+)", (cpmd / "configure.sh").read_text())
     tree = f"https://gitlab.com/mimic-project/cpmd/-/tree/{commit}"
     return {
@@ -282,18 +319,19 @@ def cpmd_catalog(cpmd: Path, commit: str) -> dict:
         "version": version.group(1) if version else "unknown",
         "sources": [
             {"kind": "engine_manual",
-             "text": "the CPMD manual's \\keyword entries for the sections a MiMiC run writes",
+             "text": "the CPMD manual's \\keyword entries, every section it documents",
              "locator": f"{tree}/doc/manual/manual.tex", "sha256": _sha(manual)},
             {"kind": "engine_source",
-             "text": "CPMD's input parsers, for the other spellings each keyword accepts: "
-                     + ", ".join(sorted(CPMD_PARSERS.values())),
+             "text": "CPMD's input parsers, for the other spellings each keyword accepts and "
+                     "the keywords each section reads: "
+                     + ", ".join(p.name for p in _parser_sources(cpmd)),
              "locator": f"{tree}/src",
              "sha256": hashlib.sha256(b"".join(
-                 (cpmd / "src" / f).read_bytes() for f in sorted(CPMD_PARSERS.values())
-             )).hexdigest()},
+                 p.read_bytes() for p in _parser_sources(cpmd))).hexdigest()},
         ],
         "obsolete": [],
         "renamed": {},
+        "parsed_sections": sorted(CPMD_PARSERS),
         "keys": dict(sorted(keys.items())),
     }
 

@@ -364,26 +364,33 @@ def keyword_blocks(lines: list[str]) -> list[tuple[str, list[str]]]:
     return blocks
 
 
-#: the sections whose keywords the catalog checks; &ATOMS is pseudopotentials and
-#: coordinates, &INFO free text
-CHECKED_SECTIONS = ("CPMD", "SYSTEM", "DFT", "MIMIC")
+#: the sections whose lines are no keywords: &ATOMS's species and coordinates are read by
+#: their own readers, &INFO is free text
+UNCHECKED_SECTIONS = ("ATOMS", "INFO")
 
 
 def keyword_status(sections: dict[str, list[str]], catalog: Catalog) -> list[dict]:
-    """Each keyword line as the CPMD version's catalog sees it — unknown, decided by
-    nothing the harness reasons about (out_of_scope), or known — what ``catalog_findings``
-    reads."""
+    """Each keyword of each section as the CPMD version's catalog sees it — unknown (a parsed
+    section's parser reads no such keyword), unverified (a section whose parser the catalog
+    has not read: CPMD validates it), decided by nothing the harness reasons about
+    (out_of_scope), or known — what ``catalog_findings`` reads. The lines a keyword holds
+    (its value lines, a block's body) are its own, never keywords."""
+    from myrmidon.engines.mimic.cpmd_deck import blocks
+
     out = []
-    for section in CHECKED_SECTIONS:
-        for line in sections.get(section, []):
-            if not _KEYWORD_LINE.match(line) or "/" in line:
+    for section, lines in sections.items():
+        if section in UNCHECKED_SECTIONS:
+            continue
+        for block in blocks(section, lines, catalog):
+            line = block.lines[0].strip()
+            if not block.keyword or "/" in line:
                 continue
             key = catalog.keyword(section, line)
-            out.append({"section": section, "line": line.strip(), "version": catalog.version,
-                        "label": f"&{section} {line.strip()}",
-                        "name": key.name if key is not None else "",
-                        "status": "unknown" if key is None
-                        else "known" if _decided(key) else "out_of_scope"})
+            status = ("known" if _decided(key) else "out_of_scope") if key is not None \
+                else catalog.reads(f"&{section}/{line}")
+            out.append({"section": section, "line": line, "version": catalog.version,
+                        "label": f"&{section} {line}",
+                        "name": key.name if key is not None else "", "status": status})
     return out
 
 
@@ -400,6 +407,7 @@ _MANUAL = "https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/doc/manual/manua
 #: a keyword's status in the version's catalog, as the finding it raises
 KEY_CHECKS = {
     "unknown": Check(id="CPMD_KEYWORD_UNKNOWN", sources=(_MANUAL,)),
+    "unverified": Check(id="CPMD_KEYWORD_UNVERIFIED", sources=(_MANUAL,)),
     "out_of_scope": Check(id="CPMD_KEYWORD_OUT_OF_SCOPE", sources=(_MANUAL,)),
 }
 MIMIC_BOX_MISSING = Check(id="MIMIC_BOX_MISSING", sources=(

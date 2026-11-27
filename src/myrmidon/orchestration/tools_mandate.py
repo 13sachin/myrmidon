@@ -161,8 +161,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
         except Exception:  # noqa: BLE001 — an engine with no shipped catalog reads nothing
             continue
 
-    def known_to(catalog, key: str) -> bool:
-        return catalog.parse(key, written=True) is not None
+    def known_to(catalog, key: str) -> bool:  # an unverified key is the engine's to read
+        return catalog.reads(key, written=True) != "unknown"
 
     def read_on(target: str, key: str) -> bool:
         if target in native:

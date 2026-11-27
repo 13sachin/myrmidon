@@ -130,3 +130,30 @@ def test_indexed_mdp_keys_resolve_to_their_catalogued_entry(key, entry):
     catalog = load("gromacs")
     found = catalog.get(key)
     assert (found.name if found else None, catalog.identity(key)) == (entry, canonical(key))
+
+
+# (a CPMD key as an input writes it; what the shipped catalog knows of it). Every section the
+# manual documents is indexed; a parsed section's absent keyword is one CPMD does not read;
+# a section whose parser was not read is the engine's to validate.
+@pytest.mark.parametrize("key, reads", [
+    ("&VDW/EMPIRICAL CORRECTION", "known"), ("&PROP/CHARGES", "known"),
+    ("&TDDFT/STATES", "known"), ("&LINRES/CONVERGENCE", "known"), ("&RESP/POLAK", "known"),
+    ("&PIMD/TROTTER DIMENSION", "known"), ("&ATOMS/CONSTRAINTS", "known"),
+    ("&CPMD/TIMESTEPS IONS", "unknown"), ("&VDW/NO SUCH CORRECTION", "unknown"),
+    ("&RESP/NO SUCH KEYWORD", "unverified"), ("&EXTE/ANY KEYWORD", "unverified"),
+    ("CPMD/MAXSTEP", "unknown"),
+])
+def test_a_cpmd_key_is_known_unknown_or_left_to_the_engine(key, reads):
+    from myrmidon.knowledge.catalog import load
+
+    assert load("cpmd").reads(key, written=True) == reads
+
+
+@pytest.mark.parametrize("key, block", [
+    ("ATOMS/CONSTRAINTS", True), ("VDW/EMPIRICAL CORRECTION", True),
+    ("CPMD/FORCEMATCH", False), ("CPMD/NOSE", False),
+])
+def test_a_block_keyword_is_catalogued_by_its_opening_words(key, block):
+    from myrmidon.knowledge.catalog import load
+
+    assert load("cpmd").keys[key].block is block

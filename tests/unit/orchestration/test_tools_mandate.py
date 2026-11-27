@@ -374,6 +374,12 @@ READ = [
     ("*", {"&SYSTEM/CHARGE": 0}),
     ("*", {}),  # a choice the system files or the ceiling hold: words, no keys
     ("gromacs.dynamics", {"nsteps": 500000}),  # a stage template, as a purpose set
+    # every section the CPMD catalog indexes, and one it has not read: CPMD validates that
+    ("*", {"&VDW/EMPIRICAL CORRECTION": "VDW PARAMETERS\nALL DFT-D2"}),
+    ("*", {"&PROP/CHARGES": True, "&TDDFT/STATES": "SINGLET\n2"}),
+    ("*", {"&LINRES/CONVERGENCE": "1.0E-5", "&RESP/POLAK": True}),
+    ("*", {"&PIMD/TROTTER DIMENSION": 8, "&EXTE/ANY KEYWORD": 1}),
+    ("*", {"pull-coord2-k": 1000}),  # an indexed mdp key of the catalogued family
 ]
 UNREAD = [
     ("script_run", {"max_segments": 5}),
@@ -383,6 +389,7 @@ UNREAD = [
     ("gromacs.genion", {"nstxout": 0}),  # genion's own run input, no job's
     ("forcefield.amber", {"rcoulomb": 1.0}),  # read through its purpose set
     ("box_qmmm_solute", {"distance_nm": 1.2}),  # renders no file
+    ("*", {"&CPMD/TIMESTEPS IONS": 4}),  # a parsed section's parser reads no such keyword
 ]
 
 

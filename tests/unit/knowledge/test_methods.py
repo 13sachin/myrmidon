@@ -608,3 +608,25 @@ def test_native_adapter_without_template():
     stage = Stage(name="native", kind="native", native={"engine": "cpmd", "files": [
         {"source": "a", "destination": "a", "role": "companion"}]})
     assert running_adapter(stage).name == "cpmd"
+
+
+# (a key a site template states; whether the template loads). A key the engine itself does
+# not read refuses the template; one in a section the catalog has not read is CPMD's to read.
+@pytest.mark.parametrize("key, loads", [
+    ("&VDW/EMPIRICAL CORRECTION", True), ("&EXTE/ANY KEYWORD", True),
+    ("&CPMD/TIMESTEPS IONS", False),
+])
+def test_a_template_states_any_key_its_engine_may_read(key, loads):
+    from pydantic import ValidationError
+
+    from myrmidon.knowledge.methods import Template
+
+    data = {"id": "site.probe", "title": "probe", "engine": "cpmd", "renders": "cpmd_inp",
+            "parameters": {key: {"value": True}},
+            "sources": [{"kind": "in_house", "text": "probe", "evidence": ["test"]}]}
+    try:
+        Template.model_validate(data)
+        loaded = True
+    except ValidationError:
+        loaded = False
+    assert loaded is loads

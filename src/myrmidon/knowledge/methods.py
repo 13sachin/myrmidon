@@ -174,7 +174,7 @@ class Template(BaseModel):
                 and self.ramp_hold_basis.source >= len(self.sources)):
             raise ValueError(f"{self.id}: ramp hold points at an absent source")
         for key, form in self.parameters.items():
-            if catalog is not None and engine_key(catalog, key) is None:
+            if catalog is not None and catalog.reads(key) == "unknown":
                 raise ValueError(f"{self.id}: {key!r} is not a key {self.engine} reads")
             if form.source is not None and form.source >= len(self.sources):
                 raise ValueError(f"{self.id}: {key} points at source {form.source} of "
