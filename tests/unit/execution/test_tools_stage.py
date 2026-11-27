@@ -363,6 +363,20 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
         {(ws.relpath(p), sha256_file(p)) for p in (own, region)})
 
 
+def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
+    coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics", "regime": "qmmm",
+                            "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
+    ws = ws_ctx.workspace
+    held = read_mandate(ws)
+    source = ws.resolve(next(f.path for f in held.system.files if f.kind == "structure"))
+    structure = source.with_name("skewed.gro")
+    structure.write_text("\n".join([*source.read_text().splitlines()[:-1],
+                                    "3 3 3 0 0 0 0 1 1"]) + "\n")
+    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production",
+                                                "structure": ws.relpath(structure)})
+    assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR"
+
+
 def test_stage_preparation_records_the_mandate_identity_it_compiled(ws_ctx, complex_system):
     _approved(ws_ctx, complex_system)
     prepared = _prepared(ws_ctx, complex_system, 'none', stage='production')

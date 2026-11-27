@@ -649,6 +649,15 @@ def test_a_locked_charge_retains_the_recorded_preparation(included):
          ["a supplied record"])]
 
 
+def test_a_coupled_mandate_refuses_a_skewed_system_before_approval(ws_ctx):
+    planted_complex(ws_ctx)
+    structure = "\n".join([*COMPLEX_GRO.splitlines()[:-1], "3 3 3 0 0 0 0 1 1"]) + "\n"
+    files = planted_system(ws_ctx, manifest=complex_manifest(), topology=COMPLEX_TOP,
+                           structure=structure)
+    obs = _write((ws_ctx, files), decisions_yours=[], **QMMM_WRITE)
+    assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR", obs.summary
+
+
 def test_an_unknown_qm_method_refuses_the_mandate_naming_the_known_ones(study):
     obs = _write(study, **{**QMMM_WRITE, "hamiltonian": {
         "qm": {"method": "absent"}, "coupling": {"scheme": "mimic"}}},
@@ -717,6 +726,15 @@ def test_an_explicit_method_keeps_its_proposed_basis(study):
     assert obs.ok, obs.summary
     assert [p.model_dump(exclude_defaults=True) for p in _held(study).decisions.proposed
             if p.target == "hamiltonian.qm"] == [proposal]
+
+
+def test_a_method_proposal_cannot_cite_an_unloaded_version(study):
+    obs = _write(study, **QMMM_WRITE, decisions_yours=[], decisions_proposed=[{
+        "what": "functional", "references": [{"kind": "knowledge",
+        "ref": "method:blyp_mt@v999", "claim": "functional"}]}])
+    assert not obs.ok
+    assert obs.error.code == "BASIS_REFERENCE_UNRESOLVED"
+    assert _held(study) is None
 
 
 def test_a_preparation_comment_can_also_cite_loaded_knowledge(included):
