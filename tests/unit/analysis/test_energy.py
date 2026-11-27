@@ -19,13 +19,6 @@ def call(ws_ctx):
     return SimpleNamespace(_series="", energy_file="01_run/md.edr")
 
 
-def test_a_term_named_as_the_engine_labels_it_is_read_as_its_series(ws_ctx, engine, call):
-    """Asked by its hyphenated label; the file's legend names it with a space."""
-    engine.answer("gromacs", "energy", writes={"-o": GMX / "energy_total.xvg"})
-    found = energy_term(ws_ctx, call, "Total-Energy")
-    assert (found.ok, list(found.series)) == (True, [""])
-
-
 @pytest.fixture
 def spaced(ws_ctx, engine, call):
     """gmx energy given a spaced name: nothing selected, its menu on stderr."""

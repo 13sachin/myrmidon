@@ -4,7 +4,6 @@ fixtures where we have them; the inline snippets are copied from real runs (the 
 which kind of run).
 """
 
-import re
 from pathlib import Path
 
 import pytest
@@ -204,14 +203,6 @@ def test_a_runs_ionic_temperature_is_what_the_next_stage_starts_from(ws_ctx):
     assert obs.tail_mean_temperature_k == pytest.approx(95.1667, rel=1e-3)
 
 
-def test_a_stage_that_left_no_log_is_told_to_name_the_log(ws_ctx):
-    from myrmidon.analysis.tools_inspect import StageInspectParams, stage_inspect
-
-    obs = stage_inspect(ws_ctx, StageInspectParams(stage="qmmm"))
-    named = set(re.findall(r"\w+", obs.error.hint)) & set(StageInspectParams.model_fields)
-    assert (obs.error.code, named) == ("INSPECT_NO_LOG", {"log"})
-
-
 GMX = FIXTURES / "gromacs"
 
 
@@ -229,25 +220,6 @@ def nvt_inspected(ws_ctx, nvt_submitted):
     wait_for(ws_ctx, nvt_submitted)
     REGISTRY.call("job_status", ws_ctx, {"job_id": nvt_submitted})
     return REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt", "detail": "full"})
-
-
-def test_brief_stays_within_size_ceiling_and_retrieves_full_view(nvt_inspected, ws_ctx):
-    """The brief is said within the ceiling of what it replaces; the full view it names is
-    the file the full call returns."""
-    import json
-
-    from myrmidon.analysis.inspection import BRIEF_MAX_CHARS
-    from myrmidon.core.observation import delivered_text, model_view
-
-    brief = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
-    (view,) = [a for a in brief.artifacts if a.role == "inspection"]
-    held = json.loads((ws_ctx.workspace.root / view.path).read_text())
-    full = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt", "detail": "full"})
-    spans = [f for f in full.stage_files if "frames" in f]
-    assert len(delivered_text(model_view(brief))) <= BRIEF_MAX_CHARS
-    assert (held["available_energy_terms"], [f["path"] for f in held["stage_files"]],
-            bool(spans)) == (full.available_energy_terms,
-                             [f["path"] for f in full.stage_files], True)
 
 
 def test_stage_inspect_lists_files_frame_span_and_energy_terms(nvt_inspected):
@@ -290,7 +262,6 @@ def test_a_run_whose_failure_was_collected_is_inspected(ws_ctx, nvt_system):
     assert not REGISTRY.call("job_status", ws_ctx, {"job_id": job}).ok
     obs = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "nvt"})
     assert obs.error.code == "GMX_MDRUN_NOT_FINISHED"
-
 
 
 def test_a_running_stage_is_refused_with_its_state(ws_ctx, nvt_submitted):

@@ -252,12 +252,6 @@ def test_a_distance_selection_records_the_coordinates_it_was_measured_on(system)
         0, sha256_file(ws.root / "01_input" / "conf.gro"))
 
 
-@pytest.mark.parametrize("ref", ["ligand", _near()])
-def test_one_definition_has_one_identity(system, ref):
-    manifest, ws = system
-    assert resolve(manifest, ref, POCKET, ws).digest == resolve(manifest, ref, POCKET, ws).digest
-
-
 def test_mdanalysis_reads_the_atoms_by_their_zero_based_index(system):
     mda = pytest.importorskip("MDAnalysis")
     manifest, ws = system

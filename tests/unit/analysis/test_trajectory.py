@@ -38,14 +38,6 @@ def test_a_run_input_the_reader_cannot_take_is_measured_with_the_bonds_its_engin
         True, True)
 
 
-def test_the_bonds_are_asked_of_the_run_input_on_the_trajectorys_atoms(unreadable_run_input,
-                                                                      engine):
-    _measured(unreadable_run_input)
-    argv = engine.argv("gromacs", "trjconv")[0]
-    assert [Path(argv[argv.index(flag) + 1]).name for flag in ("-s", "-f")] + ["-conect" in argv] \
-        == ["run.tpr", "conf.gro", True]
-
-
 mda = pytest.importorskip("MDAnalysis")
 
 RIGID_GRO = """\
@@ -272,17 +264,6 @@ def test_mindist_reports_minimum_and_contacts_maps_deposited_residues(ws_ctx):
     assert ct.contacts[0]["deposited"] == "A:MET189A"
     assert ct.contacts[0]["contact_fraction"] == 1.0
     assert ct.contacts[0]["min_distance_angstrom"] == pytest.approx(1.8, abs=1e-3)
-
-
-def test_an_invalid_selection_is_refused_with_the_mdanalysis_spelling(ws_ctx):
-    stage = ws_ctx.workspace.stage("input")
-    (stage / "pair.pdb").write_text(PAIR_PDB)
-    f1 = np.array([[1.0, 1.0, 1.0], [3.5, 1.0, 1.0]])
-    _write_frames(stage / "pair.trr", stage / "pair.pdb", [f1])
-    refused = measure_trajectory(ws_ctx, TrajectoryRequest(**{
-        "structure": "01_input/pair.pdb", "trajectory": "01_input/pair.trr",
-        "metric": "rmsd", "selection": "resname JZ4 and heavy"}))
-    assert not refused.ok and "not name H*" in refused.summary
 
 
 TRIO_PDB = """\

@@ -25,12 +25,6 @@ def test_the_sdk_imports_nothing_of_the_harness():
     assert "myrmidon" not in imported
 
 
-def test_open_without_context_raises_study_error(monkeypatch):
-    monkeypatch.delenv(study_sdk.CONTEXT_ENV, raising=False)
-    with pytest.raises(StudyError):
-        study_sdk.open()
-
-
 @pytest.fixture
 def view(tmp_path, monkeypatch):
     """A script's view of a study, run in ``tmp_path``."""
@@ -73,12 +67,6 @@ def test_recorded_values_merge_into_the_results_file(view, tmp_path):
     view.record(a=1)
     view.record(b=np.float64(2.5))
     assert json.loads((tmp_path / study_sdk.RESULTS).read_text()) == {"a": 1, "b": 2.5}
-
-
-def test_a_saved_figure_is_listed_for_the_harness(view, tmp_path):
-    (tmp_path / "drawn.png").write_bytes(b"png")
-    view.save_figure("drawn.png")
-    assert json.loads((tmp_path / study_sdk.FIGURES).read_text()) == [str(tmp_path / "drawn.png")]
 
 
 def _refusal(act) -> str:

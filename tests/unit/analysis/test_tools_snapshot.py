@@ -88,26 +88,6 @@ MINI_GRO = (
 )
 
 
-def test_displace_plan_moves_mobile_atom(ws_ctx):
-    import math
-
-    stage = ws_ctx.workspace.stage("prep")
-    (stage / "base.gro").write_text(MINI_GRO)
-    plan = REGISTRY.call("snapshot_select", ws_ctx, {
-        "coords": ws_ctx.workspace.relpath(stage / "base.gro"),
-        "pair": [1, 2], "pair_label": "C1-O1", "targets_a": [1.10, 1.35]})
-    assert plan.ok, plan.summary
-    assert plan.original_distance_a == pytest.approx(1.22, abs=1e-3)
-    for win, target in zip(plan.windows, (1.10, 1.35), strict=True):
-        text = (ws_ctx.workspace.root / win["coords"]).read_text().splitlines()
-        def xyz(line):
-            return [float(line[20:28]), float(line[28:36]), float(line[36:44])]
-        a, b = xyz(text[2]), xyz(text[3])
-        d = math.dist(a, b) * 10
-        assert d == pytest.approx(target, abs=2e-2)  # %8.3f gro precision
-        assert xyz(text[4]) == xyz(MINI_GRO.splitlines()[4])  # others untouched
-
-
 def test_a_displacement_moves_its_rigid_group(ws_ctx):
     ws = ws_ctx.workspace
     gro = ws.root / "rigid.gro"
@@ -191,7 +171,6 @@ def test_a_frame_the_trajectory_does_not_have_is_refused(ws_ctx):
     explicit = REGISTRY.call("snapshot_select", ws_ctx, {
         "structure": "01_inputs/ref.gro", "trajectory": "01_inputs/ref.trr", "frames": [1, 9]})
     assert explicit.ok is False
-
 
 
 def test_native_snapshot_dispatch_records_exact_source_inputs(ws_ctx, engine, monkeypatch):

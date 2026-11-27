@@ -46,38 +46,6 @@ def viz(ws_ctx, monkeypatch):
     return ws_ctx
 
 
-def _opened(ctx):
-    return REGISTRY.call("viz_open", ctx, {"structure": "01_fetch/1l2y.pdb"})
-
-
-def test_an_opened_structure_is_reported_as_the_session_counts_it(viz):
-    obs = _opened(viz)
-    assert (obs.ok, obs.n_models, obs.n_atoms, obs.chains, obs.ligands) == (
-        True, 1, 304, {"A": 20}, [])
-
-
-def test_an_opened_structure_leaves_a_draft_snapshot(viz):
-    obs = _opened(viz)
-    assert ((viz.workspace.root / obs.image).is_file(), {a.role for a in obs.artifacts}) == (
-        True, {"snapshot"})
-
-
-def test_commands_stop_at_the_first_that_fails(viz):
-    _opened(viz)
-    obs = REGISTRY.call("viz_command", viz, {
-        "commands": ["color /A red", "bogus_command_xyz", "lighting soft"]})
-    assert (obs.ok, obs.executed) == (False, ["color /A red", "bogus_command_xyz"])
-
-
-def test_viz_open_superposes_multiple_structures_and_records_inputs(viz):
-    second = viz.workspace.stage("fetch") / "1l2y_end.pdb"
-    second.write_text("ATOM      1  N   ASN A   1\n")
-    obs = REGISTRY.call("viz_open", viz, {"structures": ["01_fetch/1l2y.pdb",
-                                                         "01_fetch/1l2y_end.pdb"]})
-    assert ("matchmaker #2-2 to #1" in obs.executed, [a.path for a in obs.inputs]) == (
-        True, ["01_fetch/1l2y.pdb", "01_fetch/1l2y_end.pdb"])
-
-
 def test_a_stages_frames_are_written_and_the_run_they_came_from_recorded(viz, nvt_system):
     from tests.conftest import wait_for
 

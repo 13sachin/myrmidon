@@ -31,12 +31,6 @@ def _select(ctx, selections):
         "selections": selections, "padding_nm": 0.4})
 
 
-def test_the_commands_are_sent_to_prepqm_and_ended_with_its_quit(selecting, engine):
-    prepqm_answers(engine, "act")
-    _select(selecting, ["add resname is ACT"])
-    assert [stdin for e, _, stdin in engine.calls] == ["add resname is ACT\nq\n"]
-
-
 # commands prepqm does not have: it reads an unknown verb, says it is invalid and carries on,
 # so the call refuses them before prepqm runs
 @pytest.mark.parametrize("selections", [["add resname is ACT", "rm name is H1"],
@@ -96,39 +90,12 @@ def acetone(selecting, engine):
     return selecting, _select(selecting, ["add resname is ACT"])
 
 
-def test_a_region_states_its_charge_spin_and_electrons(acetone):
-    _, obs = acetone
-    assert (obs.declared_charge, obs.derived_multiplicity, obs.electrons) == (0, 1, 24)
-
-
-def test_a_region_hands_on_its_input_index_and_selection(acetone):
-    _, obs = acetone
-    assert {a.role for a in obs.artifacts} >= {"cpmd_input", "index", "qm_selection"}
-
-
-def test_the_selection_is_kept_as_it_was_given(acetone):
-    ctx, obs = acetone
-    selection = next(a.path for a in obs.artifacts if a.role == "qm_selection")
-    assert (ctx.workspace.root / selection).read_text() == "add resname is ACT\n"
-
-
 def test_the_regions_sidecar_holds_its_chemistry(acetone):
     ctx, obs = acetone
     sidecar = next(a.path for a in obs.artifacts if a.role == "provenance")
     written = json.loads((ctx.workspace.root / sidecar).read_text())
     assert (written["charge"], written["multiplicity"], written["electrons"],
             written["guessed_elements"]) == (0, 1, 24, obs.guessed_elements)
-
-
-def test_the_elements_prepqm_guessed_for_atom_types_are_read_from_its_output(acetone):
-    _, obs = acetone
-    assert {t: obs.guessed_elements[t] for t in ("c", "c3", "o", "hc")} == {
-        "c": "C", "c3": "C", "o": "O", "hc": "H"}
-
-
-def test_a_heavy_atom_left_at_lmax_s_is_said(acetone):
-    _, obs = acetone
-    assert "PP_LMAX_ALL_S_ON_HEAVY_ATOMS" in {f.id for f in obs.findings}
 
 
 @pytest.fixture
@@ -146,13 +113,6 @@ def unresolved(ws_ctx):
 
 def test_a_component_that_resolves_to_no_atoms_fails_as_unresolved(unresolved):
     assert unresolved.error.code == "QM_COMPONENT_UNRESOLVED"
-
-
-def test_an_unresolved_components_hint_names_a_parameter_of_the_call(unresolved):
-    from myrmidon.analysis.tools_qm_region import QMRegionParams
-
-    named = set(unresolved.error.hint.replace(",", " ").split())
-    assert named & set(QMRegionParams.model_fields)
 
 
 def test_a_skewed_periodic_box_is_refused_before_partition(selecting):

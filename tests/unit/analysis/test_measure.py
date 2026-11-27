@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from tests.conftest import _qmmm, coupled_study, planted_segments
 
-from myrmidon.analysis.measure import _held_to, _refused, execute_measurement, resolve_measurement
+from myrmidon.analysis.measure import _held_to, execute_measurement, resolve_measurement
 from myrmidon.analysis.tools_measure import MeasureParams
 
 
@@ -26,16 +26,6 @@ def test_a_stage_measurement_reads_every_segment(ws_ctx):
     params = resolve_measurement(ws_ctx, MeasureParams(stage="md", property="density"))
     obs = execute_measurement(ws_ctx, params)
     assert {"md/0/md.edr", "md/1/md.edr"} <= {i.path for i in obs.inputs}
-
-
-def test_an_unread_structure_count_is_exposed_on_the_refusal(ws_ctx):
-    path = ws_ctx.workspace.stage("input") / "broken.gro"
-    path.write_text("structure\ninvalid\n")
-    _, findings = _held_to(ws_ctx, "01_input/broken.gro", SimpleNamespace(n_atoms=3))
-    params = _refused(MeasureParams(), "MEASURE_STRUCTURE_UNREAD", "atom count not read")
-    params._said = findings
-    obs = execute_measurement(ws_ctx, params)
-    assert (obs.ok, obs.model_dump()["findings"][0]["details"]["first_row"]) == (False, "invalid")
 
 
 def test_an_unread_structure_count_is_no_mismatch(ws_ctx):

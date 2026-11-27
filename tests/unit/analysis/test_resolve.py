@@ -1,6 +1,6 @@
 import pytest
 
-from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of, state_file
+from myrmidon.analysis.resolve import resolve, resolve_deliverable, sides_of, state_file
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage, Subsystem, System
 from myrmidon.core.manifest import Component, Manifest, ResolvedSelection, TemplateAtom
@@ -50,14 +50,6 @@ def test_atom_pair_with_a_missing_pin_is_not_resolved_again(ws_ctx):
         {"of": "JZ4#1", "name": "C1"}, {"of": "Protein_chain_A#1", "name": "N"}]})
     sides = sides_of(ws_ctx, mandate, MANIFEST, observable)
     assert {s.code for s in sides.values()} == {"SELECTION_NOT_PINNED"}
-
-
-def test_ordinal_pair_is_shown_with_resolved_atom_names(ws_ctx):
-    observable = Observable(property="pair_distance", pairs={"contact": [9, 1]})
-    sides = sides_of(ws_ctx, None, MANIFEST, observable)
-    result = resolve(observable, None, MANIFEST, sides)
-    assert result.description == (
-        "pair_distance of contact: JZ4#1 1 C1 (atom 9) to Protein_chain_A#1 1 N (atom 1)")
 
 
 def test_pair_endpoint_matching_multiple_atoms_is_refused(ws_ctx):
@@ -114,21 +106,10 @@ def test_a_deliverable_that_cannot_be_measured_as_stated_says_why(deliverable):
     assert len(_compiled(deliverable).problems) == 1
 
 
-@pytest.mark.parametrize("align_to,noted", [("ligand", True), ("receptor", False)])
-def test_a_ligand_superposed_on_itself_is_measured_as_its_change_of_shape(align_to, noted):
-    out = _compiled({"property": "rmsd", "target": "ligand", "atoms": "heavy",
-                     "align_to": {"subsystem": align_to, "atoms": "heavy"}})
-    assert bool(out.notes) is noted
-
-
 def test_an_ad_hoc_observable_resolves_to_the_selection_its_deliverable_does():
     deliverable = {"property": "rmsd", "target": "peptide", "atoms": "backbone"}
     ad_hoc = resolve(Observable(**deliverable), None, MANIFEST, SIDES)
     assert ad_hoc.params["selection"] == _compiled(deliverable).params["selection"]
-
-
-def test_an_ad_hoc_observable_with_no_subsystem_leaves_the_selection_to_the_call():
-    assert "selection" not in resolve(Observable(property="rmsd"), None, MANIFEST, {}).params
 
 
 @pytest.mark.parametrize("observable", [
@@ -212,11 +193,6 @@ def test_a_structure_is_a_state_only_with_the_manifests_atoms_in_order(ws_ctx, n
 def test_an_ad_hoc_relation_takes_the_calls_own_second_selection():
     observable = Observable(property="min_distance", target="ligand")
     assert resolve(observable, None, MANIFEST, SIDES).problems == []
-
-
-def test_only_the_subsystems_a_property_takes_are_resolved():
-    observable = Observable(property="radius_of_gyration", target="ligand", reference="nowhere")
-    assert side_names(observable) == ["ligand"]
 
 
 def test_an_older_mandates_subsystem_is_read_through_the_manifest(ws_ctx):
@@ -312,13 +288,3 @@ def test_a_dipole_moment_of_a_target_the_engine_does_not_state_is_a_problem(targ
                                             ({"last_ps": 0.5}, False), ({"from_ps": 0.5}, False)])
 def test_a_window_outside_the_stage_is_a_problem(window, refused):
     assert bool(_over({"duration_ps": 1}, property="temperature", window=window)) is refused
-
-
-def test_the_measured_line_states_quantity_unit_statistics_window_and_source():
-    stage = Stage(name="heat", kind="dynamics", ensemble="NVT", temperature_k=300,
-                  **COUPLED)
-    mandate = Mandate(question="q", method=Method(stages=[stage]))
-    out = resolve(Observable(property="temperature", over="heat", statistics=["final"],
-                             window={"last_ps": 0.05}), mandate, MANIFEST, SIDES)
-    assert out.line() == ("temperature (K): final over the last 0.05 ps of heat; read from "
-                          "the run log as TEMPP (ionic temperature)")

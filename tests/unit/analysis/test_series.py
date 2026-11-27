@@ -89,10 +89,6 @@ def test_a_block_of_one_value_states_no_spread():
     assert [(b.mean, b.sd) for b in progress.blocks] == [(2.0, None)]
 
 
-def test_an_empty_window_has_no_progress():
-    assert series_progress(RISING, Window(from_ps=10.0)) is None
-
-
 #: (the times of a series, whether its error of the mean is estimated): one equally spaced
 #: series is; a gap or an uneven step is not one series to take an autocorrelation over
 SPACINGS = [

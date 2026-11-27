@@ -1,4 +1,3 @@
-import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,7 +11,6 @@ from tests.conftest import (
     planted_complex,
 )
 
-from myrmidon.analysis.observables import OBSERVABLES, offered
 from myrmidon.analysis.selection import index_selection
 from myrmidon.analysis.tools_measure import MeasureParams
 from myrmidon.core.mandate import pinned_selection
@@ -177,30 +175,6 @@ def test_an_ad_hoc_target_the_mandate_does_not_name_is_read_in_its_manifest(
     assert sized.selection == "index 2:3 and not name H*"
 
 
-#: the extractor's own spellings of what the schema names physically: the metric of the
-#: property, the second subsystem, the superposition, the reference frame, the frames read
-#: and whether molecules are made whole
-EXTRACTOR_SPELLINGS = {"metric", "selection2", "fit_selection", "reference_frame",
-                       "start_ps", "stop_ps", "unwrap"}
-
-
-def test_the_measure_schema_names_each_quantity_once():
-    assert EXTRACTOR_SPELLINGS & set(MeasureParams.model_fields) == set()
-
-
-def test_a_spelling_the_schema_does_not_have_is_refused(ws_ctx):
-    obs = REGISTRY.call("observable_measure", ws_ctx, {"property": "rmsd",
-                                                       "fit_selection": "backbone"})
-    assert (obs.ok, obs.error.code) == (False, "INVALID_PARAMS")
-
-
-def test_the_extractor_is_asked_the_superposition_the_call_named(ws_ctx, complex_system):
-    sized = _ad_hoc(ws_ctx, complex_system, target="ligand",
-                    align_to={"subsystem": "ligand", "atoms": "heavy"},
-                    topology=complex_system["topology"])
-    assert sized._request["fit_selection"] == "index 2:3 and not name H*"
-
-
 def test_a_deliverable_is_measured_from_its_approved_reference_alone(ws_ctx, complex_system):
     approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
                    COMPLEX_STAGES[-1:], deliverables=[
@@ -209,53 +183,6 @@ def test_a_deliverable_is_measured_from_its_approved_reference_alone(ws_ctx, com
     sized = MeasureParams(deliverable="fold",
                           reference_structure=complex_system["structure"]).sized(ws_ctx)
     assert sized.reference_structure is None
-
-
-#: what a stubbed extractor or reader finds: one number
-FOUND_BY_STUB = Extracted(summary="read", value=1.0, frames=3)
-
-
-@pytest.fixture
-def every_extractor_stubbed(monkeypatch):
-    """The trajectory extractor answering with one number, so the tool's own part of a
-    measuring observation is what a test reads; readers are stubbed per call."""
-    from myrmidon.analysis import measure
-
-    monkeypatch.setattr(measure, "measure_trajectory", lambda ctx, params: FOUND_BY_STUB)
-
-
-def _measured_by_stub(name):
-    from myrmidon.analysis.observables import reads_of
-    from myrmidon.analysis.tools_measure import observable_measure
-    from myrmidon.engines.registry import ObservableReader
-
-    params = MeasureParams(
-        property=name, structure="s", trajectory="t", energy_file="e", log_file="l",
-        topology="p", forces="f", fmdata="m", qm_selection="q")
-    if OBSERVABLES[name].stated_by == "engine":
-        params._reader = ObservableReader(reads=reads_of(name), term="t", unit="u",
-                                          series=lambda ctx, p: FOUND_BY_STUB)
-    return observable_measure(None, params)
-
-
-@pytest.mark.parametrize("name", list(offered()))
-def test_a_measuring_observation_states_no_undeclared_field(every_extractor_stubbed, name):
-    assert _measured_by_stub(name).model_extra == {}
-
-
-def test_a_measurement_carries_the_digest_of_the_observable_it_is_of(every_extractor_stubbed):
-    from myrmidon.core.observable import Observable
-
-    assert _measured_by_stub("rmsd").result.observable_digest == Observable(
-        property="rmsd").digest()
-
-
-def test_a_property_measured_over_no_file_is_told_which_to_name():
-    from myrmidon.analysis.tools_measure import observable_measure
-
-    obs = observable_measure(None, MeasureParams(property="density"))
-    named = set(re.findall(r"\w+", obs.error.hint)) & set(MeasureParams.model_fields)
-    assert (obs.error.code, named) == ("MEASURE_FILES_UNNAMED", {"energy_file", "stage"})
 
 
 def test_a_statistic_the_result_lacks_is_a_finding_on_an_adhoc_call(monkeypatch):

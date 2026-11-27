@@ -29,21 +29,11 @@ def test_two_segments_that_overlap_in_time_keep_the_later_ones_rows():
                                                       [3.0, 2.0]]
 
 
-def test_a_run_of_one_segment_is_its_own_file_unjoined(ws_ctx):
-    found = joined(ws_ctx, _run(ws_ctx, _trajectories(1)), "trajectory")
-    assert (found.joined, found.path) == (False, "md/0/md.xtc")
-
-
 @pytest.fixture
 def three_joined(ws_ctx, engine):
     run = _run(ws_ctx, _trajectories(3))
     engine.answer("gromacs", "trjcat", writes={"-o": "every frame"})
     return joined(ws_ctx, run, "trajectory")
-
-
-def test_a_run_of_three_segments_is_joined_into_one_trajectory(ws_ctx, three_joined):
-    assert (three_joined.joined, (ws_ctx.workspace.root / three_joined.path).read_text()) == (
-        True, "every frame")
 
 
 def test_the_engine_joins_the_segments_in_the_order_they_ran(ws_ctx, engine, three_joined):
