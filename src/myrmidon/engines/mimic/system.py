@@ -15,12 +15,9 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.mimic.cpmd_input import (
-    PREPQM_KEYWORDS,
-    keyword_value,
-    parse_cpmd,
-    qm_geometry,
-)
+from myrmidon.engines.mimic.cpmd_compose import PREPQM_KEYWORDS
+from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.pseudopotentials import pp_library
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import SystemFact
@@ -64,7 +61,7 @@ def system_facts(cpmd_input: Path | None, rules: set[str] | None = None
 def qm_pseudopotentials(sections: dict[str, list[str]]) -> dict[str, str]:
     """pseudopotential file -> element, for each species line (`*FILE …`) of &ATOMS."""
     out: dict[str, str] = {}
-    for line in sections.get("ATOMS", []):
+    for line in atoms_species(sections):
         s = line.strip()
         if s.startswith("*") and len(s) > 1:
             name = s[1:].split()[0]
@@ -87,7 +84,7 @@ def qm_elements(sections: dict[str, list[str]]) -> dict[str, int] | None:
     spin state guessed."""
     out: dict[str, int] = {}
     element, coords, counted = None, 0, 0
-    for line in sections.get("ATOMS", []):
+    for line in atoms_species(sections):
         s = line.strip()
         if s.startswith("*") and len(s) > 1:
             if element is not None:
@@ -144,7 +141,7 @@ def species_lmax(sections: dict[str, list[str]]) -> dict[str, str]:
     order = "SPDF"
     out: dict[str, str] = {}
     element = None
-    for line in sections.get("ATOMS", []):
+    for line in atoms_species(sections):
         s = line.strip()
         if s.startswith("*") and len(s) > 1:
             element = s[1:].split()[0].split("_")[0].split(".")[0].capitalize()

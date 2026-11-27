@@ -2,15 +2,13 @@ from pathlib import Path
 
 import pytest
 
+from myrmidon.engines.mimic.cpmd_compose import apply_method, set_keyword, set_spin
+from myrmidon.engines.mimic.cpmd_deck import keyword_value
 from myrmidon.engines.mimic.cpmd_input import (
-    apply_method,
     get_keyword,
-    keyword_value,
     parse_cpmd,
     qm_geometry,
     render_cpmd,
-    set_keyword,
-    set_spin,
 )
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"

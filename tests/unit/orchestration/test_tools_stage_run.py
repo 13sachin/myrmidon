@@ -440,7 +440,8 @@ def test_an_extension_without_continuing_is_refused(ws_ctx, nvt_ran_once):
 def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
     """A coupled stage continues a run's restart, unless the run it starts from left none."""
     from myrmidon.core.lineage import stage_run as collected
-    from myrmidon.engines.mimic.cpmd_input import keyword_value, parse_cpmd
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 
     coupled_study(ws_ctx, [
         {"name": "em", "kind": "minimize", "steps": 100},

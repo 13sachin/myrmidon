@@ -88,3 +88,148 @@ def blocks(section: str, lines: list[str], catalog: Catalog | None = None) -> li
         out.append(Block(key_form(line), (line,)))
         i += 1
     return out
+
+
+def _catalog(catalog: Catalog | None) -> Catalog:
+    from myrmidon.knowledge.catalog import load
+
+    return catalog or load("cpmd")
+
+
+def split_atoms(lines: list[str], catalog: Catalog | None = None
+                ) -> tuple[list[str], list[str]]:
+    """(&ATOMS's species lines, its keyword sub-block lines): a line the catalog reads as an
+    &ATOMS keyword (CONSTRAINTS, ISOTOPE, DUMMY ATOMS) opens the sub-blocks, which run to the
+    next species line (``*FILE``); an END-closed block runs to its END line whatever it holds."""
+    catalog = _catalog(catalog)
+    species: list[str] = []
+    sub: list[str] = []
+    in_sub, i = False, 0
+    while i < len(lines):
+        line = lines[i]
+        if line.lstrip().startswith("*"):
+            in_sub = False
+            species.append(line)
+            i += 1
+            continue
+        entry = catalog.keyword("ATOMS", line) if KEYWORD_LINE.match(line) else None
+        if entry is None:
+            (sub if in_sub else species).append(line)
+            i += 1
+            continue
+        in_sub = True
+        end = _end_of(lines, i, key_form(entry.name if entry.block else line))
+        stop = (end + 1) if end is not None else i + 1
+        sub.extend(lines[i:stop])
+        i = stop
+    return species, sub
+
+
+def atoms_species(sections: dict[str, list[str]]) -> list[str]:
+    """The species lines of an input's &ATOMS, its keyword sub-blocks left out: what every
+    reader of pseudopotentials, counts and coordinates reads."""
+    return split_atoms(sections.get("ATOMS", []))[0]
+
+
+def section_blocks(sections: dict[str, list[str]], section: str,
+                   catalog: Catalog | None = None) -> list[Block]:
+    """A section's keyword blocks; for &ATOMS, its keyword sub-blocks."""
+    lines = sections.get(section, [])
+    if section == "ATOMS":
+        lines = split_atoms(lines, catalog)[1]
+    return blocks(section, lines, catalog)
+
+
+def keyword_identity(section: str, line: str, catalog: Catalog | None = None) -> str:
+    """One name for a keyword line however CPMD lets it be spelled: ``SECTION/NAME`` as the
+    catalog names it, with the required choice its options list in braces where the line
+    makes one (``CPMD/NOSE IONS``, apart from ``CPMD/NOSE ELECTRONS``); an uncatalogued line
+    by its own words."""
+    entry = _catalog(catalog).keyword(section, line)
+    if entry is None:
+        return f"{section.upper()}/{key_form(line)}"
+    choice = re.match(r"\s*\{([^}]*)\}", entry.options)
+    words = set(key_form(line).split())
+    picked = [w.strip().upper() for w in choice.group(1).split(",")] if choice else []
+    made = next((w for w in picked if w in words), "")
+    return f"{entry.section}/{entry.name}" + (f" {made}" if made else "")
+
+
+def keyword_value(sections: dict[str, list[str]], key: str) -> str | None:
+    """What a CPMD input sets for ``&SECTION/KEYWORD``, as written: its value lines joined by
+    newlines (``CUTOFF`` then ``70.``; a block's body), else the words after the keyword on a
+    line that holds no value lines (``FUNCTIONAL BLYP``), else ``True`` for a keyword that
+    stands alone; None when the section has no such keyword. A line with more words and value
+    lines under it is a longer keyword (``TEMPERATURE RAMP``), not this one."""
+    if not key.startswith("&") or "/" not in key:
+        return None
+    section, keyword = key[1:].split("/", 1)
+    keyword = key_form(keyword)
+    for block in section_blocks(sections, section.upper()):
+        if block.keyword != keyword and not block.keyword.startswith(keyword + " "):
+            continue
+        rest = block.lines[0].split()[len(keyword.split()):]
+        if rest:
+            if block.value is not None:
+                continue
+            return " ".join(rest)
+        return block.value if block.value is not None else "True"
+    return None
+
+
+def deck_values(sections: dict[str, list[str]]) -> dict[str, str]:
+    """A CPMD input's sections back as ``&SECTION/KEYWORD -> value``, the inverse of
+    ``sections_from_values``: each keyword block by its keyword line as written, its value
+    lines joined by newlines, ``True`` for a keyword with none. &INFO is provenance the
+    renderer wrote, and &ATOMS's species are the system's, never parameters."""
+    out: dict[str, str] = {}
+    for section in sections:
+        if section == "INFO":
+            continue
+        for block in section_blocks(sections, section):
+            if block.keyword:
+                out[f"&{section}/{block.lines[0].strip()}"] = block.value or "True"
+    return out
+
+
+def _value_lines(value: object) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value]
+    return [line.strip() for line in str(value).strip("\n").split("\n")]
+
+
+def keyword_lines(section: str, keyword: str, value: object,
+                  catalog: Catalog | None = None) -> list[str]:
+    """A keyword as written into its section: its line, then its value lines (``True``: none;
+    a list or a string of several lines: one line each), then for a catalogued block keyword
+    its END line when the value does not end with one."""
+    lines = [f" {keyword.strip()}"]
+    if value is True:
+        return lines
+    body = _value_lines(value)
+    lines += [f"  {line}" for line in body]
+    entry = _catalog(catalog).keyword(section, keyword)
+    if entry is not None and entry.block and not (body and key_form(body[-1]).startswith(
+            "END ")):
+        lines.append(f" END {entry.name}")
+    return lines
+
+
+def sections_from_values(values: dict[str, object],
+                         catalog: Catalog | None = None) -> dict[str, list[str]]:
+    """CPMD sections from input-set keys of the form ``&SECTION/KEYWORD LINE``: the whole
+    keyword line in the key, whatever follows it in the value (``keyword_lines``); None or
+    False leaves the keyword out."""
+    sections: dict[str, list[str]] = {}
+    for key, value in values.items():
+        if value is None or value is False:
+            continue
+        if "/" not in key or not key.startswith("&"):
+            raise ValueError(
+                f"{key!r} is not a CPMD parameter — use '&SECTION/KEYWORD', e.g. "
+                "'&SYSTEM/CUTOFF'"
+            )
+        section, keyword = key[1:].split("/", 1)
+        sections.setdefault(section.upper(), []).extend(
+            keyword_lines(section.upper(), keyword, value, catalog))
+    return sections

@@ -81,7 +81,8 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
         "atomtypes_map": selection.params.get("atomtypes_map", {}) if selection else {},
         "qm_group": selection.params.get("qm_group", "QMatoms") if selection else "QMatoms",
         "quit_cmd": ctx.config.mimicpy_quit_cmd,
-        "charge": region.charge, "multiplicity": spin_multiplicity(region.multiplicity)}
+        "charge": region.charge, "multiplicity": spin_multiplicity(region.multiplicity),
+        **_caller_keywords(ctx, inputs["cpmd_input"])}
     driver["selections"] = [c for c in driver["selections"] if c.strip()]
     params_file = run_dir / "frames_params.json"
     params_file.write_text(json.dumps(driver, indent=1) + "\n")
@@ -107,3 +108,23 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
               "findings": [f.model_dump(mode="json") for f in findings]},
         summary=f"{len(frames)} frame(s) of {inputs['trajectory'].name}, each partitioned by "
         f"prepqm and run coupled, in {ws.relpath(run_dir)}")
+
+
+def _caller_keywords(ctx, method_input: Path) -> dict:
+    """The keywords the stage input's caller set (its sidecar's ``user`` origins), which each
+    frame keeps over what its own prepqm writes; an unread record stops the scan, since its
+    frames would not be the stage input it compiled."""
+    from myrmidon.core.tool import precheck
+    from myrmidon.core.validation import Precondition
+    from myrmidon.engines.file_origin import read_sidecar
+    from myrmidon.engines.mimic.cpmd_compose import caller_keywords
+
+    reading = read_sidecar(method_input.parent, method_input.name)
+    if reading.unread:
+        precheck(ctx, [Precondition(id="SCAN_INPUT_RECORD_UNREAD",
+            message=f"the provenance of {method_input.name} cannot be read, so the keys its "
+            "caller set cannot be carried to each frame", suggestion="stage_prepare the stage "
+            "again"), *reading.findings(str(method_input))])
+    record = reading.value or {}
+    user, lsd = caller_keywords(record.get("values") or {}, record.get("origin") or {})
+    return {"user_keywords": sorted(user), "lsd": lsd}

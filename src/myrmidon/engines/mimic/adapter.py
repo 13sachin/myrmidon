@@ -8,6 +8,8 @@ from pathlib import Path
 
 from myrmidon.engines.mimic import (
     batch,
+    cpmd_compose,
+    cpmd_deck,
     cpmd_input,
     diagnostics,
     input_validation,
@@ -105,9 +107,10 @@ def _stage_text(request: StageRender) -> StageText:
     if system_input is None or region is None:
         return StageText(stated)
     charge, multiplicity = region.charge, spin_multiplicity(region.multiplicity)
-    sections = cpmd_input.apply_method(cpmd_input.parse_cpmd(system_input.read_text()),
-                                       cpmd_input.parse_cpmd(stated))
-    sections = cpmd_input.set_spin(sections, charge, multiplicity)
+    user, lsd = cpmd_compose.caller_keywords(request.values, request.origin)
+    sections = cpmd_compose.apply_method(cpmd_input.parse_cpmd(system_input.read_text()),
+                                         cpmd_input.parse_cpmd(stated), user=user)
+    sections = cpmd_compose.set_spin(sections, charge, multiplicity, lsd=lsd)
     bound = _boundary_atoms(system_input)
     region = partition_record.region_facts(system_input)
     pp = pseudopotential_species(sections, system_input.parent,
@@ -213,7 +216,7 @@ ADAPTER = EngineAdapter(
     renders={"cpmd_inp": ("cpmd_input", ".inp")},
     render=lambda values, _origin, header: cpmd_input.render_cpmd_from_values(values, header),
     read_values=lambda path: cpmd_input.cpmd_values(path.read_text()),
-    key_form=cpmd_input.key_form,
+    key_form=cpmd_deck.key_form,
     stage_text=_stage_text,
     log_names=("cpmd.out",),
     log_companions=("DIPOLE",),

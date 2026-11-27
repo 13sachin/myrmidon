@@ -130,9 +130,10 @@ def pseudopotential_species(sections: dict[str, list[str]], run_dir: Path | None
                             library: Path | str | None = None,
                             environ: Mapping[str, str] = os.environ) -> Reading[SpeciesCounts]:
     """Each actual ATOMS species and count, retaining ordinary and capped atoms separately."""
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species
     from myrmidon.engines.mimic.cpmd_input import _coordinates
 
-    lines = [line for line in sections.get("ATOMS", []) if line.split("#", 1)[0].strip()]
+    lines = [line for line in atoms_species(sections) if line.split("#", 1)[0].strip()]
     coordinates = _coordinates(lines, None)
     reading: Reading[SpeciesCounts] = Reading(
         {"species": [], "valence_sum": None, "atomic_number_sum": None},

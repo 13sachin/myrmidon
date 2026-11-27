@@ -10,6 +10,13 @@ import re
 
 from myrmidon.core.contracts import declare_alias, declare_identity, define_kind
 from myrmidon.core.validation import Check, Finding
+from myrmidon.engines.mimic.cpmd_compose import PREPQM_KEYWORDS
+from myrmidon.engines.mimic.cpmd_deck import (
+    atoms_species,
+    deck_values,
+    keyword_value,
+    sections_from_values,
+)
 from myrmidon.engines.mimic.fm import REFERENCE_OUTPUT
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import Catalog, catalog_findings
@@ -42,57 +49,6 @@ def parse_cpmd(text: str, *, unique: bool = False) -> dict[str, list[str]]:
     return sections
 
 
-def keyword_value(sections: dict[str, list[str]], key: str) -> str | None:
-    """What a CPMD input sets for ``&SECTION/KEYWORD``, as written: the value line after a
-    line that is the keyword (``CUTOFF`` then ``70.``), else the words after it on a line
-    no value line follows (``FUNCTIONAL BLYP``), else ``True`` for a keyword that stands
-    alone; None when the section has no such keyword. A line with more words and a value
-    line after it is a longer keyword (``TEMPERATURE RAMP``), not this one."""
-    if not key.startswith("&") or "/" not in key:
-        return None
-    section, keyword = key[1:].split("/", 1)
-    keyword = keyword.strip().upper()
-    lines = sections.get(section.upper(), [])
-    for i, line in enumerate(lines):
-        text = line.strip().upper()
-        if text != keyword and not text.startswith(keyword + " "):
-            continue
-        rest = line.strip()[len(keyword):].strip()
-        valued = i + 1 < len(lines) and re.match(r"^\s*[-+\d.]", lines[i + 1])
-        if rest:
-            if valued:
-                continue
-            return rest
-        return lines[i + 1].strip() if valued else "True"
-    return None
-
-
-def sections_from_values(values: dict[str, object]) -> dict[str, list[str]]:
-    """Build CPMD sections from inputset keys of the form ``&SECTION/KEYWORD LINE``.
-
-    CPMD keywords carry their arguments in two places: inline, as part of the keyword
-    line (``FUNCTIONAL BLYP``, ``POISSON SOLVER TUCKERMAN``), and on the following line
-    for numeric parameters (``CUTOFF`` then ``70.``). An input set expresses both by
-    putting the whole keyword line in the key and whatever follows it in the value:
-    ``True`` means the keyword stands alone, anything else becomes the next line.
-    """
-    sections: dict[str, list[str]] = {}
-    for key, value in values.items():
-        if value is None or value is False:
-            continue
-        if "/" not in key or not key.startswith("&"):
-            raise ValueError(
-                f"{key!r} is not a CPMD parameter — use '&SECTION/KEYWORD', e.g. "
-                "'&SYSTEM/CUTOFF'"
-            )
-        section, keyword = key[1:].split("/", 1)
-        lines = sections.setdefault(section.upper(), [])
-        lines.append(f" {keyword.strip()}")
-        if value is not True:
-            lines.append(f"  {value}")
-    return sections
-
-
 def render_cpmd_from_values(
     values: dict[str, object],
     header: list[str] | None = None,
@@ -122,36 +78,9 @@ def render_cpmd(sections: dict[str, list[str]]) -> str:
 
 
 def cpmd_values(text: str) -> dict[str, str]:
-    """A CPMD input back as ``&SECTION/KEYWORD -> value`` — the inverse of the render.
-
-    CPMD carries a keyword's argument either on the keyword line or on the line after
-    it, and only the writer knows which; an indented line following a keyword is taken
-    as that keyword's value, which is how ``sections_from_values`` writes them.
-    """
-    values: dict[str, str] = {}
-    for section, lines in parse_cpmd(text).items():
-        if section == "INFO":  # provenance the renderer wrote, not a parameter
-            continue
-        pending: str | None = None
-        for raw in lines:
-            line = raw.strip()
-            if not line:
-                continue
-            if pending is not None and not line[0].isalpha():
-                values[f"&{section}/{pending}"] = line
-                pending = None
-                continue
-            if pending is not None:
-                values[f"&{section}/{pending}"] = "True"
-            pending = line
-        if pending is not None:
-            values[f"&{section}/{pending}"] = "True"
-    return values
-
-
-def key_form(key: str) -> str:
-    """A keyword as CPMD reads it: case-insensitive and whitespace-separated."""
-    return " ".join(key.upper().split())
+    """A CPMD input back as ``&SECTION/KEYWORD -> value``: the inverse of the render
+    (``cpmd_deck.deck_values``)."""
+    return deck_values(parse_cpmd(text))
 
 
 def get_keyword(lines: list[str], keyword: str) -> str | None:
@@ -181,22 +110,6 @@ define_kind(
 #: the CPMD half of a coupled system: the wavefunction and the coordinates a stage
 #: restarts from
 declare_identity("restart", "geometry")
-
-
-def drop_keyword(lines: list[str], keyword: str) -> list[str]:
-    """Remove a keyword line and its value line (if the next line is a value)."""
-    out: list[str] = []
-    skip_value = False
-    for line in lines:
-        if skip_value:
-            skip_value = False
-            if re.match(r"^\s*[-+\d.]", line):
-                continue
-        if line.strip().upper().startswith(keyword.upper()):
-            skip_value = True
-            continue
-        out.append(line)
-    return out
 
 
 _BOHR_PER_ANGSTROM = 1.8897259886
@@ -279,7 +192,7 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, ex
             if i + 1 < len(system):
                 cell_line = system[i + 1]
             break
-    coord_read = _coordinates(sections.get("ATOMS", []), source)
+    coord_read = _coordinates(atoms_species(sections), source)
     reading.unread.extend(coord_read.unread)
     coords = coord_read.value
     if cell_line is None:
@@ -345,23 +258,6 @@ def paths_dir(sections: dict[str, list[str]]) -> str | None:
                 return None  # several paths: not ours to rewrite
             return mimic[i + 2].strip()
     return None
-
-
-_KEYWORD_LINE = re.compile(r"^\s*[A-Z][A-Z_-]")
-
-
-def keyword_blocks(lines: list[str]) -> list[tuple[str, list[str]]]:
-    """A section's lines as (first word of the keyword, the keyword line and the value lines
-    under it). Lines before the first keyword come back under ""."""
-    blocks: list[tuple[str, list[str]]] = []
-    for line in lines:
-        if _KEYWORD_LINE.match(line):
-            blocks.append((line.split()[0].upper(), [line]))
-        elif blocks:
-            blocks[-1][1].append(line)
-        else:
-            blocks.append(("", [line]))
-    return blocks
 
 
 #: the sections whose lines are no keywords: &ATOMS's species and coordinates are read by
@@ -499,76 +395,3 @@ def _first_number(text: str) -> Reading[float | None]:
     except (ValueError, IndexError):
         reading.skip("&CPMD/MAXSTEP", text, "expected a finite number")
     return reading
-
-
-#: the keywords mimicpy's prepqm writes from the system and the researcher's charge: the QM
-#: cell, the MiMiC paths, box and overlaps, the charge, multiplicity and spin. A stage input
-#: takes these from the system input prepqm wrote, never from its method
-PREPQM_KEYWORDS = frozenset({
-    "SYSTEM/CELL", "SYSTEM/ANGSTROM", "MIMIC/OVERLAPS", "MIMIC/PATHS", "MIMIC/BOX",
-    "SYSTEM/CHARGE", "SYSTEM/MULTIPLICITY", "CPMD/LSD"})
-
-
-def apply_method(system: dict[str, list[str]], method: dict[str, list[str]],
-                 catalog: Catalog | None = None) -> dict[str, list[str]]:
-    """A stage's run input: the stage's purpose and method, on the system prepqm wrote once.
-
-    A staged MiMiC run (anneal, NVE test, heat, produce) changes the purpose between stages
-    and never the system, so the system input is made once from the QM selection and each
-    stage takes from it ``&ATOMS`` and every keyword prepqm writes (``PREPQM_KEYWORDS``);
-    every other section and keyword is the stage's own. Sections keep the system input's
-    order.
-    """
-    from myrmidon.knowledge.catalog import load
-
-    catalog = catalog or load("cpmd")
-
-    def owned(section: str, line: str) -> bool:
-        key = catalog.keyword(section, line) if _KEYWORD_LINE.match(line) else None
-        return key is not None and f"{key.section}/{key.name}" in PREPQM_KEYWORDS
-
-    out: dict[str, list[str]] = {}
-    for name in [*system, *[n for n in method if n not in system]]:
-        if name == "ATOMS":
-            out[name] = list(system.get(name, []))
-        elif name not in method:
-            continue  # a section the stage's method does not have is not part of it
-        else:
-            lines = [line for _, block in keyword_blocks(method[name])
-                     if not owned(name, block[0]) for line in block]
-            lines += [line for _, block in keyword_blocks(system.get(name, []))
-                      if owned(name, block[0]) for line in block]
-            out[name] = lines
-    return out
-
-
-def set_spin(sections: dict[str, list[str]], charge: int, multiplicity: int
-             ) -> dict[str, list[str]]:
-    """The QM region's charge and spin written into its input. CPMD accepts MULTIPLICITY only
-    in a spin-polarized (LSD) run and aborts in sysin otherwise, so a closed-shell singlet
-    carries neither keyword (CPMD 4.3)."""
-    out = dict(sections)
-    out["SYSTEM"] = set_keyword(out.get("SYSTEM", []), "CHARGE", str(charge))
-    cpmd = out.get("CPMD", [])
-    if multiplicity > 1:
-        out["SYSTEM"] = set_keyword(out["SYSTEM"], "MULTIPLICITY", str(multiplicity))
-        out["CPMD"] = cpmd if has_keyword(cpmd, "LSD") else ["LSD", *cpmd]
-    else:
-        out["SYSTEM"] = drop_keyword(out["SYSTEM"], "MULTIPLICITY")
-        out["CPMD"] = [line for line in cpmd if line.strip().upper() != "LSD"]
-    return out
-
-
-def set_keyword(lines: list[str], keyword: str, value: str) -> list[str]:
-    """Replace (or append) a keyword + value-line pair."""
-    out = list(lines)
-    for i, line in enumerate(out):
-        if line.strip().upper().startswith(keyword.upper()):
-            if i + 1 < len(out):
-                out[i + 1] = f"  {value}"
-            else:
-                out.append(f"  {value}")
-            return out
-    out.append(keyword.upper())
-    out.append(f"  {value}")
-    return out

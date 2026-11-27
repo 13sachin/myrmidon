@@ -80,7 +80,8 @@ COUPLED = [
 @pytest.mark.parametrize("stage", [s["name"] for s in COUPLED])
 def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx, stage):
     """A complete run input and its compiled MM half; the charge and spin are the stage's."""
-    from myrmidon.engines.mimic.cpmd_input import keyword_value, parse_cpmd
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 
     coupled_study(ws_ctx, COUPLED)
     obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage})
@@ -533,3 +534,31 @@ def test_indexed_engine_keys_render_as_known_keys(ws_ctx, complex_system):
     written = {key: prepared.values["mdp"].get(key) for key in PULLED}
     assert (written, [f.id for f in prepared.findings if f.id == "MDP_KEY_UNKNOWN"]) == (
         PULLED, [])
+
+
+#: what a caller sets on a coupled stage beyond its template: a dispersion block, an &ATOMS
+#: constraint, local thermostats, and spin polarisation on a singlet (broken symmetry)
+BEYOND_TEMPLATE = {
+    "&VDW/EMPIRICAL CORRECTION": "VDW PARAMETERS\nALL DFT-D2",
+    "&ATOMS/CONSTRAINTS": "FIX ATOMS\n1\n1",
+    "&CPMD/NOSE IONS LOCAL": "1\n300. 3000. 1 10",
+    "&CPMD/LSD": True,
+}
+
+
+def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
+
+    coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
+                            "ensemble": "NVE", "steps": 50, "qm_region": {
+                                "components": ["solute"], "charge": 0, "multiplicity": 1}}])
+    system = parse_cpmd(ws_ctx.workspace.resolve(next(
+        f.path for f in read_mandate(ws_ctx.workspace).system.files
+        if f.kind == "cpmd_input")).read_text())
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "run",
+                                                       "overrides": BEYOND_TEMPLATE})
+    assert prepared.ok, prepared.summary
+    sections = parse_cpmd(ws_ctx.workspace.resolve(prepared.files["cpmd_input"]).read_text())
+    assert ({key: keyword_value(sections, key) for key in BEYOND_TEMPLATE},
+            keyword_value(sections, "&SYSTEM/MULTIPLICITY"), atoms_species(sections)) == (
+        {**BEYOND_TEMPLATE, "&CPMD/LSD": "True"}, "1", atoms_species(system))

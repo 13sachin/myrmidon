@@ -14,11 +14,8 @@ from myrmidon.core.mandate import Mandate
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.gromacs.mdp import parse_mdp, parse_mdp_file, render_mdp, validate_mdp
 from myrmidon.engines.gromacs.system import coupling_groups, restraint_defines
-from myrmidon.engines.mimic.cpmd_input import (
-    keyword_blocks,
-    parse_cpmd,
-    render_cpmd_from_values,
-)
+from myrmidon.engines.mimic.cpmd_deck import blocks
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd_from_values
 from myrmidon.execution.stage import compile_stage
 from myrmidon.knowledge.catalog import SystemFact, load, shipped_versions
 from myrmidon.knowledge.inputsets import InputSetStore, Source, resolve
@@ -263,9 +260,10 @@ def _method_sections(text: str) -> dict[str, set[tuple]]:
     """Each section's keyword blocks, minus the per-system &MIMIC entries: a keyword line
     as CPMD reads it, its values by number; order inside a section is not CPMD's."""
     return {
-        name: {(_keyword(name, block[0]),
-                *(tuple(_number(t) for t in line.split()) for line in block[1:] if line.strip()))
-               for key, block in keyword_blocks(lines) if key and key not in PER_SYSTEM}
+        name: {(_keyword(name, block.lines[0]), *(tuple(_number(t) for t in line.split())
+                                                   for line in block.lines[1:] if line.strip()))
+               for block in blocks(name, lines)
+               if block.keyword and block.keyword.split()[0] not in PER_SYSTEM}
         for name, lines in parse_cpmd(text).items()
         if name not in ("ATOMS", "INFO")
     }

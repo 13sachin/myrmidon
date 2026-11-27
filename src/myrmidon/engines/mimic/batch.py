@@ -46,7 +46,8 @@ def prepare(p: dict) -> list[dict]:
     """Each frame's directory, ready for the coupled launch; one entry per frame."""
     import MDAnalysis as mda
 
-    from myrmidon.engines.mimic.cpmd_input import apply_method, parse_cpmd, render_cpmd, set_spin
+    from myrmidon.engines.mimic.cpmd_compose import apply_method, set_spin
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
     from myrmidon.engines.mimic.pp_runtime import frame_dependencies
     from myrmidon.engines.mimic.qm_region import prepqm_argv
     from myrmidon.engines.mimic.view import MimicView
@@ -91,8 +92,10 @@ def prepare(p: dict) -> list[dict]:
                            p.get("atomtypes_map") or {})
         ok = _run(argv, work, log, stdin) and (work / "cpmd.inp").is_file()
         if ok:
-            sections = apply_method(parse_cpmd((work / "cpmd.inp").read_text()), method)
-            sections = set_spin(sections, p["charge"], p["multiplicity"])
+            sections = apply_method(parse_cpmd((work / "cpmd.inp").read_text()), method,
+                                    user=frozenset(p.get("user_keywords") or ()))
+            sections = set_spin(sections, p["charge"], p["multiplicity"],
+                                lsd=bool(p.get("lsd")))
             ok = frame_dependencies(sections, work, p, log)
         if ok:
             (work / RUN_INPUT).write_text(render_cpmd(sections))

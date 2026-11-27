@@ -32,7 +32,8 @@ def layout_facts(inputs: Mapping, _stage=None) -> Reading[dict]:
     from myrmidon.engines.mimic.system import system_facts
 
     if getattr(_stage, "native", None) is not None:
-        from myrmidon.engines.mimic.cpmd_input import keyword_value, parse_cpmd
+        from myrmidon.engines.mimic.cpmd_deck import keyword_value
+        from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 
         mm = classical({"tpr": inputs.get("tpr")})
         reading = Reading(dict(mm.value), list(mm.unread))
