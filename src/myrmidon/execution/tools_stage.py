@@ -125,6 +125,19 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                         + (f"; its stages: {names}" if names else ""),
                         "MANDATE_STAGE_UNKNOWN", [])
     prepared_under = compute_digest(ctx.workspace, mandate)
+    if stage.native is not None:
+        if any((params.structure, params.topology, params.index, params.restraint_reference,
+                params.overrides, params.max_warn)):
+            return _refused("native preparation uses only the approved complete inventory; "
+                            "revise it to change inputs", "NATIVE_INPUT_OVERRIDE", [])
+        engine = adapter(stage.native.engine)
+        if engine.prepare_native is None:
+            return _refused(f"{engine.name} has no native preparation transport",
+                            "NATIVE_TRANSPORT_UNAVAILABLE", [])
+        obs = engine.prepare_native(ctx, mandate, stage)
+        if obs.ok:
+            obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
+        return obs
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
     if not templates:
         return _refused(f"no template tells an engine stage {stage.name} ({stage.kind}, "

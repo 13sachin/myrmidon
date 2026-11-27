@@ -17,6 +17,7 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observable import Extracted, Series
+from myrmidon.core.observation import Observation
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
@@ -385,6 +386,8 @@ class EngineAdapter:
     write_restraints: Callable[..., tuple] | None = None
     #: (ctx, mandate, stage, the structure it starts from) -> what stops the stage's render
     prepare_findings: Callable[..., list] | None = None
+    #: Record supplied native files without rendering or invoking a compiler.
+    prepare_native: Callable[..., Observation] | None = None
     #: (ctx, ligand_parametrize's parameters) -> a small molecule as this engine reads it: its
     #: coordinates, molecule file, topology and heavy-atom restraints
     parametrize_ligand: Callable[..., object] | None = None

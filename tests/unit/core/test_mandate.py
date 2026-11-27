@@ -217,3 +217,28 @@ def test_native_bundle_identity(ws_ctx, changed, destination, engine, unchanged)
     native.files[0].destination = destination
     {"original": original, "pin": ws.resolve(pin.path)}[changed].write_bytes(b"changed bytes")
     assert (compute_digest(ws, mandate) == digest) == unchanged
+
+
+@pytest.mark.parametrize("fields", [{"steps": 10}, {"ensemble": "nve"},
+                                     {"starts_from": "previous"}, {"parameters_from": "other"}])
+def test_native_stage_does_not_silently_transform_its_bundle(fields):
+    from pydantic import ValidationError
+
+    from myrmidon.core.mandate import Stage
+
+    with pytest.raises(ValidationError):
+        Stage(name="native", kind="native", regime="qmmm", native={"engine": "cpmd", "files": [
+            {"source": "a", "destination": "a", "role": "cpmd_input"}]}, **fields)
+
+
+def test_missing_native_pin_changes_approval_identity(ws_ctx):
+    from myrmidon.core.mandate import compute_digest, pin_file, pinned_changes
+
+    pin = pin_file(ws_ctx.workspace, "native.inp", b"supplied")
+    mandate = Mandate(question="q", method={"stages": [{"name": "native", "kind": "native",
+        "native": {"engine": "cpmd", "files": [{"source": "a", "destination": "a",
+                    "role": "cpmd_input", "pin": pin}]}}]})
+    digest = compute_digest(ws_ctx.workspace, mandate)
+    ws_ctx.workspace.resolve(pin.path).unlink()
+    assert compute_digest(ws_ctx.workspace, mandate) != digest
+    assert pinned_changes(ws_ctx.workspace, mandate)

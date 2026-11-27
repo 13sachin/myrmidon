@@ -158,6 +158,35 @@ def rewrite_for_run(source: Path, target: Path, text: str, by: str = "harness") 
     return target
 
 
+def copy_native(source: Path, target: Path, expected: str, *, edit: dict | None = None) -> Path:
+    """Copy approved user bytes, recording any explicit execution-only byte replacement.
+
+    The caller owns the execution field's grammar. This owner verifies the source and the
+    replacement span, writes a new file exclusively, and records the actual hashes.
+    """
+    from hashlib import sha256
+
+    original = source.read_bytes()
+    if sha256(original).hexdigest() != expected:
+        raise ValueError(f"native source changed: {source}")
+    content = original
+    if edit is not None:
+        offset = edit["offset"]
+        old, new = bytes.fromhex(edit["old_hex"]), bytes.fromhex(edit["new_hex"])
+        if offset < 0 or original[offset:offset + len(old)] != old:
+            raise ValueError("execution edit does not match its source span")
+        content = original[:offset] + new + original[offset + len(old):]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("xb") as stream:
+        stream.write(content)
+    record = {"written_by": "native_input", "origin": "user", "source": str(source),
+              "source_sha256": expected, "sha256": sha256(content).hexdigest(),
+              "execution_edit": edit}
+    with sidecar_path(target.parent, target.name).open("x") as stream:
+        json.dump(record, stream, indent=1)
+    return target
+
+
 def _normalize(key: str, kind: str) -> str:
     """The key as the engine that renders ``kind`` reads it, so two spellings of one
     parameter (``DispCorr`` and ``dispcorr`` to GROMACS) are not an addition and a

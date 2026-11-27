@@ -910,3 +910,49 @@ def test_native_enrollment_does_not_survive_its_inventory(ws_ctx, shared):
     changed = REGISTRY.call("mandate_write", ws_ctx, {"revise": True, "stages": []})
     assert changed.ok, changed.summary
     assert len(read_mandate(ws).system.files) == int(shared)
+
+
+@pytest.mark.parametrize("problem", ["missing", "false_hash", None])
+def test_native_sources_and_stage_inventories(ws_ctx, problem):
+    from myrmidon.core.mandate import read_mandate
+
+    ws = ws_ctx.workspace
+    (ws.root / "first").write_bytes(b"first stage bytes")
+    (ws.root / "second").write_bytes(b"second stage bytes")
+    stages = []
+    for name in ("first", "second"):
+        file = {"source": name, "destination": "same.inp", "role": "cpmd_input"}
+        if name == "first" and problem == "missing":
+            file["source"] = "absent"
+        if name == "first" and problem == "false_hash":
+            file["pin"] = {"path": "first", "sha256": "0" * 64}
+        stages.append({"name": name, "kind": "native", "regime": "qmmm",
+                       "native": {"engine": "cpmd", "files": [file]}})
+    obs = REGISTRY.call("mandate_write", ws_ctx, {"question": "supplied stages",
+                        "ceiling_core_h": 2, "stages": stages})
+    if problem:
+        assert not obs.ok and obs.error.code == "NATIVE_INPUT_UNRESOLVED"
+    else:
+        held = read_mandate(ws)
+        pins = [stage.native.files[0].pin for stage in held.method.stages]
+        assert pins[0].sha256 != pins[1].sha256
+        assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [
+            b"first stage bytes", b"second stage bytes"]
+
+
+@pytest.mark.parametrize("native_only", [False, True])
+def test_compiled_atom_count_uses_shared_roots_only(ws_ctx, monkeypatch, native_only):
+    from myrmidon.core.mandate import Mandate
+    from myrmidon.engines.reading import Reading
+    from myrmidon.engines.structure import prepare
+    from myrmidon.orchestration import tools_mandate
+
+    seen = []
+    monkeypatch.setattr(prepare, "atom_count", lambda path: (seen.append(path),
+                                                                 Reading(26))[1])
+    mandate = Mandate(question="q", system={"files": [{"path": "input.gro",
+        "kind": "structure", "native_only": native_only}]}, method={"stages": [{
+        "name": "native", "kind": "native", "native": {"engine": "cpmd", "files": [
+            {"source": "a", "destination": "a", "role": "companion"}]}}]})
+    tools_mandate.compiled(ws_ctx, mandate, facts={})
+    assert bool(seen) is not native_only

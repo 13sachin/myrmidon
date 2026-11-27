@@ -164,3 +164,24 @@ def test_origin_render_keeps_findings_without_parameter_rows():
                         detail="unknown", findings=[
                             Finding(id="READER_DATA_UNREAD", message="row")])
     assert render(origin).splitlines()[-1].split() == ["info", "READER_DATA_UNREAD:", "row"]
+
+
+@pytest.mark.parametrize("problem", ["changed", "span", "collision"])
+def test_native_copy_does_not_overwrite_or_accept_changed_bytes(tmp_path, problem):
+    from hashlib import sha256
+
+    from myrmidon.engines.file_origin import copy_native
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.write_bytes(b"original")
+    digest = sha256(b"original").hexdigest()
+    edit = None
+    if problem == "changed":
+        source.write_bytes(b"changed")
+    elif problem == "span":
+        edit = {"offset": 0, "old_hex": b"other".hex(), "new_hex": b"new".hex()}
+    else:
+        target.write_bytes(b"keep")
+    with pytest.raises((ValueError, FileExistsError)):
+        copy_native(source, target, digest, edit=edit)
+    assert not target.exists() if problem != "collision" else target.read_bytes() == b"keep"

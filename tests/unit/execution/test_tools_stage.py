@@ -460,3 +460,33 @@ def test_a_failed_partition_reaches_stage_prepare_with_its_cause(ws_ctx):
     log = ws_ctx.workspace.resolve(prepared.log)
     assert log.parent == ws_ctx.workspace.stage("first") and "184A" in log.read_text()
     assert held.read_bytes() == before
+
+
+def test_native_prepare_without_template(ws_ctx):
+    from pathlib import Path
+
+    from myrmidon.core.mandate import record_approval
+
+    ws = ws_ctx.workspace
+    fixtures = Path(__file__).parents[2] / "fixtures" / "cpmd"
+    for suffix in ("inp", "tpr"):
+        (ws.root / f"source.{suffix}").write_bytes((fixtures / f"native_state.{suffix}")
+                                                  .read_bytes())
+    written = REGISTRY.call("mandate_write", ws_ctx, {
+        "question": "run supplied input", "ceiling_core_h": 2, "stages": [{
+            "name": "native", "kind": "native", "regime": "qmmm", "native": {
+                "engine": "cpmd", "files": [
+                    {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
+                    {"source": "source.tpr", "destination": "run.tpr", "role": "tpr"}]}}]})
+    assert written.ok, written.summary
+    record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
+    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "native"})
+    assert obs.ok, obs.summary
+    assert obs.result.stage == "native"
+    assert obs.coverage["science"] == "unverified"
+    assert ws.resolve(obs.files["cpmd_input"]).read_bytes() == (ws.root / "source.inp").read_bytes()
+    assert not any(event.tool in {"grompp", "qm_region_apply", "inputset_apply"}
+                   for event in ws.ledger.events())
+    refused = REGISTRY.call("stage_prepare", ws_ctx,
+                            {"stage": "native", "overrides": {"anything": 1}})
+    assert not refused.ok and refused.error.code == "NATIVE_INPUT_OVERRIDE"

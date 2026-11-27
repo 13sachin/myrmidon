@@ -11,7 +11,7 @@ from __future__ import annotations
 RESTART_READ_NAME = "RESTART"
 
 
-def align_mimic_paths(inp, stage):
+def align_mimic_paths(inp, stage, *, native=False, target=None, expected_sha256=None):
     """Make the input's ``&MIMIC PATHS`` name the directory this run will execute in.
 
     PATHS is not a parameter — it is how MiMiC's two programs find each other, and it
@@ -25,6 +25,13 @@ def align_mimic_paths(inp, stage):
     ledger hashes is what ran and its confirmed values travel with it, the new PATHS
     recorded as the harness's.
     """
+    if native:
+        from myrmidon.engines.file_origin import copy_native
+
+        edit = native_path_edit(inp.read_bytes(), stage)
+        copied = copy_native(inp, target or stage / inp.name, expected_sha256, edit=edit)
+        return copied, "&MIMIC PATHS execution span recorded in native provenance"
+
     from myrmidon.engines.file_origin import rewrite_for_run
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd, paths_dir, render_cpmd, set_paths
 
@@ -73,3 +80,32 @@ def stage_geometry(geometry, stage):
     if geometry.resolve() != target.resolve():
         shutil.copy2(geometry, target)
     return target
+
+
+def native_path_edit(content: bytes, run_dir) -> dict:
+    """Locate the single-client transport path without interpreting scientific sections.
+
+    All bytes outside the canonical PATHS path line remain untouched, including line
+    terminators. Noncanonical execution syntax needs a separate transport implementation.
+    """
+    lines = content.splitlines(keepends=True)
+    heads = [i for i, line in enumerate(lines) if line.strip().upper() == b"&MIMIC"]
+    if len(heads) != 1:
+        raise ValueError("native transport requires one unambiguous &MIMIC section")
+    start = heads[0]
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip().startswith(b"&")), len(lines))
+    if end == len(lines) or lines[end].strip().upper() != b"&END":
+        raise ValueError("native transport requires a terminated &MIMIC section")
+    paths = [i for i in range(start + 1, end) if lines[i].strip().upper() == b"PATHS"]
+    if len(paths) != 1 or paths[0] + 2 >= end or lines[paths[0] + 1].strip() != b"1":
+        raise ValueError("native transport supports one canonical PATHS block with count 1")
+    row = paths[0] + 2
+    old = lines[row].rstrip(b"\r\n")
+    if not old.strip():
+        raise ValueError("native PATHS has no path line")
+    new = str(run_dir.resolve()).encode()
+    if len(new) > 250 or any(byte in new for byte in (b"\n", b"\r", b"\x00")):
+        raise ValueError("native execution directory exceeds CPMD's 250-byte path field")
+    return {"offset": sum(map(len, lines[:row])), "old_hex": old.hex(),
+            "new_hex": new.hex(), "reason": "MIMIC PATHS names the coupled process cwd"}

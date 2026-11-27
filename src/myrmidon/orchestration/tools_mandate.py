@@ -282,7 +282,8 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
     reading = mandate_facts(ctx, mandate) if facts is None else Reading(facts)
     facts = reading.value
     ff = facts.get("forcefield")
-    structure = next((f for f in mandate.system.files if f.kind == "structure"), None)
+    structure = next((f for f in mandate.system.files
+                      if f.kind == "structure" and not f.native_only), None)
     manifest = mandate_manifest(ctx, mandate)
     sides = {selection_key(ref): mandate_selection(ctx, mandate, ref, manifest)
              for ref in references(mandate)}
@@ -755,7 +756,7 @@ def _native_sources(ctx, params, existing):
     """Resolve authorized native bytes once; only a previously held pin replaces its source."""
     import hashlib
 
-    from myrmidon.engines.inputs import resolve_in_ws
+    from myrmidon.engines.inputs import require_input
     from myrmidon.engines.registry import adapter
 
     ws = ctx.workspace
@@ -772,7 +773,10 @@ def _native_sources(ctx, params, existing):
             carried = prior is not None and any(
                 file.pin is not None and file.pin == old.pin and file.source == old.source
                 for old in prior.files)
-            source = resolve_in_ws(ctx, file.pin.path if carried and file.pin else file.source)
+            source, missing = require_input(
+                ctx, "native", file.pin.path if carried and file.pin else file.source)
+            if missing:
+                raise ValueError(missing.message)
             if not source.is_file():
                 raise ValueError(f"native source is not a file: {file.source}")
             content = source.read_bytes()

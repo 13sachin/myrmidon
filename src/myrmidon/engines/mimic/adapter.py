@@ -234,6 +234,7 @@ ADAPTER = EngineAdapter(
     scan_frames=batch.scan_frames,
     region_questions=partition.open_chemistry,
     prepare_findings=collect.prepare_findings,
+    prepare_native=collect.prepare_native,
     input_findings=_input_findings,
     checks=(*cpmd_input.CHECKS, *qm_region.CHECKS),
 )
