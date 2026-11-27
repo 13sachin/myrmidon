@@ -13,6 +13,75 @@ from pathlib import Path
 
 from myrmidon.engines.mimic.reader import parse_energies
 
+# CPMD cnst.mod.F90: native state uses these atomic length/time units.
+BOHR_NM = 0.0529177210859
+ATOMIC_TIME_PS = 2.418884326505e-5
+
+
+def native_atom_order(sections: dict, identity: dict):
+    """Native-row to MM-atom bijection and fixed-cell shift, from compiled types/OVERLAPS.
+
+    MiMiC stores QM atoms by explicit target ID, then nonoverlapped client atoms by numeric
+    compiled type and global atom ID. No atom-name or approximate force-parameter inference.
+    """
+    import math
+
+    from myrmidon.engines.mimic.cpmd_input import get_keyword, qm_geometry
+    from myrmidon.engines.reading import Reading
+
+    geometry = qm_geometry(sections, exact=True)
+    result = Reading(None, list(geometry.unread))
+    if geometry.value is None:
+        result.skip("native atom mapping", "QM cell/atoms", "source QM identity is unread")
+        return result
+    try:
+        cpmd = [" ".join(line.upper().split()) for line in sections.get("CPMD", [])]
+        if "MOLECULAR DYNAMICS BO" not in cpmd or any(
+                line.startswith(("TRAJECTORY", "CELL", "DUMMY"))
+                and line != "TRAJECTORY SAMPLE" for line in cpmd):
+            raise ValueError("native state needs complete fixed-cell BO output")
+        if identity["integrator"] != "mimic" or identity["alchemical"] or any(
+                p != "Atom" for p in identity["particles"]):
+            raise ValueError("unsupported compiled integrator, alchemical or extra-particle state")
+        count = identity["natoms"]
+        if len(identity["types"]) != count or len(identity["particles"]) != count:
+            raise ValueError("compiled atom identity is incomplete")
+        mimic = [line.strip() for line in sections.get("MIMIC", []) if line.strip()]
+        for key in ("OVERLAPS", "PATHS", "BOX"):
+            if sum(line.upper() == key for line in mimic) != 1:
+                raise ValueError(f"source needs one unambiguous {key}")
+        if get_keyword(mimic, "PATHS") != "1":
+            raise ValueError("only one MM client has a native mapping")
+        start = next(i for i, line in enumerate(mimic) if line.upper() == "OVERLAPS")
+        n_qm = int(mimic[start + 1])
+        rows = [list(map(int, row.split())) for row in mimic[start + 2:start + 2 + n_qm]]
+        if n_qm != geometry.value["n_atoms"] or len(rows) != n_qm or any(
+                len(row) != 4 or row[0] != 2 or row[2] != 1 for row in rows):
+            raise ValueError("native QM atoms and one-client overlaps disagree")
+        if start + 2 + n_qm < len(mimic) and mimic[start + 2 + n_qm][0].isdigit():
+            raise ValueError("unaccounted overlap rows")
+        targets = [row[3] for row in rows]
+        qm = [row[1] for row in sorted(rows, key=lambda row: row[3])]
+        if sorted(targets) != list(range(1, n_qm + 1)) or len(set(qm)) != n_qm or any(
+                not 1 <= i <= count for i in qm):
+            raise ValueError("overlaps are not a one-to-one QM identity")
+        remaining = set(range(1, count + 1)) - set(qm)
+        order = qm + sorted(remaining, key=lambda i: (identity["types"][i - 1], i))
+        box = [float(x) for x in get_keyword(mimic, "BOX").split()]
+        cell = geometry.value["cell_bohr"]
+        if len(box) != 3 or any(not math.isfinite(x) or x <= 0 for x in [*box, *cell]):
+            raise ValueError("native conversion needs positive finite fixed cells")
+        tpr_box = identity["box_nm"]
+        if any(tpr_box[i][j] != 0 for i in range(3) for j in range(3) if i != j) or any(
+                not math.isclose(tpr_box[i][i], box[i] * BOHR_NM,
+                                 rel_tol=5e-6, abs_tol=5e-6) for i in range(3)):
+            raise ValueError("fixed native and compiled MM cells disagree at dump precision")
+        result.value = {"native_to_mm": order, "box_nm": [x * BOHR_NM for x in box],
+                        "shift_bohr": [(b - q) / 2 for b, q in zip(box, cell, strict=True)]}
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        result.skip("native atom mapping", str(exc), "source cannot establish native identity")
+    return result
+
 
 def gromacs_step(cpmd_step: int) -> int:
     """The step the GROMACS half numbers a CPMD step's frame with."""

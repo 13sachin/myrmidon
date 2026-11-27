@@ -1,0 +1,2266 @@
+source.tpr:
+inputrec:
+   integrator                     = mimic
+   tinit                          = 0
+   dt                             = 0.001
+   nsteps                         = 20
+   init-step                      = 0
+   simulation-part                = 1
+   mts                            = false
+   comm-mode                      = Linear
+   nstcomm                        = 100
+   bd-fric                        = 0
+   ld-seed                        = -302055441
+   emtol                          = 10
+   emstep                         = 0.01
+   niter                          = 20
+   fcstep                         = 0
+   nstcgsteep                     = 1000
+   nbfgscorr                      = 10
+   rtpi                           = 0.05
+   nstxout                        = 10
+   nstvout                        = 10
+   nstfout                        = 0
+   nstlog                         = 1000
+   nstcalcenergy                  = 10
+   nstenergy                      = 10
+   nstxout-compressed             = 0
+   compressed-x-precision         = 1000
+   cutoff-scheme                  = Verlet
+   nstlist                        = 10
+   pbc                            = xyz
+   periodic-molecules             = false
+   verlet-buffer-tolerance        = 0.005
+   rlist                          = 1
+   coulombtype                    = PME
+   coulomb-modifier               = Potential-shift
+   rcoulomb-switch                = 0
+   rcoulomb                       = 1
+   epsilon-r                      = 1
+   epsilon-rf                     = inf
+   vdw-type                       = Cut-off
+   vdw-modifier                   = Potential-shift
+   rvdw-switch                    = 0
+   rvdw                           = 1
+   DispCorr                       = EnerPres
+   table-extension                = 1
+   fourierspacing                 = 0.12
+   fourier-nx                     = 24
+   fourier-ny                     = 24
+   fourier-nz                     = 24
+   pme-order                      = 4
+   ewald-rtol                     = 1e-05
+   ewald-rtol-lj                  = 0.001
+   lj-pme-comb-rule               = Geometric
+   ewald-geometry                 = 0
+   epsilon-surface                = 0
+   tcoupl                         = No
+   nsttcouple                     = -1
+   nh-chain-length                = 0
+   print-nose-hoover-chain-variables = false
+   pcoupl                         = No
+   pcoupltype                     = Isotropic
+   nstpcouple                     = -1
+   tau-p                          = 1
+   compressibility (3x3):
+      compressibility[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      compressibility[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      compressibility[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   ref-p (3x3):
+      ref-p[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      ref-p[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      ref-p[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   refcoord-scaling               = No
+   posres-com (3):
+      posres-com[0]= 0.00000e+00
+      posres-com[1]= 0.00000e+00
+      posres-com[2]= 0.00000e+00
+   posres-comB (3):
+      posres-comB[0]= 0.00000e+00
+      posres-comB[1]= 0.00000e+00
+      posres-comB[2]= 0.00000e+00
+   QMMM                           = false
+qm-opts:
+   ngQM                           = 1
+   constraint-algorithm           = Lincs
+   continuation                   = true
+   Shake-SOR                      = false
+   shake-tol                      = 0.0001
+   lincs-order                    = 4
+   lincs-iter                     = 1
+   lincs-warnangle                = 30
+   nwall                          = 0
+   wall-type                      = 9-3
+   wall-r-linpot                  = -1
+   wall-atomtype[0]               = -1
+   wall-atomtype[1]               = -1
+   wall-density[0]                = 0
+   wall-density[1]                = 0
+   wall-ewald-zfac                = 3
+   pull                           = false
+   awh                            = false
+   rotation                       = false
+   interactiveMD                  = false
+   disre                          = No
+   disre-weighting                = Conservative
+   disre-mixed                    = false
+   dr-fc                          = 1000
+   dr-tau                         = 0
+   nstdisreout                    = 100
+   orire-fc                       = 0
+   orire-tau                      = 0
+   nstorireout                    = 100
+   free-energy                    = no
+   cos-acceleration               = 0
+   deform (3x3):
+      deform[    0]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      deform[    1]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+      deform[    2]={ 0.00000e+00,  0.00000e+00,  0.00000e+00}
+   simulated-tempering            = false
+   swapcoords                     = no
+   userint1                       = 0
+   userint2                       = 0
+   userint3                       = 0
+   userint4                       = 0
+   userreal1                      = 0
+   userreal2                      = 0
+   userreal3                      = 0
+   userreal4                      = 0
+   applied-forces:
+     electric-field:
+       x:
+         E0                       = 0
+         omega                    = 0
+         t0                       = 0
+         sigma                    = 0
+       y:
+         E0                       = 0
+         omega                    = 0
+         t0                       = 0
+         sigma                    = 0
+       z:
+         E0                       = 0
+         omega                    = 0
+         t0                       = 0
+         sigma                    = 0
+     density-guided-simulation:
+       active                     = false
+       group                      = protein
+       similarity-measure         = inner-product
+       atom-spreading-weight      = unity
+       force-constant             = 1e+09
+       gaussian-transform-spreading-width = 0.2
+       gaussian-transform-spreading-range-in-multiples-of-width = 4
+       reference-density-filename = reference.mrc
+       nst                        = 1
+       normalize-densities        = true
+       adaptive-force-scaling     = false
+       adaptive-force-scaling-time-constant = 4
+       shift-vector               = 
+       transformation-matrix      = 
+grpopts:
+   nrdf:        3063
+   ref-t:           0
+   tau-t:           0
+annealing:          No
+annealing-npoints:           0
+   acc:	           0           0           0
+   nfreeze:           N           N           N
+   energygrp-flags[  0]: 0
+header:
+   bIr    = present
+   bBox   = present
+   bTop   = present
+   bX     = present
+   bV     = present
+   bF     = not present
+   natoms = 1528
+   lambda = 0.000000e+00
+   buffer size = 81740
+topology:
+   name="Acetone molecule in water"
+   #atoms                         = 1528
+   #molblock                      = 2
+   molblock (0):
+      moltype              = 0 "ACT"
+      #molecules                     = 1
+      #posres_xA                     = 0
+      #posres_xB                     = 0
+   molblock (1):
+      moltype              = 1 "SOL"
+      #molecules                     = 506
+      #posres_xA                     = 0
+      #posres_xB                     = 0
+   bIntermolecularInteractions    = false
+   ffparams:
+      atnr=6
+      ntypes=48
+         functype[0]=LJ_SR, c6= 2.22213631e-03, c12= 3.43076739e-06
+         functype[1]=LJ_SR, c6= 2.50628423e-03, c12= 3.86946478e-06
+         functype[2]=LJ_SR, c6= 2.32490533e-03, c12= 2.40325584e-06
+         functype[3]=LJ_SR, c6= 4.70823798e-04, c12= 3.60467482e-07
+         functype[4]=LJ_SR, c6= 2.42156109e-03, c12= 3.02983583e-06
+         functype[5]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[6]=LJ_SR, c6= 2.50628423e-03, c12= 3.86946478e-06
+         functype[7]=LJ_SR, c6= 2.82676657e-03, c12= 4.36425907e-06
+         functype[8]=LJ_SR, c6= 2.62219447e-03, c12= 2.71056378e-06
+         functype[9]=LJ_SR, c6= 5.31028746e-04, c12= 4.06561002e-07
+         functype[10]=LJ_SR, c6= 2.73120976e-03, c12= 3.41726551e-06
+         functype[11]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[12]=LJ_SR, c6= 2.32490533e-03, c12= 2.40325584e-06
+         functype[13]=LJ_SR, c6= 2.62219447e-03, c12= 2.71056378e-06
+         functype[14]=LJ_SR, c6= 2.36347385e-03, c12= 1.58939060e-06
+         functype[15]=LJ_SR, c6= 4.67792069e-04, c12= 2.27716536e-07
+         functype[16]=LJ_SR, c6= 2.49630256e-03, c12= 2.06045085e-06
+         functype[17]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[18]=LJ_SR, c6= 4.70823798e-04, c12= 3.60467482e-07
+         functype[19]=LJ_SR, c6= 5.31028746e-04, c12= 4.06561002e-07
+         functype[20]=LJ_SR, c6= 4.67792069e-04, c12= 2.27716536e-07
+         functype[21]=LJ_SR, c6= 9.09001013e-05, c12= 3.14468693e-08
+         functype[22]=LJ_SR, c6= 4.99615053e-04, c12= 3.01855203e-07
+         functype[23]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[24]=LJ_SR, c6= 2.42156109e-03, c12= 3.02983583e-06
+         functype[25]=LJ_SR, c6= 2.73120976e-03, c12= 3.41726551e-06
+         functype[26]=LJ_SR, c6= 2.49630256e-03, c12= 2.06045085e-06
+         functype[27]=LJ_SR, c6= 4.99615053e-04, c12= 3.01855203e-07
+         functype[28]=LJ_SR, c6= 2.61881571e-03, c12= 2.63521750e-06
+         functype[29]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[30]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[31]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[32]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[33]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[34]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[35]=LJ_SR, c6= 0.00000000e+00, c12= 0.00000000e+00
+         functype[36]=BONDS, b0A= 1.09200e-01, cbA= 2.82250e+05, b0B= 1.09200e-01, cbB= 2.82250e+05
+         functype[37]=BONDS, b0A= 1.50800e-01, cbA= 2.74720e+05, b0B= 1.50800e-01, cbB= 2.74720e+05
+         functype[38]=BONDS, b0A= 1.21400e-01, cbA= 5.42250e+05, b0B= 1.21400e-01, cbB= 5.42250e+05
+         functype[39]=ANGLES, thA= 1.09680e+02, ctA= 3.94970e+02, thB= 1.09680e+02, ctB= 3.94970e+02
+         functype[40]=ANGLES, thA= 1.08350e+02, ctA= 3.29700e+02, thB= 1.08350e+02, ctB= 3.29700e+02
+         functype[41]=ANGLES, thA= 1.16050e+02, ctA= 5.25510e+02, thB= 1.16050e+02, ctB= 5.25510e+02
+         functype[42]=ANGLES, thA= 1.23110e+02, ctA= 5.69020e+02, thB= 1.23110e+02, ctB= 5.69020e+02
+         functype[43]=RBDIHS, rbcA[0]= 3.68192000e+00, rbcA[1]=-4.35136000e+00, rbcA[2]= 0.00000000e+00, rbcA[3]= 1.33888000e+00, rbcA[4]= 0.00000000e+00, rbcA[5]= 0.00000000e+00
+rbcB[0]= 3.68192000e+00, rbcB[1]=-4.35136000e+00, rbcB[2]= 0.00000000e+00, rbcB[3]= 1.33888000e+00, rbcB[4]= 0.00000000e+00, rbcB[5]= 0.00000000e+00
+         functype[44]=RBDIHS, rbcA[0]= 8.78640000e+01, rbcA[1]= 0.00000000e+00, rbcA[2]=-8.78640000e+01, rbcA[3]= 0.00000000e+00, rbcA[4]= 0.00000000e+00, rbcA[5]= 0.00000000e+00
+rbcB[0]= 8.78640000e+01, rbcB[1]= 0.00000000e+00, rbcB[2]=-8.78640000e+01, rbcB[3]= 0.00000000e+00, rbcB[4]= 0.00000000e+00, rbcB[5]= 0.00000000e+00
+         functype[45]=LJ14, c6A= 2.65514373e-04, c12A= 2.03280501e-07, c6B= 2.65514373e-04, c12B= 2.03280501e-07
+         functype[46]=LJ14, c6A= 2.33896034e-04, c12A= 1.13858268e-07, c6B= 2.33896034e-04, c12B= 1.13858268e-07
+         functype[47]=SETTLE, doh= 1.00000000e-01, dhh= 1.63300000e-01
+      reppow                         = 12
+      fudgeQQ                        = 0.8333
+cmap
+   atomtypes:
+      atomtype[  0]={atomnumber=  -1}
+      atomtype[  1]={atomnumber=  -1}
+      atomtype[  2]={atomnumber=  -1}
+      atomtype[  3]={atomnumber=  -1}
+      atomtype[  4]={atomnumber=   8}
+      atomtype[  5]={atomnumber=   1}
+   moltype (0):
+      name="ACT"
+      atoms:
+         atom (10):
+            atom[     0]={type=  0, typeB=  0, ptype=    Atom, m= 1.20000e+01, q= 0.00000e+00, mB= 1.20000e+01, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     1]={type=  1, typeB=  1, ptype=    Atom, m= 1.20000e+01, q= 0.00000e+00, mB= 1.20000e+01, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     2]={type=  1, typeB=  1, ptype=    Atom, m= 1.20000e+01, q= 0.00000e+00, mB= 1.20000e+01, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     3]={type=  2, typeB=  2, ptype=    Atom, m= 1.60000e+01, q= 0.00000e+00, mB= 1.60000e+01, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     4]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 0.00000e+00, mB= 1.00000e+00, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     5]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 0.00000e+00, mB= 1.00000e+00, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     6]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 0.00000e+00, mB= 1.00000e+00, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     7]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 0.00000e+00, mB= 1.00000e+00, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     8]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 0.00000e+00, mB= 1.00000e+00, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+            atom[     9]={type=  3, typeB=  3, ptype=    Atom, m= 1.00000e+00, q= 0.00000e+00, mB= 1.00000e+00, qB= 0.00000e+00, resind=    0, atomnumber= -1}
+         atom (10):
+            atom[0]={name="C1"}
+            atom[1]={name="C2"}
+            atom[2]={name="C3"}
+            atom[3]={name="O1"}
+            atom[4]={name="H1"}
+            atom[5]={name="H2"}
+            atom[6]={name="H3"}
+            atom[7]={name="H4"}
+            atom[8]={name="H5"}
+            atom[9]={name="H6"}
+         type (10):
+            type[0]={name="c",nameB="c"}
+            type[1]={name="c3",nameB="c3"}
+            type[2]={name="c3",nameB="c3"}
+            type[3]={name="o",nameB="o"}
+            type[4]={name="hc",nameB="hc"}
+            type[5]={name="hc",nameB="hc"}
+            type[6]={name="hc",nameB="hc"}
+            type[7]={name="hc",nameB="hc"}
+            type[8]={name="hc",nameB="hc"}
+            type[9]={name="hc",nameB="hc"}
+         residue (1):
+            residue[0]={name="ACT", nr=1, ic=' '}
+      excls:
+         numLists=10
+         numElements=100
+         excls[0][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[1][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[2][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[3][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[4][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[5][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[6][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[7][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[8][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+         excls[9][num=10]={0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+      Bond:
+         nr: 0
+      G96Bond:
+         nr: 0
+      Morse:
+         nr: 0
+      Cubic Bonds:
+         nr: 0
+      Connect Bonds:
+         nr: 27
+         iatoms:
+            0 type=0 (LJ_SR)   1   4
+            1 type=0 (LJ_SR)   1   5
+            2 type=0 (LJ_SR)   1   6
+            3 type=0 (LJ_SR)   2   7
+            4 type=0 (LJ_SR)   2   8
+            5 type=0 (LJ_SR)   2   9
+            6 type=0 (LJ_SR)   0   1
+            7 type=0 (LJ_SR)   0   2
+            8 type=0 (LJ_SR)   0   3
+      Harmonic Pot.:
+         nr: 0
+      FENE Bonds:
+         nr: 0
+      Tab. Bonds:
+         nr: 0
+      Tab. Bonds NC:
+         nr: 0
+      Restraint Pot.:
+         nr: 0
+      Angle:
+         nr: 0
+      G96Angle:
+         nr: 0
+      Restricted Angles:
+         nr: 0
+      Lin. Angle:
+         nr: 0
+      Bond-Cross:
+         nr: 0
+      BA-Cross:
+         nr: 0
+      U-B:
+         nr: 0
+      Quartic Angles:
+         nr: 0
+      Tab. Angles:
+         nr: 0
+      Proper Dih.:
+         nr: 0
+      Ryckaert-Bell.:
+         nr: 0
+      Restricted Dih.:
+         nr: 0
+      CBT Dih.:
+         nr: 0
+      Fourier Dih.:
+         nr: 0
+      Improper Dih.:
+         nr: 0
+      Improper Dih.:
+         nr: 0
+      Tab. Dih.:
+         nr: 0
+      CMAP Dih.:
+         nr: 0
+      GB 1-2 Pol. (unused):
+         nr: 0
+      GB 1-3 Pol. (unused):
+         nr: 0
+      GB 1-4 Pol. (unused):
+         nr: 0
+      GB Polarization (unused):
+         nr: 0
+      Nonpolar Sol. (unused):
+         nr: 0
+      LJ-14:
+         nr: 0
+      Coulomb-14:
+         nr: 0
+      LJC-14 q:
+         nr: 0
+      LJC Pairs NB:
+         nr: 0
+      LJ (SR):
+         nr: 0
+      Buck.ham (SR):
+         nr: 0
+      LJ (unused):
+         nr: 0
+      B.ham (unused):
+         nr: 0
+      Disper. corr.:
+         nr: 0
+      Coulomb (SR):
+         nr: 0
+      Coul (unused):
+         nr: 0
+      RF excl.:
+         nr: 0
+      Coul. recip.:
+         nr: 0
+      LJ recip.:
+         nr: 0
+      DPD:
+         nr: 0
+      Polarization:
+         nr: 0
+      Water Pol.:
+         nr: 0
+      Thole Pol.:
+         nr: 0
+      Anharm. Pol.:
+         nr: 0
+      Position Rest.:
+         nr: 0
+      Flat-bottom posres:
+         nr: 0
+      Dis. Rest.:
+         nr: 0
+      D.R.Viol. (nm):
+         nr: 0
+      Orient. Rest.:
+         nr: 0
+      Ori. R. RMSD:
+         nr: 0
+      Angle Rest.:
+         nr: 0
+      Angle Rest. Z:
+         nr: 0
+      Dih. Rest.:
+         nr: 0
+      Dih. Rest. Viol.:
+         nr: 0
+      Constraint:
+         nr: 0
+      Constr. No Conn.:
+         nr: 0
+      Settle:
+         nr: 0
+      Virtual site 1:
+         nr: 0
+      Virtual site 2:
+         nr: 0
+      Virtual site 2fd:
+         nr: 0
+      Virtual site 3:
+         nr: 0
+      Virtual site 3fd:
+         nr: 0
+      Virtual site 3fad:
+         nr: 0
+      Virtual site 3out:
+         nr: 0
+      Virtual site 4fd:
+         nr: 0
+      Virtual site 4fdn:
+         nr: 0
+      Virtual site N:
+         nr: 0
+      COM Pull En.:
+         nr: 0
+      Density fitting:
+         nr: 0
+      Quantum En.:
+         nr: 0
+      Potential:
+         nr: 0
+      Kinetic En.:
+         nr: 0
+      Total Energy:
+         nr: 0
+      Conserved En.:
+         nr: 0
+      Temperature:
+         nr: 0
+      Vir. Temp. (not used):
+         nr: 0
+      Pres. DC:
+         nr: 0
+      Pressure:
+         nr: 0
+      dH/dl constr.:
+         nr: 0
+      dVremain/dl:
+         nr: 0
+      dEkin/dl:
+         nr: 0
+      dVcoul/dl:
+         nr: 0
+      dVvdw/dl:
+         nr: 0
+      dVbonded/dl:
+         nr: 0
+      dVrestraint/dl:
+         nr: 0
+      dVtemperature/dl:
+         nr: 0
+   moltype (1):
+      name="SOL"
+      atoms:
+         atom (3):
+            atom[     0]={type=  4, typeB=  4, ptype=    Atom, m= 1.59994e+01, q=-8.20000e-01, mB= 1.59994e+01, qB=-8.20000e-01, resind=    0, atomnumber=  8}
+            atom[     1]={type=  5, typeB=  5, ptype=    Atom, m= 1.00800e+00, q= 4.10000e-01, mB= 1.00800e+00, qB= 4.10000e-01, resind=    0, atomnumber=  1}
+            atom[     2]={type=  5, typeB=  5, ptype=    Atom, m= 1.00800e+00, q= 4.10000e-01, mB= 1.00800e+00, qB= 4.10000e-01, resind=    0, atomnumber=  1}
+         atom (3):
+            atom[0]={name="OW"}
+            atom[1]={name="HW1"}
+            atom[2]={name="HW2"}
+         type (3):
+            type[0]={name="OW_spc",nameB="OW_spc"}
+            type[1]={name="HW_spc",nameB="HW_spc"}
+            type[2]={name="HW_spc",nameB="HW_spc"}
+         residue (1):
+            residue[0]={name="SOL", nr=1, ic=' '}
+      excls:
+         numLists=3
+         numElements=9
+         excls[0][num=3]={0, 1, 2}
+         excls[1][num=3]={0, 1, 2}
+         excls[2][num=3]={0, 1, 2}
+      Bond:
+         nr: 0
+      G96Bond:
+         nr: 0
+      Morse:
+         nr: 0
+      Cubic Bonds:
+         nr: 0
+      Connect Bonds:
+         nr: 0
+      Harmonic Pot.:
+         nr: 0
+      FENE Bonds:
+         nr: 0
+      Tab. Bonds:
+         nr: 0
+      Tab. Bonds NC:
+         nr: 0
+      Restraint Pot.:
+         nr: 0
+      Angle:
+         nr: 0
+      G96Angle:
+         nr: 0
+      Restricted Angles:
+         nr: 0
+      Lin. Angle:
+         nr: 0
+      Bond-Cross:
+         nr: 0
+      BA-Cross:
+         nr: 0
+      U-B:
+         nr: 0
+      Quartic Angles:
+         nr: 0
+      Tab. Angles:
+         nr: 0
+      Proper Dih.:
+         nr: 0
+      Ryckaert-Bell.:
+         nr: 0
+      Restricted Dih.:
+         nr: 0
+      CBT Dih.:
+         nr: 0
+      Fourier Dih.:
+         nr: 0
+      Improper Dih.:
+         nr: 0
+      Improper Dih.:
+         nr: 0
+      Tab. Dih.:
+         nr: 0
+      CMAP Dih.:
+         nr: 0
+      GB 1-2 Pol. (unused):
+         nr: 0
+      GB 1-3 Pol. (unused):
+         nr: 0
+      GB 1-4 Pol. (unused):
+         nr: 0
+      GB Polarization (unused):
+         nr: 0
+      Nonpolar Sol. (unused):
+         nr: 0
+      LJ-14:
+         nr: 0
+      Coulomb-14:
+         nr: 0
+      LJC-14 q:
+         nr: 0
+      LJC Pairs NB:
+         nr: 0
+      LJ (SR):
+         nr: 0
+      Buck.ham (SR):
+         nr: 0
+      LJ (unused):
+         nr: 0
+      B.ham (unused):
+         nr: 0
+      Disper. corr.:
+         nr: 0
+      Coulomb (SR):
+         nr: 0
+      Coul (unused):
+         nr: 0
+      RF excl.:
+         nr: 0
+      Coul. recip.:
+         nr: 0
+      LJ recip.:
+         nr: 0
+      DPD:
+         nr: 0
+      Polarization:
+         nr: 0
+      Water Pol.:
+         nr: 0
+      Thole Pol.:
+         nr: 0
+      Anharm. Pol.:
+         nr: 0
+      Position Rest.:
+         nr: 0
+      Flat-bottom posres:
+         nr: 0
+      Dis. Rest.:
+         nr: 0
+      D.R.Viol. (nm):
+         nr: 0
+      Orient. Rest.:
+         nr: 0
+      Ori. R. RMSD:
+         nr: 0
+      Angle Rest.:
+         nr: 0
+      Angle Rest. Z:
+         nr: 0
+      Dih. Rest.:
+         nr: 0
+      Dih. Rest. Viol.:
+         nr: 0
+      Constraint:
+         nr: 0
+      Constr. No Conn.:
+         nr: 0
+      Settle:
+         nr: 4
+         iatoms:
+            0 type=47 (SETTLE)   0   1   2
+      Virtual site 1:
+         nr: 0
+      Virtual site 2:
+         nr: 0
+      Virtual site 2fd:
+         nr: 0
+      Virtual site 3:
+         nr: 0
+      Virtual site 3fd:
+         nr: 0
+      Virtual site 3fad:
+         nr: 0
+      Virtual site 3out:
+         nr: 0
+      Virtual site 4fd:
+         nr: 0
+      Virtual site 4fdn:
+         nr: 0
+      Virtual site N:
+         nr: 0
+      COM Pull En.:
+         nr: 0
+      Density fitting:
+         nr: 0
+      Quantum En.:
+         nr: 0
+      Potential:
+         nr: 0
+      Kinetic En.:
+         nr: 0
+      Total Energy:
+         nr: 0
+      Conserved En.:
+         nr: 0
+      Temperature:
+         nr: 0
+      Vir. Temp. (not used):
+         nr: 0
+      Pres. DC:
+         nr: 0
+      Pressure:
+         nr: 0
+      dH/dl constr.:
+         nr: 0
+      dVremain/dl:
+         nr: 0
+      dEkin/dl:
+         nr: 0
+      dVcoul/dl:
+         nr: 0
+      dVvdw/dl:
+         nr: 0
+      dVbonded/dl:
+         nr: 0
+      dVrestraint/dl:
+         nr: 0
+      dVtemperature/dl:
+         nr: 0
+grp[T-Coupling  ] nr=1, name=[ rest]
+grp[Energy Mon. ] nr=1, name=[ rest]
+grp[Acceleration] nr=1, name=[ rest]
+grp[Freeze      ] nr=1, name=[ rest]
+grp[User1       ] nr=1, name=[ rest]
+grp[User2       ] nr=1, name=[ rest]
+grp[VCM         ] nr=1, name=[ rest]
+grp[Compressed X] nr=1, name=[ rest]
+grp[Or. Res. Fit] nr=1, name=[ rest]
+grp[QMMM        ] nr=2, name=[ QMatoms rest]
+   grpname (2):
+      grpname[0]={name="QMatoms"}
+      grpname[1]={name="rest"}
+   groups           T-Cou Energ Accel Freez User1 User2   VCM Compr Or. R  QMMM
+   allocated            0     0     0     0     0     0     0     0     0  1528
+   groupnr[    0] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    1] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    2] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    3] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    4] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    5] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    6] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    7] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    8] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[    9] =    0     0     0     0     0     0     0     0     0     0 
+   groupnr[   10] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   11] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   12] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   13] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   14] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   15] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   16] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   17] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   18] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   19] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   20] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   21] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   22] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   23] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   24] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   25] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   26] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   27] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   28] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   29] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   30] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   31] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   32] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   33] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   34] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   35] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   36] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   37] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   38] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   39] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   40] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   41] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   42] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   43] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   44] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   45] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   46] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   47] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   48] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   49] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   50] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   51] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   52] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   53] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   54] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   55] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   56] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   57] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   58] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   59] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   60] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   61] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   62] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   63] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   64] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   65] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   66] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   67] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   68] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   69] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   70] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   71] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   72] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   73] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   74] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   75] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   76] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   77] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   78] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   79] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   80] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   81] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   82] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   83] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   84] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   85] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   86] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   87] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   88] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   89] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   90] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   91] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   92] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   93] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   94] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   95] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   96] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   97] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   98] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[   99] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  100] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  101] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  102] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  103] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  104] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  105] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  106] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  107] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  108] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  109] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  110] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  111] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  112] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  113] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  114] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  115] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  116] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  117] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  118] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  119] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  120] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  121] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  122] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  123] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  124] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  125] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  126] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  127] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  128] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  129] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  130] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  131] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  132] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  133] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  134] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  135] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  136] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  137] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  138] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  139] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  140] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  141] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  142] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  143] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  144] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  145] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  146] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  147] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  148] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  149] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  150] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  151] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  152] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  153] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  154] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  155] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  156] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  157] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  158] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  159] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  160] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  161] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  162] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  163] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  164] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  165] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  166] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  167] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  168] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  169] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  170] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  171] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  172] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  173] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  174] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  175] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  176] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  177] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  178] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  179] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  180] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  181] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  182] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  183] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  184] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  185] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  186] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  187] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  188] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  189] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  190] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  191] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  192] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  193] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  194] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  195] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  196] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  197] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  198] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  199] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  200] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  201] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  202] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  203] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  204] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  205] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  206] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  207] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  208] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  209] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  210] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  211] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  212] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  213] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  214] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  215] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  216] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  217] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  218] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  219] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  220] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  221] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  222] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  223] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  224] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  225] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  226] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  227] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  228] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  229] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  230] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  231] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  232] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  233] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  234] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  235] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  236] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  237] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  238] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  239] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  240] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  241] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  242] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  243] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  244] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  245] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  246] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  247] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  248] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  249] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  250] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  251] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  252] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  253] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  254] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  255] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  256] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  257] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  258] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  259] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  260] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  261] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  262] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  263] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  264] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  265] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  266] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  267] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  268] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  269] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  270] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  271] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  272] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  273] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  274] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  275] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  276] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  277] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  278] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  279] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  280] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  281] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  282] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  283] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  284] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  285] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  286] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  287] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  288] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  289] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  290] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  291] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  292] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  293] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  294] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  295] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  296] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  297] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  298] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  299] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  300] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  301] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  302] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  303] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  304] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  305] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  306] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  307] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  308] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  309] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  310] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  311] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  312] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  313] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  314] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  315] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  316] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  317] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  318] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  319] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  320] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  321] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  322] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  323] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  324] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  325] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  326] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  327] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  328] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  329] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  330] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  331] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  332] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  333] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  334] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  335] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  336] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  337] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  338] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  339] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  340] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  341] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  342] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  343] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  344] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  345] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  346] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  347] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  348] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  349] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  350] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  351] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  352] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  353] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  354] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  355] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  356] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  357] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  358] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  359] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  360] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  361] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  362] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  363] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  364] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  365] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  366] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  367] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  368] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  369] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  370] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  371] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  372] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  373] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  374] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  375] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  376] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  377] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  378] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  379] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  380] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  381] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  382] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  383] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  384] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  385] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  386] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  387] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  388] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  389] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  390] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  391] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  392] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  393] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  394] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  395] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  396] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  397] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  398] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  399] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  400] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  401] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  402] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  403] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  404] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  405] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  406] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  407] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  408] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  409] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  410] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  411] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  412] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  413] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  414] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  415] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  416] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  417] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  418] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  419] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  420] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  421] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  422] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  423] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  424] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  425] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  426] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  427] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  428] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  429] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  430] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  431] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  432] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  433] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  434] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  435] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  436] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  437] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  438] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  439] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  440] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  441] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  442] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  443] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  444] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  445] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  446] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  447] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  448] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  449] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  450] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  451] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  452] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  453] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  454] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  455] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  456] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  457] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  458] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  459] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  460] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  461] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  462] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  463] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  464] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  465] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  466] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  467] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  468] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  469] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  470] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  471] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  472] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  473] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  474] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  475] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  476] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  477] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  478] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  479] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  480] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  481] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  482] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  483] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  484] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  485] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  486] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  487] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  488] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  489] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  490] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  491] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  492] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  493] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  494] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  495] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  496] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  497] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  498] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  499] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  500] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  501] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  502] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  503] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  504] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  505] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  506] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  507] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  508] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  509] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  510] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  511] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  512] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  513] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  514] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  515] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  516] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  517] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  518] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  519] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  520] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  521] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  522] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  523] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  524] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  525] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  526] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  527] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  528] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  529] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  530] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  531] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  532] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  533] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  534] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  535] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  536] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  537] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  538] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  539] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  540] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  541] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  542] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  543] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  544] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  545] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  546] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  547] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  548] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  549] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  550] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  551] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  552] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  553] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  554] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  555] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  556] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  557] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  558] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  559] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  560] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  561] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  562] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  563] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  564] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  565] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  566] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  567] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  568] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  569] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  570] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  571] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  572] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  573] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  574] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  575] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  576] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  577] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  578] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  579] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  580] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  581] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  582] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  583] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  584] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  585] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  586] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  587] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  588] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  589] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  590] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  591] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  592] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  593] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  594] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  595] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  596] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  597] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  598] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  599] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  600] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  601] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  602] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  603] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  604] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  605] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  606] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  607] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  608] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  609] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  610] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  611] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  612] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  613] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  614] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  615] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  616] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  617] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  618] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  619] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  620] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  621] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  622] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  623] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  624] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  625] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  626] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  627] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  628] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  629] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  630] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  631] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  632] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  633] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  634] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  635] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  636] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  637] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  638] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  639] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  640] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  641] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  642] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  643] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  644] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  645] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  646] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  647] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  648] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  649] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  650] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  651] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  652] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  653] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  654] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  655] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  656] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  657] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  658] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  659] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  660] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  661] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  662] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  663] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  664] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  665] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  666] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  667] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  668] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  669] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  670] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  671] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  672] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  673] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  674] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  675] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  676] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  677] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  678] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  679] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  680] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  681] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  682] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  683] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  684] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  685] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  686] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  687] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  688] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  689] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  690] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  691] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  692] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  693] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  694] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  695] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  696] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  697] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  698] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  699] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  700] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  701] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  702] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  703] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  704] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  705] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  706] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  707] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  708] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  709] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  710] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  711] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  712] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  713] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  714] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  715] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  716] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  717] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  718] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  719] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  720] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  721] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  722] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  723] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  724] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  725] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  726] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  727] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  728] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  729] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  730] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  731] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  732] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  733] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  734] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  735] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  736] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  737] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  738] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  739] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  740] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  741] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  742] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  743] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  744] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  745] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  746] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  747] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  748] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  749] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  750] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  751] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  752] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  753] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  754] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  755] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  756] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  757] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  758] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  759] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  760] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  761] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  762] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  763] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  764] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  765] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  766] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  767] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  768] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  769] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  770] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  771] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  772] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  773] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  774] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  775] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  776] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  777] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  778] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  779] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  780] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  781] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  782] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  783] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  784] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  785] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  786] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  787] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  788] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  789] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  790] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  791] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  792] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  793] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  794] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  795] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  796] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  797] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  798] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  799] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  800] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  801] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  802] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  803] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  804] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  805] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  806] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  807] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  808] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  809] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  810] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  811] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  812] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  813] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  814] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  815] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  816] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  817] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  818] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  819] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  820] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  821] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  822] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  823] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  824] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  825] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  826] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  827] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  828] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  829] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  830] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  831] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  832] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  833] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  834] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  835] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  836] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  837] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  838] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  839] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  840] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  841] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  842] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  843] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  844] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  845] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  846] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  847] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  848] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  849] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  850] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  851] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  852] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  853] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  854] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  855] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  856] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  857] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  858] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  859] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  860] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  861] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  862] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  863] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  864] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  865] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  866] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  867] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  868] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  869] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  870] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  871] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  872] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  873] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  874] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  875] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  876] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  877] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  878] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  879] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  880] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  881] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  882] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  883] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  884] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  885] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  886] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  887] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  888] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  889] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  890] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  891] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  892] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  893] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  894] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  895] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  896] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  897] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  898] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  899] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  900] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  901] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  902] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  903] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  904] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  905] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  906] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  907] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  908] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  909] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  910] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  911] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  912] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  913] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  914] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  915] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  916] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  917] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  918] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  919] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  920] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  921] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  922] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  923] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  924] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  925] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  926] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  927] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  928] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  929] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  930] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  931] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  932] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  933] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  934] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  935] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  936] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  937] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  938] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  939] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  940] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  941] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  942] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  943] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  944] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  945] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  946] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  947] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  948] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  949] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  950] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  951] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  952] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  953] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  954] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  955] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  956] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  957] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  958] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  959] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  960] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  961] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  962] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  963] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  964] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  965] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  966] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  967] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  968] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  969] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  970] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  971] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  972] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  973] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  974] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  975] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  976] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  977] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  978] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  979] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  980] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  981] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  982] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  983] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  984] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  985] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  986] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  987] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  988] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  989] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  990] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  991] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  992] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  993] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  994] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  995] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  996] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  997] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  998] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[  999] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1000] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1001] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1002] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1003] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1004] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1005] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1006] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1007] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1008] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1009] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1010] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1011] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1012] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1013] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1014] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1015] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1016] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1017] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1018] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1019] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1020] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1021] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1022] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1023] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1024] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1025] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1026] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1027] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1028] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1029] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1030] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1031] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1032] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1033] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1034] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1035] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1036] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1037] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1038] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1039] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1040] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1041] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1042] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1043] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1044] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1045] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1046] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1047] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1048] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1049] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1050] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1051] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1052] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1053] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1054] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1055] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1056] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1057] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1058] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1059] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1060] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1061] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1062] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1063] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1064] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1065] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1066] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1067] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1068] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1069] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1070] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1071] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1072] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1073] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1074] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1075] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1076] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1077] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1078] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1079] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1080] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1081] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1082] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1083] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1084] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1085] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1086] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1087] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1088] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1089] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1090] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1091] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1092] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1093] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1094] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1095] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1096] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1097] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1098] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1099] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1100] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1101] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1102] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1103] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1104] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1105] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1106] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1107] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1108] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1109] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1110] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1111] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1112] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1113] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1114] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1115] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1116] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1117] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1118] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1119] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1120] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1121] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1122] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1123] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1124] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1125] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1126] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1127] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1128] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1129] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1130] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1131] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1132] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1133] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1134] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1135] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1136] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1137] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1138] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1139] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1140] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1141] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1142] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1143] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1144] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1145] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1146] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1147] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1148] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1149] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1150] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1151] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1152] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1153] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1154] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1155] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1156] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1157] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1158] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1159] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1160] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1161] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1162] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1163] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1164] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1165] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1166] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1167] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1168] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1169] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1170] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1171] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1172] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1173] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1174] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1175] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1176] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1177] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1178] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1179] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1180] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1181] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1182] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1183] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1184] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1185] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1186] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1187] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1188] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1189] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1190] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1191] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1192] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1193] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1194] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1195] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1196] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1197] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1198] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1199] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1200] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1201] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1202] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1203] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1204] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1205] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1206] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1207] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1208] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1209] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1210] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1211] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1212] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1213] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1214] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1215] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1216] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1217] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1218] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1219] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1220] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1221] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1222] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1223] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1224] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1225] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1226] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1227] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1228] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1229] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1230] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1231] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1232] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1233] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1234] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1235] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1236] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1237] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1238] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1239] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1240] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1241] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1242] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1243] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1244] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1245] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1246] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1247] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1248] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1249] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1250] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1251] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1252] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1253] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1254] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1255] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1256] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1257] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1258] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1259] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1260] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1261] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1262] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1263] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1264] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1265] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1266] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1267] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1268] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1269] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1270] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1271] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1272] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1273] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1274] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1275] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1276] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1277] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1278] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1279] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1280] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1281] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1282] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1283] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1284] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1285] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1286] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1287] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1288] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1289] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1290] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1291] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1292] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1293] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1294] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1295] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1296] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1297] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1298] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1299] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1300] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1301] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1302] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1303] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1304] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1305] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1306] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1307] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1308] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1309] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1310] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1311] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1312] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1313] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1314] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1315] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1316] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1317] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1318] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1319] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1320] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1321] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1322] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1323] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1324] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1325] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1326] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1327] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1328] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1329] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1330] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1331] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1332] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1333] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1334] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1335] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1336] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1337] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1338] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1339] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1340] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1341] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1342] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1343] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1344] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1345] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1346] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1347] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1348] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1349] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1350] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1351] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1352] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1353] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1354] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1355] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1356] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1357] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1358] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1359] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1360] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1361] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1362] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1363] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1364] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1365] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1366] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1367] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1368] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1369] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1370] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1371] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1372] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1373] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1374] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1375] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1376] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1377] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1378] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1379] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1380] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1381] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1382] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1383] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1384] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1385] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1386] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1387] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1388] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1389] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1390] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1391] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1392] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1393] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1394] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1395] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1396] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1397] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1398] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1399] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1400] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1401] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1402] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1403] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1404] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1405] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1406] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1407] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1408] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1409] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1410] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1411] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1412] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1413] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1414] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1415] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1416] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1417] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1418] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1419] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1420] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1421] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1422] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1423] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1424] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1425] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1426] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1427] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1428] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1429] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1430] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1431] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1432] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1433] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1434] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1435] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1436] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1437] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1438] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1439] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1440] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1441] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1442] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1443] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1444] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1445] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1446] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1447] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1448] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1449] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1450] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1451] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1452] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1453] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1454] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1455] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1456] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1457] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1458] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1459] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1460] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1461] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1462] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1463] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1464] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1465] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1466] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1467] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1468] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1469] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1470] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1471] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1472] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1473] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1474] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1475] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1476] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1477] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1478] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1479] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1480] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1481] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1482] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1483] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1484] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1485] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1486] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1487] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1488] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1489] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1490] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1491] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1492] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1493] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1494] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1495] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1496] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1497] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1498] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1499] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1500] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1501] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1502] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1503] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1504] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1505] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1506] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1507] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1508] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1509] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1510] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1511] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1512] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1513] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1514] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1515] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1516] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1517] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1518] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1519] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1520] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1521] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1522] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1523] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1524] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1525] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1526] =    0     0     0     0     0     0     0     0     0     1 
+   groupnr[ 1527] =    0     0     0     0     0     0     0     0     0     1 
+box (3x3):
+   box[    0]={ 2.50363e+00,  0.00000e+00,  0.00000e+00}
+   box[    1]={ 0.00000e+00,  2.50363e+00,  0.00000e+00}
+   box[    2]={ 0.00000e+00,  0.00000e+00,  2.50363e+00}

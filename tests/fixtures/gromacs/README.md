@@ -51,3 +51,5 @@ compiled with `nsteps = 0` (`integrator = steep`, `emtol = 1000`): it takes no s
 converge, and finishes normally. `mdrun_em_not_converged.log`: the same command on a solvated
 mini-protein compiled with `nsteps = 200`: it stops at its step limit after 201 steps short of
 `Fmax < 1000`. Both logs as written; paths, host and start times made neutral.
+
+`dump_s_solvated.out`: recorded `gmx dump -s source.tpr` (GROMACS 2021.6, double), a coupled acetone/water source with 1528 atoms. The source pathname is replaced; output is retained through the initial box, excluding unrelated coordinate/velocity arrays. Numeric atom types and molecule blocks are unmodified.

@@ -82,3 +82,23 @@ def test_a_run_without_a_barostat_states_no_reference_pressure():
 def test_the_log_alone_states_no_lincs_count():
     facts = run_facts((GMX / "mdrun_pressure_scaling.log").read_text()).value
     assert "lincs_warnings" not in facts
+
+
+@pytest.mark.parametrize("old,new,valid", [
+    ("unchanged", "unchanged", True),
+    ("#molecules                     = 506", "#molecules                     = 0", False),
+    ("#molecules                     = 506", "#molecules                     = 505", False),
+    ("moltype              = 1", "moltype              = 7", False),
+    ("atom[     1]={type=  5", "atom[     0]={type=  5", False),
+    ("atom[     1]={type=  5", "atom[     1]={type=bad", False),
+    ("moltype (1):", "moltype (0):", False),
+    ("box[    1]", "box[    0]", False),
+])
+def test_compiled_atom_identity_expands_recorded_molecule_blocks(old, new, valid):
+    from myrmidon.engines.gromacs.parse import parse_tpr_atom_identity
+
+    path = Path(__file__).parents[3] / "fixtures/gromacs/dump_s_solvated.out"
+    result = parse_tpr_atom_identity(path.read_text().replace(old, new))
+    assert (result.value is not None, bool(result.unread)) == (valid, not valid)
+    expected = ([0, 1, 1, 2, 3, 3, 3, 3, 3, 3] + [4, 5, 5] * 506) * valid
+    assert ((result.value or {}).get("types") or []) == expected

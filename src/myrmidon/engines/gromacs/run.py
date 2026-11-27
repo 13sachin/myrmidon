@@ -372,6 +372,23 @@ def tpr_facts(ctx: ToolContext, tpr) -> Reading[dict[str, str]]:
     return Reading(dict(_TPR_FIELD_RE.findall(proc.stdout)), held.unread)
 
 
+
+def compiled_atom_identity(ctx: ToolContext, tpr: Path) -> Reading[dict | None]:
+    """Compiled numeric types and box read by GROMACS, with the source hash and command."""
+    from myrmidon.engines.gromacs.parse import parse_tpr_atom_identity
+
+    proc = run_gmx(ctx, ["dump", "-s", str(tpr)], cwd=tpr.parent)
+    if proc.returncode:
+        result = Reading(None)
+        result.skip("compiled atom identity", proc.stderr or proc.stdout,
+                    f"gmx dump failed with exit {proc.returncode}", file=str(tpr))
+        return result
+    result = parse_tpr_atom_identity(proc.stdout)
+    if result.value is not None:
+        result.value |= {"sha256": sha256_cached(tpr), "command": list(proc.args)}
+    return result
+
+
 def tpr_run_length_ns(ctx: ToolContext, tpr) -> Reading[float | None]:
     """Simulated time in ns, retaining unread fields; negative nsteps means unlimited."""
     facts = tpr_facts(ctx, tpr)

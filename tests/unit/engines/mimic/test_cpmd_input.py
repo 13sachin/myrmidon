@@ -240,3 +240,18 @@ def test_coordinates_are_counted_separately_for_each_species():
     assert not read.unread
     assert read.value["n_atoms"] == 2
     assert read.value["extent_bohr"] == [2, 3, 4]
+
+
+@pytest.mark.parametrize("cell,valid", [("20.512345 1.1 0.9 0 0 0", True),
+                                        ("20.5 1.1 0.9 0.1 0 0", False)])
+def test_exact_native_cell_preserves_dimensions_and_refuses_cosines(cell, valid):
+    from pathlib import Path
+
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
+
+    path = Path(__file__).parents[3] / "fixtures/cpmd/native_state.inp"
+    sections = parse_cpmd(path.read_text().replace("20.5 1.1 0.9 0.0 0.0 0.0", cell))
+    result = qm_geometry(sections, exact=True)
+    assert (result.value is not None, bool(result.unread)) == (valid, not valid)
+    assert ((result.value or {}).get("cell_bohr") or []) == [
+        20.512345, 20.512345 * 1.1, 20.512345 * .9] * valid

@@ -287,6 +287,10 @@ class EngineAdapter:
     resolve_layout: Callable[..., object] | None = None
     #: (ctx, request) -> matched snapshots cut from a run this engine's stage left
     cut_snapshots: Callable[..., object] | None = None
+    #: (ctx, compiled input) -> actual numeric atom identity and box, with unread evidence
+    compiled_atom_identity: Callable[..., Reading[dict | None]] | None = None
+    #: additional source-role inputs required and accepted by the snapshot reader
+    snapshot_inputs: tuple[str, ...] = ()
     #: companion parameter names required to extract one matched configuration
     snapshot_files: tuple[str, ...] = ()
     #: executable input artifact kinds that identify this engine in a recorded submission

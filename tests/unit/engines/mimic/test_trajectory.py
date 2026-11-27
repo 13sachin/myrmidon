@@ -93,3 +93,33 @@ def test_empty_energy_table_is_not_a_parse_failure():
     result = parse_energies("\n")
     assert result.value == {}
     assert result.unread == []
+
+
+@pytest.mark.parametrize("overlaps,valid", [
+    (["2 11 1 1", "2 12 1 2", "2 13 1 3"], True),
+    (["2 13 1 3", "2 11 1 1", "2 12 1 2"], True),
+    (["2 11 1 1", "2 12 1 1", "2 13 1 3"], False),
+    (["2 11 1 1", "2 11 1 2", "2 13 1 3"], False),
+    (["2 11 1 1", "2 12 1 2", "2 9999 1 3"], False),
+    (["3 11 1 1", "2 12 1 2", "2 13 1 3"], False),
+])
+def test_native_state_mapping_uses_compiled_atom_identity(overlaps, valid):
+    from pathlib import Path
+
+    from myrmidon.engines.gromacs.parse import parse_tpr_atom_identity
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.trajectory import native_atom_order
+
+    fixtures = Path(__file__).parents[3] / "fixtures"
+    identity = parse_tpr_atom_identity((fixtures / "gromacs/dump_s_solvated.out").read_text()).value
+    sections = parse_cpmd((fixtures / "cpmd/native_state.inp").read_text())
+    # Move the recorded three-atom species to a non-prefix selection; mapping is by IDs,
+    # independent of the diagnostic molecule's chemistry or its coordinate values.
+    sections["ATOMS"] = sections["ATOMS"][:6]
+    start = next(i for i, row in enumerate(sections["MIMIC"]) if row.strip() == "OVERLAPS")
+    sections["MIMIC"][start + 1:start + 12] = ["3", *overlaps]
+    found = native_atom_order(sections, identity)
+    assert (found.value is not None, bool(found.unread)) == (valid, not valid)
+    expected = ([11, 12, 13, *range(1, 11), *range(14, 1529, 3),
+                 *(i for start in range(15, 1529, 3) for i in (start, start + 1))] * valid)
+    assert ((found.value or {}).get("native_to_mm") or []) == expected

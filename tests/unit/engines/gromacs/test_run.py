@@ -389,3 +389,16 @@ def test_cache_failure_keeps_replacement_length_and_source_in_model_findings(ws_
     findings = run.job_findings(ctx, stage, {"tpr": tpr, "trajectory": tpr}, 10)
     view = model_view(Observation(ok=True, summary="checked", findings=findings))
     assert view["findings"][0]["details"]["file"] == str(side)
+
+
+@pytest.mark.parametrize("returncode,valid", [(0, True), (1, False)])
+def test_compiled_atom_identity_retains_dump_failure_evidence(tmp_path, engine, returncode, valid):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.engines.gromacs.run import compiled_atom_identity
+
+    tpr = _compiled(tmp_path)
+    engine.answer("gromacs", "dump", returncode=returncode,
+                  stdout=(GMX / "dump_s_solvated.out").read_text(), stderr="dump diagnostic")
+    found = compiled_atom_identity(_gmx(engine), tpr)
+    assert (found.value is not None, bool(found.unread)) == (valid, not valid)
+    assert (found.value or {}).get("sha256", "") == sha256_file(tpr) * valid

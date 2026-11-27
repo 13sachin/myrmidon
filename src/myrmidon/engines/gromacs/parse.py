@@ -278,3 +278,67 @@ def walltime_diagnosis(log_path: Path, text: str) -> str:
         "than the run needed. Continue from the checkpoint: stage_run with continue_run, or "
         "book more (stage_run walltime_min)."
     )
+
+
+def parse_tpr_atom_identity(text: str) -> Reading[dict | None]:
+    """Actual numeric atom types in global order, expanded from a recorded gmx dump.
+
+    Only compiled identity, integrator/counter and initial box are read; force parameters,
+    names, coordinates and velocities are deliberately not interpreted here. GROMACS owns
+    binary decoding; its molecule-block order is the order its MiMiC communicator sends.
+    """
+    result: Reading[dict | None] = Reading(None)
+    try:
+        def one(pattern):
+            matches = re.findall(pattern, text, re.MULTILINE)
+            if len(matches) != 1:
+                raise ValueError(f"expected one field matching {pattern}")
+            return matches[0]
+
+        total = int(one(r"^\s*natoms\s*=\s*(\d+)\s*$"))
+        count = int(one(r"^\s*#molblock\s*=\s*(\d+)\s*$"))
+        blocks = re.findall(r"^\s*molblock \((\d+)\):\s*\n(.*?)(?=^\s*molblock \(|"
+                            r"^\s*bIntermolecularInteractions|\Z)", text, re.M | re.S)
+        if [int(i) for i, _ in blocks] != list(range(count)):
+            raise ValueError("missing, repeated or out-of-order molecule blocks")
+        definitions = re.findall(r"^   moltype \((\d+)\):\n(.*?)(?=^   moltype \(|"
+                                 r"^\S|\Z)", text, re.M | re.S)
+        moltypes = {}
+        for index, body in definitions:
+            index = int(index)
+            if index in moltypes:
+                raise ValueError("duplicate molecule type definition")
+            declared = re.search(r"^\s*atom \((\d+)\):", body, re.M)
+            rows = re.findall(r"^\s*atom\[\s*(\d+)\]=\{type=\s*(\d+),\s*"
+                              r"typeB=\s*(\d+),\s*ptype=\s*(\w+),", body, re.M)
+            moltypes[index] = (declared, rows)
+        types, particles, changed = [], [], []
+        for _, body in blocks:
+            kinds = re.findall(r"^\s*moltype\s*=\s*(\d+)\b", body, re.M)
+            copies = re.findall(r"^\s*#molecules\s*=\s*(\d+)\s*$", body, re.M)
+            if len(kinds) != 1 or len(copies) != 1:
+                raise ValueError("unread molecule block type or count")
+            n = int(copies[0])
+            if not n:
+                continue  # an explicitly empty block contributes no atom identity
+            declared, rows = moltypes.get(int(kinds[0]), (None, []))
+            if declared is None or [int(r[0]) for r in rows] != list(range(int(declared[1]))):
+                raise ValueError("missing, duplicate, unread or out-of-order molecule atoms")
+            types += [int(r[1]) for r in rows] * n
+            changed += [r[1] != r[2] for r in rows] * n
+            particles += [r[3] for r in rows] * n
+        if total <= 0 or len(types) != total:
+            raise ValueError("expanded molecule blocks disagree with the atom count")
+        box_rows = re.findall(r"^\s*box\[\s*(\d+)\]=\{([^}]+)\}\s*$", text, re.M)
+        if [int(i) for i, _ in box_rows] != [0, 1, 2]:
+            raise ValueError("missing, duplicate or out-of-order initial box rows")
+        box = [[float(x) for x in row.split(",")] for _, row in box_rows]
+        if any(len(row) != 3 or not all(math.isfinite(x) for x in row) for row in box):
+            raise ValueError("initial box needs nine finite values")
+        result.value = {"types": types, "particles": particles, "alchemical": any(changed),
+                        "natoms": total, "box_nm": box,
+                        "integrator": one(r"^\s*integrator\s*=\s*(\S+)\s*$"),
+                        "init_step": int(one(r"^\s*init-step\s*=\s*(-?\d+)\s*$"))}
+    except (ValueError, OverflowError) as exc:
+        result.skip("compiled atom identity", str(exc), "TPR dump identity is incomplete")
+    return result

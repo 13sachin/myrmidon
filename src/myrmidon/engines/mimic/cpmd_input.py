@@ -238,7 +238,7 @@ def _coordinates(lines: list[str], source: str | None) -> Reading[list[tuple[flo
     return reading
 
 
-def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None
+def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, exact: bool = False
                 ) -> Reading[dict | None]:
     """QM cell (bohr) and QM-atom extent (bohr) parsed from &SYSTEM/&ATOMS.
 
@@ -249,10 +249,12 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None
     reading: Reading[dict | None] = Reading(None)
     system = sections.get("SYSTEM", [])
     cell_line = None
+    cell_key = ""
     absolute = False
     for i, line in enumerate(system):
         up = line.strip().upper()
         if up.startswith("CELL"):
+            cell_key = up
             absolute = "ABSOLUTE" in up
             if i + 1 < len(system):
                 cell_line = system[i + 1]
@@ -265,7 +267,11 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None
             reading.skip("&SYSTEM/CELL", "CELL", "cell values missing", file=source)
         return reading
     try:
-        nums = [float(v) for v in cell_line.split()[:3]]
+        all_nums = [float(v) for v in cell_line.split()]
+        if exact and (cell_key not in ("CELL", "CELL ABSOLUTE")
+                      or len(all_nums) not in (3, 6) or any(all_nums[3:])):
+            raise ValueError("exact conversion requires a fixed orthorhombic CELL")
+        nums = all_nums[:3]
         if len(nums) < 3 or not all(math.isfinite(v) for v in nums):
             raise ValueError("invalid cell dimensions")
     except ValueError:
@@ -276,14 +282,15 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None
         return reading
     a, b, c = nums
     cell = [a, b, c] if absolute else [a, a * b, a * c]
-    scale = _BOHR_PER_ANGSTROM if has_keyword(system, "ANGSTROM") else 1.0
+    scale = ((1 / 0.529177210859 if exact else _BOHR_PER_ANGSTROM)
+             if has_keyword(system, "ANGSTROM") else 1.0)
     cell = [v * scale for v in cell]
     extent = [
         (max(p[k] for p in coords) - min(p[k] for p in coords)) * scale for k in range(3)
     ]
     vacuum = min((cell[k] - extent[k]) / 2.0 for k in range(3))
     reading.value = {
-        "cell_bohr": [round(v, 3) for v in cell],
+        "cell_bohr": cell if exact else [round(v, 3) for v in cell],
         "extent_bohr": [round(v, 3) for v in extent],
         "min_vacuum_bohr": round(vacuum, 3),
         "n_atoms": len(coords),

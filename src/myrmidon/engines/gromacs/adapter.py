@@ -95,6 +95,7 @@ OBSERVABLE_READERS = {
 
 ADAPTER = EngineAdapter(
     name="gromacs",
+    compiled_atom_identity=run.compiled_atom_identity,
     stored_time_suffixes=(".trr", ".xtc"),
     run_input_kinds=("tpr", "mdp"),
     pace_readers={"gromacs": pace.job_pace},
