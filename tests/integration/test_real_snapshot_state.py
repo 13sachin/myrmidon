@@ -119,11 +119,7 @@ def _check_segment(ctx, numeric_types, continuation):
     mm = {}
     trr = next(ws.resolve(a.path) for a in outputs if a.path.endswith(".trr"))
     with TRRFile(str(trr), "r") as reader:
-        while True:
-            try:
-                frame = reader.read()
-            except EOFError:
-                break
+        for frame in reader:
             mm[frame.step] = (frame.x.copy(), frame.box.copy())
     evidence = {"segment": submission.event_id, "continuation": continuation, "frames": []}
     preserved = []
