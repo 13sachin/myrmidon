@@ -14,8 +14,10 @@ from myrmidon.engines.mimic.diagnostics import (
     cpmd_facts,
     dipole_facts,
     force_references,
+    incomplete_run_note,
     parse_cpmd_output,
     read_local_errors,
+    run_completed,
 )
 from myrmidon.engines.mimic.job import partner_engine
 from myrmidon.engines.mimic.reader import halves_agree
@@ -74,8 +76,6 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
     """A MiMiC run that has ended: the MM engine's outputs by role, plus the CPMD log,
     the reference outputs it wrote, and — for a run that failed — CPMD's own error
     message and the tail of its log, for the reader."""
-    from myrmidon.engines.mimic.diagnostics import incomplete_run_note, run_completed
-
     collected = partner_engine().collect(ctx, _partner_request(record, state, exit_code))
     obs = collected.observation
     # the count the GROMACS half put in its own summary, before the QM half adds to it

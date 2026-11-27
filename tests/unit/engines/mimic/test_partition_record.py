@@ -55,8 +55,6 @@ def test_a_heavy_atom_left_at_lmax_s_is_said():
     assert "PP_LMAX_ALL_S_ON_HEAVY_ATOMS" in {f.id for f in findings}
 
 
-
-
 def test_preparer_element_guesses_are_compared_on_the_same_atoms():
     from myrmidon.core.manifest import Component, Manifest, TemplateAtom
     from myrmidon.engines.mimic.partition_record import element_guess_findings

@@ -8,9 +8,9 @@ import sys
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.file_origin import rewrite_for_run
+from myrmidon.engines.file_origin import read_sidecar, rewrite_for_run
 from myrmidon.engines.mimic.batch import (
     RUN_INPUT,
     RUN_TPR,
@@ -20,6 +20,7 @@ from myrmidon.engines.mimic.batch import (
     point_name,
 )
 from myrmidon.engines.mimic.cpmd_input import (
+    caller_keywords,
     parse_cpmd,
     render_cpmd,
 )
@@ -166,7 +167,6 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     import MDAnalysis as mda
 
     from myrmidon.core.mandate import read_mandate
-    from myrmidon.core.tool import precheck
     from myrmidon.engines.mimic.partition_prepare import region_settings
     from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
     from myrmidon.engines.mimic.qm_region import mimicpy_bin
@@ -260,10 +260,6 @@ def _caller_keywords(ctx, method_input: Path) -> dict:
     """The keywords the stage input's caller set (its sidecar's ``user`` origins), which each
     frame keeps over what its own prepqm writes; an unread record stops the scan, since its
     frames would not be the stage input it compiled."""
-    from myrmidon.core.tool import precheck
-    from myrmidon.engines.file_origin import read_sidecar
-    from myrmidon.engines.mimic.cpmd_input import caller_keywords
-
     reading = read_sidecar(method_input.parent, method_input.name)
     if reading.unread:
         precheck(ctx, [Precondition(id="SCAN_INPUT_RECORD_UNREAD",

@@ -8,7 +8,7 @@ from tests.unit.engines.mimic.test_pp_runtime import record_potentials
 from tests.unit.engines.mimic.test_supplied import supplied_stage
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.mimic.job import scan_job
+from myrmidon.engines.mimic.job import job_findings, scan_job
 from myrmidon.engines.mimic.preparation import stage_inputs
 from myrmidon.engines.registry import Layout
 from myrmidon.execution.backend import Resources
@@ -123,10 +123,6 @@ def test_frame_scan_launch_uses_the_checked_library_for_every_point(ws_ctx, pp_p
 
 
 def test_scan_prechecks_expose_unread_frame_count(ws_ctx):
-    from types import SimpleNamespace
-
-    from myrmidon.engines.mimic.job import job_findings
-
     stage = SimpleNamespace(name="scan", kind="single_point",
                             scan=SimpleNamespace(parameter="frames", values=[0]))
     inputs = {kind: ws_ctx.workspace.root / kind for kind in (
@@ -139,7 +135,6 @@ def test_scan_prechecks_expose_unread_frame_count(ws_ctx):
 @pytest.mark.parametrize("science", [b"ANNEALING IONS DUAL\n0.99 0.98", b"UNKNOWN SCIENCE",
                                      b"RESTART ALL GEOFILE\nPARRINELLO-RAHMAN NPT"])
 def test_a_compiled_seeds_unvalidated_science_is_runnable(ws_ctx, science):
-    from myrmidon.engines.mimic.job import job_findings
     from myrmidon.execution.seed import prepare_compiled
 
     text = b"&MIMIC\nPATHS\n1\n/old\n&END\n&CPMD\n" + science + b"\n&END\n"

@@ -13,7 +13,7 @@ from myrmidon.core.manifest import Manifest
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.file_origin import rewrite_for_run
-from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry, render_cpmd
 from myrmidon.engines.qm import PricedSteps, QMEvidence
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.backend import JobState
@@ -26,7 +26,6 @@ def cpmd_pace(cpmd_out: Path, run_input: Path | None, resources, where: str
     """The seconds per QM/MM step a coupled run's CPMD log states, keyed on the functional,
     electrons, cell and cutoff of the run input it ran (its species' valences as the launch
     checked them, kept beside it) and the booking it ran on."""
-    from myrmidon.engines.mimic.cpmd_input import qm_geometry
     from myrmidon.engines.mimic.diagnostics import seconds_per_step as log_seconds_per_step
 
     if run_input is None:
@@ -367,7 +366,6 @@ def input_region(sections: dict, valence: int | None, source: str) -> Reading[Re
     summed potential valences, less its &SYSTEM CHARGE), its cell's volume and its atoms'
     extent in bohr, its &SYSTEM CUTOFF; what it does not state stays None."""
     from myrmidon.engines.mimic.cpmd_deck import keyword_value
-    from myrmidon.engines.mimic.cpmd_input import qm_geometry
 
     geometry = qm_geometry(sections, source=source)
     reading: Reading[Region] = Reading(Region(None, None, None, None), geometry.unread)
