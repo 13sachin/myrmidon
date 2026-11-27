@@ -7,9 +7,9 @@ from pathlib import Path
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import require_input, resolve_in_ws
+from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import (
     cpmd_findings,
-    get_keyword,
     parse_cpmd,
 )
 from myrmidon.engines.mimic.launch import (
@@ -141,7 +141,7 @@ def _chemistry_findings(ctx: ToolContext, inp: Path,
             )
         )
     else:
-        if get_keyword(sections["MIMIC"], "PATHS") is None:
+        if value_line(sections, "MIMIC", "PATHS") is None:
             warnings.append(
                 Precondition(
                     id="MIMIC_PATHS_MISSING",
@@ -150,8 +150,7 @@ def _chemistry_findings(ctx: ToolContext, inp: Path,
                     suggestion="stage_prepare the coupled stage, which writes its input",
                 )
             )
-    system = sections.get("SYSTEM", [])
-    if get_keyword(system, "CHARGE") is None:
+    if value_line(sections, "SYSTEM", "CHARGE") is None:
         warnings.append(
             Precondition(
                 id="QM_CHARGE_MISSING",
@@ -160,7 +159,7 @@ def _chemistry_findings(ctx: ToolContext, inp: Path,
                 suggestion="stage_prepare the stage",
             )
         )
-    multiplicity = get_keyword(system, "MULTIPLICITY")
+    multiplicity = value_line(sections, "SYSTEM", "MULTIPLICITY")
     sidecar = inp.with_name(inp.name + ".myrmidon.json")
     review = _reviewed(sidecar) if multiplicity is None else Reading(True)
     warnings.extend(review.findings(ctx.workspace.relpath(sidecar)))

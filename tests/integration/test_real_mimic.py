@@ -254,7 +254,8 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     from myrmidon.core.manifest import SelectionDefinition, manifest_location, read_manifest
     from myrmidon.engines.gromacs.index import ndx_groups
     from myrmidon.engines.mimic.batch import prepare
-    from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd
+    from myrmidon.engines.mimic.cpmd_deck import value_line
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
     from myrmidon.engines.mimic.reader import AU_TIME_PS, join_trajectories
     from myrmidon.engines.mimic.system import qm_elements
     from myrmidon.engines.mimic.view import system_view
@@ -300,7 +301,7 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     sections = parse_cpmd(ws.resolve(coupled.files["cpmd_input"]).read_text())
     index = ws.resolve(coupled.files["cpmd_input"]).with_name("index.ndx")
     assert (dict(ndx_groups(index.read_text()))["QMatoms"], qm_elements(sections),
-            get_keyword(sections["SYSTEM"], "CHARGE")) == (
+            value_line(sections, "SYSTEM", "CHARGE")) == (
         list(range(ligand.start, ligand.start + ligand.atoms_per_copy)), ligand.elements,
         str(round(ligand.charge)))
 

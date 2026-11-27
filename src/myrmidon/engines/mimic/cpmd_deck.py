@@ -25,6 +25,51 @@ def key_form(key: str) -> str:
     return " ".join(key.upper().split())
 
 
+_SECTION_RE = re.compile(r"^\s*&(\w+)", re.IGNORECASE)
+_END_RE = re.compile(r"^\s*&END", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Section:
+    """One section of an input's lines: its name, its body's first line and its &END line
+    (None when the input ends first)."""
+
+    name: str
+    start: int
+    end: int | None
+
+
+@dataclass(frozen=True)
+class SectionScan:
+    """An input's sections in order, and what does not nest: a section head inside a
+    section (read as a line of it), an &END outside one (ignored)."""
+
+    sections: tuple[Section, ...]
+    nested: tuple[int, ...] = ()
+    stray_ends: tuple[int, ...] = ()
+
+
+def scan_sections(lines: list[str]) -> SectionScan:
+    """The one reading of where an input's sections are, by line index."""
+    found, nested, stray = [], [], []
+    current: tuple[str, int] | None = None
+    for i, line in enumerate(lines):
+        if _END_RE.match(line):
+            if current is None:
+                stray.append(i)
+            else:
+                found.append(Section(current[0], current[1], i))
+            current = None
+            continue
+        head = _SECTION_RE.match(line)
+        if head and current is None:
+            current = (head.group(1).upper(), i + 1)
+        elif head:
+            nested.append(i)
+    if current is not None:
+        found.append(Section(current[0], current[1], None))
+    return SectionScan(tuple(found), tuple(nested), tuple(stray))
+
 @dataclass(frozen=True)
 class Block:
     """One keyword and the lines that belong to it, as written: the keyword line first, then
@@ -254,3 +299,61 @@ def sections_from_values(values: dict[str, object],
         sections.setdefault(section.upper(), []).extend(
             keyword_lines(section.upper(), keyword, value, catalog))
     return sections
+
+
+def _named(block: Block, keyword: str) -> bool:
+    """Whether a block's keyword is ``keyword`` or begins with its words (``RESTART`` for
+    ``RESTART WAVEFUNCTION COORDINATES``)."""
+    words = key_form(keyword)
+    return bool(block.keyword) and (block.keyword == words
+                                    or block.keyword.startswith(words + " "))
+
+
+def find_block(sections: dict[str, list[str]], section: str, keyword: str) -> Block | None:
+    """The first block of ``section`` whose keyword is ``keyword`` or begins with its words."""
+    return next((b for b in section_blocks(sections, section) if _named(b, keyword)), None)
+
+
+def has_keyword(sections: dict[str, list[str]], section: str, keyword: str) -> bool:
+    return find_block(sections, section, keyword) is not None
+
+
+def value_line(sections: dict[str, list[str]], section: str, keyword: str) -> str | None:
+    """The first value line of a keyword's block, stripped; "" for a keyword alone, None for
+    one the section does not state."""
+    block = find_block(sections, section, keyword)
+    if block is None:
+        return None
+    lines = [line.strip() for line in block.value_lines if line.strip()]
+    return lines[0] if lines else ""
+
+
+def _replaced(sections: dict[str, list[str]], section: str, keyword: str,
+              new: list[str]) -> dict[str, list[str]]:
+    """``sections`` with every block of ``section`` named ``keyword`` replaced by ``new`` at
+    the first one's place (appended when there is none)."""
+    out = dict(sections)
+    found = blocks(section, list(sections.get(section, [])))
+    lines: list[str] = []
+    placed = False
+    for block in found:
+        if _named(block, keyword):
+            if not placed:
+                lines += new
+                placed = True
+            continue
+        lines += block.lines
+    out[section] = lines if placed else [*lines, *new]
+    return out
+
+
+def set_keyword(sections: dict[str, list[str]], section: str, keyword: str,
+                value: object) -> dict[str, list[str]]:
+    """``sections`` with the keyword's block written as ``keyword_lines`` states it."""
+    return _replaced(sections, section, keyword, keyword_lines(section, keyword, value))
+
+
+def drop_keyword(sections: dict[str, list[str]], section: str,
+                 keyword: str) -> dict[str, list[str]]:
+    """``sections`` without the keyword's blocks."""
+    return _replaced(sections, section, keyword, [])

@@ -2,10 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.mimic.cpmd_compose import apply_method, set_keyword, set_spin
-from myrmidon.engines.mimic.cpmd_deck import keyword_value
+from myrmidon.engines.mimic.cpmd_compose import apply_method, set_spin
+from myrmidon.engines.mimic.cpmd_deck import keyword_value, set_keyword, value_line
 from myrmidon.engines.mimic.cpmd_input import (
-    get_keyword,
     parse_cpmd,
     qm_geometry,
     render_cpmd,
@@ -48,15 +47,15 @@ CHARGE
                                                    ("MIMIC", "PATHS", "1"),
                                                    ("CPMD", "MAXSTEP", None)])
 def test_a_keywords_value_is_read_from_its_section(section, keyword, value):
-    assert get_keyword(parse_cpmd(CPMD_SAMPLE)[section], keyword) == value
+    assert value_line(parse_cpmd(CPMD_SAMPLE), section, keyword) == value
 
 
 def test_a_keyword_set_and_rendered_reads_back_as_set():
-    sections = parse_cpmd(CPMD_SAMPLE)
-    sections["SYSTEM"] = set_keyword(sections["SYSTEM"], "CHARGE", "-1")
-    sections["SYSTEM"] = set_keyword(sections["SYSTEM"], "MULTIPLICITY", "2")
-    again = parse_cpmd(render_cpmd(sections))["SYSTEM"]
-    assert (get_keyword(again, "CHARGE"), get_keyword(again, "MULTIPLICITY")) == ("-1", "2")
+    sections = set_keyword(parse_cpmd(CPMD_SAMPLE), "SYSTEM", "CHARGE", "-1")
+    sections = set_keyword(sections, "SYSTEM", "MULTIPLICITY", "2")
+    again = parse_cpmd(render_cpmd(sections))
+    assert (value_line(again, "SYSTEM", "CHARGE"), value_line(again, "SYSTEM", "MULTIPLICITY")
+            ) == ("-1", "2")
 
 
 TIGHT_CELL_INPUT = """\

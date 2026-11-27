@@ -99,8 +99,7 @@ def test_a_coupled_stage_continues_from_its_restart(ws_ctx):
     the input's time step. With no length, a stage that reached every step has nothing left."""
     from tests.conftest import coupled_study, wait_for
 
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
-    from myrmidon.engines.mimic.cpmd_input import has_keyword
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword, keyword_value
     from myrmidon.knowledge.methods import PS_PER
 
     coupled_study(ws_ctx, [_qmmm("a")])
@@ -112,7 +111,7 @@ def test_a_coupled_stage_continues_from_its_restart(ws_ctx):
     assert submitted.ok, submitted.summary
     run_input = Path(submitted.command[1])
     sections = parse_cpmd(run_input.read_text())
-    assert has_keyword(sections["CPMD"], "RESTART")
+    assert has_keyword(sections, "CPMD", "RESTART")
     assert (run_input.parent / "RESTART").is_file()
     step_au = float(keyword_value(sections, "&CPMD/TIMESTEP"))
     assert int(keyword_value(sections, "&CPMD/MAXSTEP")) == round(1.0 / (step_au * PS_PER["au"]))

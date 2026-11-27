@@ -320,7 +320,7 @@ def test_a_coupled_snapshot_is_what_the_next_stage_reads(ws_ctx, named):
     """Recorded geometry passes lineage and is staged with GEOFILE; unrelated bytes refuse."""
     from tests.conftest import coupled_study
 
-    from myrmidon.engines.mimic.cpmd_input import has_keyword
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword
 
     coupled_study(ws_ctx, [_qmmm("a"), _qmmm("b")])
     _ran(ws_ctx, "a")
@@ -340,7 +340,7 @@ def test_a_coupled_snapshot_is_what_the_next_stage_reads(ws_ctx, named):
     run_input = Path(submitted.command[1])
     restart = next(ln for ln in parse_cpmd(run_input.read_text())["CPMD"]
                    if ln.strip().upper().startswith("RESTART"))
-    assert has_keyword(parse_cpmd(run_input.read_text())["CPMD"], "RESTART")
+    assert has_keyword(parse_cpmd(run_input.read_text()), "CPMD", "RESTART")
     assert "GEOFILE" in restart.upper() and (run_input.parent / "GEOMETRY").is_file()
     assert (run_input.parent / "GEOMETRY").read_bytes() == (
         ws_ctx.workspace.resolve(geometry.path).read_bytes())

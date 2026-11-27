@@ -14,38 +14,37 @@ from myrmidon.engines.mimic.cpmd_compose import PREPQM_KEYWORDS
 from myrmidon.engines.mimic.cpmd_deck import (
     atoms_species,
     deck_values,
+    find_block,
+    has_keyword,
     keyword_value,
+    scan_sections,
+    section_blocks,
     sections_from_values,
+    set_keyword,
+    value_line,
 )
 from myrmidon.engines.mimic.fm import REFERENCE_OUTPUT
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import Catalog, catalog_findings
 
-_SECTION_RE = re.compile(r"^\s*&(\w+)", re.IGNORECASE)
-_END_RE = re.compile(r"^\s*&END", re.IGNORECASE)
-
 
 def parse_cpmd(text: str, *, unique: bool = False) -> dict[str, list[str]]:
-    """Split native sections; unique mode refuses ambiguous sections for state derivation."""
+    """Split native sections (``cpmd_deck.scan_sections``); unique mode refuses ambiguous
+    sections for state derivation."""
+    lines = text.splitlines()
+    scan = scan_sections(lines)
+    names = [section.name for section in scan.sections]
+    if unique:
+        if scan.stray_ends:
+            raise ValueError("source has an unmatched section end")
+        if scan.nested or len(set(names)) != len(names):
+            raise ValueError("source has a repeated or nested section")
+        if scan.sections and scan.sections[-1].end is None:
+            raise ValueError(f"source has an unclosed section: {names[-1]}")
     sections: dict[str, list[str]] = {}
-    current: str | None = None
-    for line in text.splitlines():
-        if _END_RE.match(line):
-            if unique and current is None:
-                raise ValueError("source has an unmatched section end")
-            current = None
-            continue
-        m = _SECTION_RE.match(line)
-        if unique and m and (current is not None or m.group(1).upper() in sections):
-            raise ValueError(f"source has a repeated or nested section: {m.group(1)}")
-        if m and current is None:
-            current = m.group(1).upper()
-            sections.setdefault(current, [])
-            continue
-        if current is not None:
-            sections[current].append(line.rstrip())
-    if unique and current is not None:
-        raise ValueError(f"source has an unclosed section: {current}")
+    for section in scan.sections:
+        sections.setdefault(section.name, []).extend(
+            line.rstrip() for line in lines[section.start:section.end])
     return sections
 
 
@@ -81,20 +80,6 @@ def cpmd_values(text: str) -> dict[str, str]:
     """A CPMD input back as ``&SECTION/KEYWORD -> value``: the inverse of the render
     (``cpmd_deck.deck_values``)."""
     return deck_values(parse_cpmd(text))
-
-
-def get_keyword(lines: list[str], keyword: str) -> str | None:
-    """Value on the line following `keyword` (CPMD convention)."""
-    for i, line in enumerate(lines):
-        if line.strip().upper().startswith(keyword.upper()):
-            if i + 1 < len(lines):
-                return lines[i + 1].strip()
-            return ""
-    return None
-
-
-def has_keyword(lines: list[str], keyword: str) -> bool:
-    return any(line.strip().upper().startswith(keyword.upper()) for line in lines)
 
 
 # An input set's flat values are read as the sections they render. Consumers declare
@@ -169,36 +154,28 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, ex
     requires unique CELL/SYMMETRY declarations and explicit SYMMETRY 0.
     """
     reading: Reading[dict | None] = Reading(None)
-    system = sections.get("SYSTEM", [])
+    found = section_blocks(sections, "SYSTEM")
+    cells = [b for b in found if b.keyword.startswith("CELL")]
     if exact:
-        keys = [" ".join(line.upper().split()) for line in system]
-        cells = [key for key in keys if key.startswith("CELL")]
-        symmetries = [key for key in keys if key.startswith("SYMMETRY")]
+        symmetries = [b.keyword for b in found if b.keyword.startswith("SYMMETRY")]
         if len(cells) != 1 or symmetries != ["SYMMETRY"]:
             reading.skip("&SYSTEM", "CELL/SYMMETRY",
                          "exact conversion requires one CELL and one SYMMETRY declaration",
                          file=source)
             return reading
-        if get_keyword(system, "SYMMETRY") != "0":
-            reading.skip("&SYSTEM/SYMMETRY", get_keyword(system, "SYMMETRY") or "",
+        if value_line(sections, "SYSTEM", "SYMMETRY") != "0":
+            reading.skip("&SYSTEM/SYMMETRY", value_line(sections, "SYSTEM", "SYMMETRY") or "",
                          "exact conversion supports only explicit SYMMETRY 0", file=source)
             return reading
-    cell_line = None
-    cell_key = ""
-    absolute = False
-    for i, line in enumerate(system):
-        up = line.strip().upper()
-        if up.startswith("CELL"):
-            cell_key = up
-            absolute = "ABSOLUTE" in up
-            if i + 1 < len(system):
-                cell_line = system[i + 1]
-            break
+    cell_key = cells[0].keyword if cells else ""
+    absolute = "ABSOLUTE" in cell_key.split()
+    cell_line = next((line for line in cells[0].value_lines if line.strip()), None) \
+        if cells else None
     coord_read = _coordinates(atoms_species(sections), source)
     reading.unread.extend(coord_read.unread)
     coords = coord_read.value
     if cell_line is None:
-        if any(line.strip().upper().startswith("CELL") for line in system):
+        if cells:
             reading.skip("&SYSTEM/CELL", "CELL", "cell values missing", file=source)
         return reading
     try:
@@ -218,7 +195,7 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, ex
     a, b, c = nums
     cell = [a, b, c] if absolute else [a, a * b, a * c]
     scale = ((1 / 0.529177210859 if exact else _BOHR_PER_ANGSTROM)
-             if has_keyword(system, "ANGSTROM") else 1.0)
+             if has_keyword(sections, "SYSTEM", "ANGSTROM") else 1.0)
     cell = [v * scale for v in cell]
     extent = [
         (max(p[k] for p in coords) - min(p[k] for p in coords)) * scale for k in range(3)
@@ -236,15 +213,9 @@ def qm_geometry(sections: dict[str, list[str]], *, source: str | None = None, ex
 
 def set_paths(sections: dict[str, list[str]], run_dir: str) -> dict[str, list[str]]:
     """Point &MIMIC PATHS at ``run_dir`` (single-path layout: count line + path line)."""
-    mimic = list(sections.get("MIMIC", []))
-    for i, line in enumerate(mimic):
-        if line.strip().upper().startswith("PATHS") and i + 2 < len(mimic):
-            mimic[i + 1] = "        1"
-            mimic[i + 2] = run_dir
-            break
-    out = dict(sections)
-    out["MIMIC"] = mimic
-    return out
+    if find_block(sections, "MIMIC", "PATHS") is None:
+        return dict(sections)
+    return set_keyword(sections, "MIMIC", "PATHS", ["1", run_dir])
 
 
 def paths_dir(sections: dict[str, list[str]]) -> str | None:
@@ -253,13 +224,11 @@ def paths_dir(sections: dict[str, list[str]]) -> str | None:
     The value is not a parameter: it is where the two coupled programs find each
     other, so it has to be the directory the job actually runs in.
     """
-    mimic = sections.get("MIMIC", [])
-    for i, line in enumerate(mimic):
-        if line.strip().upper().startswith("PATHS") and i + 2 < len(mimic):
-            if mimic[i + 1].strip() != "1":
-                return None  # several paths: not ours to rewrite
-            return mimic[i + 2].strip()
-    return None
+    block = find_block(sections, "MIMIC", "PATHS")
+    rows = [line.strip() for line in block.value_lines if line.strip()] if block else []
+    if len(rows) < 2 or rows[0] != "1":
+        return None  # several paths, or none: not ours to rewrite
+    return rows[1]
 
 
 #: the sections whose lines are no keywords: &ATOMS's species and coordinates are read by
@@ -329,14 +298,13 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
                   restart_from: str | None = None, *, source: str = "CPMD input") -> list[Finding]:
     """What CPMD does silently with this input as it is (the restart a call names among it),
     and its keywords as the version's catalog reads them."""
-    cpmd = sections.get("CPMD", [])
     geometry = qm_geometry(sections, source=source)
     geom = geometry.value or {}
     vacuum, cell = geom.get("min_vacuum_bohr"), "x".join(str(v) for v in geom.get("cell_bohr", []))
-    maxstep = (get_keyword(cpmd, "MAXSTEP") or "").strip()
-    optimising = has_keyword(cpmd, "WAVEFUNCTION OPTIMIZATION")
+    maxstep = (value_line(sections, "CPMD", "MAXSTEP") or "").strip()
+    optimising = has_keyword(sections, "CPMD", "WAVEFUNCTION OPTIMIZATION")
     out: list[Finding] = geometry.findings(source)
-    if "MIMIC" in sections and get_keyword(sections["MIMIC"], "BOX") is None:
+    if "MIMIC" in sections and value_line(sections, "MIMIC", "BOX") is None:
         out.append(MIMIC_BOX_MISSING.finding(
             "&MIMIC has no BOX line",
             means="the whole system's box is how MiMiC places the QM cell in the MM box",
@@ -352,14 +320,16 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             f"only {vacuum} bohr between the QM atoms and the cell wall (cell {cell} bohr)",
             means="the electron density touches the wall; the isolated-molecule Poisson solver "
             "needs several bohr of vacuum", suggestion="padding_nm >= 0.3 in qm_region"))
-    if restart_from and not any(line.strip().upper().startswith("RESTART") for line in cpmd):
+    if restart_from and not has_keyword(sections, "CPMD", "RESTART"):
         out.append(RESTART_FILE_UNUSED.finding(
             f"restart_from names {restart_from}, and the input has no RESTART line",
             means="CPMD starts from scratch and ignores the file: the run is not the "
             "continuation it looks like",
             suggestion="render the input with RESTART (the continuation stages carry it), or "
             "drop restart_from"))
-    if has_keyword(sections.get("ATOMS", []), "RESTRAINTS"):
+    held = find_block(sections, "ATOMS", "CONSTRAINTS")
+    if held is not None and any(line.split()[:1] == ["RESTRAINTS"]
+                                for line in map(str.upper, held.lines)):
         out.append(RESTRAINTS_UNDER_MIMIC.finding(
             "&ATOMS carries a CONSTRAINTS/RESTRAINTS block",
             means="in MiMiC coupled runs CPMD's native restraints have segfaulted when the "
@@ -374,7 +344,7 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             "on record", assumption="CPMD's compiled default number of MD steps",
             suggestion="state the stage's steps or duration_ps in the mandate, and "
             "stage_prepare it again"))
-    limit = (_first_number(maxstep) if optimising and has_keyword(cpmd, "MAXSTEP")
+    limit = (_first_number(maxstep) if optimising and has_keyword(sections, "CPMD", "MAXSTEP")
              else Reading(None))
     out.extend(limit.findings(source))
     if limit.value is not None and limit.value < 20:

@@ -78,7 +78,7 @@ def clock(log: Path) -> Reading[Clock | None]:
 
 def native_frame_times(sections: dict, steps: list[int], log: Path | None) -> Reading[dict | None]:
     """Post-update native counters on a proved reset, constant-step BO clock; unknown stays so."""
-    from myrmidon.engines.mimic.cpmd_input import get_keyword
+    from myrmidon.engines.mimic.cpmd_deck import value_line
     from myrmidon.engines.mimic.trajectory import ATOMIC_TIME_PS
 
     read = Reading(None)
@@ -98,7 +98,7 @@ def native_frame_times(sections: dict, steps: list[int], log: Path | None) -> Re
                   "retained or unknown counter history has no established elapsed-time origin")
         return read
     try:
-        given = float(get_keyword(lines, "TIMESTEP"))
+        given = float(value_line(sections, "CPMD", "TIMESTEP"))
         logged = ticks.value.step_ps / AU_TIME_PS
         if (not math.isfinite(given) or given <= 0 or not math.isfinite(logged)
                 or not math.isclose(given, logged, rel_tol=1e-6)):

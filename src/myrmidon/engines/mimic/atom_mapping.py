@@ -1,6 +1,6 @@
 """Exact one-client OVERLAPS identity, ordered by explicit QM target IDs."""
 
-from myrmidon.engines.mimic.cpmd_input import get_keyword
+from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.reading import Reading
 
 
@@ -13,7 +13,7 @@ def qm_atom_order(sections: dict[str, list[str]], n_qm: int,
         for key in ("OVERLAPS", "PATHS"):
             if sum(line.upper() == key for line in mimic) != 1:
                 raise ValueError(f"source needs one unambiguous {key}")
-        if get_keyword(mimic, "PATHS") != "1":
+        if value_line(sections, "MIMIC", "PATHS") != "1":
             raise ValueError("only one MM client has a supported atom mapping")
         start = next(i for i, line in enumerate(mimic) if line.upper() == "OVERLAPS")
         count = int(mimic[start + 1])

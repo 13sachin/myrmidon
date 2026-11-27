@@ -3,12 +3,13 @@ purpose and method on it, and the region's charge and spin."""
 
 from __future__ import annotations
 
-import re
-
 from myrmidon.engines.mimic.cpmd_deck import (
     Block,
     blocks,
+    drop_keyword,
+    has_keyword,
     keyword_identity,
+    set_keyword,
     split_atoms,
 )
 from myrmidon.knowledge.catalog import Catalog
@@ -103,48 +104,10 @@ def set_spin(sections: dict[str, list[str]], charge: int, multiplicity: int, *,
     in a spin-polarized (LSD) run and aborts in sysin otherwise, so a closed-shell singlet
     carries neither keyword (CPMD 4.3); ``lsd``, the caller's own LSD (a broken-symmetry
     singlet), keeps LSD with the singlet's MULTIPLICITY stated."""
-    out = dict(sections)
-    out["SYSTEM"] = set_keyword(out.get("SYSTEM", []), "CHARGE", str(charge))
-    cpmd = out.get("CPMD", [])
+    out = set_keyword(sections, "SYSTEM", "CHARGE", str(charge))
     if multiplicity > 1 or lsd:
-        out["SYSTEM"] = set_keyword(out["SYSTEM"], "MULTIPLICITY", str(multiplicity))
-        out["CPMD"] = cpmd if has_lsd(cpmd) else ["LSD", *cpmd]
-    else:
-        out["SYSTEM"] = drop_keyword(out["SYSTEM"], "MULTIPLICITY")
-        out["CPMD"] = [line for line in cpmd if line.strip().upper() != "LSD"]
-    return out
-
-
-def has_lsd(lines: list[str]) -> bool:
-    return any(line.strip().upper().startswith("LSD") for line in lines)
-
-
-def set_keyword(lines: list[str], keyword: str, value: str) -> list[str]:
-    """Replace (or append) a keyword + value-line pair."""
-    out = list(lines)
-    for i, line in enumerate(out):
-        if line.strip().upper().startswith(keyword.upper()):
-            if i + 1 < len(out):
-                out[i + 1] = f"  {value}"
-            else:
-                out.append(f"  {value}")
-            return out
-    out.append(keyword.upper())
-    out.append(f"  {value}")
-    return out
-
-
-def drop_keyword(lines: list[str], keyword: str) -> list[str]:
-    """Remove a keyword line and its value line (if the next line is a value)."""
-    out: list[str] = []
-    skip_value = False
-    for line in lines:
-        if skip_value:
-            skip_value = False
-            if re.match(r"^\s*[-+\d.]", line):
-                continue
-        if line.strip().upper().startswith(keyword.upper()):
-            skip_value = True
-            continue
-        out.append(line)
-    return out
+        out = set_keyword(out, "SYSTEM", "MULTIPLICITY", str(multiplicity))
+        if not has_keyword(out, "CPMD", "LSD"):
+            out["CPMD"] = [" LSD", *out.get("CPMD", [])]
+        return out
+    return drop_keyword(drop_keyword(out, "SYSTEM", "MULTIPLICITY"), "CPMD", "LSD")

@@ -18,7 +18,8 @@ from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.mimic.boundary import BoundaryState, boundary_assignment, boundary_refusal
 from myrmidon.engines.mimic.cpmd_compose import set_spin
-from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd, render_cpmd
+from myrmidon.engines.mimic.cpmd_deck import value_line
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
 from myrmidon.engines.mimic.pp_runtime import prepared_potentials
 from myrmidon.engines.mimic.pseudopotentials import SpeciesCounts, pp_facts
 from myrmidon.engines.mimic.qm_region import (
@@ -136,7 +137,7 @@ def record_partition(ctx: ToolContext, params: PartitionRequest, proc: Completed
     root = ctx.workspace.root
     selection = stage / SELECTION_FILE
     selection.write_text("\n".join(params.selections) + "\n")
-    declared = get_keyword(sections.get("SYSTEM", []), "CHARGE")
+    declared = value_line(sections, "SYSTEM", "CHARGE")
     declared_charge = (
         int(float(declared)) if declared and re.match(r"^-?\d+(\.0*)?$", declared) else None
     )

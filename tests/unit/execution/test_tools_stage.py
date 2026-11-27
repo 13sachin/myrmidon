@@ -20,7 +20,8 @@ from tests.conftest import (
 from myrmidon.core import mandate as mandates
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.mimic.cpmd_input import get_keyword, parse_cpmd
+from myrmidon.engines.mimic.cpmd_deck import value_line
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 
 
 @pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
@@ -194,8 +195,8 @@ def test_a_stage_writes_the_charge_and_the_spin_cpmd_will_accept(ws_ctx, charge,
     out = obs.files["cpmd_input"]
     sections = parse_cpmd((ws_ctx.workspace.root / out).read_text())
     meta = json.loads((ws_ctx.workspace.root / (out + ".myrmidon.json")).read_text())
-    assert (get_keyword(sections["SYSTEM"], "CHARGE"),
-            get_keyword(sections["SYSTEM"], "MULTIPLICITY"),
+    assert (value_line(sections, "SYSTEM", "CHARGE"),
+            value_line(sections, "SYSTEM", "MULTIPLICITY"),
             any(line.strip() == "LSD" for line in sections["CPMD"]),
             (meta["charge"], meta["multiplicity"])) == (
         str(charge), written, lsd, (charge, multiplicity))
@@ -616,7 +617,7 @@ def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
         sorted(prepared.files), ws.resolve(companion.path).read_text(),
     ) == ({"&CPMD/OPTIMIZE GEOMETRY XYZ": "True", "&CPMD/LSD": "True", "&SYSTEM/CUTOFF": "80.",
            "&MIMIC/PATHS": keyword_value(system, "&MIMIC/PATHS")},
-          [("LSD",), (" MIMIC",)], atoms_species(system), True,
+          [(" LSD",), (" MIMIC",)], atoms_species(system), True,
           ["cpmd_input", "mdp", "provenance", "tpr"], "DISTANCE ATOMS=1,2 LABEL=d\n")
 
 

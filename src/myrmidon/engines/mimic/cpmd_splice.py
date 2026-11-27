@@ -9,23 +9,17 @@ from dataclasses import dataclass, field
 from myrmidon.core.artifacts import Splice
 from myrmidon.engines.mimic.cpmd_deck import (
     Block,
+    Section,
     blocks,
     key_form,
     keyword_identity,
     keyword_lines,
+    scan_sections,
 )
 from myrmidon.knowledge.catalog import Catalog
 
 #: the keys the run's execution owns: where the coupled programs meet is the job's directory
 EXECUTION_KEYS = frozenset({"MIMIC/PATHS"})
-
-
-@dataclass(frozen=True)
-class _Section:
-    """A section of the supplied text: its body's first line and its &END line."""
-
-    start: int
-    end: int
 
 
 @dataclass
@@ -37,22 +31,17 @@ class _Change:
     keys: list[str] = field(default_factory=list)
 
 
-def _sections(lines: list[str]) -> dict[str, list[_Section]]:
-    """Each section by name, in file order; raises ValueError for one with no &END."""
-    found: dict[str, list[_Section]] = {}
-    current, start = None, 0
-    for i, line in enumerate(lines):
-        word = line.strip().upper()
-        if word.startswith("&END"):
-            if current is not None:
-                found.setdefault(current, []).append(_Section(start, i))
-            current = None
-        elif word.startswith("&"):
-            if current is not None:
-                raise ValueError(f"&{current} has no &END before &{word[1:]}")
-            current, start = (word[1:].split() or [""])[0], i + 1
-    if current is not None:
-        raise ValueError(f"&{current} has no &END")
+def _sections(lines: list[str]) -> dict[str, list[Section]]:
+    """Each section by name, in file order (``cpmd_deck.scan_sections``); raises ValueError
+    for one that does not nest or close."""
+    scan = scan_sections([line.rstrip("\r\n") for line in lines])
+    if scan.nested:
+        raise ValueError(f"a section head inside a section at line {scan.nested[0] + 1}")
+    found: dict[str, list[Section]] = {}
+    for section in scan.sections:
+        if section.end is None:
+            raise ValueError(f"&{section.name} has no &END")
+        found.setdefault(section.name, []).append(section)
     return found
 
 
@@ -119,7 +108,7 @@ def override_splices(content: bytes, overrides: dict[str, object],
     return out
 
 
-def _hit(lines: list[str], span: _Section, section: str, name: str, key: str,
+def _hit(lines: list[str], span: Section, section: str, name: str, key: str,
          catalog: Catalog | None) -> tuple[int, int, Block] | None:
     """The one block of ``span`` whose keyword is ``name``: its first line, the line after
     it, the block; None when the section states none."""

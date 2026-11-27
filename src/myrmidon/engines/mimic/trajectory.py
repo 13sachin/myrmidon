@@ -24,7 +24,8 @@ def native_atom_order(sections: dict, identity: dict):
     """
     import math
 
-    from myrmidon.engines.mimic.cpmd_input import get_keyword, qm_geometry
+    from myrmidon.engines.mimic.cpmd_deck import value_line
+    from myrmidon.engines.mimic.cpmd_input import qm_geometry
     from myrmidon.engines.reading import Reading
 
     geometry = qm_geometry(sections, exact=True)
@@ -62,7 +63,7 @@ def native_atom_order(sections: dict, identity: dict):
         qm = mapped.value
         remaining = set(range(1, count + 1)) - set(qm)
         order = qm + sorted(remaining, key=lambda i: (identity["types"][i - 1], i))
-        box = [float(x) for x in get_keyword(mimic, "BOX").split()]
+        box = [float(x) for x in (value_line(sections, "MIMIC", "BOX") or "").split()]
         cell = geometry.value["cell_bohr"]
         if len(box) != 3 or any(not math.isfinite(x) or x <= 0 for x in [*box, *cell]):
             raise ValueError("native conversion needs positive finite fixed cells")

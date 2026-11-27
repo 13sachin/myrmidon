@@ -105,7 +105,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     divides. An input with no RESTART line starts fresh and reads neither."""
     from myrmidon.core.lineage import stage_left, stage_parameters, stage_run, system_file
     from myrmidon.engines.mimic.batch import frames_in, is_scan
-    from myrmidon.engines.mimic.cpmd_input import has_keyword
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword
 
     if getattr(stage, "native", None) is not None:
         from myrmidon.core.artifacts import derived_from
@@ -152,7 +152,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     if "cpmd_input" not in prepared:
         return out, findings
     sections = parse_cpmd(ctx.workspace.resolve(prepared["cpmd_input"]).read_text())
-    restarts = has_keyword(sections.get("CPMD", []), "RESTART")
+    restarts = has_keyword(sections, "CPMD", "RESTART")
     if continuing:
         outputs = stage_left(ctx.workspace, stage.name)
     else:

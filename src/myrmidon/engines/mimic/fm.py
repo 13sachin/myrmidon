@@ -23,9 +23,9 @@ from myrmidon.engines.reading import Reading
 
 def reference_output(sections: dict) -> tuple[bool, list[Finding]]:
     """Whether the CPMD input requests reference data for force matching."""
-    from myrmidon.engines.mimic.cpmd_input import has_keyword
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword
 
-    return has_keyword(sections.get("CPMD", []), "FORCE_MATCHING"), []
+    return has_keyword(sections, "CPMD", "FORCE_MATCHING"), []
 
 
 REFERENCE_OUTPUT = Property("fm_reference", reference_output)

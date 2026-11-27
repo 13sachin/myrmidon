@@ -159,27 +159,25 @@ def _continuing(run_input: Path, run_dir: Path, ctx, request, stage) -> Path:
     """The run input as a continuation runs it, in the run's own directory, with its sidecar: a
     RESTART line if it has none; the steps it has left, or those an extension adds; a ramp and
     its thermostat from the temperature the last run reached, on to the same target."""
-    from myrmidon.engines.mimic.cpmd_compose import set_keyword
-    from myrmidon.engines.mimic.cpmd_deck import keyword_value
-    from myrmidon.engines.mimic.cpmd_input import has_keyword
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword, keyword_value, set_keyword
 
     sections = parse_cpmd(run_input.read_text())
-    cpmd = sections.get("CPMD", [])
-    if not has_keyword(cpmd, "RESTART"):
-        cpmd = ["RESTART COORDINATES VELOCITIES WAVEFUNCTION", *cpmd]
+    if not has_keyword(sections, "CPMD", "RESTART"):
+        sections["CPMD"] = [" RESTART COORDINATES VELOCITIES WAVEFUNCTION",
+                            *sections.get("CPMD", [])]
     facts = _last_log_facts(ctx, stage)
     steps = (_steps_of(sections, request.extend_ps) if request.extend_ps
              else max(1, _steps_left(ctx, stage, sections, facts)))
-    cpmd = set_keyword(cpmd, "MAXSTEP", str(steps))
+    asked = dict(sections)
+    sections = set_keyword(sections, "CPMD", "MAXSTEP", str(steps))
     reached = facts.get("final_temperature_k")
-    ramp = keyword_value(sections, "&CPMD/TEMPERATURE RAMP")
+    ramp = keyword_value(asked, "&CPMD/TEMPERATURE RAMP")
     if ramp and reached is not None:
         for key, value in (("TEMPERATURE RAMP", ramp),
-                           ("BERENDSEN IONS", keyword_value(sections, "&CPMD/BERENDSEN IONS"))):
+                           ("BERENDSEN IONS", keyword_value(asked, "&CPMD/BERENDSEN IONS"))):
             if value:
                 moved = " ".join([f"{reached:g}", *value.split()[1:]])
-                cpmd = set_keyword(cpmd, key, moved)
-    sections["CPMD"] = cpmd
+                sections = set_keyword(sections, "CPMD", key, moved)
     # what the continuation wrote is the harness's, not an edit
     return rewrite_for_run(run_input, run_dir / run_input.name, render_cpmd(sections),
                            "continuation")
