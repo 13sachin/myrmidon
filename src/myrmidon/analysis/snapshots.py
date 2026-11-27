@@ -8,8 +8,79 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import gro
+
+
+class SnapshotSource(BaseModel):
+    """One collected segment and the verified files from which a configuration is selected."""
+
+    run_id: str
+    stage: str
+    segment: str
+    collection: str
+    status: str
+    files: dict[str, ArtifactRef]
+    unavailable: dict[str, str] = Field(default_factory=dict)
+
+    def verify(self, ws) -> None:
+        """Hold the pinned files to their recorded bytes, even after another run arrives."""
+        events = {e.event_id: e for e in ws.ledger.events()}
+        collection, submission = events.get(self.collection), events.get(self.segment)
+        if (collection is None or submission is None
+                or f"collects:{self.segment}" not in collection.knowledge_refs):
+            raise StageRunError("the selected source has no matching recorded collection")
+        run = StageRun(self.stage, ws.root, ())
+        held = [*collection.outputs, *submission.inputs]
+        for role, artifact in self.files.items():
+            if artifact not in held:
+                inferred = (StageRun.input_for(ws, ws.resolve(self.files["trajectory"].path),
+                                              "structure") if role == "structure" else None)
+                if artifact != inferred:
+                    raise StageRunError("the selected file is not recorded for this segment")
+            run.verified(artifact)
+
+
+def recorded_source(ws, stage: str = "", run: str = "", segment: str = "",
+                    structure: str | None = None, *, temperature: bool = False,
+                    time: bool = False) -> SnapshotSource:
+    """The selected segment's files, including its own atom-order source, never today's system."""
+    selected = StageRun.select_segment(ws, stage=stage, run=run, segment=segment)
+    part = selected.segments[0]
+    trajectory = part.file("forces") or part.file("trajectory")
+    if trajectory is None:
+        raise StageRunError("the selected segment has no recorded trajectory")
+    selected.verified(trajectory)
+    atoms = next((a for a in part.inputs if a.role.split(".")[-1] == "structure"),
+                 part.file("structure"))
+    if atoms is None:
+        atoms = StageRun.input_for(ws, ws.resolve(trajectory.path), "structure")
+    selected.verified(atoms)
+    if structure and ws.resolve(structure) != ws.resolve(atoms.path):
+        raise StageRunError("the supplied structure is not the selected segment's "
+                            "atom-order source")
+    files = {"trajectory": trajectory, "structure": atoms}
+    unavailable = {}
+    roles = [("qm_trajectory", "qm_trajectory")]
+    if temperature:
+        roles.append(("energies", "energies"))
+    for name, role in roles:
+        artifact = part.file(role)
+        if artifact is not None:
+            files[name] = selected.verified(artifact)
+    clock = part.file("log")
+    if clock is not None:
+        try:
+            files["clock_file"] = selected.verified(clock)
+        except StageRunError as exc:
+            # No data lost: an index pick can state that its clock is unavailable.
+            if time:
+                raise
+            unavailable["clock_file"] = str(exc)
+    return SnapshotSource(run_id=selected.run_id, stage=selected.stage,
+                          segment=part.submission, collection=part.collection,
+                          status=selected.status, files=files, unavailable=unavailable)
 
 
 class Snapshots(BaseModel):

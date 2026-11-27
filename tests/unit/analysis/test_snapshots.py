@@ -5,6 +5,39 @@ import pytest
 from myrmidon.analysis.snapshots import closest_to_target, displaced_structures, evenly_spaced
 from myrmidon.engines.structure import gro
 
+
+@pytest.mark.parametrize("change,structure,valid", [
+    (None, None, True), ("md/old.trr", None, False),
+    ("md/old.gro", None, False), (None, "other.gro", False),
+])
+def test_a_recorded_snapshot_source_verifies_its_files(ws_ctx, change, structure, valid):
+    from contextlib import nullcontext
+
+    from tests.conftest import planted_segments
+
+    from myrmidon.analysis.snapshots import recorded_source
+    from myrmidon.core.stage_run import StageRunError
+
+    ids = planted_segments(ws_ctx, "md", [{"trajectory": ("md/old.trr", "old frames"),
+                                          "structure": ("md/old.gro", "old atoms")}])
+    source = recorded_source(ws_ctx.workspace, run=f"md@{ids[0]}")
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    continued = ws_ctx.workspace.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "md", "continue_run": True},
+        knowledge_refs=["stage:md"]))
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(
+        tool="job_status", ok=False, knowledge_refs=[f"collects:{continued}"]))
+    planted_segments(ws_ctx, "md", [{"trajectory": ("md/new.trr", "new frames"),
+                                     "structure": ("md/new.gro", "new atoms")}])
+    if change:
+        ws_ctx.workspace.resolve(change).write_text("changed bytes")
+    with nullcontext() if valid else pytest.raises(StageRunError):
+        source.verify(ws_ctx.workspace)
+        chosen = recorded_source(ws_ctx.workspace, run=source.run_id, structure=structure)
+        assert chosen.files["structure"].path == "md/old.gro"
+        assert chosen.collection == source.collection
+
 # (frames in the trajectory, frames asked, the indices picked)
 SPACED = [(10, 3, [0, 4, 9]), (5, 1, [0]), (2, 5, [0, 1]), (0, 3, [])]
 

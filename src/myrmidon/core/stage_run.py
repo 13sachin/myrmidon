@@ -47,6 +47,7 @@ class Segment:
     submission: str  # the event of the call that submitted it; "" where none names the stage
     outputs: tuple = ()
     inputs: tuple = ()
+    collection: str = ""  # the event that records these output bytes
 
     def file(self, role: str) -> ArtifactRef | None:
         """The file of ``role`` this segment holds, as the ledger recorded it; None when it
@@ -81,6 +82,20 @@ class StageRun:
     def of(cls, ws, stage: str) -> StageRun:
         """The latest collected run of ``stage``; StageRunError when none was collected."""
         return cls.resolve(ws, stage=stage)
+
+    @classmethod
+    def select_segment(cls, ws, stage: str = "", run: str = "", segment: str = "") -> StageRun:
+        """One collected segment, pinned to its collection; names must describe one source."""
+        named = run.rpartition("@")[0]
+        if stage and named and stage != named:
+            raise StageRunError(f"run {run} does not belong to stage {stage}")
+        found = cls.resolve(ws, stage=stage, run=run)
+        selected = next((s for s in found.segments if s.submission == segment), None) \
+            if segment else found.segments[-1]
+        if selected is None or not selected.collection:
+            raise StageRunError(f"no recorded segment {segment!r} in {found.run_id}")
+        event = next(e for e in ws.ledger.events() if e.event_id == selected.collection)
+        return replace(found, segments=(selected,), status="collected" if event.ok else "failed")
 
     @classmethod
     def resolve(cls, ws, stage: str = "", run: str = "") -> StageRun:
@@ -137,7 +152,8 @@ class StageRun:
                 root = next(iter(chain))
                 found.append(cls(
                     stage=name, root=Path(ws.root),
-                    segments=tuple(Segment(sub.event_id, tuple(ev.outputs), tuple(sub.inputs))
+                    segments=tuple(Segment(sub.event_id, tuple(ev.outputs), tuple(sub.inputs),
+                                           ev.event_id)
                                    for sub, ev in (segments if include_failed else kept)),
                     run_id=f"{name}@{root}", status=status, root_submission=root))
         return sorted(found, key=lambda r: order.get(r.root_submission, -1))

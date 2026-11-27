@@ -5,6 +5,25 @@ import myrmidon.engines.registry  # noqa: F401 — the engines declare a run's r
 from myrmidon.core.stage_run import Segment, StageRun, StageRunError
 
 
+@pytest.mark.parametrize("stage,run,segment,expected", [
+    ("md", "", "", 2), ("", "md@{0}", "{0}", 0),
+    ("md", "{0}", "{1}", 1), ("other", "md@{0}", "", None),
+    ("md", "{0}", "{2}", None),
+])
+def test_a_snapshot_source_selects_one_recorded_segment(ws_ctx, stage, run, segment, expected):
+    from contextlib import nullcontext
+
+    ids = planted_segments(ws_ctx, "md", [_segment(0), _segment(1)])
+    ids += planted_segments(ws_ctx, "md", [_segment(2)])
+    with pytest.raises(StageRunError) if expected is None else nullcontext():
+        selected = StageRun.select_segment(ws_ctx.workspace, stage=stage,
+                                          run=run.format(*ids), segment=segment.format(*ids))
+        assert selected.segments[0].submission == ids[expected]
+        event = next(e for e in ws_ctx.workspace.ledger.events()
+                     if e.event_id == selected.segments[0].collection)
+        assert f"collects:{ids[expected]}" in event.knowledge_refs
+
+
 def _segment(n: int) -> dict:
     return {"trajectory": (f"md/{n}/md.xtc", f"frames {n}"), "log": (f"md/{n}/md.log", f"log {n}")}
 
