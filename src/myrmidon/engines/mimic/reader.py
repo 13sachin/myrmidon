@@ -27,6 +27,7 @@ from pathlib import Path
 from myrmidon.core.validation import Finding
 from myrmidon.engines.process import Completed
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import EnergySeries
 
 #: atomic unit of time in ps (CODATA 2018)
 AU_TIME_PS = 2.4188843265857e-5
@@ -205,20 +206,20 @@ def join_trajectories(ctx, paths: list[Path], out: Path, continuous: bool = True
     return Completed(argv, 0)
 
 
-def energy_series(ctx, edr: Path, terms: list[str], where: Path) -> tuple[Path, Completed]:
+def energy_series(ctx, edr: Path, terms: list[str], where: Path) -> EnergySeries:
     """The MM half's terms of a coupled run's energy file, as the GROMACS half writes them,
     each row at its stamp (its step) times the ions' time step the log beside it states;
-    (the .xvg, the process). The .xvg exists only when both were read."""
-    from myrmidon.engines.gromacs.common import extract_energy_series
+    none when either cannot be read."""
+    from myrmidon.engines.gromacs.common import extract_energy_series, read_energy_series
 
     xvg, proc = extract_energy_series(ctx, edr, terms, where)
     if proc.returncode != 0 or not xvg.is_file():
-        return xvg, proc
+        return read_energy_series(xvg, proc, terms)
     ticks = clock(_log_beside(edr))
     if ticks.value is None:
         xvg.unlink()
-        return xvg, Completed(list(proc.args), 1, proc.stdout, "; ".join(
-            f"{u.first_row}: {u.reason}" for u in ticks.unread))
+        return read_energy_series(xvg, Completed(list(proc.args), 1, proc.stdout, "; ".join(
+            f"{u.first_row}: {u.reason}" for u in ticks.unread)), terms)
     lines = []
     for line in xvg.read_text().splitlines():
         cols = line.split()
@@ -226,7 +227,7 @@ def energy_series(ctx, edr: Path, terms: list[str], where: Path) -> tuple[Path, 
             line = "  ".join([f"{float(cols[0]) * ticks.value.step_ps:.9f}", *cols[1:]])
         lines.append(line)
     xvg.write_text("\n".join(lines) + "\n")
-    return xvg, proc
+    return read_energy_series(xvg, proc, terms)
 
 
 def energy_terms(ctx, edr: Path) -> Reading[list[str]]:

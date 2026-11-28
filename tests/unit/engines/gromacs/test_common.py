@@ -1,5 +1,5 @@
-"""extract_energy_series: an energy file's terms as gmx energy writes them, or as a simulated
-run states them beside its file."""
+"""The GROMACS helpers: an energy file's terms as gmx energy writes and lists them, or as a
+simulated run states them beside its file; a structure's atoms with the run input's bonds."""
 
 from pathlib import Path
 
@@ -94,3 +94,63 @@ def test_an_energy_files_terms_are_its_menu_as_gmx_energy_lists_it(ws_ctx, engin
     terms = energy_terms(replace(ws_ctx, process=engine), ws_ctx.workspace.root / "md.edr")
     assert ({"Density", "Volume", "T-Water_and_ions"} <= set(terms.value), terms.unread) == (
         True, [])
+
+
+def _read(xvg: Path):
+    """The series gmx energy's .xvg holds, as the adapter reads them."""
+    from myrmidon.engines.gromacs.common import read_energy_series
+    from myrmidon.engines.process import Completed
+
+    return read_energy_series(xvg, Completed(["energy"], 0), [])
+
+
+def test_an_energy_series_mean_and_spread_are_those_gromacs_reports_for_the_file():
+    """gmx energy's own summary of this file: average -61552.2, RMSD 715.861 over 1002
+    frames spanning 1001 ps. Its RMSD is the population deviation; sd is the sample one."""
+    from myrmidon.analysis.series import summarize_series
+
+    (series,) = _read(GMX / "energy_potential.xvg").series.values()
+    stated, _ = summarize_series(series, ["mean", "sd"])
+    assert (round(stated["mean"], 1), round(stated["sd"] * (1001 / 1002) ** 0.5, 3)) == (
+        -61552.2, 715.861)
+
+
+def test_an_energy_term_is_read_as_a_series():
+    (name, series), = _read(GMX / "energy_potential.xvg").series.items()
+    assert (name, len(series.values), series.time_ps[-1] - series.time_ps[0]) == (
+        "Potential", 1002, 1001.0)
+
+
+# (an .xvg's value axis line, the unit it states)
+XVG_UNITS = [('@    yaxis  label "(kJ/mol)"', "kJ/mol"),
+             ('@    yaxis  label "Density (kg/m^3)"', "kg/m^3"),
+             ('@    yaxis  label "Energy"', ""), ("# no axis", "")]
+
+
+@pytest.mark.parametrize("line,unit", XVG_UNITS)
+def test_parse_xvg_unit_reads_yaxis_label(line, unit):
+    from myrmidon.engines.gromacs.common import parse_xvg_unit
+
+    assert parse_xvg_unit(line + "\n0.0 1.0\n") == unit
+
+
+def test_the_unit_gromacs_wrote_on_the_axis_is_read():
+    assert _read(GMX / "energy_total.xvg").unit == "kJ/mol"
+
+
+# (the legends an energy file states, the menu labels asked, the names its series are kept
+# under): a script asks for a term by the label the menu lists
+LEGENDS = [
+    (["Proper Dih.", "LJ (SR)", "Temperature"], ["Proper-Dih.", "LJ-(SR)", "Temperature"],
+     ["Proper-Dih.", "LJ-(SR)", "Temperature"]),
+    (["Bond", "Angle"], ["Bond", "Angle"], ["Bond", "Angle"]),
+    (["a", "b"], ["first", "second"], ["first", "second"]),
+    (["a"], ["first", "second"], ["a"]),
+]
+
+
+@pytest.mark.parametrize(("legends", "asked", "kept"), LEGENDS)
+def test_energy_series_are_kept_under_the_labels_asked(legends, asked, kept):
+    from myrmidon.engines.gromacs.common import _as_asked
+
+    assert list(_as_asked({n: n for n in legends}, asked)) == kept

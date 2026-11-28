@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from myrmidon.analysis.energy import parse_xvg
+from myrmidon.analysis.energy import write_series_table
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability
 from myrmidon.core.lineage import JOINS, STAGE
@@ -226,30 +226,34 @@ def continued(series: list[np.ndarray], sources: list[ArtifactRef]) -> Continuat
 
 def _energy(ctx: ToolContext, run: StageRun, out: Joined, terms: list[str]) -> Joined:
     """Each segment's energy file read into the series of ``terms`` by the engine that
-    wrote it, and the series joined in one file."""
+    wrote it, and the series joined in one table."""
     reader, why = engine_reading(ctx, run.stage, Path(out.parts[-1].path), "energy_series")
     if reader is None:
         out.error = why
         return out
     ws = ctx.workspace
-    series, legends = [], None
+    series, names, units = [], None, set()
     with tempfile.TemporaryDirectory(dir=ws.stage("analysis")) as scratch:
         for n, part in enumerate(out.parts):
             where = Path(scratch) / str(n)
             where.mkdir()
-            xvg, proc = reader.energy_series(ctx, ws.resolve(part.path), terms, where)
-            if proc.returncode != 0 or not xvg.is_file():
-                out.command = list(proc.args)
+            held = reader.energy_series(ctx, ws.resolve(part.path), terms, where)
+            if held.path is None:
+                out.command = list(held.proc.args)
                 out.error = (f"{part.path}: its energy terms could not be read "
-                             f"(exit {proc.returncode})")
-                out.log_tail = tail((proc.stderr or "") + (proc.stdout or ""))
+                             f"(exit {held.proc.returncode})")
+                out.log_tail = tail((held.proc.stderr or "") + (held.proc.stdout or ""))
                 return out
-            data, named = parse_xvg(xvg.read_text())
-            if legends is not None and named != legends:
-                out.error = (f"{part.path} holds the terms {named}, the segment before it "
-                             f"{legends}: they are no one series")
+            if names is not None and list(held.series) != names:
+                out.error = (f"{part.path} holds the terms {list(held.series)}, the segment "
+                             f"before it {names}: they are no one series")
                 return out
-            series, legends = [*series, data], named
+            names = list(held.series)
+            units.add(held.unit)
+            first = next(iter(held.series.values()), None)
+            series.append(np.column_stack([first.time_ps, *(s.values for s in
+                                                            held.series.values())])
+                          if first is not None and first.values else np.empty((0, 2)))
     held = [d for d in series if d.size]
     starts = [float(d[0, 0]) for d in held]
     if any(b <= a for a, b in zip(starts, starts[1:], strict=False)):
@@ -258,10 +262,11 @@ def _energy(ctx: ToolContext, run: StageRun, out: Joined, terms: list[str]) -> J
                      "a script reads each segment's series (s.energy is refused the same way)")
         return out
     data = merged_series(series)
-    lines = [*(f'@ s{i} legend "{name}"' for i, name in enumerate(legends or terms)),
-             *("  ".join(f"{v:.6f}" for v in row) for row in data)]
-    path = fresh_path(ws.stage("analysis") / f"{run.stage}_energy.xvg")
-    path.write_text("\n".join(lines) + "\n")
+    path = fresh_path(ws.stage("analysis") / f"{run.stage}_energy.json")
+    write_series_table(path, [float(t) for t in data[:, 0]] if data.size else [],
+                       {name: [float(v) for v in data[:, i]] if data.size else []
+                        for i, name in enumerate(names or [], start=1)},
+                       units.pop() if len(units) == 1 else "")
     return _written(ctx, out, path, "data")
 
 

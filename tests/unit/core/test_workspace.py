@@ -61,7 +61,7 @@ def test_a_path_resolves_in_the_study_its_project_and_the_projects_studies(tmp_p
 
 # (a path in the study, its kind): what the harness alone writes, what it derives, the rest
 KINDS = [("myrmidon.ledger.jsonl", "record"), ("mandate.yaml", "record"),
-         ("inbox.jsonl", "record"),
+         ("inbox.jsonl", "record"), ("journal.jsonl", "record"),
          (".myrmidon/jobs.sqlite", "record"), ("STATUS.md", "view"),
          ("observations/observation-1.json", "view"), ("01_run/STATUS.md", "data"),
          ("workspace/notes.txt", "data"), ("../elsewhere.txt", "data")]

@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.analysis.energy import energy_menu
 from myrmidon.engines.gromacs.adapter import ADAPTER, OBSERVABLE_READERS
+from myrmidon.engines.gromacs.common import energy_menu
 
 #: the term menu gmx energy printed for an NPT run's energy file (gromacs/README.md)
 NPT_MENU = (Path(__file__).parents[3] / "fixtures" / "gromacs" / "energy_npt_menu.err").read_text()

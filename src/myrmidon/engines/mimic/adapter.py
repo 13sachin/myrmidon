@@ -234,6 +234,7 @@ ADAPTER = EngineAdapter(
     render=lambda values, _origin, header: cpmd_input.render_cpmd_from_values(values, header),
     read_values=lambda path: cpmd_input.cpmd_values(path.read_text()),
     key_form=cpmd_deck.key_form,
+    key_section=cpmd_deck.key_section,
     stage_text=_stage_text,
     log_names=("cpmd.out",),
     log_companions=("DIPOLE",),

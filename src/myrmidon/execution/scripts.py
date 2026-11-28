@@ -271,7 +271,7 @@ def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollectio
     call; the measurements it made and its figures' evidence, held to what it was handed
     (``context``); the files it says it opened."""
     import myrmidon_study as study_sdk
-    from myrmidon.analysis.study import opened
+    from myrmidon.execution.study_context import opened
 
     if (cwd / study_sdk.RESULTS).is_file():
         declared = dict(out.results)

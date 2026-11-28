@@ -38,7 +38,7 @@ def register_all() -> None:
     from myrmidon.execution import tools_ligand
     from myrmidon.orchestration import tools_mandate
     from myrmidon.analysis import tools_measure
-    from myrmidon.analysis import tools_qm_region
+    from myrmidon.execution import tools_qm_region
     from myrmidon.orchestration import tools_report
     from myrmidon.execution import tools_scripts
     from myrmidon.analysis import tools_snapshot

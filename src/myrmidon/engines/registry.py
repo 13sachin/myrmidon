@@ -22,6 +22,7 @@ from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.partner import PartnerEngine
+from myrmidon.engines.process import Completed
 from myrmidon.engines.qm import QMMethod, QMPartitioner
 from myrmidon.engines.reading import Reading
 
@@ -242,6 +243,21 @@ def renumbered_message(topology: str, raw: list[str]) -> str:
             "manifest resolves to the same atoms on every engine, or the atoms by id")
 
 
+@dataclass
+class EnergySeries:
+    """Terms of an energy file over the run, as the engine read them: each series by the
+    label it was asked by (``series``, empty when none could be read), the unit its value
+    axis states ("" when none, or the terms differ in unit), the terms the file offers when
+    it holds none of those asked (``available_terms``), the file the engine wrote them into
+    (None when it wrote none) and the process that wrote it."""
+
+    series: dict[str, Series]
+    proc: Completed
+    unit: str = ""
+    available_terms: list[str] = field(default_factory=list)
+    path: Path | None = None
+
+
 @dataclass(frozen=True)
 class SpliceResult:
     """A caller's engine keys set in a supplied deck as byte splices, and what the engine's
@@ -297,6 +313,9 @@ class EngineAdapter:
     read_values: Callable[[Path], dict[str, str]] | None = None
     #: a key as written -> the key as the engine reads it
     key_form: Callable[[str], str] | None = None
+    #: a key its read_values gives -> the section of its input the key is in ("" for a key
+    #: of a flat input); None: every key of its input is flat
+    key_section: Callable[[str], str] | None = None
     #: a stage's values -> its file, where the engine adds to them what the system holds
     stage_text: Callable[[StageRender], StageText] | None = None
     #: an engine key as a caller spells it -> whether this engine reads it
@@ -374,9 +393,9 @@ class EngineAdapter:
     #: a file's suffix -> the format MDAnalysis reads such a file of this engine's in as a
     #: topology, where MDAnalysis takes the suffix for another format
     topology_formats: Mapping[str, str] = field(default_factory=dict)
-    #: (ctx, an energy file, its terms by label, the directory to write in) -> (the series
-    #: file, the finished process that wrote it)
-    energy_series: Callable[..., tuple] | None = None
+    #: (ctx, an energy file, its terms by label, the directory to write in) -> those terms'
+    #: series, read from the file the engine wrote them into
+    energy_series: Callable[..., EnergySeries] | None = None
     #: (ctx, an energy file) -> the labels of the terms it holds, in the engine's order, with
     #: what could not be read
     energy_terms: Callable[..., Reading[list[str]]] | None = None

@@ -15,7 +15,6 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.analysis.observables import property_named, schema_words
-from myrmidon.analysis.qm_region import open_chemistry
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import SelectionDefinition, selection_key
@@ -24,8 +23,8 @@ from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.jobs import spent_under_mandates
+from myrmidon.execution.qm_region import open_chemistry, region_charges
 from myrmidon.knowledge.methods import knowledge_resolver
-from myrmidon.orchestration.qm_chemistry import region_charges
 
 #: what the turn does after a ready mandate, in every client
 APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the estimated "

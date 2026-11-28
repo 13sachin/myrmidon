@@ -317,9 +317,9 @@ def pricer(ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
     """Each QM stage's region before it is prepared, and the paces measured here: the chosen
     functional and cutoff; its potentials' valences less its charge; its atoms' extent in the
     system's structure plus twice its padding, as prepqm sizes a cell."""
-    from myrmidon.analysis.qm_region import atoms_extent_bohr
     from myrmidon.engines.mimic.pseudopotentials import qm_values, regions, resolve_species
     from myrmidon.execution.pace import read_paces, study_paces
+    from myrmidon.execution.qm_region import atoms_extent_bohr
 
     qm = qm_values(mandate)
     study = ctx is not None and ctx.workspace is not None and bool(qm)

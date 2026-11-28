@@ -3,8 +3,9 @@
 The brief is what is said unasked: the engine's log in typed facts (how far it got, the
 parameters it ran with, the warnings it wrote, and which warning streams it could not read),
 which run it is, what it covers against what was asked, what its system is and how it was
-made, the settings that differ from the stage it continues, the measurements made of it, and
-the streams it left with the call that reads each. It reads the run's records and its logs
+made (``run_provenance``: read from the run's own inputs and the calls that made them), the
+settings that differ from the stage it continues, the measurements made of it, and the
+streams it left with the call that reads each. It reads the run's records and its logs
 only: no trajectory is read for it. The full view adds every file with each trajectory's
 frames and span, every energy term, the whole system view and every setting. Each call
 writes what it read beside the stage as ``<stage>.inspect.json`` (a brief call's holds every
@@ -17,13 +18,15 @@ import json
 import math
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from myrmidon.analysis.segments import engine_reading
 from myrmidon.analysis.snapshots import trajectory_span
-from myrmidon.analysis.system_view import run_input_record, system_view
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability
-from myrmidon.core.lineage import COLLECTS, named_stage
+from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability, study_decisions
+from myrmidon.core.lineage import COLLECTS, lineage, named_stage
 from myrmidon.core.mandate import read_mandate
+from myrmidon.core.manifest import read_manifest
 from myrmidon.core.observable import MeasurementContext, measurement_records
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -31,7 +34,7 @@ from myrmidon.core.tool import REGISTRY, ToolContext, books
 from myrmidon.core.validation import Finding
 from myrmidon.engines.facts import is_run_log
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.registry import adapter_of_file, adapters
+from myrmidon.engines.registry import adapter_of_file, adapter_with, adapters
 from myrmidon.errors import UnknownToolError
 
 #: at most this many files of a stage's directory are listed when its run left no record
@@ -43,6 +46,173 @@ BRIEF_MAX_CHARS = 3500
 ENVELOPE_CHARS = 1300
 #: why a warning stream the engine reads is not counted: the run left no such file
 WARNING_STREAM_ABSENT = "WARNING_STREAM_ABSENT"
+
+#: why a value of a run's view is missing: the run's own records do not hold it
+NOT_RECORDED = "NOT_RECORDED_FOR_RUN"
+
+
+class RunProvenance(BaseModel):
+    """One run's system: what it was meant to be, how it was made, what was simulated, the
+    settings it ran with, and how much of each the run's records hold."""
+
+    run_id: str
+    stage: str
+    manifest_digest: str = ""
+    topology_ref: ArtifactRef | None = None
+    structure_ref: ArtifactRef | None = None
+    #: each state a preparation call settled: the choice, who settled it and how, and
+    #: what the call found to differ between the sources of that state
+    intended_states: list[dict] = Field(default_factory=list)
+    #: the calls that made the run's inputs, oldest first: what each read and wrote, the
+    #: checks it reported and the domains it reported as not checked
+    preparation: list[dict] = Field(default_factory=list)
+    #: what was simulated, as the run's manifest and run-input record state it
+    simulated: dict[str, object] = Field(default_factory=dict)
+    #: engine key -> requested (the mandate revision the run was submitted under),
+    #: rendered (the run's own input file), observed (the run input's record)
+    settings: dict[str, dict] = Field(default_factory=dict)
+    availability: dict[str, EvidenceAvailability] = Field(default_factory=dict)
+
+
+def _missing(what: str) -> EvidenceAvailability:
+    return EvidenceAvailability(state="unavailable", reason_code=NOT_RECORDED,
+                                reason=f"the run's own records hold no {what}")
+
+
+def _available(*sources: ArtifactRef | None) -> EvidenceAvailability:
+    return EvidenceAvailability(state="available", sources=[s for s in sources if s])
+
+
+def run_input_record(ws, run_input: ArtifactRef | None) -> dict:
+    """What the compile of a run input wrote beside it (``<run input>.myrmidon.json``);
+    empty when it wrote nothing readable."""
+    if run_input is None:
+        return {}
+    try:
+        held = json.loads((Path(ws.root) / (run_input.path + ".myrmidon.json")).read_text())
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def run_manifest(ws, run: StageRun) -> str:
+    """The digest of the manifest ``run``'s run input was compiled against, as the run
+    input's record states it; "" when it states none."""
+    return str(run_input_record(ws, run.segments[0].file("run_input")).get("manifest") or "")
+
+
+def run_provenance(ws, run: StageRun) -> RunProvenance:
+    """What ``run`` (StageRun.resolve) simulated and how its system was prepared, read from
+    its first segment's inputs and the ledger events that wrote them: nothing is read from
+    the study as it stands now (the current mandate, the current system files) or from the
+    network; a value the run's own records do not hold is stated unavailable
+    (``NOT_RECORDED_FOR_RUN``), never filled in."""
+    first = run.segments[0]
+    run_input, topology, structure = (first.file(r) for r in ("run_input", "topology",
+                                                                "structure"))
+    view = RunProvenance(run_id=run.run_id, stage=run.stage, topology_ref=topology,
+                      structure_ref=structure)
+    record = run_input_record(ws, run_input)
+    view.manifest_digest = str(record.get("manifest") or "")
+    view.preparation, view.intended_states = _prepared(ws, first.inputs)
+    view.availability["preparation"] = (_available(*first.inputs) if view.preparation
+                                        else _missing("call that made its inputs"))
+    view.availability["intended_states"] = (
+        _available(*first.inputs) if view.intended_states else _missing("settled state"))
+    manifest = (read_manifest(Path(ws.root) / "system" / f"{view.manifest_digest}.system.json")
+                if view.manifest_digest else None)
+    if manifest is not None:
+        view.simulated = {
+            "components": [{"id": c.id, "molecule": c.molecule, "kind": c.kind,
+                            "copies": c.copies, "atoms_per_copy": c.atoms_per_copy,
+                            "charge": c.charge} for c in manifest.components],
+            "n_atoms": manifest.n_atoms,
+            "net_charge": (round(sum(c.charge * c.copies for c in manifest.components), 4)
+                           if all(c.charge is not None for c in manifest.components)
+                           else None),
+            "box": manifest.box.model_dump() if manifest.box is not None else None}
+    for key in ("restraints", "restrained_atoms"):
+        if key in record:
+            view.simulated[key] = record[key]
+    engine = adapter_with("forcefield")
+    if topology is not None and engine is not None and (Path(ws.root) / topology.path).is_file():
+        fact = engine.forcefield(Path(ws.root) / topology.path)
+        if fact is not None:
+            view.simulated["forcefield"] = fact.value
+    view.availability["simulated"] = (_available(run_input) if manifest is not None
+                                      else _missing("manifest"))
+    view.settings, view.availability["settings"] = _settings(ws, run, first, record)
+    return view
+
+
+def _prepared(ws, inputs) -> tuple[list[dict], list[dict]]:
+    """The calls bound to no stage that wrote ``inputs`` or what those read, in ledger
+    order, and the modeling decisions they recorded."""
+    lin = lineage(ws)
+    seen: dict[str, object] = {}
+    todo = [a.sha256 for a in inputs]
+    looked: set[str] = set()
+    while todo:
+        sha = todo.pop()
+        if sha in looked:
+            continue
+        looked.add(sha)
+        for ev in lin.writers.get(sha, ()):
+            if ev.event_id not in seen:
+                seen[ev.event_id] = ev
+                todo += [a.sha256 for a in ev.inputs]
+    order = {ev.event_id: n for n, ev in enumerate(ws.ledger.events())}
+    calls = sorted((ev for ev in seen.values() if named_stage(ev) is None),
+                   key=lambda ev: order.get(ev.event_id, -1))
+    preparation, states = [], []
+    for ev in calls:
+        ids = [f.id for f in ev.findings]
+        preparation.append({
+            "event_id": ev.event_id, "tool": ev.tool,
+            "inputs": [a.path for a in ev.inputs], "outputs": [a.path for a in ev.outputs],
+            "checks": [i for i in ids if not i.endswith("_NOT_CHECKED")],
+            "unchecked_domains": [i for i in ids if i.endswith("_NOT_CHECKED")]})
+        for _, decided in study_decisions([ev], category="modeling"):
+            states.append({
+                "event_id": ev.event_id, "subject": decided.subject, "chosen": decided.choice,
+                "by": decided.by, "said": decided.said,
+                "disagreements": [i for i in ids if "DIFFERS" in i]})
+    return preparation, states
+
+
+def _settings(ws, run: StageRun, first, record: dict
+              ) -> tuple[dict[str, dict], EvidenceAvailability]:
+    """Each engine key of the run: rendered from the input file its first segment was
+    submitted on, observed from its run input's record, requested from the mandate when the
+    revision the run was submitted under is the one on disk."""
+    rendered: dict[str, str] = {}
+    sections: dict[str, str] = {}
+    sources = []
+    for ref in first.inputs:
+        path = Path(ws.root) / ref.path
+        engine = next((a for a in adapters() if a.read_values is not None
+                       and path.suffix in {sfx for _, sfx in a.renders.values()}), None)
+        if engine is not None and path.is_file():
+            values = engine.read_values(path)
+            rendered.update(values)
+            sections |= {k: engine.key_section(k) if engine.key_section else "" for k in values}
+            sources.append(ref)
+    observed = {k: str(v) for k, v in (record.get("run_input") or {}).items()
+                if isinstance(v, str | int | float)}
+    submission = next((ev for ev in ws.ledger.events()
+                       if ev.event_id == first.submission), None)
+    mandate = read_mandate(ws)
+    requested: dict[str, str] = {}
+    if (mandate is not None and submission is not None and submission.mandate
+            and submission.mandate == mandate.digest and (st := mandate.method.stage(run.stage))):
+        requested = {k: str(v) for k, v in st.model_dump(exclude_none=True).items()
+                     if isinstance(v, str | int | float) and k != "name"}
+    keys = dict.fromkeys([*rendered, *observed, *requested])
+    out = {key: {"requested": requested.get(key), "rendered": rendered.get(key),
+                 "observed": observed.get(key), "section": sections.get(key, ""),
+                 "source": [s.path for s in sources] if key in rendered else []}
+           for key in keys}
+    return out, (_available(*sources) if sources else _missing("rendered engine input"))
 
 
 def inspect_run(ctx: ToolContext, stage: str = "", run: str = "", log: str = "",
@@ -172,7 +342,7 @@ def _bound(ctx: ToolContext, run: StageRun, obs: Observation, full: bool) -> Non
         # a continuation's log may count its time afresh: the end is stated of one segment
         observed_end_ps=facts.get("md_time_ps") if one and full else None,
     ).model_dump(mode="json", exclude_none=True)
-    view = system_view(ws, run)
+    view = run_provenance(ws, run)
     unchecked = sorted({d for p in view.preparation for d in p["unchecked_domains"]})
     states = [{k: s[k] for k in ("choice_id", "chosen", "by")} for s in view.intended_states]
     brief = {**({"states": states} if states else {}),
@@ -201,34 +371,34 @@ def _delta(ws, run: StageRun, view) -> dict[str, list]:
     if before is None:
         return {}
     try:
-        previous = system_view(ws, StageRun.of(ws, before.name))
+        previous = run_provenance(ws, StageRun.of(ws, before.name))
     except StageRunError:
         return {}
+    sections = {k: v.get("section", "") for held in (previous, view)
+                for k, v in held.settings.items()}
     return settings_changed(
         {k: v["rendered"] for k, v in previous.settings.items() if v["rendered"] is not None},
-        {k: v["rendered"] for k, v in view.settings.items() if v["rendered"] is not None})
+        {k: v["rendered"] for k, v in view.settings.items() if v["rendered"] is not None},
+        sections)
 
 
-def _section(key: str) -> str:
-    """The section of the input a key is in: ``&CPMD`` for ``&CPMD/MAXSTEP``, "" for a key
-    of a flat input (an mdp's)."""
-    return key.split("/", 1)[0] if key.startswith("&") and "/" in key else ""
-
-
-def _is_setting(key: str) -> bool:
+def _is_setting(key: str, section: str) -> bool:
     """Whether a rendered key names a setting: a keyword, not a row of data read as one
     (a line of coordinates, a directory)."""
-    name = key.split("/", 1)[1] if _section(key) else key
+    name = key[len(section) + 1:] if section else key
     return any(c.isalpha() for c in name) and not name.startswith("/")
 
 
-def settings_changed(before: dict[str, str], after: dict[str, str]) -> dict[str, list]:
+def settings_changed(before: dict[str, str], after: dict[str, str],
+                     sections: dict[str, str]) -> dict[str, list]:
     """Each setting the later stage renders otherwise than the one it continues, as [that
     stage's, this one's], None where one renders it not at all (the engine's default then
     applies, or, for a keyword, its absence is the setting), over the input sections both
-    render: another engine's input is not compared key by key."""
-    shared = {_section(k) for k in before} & {_section(k) for k in after}
-    keys = sorted(k for k in {*before, *after} if _section(k) in shared and _is_setting(k))
+    render (``sections``: each key's, as its engine's ``key_section`` names it, "" for a key
+    of a flat input): another engine's input is not compared key by key."""
+    shared = {sections.get(k, "") for k in before} & {sections.get(k, "") for k in after}
+    keys = sorted(k for k in {*before, *after}
+                  if sections.get(k, "") in shared and _is_setting(k, sections.get(k, "")))
     return {k: [before.get(k), after.get(k)] for k in keys if before.get(k) != after.get(k)}
 
 

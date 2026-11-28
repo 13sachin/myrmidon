@@ -7,7 +7,6 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.qm_region import preparation_request
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract, includes_of
 from myrmidon.core.evidence import StagePreparation
@@ -27,6 +26,7 @@ from myrmidon.engines.registry import (
     qm_partitioner,
     rendered_files,
 )
+from myrmidon.execution.qm_region import preparation_request
 from myrmidon.execution.seed import place_companions, prepare_compiled, seed_deck_findings
 from myrmidon.knowledge.methods import TemplateStore, templates_for
 

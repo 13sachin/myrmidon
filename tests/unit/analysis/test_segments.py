@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from tests.conftest import planted_segments
 
-from myrmidon.analysis.energy import parse_xvg
+from myrmidon.analysis.energy import read_series_table
 from myrmidon.analysis.segments import joined, merged_series
 from myrmidon.core.stage_run import StageRun
 
@@ -136,9 +136,9 @@ def test_two_segments_energy_files_are_joined_as_one_series(ws_ctx):
     run = _run(ws_ctx, [_energy(ws_ctx, "md/0/md.edr", [0.0, 1.0, 2.0], 300.0, "first"),
                         _energy(ws_ctx, "md/1/md.edr", [1.0, 2.0, 3.0], 310.0, "second")])
     found = joined(ws_ctx, run, "energy", ("Temperature",))
-    data, legends = parse_xvg((ws_ctx.workspace.root / found.path).read_text())
-    assert (legends, data.tolist()) == (["Temperature"], [[0.0, 300.0], [1.0, 310.0],
-                                                           [2.0, 310.0], [3.0, 310.0]])
+    series, _ = read_series_table(ws_ctx.workspace.root / found.path)
+    assert {n: list(zip(s.time_ps, s.values, strict=True)) for n, s in series.items()} == {
+        "Temperature": [(0.0, 300.0), (1.0, 310.0), (2.0, 310.0), (3.0, 310.0)]}
 
 
 @pytest.fixture

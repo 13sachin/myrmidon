@@ -5,11 +5,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import numpy as np
+
 from myrmidon.core.artifacts import fresh_path
+from myrmidon.core.observable import Series
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines import process
 from myrmidon.engines.process import Completed
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import EnergySeries
 from myrmidon.engines.structure import gro
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail  # noqa: F401  (engines import it from here)
@@ -89,9 +93,9 @@ def extract_energy_series(ctx: ToolContext, edr: Path, terms: list[str], stage: 
     ledger recorded; (the .xvg, the process). The file exists only when the process
     succeeded."""
     xvg = fresh_path(stage / f"{edr.stem}_energy.xvg")
-    from myrmidon.engines.gromacs.simulated import energy_series
+    from myrmidon.engines.gromacs.simulated import energy_series as simulated_series
 
-    simulated = energy_series(edr, terms)
+    simulated = simulated_series(edr, terms)
     if simulated is not None:  # a simulated run's: its series are in its sidecar
         xvg.write_text(simulated)
         return xvg, Completed(["energy", "-f", str(edr)], 0, "", "")
@@ -100,10 +104,85 @@ def extract_energy_series(ctx: ToolContext, edr: Path, terms: list[str], stage: 
     return xvg, proc
 
 
+def energy_series(ctx: ToolContext, edr: Path, terms: list[str], stage: Path) -> EnergySeries:
+    """The named terms of an energy file as series, through ``gmx energy``'s .xvg."""
+    return read_energy_series(*extract_energy_series(ctx, edr, terms, stage), terms)
+
+
+def read_energy_series(xvg: Path, proc: Completed, terms: list[str]) -> EnergySeries:
+    """The series of the .xvg ``gmx energy`` wrote for ``terms`` (``proc``), each by the
+    label it was asked by; where it wrote none, the terms its menu offers when it selected
+    none of those asked. An in-house reader: the Grace .xvg is GROMACS's own text format,
+    which no library here reads with its legends."""
+    if proc.returncode != 0 or not xvg.is_file():
+        said = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        menu = energy_menu(said)
+        absent = bool(menu) and "No energy terms selected" in said
+        return EnergySeries({}, proc, available_terms=menu if absent else [])
+    text = xvg.read_text()
+    data, legends = parse_xvg(text)
+    found: dict[str, Series] = {}
+    if data.ndim == 2 and data.shape[1] >= 2:
+        time_ps = [float(v) for v in data[:, 0]]
+        found = {name: Series(time_ps=time_ps, values=[float(v) for v in data[:, i]])
+                 for i, name in enumerate(legends or terms, start=1) if i < data.shape[1]}
+    return EnergySeries(_as_asked(found, terms), proc, unit=parse_xvg_unit(text), path=xvg)
+
+
+def parse_xvg(text: str) -> tuple[np.ndarray, list[str]]:
+    """(data, legends) of an .xvg; data column 0 is time."""
+    legends: list[str] = []
+    rows: list[list[float]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("@"):
+            m = re.match(r'@\s+s\d+\s+legend\s+"(.+)"', line)
+            if m:
+                legends.append(m.group(1))
+            continue
+        rows.append([float(x) for x in line.split()])
+    return np.array(rows), legends
+
+
+def parse_xvg_unit(text: str) -> str:
+    """The unit an .xvg states on its value axis: ``@ yaxis label "(kJ/mol)"`` is kJ/mol;
+    "" when it states none."""
+    found = re.search(r'^@\s+yaxis\s+label\s+"[^"(]*\(([^)]*)\)"', text, re.MULTILINE)
+    return found.group(1).strip() if found else ""
+
+
+def _as_asked(found: dict, terms: list[str]) -> dict:
+    """The series an .xvg holds, by the names they were asked by: the menu labels
+    (``Proper-Dih.``) where its legends spell them with spaces (``Proper Dih.``), else, the
+    series being written in the order asked, by position; as the file names them where it
+    holds another number of them."""
+    asked = set(terms)
+    named = {(n.replace(" ", "-") if n not in asked and n.replace(" ", "-") in asked else n): v
+             for n, v in found.items()}
+    if set(named) <= asked or len(found) != len(terms):
+        return named
+    return dict(zip(terms, found.values(), strict=True))
+
+
+#: one label of gmx energy's selection menu: "  12  Total-Energy   "
+_MENU_ENTRY = re.compile(r"(\d+)\s+([^\s\d][^\s]*)")
+_MENU_LINE = re.compile(r"^\s*(?:\d+\s+[^\s\d][^\s]*\s*)+$")
+
+
+def energy_menu(text: str) -> list[str]:
+    """The term labels gmx energy printed, in menu order."""
+    labels: list[str] = []
+    for line in text.splitlines():
+        if _MENU_LINE.match(line):
+            labels += [label for _n, label in _MENU_ENTRY.findall(line)]
+    return labels
+
+
 def energy_terms(ctx: ToolContext, edr: Path) -> Reading[list[str]]:
     """The labels of the terms an energy file holds, as ``gmx energy`` lists them when asked
     for none (its menu); a simulated run's from its sidecar."""
-    from myrmidon.analysis.energy import energy_menu
     from myrmidon.engines.synthetic import written
 
     held = written(edr)

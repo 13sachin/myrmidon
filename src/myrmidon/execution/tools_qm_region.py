@@ -1,10 +1,10 @@
 """Bind the public QM-region tool to trusted library resolution and engine partitioning."""
 
-from myrmidon.analysis.qm_region import QMRegionParams, partition_region
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.registry import qm_partitioner
+from myrmidon.execution.qm_region import QMRegionParams, partition_region
 
 
 @tool(

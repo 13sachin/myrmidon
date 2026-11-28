@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -10,8 +11,14 @@ from tests.conftest import (
     wait_for,
 )
 
+import myrmidon.engines.registry  # noqa: F401 — the engines declare a run's roles
 from myrmidon.analysis import inspection
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.evidence import PreparedForm
+from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import REGISTRY
+from myrmidon.core.validation import Finding
 
 GROMACS_PP = "grompp_pp_complex_none.top"
 
@@ -123,4 +130,50 @@ CHANGED = [
 @pytest.mark.parametrize(("before", "after", "changed"), CHANGED)
 def test_the_settings_a_stage_changes_are_those_both_render_or_one_drops(before, after,
                                                                          changed):
-    assert inspection.settings_changed(before, after) == changed
+    from myrmidon.engines.mimic.cpmd_deck import key_section
+
+    sections = {k: key_section(k) for k in {*before, *after}}
+    assert inspection.settings_changed(before, after, sections) == changed
+
+
+def _file(ws, rel: str, text: str, role: str) -> ArtifactRef:
+    path = ws.root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return ArtifactRef.from_path(path, role, root=ws.root)
+
+
+def _prepared(ws, text: str, finding: str) -> ArtifactRef:
+    """A ligand parametrised into ``text`` in its neutral form, reporting ``finding``."""
+    itp = _file(ws, "lig/lig.itp", text, "itp")
+    ws.ledger.append(ProvenanceEvent(
+        tool="ligand_parametrize", outputs=[itp],
+        findings=[Finding(id=finding, message="the graph was not compared")],
+        result=PreparedForm(molecule="LIG", hydrogens=12, net_charge=0, mode="smiles")))
+    return itp
+
+
+def test_run_provenance_binds_to_run_inputs_and_retains_historical_limitations(ws_ctx):
+    """The view of a run reads the calls that made what it ran on, and what they reported
+    then; a ligand parametrised again later is not this run's."""
+    ws = ws_ctx.workspace
+    itp = _prepared(ws, "[ moleculetype ]\nLIG 3\n", "LIGAND_GRAPH_NOT_CHECKED")
+    tpr = _file(ws, "md/md.tpr", "run input", "tpr")
+    (ws.root / "md/md.tpr.myrmidon.json").write_text(json.dumps({"manifest": "f" * 64}))
+    ws.ledger.append(ProvenanceEvent(tool="stage_prepare", inputs=[itp], outputs=[tpr],
+                                     knowledge_refs=["stage:md"]))
+    submission = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "md"}, inputs=[tpr], knowledge_refs=["stage:md"]))
+    ws.ledger.append(ProvenanceEvent(
+        tool="job_status", outputs=[_file(ws, "md/md.xtc", "frames", "trajectory")],
+        knowledge_refs=[f"collects:{submission}"]))
+    _prepared(ws, "[ moleculetype ]\nLIG 3\n; again\n", "LIGAND_IDENTITY_CHECKED")
+
+    view = inspection.run_provenance(ws, StageRun.resolve(ws, stage="md"))
+    assert ([(p["tool"], p["unchecked_domains"]) for p in view.preparation],
+            [(s["subject"], s["chosen"], s["by"]) for s in view.intended_states],
+            view.run_id, view.manifest_digest) == (
+        [("ligand_parametrize", ["LIGAND_GRAPH_NOT_CHECKED"])],
+        [("LIG", "12 hydrogens, net charge 0", "model")], f"md@{submission}", "f" * 64)
+    assert (view.availability["simulated"].state,
+            view.availability["simulated"].reason_code) == ("unavailable", inspection.NOT_RECORDED)

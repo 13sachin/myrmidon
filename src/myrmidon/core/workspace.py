@@ -23,8 +23,9 @@ WORKSPACE_DIRNAME = "workspace"
 MANDATE_FILE = "mandate.yaml"
 INBOX_FILENAME = "inbox.jsonl"
 #: what the harness alone writes in a study: its manifest, ledger, mandate, inbox and state
-#: directory
-STUDY_RECORDS = (META_FILENAME, LEDGER_FILENAME, MANDATE_FILE, INBOX_FILENAME, STATE_DIRNAME)
+#: directory, and the journal an older study kept before its decisions went on the ledger
+STUDY_RECORDS = (META_FILENAME, LEDGER_FILENAME, MANDATE_FILE, INBOX_FILENAME, "journal.jsonl",
+                 STATE_DIRNAME)
 #: what the harness derives from the records and rebuilds at any time: the status page and
 #: the detail files of results
 STUDY_VIEWS = ("STATUS.md", "observations")

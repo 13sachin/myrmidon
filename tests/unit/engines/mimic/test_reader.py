@@ -7,7 +7,6 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 from MDAnalysis.lib.formats.libmdaxdr import TRRFile
 from tests.conftest import _qmmm, coupled_study
@@ -84,9 +83,9 @@ def test_a_coupled_stage_is_read_on_cpmds_clock(ws_ctx, tmp_path, segments, fram
     measured = execute_measurement(ws_ctx, params)
     reader, _ = engine_reading(ws_ctx, "production", Path(run.files("energy")[-1].path),
                                "energy_series")
-    energy = [round(float(np.loadtxt(reader.energy_series(
-        ws_ctx, ws_ctx.workspace.resolve(e.path), ["Potential"], tmp_path)[0],
-        comments=("@", "#"))[-1, 0]) / STEP_PS, 6) for e in run.files("energy")]
+    energy = [round(reader.energy_series(
+        ws_ctx, ws_ctx.workspace.resolve(e.path), ["Potential"], tmp_path
+    ).series["Potential"].time_ps[-1] / STEP_PS, 6) for e in run.files("energy")]
     edr = Path(run.files("energy")[-1].path)
     log = ws_ctx.workspace.resolve(run.files("qm_log")[-1].path)
     assert (times, measured.ok, measured.result.frames,

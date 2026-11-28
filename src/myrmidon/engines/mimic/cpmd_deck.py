@@ -31,6 +31,12 @@ def key_form(key: str) -> str:
     return " ".join(key.upper().split())
 
 
+def key_section(key: str) -> str:
+    """The section a ``&SECTION/KEYWORD`` key of a deck's values is in: ``&CPMD`` for
+    ``&CPMD/MAXSTEP``."""
+    return key.split("/", 1)[0] if key.startswith("&") and "/" in key else ""
+
+
 _SECTION_RE = re.compile(r"^\s*&(\w+)", re.IGNORECASE)
 _END_RE = re.compile(r"^\s*&END", re.IGNORECASE)
 

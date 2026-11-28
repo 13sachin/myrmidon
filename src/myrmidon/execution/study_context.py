@@ -9,7 +9,8 @@ here: the subsystems as MDAnalysis selections of the atom indices the mandate pi
 residues, the study's decisions, each stage's settings with their sources, each
 energy file's terms, and the series only an engine's tool or reader reads (an energy file's
 terms, a coupled log's per-step table). The engines are reached through their adapters, so a
-script runs no engine of its own."""
+script runs no engine of its own. ``script_run`` writes the context only for a Python script
+that imports ``myrmidon_study``."""
 
 from __future__ import annotations
 
@@ -18,8 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from myrmidon.analysis.comparison import compare_measured, compare_runs
-from myrmidon.analysis.energy import parse_xvg_unit, term_series
+from myrmidon.analysis.inspection import run_input_record, run_manifest, run_provenance
 from myrmidon.analysis.measure import AnalysisTopology, analysis_topology
 from myrmidon.analysis.segments import continued, engine_reading, joined
 from myrmidon.analysis.selection import (
@@ -29,7 +29,6 @@ from myrmidon.analysis.selection import (
     mandate_selection,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
-from myrmidon.analysis.system_view import run_input_record, run_manifest, system_view
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files
@@ -132,19 +131,6 @@ def _settings(ctx: ToolContext, stage: str) -> tuple[dict[str, dict], list[Path]
     return out, [p for p in read if p.is_file()]
 
 
-def as_asked(found: dict, terms: list[str]) -> dict:
-    """The series an energy file holds, by the names they were asked by: the engine's menu
-    labels (``Proper-Dih.``) where its file's legends spell them with spaces (``Proper
-    Dih.``), else, the series being written in the order asked, by position; as the file
-    names them where it holds another number of them."""
-    asked = set(terms)
-    named = {(n.replace(" ", "-") if n not in asked and n.replace(" ", "-") in asked else n): v
-             for n, v in found.items()}
-    if set(named) <= asked or len(found) != len(terms):
-        return named
-    return dict(zip(terms, found.values(), strict=True))
-
-
 def _segment_topologies(ws, run: StageRun) -> EvidenceAvailability | None:
     """Whether a run's segments ran on one system, by the manifest each segment's run
     input record names: None when they did; partial when a segment's record names none;
@@ -213,13 +199,11 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
     energies = run.files("energy") if terms and engine is not None else []
     for energy in energies:
         out.parent.mkdir(parents=True, exist_ok=True)
-        xvg, _ = engine.energy_series(ctx, ctx.workspace.resolve(energy.path), terms,
-                                      out.parent)
-        if xvg.is_file():
-            text = xvg.read_text()
+        read = engine.energy_series(ctx, ctx.workspace.resolve(energy.path), terms, out.parent)
+        if read.path is not None:
             # the value axis states one unit only where every term asked has it
-            units.add(parse_xvg_unit(text))
-            for name, series in as_asked(term_series(text, terms), terms).items():
+            units.add(read.unit)
+            for name, series in read.series.items():
                 parts.setdefault(name, []).append(
                     (np.column_stack([series.time_ps, series.values]), energy))
     unit = units.pop() if len(units) == 1 else ""
@@ -296,32 +280,16 @@ def _runs(ctx: ToolContext, analysed: dict[str, AnalysisTopology]) -> dict[str, 
             for run in StageRun.all(ws)}
 
 
-def _comparisons(ctx: ToolContext) -> tuple[list[dict], dict[str, dict]]:
-    """The measurements the ledger records (each its event, stage, quantity and context),
-    and the comparison of each two of one quantity and of each two runs of one stage, keyed
-    ``<first>|<second>``."""
-    from itertools import combinations
-
-    ws = ctx.workspace
+def _measurements(ws) -> list[dict]:
+    """The measurements the ledger records: each its event, stage, quantity and context."""
     recorded = [(f"{ev.event_id}:{n}" if len(held) > 1 else ev.event_id, m)
                 for ev in ws.ledger.events() if ev.ok
                 for held in [measurement_records(ev.measured or {})]
                 for n, m in enumerate(held)]
-    measurements = [{"event": e, "stage": m.get("stage", ""),
-                     "measured": m.get("deliverable") or m.get("property", ""),
-                     "context": MeasurementContext.of_measured(m).model_dump(mode="json")}
-                    for e, m in recorded]
-    out: dict[str, dict] = {}
-    for (ea, a), (eb, b) in combinations(recorded, 2):
-        if (a.get("deliverable") or a.get("property")) == (b.get("deliverable")
-                                                         or b.get("property")):
-            out[f"{ea}|{eb}"] = compare_measured(a, b).model_dump(mode="json")
-    runs = StageRun.all(ws)
-    for first, second in combinations(runs, 2):
-        if first.stage == second.stage:
-            out[f"{first.run_id}|{second.run_id}"] = compare_runs(
-                ctx, [first.run_id, second.run_id]).model_dump(mode="json")
-    return measurements, out
+    return [{"event": e, "stage": m.get("stage", ""),
+             "measured": m.get("deliverable") or m.get("property", ""),
+             "context": MeasurementContext.of_measured(m).model_dump(mode="json")}
+            for e, m in recorded]
 
 
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
@@ -381,7 +349,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
         present = left["files"]
         manifest = run_manifest(ws, run)
         entry: dict = {**left, "run_id": run.run_id, "manifest": manifest,
-                       "system": system_view(ws, run).model_dump(mode="json")}
+                       "system": run_provenance(ws, run).model_dump(mode="json")}
         if manifest and manifest != resolved_in and manifest not in run_selections:
             held = _run_selections(ctx, manifest)
             if held is not None:
@@ -418,7 +386,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     seen = {a.path for a in handed}
     handed += [_ref(root, root / p, role) for held in runs.values()
                for role, paths in held["files"].items() for p in paths if p not in seen]
-    context["measurements"], context["comparisons"] = _comparisons(ctx)
+    context["measurements"] = _measurements(ws)
     context["studies"], others = _siblings(ctx, studies or {})
     handed += others
     context["handed"] = {a.path: a.sha256 for a in handed}

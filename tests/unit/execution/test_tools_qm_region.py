@@ -103,7 +103,7 @@ def unresolved(ws_ctx):
     """A public selection resolves to no atoms in an existing system manifest."""
     from tests.conftest import planted_complex
 
-    from myrmidon.analysis.tools_qm_region import QMRegionParams, qm_region
+    from myrmidon.execution.tools_qm_region import QMRegionParams, qm_region
 
     files = planted_complex(ws_ctx)
     params = QMRegionParams(topology=files["topology"], coords=files["structure"],

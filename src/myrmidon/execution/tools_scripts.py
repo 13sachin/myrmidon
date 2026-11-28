@@ -30,7 +30,6 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.study import CONTEXT, write_study_context
 from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation
@@ -53,6 +52,7 @@ from myrmidon.execution.scripts import (
     link_inputs,
     script_observation,
 )
+from myrmidon.execution.study_context import CONTEXT, write_study_context
 from myrmidon_study import CONTEXT_ENV
 
 _INTERPRETERS = {".py": "python", ".sh": "sh", ".bash": "bash"}
