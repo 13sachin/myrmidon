@@ -17,9 +17,8 @@ from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import SelectedLigand, StructurePreparation
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.core.validation import Finding, ModelingChoice
+from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
-from myrmidon.engines.registry import adapter_with
 from myrmidon.engines.structure.prepare import (
     apply_mutations,
     beyond_pdb_format,
@@ -41,7 +40,7 @@ from myrmidon.engines.structure.prepare import (
     write_instances,
 )
 from myrmidon.knowledge.chemistry import water_names
-from myrmidon.knowledge.databases import ccd_facts, compound_record
+from myrmidon.knowledge.databases import ccd_facts
 
 _NO_GEMMI = "reading mmCIF needs gemmi (pip install 'myrmidon[structure]')"
 
@@ -76,11 +75,8 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
             return failed("CCD_COMPONENT_UNAVAILABLE", f"could not read component {code}",
                           "check the component code and dictionary availability")
         stage = ctx.workspace.stage("fetch")
-        layer = adapter_with("state_forms")
         try:
-            lig = write_component(stage, code, entry, (
-                lambda path, facts, ph, record: layer.state_forms(ctx, path, facts, ph, record))
-                if layer else None, compound_record)
+            lig = write_component(stage, code, entry)
         except ValueError as exc:
             return refused([selection_finding("STRUCTURE_EXCEEDS_PDB_FORMAT", str(exc),
                                                "supply a supported structure file", ["component"])])
@@ -96,7 +92,7 @@ def fetch_pdb(ctx: ToolContext, params: FetchPdbParams) -> Observation:
             "ideal coordinates, with bonds and ligand sidecar; the reference form is not "
             "a protonation assignment at the study's pH",
             source=f"ccd:{code}:ideal", artifacts=[artifact],
-            choices_stated=_stated([lig], [artifact]), ligands=[lig],
+            ligands=[lig],
             n_atoms=lig["atoms"], findings=findings,
             result=StructurePreparation(phase="fetched", chains=["A"], n_atoms=lig["atoms"],
                 ligands=[SelectedLigand(label=lig["label"], path=artifact.path,
@@ -339,15 +335,11 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
     # one file per copy, each with its dictionary facts beside it: advisory, so an offline
     # selection still succeeds, and checked against the copy's own heavy atoms
     facts = {name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
-    layer = adapter_with("state_forms")
     ligands = write_instances(stage, instances, deposit.conect, facts, source.name, chain_ids,
-                              (lambda path, entry, ph, record: layer.state_forms(
-                                  ctx, path, entry, ph, record)) if layer else None,
-                              compound_record, deposit_atoms=atoms, kept=kept_residues)
+                              deposit_atoms=atoms, kept=kept_residues)
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
     advisory += _ligand_findings(ligands)
-    stated = _stated(ligands, artifacts[1:])
     if deposit.models > 1:
         advisory.append(Finding(
             id="STRUCTURE_FIRST_MODEL",
@@ -383,7 +375,6 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
         + (f"; built {sum(map(len, built.values()))} missing heavy atoms in "
            f"{', '.join(built)}" if built else ""),
         artifacts=artifacts,
-        choices_stated=stated,
         result=StructurePreparation(
             phase="selected", chains=params.chains, kept=dict(kept),
             n_atoms=len(polymer) + len(hetero) + sum(lig["atoms"] for lig in ligands),
@@ -440,30 +431,9 @@ def _ligand_findings(ligands: list[dict]) -> list[Finding]:
 
 
 def _state_finding(lig: dict) -> Finding:
-    """What a selection read of a ligand copy and the physical states it computed for it,
-    each by its label: facts only. Which state the study takes is settled on the call that
-    parametrises it."""
-    choice = lig["choice"]
-    states = "; ".join(c.label for c in choice["candidates"]) or "none computed"
+    """What a selection read of a ligand copy: facts only. Its protonation, tautomer and
+    charge state is given to the call that parametrises it."""
     pocket = lig["state"].get("pocket_contacts")
     return Finding(
-        id="LIGAND_STATE_FACTS",
-        message=f"{' '.join(choice['facts'])} Possible states computed: {states}.",
-        details={"label": lig["label"], "states": [c.key for c in choice["candidates"]],
-                 "pocket_contacts": (pocket or {}).get("contacts")})
-
-
-def _stated(ligands: list[dict], artifacts: list[ArtifactRef]) -> list[ModelingChoice]:
-    """The choice of state of each ligand copy written, about the file written for it, and
-    the copies' records without it: one candidate where one state is possible. A copy is
-    its residue name, or its deposited label where several copies share the name."""
-    names = [lig["resname"] for lig in ligands]
-    out = []
-    for lig, artifact in zip(ligands, artifacts, strict=True):
-        choice = lig.pop("choice")
-        subject = lig["resname"] if names.count(lig["resname"]) == 1 else lig["label"]
-        out.append(ModelingChoice(
-            id=f"ligand_state:{subject}", kind="ligand_state", subject=subject,
-            about=artifact.path, phase="system", candidates=choice["candidates"],
-            facts=choice["facts"], complete=choice["complete"]))
-    return out
+        id="LIGAND_STATE_FACTS", message=" ".join(lig["facts"]),
+        details={"label": lig["label"], "pocket_contacts": (pocket or {}).get("contacts")})

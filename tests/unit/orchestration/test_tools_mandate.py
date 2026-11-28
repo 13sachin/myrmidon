@@ -587,7 +587,7 @@ def _parametrised(ctx, path="01_input/jz4.itp", **form) -> str:
         tool="ligand_parametrize", outputs=[ArtifactRef.from_path(ws.resolve(path), "itp",
                                                                   root=ws.root)],
         result=PreparedForm(**{"molecule": "JZ4", "hydrogens": 12, "net_charge": 0,
-                               "mode": "add_by_valence", **form})))
+                               "mode": "bonded file", **form})))
 
 
 def _derived(study) -> list:
@@ -645,7 +645,7 @@ def test_a_locked_charge_retains_the_recorded_preparation(included):
         "target": "ligand_parametrize", "keys": {"net_charge": 0}}])
     held = _held(included).decisions.yours[-1].preparations
     assert [(p.event, p.keys, p.source, [r.ref for r in p.references]) for p in held] == [
-        (made, {"net_charge": 0, "hydrogens": "add_by_valence"}, "the supplied form",
+        (made, {"net_charge": 0}, "the supplied form",
          ["a supplied record"])]
 
 

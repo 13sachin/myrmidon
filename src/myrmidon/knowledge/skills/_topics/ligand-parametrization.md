@@ -1,18 +1,26 @@
 # Ligand parametrization
 
-`ligand_parametrize` runs once per organic species; its fields and charge controls are in its
-schema, and how a waiting state is put to the researcher is the guidance's. A metal centre or
-a heme is refused: its parameters come from outside.
+`ligand_parametrize` runs once per organic species in the state it is given; its fields and
+charge controls are in its schema. A metal centre or a heme is refused: its parameters come
+from outside.
 
 ## The chemical state
 
-- The net charge and hydrogen count of the state taken are the harness's reading of that
-  state; contacts, neutrality or geometry never rank one state over another.
-- A state outside those computed is the researcher's, stated with its net charge and where
-  its hydrogens come from (a SMILES with `from_smiles`).
-- A bonded file of the molecule (`present`) is one the researcher supplies, never one built to
-  pass a refusal.
-- `basis` records what the state rests on (events, files, cited sources); it settles nothing.
+```text
+lookup (CCD, PubChem)          ──► the compound's graph, formula and reference charge
+protonation and tautomer at    ──► from the literature or the researcher; ambiguous (a pKa
+  the study's pH                   near the pH, a tautomer the pocket may pick) → ask them
+ligand_parametrize             ──► smiles (with a .pdb) or a bonded .sdf/.mol2, net_charge,
+                                   by/said where the researcher named it, basis
+```
+
+- The dictionary's drawing is one form of the compound, not its state in this system.
+- Contacts, neutrality or geometry never decide a protonation; a distance is no evidence.
+- `ph` asks Dimorphite-DL to protonate the SMILES given; several states at that pH are the
+  researcher's to choose among.
+- A bonded file of the molecule is one the researcher supplies, never one built to pass a
+  refusal.
+- `basis` records what the state rests on (events, files, cited sources).
 
 ## Charges
 

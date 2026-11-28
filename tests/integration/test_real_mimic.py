@@ -270,9 +270,8 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     sel = call(ctx, "structure_select", structure=ws.relpath(fetched), chains=["L", "H"],
                ligand="BEN", keep=["CA"])
     par = call(ctx, "ligand_parametrize", structure=sel.artifacts[1].path, net_charge=1,
-               hydrogens="add_at_ph", ph=7.4, atom_types="gaff2", charge_method="bcc",
-               name="BEN", state="C7H9N2 charge +1, H on N1", by="researcher",
-               said="the benzamidinium cation")
+               smiles="NC(=[NH2+])c1ccccc1", atom_types="gaff2", charge_method="bcc",
+               name="BEN", by="researcher", said="the benzamidinium cation")
     made = {a.role: a.path for a in par.artifacts}
     built = call(ctx, "system_build", structure=sel.artifacts[0].path, forcefield="amber99sb-ildn",
                  water="tip3p", box_type="cubic", distance_nm=1.0, ignore_hydrogens=True,

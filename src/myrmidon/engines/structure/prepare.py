@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -472,10 +472,7 @@ def ligand_instances(atoms: list[PdbAtom], chains: list[str], names: list[str],
     return out, None
 
 
-def write_component(stage: Path, code: str, entry: dict,
-                    forms: Callable[..., Reading[dict]] | None = None,
-                    record_of: Callable[[dict], Reading[dict | None]] | None = None
-                    ) -> dict | None:
+def write_component(stage: Path, code: str, entry: dict) -> dict | None:
     """Write one complete dictionary reference form through the ligand sidecar writer."""
     rows = entry.get("atoms") or []
     if not rows or not entry.get("ideal_coordinates_complete", True):
@@ -500,7 +497,7 @@ def write_component(stage: Path, code: str, entry: dict,
     conect = ["CONECT" + "".join(f"{i:5d}" for i in [first, *neighbours])
               for first, neighbours in adjacency.items()]
     return write_instances(stage, [atoms], conect, {code: entry}, f"ccd:{code}:ideal",
-                           forms=forms, record_of=record_of, written_by="fetch_pdb")[0]
+                           written_by="fetch_pdb")[0]
 
 
 #: said after a ligand's deposited contacts: what a distance does not show
@@ -542,8 +539,6 @@ def pocket_contacts(ligand_atoms: list[PdbAtom], all_atoms: list[PdbAtom],
 def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[str],
                     facts: dict[str, dict], source: str,
                     chain_ids: dict[str, str] | None = None,
-                    forms: Callable[..., Reading[dict]] | None = None,
-                    record_of: Callable[[dict], Reading[dict | None]] | None = None,
                     *, written_by: str = "structure_select",
                     deposit_atoms: list[PdbAtom] | None = None,
                     kept: Collection[tuple[str, int, str]] = ()
@@ -552,20 +547,14 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
     CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
     maps it, and a sidecar beside it holding the dictionary's facts of its residue code;
     one record per copy: its label, file, atom and hydrogen counts, its heavy atoms beside
-    the dictionary's, and what its ``state`` says of the file itself: its atoms as deposited
-    and, given the deposit's atoms, the copy's ``pocket_contacts`` there (``kept``: the
-    residue keys the selection keeps), and the compound ``record_of`` gives of the residue's
-    dictionary entry (``compound_record``, None with no record). The physical states possible
-    for the copy are not written beside it: each record returned carries them as ``choice``
-    (``candidates``: the dictionary's drawing, the compound record's state and
-    Dimorphite-DL's states at ``PROBE_PH``, laid on the written file by ``forms`` and
-    collapsed into distinct states by ``knowledge.databases.candidate_states``; ``facts``:
-    what was read, each with its source), for the caller to state in the study's ledger;
-    where the dictionary and the record differ, the finding
-    ``LIGAND_DICTIONARY_DIFFERS_FROM_COMPOUND_RECORD`` states both and ranks neither."""
+    the dictionary's, what its ``state`` says of the file itself (its atoms as deposited
+    and, given the deposit's atoms, the copy's ``pocket_contacts`` there; ``kept``: the
+    residue keys the selection keeps), and ``facts``: what was read, each with its source.
+    No protonation, tautomer or charge state is computed here: the state a copy takes is
+    given to its parametrisation."""
     from collections import Counter
 
-    from myrmidon.knowledge.databases import PROBE_PH, candidate_states, formula_counts
+    from myrmidon.knowledge.databases import formula_counts
 
     out = []
     for inst in instances:
@@ -593,18 +582,6 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             "heavy_atoms": sum(heavy.values()),
             "ccd_heavy_atoms": sum(n for el, n in dictionary.items() if el not in ("H", "D")),
             "ccd": ccd}
-        found = record_of(ccd) if record_of and ccd else Reading(None)
-        if record_of is None or not ccd:
-            found.skip("compound_record", name, "no dictionary entry to look the compound up by"
-                       if record_of else "no compound database is reachable here")
-        record["compound_record"] = found.value
-        reading = forms(stage / name, ccd, PROBE_PH, found.value) if forms else Reading({})
-        if forms is None:
-            reading.skip("state_forms", name, "no engine lays states on a deposited ligand")
-        record["findings"] = [f.model_dump(mode="json") for f in reading.findings(name)]
-        stated = candidate_states(
-            {a.name.strip(): a.element for a in inst if a.element not in ("H", "D")},
-            reading.value or {})
         record["state"] = {
             "deposited": {"heavy_atoms": record["heavy_atoms"], "hydrogens": record["hydrogens"],
                           "source": source}}
@@ -614,26 +591,6 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             facts_read.append(f"The PDB's chemical dictionary names {a0.resname}: "
                               f"{ccd['name']}, {ccd.get('formula')}, charge "
                               f"{ccd.get('reference_charge')} as it draws it.")
-        compound = found.value
-        if compound is None:
-            facts_read.append("No compound record: " + "; ".join(
-                u.reason for u in found.unread) + ".")
-        else:
-            facts_read.append(f"PubChem registers the compound as CID {compound['cid']}: "
-                              f"{compound.get('name')}, {compound.get('formula')}, charge "
-                              f"{compound.get('charge')}.")
-            differs = _record_differs(ccd, compound, stated["candidates"])
-            if differs:
-                record["findings"].append(Finding(
-                    id="LIGAND_DICTIONARY_DIFFERS_FROM_COMPOUND_RECORD",
-                    message=f"the dictionary draws {a0.resname} as {ccd.get('formula')}, "
-                    f"charge {ccd.get('reference_charge')}; PubChem registers CID "
-                    f"{compound['cid']} as {compound.get('formula')}, charge "
-                    f"{compound.get('charge')}: they differ in {', '.join(differs)}",
-                    means="two drawings of one compound; neither is its state in this system",
-                    sources=[s for s in ((ccd.get("source") or {}).get("url"),
-                                         compound.get("source")) if s],
-                    details={"differ": differs}).model_dump(mode="json"))
         if deposit_atoms is not None:
             record["state"]["pocket_contacts"] = {
                 "cutoff_a": POCKET_CUTOFF_A,
@@ -642,26 +599,7 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             facts_read += contact_facts(record["state"]["pocket_contacts"], source)
         (stage / (name + ".myrmidon.json")).write_text(json.dumps(
             {**record, "source": source, "written_by": written_by}, indent=1))
-        out.append({**record, "choice": {
-            "candidates": stated["candidates"], "complete": stated["complete"],
-            "facts": (*facts_read, *stated["not_computed"])}})
-    return out
-
-
-def _record_differs(ccd: dict, compound: dict, candidates) -> list[str]:
-    """Where the dictionary's drawing and the compound record differ: formula, charge, or
-    the state laid on the deposit (one candidate holds both, or not)."""
-    from myrmidon.knowledge.databases import formula_counts
-
-    out = []
-    if formula_counts(ccd.get("formula") or "") != formula_counts(compound.get("formula") or ""):
-        out.append("formula")
-    if ccd.get("reference_charge") is not None and compound.get("charge") is not None \
-            and int(ccd["reference_charge"]) != int(compound["charge"]):
-        out.append("charge")
-    if not any({"reference_drawing", "supplied_state"} <= set(c.provenance)
-               for c in candidates):
-        out.append("state")
+        out.append({**record, "facts": facts_read})
     return out
 
 

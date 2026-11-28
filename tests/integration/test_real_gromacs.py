@@ -255,7 +255,7 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
         if system == "holo":
             params["concentration_mol_l"] = 0.15
         par = call(ctx, "ligand_parametrize", structure=sel.artifacts[1].path, net_charge=0,
-                   hydrogens="from_dictionary", atom_types="gaff2", charge_method="bcc")
+                   smiles="CCCc1ccccc1O", atom_types="gaff2", charge_method="bcc")
         assert par.restrained_atoms == 10
         made = {a.role: a.path for a in par.artifacts}
         params.update(structure=sel.artifacts[0].path, ligands=[{

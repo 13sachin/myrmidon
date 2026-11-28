@@ -41,8 +41,9 @@ def _dictionary(source: Path, formula: str) -> None:
 
 
 def _params(ctx, source, **over) -> LigandParams:
+    """The deposited JZ4 as its neutral phenol, unless ``over`` states otherwise."""
     return LigandParams(**{"structure": ctx.workspace.relpath(source), "net_charge": 0,
-                           "hydrogens": "from_dictionary", "atom_types": "gaff2",
+                           "smiles": "CCCc1ccccc1O", "atom_types": "gaff2",
                            "charge_method": "bcc", "name": "LIG", **over})
 
 
@@ -56,13 +57,12 @@ def test_parametrize_ligand_builds_bonded_mol2_and_checks_gate_oracle(ligand, en
 
 
 @pytest.mark.parametrize("over, refused", [
-    ({"hydrogens": "add_by_valence"}, "LIGAND_STATE_UNDERSPECIFIED"),
-    ({"hydrogens": "present"}, "LIGAND_STATE_UNDERSPECIFIED"),
-    ({"hydrogens": "from_smiles", "smiles": "CCCc1ccccc1[O-]"}, "LIGAND_CHARGE_NOT_THE_STATES"),
-    ({"hydrogens": "from_smiles", "smiles": "CCCCc1ccccc1O"}, "LIGAND_ATOMS_NOT_THE_STATES"),
-    ({"hydrogens": "add_at_ph", "ph": 10.0}, "LIGAND_PH_STATES_SEVERAL"),
+    ({"smiles": "C1CC(("}, "LIGAND_STATE_UNDERSPECIFIED"),
+    ({"smiles": "CCCc1ccccc1[O-]"}, "LIGAND_CHARGE_NOT_THE_STATES"),
+    ({"smiles": "CCCCc1ccccc1O"}, "LIGAND_ATOMS_NOT_THE_STATES"),
+    ({"ph": 10.0}, "LIGAND_PH_STATES_SEVERAL"),
 ])
-def test_parametrize_ligand_refuses_underspecified_pdb_wrong_charge_or_ambiguous_ph(
+def test_parametrize_ligand_refuses_unreadable_smiles_wrong_charge_or_ambiguous_ph(
         ligand, engine, over, refused):
     ctx, source = ligand
     made = parametrize_ligand(ctx, _params(ctx, source, **over))
@@ -133,7 +133,7 @@ def test_an_input_the_checks_cannot_read_says_which_did_not_run(ligand):
     ctx, source = ligand
     other = source.with_suffix('.mol2')
     other.write_text('@<TRIPOS>MOLECULE\nLIG\n')
-    findings = ligand_findings(ctx, _params(ctx, other, hydrogens='present'))
+    findings = ligand_findings(ctx, _params(ctx, other, smiles=None))
     finding = next(f for f in findings if f.id == 'LIGAND_CHECKS_NOT_RUN')
     assert finding.details['checks'] == ['elements_supported']
 
@@ -145,7 +145,7 @@ def test_an_incompatible_spin_is_refused_before_charging(ligand, engine, multipl
     assert not any(name == 'acpype' for name, _, _ in engine.calls)
     assert not made.ok
     assert made.findings[0].id == 'LIGAND_SPIN_ELECTRONS'
-    assert made.findings[0].needs == ['net_charge', 'hydrogens', 'multiplicity']
+    assert made.findings[0].needs == ['net_charge', 'smiles', 'multiplicity']
 
 
 def test_a_formula_that_differs_from_the_dictionary_is_a_finding_on_a_completed_call(ligand):
@@ -168,44 +168,6 @@ def test_a_structure_missing_atoms_of_the_dictionarys_molecule_is_a_finding(liga
         True, ["LIGAND_FORMULA_DIFFERS_FROM_CCD"])
 
 
-@pytest.fixture
-def entry():
-    """The dictionary's ibuprofen: its formula, reference charge, atoms and bonds."""
-    from myrmidon.knowledge.databases import ccd_table
-
-    return {"formula": "C13 H18 O2", "reference_charge": 0,
-            **ccd_table((CCD / "IBP.cif").read_text())}
-
-
-@pytest.fixture
-def deposited_with_entry(ws_ctx, entry):
-    """A deposited copy of the molecule in the study, its dictionary entry beside it as a
-    selection writes it."""
-    source = ws_ctx.workspace.stage("select") / "IBP_A2001.pdb"
-    source.write_text((CCD / "ibp_2bxg_A2001.pdb").read_text())
-    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"ccd": entry}))
-    return ws_ctx, source
-
-
-def test_an_atom_the_dictionary_does_not_name_is_refused_in_dictionary_mode(
-        deposited_with_entry):
-    from myrmidon.engines.gromacs.ligand import dictionary_findings
-
-    ctx, source = deposited_with_entry
-    source.write_text(source.read_text().replace(" C13 ", " CX9 "))
-    found = dictionary_findings(source, _params(ctx, source, hydrogens="from_dictionary"))
-    assert [f.id for f in found] == ["LIGAND_ATOMS_DIFFER_FROM_CCD"]
-
-
-def test_a_charge_other_than_the_reference_is_refused_in_dictionary_mode(deposited_with_entry):
-    from myrmidon.engines.gromacs.ligand import dictionary_findings
-
-    ctx, source = deposited_with_entry
-    found = dictionary_findings(source, _params(ctx, source, hydrogens="from_dictionary",
-                                                net_charge=-1))
-    assert [f.id for f in found] == ["LIGAND_CHARGE_NOT_THE_DICTIONARYS"]
-
-
 def _collected(ws_ctx, **meta):
     """A charge job the scheduler says completed, with no exit code, collected from what
     acpype wrote for JZ4; ``meta`` adds to what its submission recorded."""
@@ -225,7 +187,7 @@ def _collected(ws_ctx, **meta):
         shutil.copy(LIGAND / recorded, run / written)
     record = NS(meta={"molecule": "JZ4", "run": ws_ctx.workspace.relpath(run),
                       "net_charge": 0, "charge_method": "bcc", "atom_types": "gaff2",
-                      "restraint_fc": 1000.0, "hydrogens": "add_by_valence", "ph": None,
+                      "restraint_fc": 1000.0, "mode": "smiles", "ph": None,
                       "hydrogens_added": 12, "differs": [], **meta},
                 handle="h", spec=NS(argv=["acpype"], cwd=run))
     return collect_charges(ws_ctx, record, JobState.COMPLETED, None)
@@ -248,7 +210,7 @@ def test_a_result_states_the_prepared_form_and_its_basis(ligand):
     made = parametrize_ligand(ctx, _params(ctx, source, basis=Basis(**BASIS)))
     assert made.result.shown() == {
         "prepared_form": {"molecule": "LIG", "hydrogens": 12, "net_charge": 0,
-                          "mode": "from_dictionary"}, "basis": BASIS}
+                          "mode": "smiles", "by": "model", "said": ""}, "basis": BASIS}
 
 
 @pytest.mark.parametrize("row", ["1 c 1 LIG C 1 0 invalid", "bad c 1 LIG C 1 0 12"])
@@ -302,7 +264,7 @@ def test_ligand_precheck_refuses_unread_atom_records(ws_ctx):
     source = ws_ctx.workspace.stage("input") / "ligand.pdb"
     bad = "HETATM  bad  C1  LIG A   1       1.000   2.000   3.000"
     source.write_text(bad)
-    params = LigandParams(structure="01_input/ligand.pdb", net_charge=0, hydrogens="present",
+    params = LigandParams(structure="01_input/ligand.pdb", net_charge=0, smiles="CC",
                           atom_types="gaff2", charge_method="bcc")
     findings = ligand_findings(ws_ctx, params)
     assert findings[0].id == "LIGAND_STRUCTURE_UNREAD"
@@ -319,56 +281,6 @@ def test_ligand_count_refuses_partial_molecule_with_source(tmp_path):
     with pytest.raises(Refused) as stopped:
         hydrogen_count(source)
     assert stopped.value.findings[0].details["file"] == str(source)
-
-
-#: JZ4's dictionary form laid on the deposit, and one hydrogen more on its oxygen
-_JZ4_ATTACHED = {"C4": 3, "C7": 1, "C8": 1, "C9": 1, "C10": 0, "C11": 1, "C12": 0, "C13": 2,
-                 "C14": 2, "OAB": 1}
-HEAVY = {name: "O" if name == "OAB" else "C" for name in _JZ4_ATTACHED}
-FORMS = {"from_dictionary": {"hydrogens": 12, "charge": 0, "attached": _JZ4_ATTACHED},
-         "add_at_ph": {"ph": 7.4, "started_from": "reference_drawing", "unread": [],
-                       "states": [{"hydrogens": 13, "charge": 1, "smiles": "CCCc1ccccc1[OH2+]",
-                                   "attached": {**_JZ4_ATTACHED, "OAB": 2},
-                                   "started_from": "reference_drawing"}]}}
-
-
-def _states_stated(ctx, source: Path) -> None:
-    """The statement a selection records about the ligand file: the dictionary's form, and
-    a state with one hydrogen more on its oxygen."""
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.validation import ModelingChoice
-    from myrmidon.knowledge.databases import candidate_states
-
-    ws = ctx.workspace
-    found = candidate_states(HEAVY, FORMS)
-    ws.ledger.append(ProvenanceEvent(
-        tool="structure_select",
-        outputs=[ArtifactRef.from_path(source, "structure", root=ws.root)],
-        choices_stated=[ModelingChoice(
-            id="ligand_state:LIG", kind="ligand_state", subject="LIG",
-            about=ws.relpath(source), candidates=found["candidates"])]))
-
-
-def test_the_state_taken_is_named_beside_the_states_not_taken(ligand):
-    from myrmidon.engines.gromacs.ligand import form_taken_finding
-
-    ctx, source = ligand
-    _states_stated(ctx, source)
-    params = _params(ctx, source).model_copy(update={"state": "C9H12O charge 0"})
-    found = form_taken_finding(ctx, source, params)
-    assert (found.details["taken"], found.details["not_taken"]) == (
-        "C9H12O charge 0", ["C9H13O charge +1, H on OAB"])
-
-
-def test_a_state_that_is_none_of_those_computed_is_named_as_such(ligand):
-    from myrmidon.engines.gromacs.ligand import form_taken_finding
-
-    ctx, source = ligand
-    _states_stated(ctx, source)
-    found = form_taken_finding(ctx, source, _params(ctx, source, net_charge=1))
-    assert (found.details["taken"], found.details["not_taken"]) == (
-        None, ["C9H12O charge 0", "C9H13O charge +1, H on OAB"])
 
 
 @pytest.fixture

@@ -7,7 +7,6 @@ from typing import ClassVar
 import pytest
 from pydantic import BaseModel
 
-from myrmidon.core.evidence import Basis
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import REGISTRY, ToolRegistry, ToolSpec, precheck, tool
 from myrmidon.core.validation import Finding, Precondition, Theirs
@@ -518,115 +517,35 @@ def test_result_finalizer_covers_tool_exception_and_unrecorded_returns(ws_ctx, o
         assert obs.ok == (outcome == 'unchanged')
 
 
-# --- a call held to the choices of the study it realises -------------------------------
+# --- a stop made again --------------------------------------------------------------
 
 
-class _Mix(BaseModel):
-    name: str
-    shades: list[str]
-    complete: bool = True
-
-
-class _Paint(BaseModel):
-    STATE_FIELDS: ClassVar[tuple[str, ...]] = ("shade",)
-
+class _Target(BaseModel):
     target: str
-    state: str | None = None
-    by: str | None = None
-    said: str = ""
-    basis: Basis | None = None
-    shade: str | None = None
 
 
 @pytest.fixture
-def painting(ws_ctx, monkeypatch):
-    """A registry of two tools over a study: ``mix`` writes a file and states the shades
-    possible for it; ``paint`` realises that choice on the file it names. ``a.txt`` has two
-    possible shades and ``b.txt`` one."""
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.contracts import Contract
-    from myrmidon.core.validation import CHOICE_KINDS, Candidate, ChoiceKind, ModelingChoice
+def stopping(ws_ctx):
+    """A registry of two tools over a study: ``check`` is refused for a target that is not
+    there; ``touch`` writes one."""
     from myrmidon.orchestration.position import finalize_result
 
-    monkeypatch.setitem(CHOICE_KINDS, "shade", ChoiceKind(
-        name="shade", group="paint", asks=lambda subject: f"Which shade of {subject}?",
-        label=str))
     registry = ToolRegistry()
     registry.result_finalizer = finalize_result
 
-    @tool("mix", description="m", registry=registry)
-    def mix(ctx, params: _Mix) -> Observation:
-        root = ctx.workspace.root
-        (root / params.name).write_text(params.name)
-        made = ArtifactRef.from_path(root / params.name, "data", root=root)
-        return Observation(ok=True, summary="mixed", artifacts=[made], choices_stated=[
-            ModelingChoice(id=f"shade:{params.name}", kind="shade", subject=params.name,
-                           about=made.path, complete=params.complete, candidates=tuple(
-                               Candidate(key=shade, label=shade, realised_by={"shade": shade},
-                                         ways=({"shade": shade}, {"shade": shade.upper()}))
-                               for shade in params.shades))])
+    @tool("check", description="c", registry=registry)
+    def check(ctx, params: _Target) -> Observation:
+        precheck(ctx, [] if (ctx.workspace.root / params.target).is_file() else [
+            Precondition(id="TARGET_ABSENT", message=f"no {params.target}",
+                         needs=["target"])])
+        return Observation(ok=True, summary="checked")
 
-    @tool("paint", description="p", registry=registry,
-          contract=Contract(realises={"shade": "target"}))
-    def paint(ctx, params: _Paint) -> Observation:
-        return Observation(ok=True, summary="painted", shade=params.shade)
+    @tool("touch", description="t", registry=registry)
+    def touch(ctx, params: _Target) -> Observation:
+        (ctx.workspace.root / params.target).write_text("x")
+        return Observation(ok=True, summary="touched")
 
-    registry.call("mix", ws_ctx, {"name": "a.txt", "shades": ["red", "blue"]})
-    registry.call("mix", ws_ctx, {"name": "b.txt", "shades": ["green"]})
     return registry, ws_ctx
-
-
-def _last_event(ctx):
-    return list(ctx.workspace.ledger.events())[-1]
-
-
-def test_a_call_meets_the_choice_about_the_file_it_names_and_no_other(painting):
-    registry, ctx = painting
-    assert registry.call("paint", ctx, {"target": "b.txt"}).shade == "green"
-
-
-def test_a_choice_of_one_candidate_is_settled_by_the_harness_and_asks_nothing(painting):
-    registry, ctx = painting
-    registry.call("paint", ctx, {"target": "b.txt"})
-    (settled,) = _last_event(ctx).choices_settled
-    assert (settled.by, settled.chosen) == ("method", "green")
-
-
-def test_a_call_realising_an_open_choice_waits_on_the_researcher_with_its_question_and_is_no_error(
-        painting):
-    registry, ctx = painting
-    waits = registry.call("paint", ctx, {"target": "a.txt"})
-    assert (waits.ok, waits.failure, waits.error, waits.findings[0].id,
-            waits.findings[0].message.splitlines()[0], _last_event(ctx).kind) == (
-        False, "waiting_on_researcher", None, "CHOICE_OPEN", "Which shade of a.txt?",
-        "waiting")
-
-
-def test_a_choice_the_researcher_settled_is_recorded_with_their_words(painting):
-    registry, ctx = painting
-    made = registry.call("paint", ctx, {"target": "a.txt", "state": "blue",
-                                        "by": "researcher", "said": "blue, please"})
-    (settled,) = _last_event(ctx).choices_settled
-    assert (made.shade, settled.by, settled.said, settled.chosen) == (
-        "blue", "researcher", "blue, please", "blue")
-
-
-def test_an_unattended_call_settles_an_open_choice_as_delegated(painting):
-    from myrmidon.core.validation import NOBODY
-
-    registry, ctx = painting
-    ctx.unattended = True
-    registry.call("paint", ctx, {"target": "a.txt", "state": "red",
-                                 "basis": {"says": "the warmer one"}})
-    (settled,) = _last_event(ctx).choices_settled
-    assert (settled.by, settled.said, settled.basis) == ("model", NOBODY, "the warmer one")
-
-
-def test_an_unattended_call_that_names_no_state_is_refused_and_does_not_wait(painting):
-    registry, ctx = painting
-    ctx.unattended = True
-    refused = registry.call("paint", ctx, {"target": "a.txt"})
-    assert (refused.failure, refused.error.code) == ("gate_refused", "CHOICE_OPEN")
 
 
 def _notices(ctx, subject: str) -> int:
@@ -635,118 +554,21 @@ def _notices(ctx, subject: str) -> int:
     return sum(1 for note in Inbox(ctx.workspace.root).notices() if note.subject == subject)
 
 
-def test_an_open_choice_a_call_waits_on_is_put_in_the_studys_inbox(painting):
-    registry, ctx = painting
-    registry.call("paint", ctx, {"target": "a.txt"})
-    assert _notices(ctx, "shade:a.txt") == 1
+# (the calls between two identical refused ones, whether the second says it stopped again
+# and the researcher is told): a successful call between them clears the repeat
+REPEATS = [([], True), ([("touch", "b.txt")], False)]
 
 
-def test_the_same_stop_twice_in_a_row_says_so_and_tells_the_researcher(painting):
-    registry, ctx = painting
-    registry.call("paint", ctx, {"target": "a.txt"})
-    again = registry.call("paint", ctx, {"target": "a.txt"})
-    assert ("STOPPED_AGAIN" in {f.id for f in again.findings}, _notices(ctx, "paint")) == (
-        True, 1)
-
-
-def test_one_state_among_ways_not_all_computed_is_not_the_methods_to_settle(painting):
-    registry, ctx = painting
-    registry.call("mix", ctx, {"name": "d.txt", "shades": ["grey"], "complete": False})
-    assert registry.call("paint", ctx, {"target": "d.txt"}).failure == "waiting_on_researcher"
-
-
-def test_a_choice_with_no_state_computed_waits_for_the_states_own_parameters(painting):
-    registry, ctx = painting
-    registry.call("mix", ctx, {"name": "e.txt", "shades": []})
-    waits = registry.call("paint", ctx, {"target": "e.txt"})
-    assert waits.findings[0].needs == ["shade", "by", "said"]
-
-
-def test_a_state_given_by_its_own_parameters_is_the_candidate_they_are_of(painting):
-    registry, ctx = painting
-    registry.call("paint", ctx, {"target": "a.txt", "shade": "blue", "by": "researcher",
-                                 "said": "blue"})
-    assert _last_event(ctx).choices_settled[0].chosen == "blue"
-
-
-def test_a_state_given_by_another_of_its_ways_is_that_candidate_as_given(painting):
-    """A way the statement lists for the state, other than the one it is realised by."""
-    registry, ctx = painting
-    made = registry.call("paint", ctx, {"target": "a.txt", "shade": "BLUE",
-                                        "by": "researcher", "said": "blue"})
-    assert (_last_event(ctx).choices_settled[0].chosen, made.shade) == ("blue", "BLUE")
-
-
-def test_a_state_named_with_another_states_parameters_is_refused(painting):
-    registry, ctx = painting
-    refused = registry.call("paint", ctx, {"target": "a.txt", "state": "red", "shade": "blue",
-                                           "by": "researcher", "said": "red"})
-    assert refused.error.code == "CHOICE_STATE_CONFLICT"
-
-
-def test_a_recorded_call_that_settled_a_choice_can_be_made_again_as_recorded(painting):
-    registry, ctx = painting
-    registry.call("paint", ctx, {"target": "a.txt", "state": "blue", "by": "researcher",
-                                 "said": "blue"})
-    assert registry.call("paint", ctx, dict(_last_event(ctx).params)).ok
-
-
-def test_a_file_outside_the_study_no_statement_is_about_waits_like_any_other(painting,
-                                                                              tmp_path):
-    registry, ctx = painting
-    (tmp_path / "elsewhere.txt").write_text("x")
-    waits = registry.call("paint", ctx, {"target": str(tmp_path / "elsewhere.txt"),
-                                         "shade": "red"})
-    assert waits.findings[0].id == "CHOICE_NOT_STATED"
-
-
-def test_a_state_the_researcher_settled_stands_when_the_call_is_made_again_unattended(
-        painting):
-    registry, ctx = painting
-    registry.call("paint", ctx, {"target": "a.txt", "state": "blue", "by": "researcher",
-                                 "said": "blue"})
-    recorded = dict(_last_event(ctx).params)
-    ctx.unattended = True
-    registry.call("paint", ctx, recorded)
-    assert _last_event(ctx).choices_settled[0].by == "researcher"
-
-
-def test_a_state_given_by_hand_for_an_unstated_file_stands_when_the_call_is_made_again(
-        painting):
-    registry, ctx = painting
-    (ctx.workspace.root / "own.txt").write_text("own")
-    registry.call("paint", ctx, {"target": "own.txt", "shade": "red", "by": "researcher",
-                                 "said": "red"})
-    recorded = dict(_last_event(ctx).params)
-    ctx.unattended = True
-    registry.call("paint", ctx, recorded)
-    assert _last_event(ctx).choices_settled[0].by == "researcher"
-
-
-def test_a_bare_call_on_an_unstated_file_waits_whatever_was_settled_for_it_before(painting):
-    registry, ctx = painting
-    (ctx.workspace.root / "own.txt").write_text("own")
-    registry.call("paint", ctx, {"target": "own.txt", "shade": "red", "by": "researcher",
-                                 "said": "red"})
-    waits = registry.call("paint", ctx, {"target": "own.txt"})
-    assert waits.findings[0].id == "CHOICE_NOT_STATED"
-
-
-def test_an_unattended_call_reporting_the_researchers_words_is_recorded_as_the_models(
-        painting):
-    registry, ctx = painting
-    ctx.unattended = True
-    registry.call("paint", ctx, {"target": "a.txt", "state": "red", "by": "researcher",
-                                 "said": "red", "basis": {"says": "warm"}})
-    assert _last_event(ctx).choices_settled[0].by == "model"
-
-
-def test_a_successful_call_between_two_stops_clears_the_repeat(painting):
-    registry, ctx = painting
-    registry.call("paint", ctx, {"target": "a.txt"})
-    registry.call("mix", ctx, {"name": "c.txt", "shades": ["grey"]})
-    again = registry.call("paint", ctx, {"target": "a.txt"})
-    assert "STOPPED_AGAIN" not in {f.id for f in again.findings}
+@pytest.mark.parametrize("between,again", REPEATS)
+def test_the_same_stop_twice_in_a_row_says_so_and_tells_the_researcher(stopping, between,
+                                                                        again):
+    registry, ctx = stopping
+    registry.call("check", ctx, {"target": "a.txt"})
+    for name, target in between:
+        registry.call(name, ctx, {"target": target})
+    second = registry.call("check", ctx, {"target": "a.txt"})
+    assert ("STOPPED_AGAIN" in {f.id for f in second.findings}, _notices(ctx, "check")) == (
+        again, int(again))
 
 
 def _stops_without_an_exit(path) -> list[int]:

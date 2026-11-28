@@ -167,20 +167,12 @@ def test_a_fetched_entry_states_its_chains_ligands_and_conditions(fetched):
 def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, monkeypatch):
     import json
 
-    from myrmidon.engines.reading import Reading
     from myrmidon.knowledge.databases import ccd_table
 
     entry = {**ccd_table((FIXTURES / 'ccd' / 'IBP.cif').read_text()),
              'formula': 'C13 H18 O2', 'reference_charge': 0,
              'source': {'url': 'https://example.test/component.cif', 'sha256': 'abc'}}
     monkeypatch.setattr('myrmidon.engines.structure.tools_structure.ccd_facts', lambda code: entry)
-    # Isolate the writer/sidecar contract from the states laid on the component.
-    from types import SimpleNamespace
-    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.adapter_with',
-                        lambda *args, **kw:
-                        SimpleNamespace(state_forms=lambda *args: Reading({})))
-    monkeypatch.setattr('myrmidon.engines.structure.tools_structure.compound_record',
-                        lambda entry: Reading(None))
     fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'ibp'})
     assert fetched.ok
     path = ws_ctx.workspace.resolve(fetched.artifacts[0].path)
@@ -191,11 +183,9 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
     assert sidecar['hydrogens'] == 18
     assert sidecar['source'] == 'ccd:IBP:ideal'
     assert fetched.result.ligands[0].sha256 == fetched.artifacts[0].sha256
-    from myrmidon.engines.gromacs.ligand import dictionary_entry, dictionary_findings
+    from myrmidon.engines.gromacs.ligand import dictionary_entry
 
     assert dictionary_entry(path).value == entry
-    assert dictionary_findings(path, SimpleNamespace(
-        hydrogens='from_dictionary', net_charge=0, structure=str(path))) == []
 
 
 def test_a_component_with_no_ideal_coordinates_is_refused(ws_ctx, monkeypatch):
@@ -268,26 +258,16 @@ def test_a_mutation_of_a_residue_the_deposit_does_not_have_is_refused(ws_ctx):
 CCD = {"JZ4": ("2-propylphenol", "C9 H12 O"), "BME": ("BETA-MERCAPTOETHANOL", "C2 H6 O S")}
 
 
-#: 2-propylphenol as PubChem registers it, and its phenolate
-PHENOL = {"CID": 69302, "MolecularFormula": "C9H12O", "Charge": 0,
-          "SMILES": "CCCC1=CC=CC=C1O", "IUPACName": "2-propylphenol"}
-PHENOLATE = {**PHENOL, "MolecularFormula": "C9H11O-", "Charge": -1,
-             "SMILES": "CCCC1=CC=CC=C1[O-]"}
-
-
-def _dictionary(monkeypatch, entries, record=None):
-    """The databases a selection asks: the dictionary's summary of each code in ``entries``,
-    JZ4's CIF (no other code's), and PubChem answering with ``record`` (not found: None)."""
+def _dictionary(monkeypatch, entries):
+    """The dictionary a selection asks: its summary of each code in ``entries``, and JZ4's
+    CIF (no other code's)."""
     import httpx
 
     class Answer:
         def __init__(self, url):
             code = url.rsplit("/", 1)[-1].removesuffix(".cif")
             self.status_code = 200
-            if "pubchem" in url:
-                self.status_code = 200 if record else 404
-                self.data = {"PropertyTable": {"Properties": [record]}}
-            elif url.endswith(".cif"):
+            if url.endswith(".cif"):
                 self.status_code = 200 if code == "JZ4" else 404
                 self.text = (FIXTURES / "ccd" / "JZ4.cif").read_text()
             else:
@@ -323,37 +303,6 @@ def test_a_ligand_the_deposit_resolves_in_part_is_said(ws_ctx, monkeypatch, jz4,
     _dictionary(monkeypatch, {**CCD, "JZ4": jz4})
     sel = _select(ws_ctx, chains=["A"], ligands=["JZ4", "BME"])
     assert ("STRUCTURE_LIGAND_ATOMS_MISSING" in {f.id for f in sel.findings}) is missing
-
-
-#: a serine of the kept chain whose hydroxyl stands 2.84 A from the excerpt's JZ4 oxygen
-SERINE_BY_LIGAND = ("ATOM    999  OG  SER A  99      23.412 -23.536  -1.500  1.00 10.00"
-                    "           O  \n")
-
-
-def _stated(sel):
-    """The one choice a selection of one ligand copy states."""
-    (choice,) = sel.choices_stated
-    return choice
-
-
-@pytest.mark.parametrize("record, states, differ, cid", [
-    (PHENOL, ["C9H12O charge 0"], None, 69302),
-    (PHENOLATE, ["C9H11O charge -1", "C9H12O charge 0, H on OAB"], [["formula", "charge",
-                                                                     "state"]], 69302),
-    (None, ["C9H12O charge 0"], None, None),
-])
-def test_selection_records_compound_record_facts_and_dictionary_disagreement(
-        ws_ctx, monkeypatch, record, states, differ, cid):
-    import json
-
-    _dictionary(monkeypatch, CCD, record)
-    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
-    beside = ws_ctx.workspace.resolve(sel.artifacts[1].path)
-    stored = json.loads(beside.with_name(beside.name + ".myrmidon.json").read_text())
-    found = [f.details["differ"] for f in sel.findings
-             if f.id == "LIGAND_DICTIONARY_DIFFERS_FROM_COMPOUND_RECORD"]
-    assert ([c.key for c in _stated(sel).candidates], found or None,
-            (stored["compound_record"] or {}).get("cid")) == (states, differ, cid)
 
 
 def test_selection_refuses_partial_pdb_with_original_record(ws_ctx):

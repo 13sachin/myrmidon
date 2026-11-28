@@ -244,10 +244,6 @@ class Contract:
     reads: Mapping[str, str] = field(default_factory=dict)
     #: a parameter mapping artifact kinds to files: each entry is read as the kind it is under
     by_kind: str | None = None
-    #: the kinds of modeling choice a call of the tool realises, each with the parameter
-    #: naming what the call is about: a study file, else a subject (core/tool.py holds the
-    #: call to the choice the study states about it)
-    realises: Mapping[str, str] = field(default_factory=dict)
 
     def accepts(self, param: str, field: str | None = None) -> tuple[str, ...]:
         """The kinds a parameter accepts; for a list of components, its ``field``'s, or every
@@ -258,8 +254,7 @@ class Contract:
         return (kinds,) if isinstance(kinds, str) else tuple(dict.fromkeys(kinds))
 
     def params_named(self) -> set[str]:
-        out = set(self.consumes) | ({self.by_kind} if self.by_kind else set()) | set(
-            self.realises.values())
+        out = set(self.consumes) | ({self.by_kind} if self.by_kind else set())
         for p in self.produces:
             out |= p.params_named()
         return out

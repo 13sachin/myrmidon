@@ -304,59 +304,6 @@ def prepared_forms(ws, paths) -> list[tuple[object, object]]:
     return list(found.values())
 
 
-def study_choices(ws) -> list[tuple[object, object, str]]:
-    """The study's modeling choices as the ledger states them: each active statement (the
-    latest about its file, or of its id where it is about none), its latest settlement
-    (None while it is open) and the id of the event that stated it, in the order stated. A
-    settlement is of the statement its ``event`` names: a file stated anew is open again."""
-    stated: dict[str, tuple[object, str]] = {}
-    settled: dict[tuple[str, str], object] = {}
-    for ev in ws.ledger.events():
-        for choice in ev.choices_stated if ev.ok else ():
-            stated[choice.about or choice.id] = (choice, ev.event_id)
-        for settlement in ev.choices_settled:
-            settled[settlement.event, settlement.choice_id] = settlement
-    return [(choice, settled.get((event, choice.id)), event) for choice, event in stated.values()]
-
-
-def choice_met(ws, kind: str, value: str) -> tuple[object, object, str] | None:
-    """The choice of ``kind`` a call meets by what it names: where ``value`` names a study
-    file, the one stated about that file at its present bytes (the path and SHA-256 the
-    stating event's outputs record), so the match is by descent and never by a name; where
-    it names none, the one whose subject is ``value``. None where no statement is about it."""
-    from myrmidon.core.artifacts import sha256_cached
-
-    choices = [found for found in study_choices(ws) if found[0].kind == kind]
-    path = ws.resolve(value)
-    if not path.is_file():
-        return next((found for found in choices if found[0].subject == value), None)
-    rel, sha = ws.relpath(path), sha256_cached(path)
-    for choice, settlement, event in choices:
-        if choice.about == rel and any(
-                (out.path, out.sha256) == (rel, sha) for out in ws.ledger.get(event).outputs):
-            return choice, settlement, event
-    return None
-
-
-def settled_unstated(ws, choice_id: str, value: str):
-    """The latest settlement of a choice no statement is about, made by a call that read the
-    file ``value`` names at its present bytes (the path and SHA-256 among the call's recorded
-    inputs); None where no such call settled it."""
-    from myrmidon.core.artifacts import sha256_cached
-
-    path = ws.resolve(value)
-    if not path.is_file():
-        return None
-    held = (ws.relpath(path), sha256_cached(path))
-    found = None
-    for ev in ws.ledger.events():
-        for settlement in ev.choices_settled:
-            if settlement.choice_id == choice_id and not settlement.event and any(
-                    (ref.path, ref.sha256) == held for ref in ev.inputs):
-                found = settlement
-    return found
-
-
 def lineage(ws) -> Lineage:
     """The study's ledger read for descent, with the kinds the engines declared."""
     from myrmidon.core.contracts import IDENTITY, parameter_kinds

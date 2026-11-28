@@ -8,7 +8,6 @@ import myrmidon_study
 from myrmidon.analysis.study import CONTEXT, write_study_context
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY
-from myrmidon.core.validation import Candidate, ChoiceSettlement, ModelingChoice
 
 
 @pytest.fixture
@@ -22,15 +21,12 @@ def nvt_ran(ws_ctx, nvt_system):
 
 
 def _settled(ws):
-    """A protonation choice stated and settled by the researcher."""
-    choice = ModelingChoice(id="ligand_state", kind="ligand_state", subject="LIG",
-                            candidates=(Candidate(key="neutral", label="net charge 0"),
-                                        Candidate(key="cation", label="net charge +1")))
-    stated = ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize",
-                                              choices_stated=[choice]))
-    ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize", choices_settled=[
-        ChoiceSettlement(choice_id="ligand_state", event=stated, chosen="cation",
-                         by="researcher", said="protonated at pH 7")]))
+    """A ligand parametrised as the cation the researcher named."""
+    from myrmidon.core.evidence import PreparedForm
+
+    ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize", result=PreparedForm(
+        molecule="LIG", hydrogens=13, net_charge=1, mode="smiles", by="researcher",
+        said="protonated at pH 7")))
 
 
 #: the SDK's source a script imports
@@ -45,11 +41,11 @@ def context(nvt_ran, tmp_path):
     return json.loads((cwd / CONTEXT).read_text()), refs
 
 
-def test_the_context_names_settled_choices_and_stage_sidecar_settings(context):
+def test_the_context_names_the_studys_decisions_and_stage_sidecar_settings(context):
     held, _ = context
-    (choice,) = held["decisions"]["choices"]
-    assert (choice["settled"]["chosen"], held["settings"]["nvt"]["integrator"]["owner"] != ""
-            ) == ("cation", True)
+    (decided,) = held["decisions"]["recorded"]
+    assert ((decided["subject"], decided["by"]),
+            held["settings"]["nvt"]["integrator"]["owner"] != "") == (("LIG", "researcher"), True)
 
 
 def test_every_file_the_context_names_is_returned_as_an_input(context):

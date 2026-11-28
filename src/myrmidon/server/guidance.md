@@ -29,17 +29,12 @@
    line what both found (a finished study it reports is not by itself the one to carry on).
    A skill names the craft topics it may need: `skill_lookup` with `topic`. Build the
    system in the session, tool by tool, reading each result; nothing there books a job.
-5. **Open choices (`choices_stated`).** A result may state a choice of the study with its
-   possible states.
-   - More than one state: the call that depends on it waits (`waiting_on_researcher`) and
-     its result is the question. Put it to the researcher as worded, with every state, and
-     end the turn. Then make the same call with `state` (the key of the state they name),
-     `by` and `said` (their words).
-   - A ligand's state: make the call without a state; give `state`, `by='researcher'` and
-     `said` only where the researcher named one (in the goal or an answer). The harness takes
-     the state the pKa model gives; a call that waits is the question to put to them.
-   - Words that only say to go on ('continue', 'ok', an approval) choose nothing: ask again.
-     A result that waits is not an error.
+5. **A molecule's state.** A ligand's protonation, tautomer and net charge at the study's
+   pH come from `lookup` and the literature, or the researcher where they are ambiguous:
+   ask, and end the turn. `ligand_parametrize` takes the state explicitly (`smiles`,
+   `net_charge`), with `by='researcher'` and `said` (their words) only for a state they
+   named; never infer it from distances. Words that only say to go on ('continue', 'ok',
+   an approval) choose nothing: ask again.
 6. **The mandate (`mandate_write`).** It states:
    - the question; the files that are the system (what a topology includes joins them),
      whose manifest names every component and group by id; a part it has no id for is a

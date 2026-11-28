@@ -627,19 +627,14 @@ def position_details(view: StudyPosition) -> dict:
 
 
 def told_researcher(ws, obs) -> None:
-    """What a stopped call leaves in the study's inbox for the researcher: the question of
-    each open choice it waits on, and, for a call stopped twice in a row for one reason,
-    what was tried and what stopped it. A notice: the answer comes back through the
-    conversation, and one already there is not written again."""
-    from myrmidon.core.tool import WAITING
+    """What a stopped call leaves in the study's inbox for the researcher: for a call
+    stopped twice in a row for one reason, what was tried and what stopped it. A notice: the
+    answer comes back through the conversation, and one already there is not written
+    again."""
     from myrmidon.orchestration.spool import Inbox
 
-    notes = []
-    if obs.failure == WAITING:
-        notes += [(str(f.details["choice"]), f.message) for f in obs.findings
-                  if f.details.get("choice")]
-    notes += [(str(f.details.get("tool", "study")), f.message)
-              for f in obs.findings if f.id == "STOPPED_AGAIN"]
+    notes = [(str(f.details.get("tool", "study")), f.message)
+             for f in obs.findings if f.id == "STOPPED_AGAIN"]
     if not notes:
         return
     inbox = Inbox(ws.root)

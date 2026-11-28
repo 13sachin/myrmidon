@@ -134,8 +134,8 @@ class StagePreparation(Result):
 
 
 class PreparedForm(Result):
-    """The form of a molecule a call prepared, and the basis the call was given: what a
-    mandate derives its choice from, read back from the ledger."""
+    """The form of a molecule a call prepared, who chose it and the basis the call was
+    given: what a mandate derives its choice from, read back from the ledger."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -143,9 +143,12 @@ class PreparedForm(Result):
     molecule: str
     hydrogens: int
     net_charge: int
-    #: how its hydrogens were given: as the call's parameter names it
+    #: where its state came from: the bonded file, the SMILES given, or Dimorphite-DL on that
+    #: SMILES at ``ph``
     mode: str
     ph: float | None = None
+    by: Literal["researcher", "model"] = "model"
+    said: str = ""
     basis: Basis | None = None
 
     def shown(self) -> dict:
@@ -155,11 +158,12 @@ class PreparedForm(Result):
 
     def decision(self) -> StudyDecision:
         """The modeling decision this form is: the molecule's protonation and charge."""
-        state = f"{self.hydrogens} hydrogens, net charge {self.net_charge:+d}"
+        charge = f"{self.net_charge:+d}" if self.net_charge else "0"
+        state = f"{self.hydrogens} hydrogens, net charge {charge}"
         return StudyDecision(category="modeling", subject=self.molecule,
                              choice=state + (f" at pH {self.ph:g}" if self.ph is not None
                                              else ""),
-                             by="model", basis=self.basis or Basis(says=""))
+                             by=self.by, said=self.said, basis=self.basis or Basis(says=""))
 
 
 #: what a decision is about, as a computational biochemist sorts a setup: the chemical and

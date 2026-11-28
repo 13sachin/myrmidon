@@ -16,7 +16,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.evidence import EvidenceAvailability
+from myrmidon.core.evidence import EvidenceAvailability, study_decisions
 from myrmidon.core.lineage import lineage, named_stage
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.manifest import read_manifest
@@ -119,7 +119,7 @@ def system_view(ws, run: StageRun) -> SystemView:
 
 def _prepared(ws, inputs) -> tuple[list[dict], list[dict]]:
     """The calls bound to no stage that wrote ``inputs`` or what those read, in ledger
-    order, and the states they settled."""
+    order, and the modeling decisions they recorded."""
     lin = lineage(ws)
     seen: dict[str, object] = {}
     todo = [a.sha256 for a in inputs]
@@ -144,11 +144,10 @@ def _prepared(ws, inputs) -> tuple[list[dict], list[dict]]:
             "inputs": [a.path for a in ev.inputs], "outputs": [a.path for a in ev.outputs],
             "checks": [i for i in ids if not i.endswith("_NOT_CHECKED")],
             "unchecked_domains": [i for i in ids if i.endswith("_NOT_CHECKED")]})
-        for settled in ev.choices_settled:
+        for _, decided in study_decisions([ev], category="modeling"):
             states.append({
-                "event_id": ev.event_id, "choice_id": settled.choice_id,
-                "chosen": settled.chosen, "by": settled.by, "said": settled.said,
-                "protocol": getattr(settled, "protocol", ""),
+                "event_id": ev.event_id, "subject": decided.subject, "chosen": decided.choice,
+                "by": decided.by, "said": decided.said,
                 "disagreements": [i for i in ids if "DIFFERS" in i]})
     return preparation, states
 

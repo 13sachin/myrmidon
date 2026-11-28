@@ -1,9 +1,9 @@
 """Ligands parametrised by the real Open Babel and acpype, each through the bonded mol2 the
 harness writes, and held by the topology gate to the molecule it handed over.
 
-The dictionary entries and deposits are fixtures (tests/fixtures/ccd/README.md); the
-compound records are written beside each deposit as a selection writes PubChem's answer, so
-no network is asked. Runs in a few minutes on one core: the charges are computed in the
+The dictionary entries and deposits are fixtures (tests/fixtures/ccd/README.md), written
+beside each deposit as a selection writes them, so no network is asked; each state is given
+as a SMILES. Runs in a few minutes on one core: the charges are computed in the
 session.
 """
 
@@ -13,36 +13,41 @@ from pathlib import Path
 
 import gemmi
 import pytest
+from rdkit import Chem
 
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.engines.discovery import discover
-from myrmidon.knowledge.databases import ccd_table
+from myrmidon.knowledge.databases import ccd_rdkit_mol, ccd_table
 
 CONFIG = MyrmidonConfig.load()
 CCD = Path(__file__).parent.parent / "fixtures" / "ccd"
 
 pytestmark = [pytest.mark.acpype, pytest.mark.timeout(1200)]
 
-#: (+)-JQ1, benzoic acid, diclofenac and phosphoenolpyruvate as PubChem registers them
-RECORDS = {
-    "JQ1": ("CC1=C(SC2=C1C(=N[C@H](C3=NN=C(N32)C)CC(=O)OC(C)(C)C)C4=CC=C(C=C4)Cl)C", 0),
-    "BEZ": ("C1=CC=C(C=C1)C(=O)O", 0),
-    "DIF": ("C1=CC=C(C(=C1)CC(=O)O)NC2=C(C=CC=C2Cl)Cl", 0),
-    "PEP": ("C=C(C(=O)O)OP(=O)(O)O", 0),
-}
+def _entry(code: str) -> dict:
+    """A residue code's dictionary entry, as a selection writes it beside a deposit."""
+    text = (CCD / f"{code}.cif").read_text()
+    block = gemmi.cif.read_string(text).sole_block()
+    return {**ccd_table(text), "formula": block.find_value("_chem_comp.formula").strip('"'),
+            "reference_charge": int(block.find_value("_chem_comp.pdbx_formal_charge"))}
 
-# (residue code, its deposit, how the state is given, its net charge, the charge method,
-# the atoms and bonds acpype writes): neutral JQ1 from its compound record; the dictionary's
-# JQ1 cation; benzoate as Dimorphite-DL gives it at pH 7.4; neutral diclofenac, two
-# chlorines on an aromatic ring; phosphoenolpyruvate with its three acidic groups ionised
+
+#: the dictionary's JQ1, its cation, as a SMILES
+JQ1_CATION = Chem.MolToSmiles(Chem.RemoveHs(ccd_rdkit_mol(_entry("JQ1")).value))
+
+# (residue code, its deposit, the state given, its net charge, the charge method, the atoms
+# and bonds acpype writes): neutral (+)-JQ1; the dictionary's JQ1 cation; benzoate as
+# Dimorphite-DL gives it at pH 7.4; neutral diclofenac, two chlorines on an aromatic ring;
+# phosphoenolpyruvate with its three acidic groups ionised
 LIGANDS = [
-    ("JQ1", "jq1_3mxf_A1.pdb", {"hydrogens": "from_record"}, 0, "bcc", 56, 59),
-    ("JQ1", "jq1_3mxf_A1.pdb", {"hydrogens": "from_dictionary"}, 1, "bcc", 57, 60),
-    ("BEZ", "bez_model.pdb", {"hydrogens": "add_at_ph", "ph": 7.4}, -1, "bcc", 14, 14),
-    ("DIF", "dif_model.pdb", {"hydrogens": "from_record"}, 0, "gas", 30, 31),
-    ("PEP", "pep_model.pdb", {"hydrogens": "from_smiles",
-                              "smiles": "C=C(C(=O)[O-])OP(=O)([O-])[O-]"}, -3, "bcc", 12, 11),
+    ("JQ1", "jq1_3mxf_A1.pdb", {"smiles": "CC1=C(SC2=C1C(=N[C@H](C3=NN=C(N32)C)CC(=O)OC(C)"
+                                          "(C)C)C4=CC=C(C=C4)Cl)C"}, 0, "bcc", 56, 59),
+    ("JQ1", "jq1_3mxf_A1.pdb", {"smiles": JQ1_CATION}, 1, "bcc", 57, 60),
+    ("BEZ", "bez_model.pdb", {"smiles": "C1=CC=C(C=C1)C(=O)O", "ph": 7.4}, -1, "bcc", 14, 14),
+    ("DIF", "dif_model.pdb", {"smiles": "C1=CC=C(C(=C1)CC(=O)O)NC2=C(C=CC=C2Cl)Cl"}, 0, "gas",
+     30, 31),
+    ("PEP", "pep_model.pdb", {"smiles": "C=C(C(=O)[O-])OP(=O)([O-])[O-]"}, -3, "bcc", 12, 11),
 ]
 
 
@@ -69,13 +74,8 @@ def test_a_ligand_passes_the_topology_gate_against_the_bonded_file_acpype_read(
     ws = ligand_ctx.workspace
     source = ws.stage("select") / f"{code}_A1.pdb"
     shutil.copy(CCD / deposit, source)
-    text = (CCD / f"{code}.cif").read_text()
-    block = gemmi.cif.read_string(text).sole_block()
-    entry = {**ccd_table(text), "formula": block.find_value("_chem_comp.formula").strip('"'),
-             "reference_charge": int(block.find_value("_chem_comp.pdbx_formal_charge"))}
-    smiles, charge = RECORDS[code]
     source.with_name(source.name + ".myrmidon.json").write_text(json.dumps(
-        {"ccd": entry, "compound_record": {"cid": 0, "smiles": smiles, "charge": charge}}))
+        {"ccd": _entry(code)}))
     made = parametrize_ligand(ligand_ctx, LigandParams(
         structure=ws.relpath(source), net_charge=net_charge, atom_types="gaff2",
         charge_method=method, name=code, walltime_min=1, **state))

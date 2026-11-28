@@ -314,20 +314,15 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
 
 def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
     """One choice per molecule a recorded call prepared for the system, derived from that
-    call and the choice it settled (``core/lineage.py::prepared_forms`` and
-    ``study_choices``, ``core/mandate.py::derived_choice``) in place
-    of any the mandate held or the call states: written again, the mandate holds the same
-    single choice, and a proposal cannot replace the form the call prepared."""
+    call's prepared form (``core/lineage.py::prepared_forms``,
+    ``core/mandate.py::derived_choice``) in place of any the mandate held or the call
+    states: written again, the mandate holds the same single choice, and a proposal cannot
+    replace the form the call prepared."""
     from myrmidon.core.evidence import Basis, unresolved
-    from myrmidon.core.lineage import prepared_forms, study_choices
+    from myrmidon.core.lineage import prepared_forms
 
     forms = prepared_forms(ctx.workspace, [f.path for f in mandate.system.files])
-    # the statement each call settled, by the event that stated it: its settlement reaches
-    # the approval as the state's label and who settled it
-    stated = {(event, choice.id): choice for choice, _, event in study_choices(ctx.workspace)}
-    derived = {ev.event_id: mandates.derived_choice(ev, form, next(
-        (stated[s.event, s.choice_id] for s in ev.choices_settled
-         if (s.event, s.choice_id) in stated), None)) for ev, form in forms}
+    derived = {ev.event_id: mandates.derived_choice(ev, form) for ev, form in forms}
     kept = []
     comments_from = [*mandate.decisions.proposed,
                      *(p for d in mandate.decisions.yours for p in d.preparations)]

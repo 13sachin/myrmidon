@@ -31,7 +31,6 @@ from myrmidon.engines.gromacs.partner import PARTNER
 from myrmidon.engines.gromacs.partner import seed_findings as partner_seed_findings
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import EngineAdapter, InputCheck, ObservableReader
-from myrmidon.engines.structure import protonation
 from myrmidon.execution.collect import collector, progress
 from myrmidon.knowledge.catalog import canonical
 
@@ -146,7 +145,6 @@ ADAPTER = EngineAdapter(
     input_findings=_input_findings,
     checks=(*mdp.CHECKS, *manifest.CHECKS),
     parametrize_ligand=ligand.parametrize_ligand,
-    state_forms=protonation.state_forms,
     charge_walltime=ligand.charge_walltime,
     ligand_findings=ligand.ligand_findings,
     build_system=build.build_system,

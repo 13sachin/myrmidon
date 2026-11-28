@@ -281,70 +281,11 @@ def test_a_booked_preparation_is_found_through_its_collection(ws_ctx):
     submitted = ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize"))
     ws.ledger.append(ProvenanceEvent(
         tool="job_status", outputs=[made], knowledge_refs=[f"{COLLECTS}{submitted}"],
-        result=PreparedForm(molecule="MOL", hydrogens=8, net_charge=0, mode="present")))
+        result=PreparedForm(molecule="MOL", hydrogens=8, net_charge=0, mode="bonded file")))
     ws.ledger.append(ProvenanceEvent(tool="system_build", inputs=[made], outputs=[
         ArtifactRef.from_path(built / "MOL.itp", "itp", root=ws.root)]))
     assert [ev.event_id for ev, _ in prepared_forms(ws, [ws.relpath(built / "MOL.itp")])] == [
         submitted]
-
-
-# --- the choices a study states ----------------------------------------------------------
-
-
-@pytest.fixture
-def stated(ws_ctx, monkeypatch):
-    """A study whose ledger states a choice about ``a.txt``: (the workspace, a function
-    that states it again for the file's present bytes, the stating event's id)."""
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.validation import CHOICE_KINDS, Candidate, ChoiceKind, ModelingChoice
-
-    monkeypatch.setitem(CHOICE_KINDS, "shade", ChoiceKind("shade", "paint", str, str))
-    ws = ws_ctx.workspace
-    (ws.root / "a.txt").write_text("first\n")
-
-    def state() -> str:
-        return ws.ledger.append(ProvenanceEvent(
-            tool="mix", outputs=[ArtifactRef.from_path(ws.root / "a.txt", "data", root=ws.root)],
-            choices_stated=[ModelingChoice(
-                id="shade:a", kind="shade", subject="a", about="a.txt",
-                candidates=(Candidate(key="red", label="red"),
-                            Candidate(key="blue", label="blue")))]))
-
-    return ws, state, state()
-
-
-def _settle(ws, event: str) -> None:
-    from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.validation import ChoiceSettlement
-
-    ws.ledger.append(ProvenanceEvent(tool="paint", choices_settled=[ChoiceSettlement(
-        choice_id="shade:a", event=event, chosen="red", by="researcher", said="red")]))
-
-
-def test_a_file_whose_bytes_changed_since_its_statement_meets_no_choice(stated):
-    from myrmidon.core.lineage import choice_met
-
-    ws, _, _ = stated
-    (ws.root / "a.txt").write_text("second\n")
-    assert choice_met(ws, "shade", "a.txt") is None
-
-
-def test_a_settlement_is_met_with_the_statement_it_settled(stated):
-    from myrmidon.core.lineage import choice_met
-
-    ws, _, event = stated
-    _settle(ws, event)
-    assert choice_met(ws, "shade", "a.txt")[1].chosen == "red"
-
-
-def test_a_file_stated_anew_is_open_whatever_settled_its_earlier_statement(stated):
-    from myrmidon.core.lineage import choice_met
-
-    ws, state, event = stated
-    _settle(ws, event)
-    state()
-    assert choice_met(ws, "shade", "a.txt")[1] is None
 
 
 @pytest.mark.parametrize("change", [False, True])

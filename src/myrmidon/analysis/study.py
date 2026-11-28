@@ -6,7 +6,7 @@ script was handed before it ran.
 
 A confined script cannot import the harness, so what needs the harness's own readers is read
 here: the subsystems as MDAnalysis selections of the atom indices the mandate pins, the
-residues, the settled choices and decisions, each stage's settings with their sources, each
+residues, the study's decisions, each stage's settings with their sources, each
 energy file's terms, and the series only an engine's tool or reader reads (an energy file's
 terms, a coupled log's per-step table). The engines are reached through their adapters, so a
 script runs no engine of its own."""
@@ -32,7 +32,7 @@ from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.analysis.system_view import run_input_record, run_manifest, system_view
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import EvidenceAvailability
-from myrmidon.core.lineage import stage_files, study_choices
+from myrmidon.core.lineage import stage_files
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.manifest import ResolvedSelection, read_manifest
 from myrmidon.core.observable import MeasurementContext, measurement_records
@@ -104,13 +104,14 @@ def _residues(root: Path) -> dict[str, dict]:
 
 
 def _decisions(ws, mandate) -> dict:
-    """The study's modeling choices, each with how it was settled, and the mandate's
-    decisions, the researcher's and the proposed."""
-    choices = [{"choice": choice.model_dump(mode="json"), "event": event,
-                "settled": settled.model_dump(mode="json") if settled is not None else None}
-               for choice, settled, event in study_choices(ws)]
+    """The study's decisions as its ledger records them, each with its event, and the
+    mandate's decisions, the researcher's and the proposed."""
+    from myrmidon.core.evidence import study_decisions
+
+    recorded = [{"event": event, **d.model_dump(mode="json", exclude={"result_type"})}
+                for event, d in study_decisions(ws.ledger.events())]
     decided = mandate.decisions.model_dump(mode="json") if mandate is not None else {}
-    return {"choices": choices, **decided}
+    return {"recorded": recorded, **decided}
 
 
 def _settings(ctx: ToolContext, stage: str) -> tuple[dict[str, dict], list[Path]]:

@@ -12,13 +12,20 @@ from myrmidon.engines.structure.protonation import (
     ph_states,
     read_bonded,
     state_mol,
-    state_signature,
     with_hydrogens,
     write_bonded,
 )
 from myrmidon.knowledge.databases import ccd_rdkit_mol, ccd_table
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
+
+
+def _attached(mol) -> dict[str, int]:
+    """Each named heavy atom's hydrogens: two graphs are one state when these agree."""
+    from myrmidon.engines.structure.protonation import atom_name
+
+    return {atom_name(a): a.GetTotalNumHs(includeNeighbors=True)
+            for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
 JQ1 = ccd_table((FIXTURES / "ccd" / "JQ1.cif").read_text())
 IMD = ccd_table((FIXTURES / "ccd" / "IMD.cif").read_text())
 #: (+)-JQ1 as PubChem registers it (CID 46907787): neutral, its stereo centre S
@@ -93,7 +100,7 @@ def test_ph_states_places_output_using_retained_atom_maps_and_graph_match():
     keeps place its neutral state once, and the placement says which atoms it fixed."""
     start = state_mol(ccd_rdkit_mol(IMD).value, FIXTURES / "ccd" / "imd_model.pdb", IMD)
     states = ph_states(start, 7.4)
-    assert ([(Chem.GetFormalCharge(s), sum(state_signature(s).values()),
+    assert ([(Chem.GetFormalCharge(s), sum(_attached(s).values()),
               s.GetProp("tautomer_atoms")) for s in states.value], states.unread) == (
                 [(0, 4, "N1,N3")], [])
 
@@ -130,6 +137,6 @@ def test_a_ph_state_given_back_by_its_mapped_smiles_lies_on_the_same_atoms():
     deposit = FIXTURES / "ccd" / "pep_model.pdb"
     start = state_mol(Chem.MolFromSmiles("C=C(C(=O)O)OP(=O)(O)O"), deposit, pep)
     states = ph_states(start, 7.4).value
-    again = [state_signature(state_mol(Chem.MolFromSmiles(mapped_smiles(s)), deposit, pep))
+    again = [_attached(state_mol(Chem.MolFromSmiles(mapped_smiles(s)), deposit, pep))
              for s in states]
-    assert (len(states), again) == (2, [state_signature(s) for s in states])
+    assert (len(states), again) == (2, [_attached(s) for s in states])

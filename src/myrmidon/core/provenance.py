@@ -21,7 +21,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm  # noqa: F401 — a result type events carry
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
 from myrmidon.core.observation import Result, ToolError, read_result
-from myrmidon.core.validation import ChoiceSettlement, Finding, ModelingChoice
+from myrmidon.core.validation import Finding
 
 LEDGER_FILENAME = "myrmidon.ledger.jsonl"
 
@@ -87,22 +87,8 @@ class ProvenanceEvent(BaseModel):
     # the call read or wrote a file a simulated run wrote, or one made from such a file: its
     # numbers are invented, whatever it computed from them
     synthetic: bool = False
-    # the modeling choices this call stated, having read the system: the harness's alone
-    choices_stated: list[ModelingChoice] = Field(default_factory=list)
-    # the choices this call depends on, each with who settled it and why
-    choices_settled: list[ChoiceSettlement] = Field(default_factory=list)
-
-    @field_validator("choices_stated", mode="before")
-    @classmethod
-    def _stated(cls, value):
-        return [ModelingChoice.read(c) for c in value] if isinstance(value, list) else value
-
-    @field_validator("choices_settled", mode="before")
-    @classmethod
-    def _settled(cls, value):
-        # a record is the harness's own: a settlement by the method reads back as written
-        return [c if isinstance(c, ChoiceSettlement) else ChoiceSettlement.by_harness(**c)
-                for c in value] if isinstance(value, list) else value
+    # an older record's ``choices_stated`` and ``choices_settled`` are read past: the
+    # study's decisions are its results (core/evidence.py::study_decisions)
 
     @field_validator("findings", mode="before")
     @classmethod

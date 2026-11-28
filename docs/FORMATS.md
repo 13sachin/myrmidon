@@ -37,7 +37,6 @@ A study is a directory:
 | `<run input>.myrmidon.json` | beside a stage's compiled run input: how the topology the engine preprocessed for it stands to the system's manifest (below) |
 | `report.md` | the study's report, written by `study_report` from the mandate and the trace: the harness's sections, the model's prose after each, and any section of the model's own after them |
 | `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `synthetic` (some run of the study was simulated), `deliverables` (name -> `{property, stage, parameters_from, measured, synthetic, event, file, quantities}`, with the `observable_digest` and `frames` its measurement states, and for one measured on atoms `of` — each side's reference -> the SHA-256 of its selection file — and the `manifest` digest they were resolved in), `stages` (each mandate stage's `{stage, kind, target, reached, checks, jobs, core_h_booked, synthetic}`), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), `values` (every value the report states, with its event and file) and a fit's `rounds` (`[]` without one, with the fit's tables' data beside them) |
-| `journal.jsonl` | the journal (below): decisions, ruled-out causes, suspicions, intentions |
 | `inbox.jsonl` | parked questions and notices, and the answers to them (below) |
 | `NN_name/.receipt-*/` | a job's node receipt (below) |
 | `.myrmidon/` | the harness's own state, not study artifacts: the job store, run scratch, `transcripts/` of `myrmidon run` sessions started in the study, `wakes/` (every wake's transcript and its index), `recovery.json` (the continuation under the mandate, below) and `mandates/` (every mandate revision written) |
@@ -130,16 +129,14 @@ saw nothing new), which is not worth a line. A refused call is an event too.
 | `duration_s` | seconds the tool ran; 0 for a refusal |
 | `exit_code` | the binary's exit code, or null |
 | `log_tail` | what the tool kept of the binary's last lines, or null; tools keep them on failure. A call that failed in the session has no job record, so this is where its words are |
-| `kind` | `call` (it did something), `observe` (a look at something that exists: counted apart from the work), `gate_refused` (the validation gate refused it; nothing ran), `waiting` (it met an open choice of the study it did not settle: nothing ran, and its finding is the question for the researcher) |
+| `kind` | `call` (it did something), `observe` (a look at something that exists: counted apart from the work), `gate_refused` (the validation gate refused it; nothing ran), `waiting` (in an older study: it met an open choice of the study it did not settle, and nothing ran) |
 | `knowledge_refs` | ids of the findings the call surfaced: gate warnings, advisories, an input set's pitfalls; for a file `inputset_apply` rendered, the set it came from as `inputset:<id>@v<N>#<sha256 of its YAML>`; and for a job's collection, the submitting call as `collects:<event_id>`, so a run's files lead back to what the submission read |
 | `params_schema` | a short hash of the tool's parameter schema, so a reader can tell a tool that has since changed what it takes |
 | `mandate` | the digest of the approved mandate (`mandate.yaml`) a call of a tool that books resources was made under, of the mandate a `mandate_approve` event approves, and of the mandate holding when a measurement was made; empty otherwise |
 | `measured` | what a measuring call read (`observable_measure`): `deliverable` (or `""`), `stage`, `property`, `file` (what it was read from), `quantities`, each `{name, unit, statistics}` with the statistics its extractor computed (`mean`, `sd`, `min`, `max`, `final`, or a single `value`), `observable_digest` (the SHA-256 of the Observable measured) and, where known, `frames`; the report states a deliverable from it; `{}` for any other call |
-| `result` | what the call found, as the typed result its observation carried, read back by the `result_type` it states: a `measurement` holds the `observable`, its `observable_digest`, the `deliverable`, `quantities`, `file`, `selections` (side -> SHA-256 of its atoms) with their `manifest`, `inputs`, `frames` and the extractor's own `data`; `null` for a call that states none |
+| `result` | what the call found, as the typed result its observation carried, read back by the `result_type` it states: a `measurement` holds the `observable`, its `observable_digest`, the `deliverable`, `quantities`, `file`, `selections` (side -> SHA-256 of its atoms) with their `manifest`, `inputs`, `frames` and the extractor's own `data`; a `study_decision` (`decision_record`) its `category` (`modeling`, `method`, `protocol`, `analysis`, `diagnosis`), `subject`, `choice`, `by` (`researcher`, `model`, `default`), `said` and `basis`; a `prepared_form` the `molecule`, its `hydrogens`, `net_charge`, `mode`, `ph`, `by`, `said` and `basis`; `null` for a call that states none |
 | `layouts` | how each atom-bearing output's atoms stand to an input's, as the tool declared for these parameters: `{output, sha256, relation}` with `relation` `new` (atoms of its own), `preserves` (the same atoms in order as `source`, with `source_sha256`) or `mapped` (translated through `mapping`, with `mapping_sha256`); an output no declaration covers has no recorded correspondence |
 | `synthetic` | the call read or wrote a file a simulated run wrote (its `.myrmidon.json` sidecar says `synthetic: true`), or a file a synthetic call wrote: its numbers are invented, whatever it computed from them (`--mock`) |
-| `choices_stated` | the modeling choices the call stated, having read the system: each `{id, kind, subject, about, phase, candidates, facts, complete}`, `about` the study file it is about (the path among the event's `outputs`), `candidates` the physical states possible, each `{key, label, obtained_by, realised_by, ways}` (`realised_by`: the call parameters that produce it; `ways`: those of every way that gives it), `facts` what was read with its source, `complete` whether every way the states are computed by gave one; one candidate of a complete statement means nothing is open |
-| `choices_settled` | the choices the call depended on: each `{choice_id, event, chosen, by, said, basis, references, params, locks, target, keys}`, `event` the event that stated the choice (empty where none did), `chosen` a candidate's `key` or `custom` for a state not among those computed, `by` `researcher` (`said`: their words as the model reported them), `model` (delegated: `said` and `basis`) or `method` (the harness: one state possible), `params` the parameters the state was realised with |
 
 An artifact is an object with fields `path` (relative to the study when it is inside it,
 else absolute), `role` (`structure`, `topology`, `mdp`, `tpr`, `trajectory`, `log`, ...),
@@ -238,14 +235,8 @@ same name plus `.myrmidon.json`, which `file_check` diffs the file against:
 
 `myrmidon tick` carries a study on under its approved mandate one pass at a time and leaves
 everything it knows in the study (`orchestration/continuation.py`, `orchestration/spool.py`):
-two append-only JSONL files beside the ledger, and its working record under `.myrmidon/`.
-
-### Journal: `journal.jsonl`
-
-Fields: `entry_id` (`jn-`…), `ts`, `kind` (`decision`, `ruled_out`, `suspicion`,
-`intention`), `by` (`machinery`, `model`, `human`), `text`, `cites` (ledger event ids),
-`status` (`open` or `closed`), `subject` (a stage, or empty), `closes` (the entry this line
-settles, or null). An entry is never rewritten: closing one is a new line naming it.
+an append-only JSONL inbox beside the ledger, and its working record under `.myrmidon/`; the
+study's decisions are results on the ledger (`study_decision`).
 
 ### Inbox: `inbox.jsonl`
 

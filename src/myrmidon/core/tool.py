@@ -39,14 +39,7 @@ from myrmidon.core.provenance import (
     ProvenanceEvent,
     new_event_id,
 )
-from myrmidon.core.validation import (
-    CHOICE_KINDS,
-    NOBODY,
-    ChoiceSettlement,
-    Finding,
-    Precondition,
-    decide,
-)
+from myrmidon.core.validation import Finding, decide
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
@@ -92,10 +85,6 @@ def precheck(ctx: ToolContext, found: list[Finding]) -> None:
     if noticed is not None:
         noticed.extend(found)
 
-#: the parameters with which a call that realises a choice names the state it takes
-#: (``state``: a candidate's key), who decided it (``by``), in which words (``said``) and,
-#: where the researcher left it to the model, why (``basis``)
-SETTLING = ("state", "by", "said", "basis")
 #: the ledger kinds of a call the harness did not let run
 STOPS = ("gate_refused", "waiting")
 
@@ -260,12 +249,6 @@ class ToolRegistry:
                     f"tool '{spec.name}': its contract conditions an output on parameters "
                     f"it does not consume: {', '.join(sorted(unread))}"
                 )
-            # a call that realises a choice names the state taken and who decided it
-            lacking = set(SETTLING) - set(spec.params_model.model_fields)
-            if spec.contract.realises and lacking:
-                raise MyrmidonError(
-                    f"tool '{spec.name}' realises a choice and must take "
-                    f"{', '.join(sorted(lacking))}")
         self._tools[spec.name] = (spec, fn)
 
     def specs(self) -> list[ToolSpec]:
@@ -352,18 +335,6 @@ class ToolRegistry:
                                 "this project's studies; study_create makes a new one"),
                 failure="no_workspace")
 
-        # the choices of the study this call depends on: an open one makes the call wait
-        # with its question; a settled one is recorded on the call and fills what it states
-        try:
-            params, settled, waits = _settle(name, spec, ctx, params)
-        except Refused as exc:
-            waits, settled = _refusal(name, exc.findings, []), []
-        if waits is not None:
-            self._record(ctx, spec, params.model_dump(mode="json", exclude_none=True), waits,
-                         [], [], duration_s=0.0,
-                         kind="waiting" if waits.failure == WAITING else "gate_refused")
-            return waits
-
         unsized: list[Finding] = []
         sized = getattr(params, "sized", None)
         if callable(sized) and ctx.workspace is not None:
@@ -408,7 +379,7 @@ class ToolRegistry:
                                   f"{exc}; the call was not made",
                                   error=ToolError(code="GATE_RAISED", message=str(exc)))
                 self._record(ctx, spec, dumped, obs, approved_ids, inputs,
-                             duration_s=0.0, kind="gate_refused", settled=settled)
+                             duration_s=0.0, kind="gate_refused")
                 return obs
             decision = decide(found, person=bool(ctx.person))
             approved_ids = decision.approved
@@ -416,13 +387,13 @@ class ToolRegistry:
             if booking and getattr(params, "preview", False):
                 previewed = _preview(name, decision, params)
                 self._record(ctx, spec, dumped, previewed, approved_ids, inputs,
-                             duration_s=0.0, kind="observe", settled=settled)
+                             duration_s=0.0, kind="observe")
                 return previewed
             if not decision.allowed:
                 refused = _refusal(name, [*decision.blocking, *decision.unapproved],
                                    decision.advisory)
                 self._record(ctx, spec, dumped, refused, approved_ids, inputs,
-                             duration_s=0.0, kind="gate_refused", settled=settled)
+                             duration_s=0.0, kind="gate_refused")
                 return refused
 
         start = time.monotonic()
@@ -485,7 +456,7 @@ class ToolRegistry:
         self._record(
             ctx, spec, dumped, obs, approved_ids, inputs,
             duration_s=duration, kind="gate_refused" if obs.failure == "gate_refused"
-            else obs.kind, settled=settled,
+            else obs.kind,
         )
         return obs
 
@@ -499,14 +470,12 @@ class ToolRegistry:
         inputs: list[ArtifactRef],
         duration_s: float,
         kind: str = "call",
-        settled: list[ChoiceSettlement] | None = None,
     ) -> None:
         workspace = ctx.workspace
         if workspace is None:
             return
         if not obs.record and obs.ok:
             return  # e.g. an unchanged job poll: nothing happened worth a ledger line
-        obs.choices_settled = list(settled or [])
         if kind in STOPS and stop_reason(spec.name, obs) == _last_stop(workspace):
             obs.findings = [*obs.findings, Finding(
                 id="STOPPED_AGAIN",
@@ -549,14 +518,10 @@ class ToolRegistry:
             layouts=layout_records(spec.contract, ctx, params, event_inputs, obs.artifacts)
             if spec.contract is not None and obs.ok else [],
             synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
-            choices_stated=obs.choices_stated if obs.ok else [],
-            choices_settled=obs.choices_settled,
         )
         obs.provenance_id = workspace.ledger.append(event)
 
 
-#: why the registry did not carry a call out that waits on the researcher's answer
-WAITING = "waiting_on_researcher"
 
 
 def stop_reason(tool: str, stopped) -> tuple[str, str, str]:
@@ -577,243 +542,6 @@ def _last_stop(workspace) -> tuple[str, str, str] | None:
         elif ev.ok:
             last = None
     return last
-
-
-def _settle(name: str, spec: ToolSpec, ctx: ToolContext, params: BaseModel
-            ) -> tuple[BaseModel, list[ChoiceSettlement], Observation | None]:
-    """The call held to each choice its contract says it realises (``Contract.realises``):
-    (the call with the parameters of the state taken filled in, the settlements to record
-    on it, and, where a choice is open and the call does not settle it, the result that
-    waits with its question in place of running).
-
-    The choice met is the one the study states about the file or subject the call names
-    (``core/lineage.py::choice_met``). The state taken is the candidate the call names by
-    its key, or the one its hand-given parameters are those of. A statement of one
-    candidate whose every way was computed asks nothing and is settled by the method.
-    Any other is settled by the researcher's words (``by='researcher'``, ``said``), or as an
-    earlier call settled the same state. A kind a named protocol settles
-    (``ChoiceKind.delegated``) is never the model's: a call that names no state, no state
-    parameters and no ``by``, on a choice no earlier call settled, takes the kind's first
-    protocol's state, realised the protocol's own way and written onto the call, with no
-    one's words (a call may name the protocol itself: ``by='protocol'``, ``protocol``); a
-    state the call names that is not the protocol's is refused. Where the protocol gives
-    no state the call waits with the question and the protocol's reason, and is refused
-    where nobody can be asked or the call named the protocol. For any other kind, by the
-    model where they delegated it (``by='model'``, ``said``, ``basis``) or with a basis
-    where nobody is reachable. For a kind a protocol settles, whether anyone is reachable
-    decides only what happens where a person is needed. The researcher's words are
-    recorded, never read. A file
-    of the study no statement is about takes its state's own parameters with who decided
-    it, and is recorded as not among the states computed. What is left to the tool's own
-    check, which names what is wrong: a ``state`` that is no candidate's key, and a
-    parameter that names no file."""
-    contract = spec.contract
-    if contract is None or not contract.realises or ctx.workspace is None:
-        return params, [], None
-    from myrmidon.core.lineage import choice_met, settled_unstated
-
-    ws = ctx.workspace
-    fields = getattr(params, "STATE_FIELDS", ())
-    settled: list[ChoiceSettlement] = []
-    for kind, param in contract.realises.items():
-        value = getattr(params, param, None)
-        if not value:
-            continue
-        explicit = {f: getattr(params, f) for f in fields
-                    if getattr(params, f, None) is not None}
-        choice, prior, event = choice_met(ws, kind, str(value)) or (None, None, "")
-        if choice is None and not ws.resolve(str(value)).is_file():
-            continue  # it names no file: the tool's own check says so
-        choice_id = choice.id if choice else f"{kind}:{ws.relpath(ws.resolve(str(value)))}"
-        if choice is None:  # what an earlier call on these bytes settled, by hand
-            prior = settled_unstated(ws, choice_id, str(value))
-        states = choice.candidates if choice else ()
-        candidate = choice.candidate(params.state) if choice else None
-        if choice is not None and params.state is not None and candidate is None:
-            continue
-        if candidate is not None and explicit and not _realises(candidate, explicit):
-            raise Refused([Precondition(
-                id="CHOICE_STATE_CONFLICT",
-                message=f"{', '.join(explicit)} as given are not those of the state "
-                f"'{candidate.key}' as the study states it", suggestion="name the state "
-                "alone; or, for a state that is not among those computed, its own "
-                "parameters without state",
-                needs=["state", *explicit])])
-        if candidate is None and explicit:  # a computed state, given by its parameters
-            candidate = next((c for c in states if _realises(c, explicit)), None)
-        only = states[0] if len(states) == 1 and choice.complete else None
-        said, basis = (params.said or "").strip(), params.basis
-        kind_of = CHOICE_KINDS.get(kind)
-        protocol_kind = kind_of is not None and kind_of.delegated is not None
-        delegated = kind_of.delegated if protocol_kind and choice is not None else None
-        by = getattr(params, "by", None)
-        protocol, reason = None, None
-        if delegated is not None and by == "protocol" and prior is not None \
-                and prior.by == "researcher":
-            raise Refused([Precondition(
-                id="CHOICE_STATE_CONFLICT",
-                message="the researcher named " + (
-                    "a state by its own parameters" if prior.chosen == "custom"
-                    else f"'{prior.chosen}'") + f" for {choice.subject}: a protocol does "
-                "not override a state the researcher named",
-                suggestion="make the call without state, by, said and protocol: the state "
-                "the researcher named stands", needs=["by", "protocol"])])
-        if delegated is not None and by == "protocol":
-            protocol = getattr(params, "protocol", None)
-        elif (delegated is not None and by is None and params.state is None and not explicit
-              and prior is None and only is None):
-            protocol = kind_of.protocols[0] if kind_of.protocols else None
-        if delegated is not None and protocol:
-            taken = delegated(choice, protocol)
-            if isinstance(taken, Precondition) and (ctx.unattended or by == "protocol"):
-                raise Refused([taken])
-            if isinstance(taken, Precondition):
-                # a person is needed: the question is put to them with the protocol's reason
-                reason, protocol = taken, None
-            elif (candidate is not None and candidate.key != taken.key) or (
-                    explicit and explicit != {f: v for f, v in taken.realised_by.items()
-                                              if v is not None}):
-                raise Refused([Precondition(
-                    id="CHOICE_STATE_CONFLICT",
-                    message=f"the state given is not '{taken.key}' as the protocol realises "
-                    "it: a protocol's state and its way are its own",
-                    suggestion="make the call without state and its parameters: the "
-                    "protocol's state is taken; or, for a state the researcher named, with "
-                    "state, by='researcher' and said",
-                    needs=["state", *explicit])])
-            else:
-                candidate = taken
-        if candidate is None and not explicit:
-            candidate = only or (choice.candidate(prior.chosen) if prior and choice
-                                 else None)
-        chosen = candidate.key if candidate else "custom" if explicit or prior else ""
-        # a candidate is realised as the call gave it, where it gave one of its ways
-        state = (explicit or dict(candidate.realised_by)) if candidate else explicit or (
-            dict(prior.params) if prior else {})
-        if (prior is not None and candidate is not None and prior.chosen == chosen
-                and not explicit and not protocol and _realises(candidate, prior.params)):
-            # the way an earlier call settled it (a protocol's own) is the way it is taken
-            state = dict(prior.params)
-        same = prior is not None and (prior.chosen, prior.params) == (chosen, state)
-        who: dict = {}
-        if not chosen or (choice is None and not explicit):
-            pass
-        elif candidate is not None and candidate is only and by is None:
-            who = {"by": "method", "basis": "one state is possible for it"}
-        elif same and (by is None or (ctx.unattended and not protocol_kind)):
-            # the state an earlier call settled stands, whoever makes the call again
-            who = {"by": prior.by, "said": prior.said, "basis": prior.basis,
-                   "references": prior.references, "protocol": prior.protocol,
-                   "settings": prior.settings}
-        elif delegated is not None and protocol:
-            # the protocol named the state and realises it its own way: nobody's words
-            who = {"by": "protocol", "said": "", "protocol": protocol,
-                   "settings": {**candidate.realised_by,
-                                "started_from": candidate.started_from}}
-        elif by == "researcher" and said and protocol_kind:
-            # a state the researcher named, in the goal or an answer: whether anyone can be
-            # asked now does not decide the state of a kind a protocol settles
-            who = {"by": "researcher", "said": said}
-        elif ctx.unattended:
-            # a kind a protocol settles is never the model's to settle
-            who = ({"by": "model", "said": NOBODY}
-                   if basis is not None and not protocol_kind else {})
-        elif by == "researcher" and said:
-            who = {"by": "researcher", "said": said}
-        elif by == "model" and said and basis is not None and not protocol_kind:
-            who = {"by": "model", "said": said}
-        if not who:
-            return params, [], _waits(name, kind, choice, choice_id, str(value), params,
-                                      unattended=ctx.unattended, reason=reason,
-                                      settled_before=prior is not None)
-        if basis is not None and who["by"] != "method" and "references" not in who:
-            who |= {"basis": basis.says,
-                    "references": [r.model_dump() for r in basis.references]}
-        settled.append(ChoiceSettlement.by_harness(
-            choice_id=choice_id, event=event, chosen=chosen, params=state, **who))
-        params = params.model_copy(update={**state, **(
-            {"state": candidate.key} if candidate else {}), **(
-            {"by": "protocol", "protocol": who["protocol"], "said": who["said"]}
-            if who["by"] == "protocol" else {})})
-    return params, settled, None
-
-
-def _realises(candidate, explicit: dict) -> bool:
-    """Whether hand-given state parameters are those of a way the statement says gives the
-    candidate: the one it is realised by, or any other of its ways."""
-    return any(explicit == {f: v for f, v in way.items() if v is not None}
-               for way in (candidate.realised_by, *candidate.ways))
-
-
-def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: BaseModel,
-           *, unattended: bool, reason: Precondition | None = None,
-           settled_before: bool = False) -> Observation:
-    """The result of a call that meets an open choice it does not settle: not an error, the
-    question to put to the researcher and the call that would then be accepted, with
-    ``reason`` (why a protocol that settles the kind did not) as why it is asked;
-    ``settled_before``: an earlier call settled the choice, and stands for a call naming no
-    state. Where
-    nobody can be asked it is a refusal naming the call that goes on: for a kind a protocol
-    settles, the call naming no state (where the statement gives the protocol its states)
-    or the researcher's named state; for any other, the state the model takes, with
-    why."""
-    fields = list(getattr(params, "STATE_FIELDS", ()))
-    by_hand = (f"put the question to the researcher and make this call with "
-               f"{', '.join(fields)} (the state's own parameters), by and said")
-    kind_of = CHOICE_KINDS.get(kind)
-    delegable = kind_of is not None and kind_of.delegated is not None
-    # a kind a protocol settles, on a statement with states: a call that names no state
-    # takes the protocol's, where the protocol gives one
-    plain = (f"make this call without state, its parameters ({', '.join(fields)}), by and "
-             "said: " + (
-        "the state settled before stands" if settled_before else
-        "the harness takes the one state computed, or the protocol's, where there is one")
-        if delegable and choice is not None and choice.candidates and reason is None else "")
-    named = (("" if choice is not None else "make the selection that writes this file "
-              "again, so its possible states are computed and stated; or ")
-             + "give the state the researcher named (in the goal or an answer)"
-             + (" by its key in state" if choice is not None and choice.candidates else
-                f" by its own parameters ({', '.join(fields)})")
-             + " with by='researcher' and said (their words)")
-    if choice is not None and choice.candidates:
-        question = choice.question()
-        suggestion = ("state (the key of the state the researcher names), by='researcher' "
-                      "and said (their words)" + (
-                          (f"; or {plain}" if plain else "") if delegable
-                          else "; where they leave it to you: by='model', said, state and "
-                          "basis (why this state)"))
-        found = {"id": "CHOICE_OPEN", "needs": ["state", "by", "said"],
-                 "details": {"choice": choice_id, "kind": kind, "states": [
-                     {"key": c.key, "label": c.label} for c in choice.candidates]}}
-    elif choice is not None:
-        question, suggestion = choice.question(), by_hand
-        found = {"id": "CHOICE_OPEN", "needs": [*fields, "by", "said"],
-                 "details": {"choice": choice_id, "kind": kind, "states": []}}
-    else:
-        question = (f"The possible states of {value} were computed by no step of this "
-                    "study. Which state of it is simulated, and who decided that?")
-        suggestion = ("make the selection that writes this file again, so its possible "
-                      "states are computed and stated; or " + by_hand)
-        found = {"id": "CHOICE_NOT_STATED", "needs": [*fields, "by", "said"],
-                 "details": {"choice": choice_id, "kind": kind}}
-    if reason is not None:
-        question = f"{reason.message}.\n{question}"
-        found["details"]["reason"] = reason.id
-    if unattended and delegable:
-        raise Refused([Precondition(
-            message=question, suggestion="nobody can be asked in this session: "
-            + (f"{plain}; or {named}" if plain else named) + "; else the run stops here",
-            **found)])
-    if unattended:
-        raise Refused([Precondition(
-            message=question, suggestion="nobody can be asked in this session: name the "
-            "state taken and state why in basis",
-            **(found | {"needs": ["state", *fields, "basis"]}))])
-    return Observation(
-        ok=False, failure=WAITING,
-        summary=f"{name} waits on the researcher and has not run: its finding holds the "
-        f"question. Next: {suggestion}.",
-        findings=[Finding(message=question, suggestion=suggestion, **found)])
 
 
 def _checks_first(fn: ToolFn) -> bool:

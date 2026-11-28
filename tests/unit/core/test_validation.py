@@ -55,24 +55,3 @@ def test_a_tools_own_check_stops_or_informs(ws_ctx, severity, person, runs):
         assert obs.error.code == "SOMETHING" and event.kind == "gate_refused"
         assert obs.error.hint == ("give it what it needs" if severity == "block"
                                   else obs.error.hint)
-
-
-# --- the choices of a study -------------------------------------------------------------
-
-
-def test_only_the_harness_settles_a_choice_by_the_method():
-    from pydantic import ValidationError
-
-    from myrmidon.core.validation import ChoiceSettlement
-
-    with pytest.raises(ValidationError):
-        ChoiceSettlement(choice_id="shade:x", by="method")
-
-
-def test_a_settlement_by_the_method_reads_back_from_the_harness_record():
-    from myrmidon.core.validation import ChoiceSettlement
-
-    written = ChoiceSettlement.by_harness(choice_id="shade:x", by="method", chosen="red")
-    assert ChoiceSettlement.by_harness(**written.model_dump()).by == "method"
-
-

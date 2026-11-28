@@ -1,6 +1,6 @@
-"""A deposited molecule's protonation: its hydrogens and charges as a file states them, and
-the states of it laid on the deposit from the chemical component dictionary's drawing, from a
-compound record, and from Dimorphite-DL's pKa rules at a pH."""
+"""A deposited molecule's protonation: its hydrogens and charges as a file states them, and a
+state given as a graph (a SMILES, or Dimorphite-DL's pKa rules at a pH on it) laid on the
+deposited heavy atoms."""
 
 from __future__ import annotations
 
@@ -46,14 +46,6 @@ def _stated_elements(path: Path) -> list[str] | None:
     atoms, _, _ = _complete_pdb(path.read_text(errors="replace"), str(path))
     elements = [a.element if a.element_stated else None for a in atoms]
     return elements if atoms and None not in elements else None
-
-
-def atoms_differ(atoms, entry: dict) -> tuple[list[str], list[str]]:
-    """(the deposit's heavy atoms the dictionary does not name, the dictionary's heavy atoms
-    the deposit lacks), by atom name."""
-    deposited = {a.name.strip() for a in atoms if a.element not in ("H", "D")}
-    named = {a[0] for a in entry.get("atoms", []) if a[1] not in ("H", "D")}
-    return sorted(deposited - named), sorted(named - deposited)
 
 
 def _session_env(ctx: ToolContext, info) -> dict[str, str]:
@@ -125,9 +117,9 @@ def _refused(id: str, message: str, details: dict | None = None):
     from myrmidon.core.validation import Precondition
 
     return Refused([Precondition(
-        id=id, message=message, needs=["state", "hydrogens", "smiles", "structure"],
-        suggestion="another computed state, or hydrogens 'from_smiles' with this molecule's "
-        "SMILES",
+        id=id, message=message, needs=["smiles", "structure"],
+        suggestion="this molecule's SMILES, atom-mapped to the dictionary's heavy atoms "
+        "(index + 1) where the graph leaves the placement open",
         details=details or {})])
 
 
@@ -287,8 +279,8 @@ def state_mol(graph, deposited: Path, entry: dict):
             id="LIGAND_ATOMS_DIFFER_FROM_CCD",
             message=f"the deposit's heavy atoms {', '.join(extra) or 'none'} are not the "
             f"dictionary's, and its {', '.join(missing) or 'none'} are not deposited",
-            suggestion="hydrogens 'from_smiles' with the deposited molecule's SMILES",
-            needs=["structure", "hydrogens"], details={"extra": extra, "missing": missing})])
+            suggestion="the deposited molecule's SMILES, as deposited",
+            needs=["structure", "smiles"], details={"extra": extra, "missing": missing})])
     conformer = Chem.Conformer(reference.GetNumAtoms())
     for i, name in enumerate(names):
         conformer.SetAtomPosition(i, Point3D(*where[name]))
@@ -342,12 +334,6 @@ def with_names(mol, resname: str):
         taken.add(name)
         _named(atom, name, resname)
     return named
-
-
-def state_signature(mol) -> dict[str, int]:
-    """Each named heavy atom's hydrogens: two graphs are one state when these agree."""
-    return {atom_name(a): a.GetTotalNumHs(includeNeighbors=True)
-            for a in mol.GetAtoms() if a.GetAtomicNum() > 1}
 
 
 def ph_states(start, ph: float) -> Reading[list]:
@@ -450,7 +436,7 @@ def read_bonded(path: Path):
 
 def mapped_smiles(mol) -> str:
     """A state laid on the deposit as a SMILES whose atom-map numbers are its atoms' places
-    in the dictionary's heavy-atom order (index + 1): given back as 'from_smiles', it is laid
+    in the dictionary's heavy-atom order (index + 1): given back as ``smiles``, it is laid
     on the same atoms where the graph alone would leave the placement open."""
     from rdkit import Chem
 
@@ -458,65 +444,3 @@ def mapped_smiles(mol) -> str:
     for a in tagged.GetAtoms():
         a.SetAtomMapNum(a.GetIdx() + 1)
     return Chem.MolToSmiles(tagged)
-
-
-def _form(mol) -> dict:
-    """What a state laid on the deposit says of itself: its hydrogens, net charge, the
-    hydrogens and formal charge on each named heavy atom, and its SMILES (``mapped_smiles``)."""
-    from rdkit import Chem
-
-    return {"hydrogens": sum(state_signature(mol).values()), "charge": Chem.GetFormalCharge(mol),
-            "attached": state_signature(mol),
-            "charges": {atom_name(a): a.GetFormalCharge() for a in mol.GetAtoms()},
-            "smiles": mapped_smiles(mol)}
-
-
-def state_forms(ctx: ToolContext, path: Path, entry: dict, ph: float,
-                record: dict | None = None) -> Reading[dict]:
-    """The states of a deposited ligand (a ``.pdb`` of its heavy atoms) a selection states,
-    by the value of ``hydrogens`` that gives each: ``from_dictionary``, the dictionary's
-    drawing laid by name; ``from_record``, the compound record's graph (``record``, from
-    ``knowledge.databases.compound_record``) laid by graph match; ``add_at_ph``,
-    Dimorphite-DL's states at ``ph`` started from the record's graph where it was laid,
-    else the dictionary's (``started_from``). A form that cannot be laid states its
-    ``reason``; a pH state that cannot is in ``add_at_ph``'s ``unread``."""
-    from rdkit import Chem
-
-    from myrmidon.knowledge.databases import ccd_rdkit_mol
-
-    read: Reading[dict] = Reading({})
-    if path.suffix.lower() != ".pdb":
-        read.skip("state_forms", str(path), "unsupported structure format")
-        return read
-    laid: dict[str, object] = {}
-    drawn = ccd_rdkit_mol(entry)
-    graphs = {"from_dictionary": (drawn.value, "; ".join(u.reason for u in drawn.unread)
-                                  or "no dictionary entry"),
-              "from_record": (Chem.MolFromSmiles(record["smiles"]) if record else None,
-                              "no compound record")}
-    for mode, (graph, why) in graphs.items():
-        if graph is None:
-            read.value[mode] = {"reason": why}
-            continue
-        try:
-            laid[mode] = state_mol(graph, path, entry)
-        except Refused as exc:
-            # No data lost: why the graph does not lie on the deposit is the form's reason
-            read.value[mode] = {"reason": exc.findings[0].message}
-            continue
-        read.value[mode] = {**_form(laid[mode]),
-                            **({"cid": record.get("cid")} if mode == "from_record" else {})}
-    started = next((m for m in ("from_record", "from_dictionary") if m in laid), None)
-    if started is None:
-        read.value["add_at_ph"] = {"ph": ph, "states": [],
-                                   "unread": ["no state of the molecule is laid on the deposit "
-                                              "to start from"]}
-        return read
-    origin = {"from_record": "compound_record", "from_dictionary": "reference_drawing"}[started]
-    states = ph_states(laid[started], ph)
-    read.value["add_at_ph"] = {
-        "ph": ph, "started_from": origin, "unread": [u.reason for u in states.unread],
-        "states": [{**_form(m), "started_from": origin,
-                    "tautomer_atoms": m.GetProp("tautomer_atoms")
-                    if m.HasProp("tautomer_atoms") else ""} for m in states.value]}
-    return read

@@ -2,8 +2,8 @@
 ``myrmidon_study``. It imports nothing of the harness and is installed beside it.
 
 The harness writes what the script may use into a context file before the run (the stages
-and the files each run left, the subsystems as atom indices, the residues, the settled
-choices and decisions, each stage's settings with their sources, the energy terms, the
+and the files each run left, the subsystems as atom indices, the residues, the study's
+decisions, each stage's settings with their sources, the energy terms, the
 series only the harness's readers read) and hashes every file it names into the call's
 ledger event. This module reads that file and nothing of the harness: a confined script
 cannot import the harness, and needs only numpy, and MDAnalysis and matplotlib where it
@@ -340,9 +340,9 @@ class StudyView:
 
     # --- what the study rests on ----------------------------------------------------------
     def decisions(self) -> dict:
-        """The modeling choices the study settled (``choices``: each with its statement, the
-        state taken and who settled it), and the mandate's decisions: the researcher's own
-        (``yours``) and the ones proposed for them (``proposed``)."""
+        """The study's decisions as its ledger records them (``recorded``: each with its
+        category, subject, choice, who made it and its basis), and the mandate's decisions:
+        the researcher's own (``yours``) and the ones proposed for them (``proposed``)."""
         return dict(self.context.get("decisions", {}))
 
     def stage_settings(self, stage: str) -> dict[str, dict]:
