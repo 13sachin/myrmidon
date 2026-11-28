@@ -1316,7 +1316,7 @@ STEPS = [({"ok": False, "summary": "s"}, True),
 @pytest.mark.parametrize("result,stops", STEPS)
 def test_a_walk_stops_at_a_step_that_needs_judgment(result, stops):
     from myrmidon.core.observation import Observation
-    from myrmidon.orchestration.walk import _stopping
+    from myrmidon.orchestration.pipeline import _stopping
 
     assert _stopping(Observation.model_validate(result)) is stops
 

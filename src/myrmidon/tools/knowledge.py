@@ -11,7 +11,7 @@ needs no engine and every machine shows it; a ledger event, so `report` shows wh
 consulted before a decision.
 
 Each tool is its schema and one call into its step (knowledge/databases.py,
-knowledge/docs.py, orchestration/summary.py); a catalog look-up of tools names only those
+knowledge/docs.py, orchestration/catalog.py); a catalog look-up of tools names only those
 the profile shows.
 """
 
@@ -26,7 +26,7 @@ from myrmidon.knowledge.docs import (
     lookup_skill,
     search_knowledge,
 )
-from myrmidon.orchestration.summary import CatalogLookupRequest, lookup_catalog
+from myrmidon.orchestration.catalog import CatalogLookupRequest, lookup_catalog
 from myrmidon.tools.profiles import shown as shown_by
 
 

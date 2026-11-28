@@ -1,6 +1,6 @@
 """The study tools: create and open a study and say where it stands, record a scientific
 decision, write the study's report, and report on the harness itself. Each tool is its
-schema and one call into the step that does the work (orchestration/summary.py,
+schema and one call into the step that does the work (orchestration/study.py,
 orchestration/report.py, core/studies.py)."""
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from myrmidon.core.observation import Observation
 from myrmidon.core.studies import record_decision
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.orchestration.report import StudyReportRequest, write_study_report
-from myrmidon.orchestration.summary import (
+from myrmidon.orchestration.study import (
     DoctorRequest,
     SessionSummaryRequest,
     StudyCreateRequest,

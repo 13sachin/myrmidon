@@ -452,7 +452,7 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
     precheck(ctx, [*run_findings(ctx, params, rules), *([Precondition(
         id="STAGE_RUN_WALKS", message="a walk of stages (through, or a wait) is the stages' "
         "own steps one after another, not one submission",
-        suggestion="orchestration/walk.py::run_through walks them; or leave out through "
+        suggestion="orchestration/pipeline.py::run_through walks them; or leave out through "
         "and wait_seconds")] if params.walks() else [])])
     stage = read_protocol(ctx.workspace).stage(params.stage)
     engine = _engine_of(stage)

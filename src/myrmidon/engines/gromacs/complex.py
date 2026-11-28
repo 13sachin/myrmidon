@@ -353,17 +353,17 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
 class ComplexRequest(BaseModel):
     """A polymer assembled with its components into one system."""
 
-    structure: str = Field(description="the polymer's coordinates (.gro), gmx_pdb2gmx's")
-    topology: str = Field(description="the polymer's topology (.top), gmx_pdb2gmx's")
+    structure: str = Field(description="the polymer's coordinates (.gro)")
+    topology: str = Field(description="the polymer's topology (.top)")
     ligands: list[ComponentFiles] = Field(
         default_factory=list, description="the components, in order; or one through the "
         "ligand_* parameters")
     ligand_structure: str | None = Field(default=None, description="one ligand's coordinates "
-                                         "(.gro), ligand_parametrize's, in the polymer's frame")
-    ligand_itp: str | None = Field(default=None, description="its .itp, ligand_parametrize's")
+                                         "(.gro) in the polymer's frame")
+    ligand_itp: str | None = Field(default=None, description="its topology (.itp)")
     ligand_restraints: str | None = Field(
-        default=None, description="its [ position_restraints ] (.itp), numbered within it: "
-        "ligand_parametrize's position_restraints. null leaves it unrestrained")
+        default=None, description="its [ position_restraints ] (.itp), numbered within it; "
+        "None leaves it unrestrained")
     restraints_define: str = Field(
         default="POSRES_LIG", description="the define that switches its restraints on; the "
         "run's mdp names it in define (-DPOSRES_LIG)")

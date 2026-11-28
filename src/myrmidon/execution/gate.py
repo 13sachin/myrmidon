@@ -19,7 +19,7 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.accounting import budget_warnings
-from myrmidon.execution.placement import place
+from myrmidon.execution.backend import place
 
 
 def submission_gate(ctx: ToolContext, params, tool: str

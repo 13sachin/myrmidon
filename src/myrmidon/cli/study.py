@@ -87,7 +87,7 @@ def plan_show(
     if mandate is None:
         typer.echo("this study has no mandate — the agent writes one with mandate_write")
     else:
-        from myrmidon.orchestration.mandate_compile import compiled
+        from myrmidon.orchestration.protocol import compiled
 
         spec = read_protocol(ws)
         comp = compiled(ctx, spec, mandate.locks)

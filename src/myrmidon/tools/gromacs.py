@@ -10,6 +10,8 @@ All reported counts/charges are parsed from GROMACS output.
 
 from __future__ import annotations
 
+from pydantic import Field, field_validator
+
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.gromacs.build import (
@@ -28,7 +30,14 @@ from myrmidon.engines.gromacs.restraints import GenrestrRequest, genrestr
 
 
 class ComplexParams(ComplexRequest):
-    pass
+    structure: str = Field(description="the polymer's coordinates (.gro), gmx_pdb2gmx's")
+    topology: str = Field(description="the polymer's topology (.top), gmx_pdb2gmx's")
+    ligand_structure: str | None = Field(default=None, description="one ligand's coordinates "
+                                         "(.gro), ligand_parametrize's, in the polymer's frame")
+    ligand_itp: str | None = Field(default=None, description="its .itp, ligand_parametrize's")
+    ligand_restraints: str | None = Field(
+        default=None, description="its [ position_restraints ] (.itp), numbered within it: "
+        "ligand_parametrize's position_restraints. null leaves it unrestrained")
 
 
 @tool(
@@ -45,7 +54,39 @@ def complex_assemble(ctx: ToolContext, params: ComplexParams) -> Observation:
 
 
 class MakeNdxParams(MakeNdxRequest):
-    pass
+    commands: list[str] = Field(
+        min_length=1,
+        description="make_ndx commands, applied in order; the tool ends the input itself. "
+        "'r LIG' (residue name), 'a CA' (atom name), groups joined by '&' or '|' — by "
+        "number bare ('1 | 13') or by name in double quotes ('\"Protein\" | \"Other\"'; a "
+        "bare name is a syntax error), 'r LYS & a NZ', 'name 20 Protein_LIG', 'del 20'. A new "
+        "group takes the next number after the existing ones, and the default groups depend on "
+        "what the system holds: read them from a first call rather than assuming them",
+    )
+
+    @field_validator("commands", mode="before")
+    @classmethod
+    def _as_written(cls, v):
+        """Commands as a model writes them: one string of several lines, each quoted whole, a
+        closing 'q'; the step's own check of what is left follows."""
+        if not isinstance(v, list):
+            return v
+        commands = []
+        for given in v:
+            if not isinstance(given, str):
+                return v
+            text = given.strip()
+            # the whole command quoted as a string ('r LIG', "r LIG\nname 1 X"): the quote
+            # is the writing's. make_ndx never reads ', and reads "X" as copying group X,
+            # whose name is one word: a " around words with a space between is the writing's
+            q = text[:1]
+            if len(text) > 1 and q in "'\"" and text.endswith(q) and q not in text[1:-1] \
+                    and (q == "'" or any(ch.isspace() for ch in text[1:-1])):
+                text = text[1:-1]
+            commands += [c.strip() for c in text.splitlines() if c.strip()]
+        while commands and commands[-1] == "q":  # the end the tool writes itself
+            commands.pop()
+        return commands
 
 
 @tool(
@@ -78,7 +119,8 @@ def gmx_genrestr(ctx: ToolContext, params: GenrestrParams) -> Observation:
 
 
 class Pdb2gmxParams(Pdb2gmxRequest):
-    pass
+    ignore_hydrogens: bool = Field(default=False, description="pass -ignh: the structure's "
+                                   "hydrogens are dropped and rebuilt by the force field")
 
 
 @tool(
@@ -126,7 +168,12 @@ def gmx_solvate(ctx: ToolContext, params: SolvateParams) -> Observation:
 
 
 class GenionParams(GenionRequest):
-    pass
+    structure: str | None = Field(
+        default=None, description="the solvated structure (gmx_solvate's): genion's run "
+        "input is built from it with the gromacs.genion template. Give this or tpr")
+    tpr: str | None = Field(default=None, description="a run input already made for genion; "
+                            "leave unset to give structure instead")
+    topology: str = Field(description="the solvated topology gmx_solvate returned")
 
 
 @tool(

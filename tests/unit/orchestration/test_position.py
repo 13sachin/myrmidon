@@ -7,7 +7,7 @@ from myrmidon.core.observation import JobState
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.execution.backend import JobSpec
 from myrmidon.execution.jobstore import JobRecord
-from myrmidon.orchestration.ledger_view import LedgerView
+from myrmidon.orchestration.position import LedgerView
 
 
 def _job(state=JobState.RUNNING, **meta):

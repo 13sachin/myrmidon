@@ -625,7 +625,8 @@ class Pdb2gmxRequest(BaseModel):
         description="force field name, e.g. 'amber99sb-ildn' (required — never defaulted)"
     )
     water: str = Field(description="water model, e.g. 'tip3p' (required — never defaulted)")
-    ignore_hydrogens: bool = Field(default=False, description="pass -ignh")
+    ignore_hydrogens: bool = Field(default=False, description="drop the structure's hydrogens "
+                                   "and rebuild them from the force field")
     output_prefix: str = Field(default="processed")
 
 
@@ -845,12 +846,10 @@ def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
 class GenionRequest(BaseModel):
     """Solvent molecules replaced with ions to neutralise or reach a concentration."""
 
-    structure: str | None = Field(
-        default=None, description="the solvated structure (gmx_solvate's): genion's run "
-        "input is built from it with the gromacs.genion template. Give this or tpr")
-    tpr: str | None = Field(default=None, description="a run input already made for genion; "
-                            "leave unset to give structure instead")
-    topology: str = Field(description="the solvated topology gmx_solvate returned")
+    structure: str | None = Field(default=None, description="the solvated structure the "
+                                  "ions' run input is built from; this or tpr")
+    tpr: str | None = Field(default=None, description="a run input already made for genion")
+    topology: str = Field(description="the solvated topology")
     output: str = Field(default="ionized.gro")
     neutralize: bool = Field(default=True)
     concentration_mol_l: float | None = Field(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
@@ -11,6 +11,22 @@ from myrmidon.execution.qm_region import partition_region
 
 
 class QMRegionParams(PartitionRequest):
+    selections: list[str] = Field(default_factory=list, description=(
+        "expert MiMiCPy commands: 'add SEL', 'add-bound SEL', 'delete SEL', 'clear'. "
+        "SEL uses 'KEYWORD is VALUE' (resname, resid, name, id) joined by and/or. "
+        "resid reads the topology's residue column and is refused where the system's "
+        "residue numbers are not plain integers (insertion codes): name residues by deposit "
+        "label in components"))
+    padding_nm: float = Field(gt=0, description=(
+        "vacuum between the QM atoms and the QM cell wall, per side (nm); prepqm's default of 0 "
+        "crashes CPMD; 0.3-0.5 nm is typical for an isolated-molecule Poisson solver"))
+    template: str | None = Field(default=None, description="CPMD template input — prepqm -inp")
+    pp_info: str | None = Field(default=None, description=(
+        "pseudopotential table (element, file, ..., LMAX) — prepqm -pp, its files in CPMD's "
+        "PP_LIBRARY_PATH; without it every species gets LMAX=S"))
+    atomtypes_map: dict[str, str] = Field(default_factory=dict, description=(
+        "atom type -> element, for a type guessed_elements shows misread — prepqm -nsa"))
+
     @model_validator(mode="after")
     def _names_atoms(self) -> QMRegionParams:
         if not (self.selections or self.components):

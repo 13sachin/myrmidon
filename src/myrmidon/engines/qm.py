@@ -54,21 +54,16 @@ class PartitionRequest(BaseModel):
     multiplicity: int | None = Field(default=None, ge=1)
     topology: str = Field(description="GROMACS topology (.top)")
     coords: str = Field(description="coordinate file (.gro)")
-    selections: list[str] = Field(default_factory=list, description=(
-        "expert MiMiCPy commands: 'add SEL', 'add-bound SEL', 'delete SEL', 'clear'. "
-        "SEL uses 'KEYWORD is VALUE' (resname, resid, name, id) joined by and/or. "
-        "resid reads the topology's residue column and is refused where the system's "
-        "residue numbers are not plain integers (insertion codes): name residues by deposit "
-        "label in components"))
-    padding_nm: float = Field(gt=0, description=(
-        "vacuum between the QM atoms and the QM cell wall, per side (nm); prepqm's default of 0 "
-        "crashes CPMD; 0.3-0.5 nm is typical for an isolated-molecule Poisson solver"))
-    template: str | None = Field(default=None, description="CPMD template input — prepqm -inp")
-    pp_info: str | None = Field(default=None, description=(
-        "pseudopotential table (element, file, ..., LMAX) — prepqm -pp, its files in CPMD's "
-        "PP_LIBRARY_PATH; without it every species gets LMAX=S"))
-    atomtypes_map: dict[str, str] = Field(default_factory=dict, description=(
-        "atom type -> element, for a type guessed_elements shows misread — prepqm -nsa"))
+    selections: list[str] = Field(default_factory=list, description="MiMiCPy selection "
+                                  "commands, applied after the components' atoms")
+    padding_nm: float = Field(gt=0, description="vacuum between the QM atoms and the QM cell "
+                              "wall, per side (nm)")
+    template: str | None = Field(default=None, description="CPMD input the system's input is "
+                                 "built on")
+    pp_info: str | None = Field(default=None, description="pseudopotential table (element, "
+                                "file, ..., LMAX)")
+    atomtypes_map: dict[str, str] = Field(default_factory=dict, description="atom type -> "
+                                          "element, where the topology's is misread")
     qm_group: str = Field(default="QMatoms", description="index group name for the QM atoms")
     stage: str = Field(default="qmmm", description="the coupled runs' stage (its &MIMIC PATHS)")
     #: the atoms the components resolved to (execution/qm_region.py::resolved)

@@ -72,7 +72,7 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.orchestration.mandate_compile import compiled
+    from myrmidon.orchestration.protocol import compiled
 
     comp = compiled(ctx, read_protocol(ws), mandate.locks) if mandate is not None else None
     view = mandates.view(ws, mandate, comp, spent, detail=detail)

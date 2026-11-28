@@ -2,6 +2,12 @@
 
 Execution refreshes and collects; these views only describe evidence already recorded.
 Run identities stay distinct even when several submissions name the same protocol stage.
+
+``LedgerView`` is the one read of a study's ledger every view here and in the report and
+summary is built from: the events in order and what is derived from them once — each by id,
+the calls, the gate refusals, the engine versions, the call that collected each submission;
+and what a measuring event states, and the latest that measured a deliverable. It holds no
+judgment of its own and never writes.
 """
 
 from __future__ import annotations
@@ -9,6 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from functools import cached_property
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.contracts import canonical
@@ -24,7 +31,78 @@ from myrmidon.core.lineage import (
 from myrmidon.core.observation import EventTime, JobFreshness, ToolError, ViewFreshness
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.execution.jobstore import JobRecord
-from myrmidon.orchestration.ledger_view import LedgerView
+
+
+@dataclass(frozen=True)
+class LedgerView:
+    events: tuple[ProvenanceEvent, ...]
+
+    def __post_init__(self):
+        object.__setattr__(self, "events", tuple(self.events))
+
+    @classmethod
+    def read(cls, ws) -> LedgerView:
+        return cls(ws.ledger.events())
+
+    @cached_property
+    def by_id(self) -> dict[str, ProvenanceEvent]:
+        return {e.event_id: e for e in self.events}
+
+    @cached_property
+    def order(self) -> dict[str, int]:
+        """Each event's place in the ledger."""
+        return {e.event_id: i for i, e in enumerate(self.events)}
+
+    @cached_property
+    def calls(self) -> list[ProvenanceEvent]:
+        return [e for e in self.events if e.kind == "call"]
+
+    @cached_property
+    def refusals(self) -> list[ProvenanceEvent]:
+        return [e for e in self.events if e.kind == "gate_refused"]
+
+    @cached_property
+    def engine_versions(self) -> dict[str, str]:
+        """Each engine's version as the latest event that names it recorded."""
+        versions: dict[str, str] = {}
+        for e in self.events:
+            versions.update(e.engine_versions)
+        return versions
+
+    @cached_property
+    def myrmidon_version(self) -> str:
+        """The harness version the latest event that names one ran."""
+        return next((e.myrmidon_version for e in reversed(self.events) if e.myrmidon_version),
+                    "")
+
+    @cached_property
+    def collections(self) -> dict[str, ProvenanceEvent]:
+        """submission event id -> the latest call that collected it (``collects:<id>``)."""
+        collected = {}
+        for e in self.calls:
+            for ref in e.knowledge_refs:
+                if ref.startswith(COLLECTS):
+                    collected[ref.removeprefix(COLLECTS)] = e
+        return collected
+
+
+def measured_of(ev) -> dict:
+    """What a measuring event states: its typed measurement's view, or the view the event
+    records where it carries no typed result."""
+    return ev.result.measured() if ev.result is not None else ev.measured
+
+
+def deliverable_measurement(name: str, d, events, digests, since):
+    """The latest ledger event that measured the protocol's observable ``name`` (``d``) under
+    an approved revision of
+    the mandate, as it states it; for a deliverable stated as a call of its own, the latest
+    successful call of its tool since the first approval. None when nothing measured it."""
+    found = [ev for ev in events if ev.ok and ev.kind == "call"
+             and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs
+             and (measured_of(ev).get("deliverable") == name and ev.mandate in digests
+                  if d.property else ev.tool == d.tool
+                  and since is not None and ev.timestamp >= since)]
+    return found[-1] if found else None
 
 
 @dataclass(frozen=True)
@@ -215,8 +293,6 @@ def measurement_positions(events: list[ProvenanceEvent], observables: dict, dige
     mandate asks a different question. Known stale evidence is distinct from absent
     evidence. A missing legacy definition or ambiguous run remains explicitly unresolved.
     """
-    from myrmidon.orchestration.ledger_view import deliverable_measurement, measured_of
-
     current_identity = mandate.digest if mandate is not None else None
     if mandate is not None and ws is not None:
         from myrmidon.core.mandate import compute_digest
@@ -592,8 +668,6 @@ def _event_identity(event: ProvenanceEvent | None) -> str:
 
 def position_details(view: StudyPosition) -> dict:
     """Retrievable evidence behind the concise line, with independent runs kept apart."""
-    from myrmidon.orchestration.ledger_view import measured_of
-
     def files(value):
         data = asdict(value)
         data['files'] = [a.model_dump(mode='json') for a in value.files]
@@ -670,7 +744,7 @@ def finalize_result(ctx, *, environment_reader=None):
         if obs.include_position:
             obs.study_position = position_details(after)
         from myrmidon.core.validation import Finding
-        from myrmidon.orchestration.summary import write_status
+        from myrmidon.orchestration.study import write_status
 
         try:
             told_researcher(ctx.workspace, obs)

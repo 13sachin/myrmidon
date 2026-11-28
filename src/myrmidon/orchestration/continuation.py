@@ -38,6 +38,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.core import mandate as mandates
+from myrmidon.core.evidence import study_decisions
 from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
@@ -408,22 +409,29 @@ def _wake(ctx, mandate, state, report, wake, waking, unseen, inbox) -> None:
 
 
 def compose(ctx, mandate, waking: list[Failure], unseen: list[str]) -> str:
-    """The wake's prompt, from the study alone: the mandate, what ended since the last
-    turn, and for a failure its log's last lines and what its engine says of its text
-    inputs."""
+    """The wake's prompt, from the study alone: the mandate with its protocol compiled and
+    priced and every decision the ledger records, where each stage stands, what ended since
+    the last turn, and for a failure its log's last lines, what its engine says of its text
+    inputs and where a diagnosis starts."""
     from myrmidon.execution.jobs import spent_under_mandates
+    from myrmidon.orchestration.position import LedgerView, position
+    from myrmidon.orchestration.protocol import compiled
 
     ws = ctx.workspace
     events = list(ws.ledger.events())
     by_id = {e.event_id: e for e in events}
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
+    spec = read_protocol(ws)
+    decided = [d for _, d in study_decisions(events)]
     lines = [
         f"You are carrying on the study at {ws.root} unattended; it is open. No person is "
         "present: what its approved mandate does not grant — a bigger ceiling, a different "
         "system, a decision of the researcher's — is not yours. Say it and end the turn; "
         "it is put to them.",
-        "", mandates.render(mandate, read_protocol(ws), spent=spent, detail=True), "",
+        "", mandates.render(mandate, spec, comp=compiled(ctx, spec, mandate.locks), spent=spent,
+                            detail=True, decided=decided), "",
+        f"Where each stage stands: {position(ws, LedgerView(events)).study}", "",
         "The study's last calls:"]
     lines += [*trace_lines(events, RECENT_CALLS), ""]
     lines.append("What ended since the last turn:" if unseen or waking
@@ -448,6 +456,10 @@ def compose(ctx, mandate, waking: list[Failure], unseen: list[str]) -> str:
             if seen:
                 lines += [f"What its engine says of {art.path}:",
                           *(f"  - {m}" for m in seen[:8])]
+    if waking:
+        lines += ["", "To diagnose it: stage_inspect on the failed stage, "
+                  "skill_lookup(skill=\"troubleshooting\"), and knowledge_search for what "
+                  "its log says."]
     lines += ["", "Carry the study on toward the deliverables — the next stage, or a fix to "
               "what failed and its run — within the ceiling. When every deliverable is in "
               "hand, call study_report."]
@@ -458,6 +470,10 @@ def _line(failure: Failure) -> str:
     job = failure.collection.params.get("job_id", "")
     code = f", exit {failure.exit_code}" if failure.exit_code is not None else ""
     return f"{failure.submission.tool} ({job}) ended {failure.state.value}{code}"
+
+
+#: what a result's finalizer says when a view of the study could not be written
+VIEW_FAILURES = ("STATUS_UPDATE_FAILED", "INBOX_UPDATE_FAILED")
 
 
 def _collect(ctx, state: State, report: Report, registry) -> None:
@@ -486,7 +502,21 @@ def _collect(ctx, state: State, report: Report, registry) -> None:
             continue
         state.collected.append(rec.job_id)
         state.save()  # recorded as the tick's before the collection, which may not return
-        job_status_of(ctx, JobStatusRequest(job_id=rec.job_id))
+        # STATUS.md and the inbox see the collection now, as a tool call's result would
+        finish = None
+        if registry.result_finalizer is not None:
+            try:
+                finish = registry.result_finalizer(ctx)
+            except Exception as exc:
+                report.warnings.append(f'STATUS_UPDATE_FAILED: {exc}')
+        observation = job_status_of(ctx, JobStatusRequest(job_id=rec.job_id))
+        if finish is not None:
+            try:
+                finish(observation)
+                report.warnings += [f'{f.id}: {f.message}' for f in observation.findings
+                                    if f.id in VIEW_FAILURES]
+            except Exception as exc:
+                report.warnings.append(f'STATUS_UPDATE_FAILED: {exc}')
         report.collected.append(f"{rec.job_id} {job_state.value.lower()}")
 
 

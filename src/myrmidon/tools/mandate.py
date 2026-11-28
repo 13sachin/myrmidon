@@ -1,6 +1,6 @@
 """The protocol and mandate tools: write what the study simulates, write the researcher's
 bounds on it for their approval, show them, and preview a published protocol's stages
-(orchestration/mandate_compile.py does each).
+(orchestration/protocol.py and orchestration/mandate.py do each).
 """
 
 from __future__ import annotations
@@ -24,14 +24,16 @@ from myrmidon.core.manifest import SelectionDefinition
 from myrmidon.core.observable import Align, AtomFilter, AtomPair, Statistic, Window
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.orchestration.mandate_compile import (
+from myrmidon.orchestration.mandate import (
     MandateShowRequest,
     MandateStatement,
+    show_mandate,
+    write_mandate,
+)
+from myrmidon.orchestration.protocol import (
     ProtocolPreviewRequest,
     ProtocolStatement,
     preview_protocol,
-    show_mandate,
-    write_mandate,
     write_study_protocol,
 )
 

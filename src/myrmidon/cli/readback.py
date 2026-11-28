@@ -21,7 +21,7 @@ def summary(
     no_usage: bool = typer.Option(False, help="skip backend accounting queries (faster)"),
 ) -> None:
     """What went through the harness: tools, gates, jobs, core-hours, artifacts."""
-    from myrmidon.orchestration.summary import render, summarize
+    from myrmidon.orchestration.study import render, summarize
     from myrmidon.server.mcp_server import build_context
 
     ws = resolve_workspace(workspace)
@@ -93,7 +93,7 @@ def statusline(
     """
     from myrmidon.core.workspace import Workspace
     from myrmidon.errors import WorkspaceError
-    from myrmidon.orchestration.summary import statusline as _statusline
+    from myrmidon.orchestration.study import statusline as _statusline
 
     path = workspace_path(workspace)
     if path is None:

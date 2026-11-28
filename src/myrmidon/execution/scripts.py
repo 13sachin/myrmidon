@@ -49,12 +49,11 @@ from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.access import allowlist, script_writes, sdk_root, software_reads
-from myrmidon.execution.backend import JobSpec, JobState, Resources, confined
+from myrmidon.execution.backend import JobSpec, JobState, Placement, Resources, confined, place
 from myrmidon.execution.collect import collector
 from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import refresh, submit_job
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
-from myrmidon.execution.placement import Placement, place
 from myrmidon.execution.study_context import CONTEXT, opened, write_study_context
 from myrmidon.text import tail
 from myrmidon_study import CONTEXT_ENV

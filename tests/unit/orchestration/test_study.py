@@ -1,11 +1,11 @@
 """session_summary / `myrmidon summary`: the harness made visible."""
 
-
+import pytest
 from tests.conftest import script_writer
 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.execution.simulated import SimulatedBackend
-from myrmidon.orchestration.summary import render, statusline
+from myrmidon.orchestration.study import render, statusline
 
 
 def _script(ws, name, body):
@@ -53,11 +53,11 @@ def test_session_summary_counts_everything_that_went_through(ws_ctx):
 
 
 def test_status_write_failure_preserves_success_and_record(ws_ctx, monkeypatch):
-    from myrmidon.orchestration import summary
+    from myrmidon.orchestration import study
 
     def fail(*args, **kwargs):
         raise OSError('status filesystem unavailable')
-    monkeypatch.setattr(summary, 'write_status', fail)
+    monkeypatch.setattr(study, 'write_status', fail)
     obs = REGISTRY.call('file_write', ws_ctx, {'path': 'notes.txt', 'content': 'notes'})
     assert obs.ok and obs.study
     assert (ws_ctx.workspace.root / 'notes.txt').read_text() == 'notes'
@@ -67,22 +67,26 @@ def test_status_write_failure_preserves_success_and_record(ws_ctx, monkeypatch):
     assert 'status filesystem unavailable' in warning.message
 
 
-def test_tick_status_failure_preserves_observed_job_state(ws_ctx, monkeypatch):
+# (the job's state when the tick polls it, whether it is still running): a running job and one
+# the tick collects each update the study's views, a failure to write them said
+@pytest.mark.parametrize('polled,running', [('RUNNING', True), ('COMPLETED', False)])
+def test_a_tick_updates_the_studys_views_for_every_job_it_polls(ws_ctx, monkeypatch, polled,
+                                                                running):
     from myrmidon.execution.backend import JobSpec, JobState, JobStatus
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.orchestration import summary
+    from myrmidon.orchestration import study
     from myrmidon.orchestration.continuation import Report, State, _collect
 
     ws = ws_ctx.workspace
     store = open_jobstore(ws)
     job = store.add(ws_ctx.backend.name, '42', JobSpec(argv=['engine'], cwd=str(ws.root)))
-    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: JobStatus(state=JobState.RUNNING))
+    monkeypatch.setattr(ws_ctx.backend, 'poll',
+                        lambda *args: JobStatus(state=JobState[polled]))
     def fail(*args, **kwargs):
         raise OSError('status filesystem unavailable')
-    monkeypatch.setattr(summary, 'write_status', fail)
+    monkeypatch.setattr(study, 'write_status', fail)
     report = Report()
     _collect(ws_ctx, State(ws.state_dir / 'recovery.json', ''), report, REGISTRY)
-    assert store.get(job).state == JobState.RUNNING
-    assert report.running == [job]
-    assert 'STATUS_UPDATE_FAILED' in report.render()
-    assert 'status filesystem unavailable' in report.render()
+    assert (store.get(job).state, report.running == [job], bool(report.collected),
+            'STATUS_UPDATE_FAILED' in report.render()) == (
+        JobState[polled], running, not running, True)

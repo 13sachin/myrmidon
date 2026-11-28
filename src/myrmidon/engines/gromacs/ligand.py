@@ -49,7 +49,7 @@ from myrmidon.engines.structure.protonation import (
     write_bonded,
 )
 from myrmidon.errors import EngineNotFoundError
-from myrmidon.execution.placement import place
+from myrmidon.execution.backend import place
 from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}

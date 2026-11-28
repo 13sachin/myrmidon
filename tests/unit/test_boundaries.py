@@ -145,7 +145,7 @@ def test_no_package_below_the_tools_calls_up_into_them():
 
 @pytest.mark.parametrize('module', [
     'myrmidon.execution.prepare', 'myrmidon.execution.jobs', 'myrmidon.analysis.measure',
-    'myrmidon.orchestration.walk', 'myrmidon.orchestration.mandate_compile',
+    'myrmidon.orchestration.pipeline', 'myrmidon.orchestration.mandate',
     'myrmidon.engines.gromacs.adapter', 'myrmidon.engines.mimic.adapter'])
 def test_a_step_imports_from_python_without_the_tools(module):
     """The deterministic packages are the SDK: each imports in a fresh interpreter on its

@@ -12,7 +12,7 @@ the stage comes to; with ``through``, the approved stages walked in order.
 Job tools: look at a tracked job, collect it once it has ended, cancel it.
 
 Each tool is its schema and one call into the library (execution/prepare.py,
-execution/jobs.py, orchestration/walk.py), with the researcher's locks the study's mandate
+execution/jobs.py, orchestration/pipeline.py), with the researcher's locks the study's mandate
 states passed down as the rules a compile or an engine's check defers to.
 """
 
@@ -38,7 +38,7 @@ from myrmidon.execution.prepare import (
     apply_inputset,
     prepare_stage,
 )
-from myrmidon.orchestration.walk import run_through
+from myrmidon.orchestration.pipeline import run_through
 
 
 class InputSetApplyParams(InputSetRequest):
