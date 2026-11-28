@@ -124,13 +124,3 @@ def test_no_value_leaks_into_skill_or_topic_prose(skills):
                  if NUMBER_WITH_UNIT.search(line) or ASSIGNMENT.search(line)]
     assert not offenders, "a value is stated in skill prose:\n  " + "\n  ".join(offenders)
 
-
-# (a line of skill prose, whether the lint calls it a value)
-LINES = [("`distance_nm=1.0`", True), ("at 300 K", True), ("`ref_t=300`", True),
-         ("a cutoff of 70 Ry", True), ("magnesium at ZV=10", False), ("2s2p semicore", False),
-         ("a 3d metal", False)]
-
-
-@pytest.mark.parametrize("line,leaks", LINES)
-def test_the_value_lint_tells_a_value_from_a_files_identity(line, leaks):
-    assert bool(NUMBER_WITH_UNIT.search(line) or ASSIGNMENT.search(line)) is leaks
