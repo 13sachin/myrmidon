@@ -29,7 +29,7 @@ from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
 
 #: what CPMD writes a run's restarts as (``RESTART.1``, ``RESTART.2``, ... with ``&CPMD/RESTFILE``
 #: above one, written in rotation), and the file whose first line names the latest of them
-RESTART_GLOB = "RESTART.*"
+RESTART_GLOB = "RESTART.[0-9]*"
 FIRST_RESTART = "RESTART.1"
 LATEST_NAME = "LATEST"
 

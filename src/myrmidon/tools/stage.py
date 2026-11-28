@@ -23,7 +23,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.mandate import prepared_under, read_mandate
+from myrmidon.core.mandate import prepared_under, researcher_locks
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
@@ -38,14 +38,6 @@ from myrmidon.execution.jobs import (
 )
 from myrmidon.execution.prepare import apply_inputset, prepare_stage, rendered_kind
 from myrmidon.orchestration.walk import WALK_SECONDS, run_through
-
-
-def _locks(ctx: ToolContext) -> list:
-    """The researcher's locks the study's mandate states (core/mandate.py::LockRule): what a
-    stage's chemistry, an engine's check or a compile defers to as theirs; empty without a
-    mandate."""
-    mandate = read_mandate(ctx.workspace)
-    return list(mandate.locks) if mandate is not None else []
 
 
 class InputSetApplyParams(BaseModel):
@@ -109,7 +101,7 @@ class InputSetApplyParams(BaseModel):
     contract=Contract(produces=(Produces(kind_of=rendered_kind),)),
 )
 def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation:
-    return apply_inputset(ctx, params, _locks(ctx))
+    return apply_inputset(ctx, params, researcher_locks(ctx.workspace))
 
 
 adapters()  # each engine registers what collects its jobs
@@ -150,7 +142,8 @@ class StagePrepareParams(BaseModel):
                       reads={"mdp": "mdp"}),
 )
 def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
-    return prepare_stage(ctx, params, _locks(ctx), prepared_under(ctx.workspace))
+    ws = ctx.workspace
+    return prepare_stage(ctx, params, researcher_locks(ws), prepared_under(ws))
 
 
 class StageRunParams(BaseModel):
@@ -236,7 +229,7 @@ class StageRunParams(BaseModel):
     contract=Contract(by_kind="inputs", consumes={"snapshot": "geometry"}),
 )
 def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
-    precheck(ctx, run_findings(ctx, params, _locks(ctx)))
+    precheck(ctx, run_findings(ctx, params, researcher_locks(ctx.workspace)))
     spec = read_protocol(ctx.workspace)
     return run_through(ctx, params, spec) if params.walks() else submit_stage(ctx, params, spec)
 

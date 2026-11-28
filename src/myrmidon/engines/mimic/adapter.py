@@ -48,7 +48,7 @@ def _system_facts(files: Mapping[str, Path], _data_dir: Path | None,
     return system.system_facts(files.get("cpmd_input"), rules)
 
 
-def _input_findings(ctx, named: str, path: Path, tpr: str | None) -> InputCheck | None:
+def _input_findings(ctx, named: str, path: Path, tpr: str | None, rules=()) -> InputCheck | None:
     """A CPMD input's checks as a coupled run would read it, with the run input it pairs with."""
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.lineage import lineage
@@ -65,7 +65,7 @@ def _input_findings(ctx, named: str, path: Path, tpr: str | None) -> InputCheck 
         inputs, input_findings = preparation.stage_inputs(
             ctx, spec, stage, {"cpmd_input": named}, False)
     findings, checked = input_validation.coupled_findings(
-        ctx, named, tpr or named, inputs.get("restart"), inputs.get("geometry"))
+        ctx, named, tpr or named, inputs.get("restart"), inputs.get("geometry"), rules=rules)
     return InputCheck("cpmd", "MiMiC", [*input_findings, *findings], checked)
 
 

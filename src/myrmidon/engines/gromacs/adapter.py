@@ -46,7 +46,7 @@ def _system_facts(files: Mapping[str, Path], data_dir: Path | None,
         files.get("topology"), files.get("index"), files.get("structure"), data_dir, rules)
 
 
-def _input_findings(ctx, _named: str, path: Path, _tpr: str | None) -> InputCheck | None:
+def _input_findings(ctx, _named: str, path: Path, _tpr: str | None, _rules=()) -> InputCheck | None:
     """An mdp's checks against the engine's catalog and what its rules know."""
     from myrmidon.knowledge.catalog import for_engine, installed_version
 

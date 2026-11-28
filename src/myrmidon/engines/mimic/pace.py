@@ -313,8 +313,8 @@ class MimicPricer:
                                                      else ""))
 
 
-def pricer(ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | None
-           ) -> MimicPricer:
+def pricer(ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | None,
+           rules: Sequence = ()) -> MimicPricer:
     """Each QM stage's region before it is prepared, and the paces measured here: the chosen
     functional and cutoff; its potentials' valences less its charge; its atoms' extent in the
     system's structure plus twice its padding, as prepqm sizes a cell."""
@@ -325,7 +325,7 @@ def pricer(ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | N
     qm = qm_values(spec)
     study = ctx is not None and ctx.workspace is not None and bool(qm)
     found = regions(ctx, spec, manifest) if study and ctx else {}
-    plan = resolve_species(ctx, spec, qm, found) if study and ctx else None
+    plan = resolve_species(ctx, spec, qm, found, rules) if study and ctx else None
     structure = next((f.path for f in spec.system.files if f.kind == "structure"), None)
     out: dict[str, Region] = {}
     for stage in spec.stages:
@@ -358,9 +358,9 @@ class MimicQM:
 
         return evidence(ctx, spec, manifest, rules)
 
-    def pricer(self, ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | None
-               ) -> MimicPricer:
-        return pricer(ctx, spec, manifest)
+    def pricer(self, ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | None,
+               rules: Sequence = ()) -> MimicPricer:
+        return pricer(ctx, spec, manifest, rules)
 
 
 def input_region(sections: dict, valence: int | None, source: str) -> Reading[Region]:

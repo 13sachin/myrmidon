@@ -218,7 +218,7 @@ def protocol_write(ctx: ToolContext, params: ProtocolWriteParams) -> Observation
         "protocol": params.protocol, "stages": [stage.stage() for stage in params.stages],
         "observables": {name: o.model_dump(mode="json")
                         for name, o in params.observables.items()},
-    }.items() if k in stated}))
+    }.items() if k in stated}, stated=frozenset(stated)))
 
 
 @tool(
@@ -235,7 +235,7 @@ def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
         **{k: getattr(params, k) for k in ("question", "ceiling_core_h", "locks", "reruns",
                                             "model_fixes", "deadline_h") if k in stated},
         system_files=[f.path for f in params.system_files], questions=params.questions,
-        revise=params.revise, reason=params.reason))
+        revise=params.revise, reason=params.reason, stated=frozenset(stated)))
 
 
 class MandateShowParams(BaseModel):

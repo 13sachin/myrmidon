@@ -203,10 +203,11 @@ APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the est
 
 @dataclass
 class ProtocolStatement:
-    """A protocol as a call states it, each field None that the call leaves as the study's
-    protocol holds it (or, for a study with none, as its published protocol states it).
-    An observable is stated as a deliverable is (``simulation.observable_of``): the
-    Observable's fields and the ``reference_frame`` it is measured from."""
+    """A protocol as a call states it: ``stated`` names the fields it sets, a stated None
+    included; each other field is left as the study's protocol holds it (or, for a study
+    with none, as its published protocol states it). An observable is stated as a
+    deliverable is (``simulation.observable_of``): the Observable's fields and the
+    ``reference_frame`` it is measured from."""
 
     system_description: str | None = None
     system_files: list[simulation.SystemFile] | None = None
@@ -215,12 +216,18 @@ class ProtocolStatement:
     protocol: str | None = None  # the published sequence followed, as <id>@v<N>
     stages: list[simulation.Stage] | None = None
     observables: dict[str, dict] | None = None
+    stated: frozenset[str] = frozenset()
+
+    def filled(self, **fields) -> ProtocolStatement:
+        """The statement with these fields set, as stated from here on."""
+        return replace(self, **fields, stated=self.stated | set(fields))
 
 
 @dataclass
 class MandateStatement:
-    """A mandate as a call states it; on a revision, each field None is the revised
-    mandate's. ``system_files`` are pinned besides the protocol's system files."""
+    """A mandate as a call states it: ``stated`` names the fields it sets, a stated None
+    included; on a revision, each other field is the revised mandate's. ``system_files``
+    are pinned besides the protocol's system files."""
 
     question: str | None = None
     ceiling_core_h: float | None = None
@@ -232,6 +239,7 @@ class MandateStatement:
     questions: list[str] = field(default_factory=list)
     revise: bool = False
     reason: str = ""
+    stated: frozenset[str] = frozenset()
 
 
 def _unknown_params(observables: dict[str, dict]) -> list[str]:
@@ -419,7 +427,7 @@ def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: li
         paces=[*paces, *read_paces(ctx.config.studies_root)],
         compute=ctx.config.compute, invariants=_protocol_invariants(ctx, spec),
         sides=sides, manifest=manifest, ws=ws,
-        qm=owner.qm_method.pricer(ctx, spec, manifest)
+        qm=owner.qm_method.pricer(ctx, spec, manifest, list(locks))
         if owner is not None and owner.qm_method is not None else None,
         rules=list(locks))
     result.notes.extend(f.message for f in [*pace_findings, *reading.findings("system"),
@@ -452,12 +460,12 @@ def _from_protocol(ctx: ToolContext, params: ProtocolStatement) -> ProtocolState
     update: dict = {"protocol": protocol.ref}
     if not params.stages:  # its observables are measured over its own stages
         update["stages"] = [s.model_copy(deep=True) for s in protocol.stages]
-        if params.observables is None:
+        if not params.observables and "observables" not in params.stated:
             update["observables"] = {d["name"]: {k: v for k, v in d.items() if k != "name"}
                                      for d in protocol.deliverables}
     if params.hamiltonian is None and protocol.hamiltonian is not None:
         update["hamiltonian"] = protocol.hamiltonian.model_copy(deep=True)
-    return replace(params, **update)
+    return params.filled(**update)
 
 
 def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
@@ -469,17 +477,16 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
     observables = {name: {**o.model_dump(mode="json", exclude={"reference_state"}),
                           "reference_frame": _frame_words(o)}
                    for name, o in held.observables.items()}
-    other = params.protocol is not None and params.protocol != held.protocol
+    other = "protocol" in params.stated and params.protocol != held.protocol
     held_fields = {
         "system_description": s.description,
         "system_files": [simulation.SystemFile(path=f.path, kind=f.kind) for f in s.files],
         "selections": {**_selections_of(s.subsystems), **s.selections},
-        **({} if params.system_files is not None or other
+        **({} if "system_files" in params.stated or other
            else {"hamiltonian": held.hamiltonian}),
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
                              "observables": observables})}
-    return replace(params, **{k: v for k, v in held_fields.items()
-                              if getattr(params, k) is None})
+    return params.filled(**{k: v for k, v in held_fields.items() if k not in params.stated})
 
 
 def _frame_words(o) -> str | None:
@@ -773,7 +780,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     if (old := mandates.schema_refusal(ws)) is not None:
         return refused([old])
     existing = read_protocol(ws)
-    named_protocol = params.protocol is not None
+    named_protocol = "protocol" in params.stated
     if existing is not None:
         params = _carried(params, existing)
     stated = params
@@ -928,7 +935,7 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
             "locks": [rule.model_copy(deep=True) for rule in existing.locks],
             "reruns": existing.recovery.reruns, "model_fixes": existing.recovery.model_fixes,
             "deadline_h": existing.recovery.deadline_h}.items()
-            if getattr(params, k) is None or (k == "question" and not params.question.strip())})
+            if k not in params.stated or (k == "question" and not (params.question or "").strip())})
     if not (params.question or "").strip():
         return failed("MANDATE_QUESTION_MISSING", "a mandate states the researcher's "
                       "question, verbatim", "question: the researcher's words")
@@ -982,7 +989,7 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
         locks=locks, ceiling_core_h=params.ceiling_core_h or 0.0,
         recovery=mandates.Recovery(**{k: v for k, v in {
             "reruns": params.reruns, "model_fixes": params.model_fixes,
-            "deadline_h": params.deadline_h}.items() if v is not None}),
+            "deadline_h": params.deadline_h}.items() if v is not None or k == "deadline_h"}),
         status="needs_input" if questions else "ready",
         questions=questions[:mandates.MAX_QUESTIONS],
         revision=existing.revision + 1 if approved else

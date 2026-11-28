@@ -13,6 +13,7 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.mandate import researcher_locks
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.engines.file_origin import check_file
@@ -91,7 +92,7 @@ class FileCheckParams(BaseModel):
     tags={"files", "validation", "knowledge"},
 )
 def file_check(ctx: ToolContext, params: FileCheckParams) -> Observation:
-    return check_file(ctx, params.path, params.tpr)
+    return check_file(ctx, params.path, params.tpr, researcher_locks(ctx.workspace))
 
 
 class ScriptRunParams(BaseModel):

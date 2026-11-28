@@ -14,6 +14,7 @@ the diff is computed when it is needed, so editing the file in any editor works.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -348,11 +349,12 @@ def render(origin: FileOrigin) -> str:
     return "\n".join(lines)
 
 
-def check_file(ctx, path: str, tpr: str = "") -> Observation:
+def check_file(ctx, path: str, tpr: str = "", rules: Sequence = ()) -> Observation:
     """One engine input file checked without running it, for ``file_check``: what its
-    engine makes of it (``EngineAdapter.input_findings``, with ``tpr`` the run input a
-    QM/MM input couples to), where each value came from and what changed by hand since it
-    was rendered. A look, never a step; refused for its first blocking finding."""
+    engine makes of it under the researcher's lock ``rules``
+    (``EngineAdapter.input_findings``, with ``tpr`` the run input a QM/MM input couples to),
+    where each value came from and what changed by hand since it was rendered. A look,
+    never a step; refused for its first blocking finding."""
     # what the session may not read is refused whether or not it exists
     if not authorize(SessionPolicy.of(ctx), ctx.workspace.resolve(path), "read",
                      named=path).is_file():
@@ -362,7 +364,7 @@ def check_file(ctx, path: str, tpr: str = "") -> Observation:
     real = resolve_in_ws(ctx, path)
     # the engine whose input it is says what it makes of it
     check = next((found for engine in adapters() if engine.input_findings
-                  and (found := engine.input_findings(ctx, path, real, tpr))),
+                  and (found := engine.input_findings(ctx, path, real, tpr, rules))),
                  InputCheck("other", "file", [], []))
     kind, warnings, checked = check.kind, list(check.findings), list(check.checked)
     origin = file_origin(ctx, path)

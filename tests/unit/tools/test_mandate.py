@@ -392,6 +392,32 @@ def test_a_revision_through_the_server_keeps_what_it_does_not_state_and_awaits_a
             (now.question, now.system_pins), mandates.holding(box.workspace)) == (
         (True, 2, False), ("Equilibrate the box", pins), None)
 
+# (what a revision states of the deadline, the revised mandate's deadline): a field left out
+# is the revised mandate's; one stated as null is no deadline
+@pytest.mark.parametrize("stated,deadline", [({}, 4.0), ({"deadline_h": None}, None),
+                                             ({"deadline_h": 8.0}, 8.0)])
+def test_a_revision_keeps_what_it_leaves_out_and_drops_what_it_states_as_null(box, stated,
+                                                                              deadline):
+    _box(box, deadline_h=4.0)
+    _sign(box)
+    revised = _box(box, revise=True, reason="another deadline", **stated)
+    assert (revised.ok, mandates.read_mandate(box.workspace).recovery.deadline_h) == (
+        True, deadline)
+
+
+# (what a protocol written again states of the Hamiltonian, its MM method then): a field
+# left out stays as the protocol holds it; one stated as null is read anew ("" from the
+# topology)
+@pytest.mark.parametrize("stated,mm", [({}, "amber"), ({"hamiltonian": None}, "")])
+def test_a_protocol_keeps_what_a_call_leaves_out_and_reads_anew_what_it_states_as_null(
+        box, stated, mm):
+    from myrmidon.core.tool import REGISTRY
+
+    assert _box(box, hamiltonian={"mm": "amber"}).ok
+    written = REGISTRY.call("protocol_write", box, stated)
+    assert (written.ok, read_protocol(box.workspace).hamiltonian.mm) == (True, mm)
+
+
 def test_a_revision_keeps_every_mandate_before_it(box):
     _box(box)
     _sign(box)

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -50,6 +51,8 @@ def test_an_unchanged_large_file_is_hashed_once_across_processes(tmp_path, monke
     trajectory = study / "md" / "md.xtc"
     trajectory.parent.mkdir()
     trajectory.write_bytes(b"x" * artifacts.PERSISTED_BYTES)
+    settled = trajectory.stat().st_mtime - 10  # written before this call, not within its tick
+    os.utime(trajectory, (settled, settled))
     digest = hashlib.sha256(trajectory.read_bytes()).hexdigest()
     if hashed:
         artifacts.sha256_cached(trajectory)

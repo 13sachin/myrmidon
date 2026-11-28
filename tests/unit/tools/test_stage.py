@@ -490,8 +490,12 @@ def test_stage_preparation_records_the_mandate_and_protocol_it_compiled_under(
     _approved(ws_ctx, complex_system)
     prepared = _prepared(ws_ctx, complex_system, 'none', stage='production')
     event = ws_ctx.workspace.ledger.get(prepared.provenance_id)
-    assert (event.result.stage, event.result.mandate_digest) == (
-        'production', mandates.prepared_under(ws_ctx.workspace))
+    under = mandates.prepared_under(ws_ctx.workspace)
+    # production states its sampling: an observable over it changes nothing it compiles
+    REGISTRY.call("protocol_write", ws_ctx, {"observables": {"energy": {
+        "property": "potential_energy", "over": "production"}}})
+    assert (event.result.stage, event.result.mandate_digest,
+            mandates.prepared_under(ws_ctx.workspace)) == ('production', under, under)
 
 
 def test_stage_preparation_records_generated_partition_inputs(ws_ctx):

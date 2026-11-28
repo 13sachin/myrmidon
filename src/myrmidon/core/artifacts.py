@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +55,9 @@ _HASH_CACHE: dict[tuple[str, int, int], str] = {}
 HASHES_FILE = "hashes.json"
 #: a file smaller than this is read again rather than kept: rewriting the record costs more
 PERSISTED_BYTES = 1 << 20
+#: a file last written this recently is hashed afresh and its hash not kept: a rewrite of the
+#: same size within the clock's tick would otherwise leave its old hash standing
+SETTLED_NS = 1_000_000_000
 #: study root -> (the record's (mtime_ns, size) when read, path -> [mtime_ns, size, sha256])
 _PERSISTED: dict[Path, tuple[tuple[int, int] | None, dict[str, list]]] = {}
 
@@ -145,6 +149,8 @@ def sha256_cached(path: Path) -> str:
     from what the ledger recorded), so an unchanged multi-GB trajectory, restart or grid is
     never read again byte by byte."""
     st = path.stat()
+    if time.time_ns() - st.st_mtime_ns < SETTLED_NS:
+        return sha256_file(path)
     key = (str(path), st.st_mtime_ns, st.st_size)
     if key in _HASH_CACHE:
         return _HASH_CACHE[key]

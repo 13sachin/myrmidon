@@ -561,11 +561,19 @@ class SimulationSpec(_Strict):
         return out
 
     def simulation_digest(self) -> str:
-        """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages
-        and the atoms the stages' references resolved to. An observable, or a selection only
-        an observable names, leaves it unchanged: what is measured is not what is run."""
+        """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages,
+        the selections the stages name and the atoms they resolved to, and the observables
+        over a stage that states no ``sampling_ps``, whose frames are written as often as
+        what they read asks (execution/stage.py::unstated_sampling). An observable over a
+        stage that states its sampling, or a selection only an observable names, leaves it
+        unchanged: what is measured there is not what is run."""
         stated = {selection_key(ref) for ref in self.stage_references()}
-        body = {"files": [f.model_dump(mode="json") for f in self.system.files],
+        unsampled = {s.name for s in self.stages if s.sampling_ps is None}
+        body = {"sampled_for": sorted({(o.over, o.property) for o in self.observables.values()
+                                       if o.over in unsampled}),
+                "selections": {k: v.model_dump(mode="json")
+                               for k, v in self.system.selections.items() if k in stated},
+                "files": [f.model_dump(mode="json") for f in self.system.files],
                 "subsystems": {k: v.model_dump(mode="json")
                                for k, v in self.system.subsystems.items()},
                 "resolved": {k: pin.sha256 for k, pin in self.system.resolved.items()

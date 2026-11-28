@@ -76,19 +76,22 @@ def _pin(name: str, digit: str) -> dict:
 
 MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
       "steps": 10, "restraints": ["protein"]}
+SAMPLED = {**MD, "name": "sampled", "sampling_ps": 1}
 HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin("protein", "0")}},
-        "stages": [MD]}
+        "stages": [MD, SAMPLED]}
 
 
 # (the protocol's part written again, as it is then; whether a stage prepared before stands):
-# what is measured, or the atoms only a measurement names, is not what is run
+# what is measured over a stage that states its sampling, or the atoms only a measurement
+# names, is not what is run; an observable over a stage that states none sets its frames
 @pytest.mark.parametrize("part,written,stands", [
-    ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, True),
+    ("observables", {"energy": {"property": "potential_energy", "over": "sampled"}}, True),
+    ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, False),
     ("system", {"selections": {"pocket": {"of": "protein", "residues": ["57"]}},
                 "resolved": {"protein": _pin("protein", "0"), "pocket": _pin("pocket", "1")}},
      True),
     ("system", {"resolved": {"protein": _pin("protein", "2")}}, False),
-    ("stages", [{**MD, "temperature_k": 310}], False),
+    ("stages", [{**MD, "temperature_k": 310}, SAMPLED], False),
     ("hamiltonian", {"mm": "charmm36"}, False),
 ])
 def test_a_stage_prepared_stands_while_what_is_simulated_is_unchanged(ws_ctx, part, written,

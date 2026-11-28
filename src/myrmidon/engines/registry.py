@@ -403,8 +403,9 @@ class EngineAdapter:
     #: (a log it wrote) -> each per-step series its log, and the files its reader takes
     #: beside it, state: name -> (the series, its unit)
     log_series: Callable[[Path], dict[str, tuple[Series, str]]] | None = None
-    #: (ctx, an input file as the call named it, the file, the run input it pairs with) -> what
-    #: the engine says of it as it is on disk; None for a file that is not its own
+    #: (ctx, an input file as the call named it, the file, the run input it pairs with, the
+    #: researcher's locks) -> what the engine says of it as it is on disk; None for a file
+    #: that is not its own
     input_findings: Callable[..., InputCheck | None] | None = None
     #: (a topology) -> the force field it includes, as a system fact; None when it names none
     forcefield: Callable[[Path], object] | None = None
