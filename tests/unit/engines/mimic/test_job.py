@@ -136,3 +136,66 @@ def test_a_compiled_seeds_unvalidated_science_is_runnable(ws_ctx, science):
     files = {stage.seed.key(file): ws_ctx.workspace.resolve(obs.files[stage.seed.key(file)])
              for file in stage.seed.files}
     assert not [f for f in job_findings(ws_ctx, stage, files, 1) if f.severity == "block"]
+
+
+# (what the submission names in place of the prepared seed): a copy whose bytes neither the
+# approved seed nor a recorded splice of it states, or a seed file left out, is not what the
+# researcher approved
+@pytest.mark.parametrize("submitted,refused", [("prepared", False), ("edited_copy", True),
+                                               ("missing", True)])
+def test_a_compiled_seed_submits_only_its_approved_bytes(ws_ctx, submitted, refused):
+    from myrmidon.execution.seed import prepare_compiled
+
+    stage = supplied_stage(ws_ctx, b"&MIMIC\nPATHS\n1\n/old\n&END\n&CPMD\nMAXSTEP\n 10\n&END\n")
+    obs = prepare_compiled(ws_ctx, stage, {}, [])
+    files = {stage.seed.key(file): ws_ctx.workspace.resolve(obs.files[stage.seed.key(file)])
+             for file in stage.seed.files}
+    copy = ws_ctx.workspace.root / "elsewhere" / "input.inp"
+    copy.parent.mkdir()
+    copy.write_bytes(files["cpmd_input"].read_bytes().replace(b" 10", b" 99"))
+    files = {"prepared": files, "edited_copy": {**files, "cpmd_input": copy},
+             "missing": {k: v for k, v in files.items() if k != "cpmd_input"}}[submitted]
+    found = {f.id for f in job_findings(ws_ctx, stage, files, 1)}
+    assert ("SEED_INPUT_IDENTITY" in found) is refused
+
+
+CPMD = FIXTURES / "cpmd"
+
+
+# (the steps the last run's input asked, an extension, what stops the continuation): the
+# last run's log reached 1000 steps, so a continuation with no extension that asked no more
+# has nothing left to run
+CONTINUATIONS = [("1000", None, ["STAGE_NOTHING_TO_CONTINUE"]), ("2000", None, []),
+                 ("1000", 1.0, [])]
+
+
+@pytest.mark.parametrize("asked,extend_ps,said", CONTINUATIONS)
+def test_a_continuation_runs_only_the_steps_its_last_run_left(ws_ctx, asked, extend_ps, said):
+    from tests.conftest import planted_segments
+
+    deck = (CPMD / "native_state.inp").read_text()
+    planted_segments(ws_ctx, "a", [{
+        "cpmd_input": ("02_a/run.inp", deck.replace(" MAXSTEP\n  20", f" MAXSTEP\n  {asked}")),
+        "qm_log": ("02_a/cpmd.out", (CPMD / "mimic_nve_finished.out").read_text())}])
+    where = ws_ctx.workspace.stage("a")
+    (where / "next.inp").write_text(deck)
+    (where / "mimic.tpr").write_bytes((CPMD / "native_state.tpr").read_bytes())
+    stage = SimpleNamespace(name="a", kind="molecular_dynamics", regime="qmmm", seed=None,
+                            scan=None)
+    found = job_findings(ws_ctx, stage, {"cpmd_input": where / "next.inp",
+                                         "tpr": where / "mimic.tpr"}, 10,
+                         extend_ps=extend_ps, continuing=True)
+    assert [f.id for f in found if f.id == "STAGE_NOTHING_TO_CONTINUE"] == said
+
+
+@pytest.mark.parametrize("record", ["{", "[]"])
+def test_a_scan_stops_on_a_stage_input_whose_record_cannot_be_read(ws_ctx, record):
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.mimic.job import _caller_keywords
+
+    method = ws_ctx.workspace.stage("scan") / "run.inp"
+    method.write_text((CPMD / "native_state.inp").read_text())
+    method.with_name(method.name + ".myrmidon.json").write_text(record)
+    with pytest.raises(Refused) as stopped:
+        _caller_keywords(ws_ctx, method)
+    assert stopped.value.findings[0].id == "SCAN_INPUT_RECORD_UNREAD"

@@ -138,6 +138,21 @@ def test_an_input_the_checks_cannot_read_says_which_did_not_run(ligand):
     assert finding.details['checks'] == ['elements_supported']
 
 
+# (minutes booked beyond the session's limit, what is said before anything runs): charges
+# the session cannot hold are booked as a job, and the booking is named before it is made
+BOOKINGS = [(0, []), (1, ["LIGAND_CHARGES_BOOKED"])]
+
+
+@pytest.mark.parametrize("beyond,said", BOOKINGS)
+def test_charges_booked_beyond_the_session_are_named_before_they_run(ligand, beyond, said):
+    from myrmidon.engines.gromacs.ligand import ligand_findings
+
+    ctx, source = ligand
+    walltime = ctx.config.session.max_minutes + beyond
+    findings = ligand_findings(ctx, _params(ctx, source, walltime_min=walltime))
+    assert [f.id for f in findings if f.id == "LIGAND_CHARGES_BOOKED"] == said
+
+
 @pytest.mark.parametrize('multiplicity', [2, 77])
 def test_an_incompatible_spin_is_refused_before_charging(ligand, engine, multiplicity):
     ctx, source = ligand

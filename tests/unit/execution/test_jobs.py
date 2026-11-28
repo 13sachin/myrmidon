@@ -165,3 +165,102 @@ def test_resume_shares_one_refresh_budget_and_marks_unvisited_jobs(ws_ctx, monke
     assert store.get(jobs[1]).meta['refresh_status'] == 'not_refreshed'
     assert 'last_refresh_attempt_at' not in store.get(jobs[1]).meta
     assert any(jobs[1] in line and 'budget' in line for line in lines)
+
+
+@pytest.fixture
+def scanned(ws_ctx):
+    """A coupled single point over three frames, each taken by a run submitted and not yet
+    collected."""
+    from tests.conftest import REGION, coupled_study
+
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    coupled_study(ws_ctx, [
+        {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+         "steps": 100},
+        {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
+         "starts_from": "md", "scan": {"parameter": "frames", "values": [0, 1, 2]},
+         "qm_region": REGION}])
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "reference", "frames": [0, 1, 2]},
+        knowledge_refs=["stage:reference"]))
+    return ws_ctx
+
+
+# (the study, the stage, what the call states; the refusal). A run no template prices states
+# its walltime; a compiled seed runs on the layout it was compiled for and carries its own
+# initialization; an extension continues a run, and a continuation needs one that left a
+# state; a scan whose every frame is taken books nothing.
+REFUSED_RUNS = [
+    ("supplied_study", "supplied", {}, "STAGE_WALLTIME_REQUIRED"),
+    ("supplied_study", "supplied", {"walltime_min": 1, "cores": 1}, "STAGE_LAYOUT_CAPACITY"),
+    ("supplied_study", "supplied", {"walltime_min": 1, "continue_run": True},
+     "SEED_TRANSFORMATION_UNAVAILABLE"),
+    ("supplied_study", "supplied", {"walltime_min": 1, "extend_ps": 1},
+     "SEED_TRANSFORMATION_UNAVAILABLE"),
+    ("supplied_study", "supplied", {"walltime_min": 1, "snapshot": "anything"},
+     "SEED_TRANSFORMATION_UNAVAILABLE"),
+    ("nvt_ran_once", "nvt", {"extend_ps": 1.0}, "STAGE_EXTEND_WITHOUT_CONTINUE"),
+    ("nvt_system", "nvt", {"continue_run": True}, "STAGE_NOTHING_TO_CONTINUE"),
+    ("scanned", "reference", {}, "STAGE_NOTHING_TO_RUN"),
+]
+
+
+@pytest.mark.parametrize("study, stage, call, code", REFUSED_RUNS)
+def test_a_stage_run_is_refused_before_it_books(request, ws_ctx, study, stage, call, code):
+    from myrmidon.execution.jobs import StageRunRequest, run_findings
+
+    request.getfixturevalue(study)
+    params = StageRunRequest(stage=stage, **call).sized(ws_ctx)
+    assert code in {f.id for f in run_findings(ws_ctx, params)}
+
+
+def _prepared_nvt(ctx, structure):
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    prepared = prepare_stage(ctx, StagePrepareRequest(stage="nvt", structure=structure))
+    assert prepared.ok, prepared.summary
+    return prepared
+
+
+def test_a_preview_of_a_stage_run_submits_nothing(ws_ctx, nvt_system):
+    from myrmidon.execution.jobs import StageRunRequest, existing_jobstore, submit_stage
+
+    _prepared_nvt(ws_ctx, nvt_system["structure"])
+    previewed = submit_stage(ws_ctx, StageRunRequest(stage="nvt", preview=True))
+    store = existing_jobstore(ws_ctx.workspace)
+    assert (previewed.ok, previewed.job_id, store.list() if store else []) == (True, None, [])
+
+
+# (whether the run input is edited between the submission and the job's start on the node;
+# the refusal at collection): a run that read other bytes than were booked is not accepted
+@pytest.mark.parametrize("edited, code", [(False, None), (True, "RECEIPT_INPUT_CHANGED")])
+def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(ws_ctx, nvt_system,
+                                                                    edited, code):
+    from myrmidon.execution.jobs import (
+        JobStatusRequest,
+        StageRunRequest,
+        job_status_of,
+        submit_stage,
+    )
+
+    prepared = _prepared_nvt(ws_ctx, nvt_system["structure"])
+    tpr = ws_ctx.workspace.resolve(prepared.files["tpr"])
+    submitted = submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
+    assert submitted.ok, submitted.summary
+    if edited:
+        tpr.chmod(0o644)
+        tpr.write_bytes(tpr.read_bytes() + b"\0")
+    done = job_status_of(ws_ctx, JobStatusRequest(job_id=submitted.job_id, wait_seconds=15))
+    assert (done.ok, done.error.code if done.error else None) == (code is None, code)
+
+
+def test_reboxing_without_a_recorded_topology_requires_one_explicitly(ws_ctx):
+    from myrmidon.execution.jobs import BuildRequest, build_system
+
+    source = ws_ctx.workspace.stage("input") / "outside.gro"
+    source.write_text("outside\n0\n3 3 3\n")
+    obs = build_system(ws_ctx, BuildRequest(
+        rebox_from=ws_ctx.workspace.relpath(source), box_type="cubic", distance_nm=1.2,
+        water="spc"))
+    assert obs.error.code == "REBOX_TOPOLOGY_UNRESOLVED"

@@ -2,8 +2,9 @@ from pathlib import Path
 
 import pytest
 
+from myrmidon.core.tool import Refused
 from myrmidon.execution.backend import JobState
-from myrmidon.execution.scripts import script_observation
+from myrmidon.execution.scripts import ScriptRequest, script_gate, script_observation
 
 REFUSED = ([], False, ["SCRIPT_EVIDENCE_NOT_OF_THIS_STUDY"] * 2)
 
@@ -94,3 +95,42 @@ def test_a_failed_script_states_its_exception_not_the_launchers_line(tmp_path, s
     failed = script_observation("script:s", JobState.FAILED, 1, collected, "")
     assert (failed.error.message, collected.log_tail.splitlines()[-1]) == (
         f"script:s failed (exit 1) — {raised}", lines[-1])
+
+
+GLUE = {"script": "workspace/run.py", "kind": "glue", "outputs": ["out.txt"]}
+# (the [sandbox] settings, a script_run call, the findings its gate holds before anything
+# runs): a missing script or input; a whole program passed as the path; a kind without what
+# it needs (glue's outputs, an analysis's results); a script or a declared output outside
+# the session; work of several tasks, or a job where nodes cannot confine it, never runs
+# unconfined (a call with no walltime_min is a job); a working directory outside the study,
+# in a directory the researcher listed to read, where the sandbox is off
+GATE = [
+    ({}, {**GLUE, "script": "nope.py", "inputs": ["absent.dat"]},
+     {"SCRIPT_MISSING", "INPUT_MISSING_0"}),
+    ({}, {**GLUE, "script": 'python3 -c "\n# write a gro\n' + "x = 1\n" * 60 + '"'},
+     {"SCRIPT_NOT_A_PATH"}),
+    ({}, {**GLUE, "script": "a" * 300 + ".py"}, {"SCRIPT_NOT_A_PATH"}),
+    ({}, {**GLUE, "outputs": []}, {"SCRIPT_GLUE_NO_OUTPUT"}),
+    ({}, {**GLUE, "kind": "analysis"}, {"SCRIPT_ANALYSIS_NO_RESULTS"}),
+    ({}, {**GLUE, "script": "/etc/hostname"}, {"ACCESS_OUTSIDE_SESSION"}),
+    ({}, {**GLUE, "outputs": ["../../out.txt"]}, {"ACCESS_OUTSIDE_SESSION"}),
+    ({}, {**GLUE, "ntasks": 2}, {"SCRIPT_TASKS_UNCONFINED"}),
+    ({"script_jobs": "refused"}, GLUE, {"SCRIPT_JOB_UNCONFINED"}),
+    ({"mode": "off"}, {**GLUE, "cwd": "../other"}, {"CWD_OUTSIDE_WORKSPACE"}),
+]
+
+
+@pytest.mark.parametrize("sandbox,call,ids", GATE)
+def test_the_gate_holds_what_a_script_may_not_run(ws_ctx, sandbox, call, ids):
+    root = ws_ctx.workspace.root
+    (root / "workspace").mkdir(exist_ok=True)
+    (root / "workspace" / "run.py").write_text("open('out.txt', 'w').write('1')\n")
+    (root.parent / "other").mkdir()
+    ws_ctx.config.sandbox.read = [str(root.parent / "other")]
+    for key, value in sandbox.items():
+        setattr(ws_ctx.config.sandbox, key, value)
+    try:
+        findings, _ = script_gate(ws_ctx, ScriptRequest.model_validate(call))
+    except Refused as refused:
+        findings = refused.findings
+    assert {f.id for f in findings} == ids

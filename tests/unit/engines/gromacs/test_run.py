@@ -361,3 +361,64 @@ def test_a_stopped_gromacs_programs_error_is_its_fatal_errors_first_paragraph():
                      stderr=(GMX / "pdb2gmx_hydrogen_not_in_rtp.err").read_text())
     assert gmx_error(proc) == ("Atom HB3 in residue ASN 1 was not found in rtp entry NASN "
                                "with 16 atoms while sorting atoms.")
+
+
+def _held_run_input(where: Path, integrator: str, nsteps: str, natoms: str) -> Path:
+    """A run input in the study and the compile facts held beside it."""
+    from myrmidon.core.artifacts import sha256_file
+
+    tpr = where / "md.tpr"
+    tpr.write_bytes(b"compiled")
+    write_sidecar(tpr, run_input={"sha256": sha256_file(tpr), "integrator": integrator,
+                                  "nsteps": nsteps, "dt": "0.002", "init-step": "0",
+                                  "natoms": natoms})
+    return tpr
+
+
+# (integrator, steps and atoms the run input carries, the walltime booked, what is said of
+# it): at the default 1000 ns/day and 410 000 atom-steps/s, a dynamics run too long or a
+# minimisation too large for its booking stops at the time limit before the run asked for
+BOOKED = [
+    ("md", "500000", "1000", 60, "RUN_LENGTH"),
+    ("md", "50000000", "1000", 60, "WALLTIME_INSUFFICIENT"),
+    ("steep", "5000", "1000", 10, "EM_LENGTH"),
+    ("steep", "50000", "100000", 10, "EM_WALLTIME_INSUFFICIENT"),
+]
+
+
+@pytest.mark.parametrize("integrator,nsteps,natoms,walltime,said", BOOKED)
+def test_a_booked_walltime_is_held_against_the_run_its_input_carries(
+        ws_ctx, integrator, nsteps, natoms, walltime, said):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.gromacs.run import job_findings
+
+    tpr = _held_run_input(ws_ctx.workspace.stage("run"), integrator, nsteps, natoms)
+    stage = SimpleNamespace(name="md", kind="molecular_dynamics", scan=None)
+    assert [f.id for f in job_findings(ws_ctx, stage, {"tpr": tpr}, walltime)] == [said]
+
+
+# (the stage continuing, what gmx dump -cp answered, what is said of it): mdrun -append
+# compares the checkpoint's output names with the run's verbatim, and names it cannot read
+# leave that unverified
+CONTINUED = [
+    ("md", 0, (GMX / "dump_cp_md.out").read_text(), []),
+    ("prod", 0, (GMX / "dump_cp_md.out").read_text(), ["CPT_NAME_MISMATCH"]),
+    ("md", 1, "", ["CPT_UNREADABLE"]),
+]
+
+
+@pytest.mark.parametrize("name,returncode,dumped,said", CONTINUED)
+def test_a_continuation_names_the_files_its_checkpoint_records(ws_ctx, engine, name,
+                                                               returncode, dumped, said):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.gromacs.run import job_findings
+
+    where = ws_ctx.workspace.stage("run")
+    tpr = _held_run_input(where, "md", "500", "1528")
+    (where / "md.cpt").write_bytes(b"checkpoint")
+    engine.answer("gromacs", "dump", returncode=returncode, stdout=dumped)
+    stage = SimpleNamespace(name=name, kind="molecular_dynamics", scan=None)
+    found = job_findings(ws_ctx, stage, {"tpr": tpr, "checkpoint": where / "md.cpt"}, 60)
+    assert [f.id for f in found] == said

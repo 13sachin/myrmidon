@@ -60,11 +60,36 @@ def test_an_unchanged_large_file_is_hashed_once_across_processes(tmp_path, monke
         at = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
         ref = {"path": "md/md.xtc", "role": "trajectory", "sha256": digest,
                "size_bytes": artifacts.PERSISTED_BYTES}
+        log = {"path": "md/md.log", "role": "log", "sha256": "0" * 64, "size_bytes": 1}
         (study / "myrmidon.ledger.jsonl").write_text(json.dumps(
-            {"timestamp": at, "tool": "job_status", "outputs": [ref]}) + "\n")
+            {"timestamp": at, "tool": "job_status", "outputs": [log, ref]}) + "\n")
     monkeypatch.setattr(artifacts, "_HASH_CACHE", {})  # a new process
     monkeypatch.setattr(artifacts, "_PERSISTED", {})
     opened = []
     real = artifacts.sha256_file
     monkeypatch.setattr(artifacts, "sha256_file", lambda p, *a: opened.append(p) or real(p))
     assert (artifacts.sha256_cached(trajectory), bool(opened)) == (digest, read)
+
+
+# (a string in a call, the input it is recorded as): a file of the project the study was
+# made from is one, by its absolute path; a file outside the project and every study,
+# named relative to the project or absolute, is none; nor is a name no file system holds
+# (a component past 255 characters), which is not a path at all
+NAMED = [("data.csv", "project/data.csv"), ("{tmp}/project/data.csv", "project/data.csv"),
+         ("../elsewhere/x.dat", None), ("{tmp}/elsewhere/x.dat", None),
+         ("a" * 300 + ".py", None)]
+
+
+@pytest.mark.parametrize("value,recorded", NAMED)
+def test_a_call_names_an_input_of_its_project_alone(tmp_path, value, recorded):
+    from myrmidon.core.artifacts import consumed_inputs
+
+    for rel in ("project/data.csv", "elsewhere/x.dat"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x\n")
+    root = tmp_path / "studies" / "s"
+    root.mkdir(parents=True)
+    refs = consumed_inputs({"script": value.format(tmp=tmp_path)}, root,
+                           origin=tmp_path / "project")
+    assert [r.path for r in refs] == (
+        [str((tmp_path / recorded).resolve())] if recorded else [])

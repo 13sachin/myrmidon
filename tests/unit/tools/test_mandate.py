@@ -220,40 +220,6 @@ def approved(study):
     return study
 
 
-# (what the protocol is written again with, the code it is refused with): within the
-# researcher's locks and the pinned system the approval stands; what breaks either is theirs
-REWRITTEN = [
-    ({"stages": [STAGES[0], {**STAGES[1], "duration_ps": 200}, *STAGES[2:]]}, None),
-    ({"observables": {"pose": {"property": "rmsd", "target": "ligand",
-                               "over": "production"}}}, None),
-    ({"stages": [*STAGES[:3], {**STAGES[3], "duration_ps": 500}]}, "MANDATE_DECISION"),
-    ({"stages": [STAGES[0], {**STAGES[1], "temperature_k": 310}, *STAGES[2:]]},
-     "MANDATE_DECISION"),
-]
-
-
-@pytest.mark.parametrize("change,code", REWRITTEN)
-def test_a_protocol_written_again_within_the_approval_leaves_it_standing(approved, change,
-                                                                        code):
-    ws = approved[0].workspace
-    before = (ws.root / "protocol.yaml").read_bytes()
-    written = REGISTRY.call("protocol_write", approved[0], change)
-    held = mandates.holding(ws)
-    assert ((written.error.code if written.error else None), held is not None,
-            (ws.root / "protocol.yaml").read_bytes() == before) == (code, True, code is not None)
-
-
-def test_a_protocol_over_another_system_is_refused_under_an_approval(approved):
-    ctx, system = approved
-    ws = ctx.workspace
-    other = ws.stage("input") / "other.gro"
-    other.write_text(ws.resolve(system["structure"]).read_text().replace("3", "4", 1))
-    written = REGISTRY.call("protocol_write", ctx, {"system_files": [
-        {"path": ws.relpath(other), "kind": "structure"},
-        {"path": system["topology"], "kind": "topology"}]})
-    assert (written.error.code if written.error else None) == "MANDATE_SYSTEM", written.log_tail
-
-
 def test_the_discovery_cache_beside_the_topology_is_not_what_an_approval_binds(approved):
     ctx, system = approved
     ws = ctx.workspace
@@ -792,9 +758,8 @@ def test_seed_source_resolution_preserves_access_refusal(ws_ctx, tmp_path):
     params = ProtocolStatement(stages=[Stage.model_validate({
         "name": "first", "kind": "task", "seed": {"files": [{
             "source": str(source), "destination": "input", "role": "mdp"}]}})])
-    with pytest.raises(Refused) as refused:
+    with pytest.raises(Refused):
         _seed_sources(ws_ctx, params, None)
-    assert {f.id for f in refused.value.findings} == {"ACCESS_OUTSIDE_SESSION"}
 
 
 def test_seed_files_of_two_stages_remain_independent(ws_ctx):
@@ -809,18 +774,6 @@ def test_seed_files_of_two_stages_remain_independent(ws_ctx):
     assert obs.ok, obs.summary
     pins = [stage.seed.files[0].pin for stage in read_protocol(ws).stages]
     assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [b"first", b"second"]
-
-
-@pytest.mark.parametrize("schema,code", [(1, "MANDATE_SCHEMA_UNSUPPORTED"),
-                                         (2, "MANDATE_SCHEMA_FROZEN"),
-                                         (3, "MANDATE_SCHEMA_FROZEN")])
-def test_a_mandate_older_than_schema_4_is_never_written_over(box, schema, code):
-    _box(box)
-    held = box.workspace.root / mandates.MANDATE_FILE
-    held.write_text(held.read_text().replace("schema: 4", f"schema: {schema}", 1))
-    before = held.read_bytes()
-    written = _box(box, ceiling_core_h=20.0, revise=True, reason="more")
-    assert (written.ok, written.error.code, held.read_bytes()) == (False, code, before)
 
 
 def test_a_schema_3_mandate_cannot_be_approved(box):

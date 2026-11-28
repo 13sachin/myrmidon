@@ -463,7 +463,10 @@ def test_a_real_file_a_synthetic_call_copied_stays_real(ws_ctx):
             ledger.get(read.provenance_id).synthetic) == (True, True, False)
 
 
-def test_output_contract_preserves_unread_input_properties(ws_ctx):
+def _inspected(ws_ctx, mdp: str, writes: bool) -> Observation:
+    """A call of a step whose contract declares an energy file when its mdp writes energies,
+    on an mdp of ``mdp``; the step records one when ``writes``."""
+    from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.contracts import Contract, Produces
 
     registry = ToolRegistry()
@@ -472,16 +475,37 @@ def test_output_contract_preserves_unread_input_properties(ws_ctx):
     @recorded("inspect_outputs", contract=Contract(
         consumes={"source": "mdp"}, produces=(Produces("energy", when="source.energies"),)))
     def inspect_outputs(ctx, params: _Copy) -> Observation:
-        return Observation(ok=True, summary="inspected")
+        target = ctx.workspace.root / params.target
+        target.write_text("energies\n")
+        return Observation(ok=True, summary="inspected", artifacts=[
+            ArtifactRef.from_path(target, "energy", root=ctx.workspace.root)][:int(writes)])
 
-    source = ws_ctx.workspace.stage("input") / "run.mdp"
-    source.write_text("nstenergy = bad\n")
-    obs = registry.call("inspect_outputs", ws_ctx,
-                        {"source": "01_input/run.mdp", "target": "unused"})
+    (ws_ctx.workspace.stage("input") / "run.mdp").write_text(mdp)
+    return registry.call("inspect_outputs", ws_ctx,
+                         {"source": "01_input/run.mdp", "target": "ener.edr"})
+
+
+def test_output_contract_preserves_unread_input_properties(ws_ctx):
+    obs = _inspected(ws_ctx, "nstenergy = bad\n", writes=False)
     assert obs.ok
     assert [f.id for f in obs.findings] == ["READER_DATA_UNREAD"]
-    assert obs.model_dump()["findings"][0]["details"]["file"] == str(source)
+    assert obs.model_dump()["findings"][0]["details"]["file"] == str(
+        ws_ctx.workspace.resolve("01_input/run.mdp"))
     assert obs.findings[0].details["first_row"] == "bad"
+
+
+# (the mdp the step read, whether the step recorded the energy file, what the call says): a
+# kind the contract declares under the inputs as read and the step did not record is said;
+# one the inputs do not call for is owed nothing
+@pytest.mark.parametrize("mdp,writes,ids", [
+    ("nstenergy = 100\n", False, ["CONTRACT_OUTPUT_MISSING"]),
+    ("nstenergy = 100\n", True, []),
+    ("nstenergy = 0\n", False, []),
+])
+def test_a_kind_the_contract_declares_and_the_step_did_not_record_is_said(ws_ctx, mdp, writes,
+                                                                          ids):
+    obs = _inspected(ws_ctx, mdp, writes)
+    assert (obs.ok, [f.id for f in obs.findings]) == (True, ids)
 
 
 @pytest.mark.parametrize('outcome', ['success', 'invalid', 'preview', 'refused', 'raised'])

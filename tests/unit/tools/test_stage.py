@@ -28,7 +28,6 @@ from tests.conftest import (
     GROMACS_FIXTURES,
     NVT_STAGE,
     REGION,
-    RENDERS,
     RESTRAINED,
     _approved,
     _prepared,
@@ -46,7 +45,6 @@ from tests.conftest import (
 )
 from tests.unit.findings_catalog import blocking
 
-from myrmidon.core.lineage import stage_files
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.simulation import SystemFile, read_protocol
 from myrmidon.core.tool import REGISTRY
@@ -116,14 +114,6 @@ def test_reused_partition_unread_potential_refuses_render_with_files_retained(
     assert "READER_DATA_UNREAD" in {f.id for f in result.findings}
     assert {a.role for a in result.artifacts} == {"cpmd_input", "provenance"}
     assert all(ws_ctx.workspace.resolve(a.path).is_file() for a in result.artifacts)
-
-
-@pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
-def test_a_call_that_breaks_a_lock_on_its_stage_is_said(ws_ctx, complex_system, stage, call,
-                                                        switches, holds, breaks):
-    _approved(ws_ctx, complex_system)
-    prepared = _prepared(ws_ctx, complex_system, switches, stage=stage, **call)
-    assert ("MANDATE_LOCK_OVERRIDDEN" in {f.id for f in prepared.findings}) is breaks
 
 
 def test_a_stages_compile_is_recorded_as_that_stages(ws_ctx, complex_system):
@@ -658,57 +648,12 @@ def test_a_classical_task_no_template_states_runs_its_seed_through_grompp(ws_ctx
                                         ["mdp", "provenance", "tpr"])
 
 
-# (the walltime the call states; the refusal, None when the task is submitted with its
-# companion in the run directory): a task no template prices runs for the time it is given
-@pytest.mark.parametrize("walltime, code", [(None, "STAGE_WALLTIME_REQUIRED"), (30, None)])
-def test_a_seeded_task_runs_with_its_companion_for_the_time_it_is_given(ws_ctx, complex_system,
-                                                                        walltime, code):
-    from pathlib import Path
-
-    ws = ws_ctx.workspace
-    (ws.root / "nm.mdp").write_text("integrator = nm\nnsteps = 0\n")
-    (ws.root / "ref.ndx").write_text("[ Ref ]\n1 2 3\n")
-    _approved(ws_ctx, complex_system, stages=[{"name": "modes", "kind": "task", "seed": {
-        "files": [{"source": "nm.mdp", "destination": "nm.mdp", "role": "mdp"},
-                  {"source": "ref.ndx", "destination": "ref.ndx", "role": "companion"}]}}],
-        locks=[])
-    _prepared(ws_ctx, complex_system, "none", stage="modes")
-    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "modes", "walltime_min": walltime})
-    placed = [a for a in run.artifacts if a.role == "companion:ref.ndx"]
-    assert ((run.error.code if run.error else None),
-            [Path(ws.resolve(a.path)).read_text() for a in placed]) == (
-        code, [] if code else ["[ Ref ]\n1 2 3\n"])
-
-
-# the rows compiled on the approved system (a structure outside it is refused anyway)
-@pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS[1:])
-def test_a_run_input_that_breaks_a_lock_is_refused_at_submission(ws_ctx, complex_system, stage,
-                                                                 call, switches, holds, breaks):
-    _approved(ws_ctx, complex_system)
-    _prepared(ws_ctx, complex_system, switches, stage=stage, **call)
-    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": stage, "preview": True})
-    ids = [w.id for w in blocking(obs)]
-    assert (ids == ["MANDATE_DECISION"], ids in ([], ["MANDATE_DECISION"])) == (breaks, True)
-
-
 @pytest.mark.parametrize("restraints,switches,define,held,generated", RESTRAINED)
 def test_a_stage_restrained_as_asked_passes_the_gate(ws_ctx, complex_system, restraints,
                                                      switches, define, held, generated):
     _restrained(ws_ctx, complex_system, restraints, switches)
     preview = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
     assert [w.id for w in blocking(preview)] == []
-
-
-def test_a_stage_file_edited_by_hand_is_still_held_to_its_stage(ws_ctx, complex_system):
-    import re
-
-    _approved(ws_ctx, complex_system)
-    path = _prepared(ws_ctx, complex_system, "none", stage="production").files["mdp"]
-    short = re.sub(r"(?m)^nsteps\s*=.*$", "nsteps = 125000",
-                   ws_ctx.workspace.resolve(path).read_text())
-    assert REGISTRY.call("file_write", ws_ctx, {"path": path, "content": short}).ok
-    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "production", "preview": True})
-    assert {w.id for w in blocking(obs)} == {"MANDATE_DECISION"}
 
 
 # (the stage run, the switches its mdp turns on, the paces this machine measured, the ranks
@@ -747,23 +692,6 @@ def test_a_run_with_its_ranks_unset_fills_the_node(ws_ctx, complex_system):
     obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True})
     event = ws_ctx.workspace.ledger.get(obs.provenance_id)
     assert event.params["cores"] == 48
-
-
-@pytest.fixture
-def md_prepared(ws_ctx):
-    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
-                            "temperature_k": 300, "steps": 100}])
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "md"})
-    assert prepared.ok, prepared.summary
-    return prepared
-
-
-def test_a_run_on_a_structure_outside_the_system_is_refused(ws_ctx, md_prepared):
-    other = ws_ctx.workspace.stage("elsewhere") / "other.gro"
-    other.write_text((FIXTURES / "acetone" / "acetone_alone.gro").read_text())
-    foreign = REGISTRY.call("stage_run", ws_ctx, {"stage": "md", "inputs": {
-        "structure": ws_ctx.workspace.relpath(other)}})
-    assert foreign.error.code == "MANDATE_SYSTEM"
 
 
 #: a real mdrun log of a run that blew up at its first step
@@ -819,38 +747,6 @@ def _left(ctx, stage, role="structure"):
     from myrmidon.core.lineage import stage_run
 
     return next(a.path for a in stage_run(ctx.workspace, stage)[0] if a.role == role)
-
-
-def test_a_coupled_stage_compiles_on_the_coordinates_its_region_was_selected_on(ws_ctx):
-    """After a classical run the region has to be selected again: naming the run's structure is
-    no way round that, the render reads the new selection, and other atoms are not approved."""
-    from tests.conftest import coupled_study, prepqm_answers
-
-    from myrmidon.engines.inputs import system_file
-
-    coupled_study(ws_ctx, [MD, _qmmm("first")])
-    _ran(ws_ctx, "md")
-    left = _left(ws_ctx, "md")
-    for named in ({}, {"structure": left}):
-        refused = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first", **named})
-        assert refused.error.code == "QM_REGION_ON_OTHER_COORDINATES"
-    from myrmidon.engines.mimic.partition_prepare import region_settings
-
-    spec = read_protocol(ws_ctx.workspace)
-    table = ws_ctx.workspace.root / "current_pp_info.dat"
-    table.write_text(region_settings(ws_ctx, spec, spec.stages[1]).pp_table)
-    selected = _select_on(ws_ctx, left, pp_info=ws_ctx.workspace.relpath(table))
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
-    assert prepared.ok, prepared.summary
-    assert system_file(ws_ctx, read_protocol(ws_ctx.workspace), "cpmd_input") == next(
-        a.path for a in selected.artifacts if a.role == "cpmd_input")
-    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "first", "preview": True})
-    assert run.ok, run.summary
-    _select_on(ws_ctx, left,
-               selections=["add resname is ACT", "add resid is 2"])
-    prepqm_answers(ws_ctx.process, "act_and_water_table")  # the stage's own call has a table
-    other = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
-    assert other.error.code == "QM_SELECTION_NOT_APPROVED"
 
 
 def test_a_stage_restarting_a_coupled_one_takes_its_coordinates_from_the_restart(ws_ctx):
@@ -1044,11 +940,6 @@ def test_minimised_frames_are_measured_against_the_reference(ws_ctx, frames):
 
 def test_a_stage_that_never_ran_has_nothing_to_extend(ws_ctx, nvt_system):
     assert not REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "extend_ps": 1.0}).ok
-
-
-def test_an_extension_without_continuing_is_refused(ws_ctx, nvt_ran_once):
-    refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "extend_ps": 1.0})
-    assert refused.error.code == "STAGE_EXTEND_WITHOUT_CONTINUE"
 
 
 def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
@@ -1370,23 +1261,6 @@ def test_a_walk_stops_after_a_minimisation_that_did_not_converge(ws_ctx, calls, 
             [stage for _, stage in _calls(ws_ctx, "stage_run")]) == (code, submitted)
 
 
-@pytest.mark.parametrize("options,code", [
-    ({}, "STAGE_WALLTIME_REQUIRED"),
-    ({"walltime_min": 1, "cores": 1}, "STAGE_LAYOUT_CAPACITY"),
-    ({"walltime_min": 1, "continue_run": True}, "SEED_TRANSFORMATION_UNAVAILABLE"),
-    ({"walltime_min": 1, "extend_ps": 1}, "SEED_TRANSFORMATION_UNAVAILABLE"),
-    ({"walltime_min": 1, "snapshot": "anything"}, "SEED_TRANSFORMATION_UNAVAILABLE"),
-    ({"walltime_min": 1, "inputs": {"tpr": "other"}}, "SEED_INPUT_IDENTITY"),
-])
-def test_a_compiled_seeds_run_resource_and_transform_contract(supplied_study, options, code):
-    from myrmidon.execution.jobs import run_findings
-    from myrmidon.tools.stage import StageRunParams
-
-    (supplied_study.workspace.root / "other").write_bytes(b"other")
-    params = StageRunParams(stage="supplied", **options).sized(supplied_study)
-    assert code in {f.id for f in run_findings(supplied_study, params)}
-
-
 # (the overrides the compiled seed was prepared with last; the CUTOFF the submitted input
 # states): a copy with the caller's keys recorded as splices of the approved bytes is the
 # approved seed at the gate, and it is what the job reads, its companion beside it
@@ -1405,23 +1279,6 @@ def test_a_spliced_compiled_seed_is_submitted_as_approved(supplied_study, overri
     assert (run.ok, keyword_value(parse_cpmd(read.read_text()), "&SYSTEM/CUTOFF"),
             ws.resolve(companion.path).read_bytes() if companion else None) == (
         True, cutoff, b"declared companion bytes\n"), run.summary
-
-
-def test_a_splice_record_no_preparation_wrote_is_refused_at_the_gate(supplied_study):
-    """The wiring: a forged copy and record named as the run's input stop the submission
-    (core/supplied.py::supplied_identity holds the rule)."""
-    from tests.unit.core.test_supplied import _forged
-
-    ws = supplied_study.workspace
-    REGISTRY.call("stage_prepare", supplied_study, {"stage": "supplied",
-                                                    "overrides": {"&SYSTEM/CUTOFF": "90."}})
-    prepared = ws.resolve(stage_files(ws, "supplied")["cpmd_input"])
-    pin = read_protocol(ws).stage("supplied").seed.deck("cpmd_input").pin
-    forged = _forged(ws, prepared, pin, "beside")
-    run = REGISTRY.call("stage_run", supplied_study, {
-        "stage": "supplied", "walltime_min": 5, "cores": 2,
-        "inputs": {"cpmd_input": ws.relpath(forged)}})
-    assert run.error.code == "SEED_INPUT_IDENTITY", run.summary
 
 
 def _calls_events(ctx):

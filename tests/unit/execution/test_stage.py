@@ -1,7 +1,7 @@
 import shutil
 
 import pytest
-from tests.conftest import FIXTURES, NVT_100PS, QMMM, _qmmm_stage
+from tests.conftest import FIXTURES, NVT_100PS, QMMM, RENDERS, _approved, _qmmm_stage
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
@@ -613,3 +613,49 @@ def test_fresh_solvent_requires_a_classical_first_stage(regimes, blocked):
         mapping=FileRead(role="atom_mapping", path="mapping.json", sha256="abc")))
     assert [f.id for f in solvent_findings(spec, manifest)] == (
         ["SYSTEM_SOLVENT_NOT_EQUILIBRATED"] if blocked else [])
+
+
+def _stage_prepared(ctx, system, switches, **call):
+    """The stage prepared on ``system``, grompp answering with the -pp it wrote for the
+    restraint ``switches`` that stage's mdp turns on, held to the researcher's locks."""
+    from tests.conftest import GROMACS_FIXTURES, compiles
+
+    from myrmidon.core.mandate import researcher_locks
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    compiles(ctx.process, GROMACS_FIXTURES / f"grompp_pp_complex_{switches}.top")
+    prepared = prepare_stage(ctx, StagePrepareRequest(**{
+        "structure": system["structure"], "topology": system["topology"], **call}),
+        rules=researcher_locks(ctx.workspace))
+    assert prepared.ok, prepared.summary
+    return prepared
+
+
+# the call's overrides that break what the researcher locked are said at preparation, so a
+# job on the file is refused at submission (tests/conftest.py RENDERS)
+@pytest.mark.parametrize("stage,call,switches,holds,breaks", RENDERS)
+def test_a_preparation_that_breaks_a_lock_on_its_stage_says_so(ws_ctx, complex_system, stage,
+                                                               call, switches, holds, breaks):
+    _approved(ws_ctx, complex_system)
+    prepared = _stage_prepared(ws_ctx, complex_system, switches, stage=stage, **call)
+    assert ("MANDATE_LOCK_OVERRIDDEN" in {f.id for f in prepared.findings}) is breaks
+
+
+def test_a_protocol_change_leaves_a_stages_preparation_stale(ws_ctx, nvt_system):
+    """A preparation is made under the protocol's digest: what the protocol simulates
+    changed, and the preparation stands for the protocol it was made under."""
+    from myrmidon.core.simulation import (
+        SimulationSpec,
+        protocol_digest,
+        read_protocol,
+        write_protocol,
+    )
+
+    prepared = _stage_prepared(ws_ctx, nvt_system, "none", stage="nvt")
+    ws = ws_ctx.workspace
+    held = protocol_digest(ws)
+    data = read_protocol(ws).model_dump(mode="json")
+    next(s for s in data["stages"] if s["name"] == "nvt")["temperature_k"] = 310
+    write_protocol(ws, SimulationSpec.model_validate(data))
+    assert (prepared.result.protocol_digest == held,
+            prepared.result.protocol_digest == protocol_digest(ws)) == (True, False)

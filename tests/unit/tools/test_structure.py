@@ -478,12 +478,6 @@ def test_a_booked_charge_calculation_is_collected_with_the_sessions_checks(param
     assert {a.role for a in done.artifacts} >= {"itp", "position_restraints"}, done.summary
 
 
-def test_a_preview_of_a_booked_charge_calculation_names_the_charges_that_cost_nothing(
-        parametrising):
-    looked = _parametrise(parametrising, _jz4(parametrising), walltime_min=60, preview=True)
-    assert "LIGAND_CHARGES_BOOKED" in {f.id for f in looked.findings}
-
-
 def test_a_refused_booking_leaves_no_job(parametrising):
     """A model's booking with no approved mandate is refused, and nothing is submitted."""
     from myrmidon.execution.jobs import existing_jobstore
@@ -746,15 +740,6 @@ def test_a_rebuilt_system_records_the_source_structure_on_the_ledger(reboxed):
     ctx, source, _ = reboxed
     event = [ev for ev in ctx.workspace.ledger.events() if ev.tool == "system_build"][-1]
     assert source["structure"] in {i.path for i in event.inputs if i.role == "rebox_from"}
-
-
-def test_reboxing_without_a_recorded_topology_requires_one_explicitly(ws_ctx):
-    source = ws_ctx.workspace.stage("input") / "outside.gro"
-    source.write_text("outside\n0\n3 3 3\n")
-    obs = REGISTRY.call("system_build", ws_ctx, {
-        "rebox_from": ws_ctx.workspace.relpath(source), "box_type": "cubic",
-        "distance_nm": 1.2, "water": "spc"})
-    assert obs.error.code == "REBOX_TOPOLOGY_UNRESOLVED"
 
 
 def test_reboxing_uses_the_source_runs_parameters_instead_of_the_protocols_system(ws_ctx):

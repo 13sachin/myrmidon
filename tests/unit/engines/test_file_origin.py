@@ -175,3 +175,16 @@ def test_a_supplied_copy_does_not_overwrite_or_accept_changed_bytes(tmp_path, pr
     with pytest.raises((ValueError, FileExistsError)):
         copy_supplied(source, target, digest, edit=edit)
     assert not target.exists() if problem != "collision" else target.read_bytes() == b"keep"
+
+
+# (what rendered the file, a key it sets; whether its own word on the key is found): a stage
+# template's, else an input set's; a seed or anything this machine holds neither of has none
+@pytest.mark.parametrize("protocol_id, key, held", [
+    ("gromacs.molecular_dynamics", "dt", True),
+    ("box_qmmm_solute", "distance_nm", True),
+    ("seed:nm.mdp@0123456789ab", "dt", False),
+], ids=["template", "inputset", "neither"])
+def test_a_keys_rationale_is_its_template_or_input_sets(ws_ctx, protocol_id, key, held):
+    from myrmidon.engines.file_origin import _spec_of
+
+    assert (_spec_of(ws_ctx, protocol_id, key) is not None) is held

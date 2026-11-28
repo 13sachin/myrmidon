@@ -153,3 +153,19 @@ def test_native_snapshot_source_pins_its_mapping_inputs(ws_ctx, missing, change,
         source.verify(ws)
         assert source.files["cpmd_input"] == refs["aligned.inp"]
         assert set(source.files) == {"cpmd_input", "tpr", "qm_trajectory"}
+
+
+def test_a_recorded_source_changed_since_the_call_was_sized_is_refused(ws_ctx):
+    """The run's files are hashed when the call is sized; bytes changed before the step
+    selects from them are not the run it names (the step's own body, after the runner sized
+    the call)."""
+    from tests.conftest import planted_segments
+
+    from myrmidon.analysis.snapshots import SnapshotSelectRequest, select_snapshots
+
+    ids = planted_segments(ws_ctx, "md", [{"trajectory": ("md/old.trr", "old frames"),
+                                          "structure": ("md/old.gro", "old atoms"),
+                                          "log": ("md/md.log", "GROMACS - gmx mdrun\n")}])
+    request = SnapshotSelectRequest(run=f"md@{ids[0]}", n_frames=1).sized(ws_ctx)
+    ws_ctx.workspace.resolve("md/old.trr").write_text("changed bytes")
+    assert select_snapshots.step.fn(ws_ctx, request).error.code == "SNAPSHOT_SOURCE_CHANGED"

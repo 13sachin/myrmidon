@@ -1,8 +1,17 @@
-"""The submission gate: a real booking on files a simulated run wrote."""
+"""The submission gate: where a call runs, what it costs, and whether the researcher's approved
+mandate carries it, over the protocol as it stands and the files written for it."""
+
+import re
+import shutil
 
 import pytest
+from tests.conftest import RENDERS, _approved, _prepared
 
-from myrmidon.core.tool import REGISTRY
+from myrmidon.core import mandate as mandates
+from myrmidon.core.tool import CALL_MANDATE, REGISTRY
+from myrmidon.execution.gate import submission_gate
+from myrmidon.execution.jobs import StageRunRequest
+from myrmidon.execution.scripts import ScriptRequest
 
 
 def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, nvt_ran_once):
@@ -17,59 +26,155 @@ def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, nvt_ran
     assert "BOOKING_ON_SYNTHETIC_INPUT" in {f.id for f in blocking(obs)}
 
 
+@pytest.fixture
+def approved_complex(ws_ctx, complex_system):
+    """The complex's rendered stages under the researcher's approved mandate and locks."""
+    _approved(ws_ctx, complex_system)
+    return ws_ctx
 
-# (the ceiling, the researcher's locks, whether the protocol is on disk, the refusal): a key
-# the seed's deck holds otherwise, a field the stage states nothing of, a lock on a stage no
-# protocol on disk states, a wildcard over every stage's temperature
-@pytest.mark.parametrize("ceiling,locks,protocol,code", [
-    (None, [], True, None),
-    (0.0001, [], True, "MANDATE_CEILING"),
-    (None, [{"said": "one step", "target": "supplied", "keys": {"&CPMD/MAXSTEP": 1}}], True,
-     "MANDATE_DECISION"),
-    (None, [{"said": "chosen temperature", "locks": {"supplied.temperature_k": 300}}], True,
-     "MANDATE_DECISION"),
-    (None, [{"said": "at 300 K throughout", "locks": {"*.temperature_k": 300}}], True,
-     "MANDATE_DECISION"),
-    (None, [{"said": "one step", "target": "supplied", "locks": {"supplied.steps": 1}}], False,
-     "MANDATE_DECISION"),
-])
-def test_a_compiled_seeds_submission_authority(supplied_study, ceiling, locks, protocol, code):
-    from myrmidon.core import mandate as mandates
-    from myrmidon.core.tool import CALL_MANDATE
-    from myrmidon.execution.gate import submission_gate
-    from myrmidon.tools.stage import StageRunParams
 
-    ctx, ws = supplied_study, supplied_study.workspace
-    mandate = mandates.read_mandate(ws)
-    mandate.ceiling_core_h = ceiling or mandate.ceiling_core_h
-    mandate.locks += [mandates.LockRule.model_validate(rule) for rule in locks]
-    mandate = mandates.write_mandate(ws, mandate)
-    mandates.record_approval(ws, mandate, approver="researcher", via="terminal")
-    params = StageRunParams(stage="supplied", walltime_min=1, cores=2).sized(ctx)
-    if not protocol:
-        (ws.root / "protocol.yaml").unlink()
-    token = CALL_MANDATE.set(mandate.digest)
+def _unapproved(ctx):
+    """A revision written over the approved mandate, which no one approved."""
+    ws = ctx.workspace
+    held = mandates.read_mandate(ws)
+    mandates.write_mandate(ws, held.model_copy(update={"ceiling_core_h": held.ceiling_core_h + 1,
+                                                       "revision": held.revision + 1}))
+
+
+def _edited_by_hand(ctx):
+    """The production stage's prepared mdp, its length edited after its compile and written
+    back as a recorded file: no template rendered those bytes."""
+    from myrmidon.core.lineage import stage_files
+    from myrmidon.execution.files import FileWriteRequest, write_file
+
+    path = stage_files(ctx.workspace, "production")["mdp"]
+    short = re.sub(r"(?m)^nsteps\s*=.*$", "nsteps = 125000",
+                   ctx.workspace.resolve(path).read_text())
+    assert write_file(ctx, FileWriteRequest(path=path, content=short)).ok
+
+
+def _foreign_structure(ctx):
+    """A structure no recorded call made from the pinned system."""
+    from tests.conftest import FIXTURES
+
+    other = FIXTURES / "acetone" / "acetone_alone.gro"
+    (ctx.workspace.root / "other.gro").write_text(other.read_text())
+
+
+def _compiled_from_a_hand_written_mdp(ctx):
+    """A run input whose recorded compile read an mdp no template rendered: the production
+    mdp copied to a path of its own, its length edited, compiled over the pinned system."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.lineage import stage_files
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ctx.workspace
+    rendered = stage_files(ws, "production")
+    (ws.root / "hand.mdp").write_text(re.sub(r"(?m)^nsteps\s*=.*$", "nsteps = 125000",
+                                             ws.resolve(rendered["mdp"]).read_text()))
+    tpr = ws.resolve(rendered["tpr"])
+    for made in tpr.parent.glob(tpr.name + "*"):  # the run input and what its compile recorded
+        shutil.copy(made, ws.root / made.name.replace(tpr.name, "hand.tpr", 1))
+    read = {"structure": "01_input/conf.gro", "topology": "01_input/topol.top",
+            "mdp": "hand.mdp"}
+    ws.ledger.append(ProvenanceEvent(
+        tool="stage_prepare", params={"stage": "production"},
+        inputs=[ArtifactRef.from_path(ws.resolve(path), role, root=ws.root)
+                for role, path in read.items()],
+        outputs=[ArtifactRef.from_path(ws.root / "hand.tpr", "tpr", root=ws.root)]))
+
+
+#: what is done to the study after its mandate is approved and before the call
+EDITS = {"none": lambda ctx: None, "unapproved": _unapproved,
+         "protocol_gone": lambda ctx: (ctx.workspace.root / "protocol.yaml").unlink(),
+         "mdp_by_hand": _edited_by_hand, "foreign_structure": _foreign_structure,
+         "hand_written_mdp": _compiled_from_a_hand_written_mdp}
+
+SUPPLIED = {"stage": "supplied", "walltime_min": 1, "cores": 2}
+GLUE = {"script": "analysis/ok.py", "kind": "glue", "outputs": ["ok.txt"]}
+
+# (the study, the stages prepared in it, what its approved mandate is revised with, what is
+# done to the study, the call, the finding that decides, its severity). Under an approved
+# mandate a job fits what the ceiling has left (MANDATE_WITHIN) or is the researcher's to
+# raise (MANDATE_CEILING); outside one it is theirs to book (MANDATE_ABSENT: a person's call
+# accepts it, a model's is refused); a call that fits the session books nothing. A job holds
+# to the researcher's locks on the protocol and on the files written for it (a key the seed's
+# deck holds otherwise, a field the stage states nothing of, a wildcard over every stage's
+# temperature, a lock on a stage no protocol on disk states, a rendered file overridden or
+# edited by hand, an input set's key on a file no template rendered), and reads only what
+# descends from the pinned system.
+GATE = [
+    ("supplied", [], {}, "none", ("stage", SUPPLIED), "MANDATE_WITHIN", "info"),
+    ("supplied", [], {"ceiling_core_h": 0.0001}, "none", ("stage", SUPPLIED),
+     "MANDATE_CEILING", "warn"),
+    ("supplied", [], {}, "unapproved", ("stage", SUPPLIED), "MANDATE_ABSENT", "warn"),
+    ("supplied", [], {}, "unapproved", ("script", {**GLUE, "walltime_min": 30}),
+     "MANDATE_ABSENT", "warn"),
+    ("supplied", [], {}, "none", ("script", {**GLUE, "walltime_min": 2}),
+     "RUNS_IN_SESSION", "info"),
+    ("supplied", [], {"locks": [{"said": "one step", "target": "supplied",
+                                 "keys": {"&CPMD/MAXSTEP": 1}}]}, "none",
+     ("stage", SUPPLIED), "MANDATE_DECISION", "block"),
+    ("supplied", [], {"locks": [{"said": "chosen temperature",
+                                 "locks": {"supplied.temperature_k": 300}}]}, "none",
+     ("stage", SUPPLIED), "MANDATE_DECISION", "block"),
+    ("supplied", [], {"locks": [{"said": "at 300 K throughout",
+                                 "locks": {"*.temperature_k": 300}}]}, "none",
+     ("stage", SUPPLIED), "MANDATE_DECISION", "block"),
+    ("supplied", [], {"locks": [{"said": "one step", "target": "supplied",
+                                 "locks": {"supplied.steps": 1}}]}, "protocol_gone",
+     ("stage", SUPPLIED), "MANDATE_DECISION", "block"),
+    *(("complex", [(stage, call, switches)], {}, "none", ("stage", {"stage": stage}),
+       "MANDATE_DECISION" if breaks else "MANDATE_WITHIN", "block" if breaks else "info")
+      for stage, call, switches, _, breaks in RENDERS[1:]),
+    ("complex", [("production", {}, "none")], {}, "mdp_by_hand",
+     ("stage", {"stage": "production"}), "MANDATE_DECISION", "block"),
+    ("complex", [("production", {}, "none")],
+     {"locks": [{"said": "1 ns", "target": "gromacs.molecular_dynamics",
+                "keys": {"nsteps": 500000}}]},
+     "hand_written_mdp", ("stage", {"stage": "production", "inputs": {"tpr": "hand.tpr"}}),
+     "MANDATE_DECISION", "block"),
+    ("complex", [("production", {}, "none")], {}, "foreign_structure",
+     ("stage", {"stage": "production", "inputs": {"structure": "other.gro"}}),
+     "MANDATE_SYSTEM", "block"),
+]
+STUDIES = {"supplied": "supplied_study", "complex": "approved_complex"}
+REQUESTS = {"stage": (StageRunRequest, "stage_run"), "script": (ScriptRequest, "script_run")}
+
+
+@pytest.mark.parametrize("study,prepared,revised,edit,call,code,severity", GATE)
+def test_the_gate_books_only_what_the_approved_mandate_carries(
+        request, study, prepared, revised, edit, call, code, severity):
+    ctx = request.getfixturevalue(STUDIES[study])
+    ws = ctx.workspace
+    for stage, extra, switches in prepared:
+        _prepared(ctx, request.getfixturevalue("complex_system"), switches, stage=stage,
+                  **extra)
+    held = mandates.read_mandate(ws)
+    held = mandates.write_mandate(ws, held.model_copy(update={
+        **revised, "locks": [*held.locks, *(mandates.LockRule.model_validate(rule)
+                                            for rule in revised.get("locks", []))]}))
+    mandates.record_approval(ws, held, approver="researcher", via="terminal")
+    EDITS[edit](ctx)
+    model, tool = REQUESTS[call[0]]
+    params = model.model_validate(call[1]).sized(ctx)
+    # the registry binds the call to the mandate an approval holds, as it does
+    token = CALL_MANDATE.set(getattr(mandates.holding(ws), "digest", ""))
     try:
-        found, checked = submission_gate(ctx, params, "stage_run")
+        found, _ = submission_gate(ctx, params, tool)
     finally:
         CALL_MANDATE.reset(token)
-    assert "mandate_system" in checked
-    assert (code in {f.id for f in found}) if code else not [
-        f for f in found if f.severity in {"block", "warn"}]
-    assert not any(event.tool == "stage_run" and event.ok for event in ws.ledger.events())
+    stops = {f.id for f in found if f.severity != "info"}
+    assert ({f.id: f.severity for f in found}.get(code), stops - {code}) == (severity, set())
+    assert not any(event.tool == tool and event.ok for event in ws.ledger.events())
 
 
 def test_no_job_is_booked_under_an_older_schemas_mandate(supplied_study):
-    from myrmidon.core import mandate as mandates
-    from myrmidon.core.tool import CALL_MANDATE
-    from myrmidon.execution.gate import submission_gate
-    from myrmidon.tools.stage import StageRunParams
-
     ctx, ws = supplied_study, supplied_study.workspace
     mandate = mandates.read_mandate(ws)
     held = ws.root / mandates.MANDATE_FILE
     held.write_text(held.read_text().replace("schema: 4", "schema: 3", 1))
-    params = StageRunParams(stage="supplied", walltime_min=1, cores=2).sized(ctx)
+    params = StageRunRequest(stage="supplied", walltime_min=1, cores=2).sized(ctx)
     token = CALL_MANDATE.set(mandate.digest)
     try:
         found, checked = submission_gate(ctx, params, "stage_run")

@@ -392,3 +392,53 @@ def test_component_build_reports_generated_includes(ws_ctx, engine, build_inputs
     result = build.build_system(ws_ctx, BuildParams(
         ligands=[component], forcefield='amber03', water=None, solvate=False, neutralize=False))
     assert {Path(a.path).name for a in result.artifacts if a.role == "itp"} == {"ACT.itp"}
+
+
+def _another_systems():
+    from myrmidon.core.manifest import Component, Manifest
+
+    return Manifest(n_atoms=3, components=[Component(
+        id="SOL#1", molecule="SOL", kind="solvent", index=1, start=1, atoms_per_copy=3)])
+
+
+# (the manifest read of the system reboxed): a rebox derives the new box from the source's
+# solute and its ions, so a source that has no manifest, or one not of its structure, stops
+# the build before any engine runs
+UNRESOLVED_SOURCES = [None, _another_systems()]
+
+
+@pytest.mark.parametrize("manifest", UNRESOLVED_SOURCES)
+def test_a_rebox_without_a_resolved_source_is_refused(ws_ctx, solvated, engine, monkeypatch,
+                                                      manifest):
+    from myrmidon.engines.gromacs import build
+    from myrmidon.tools.structure import BuildParams
+
+    engine.calls.clear()
+    monkeypatch.setattr(build, "system_manifest", lambda *a, **kw: manifest)
+    result = build.build_system(ws_ctx, BuildParams(
+        rebox_from=solvated["structure"], topology=solvated["topology"],
+        box_type="cubic", distance_nm=1.2, water="spc"))
+    assert (result.ok, result.error.code, engine.calls) == (
+        False, "REBOX_SOURCE_UNRESOLVED", [])
+
+
+# (whether GROMACS left a backup of the staged topology, what the failure says beside its
+# code): genion rewrites -p before it writes -o, so a backup beside a failed call means the
+# topology a retry would read already holds its ions
+GENION_BACKUPS = [(False, []), (True, ["GENION_TOPOLOGY_ALREADY_EDITED"])]
+
+
+@pytest.mark.parametrize("backup,said", GENION_BACKUPS)
+def test_a_failed_genion_says_whether_it_already_edited_the_topology(ws_ctx, solvated, engine,
+                                                                   backup, said):
+    from myrmidon.engines.gromacs.build import GenionRequest, genion
+
+    stage = ws_ctx.workspace.stage("prep")
+    (stage / "ions.tpr").write_bytes(b"compiled")
+    if backup:
+        (stage / "#topol.top.1#").write_text("[ molecules ]\n")
+    engine.answer("gromacs", "genion", returncode=1, stderr="Fatal error:\ninput rejected\n")
+    made = genion(ws_ctx, GenionRequest(tpr=ws_ctx.workspace.relpath(stage / "ions.tpr"),
+                                        topology=solvated["topology"]))
+    assert (made.ok, made.error.code, [f.id for f in made.findings]) == (
+        False, "GMX_GENION_FAILED", said)

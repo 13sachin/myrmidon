@@ -22,3 +22,28 @@ def test_a_script_writes_its_own_stage_and_the_workspace_alone(session, path, al
     except Refused:
         reached = False
     assert reached is allowed
+
+
+# (a path file_write is asked to write, the refusal): outside the study, also through a
+# link that leaves it; the mandate, whose digest an approval binds; the state directory the
+# harness alone writes; through a link to files the study shares. A stage's file is written.
+WRITE_TARGETS = [("../elsewhere.txt", "FILE_OUTSIDE_STUDY"),
+                 ("out/x.itp", "FILE_OUTSIDE_STUDY"),
+                 ("mandate.yaml", "FILE_IS_MANDATE"),
+                 (".myrmidon/jobs.json", "FILE_IS_RECORD"),
+                 ("02_run/ff/x.itp", "FILE_THROUGH_SYMLINK"),
+                 ("02_run/em.mdp", None)]
+
+
+@pytest.mark.parametrize("path,code", WRITE_TARGETS)
+def test_a_file_is_written_inside_the_study_alone(ws_ctx, tmp_path, path, code):
+    from myrmidon.execution.files import FileWriteRequest, write_file
+
+    root = ws_ctx.workspace.root
+    (root / "common").mkdir()
+    (root / "02_run").mkdir()
+    (root / "02_run" / "ff").symlink_to(root / "common")
+    (root / "out").symlink_to(tmp_path)
+    obs = write_file(ws_ctx, FileWriteRequest(path=path, content="x\n"))
+    assert (obs.error.code if obs.error else None, (root / "common" / "x.itp").exists(),
+            (tmp_path / "x.itp").exists()) == (code, False, False)

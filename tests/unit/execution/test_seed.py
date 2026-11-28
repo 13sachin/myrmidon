@@ -89,6 +89,32 @@ def test_a_companion_runs_only_as_approved(ws_ctx, held, given, codes):
     assert [f.id for f in companion_findings(ws, stage, inputs, given)] == codes
 
 
+# (the bytes at the seed deck's pinned path; the refusal). A deck renders only at the bytes
+# the researcher approved.
+@pytest.mark.parametrize("held, codes", [
+    (b"integrator = nm\n", []),
+    (b"integrator = md\n", ["SEED_CHANGED"]),
+    (None, ["SEED_CHANGED"]),
+], ids=["as_approved", "edited_after_approval", "absent"])
+def test_a_seed_deck_renders_only_as_approved(ws_ctx, held, codes):
+    from myrmidon.core.simulation import pin_file
+    from myrmidon.execution.seed import deck_findings
+
+    ws = ws_ctx.workspace
+    pin = pin_file(ws, "run.mdp", b"integrator = nm\n")
+    stage = _stage("mm", [{"source": "run.mdp", "destination": "run.mdp", "role": "mdp",
+                           "pin": pin.model_dump()}])
+    pinned = ws.resolve(pin.path)
+    pinned.unlink()
+    if held is not None:
+        pinned.write_bytes(held)
+    resolution = Resolution(inputset="gromacs.molecular_dynamics", version=3,
+                            values={"integrator": "nm"}, origin={"integrator": "user"})
+    found = deck_findings(ws, stage, "mdp", lambda path: {"integrator": "nm"}, load("gromacs"),
+                          resolution, frozenset())
+    assert [f.id for f in found] == codes
+
+
 VDW_SECTION = (b"&VDW\n EMPIRICAL CORRECTION\n  VDW PARAMETERS\n  ALL DFT-D2\n"
                b" END EMPIRICAL CORRECTION\n&END\n")
 

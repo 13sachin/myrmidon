@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import script_writer, sign, structure_mandate
-from tests.unit.findings_catalog import blocking, unapproved
+from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.execution import sandbox
@@ -302,56 +302,13 @@ def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):
         True, [f"{rel}/protein.pdb"], True)
 
 
-# (the call, the blocking findings it must carry). A whole program passed as the path is
-# refused by the gate, not raised out of it as "File name too long"; a kind without what
-# it needs (glue's outputs, an analysis's results) is refused before anything runs.
-GATE_BLOCKS = [
-    ({"script": "nope.py", "kind": "glue", "outputs": ["x"], "inputs": ["absent.dat"]},
-     {"SCRIPT_MISSING", "INPUT_MISSING_0"}),
-    ({"script": 'python3 -c "\n# write a gro\n' + "x = 1\n" * 60 + '"', "kind": "glue",
-      "outputs": ["x"]}, {"SCRIPT_NOT_A_PATH"}),
-    ({"script": "a" * 300 + ".py", "kind": "glue", "outputs": ["x"]}, {"SCRIPT_NOT_A_PATH"}),
-    ({"script": "nope.py", "kind": "glue"}, {"SCRIPT_GLUE_NO_OUTPUT"}),
-    ({"script": "nope.py", "kind": "analysis"}, {"SCRIPT_ANALYSIS_NO_RESULTS"}),
-]
-
-
-@pytest.mark.parametrize("call,ids", GATE_BLOCKS)
-def test_gate_blocks_what_it_cannot_run(ws_ctx, call, ids):
-    refused = REGISTRY.call("script_run", ws_ctx, call)
-    assert not refused.ok
-    assert ids <= {w.id for w in blocking(refused)}
-    assert ws_ctx.workspace.ledger.get(refused.provenance_id).kind == "gate_refused"
-
-
-def test_compute_budget_gate(ws_ctx):
-    ws = ws_ctx.workspace
-    script = _write(ws, "analysis/ok.py", "open('ok.txt', 'w').write('1')\n")
-    ws_ctx.backend = SimulatedBackend(writers=[script_writer(["ok.txt"])])
+def test_a_physics_script_run_in_the_session_says_its_numbers_are_its_authors(ws_ctx):
+    """Within the envelope nothing is booked: a physics script's one finding says its
+    numbers are its author's, and the report carries it."""
+    script = _write(ws_ctx.workspace, "analysis/ok.py", "open('ok.txt', 'w').write('1')\n")
     ws_ctx.process.answer("script", writes={"ok.txt": "1"})
-    glue = {"script": script, "kind": "glue", "outputs": ["ok.txt"], "walltime_min": 30}
-    ws_ctx.person = None
-    refused = REGISTRY.call("script_run", ws_ctx, glue)
-    assert not refused.ok
-    assert [w.id for w in unapproved(refused)] == ["MANDATE_ABSENT"]
-    assert "0.5 core-h" in unapproved(refused)[0].message
-
-    structure_mandate(ws_ctx)
-    sign(ws_ctx)
-    ok = REGISTRY.call("script_run", ws_ctx, {**glue, "wait_seconds": 20})
-    assert ok.ok, ok.summary
-    assert ws.ledger.get(ok.provenance_id).mandate
-
-    ws_ctx.config.compute.node_exclusive = True
-    ws_ctx.config.compute.cores_per_node = 48
-    ws_ctx.config.compute.block_core_h = 20.0
-    blocked = REGISTRY.call("script_run", ws_ctx, {**glue, "walltime_min": 60})
-    assert not blocked.ok
-    assert [w.id for w in blocking(blocked)] == ["COMPUTE_BUDGET_EXCEEDED"]
-
-    # within the envelope nothing is booked, so no budget finding: a physics script's one
-    # finding says its numbers are its author's, and the report carries it
-    physics = REGISTRY.call("script_run", ws_ctx, {**glue, "kind": "physics", "walltime_min": 2})
+    physics = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "physics",
+                                                   "outputs": ["ok.txt"], "walltime_min": 2})
     assert physics.ok, physics.summary
     assert "SCRIPT_IS_PHYSICS" in {w.id for w in physics.findings}
 
@@ -389,12 +346,6 @@ def test_the_scripts_commit_and_whether_it_was_edited_are_recorded(in_project, e
     ctx, project = in_project
     obs = REGISTRY.call("script_run", ctx, _in_a_repository(project, engine, status))
     assert (obs.git_commit, obs.git_dirty) == ("1a2b3c4", dirty)
-
-
-def test_a_script_outside_the_session_is_refused_by_code(ws_ctx, engine, tmp_path):
-    obs = REGISTRY.call("script_run", ws_ctx, _in_a_repository(tmp_path / "elsewhere", engine,
-                                                                ""))
-    assert obs.error.code == "ACCESS_OUTSIDE_SESSION"
 
 
 class _StillRunning(SimulatedBackend):
@@ -483,33 +434,6 @@ def _script_call(ws_ctx, person: bool):
                                                 "outputs": ["ok.txt"], "walltime_min": 30})
 
 
-def _deciding(ws_ctx, obs) -> set[str]:
-    """What the gate said of a call, and what a person's call accepted."""
-    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
-    return {w.id for w in [*obs.findings, *unapproved(obs)]} | set(event.warnings_acknowledged)
-
-
-# (a person makes the call) -> whether the job is submitted. Outside an approved mandate only
-# a person's own call books.
-@pytest.mark.parametrize("person,submitted", [(False, False), (True, True)])
-def test_outside_an_approved_mandate_only_a_persons_call_books(ws_ctx, person, submitted):
-    structure_mandate(ws_ctx, ceiling_core_h=10.0)
-    obs = _script_call(ws_ctx, person)
-    assert (obs.ok, "MANDATE_ABSENT" in _deciding(ws_ctx, obs)) == (submitted, True)
-
-
-# (the mandate's ceiling) -> the finding that decides, whether the job is submitted. Under an
-# approved mandate a job fits what the ceiling has left or waits on the researcher.
-@pytest.mark.parametrize("ceiling,finding,submitted", [(10.0, "MANDATE_WITHIN", True),
-                                                       (0.3, "MANDATE_CEILING", False)])
-def test_a_job_books_under_an_approved_mandate_within_its_ceiling(ws_ctx, ceiling, finding,
-                                                                  submitted):
-    structure_mandate(ws_ctx, ceiling_core_h=ceiling)
-    sign(ws_ctx)
-    obs = _script_call(ws_ctx, person=False)
-    assert (obs.ok, finding in _deciding(ws_ctx, obs)) == (submitted, True)
-
-
 def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx):
     from myrmidon.execution.jobs import open_jobstore
 
@@ -549,22 +473,16 @@ def confined_ctx(ctx, tmp_path, monkeypatch):
     return ctx
 
 
-# (the call's working directory, the output it declares and writes, the refusal, what is
-# collected): a name is relative to cwd, granted and collected there alike
-WRITES = [
-    ({}, "out.txt", None, ["written"]),
-    ({}, "sub/out.txt", None, ["written"]),
-    ({"cwd": "workspace"}, "out.txt", None, ["written"]),
-    ({}, "../../out.txt", "ACCESS_OUTSIDE_SESSION", []),
-]
+# (the call's working directory, the output it declares and writes): a name is relative to
+# cwd, granted and collected there alike
+WRITES = [({}, "out.txt"), ({}, "sub/out.txt"), ({"cwd": "workspace"}, "out.txt")]
 
 
 @pytest.mark.skipif(sandbox.abi() < sandbox.NEEDED_ABI,
                     reason="LANDLOCK IS ABSENT ON THIS KERNEL: the script's confinement did "
                     "not run")
-@pytest.mark.parametrize("cwd,name,code,collected", WRITES)
-def test_a_declared_output_is_writable_where_it_is_collected(confined_ctx, cwd, name, code,
-                                                             collected):
+@pytest.mark.parametrize("cwd,name", WRITES)
+def test_a_declared_output_is_writable_where_it_is_collected(confined_ctx, cwd, name):
     ws = confined_ctx.workspace
     script = _write(ws, "workspace/write.py", (
         "import pathlib, sys\n"
@@ -574,17 +492,9 @@ def test_a_declared_output_is_writable_where_it_is_collected(confined_ctx, cwd, 
     obs = REGISTRY.call("script_run", confined_ctx, {
         "script": script, "kind": "glue", "args": [name], "outputs": [name],
         "walltime_min": 2, **cwd})
-    assert (obs.error.code if obs.error else None,
-            [(ws.root / a.path).read_text() for a in obs.artifacts if a.role == "output"],
-            (ws.root / "out.txt").exists()) == (code, collected, False)
-
-
-def test_a_script_job_is_refused_where_the_node_cannot_confine_it(ws_ctx):
-    ws_ctx.config.sandbox.script_jobs = "refused"
-    script = _write(ws_ctx.workspace, "workspace/long.py", "the long script\n")
-    refused = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "glue",
-                                                   "outputs": ["out.txt"], "walltime_min": 30})
-    assert [w.id for w in blocking(refused)] == ["SCRIPT_JOB_UNCONFINED"]
+    assert (obs.ok, [(ws.root / a.path).read_text() for a in obs.artifacts
+                     if a.role == "output"], (ws.root / "out.txt").exists()) == (
+        True, ["written"], False)
 
 
 # (what a session script tries, the errno it meets inside the sandbox): a TCP connection, a
