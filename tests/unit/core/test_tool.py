@@ -1,5 +1,5 @@
-"""The registry's gate on a booking tool: whose finding a call may accept, and a check that
-raises."""
+"""The step runner and the registry's gate on a booking tool: a step recorded alike from
+Python and through its tool, whose finding a call may accept, and a check that raises."""
 
 import json
 from typing import ClassVar
@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from myrmidon.core.observation import Observation
-from myrmidon.core.tool import REGISTRY, ToolRegistry, ToolSpec, precheck, tool
+from myrmidon.core.tool import REGISTRY, ToolRegistry, ToolSpec, precheck, recorded, tool
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.execution.backend import Resources
 
@@ -25,14 +25,90 @@ class Booking(BaseModel):
 def _registry(gate, check=lambda ctx, params: []) -> ToolRegistry:
     """A registry of one booking tool, ``spend``, behind ``gate``, checking ``check``."""
     reg = ToolRegistry()
-    reg.submission_gate = gate
 
-    @tool("spend", description="x", registry=reg, expensive=True)
+    @tool("spend", description="x", registry=reg, expensive=True, gate=gate)
     def spend(ctx, params: Booking) -> Observation:
         precheck(ctx, check(ctx, params))
         return Observation(ok=True, summary="submitted")
 
     return reg
+
+
+# --- one step, recorded alike from Python and through its tool ----------------------------
+
+
+class _Copied(BaseModel):
+    source: str
+    target: str
+
+
+@recorded("runner_copy")
+def _copy(ctx, request: _Copied) -> Observation:
+    from myrmidon.core.artifacts import ArtifactRef
+
+    target = ctx.workspace.root / request.target
+    target.write_text((ctx.workspace.root / request.source).read_text())
+    return Observation(ok=True, summary="copied",
+                       artifacts=[ArtifactRef.from_path(target, "file", root=ctx.workspace.root)])
+
+
+@recorded("runner_nested")
+def _nested(ctx, request: _Copied) -> Observation:
+    _copy(ctx, _Copied(source=request.source, target="mid.txt"))
+    return _copy(ctx, _Copied(source="mid.txt", target=request.target))
+
+
+@recorded("runner_book", expensive=True)
+def _book(ctx, request: Booking) -> Observation:
+    precheck(ctx, [])
+    return Observation(ok=True, summary="booked")
+
+
+_COPIER = ToolRegistry()
+
+
+@tool(_copy, description="copy", registry=_COPIER)
+def _copy_tool(ctx, params: _Copied) -> Observation:
+    return _copy(ctx, params)
+
+
+_CALLS = {
+    "registry": lambda ctx: _COPIER.call("runner_copy", ctx, {"source": "in.txt",
+                                                             "target": "out.txt"}),
+    "python": lambda ctx: _copy(ctx, _Copied(source="in.txt", target="out.txt")),
+    "nested": lambda ctx: _nested(ctx, _Copied(source="in.txt", target="out.txt")),
+    "ungated": lambda ctx: _book(ctx, Booking()),
+}
+_COPY = ("runner_copy", {"source": "in.txt", "target": "out.txt"}, ["in.txt"], ["out.txt"],
+         "call", None)
+
+
+# (how the step is reached; each event the call writes: its step, parameters, the inputs and
+# outputs it hashed, its kind and its error's code)
+@pytest.mark.parametrize("how, written", [
+    ("registry", [_COPY]),
+    ("python", [_COPY]),
+    ("nested", [("runner_copy", {"source": "in.txt", "target": "mid.txt"}, ["in.txt"],
+                 ["mid.txt"], "call", None),
+                ("runner_copy", {"source": "mid.txt", "target": "out.txt"}, ["mid.txt"],
+                 ["out.txt"], "call", None),
+                ("runner_nested", {"source": "in.txt", "target": "out.txt"}, ["in.txt"],
+                 ["out.txt"], "call", None)]),
+    ("ungated", [("runner_book", {"ntasks": 1, "preview": False}, [], [], "gate_refused",
+                  "BOOKING_UNGATED")]),
+])
+def test_a_step_is_recorded_alike_however_it_is_reached(ws_ctx, how, written):
+    import hashlib
+
+    ws = ws_ctx.workspace
+    (ws.root / "in.txt").write_text("atoms\n")
+    _CALLS[how](ws_ctx)
+    hashed = {hashlib.sha256((ws.root / p).read_bytes()).hexdigest()
+              for p in ("in.txt", "mid.txt", "out.txt") if (ws.root / p).is_file()}
+    events = [e for e in ws.ledger.events() if e.tool.startswith("runner_")]
+    assert [(e.tool, e.params, [r.path for r in e.inputs], [r.path for r in e.outputs],
+             e.kind, e.error.code if e.error else None) for e in events] == written
+    assert {r.sha256 for e in events for r in (*e.inputs, *e.outputs)} <= hashed
 
 
 def _budget(ctx, params, name):

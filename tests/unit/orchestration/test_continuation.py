@@ -15,7 +15,8 @@ def _ticks_until(ws_ctx, wake, limit=60):
     from myrmidon.orchestration.continuation import tick
 
     for _ in range(limit):
-        report = tick(ws_ctx, wake=wake)
+        report = tick(ws_ctx, wake=wake, rerun=lambda ctx, tool, params: REGISTRY.call(
+            tool, ctx, params))
         if report.done or report.parked or report.blocked:
             return report
         time.sleep(0.2)
@@ -206,8 +207,9 @@ def test_a_report_is_current_only_when_its_declared_output_follows_collection(ws
     from myrmidon.orchestration.continuation import _reported
 
     ws = ws_ctx.workspace
-    spec, fn = REGISTRY._tools["study_report"]
-    monkeypatch.setitem(REGISTRY._tools, "other_report", (replace(spec, name="other_report"), fn))
+    spec, fn, step = REGISTRY._tools["study_report"]
+    monkeypatch.setitem(REGISTRY._tools, "other_report",
+                        (replace(spec, name="other_report"), fn, step))
     ws.ledger.append(ProvenanceEvent(tool="study_report"))
     assert not _reported(ws)  # a successful call alone asserts no written report
     report = ws.root / "report.md"

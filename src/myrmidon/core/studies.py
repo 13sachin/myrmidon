@@ -1,12 +1,15 @@
 """Where studies live: the studies root, the active-study pointer, and the project a study
-was made from."""
+was made from; and the decisions a study records on its ledger."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.evidence import DecisionRequest, StudyDecision, unresolved
+from myrmidon.core.observation import Observation
+from myrmidon.core.tool import ToolContext, precheck, recorded
 from myrmidon.core.workspace import Workspace
 
 ACTIVE_POINTER = ".active"  # under studies_root: path of the last opened workspace
@@ -277,3 +280,15 @@ def active_workspace(studies_root: Path, origin: Path | None = None
         return Workspace.open(path), ""
     except WorkspaceError as exc:
         return None, f"the active study {path} cannot be opened ({exc}); treating it as none"
+
+
+@recorded("decision_record")
+def record_decision(ctx: ToolContext, request: DecisionRequest, *,
+                    knowledge_exists: Callable[[str], bool] | None = None) -> Observation:
+    """A scientific decision of the study, or a cause ruled out, recorded on its ledger once
+    every reference its basis makes resolves (``knowledge_exists`` says whether a knowledge
+    id names an entry; without it, such a reference is not checked)."""
+    precheck(ctx, unresolved(request.basis, ctx.workspace, knowledge_exists=knowledge_exists))
+    decision = StudyDecision.model_validate(request.model_dump())
+    return Observation(ok=True, summary=f"{decision.category} decision on "
+                       f"{decision.subject} recorded", result=decision)

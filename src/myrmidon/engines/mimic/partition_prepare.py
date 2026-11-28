@@ -9,8 +9,8 @@ from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Precondition
 from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
 from myrmidon.engines.qm import (
-    PartitionParameters,
     PartitionPreparation,
+    PartitionRequest,
     PreparedPartition,
     QMSelection,
     RegionSettings,
@@ -83,7 +83,7 @@ def prepare_partition(ctx: ToolContext,
                 and _same_chemistry(ctx, latest, region, table, padding)
                 and _boundary_source_current(ctx, latest, request)):
             return None
-    call: PartitionParameters = {"topology": topology, "coords": structure,
+    call = {"topology": topology, "coords": structure,
             "components": region.components, "boundaries": region.boundaries,
             "charge": region.charge, "multiplicity": region.multiplicity,
             "stage": selection_stage, **({"padding_nm": padding} if padding else {})}
@@ -96,7 +96,7 @@ def prepare_partition(ctx: ToolContext,
         path.write_text(table)
         call["pp_info"] = ws.relpath(path)
         artifacts.append(ArtifactRef.from_path(path, "pp_info", root=ws.root))
-    return PreparedPartition(call, artifacts)
+    return PreparedPartition(PartitionRequest.model_validate(call), artifacts)
 
 
 def _commands(selection: QMSelection) -> list[str]:

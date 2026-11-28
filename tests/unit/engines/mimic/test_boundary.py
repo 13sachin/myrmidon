@@ -10,6 +10,7 @@ from myrmidon.core.simulation import QMBoundary
 from myrmidon.engines.mimic.boundary import boundary_assignment, validate_boundary
 from myrmidon.engines.partner import TopologyGraph
 from myrmidon.engines.qm import PartitionRequest, QMSelection, ResolvedBoundary
+from myrmidon.execution.qm_region import resolved
 
 POTENTIALS = {**{f"{e}.pp_name": f"{e}_MT_BLYP.psp" for e in "CHNO"},
               "C.pp_bound_name": "C_CAP_BLYP_KOMIN"}
@@ -41,8 +42,10 @@ def covalent_region():
                           tuple(q for _, q in fragment + ligand), frozenset(edges), "source")
     pair = QMBoundary(core={"of": "FRG#1", "name": "CB"}, cap={"of": "FRG#1", "name": "CA"})
     core = (*range(5, 10), *range(12, 30))
-    request = PartitionRequest("top", "gro", .4, boundaries=[pair], charge=1, multiplicity=1,
-        resolution=QMSelection(atoms=core, boundaries=(ResolvedBoundary(5, 3),), manifest=manifest))
+    request = PartitionRequest(topology="top", coords="gro", padding_nm=.4, boundaries=[pair],
+                               charge=1, multiplicity=1)
+    request._resolution = QMSelection(atoms=core, boundaries=(ResolvedBoundary(5, 3),),
+                                      manifest=manifest)
     return request, graph
 
 
@@ -88,9 +91,10 @@ def test_covalent_core_cap_and_leftover_charge(covalent_region):
 def test_boundary_refuses_unverified_membership_and_chemistry(
         covalent_region, pairs, core, charge, spin, message):
     request, graph = covalent_region
-    request = replace(request, resolution=replace(request.resolution, boundaries=pairs,
-        atoms=(*core, *range(12, 30))), boundaries=request.boundaries * len(pairs),
-        charge=charge, multiplicity=spin)
+    request = resolved(request.model_copy(update={
+        "boundaries": request.boundaries * len(pairs), "charge": charge,
+        "multiplicity": spin}), replace(request.resolution, boundaries=pairs,
+                                        atoms=(*core, *range(12, 30))))
     with pytest.raises(ValueError, match=message):
         validate_boundary(request, graph, POTENTIALS)
 
@@ -110,7 +114,7 @@ def test_population_boundary_remainder_names_only_the_affected_copy(covalent_reg
     resolution = replace(request.resolution, manifest=manifest,
         atoms=(*(i + offset for i in range(5, 10)), *range(23, 41)),
         boundaries=(ResolvedBoundary(5 + offset, 3 + offset),))
-    state = validate_boundary(replace(request, resolution=resolution), graph, POTENTIALS)
+    state = validate_boundary(resolved(request, resolution), graph, POTENTIALS)
     assert len(state.leftovers) == 2
     assert state.leftovers[0].label == f"FRG#{copy_index} FRG"
     assert state.leftovers[0].atoms == tuple(i + offset for i in (1, 2, 4, 10, 11))

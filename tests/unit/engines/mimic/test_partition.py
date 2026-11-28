@@ -25,7 +25,7 @@ def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monk
     params = QMRegionParams(topology="topol.top", coords="conf.gro",
                             selections=["add id is 1"], padding_nm=0.4)
 
-    result = partition.partition_qm(replace(ws_ctx, process=engine), params.request())
+    result = partition.partition_qm(replace(ws_ctx, process=engine), params)
     assert "QM_ELEMENT_GUESS_DIFFERS" in {f.id for f in result.findings}
 
 
@@ -59,7 +59,7 @@ def test_recorded_output_refuses_unavailable_potentials(ws_ctx, unavailable_pote
     result = partition_qm(ws_ctx, QMRegionParams(
         topology="01_input/acetone_equilibrated.top",
         coords="01_input/acetone_equilibrated.gro",
-        selections=[command], padding_nm=0.4).request())
+        selections=[command], padding_nm=0.4))
     assert not result.ok
     missing = [f.message for f in result.findings if f.id == "QM_ELEMENT_NOT_COVERED"]
     assert "QM_PSEUDOPOTENTIAL_UNREAD" in {f.id for f in result.findings}
@@ -88,9 +88,9 @@ def test_unread_boundary_graph_refuses_even_in_judged_mode(ws_ctx, monkeypatch):
     unread.skip("bonds", "2 5 99", "unsupported connectivity function")
     partner = SimpleNamespace(topology_graph=lambda *args: unread)
     monkeypatch.setattr(partition, "adapter", lambda name: SimpleNamespace(partner=partner))
-    request = PartitionRequest("top", "gro", .4, boundaries=[QMBoundary(
-        core={"of": "protein", "name": "CB"}, cap={"of": "protein", "name": "CA"})],
-        resolution=QMSelection(manifest=complex_manifest()))
+    request = PartitionRequest(topology="top", coords="gro", padding_nm=.4, boundaries=[
+        QMBoundary(core={"of": "protein", "name": "CB"}, cap={"of": "protein", "name": "CA"})])
+    request._resolution = QMSelection(manifest=complex_manifest())
     token = CALL_CHECKS.set("judged")
     try:
         with pytest.raises(Refused) as caught:
@@ -123,7 +123,8 @@ def test_raw_residue_numbers_are_refused_on_a_renumbered_view(ws_ctx, engine, mo
     (ws_ctx.workspace.root / "conf.gro").write_text("structure input")
     with pytest.raises(Refused) as caught:
         partition.partition_qm(replace(ws_ctx, process=engine), PartitionRequest(
-            "topol.top", "conf.gro", .4, selections=["add resid is 195"]))
+            topology="topol.top", coords="conf.gro", padding_nm=.4,
+            selections=["add resid is 195"]))
     assert ([f.id for f in caught.value.findings], engine.argv("mimicpy", "prepqm")) == (
         ["QM_SELECTION_RESIDUE_RENUMBERED"], [])
 
@@ -146,7 +147,7 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
     result = partition_qm(ws_ctx, QMRegionParams(
         topology="01_input/acetone_equilibrated.top", coords="01_input/acetone_equilibrated.gro",
         selections=["add resname is ACT"], padding_nm=0.4,
-        pp_info=ws_ctx.workspace.relpath(table)).request())
+        pp_info=ws_ctx.workspace.relpath(table)))
     assert sorted(f.details["species"] for f in result.findings
                   if f.id == "QM_PP_SPECIES_UNCHOSEN") == [
         "C_MT_BLYP.psp", "H_MT_BLYP.psp", "O_MT_BLYP.psp"]

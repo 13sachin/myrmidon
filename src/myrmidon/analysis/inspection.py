@@ -17,12 +17,14 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from myrmidon.analysis.segments import engine_reading
 from myrmidon.analysis.snapshots import trajectory_span
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.contracts import Contract
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability, study_decisions
 from myrmidon.core.lineage import COLLECTS, lineage, named_stage
 from myrmidon.core.manifest import read_manifest
@@ -30,7 +32,7 @@ from myrmidon.core.observable import MeasurementContext, measurement_records
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import REGISTRY, ToolContext, books
+from myrmidon.core.tool import REGISTRY, FileReader, ToolContext, books, recorded
 from myrmidon.core.validation import Finding
 from myrmidon.engines.facts import is_run_log
 from myrmidon.engines.inputs import resolve_in_ws
@@ -214,11 +216,21 @@ def _settings(ws, run: StageRun, first, record: dict
     return out, (_available(*sources) if sources else _missing("rendered engine input"))
 
 
-def inspect_run(ctx: ToolContext, stage: str = "", run: str = "", log: str = "",
-                detail: str = "brief") -> Observation:
+class RunInspectRequest(BaseModel):
+    stage: str = Field(default="", description="a stage: its latest run, as the ledger knows it, "
+                       "else the latest log under its directory")
+    log: str = Field(default="", description="a run's log to read, in place of a stage's")
+    run: str = Field(default="", description="exact run_id (<stage>@<event_id>); unset: latest")
+    detail: Literal["brief", "full"] = Field(default="brief", description="'brief' or 'full'")
+
+
+@recorded("stage_inspect", contract=Contract(consumes={"log": "log"}),
+          reads=(FileReader("log", is_run_log, "a run's log"),))
+def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
     """The brief of a stage's run (``run`` names one, else the latest however it ended), or
     of the log ``log``; with ``detail="full"``, the full view. What the call read is written
     as the stage's ``<stage>.inspect.json`` and returned as an artifact."""
+    stage, run, log, detail = params.stage, params.run, params.log, params.detail
     if stage and not log and not run:
         pending = _uncollected(ctx, stage)
         if pending is not None:

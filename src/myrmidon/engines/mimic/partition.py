@@ -111,7 +111,7 @@ def _boundary_request(ctx: ToolContext, params: PartitionRequest, view: MimicVie
         raise Refused([boundary_refusal(str(exc))]) from exc
     state = replace(state, source_identity=sha256_file(view.record))
     commands = [*params.selections, *(f"add-bound id is {p.cap}" for p in state.pairs)]
-    return replace(params, selections=commands), state
+    return params.model_copy(update={"selections": commands}), state
 
 
 def _unchosen(ctx: ToolContext, params: PartitionRequest, pp: Reading[SpeciesCounts]

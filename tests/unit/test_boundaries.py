@@ -16,7 +16,7 @@ GRAMMAR_PLACES = {'analysis/trajectory.py': 1, 'analysis/selection.py': 2,
                   'tools/structure.py': 1, 'tools/analysis.py': 1}
 
 
-def _strings(text, *, registry_calls=False):
+def _strings(text):
     tree = ast.parse(text)
     excluded = set()
     for node in ast.walk(tree):
@@ -25,14 +25,23 @@ def _strings(text, *, registry_calls=False):
             excluded.add(id(node.body[0].value))
         if isinstance(node, ast.keyword) and node.arg == 'description':
             excluded.update(id(n) for n in ast.walk(node.value))
-        if (registry_calls and isinstance(node, ast.Call) and node.args
-                and isinstance(node.func, ast.Attribute) and node.func.attr == 'call'
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in ('REGISTRY', 'registry')):
+        if _declares_a_step(node):  # the name the ledger records the step under
             excluded.add(id(node.args[0]))
     return [node.value for node in ast.walk(tree)
             if isinstance(node, ast.Constant) and isinstance(node.value, str)
             and id(node) not in excluded]
+
+
+def _declares_a_step(node) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == 'recorded' and bool(node.args))
+
+
+def _registry_calls(path) -> int:
+    return sum(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and node.func.attr == 'call' and isinstance(node.func.value, ast.Name)
+               and node.func.value.id in ('REGISTRY', 'registry')
+               for node in ast.walk(ast.parse(path.read_text())))
 
 
 def _engine_names():
@@ -44,10 +53,10 @@ def _engine_names():
 
 def _tool_names():
     names = set()
-    for path in (SRC / 'tools').glob('*.py'):
+    for path in SRC.rglob('*.py'):
         for node in ast.walk(ast.parse(path.read_text())):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == 'tool' and node.args
+                    and node.func.id in ('tool', 'recorded') and node.args
                     and isinstance(node.args[0], ast.Constant)):
                 names.add(node.args[0].value)
     return names
@@ -77,7 +86,7 @@ def _tool_places():
     return {str(path.relative_to(SRC)): count
             for path in sorted((SRC / 'orchestration').rglob('*.py'))
             if (count := sum(value in names for value in
-                             _strings(path.read_text(), registry_calls=True)))}
+                             _strings(path.read_text())))}
 
 
 def _engine_grammar():
@@ -125,3 +134,9 @@ def test_orchestration_branches_on_no_tool_name():
     _assert_listed(_tool_places(), TOOL_PLACES)
 
 
+def test_no_package_below_the_tools_calls_up_into_them():
+    """Below tools/, a step calls the step it needs directly: no call goes back up through
+    the registry."""
+    below = ('core', 'knowledge', 'engines', 'analysis', 'execution', 'orchestration')
+    assert {str(path.relative_to(SRC)) for package in below
+            for path in (SRC / package).rglob('*.py') if _registry_calls(path)} == set()

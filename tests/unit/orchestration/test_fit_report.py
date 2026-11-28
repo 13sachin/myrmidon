@@ -178,8 +178,8 @@ def test_an_alternate_stage_booking_is_recognised_by_its_reference(monkeypatch):
     from myrmidon.core.tool import REGISTRY
     from myrmidon.orchestration.fit_report import _booked_stage
 
-    spec, fn = REGISTRY._tools["stage_run"]
-    monkeypatch.setitem(REGISTRY._tools, "other_run", (replace(spec, name="other_run"), fn))
+    spec, fn, step = REGISTRY._tools["stage_run"]
+    monkeypatch.setitem(REGISTRY._tools, "other_run", (replace(spec, name="other_run"), fn, step))
     event = ProvenanceEvent(tool="other_run", knowledge_refs=["stage:run"])
     assert _booked_stage(event)
 

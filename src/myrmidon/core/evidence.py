@@ -176,27 +176,40 @@ class PreparedForm(Result):
 DecisionCategory = Literal["modeling", "method", "protocol", "analysis", "diagnosis"]
 
 
-class StudyDecision(Result):
-    """One scientific choice of the study, or a cause ruled out: what it is about, what was
-    chosen, who made it (the researcher in their own words, the model, or a named default)
-    and the basis it rests on."""
+class DecisionRequest(BaseModel):
+    """One scientific choice of the study, or a cause ruled out, as a call states it: what it
+    is about, what was chosen, who made it (the researcher in their own words, the model, or
+    a named default) and the basis it rests on."""
 
     model_config = ConfigDict(extra="forbid")
 
-    result_type: Literal["study_decision"] = "study_decision"
-    category: DecisionCategory
-    subject: str = Field(min_length=1)
-    choice: str = Field(min_length=1)
-    by: Literal["researcher", "model", "default"]
-    said: str = ""
+    category: DecisionCategory = Field(
+        description="modeling (the chemical and structural model, the QM/MM partition), "
+        "method (force field, charge model, QM functional, cutoff, coupling, timestep), "
+        "protocol (stages, ensembles, lengths, restraints), analysis (discard window, "
+        "alignment, atom subset, comparisons), diagnosis (a failure's cause, or one ruled out)")
+    subject: str = Field(min_length=1, description="what it is about: a residue, a molecule, "
+                         "a parameter, a stage, a window")
+    choice: str = Field(min_length=1, description="what was chosen, or ruled out; numbers "
+                        "stay in the ledger")
+    by: Literal["researcher", "model", "default"] = Field(
+        default="model", description="researcher (with their words in said), model, or "
+        "default (a named default taken as it stands)")
+    said: str = Field(default="", description="the researcher's words, verbatim")
     basis: Basis
 
     @model_validator(mode="after")
-    def _theirs_in_their_words(self) -> StudyDecision:
+    def _theirs_in_their_words(self):
         if self.by == "researcher" and not self.said.strip():
             raise ValueError("a researcher's decision states what they said, verbatim, in "
                              "'said'")
         return self
+
+
+class StudyDecision(Result, DecisionRequest):
+    """A decision as the study's ledger records it (``DecisionRequest``)."""
+
+    result_type: Literal["study_decision"] = "study_decision"
 
 
 def study_decisions(events, *, category: str | None = None, forms: bool = True

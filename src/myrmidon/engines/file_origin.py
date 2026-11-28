@@ -23,6 +23,7 @@ from myrmidon.core.access import SessionPolicy, authorize
 from myrmidon.core.artifacts import Splice, apply_splices
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.sourcing import ParameterSource, parameter_source
+from myrmidon.core.tool import recorded
 from myrmidon.core.validation import Finding, decide
 from myrmidon.engines.inputs import resolve_in_ws, searched
 from myrmidon.engines.reading import Reading
@@ -349,12 +350,22 @@ def render(origin: FileOrigin) -> str:
     return "\n".join(lines)
 
 
-def check_file(ctx, path: str, tpr: str = "", rules: Sequence = ()) -> Observation:
+class FileCheckRequest(BaseModel):
+    path: str = Field(description="the engine input file (.mdp, a CPMD input, or any file "
+                      "an input set rendered): relative to the study or its project "
+                      "directory, or absolute")
+    tpr: str = Field(default="", description="for a CPMD/MiMiC input: the .tpr it will run "
+                     "with, so the QM/MM coupling can be checked against it")
+
+
+@recorded("file_check", counts_as_work=False)
+def check_file(ctx, params: FileCheckRequest, *, rules: Sequence = ()) -> Observation:
     """One engine input file checked without running it, for ``file_check``: what its
-    engine makes of it under the researcher's lock ``rules``
-    (``EngineAdapter.input_findings``, with ``tpr`` the run input a QM/MM input couples to),
-    where each value came from and what changed by hand since it was rendered. A look,
-    never a step; refused for its first blocking finding."""
+    engine makes of it under the researcher's lock ``rules`` (omitted, the locks are
+    checked at submission) (``EngineAdapter.input_findings``, with ``tpr`` the run input a
+    QM/MM input couples to), where each value came from and what changed by hand since it
+    was rendered. A look, never a step; refused for its first blocking finding."""
+    path, tpr = params.path, params.tpr
     # what the session may not read is refused whether or not it exists
     if not authorize(SessionPolicy.of(ctx), ctx.workspace.resolve(path), "read",
                      named=path).is_file():

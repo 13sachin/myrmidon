@@ -17,18 +17,20 @@ from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.contracts import Contract
 from myrmidon.core.lineage import COLLECTS, stage_files
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.provenance import CALL_INPUTS
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext
+from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.registry import Layout, run_kinds
 from myrmidon.errors import JobNotFoundError, MyrmidonError
 from myrmidon.execution import receipt
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.backend import JobSpec, JobState, Resources
+from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobRecord, JobStore, open_jobstore
 from myrmidon.execution.seed import COMPANION, companion_findings, stage_companions
 from myrmidon.knowledge.methods import running_adapter
@@ -450,10 +452,16 @@ def _source_findings(ctx: ToolContext, params, files: dict) -> list[Finding]:
     return found
 
 
-def submit_stage(ctx: ToolContext, params: StageRunRequest, spec) -> Observation:
-    """A protocol stage's run, sized and checked (``size_run``, ``run_findings``), built by
-    the engine that runs it and submitted as one job, its companions placed beside it."""
-    stage = spec.stage(params.stage)
+@recorded("stage_run", expensive=True, gate=submission_gate,
+          contract=Contract(by_kind="inputs", consumes={"snapshot": "geometry"}))
+def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence = ()
+                 ) -> Observation:
+    """A protocol stage's run, sized and checked (``size_run``, ``run_findings`` under the
+    researcher's lock ``rules``; omitted, the locks are checked at submission), held to the
+    submission gate, built by the engine that runs it and submitted as one job, its
+    companions placed beside it."""
+    precheck(ctx, run_findings(ctx, params, rules))
+    stage = read_protocol(ctx.workspace).stage(params.stage)
     engine = _engine_of(stage)
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
     layout = Layout(params.layout["ntasks"], params.layout["cpus_per_task"],
@@ -481,9 +489,20 @@ def _unpriced(stage) -> bool:
     return stage.kind == "task" or (stage.seed is not None and stage.seed.compiled)
 
 
-def job_status_of(ctx: ToolContext, job_id: str, wait_seconds: int = 0) -> Observation:
+class JobRequest(BaseModel):
+    job_id: str = Field(description="the id a submission returned")
+
+
+class JobStatusRequest(JobRequest):
+    wait_seconds: int = Field(default=0, ge=0, le=600, description="block up to this long, "
+                              "returning as soon as the job reaches a terminal state")
+
+
+@recorded("job_status")
+def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
     """One tracked job's state and progress, waited on up to ``wait_seconds`` until it ends;
     once it has ended, its collection (``collected``)."""
+    job_id, wait_seconds = params.job_id, params.wait_seconds
     try:
         record, state, exit_code, changed = refresh(ctx, job_id)
     except JobNotFoundError as exc:
@@ -601,7 +620,7 @@ def _written_by(ctx: ToolContext, jobs: list[str]) -> dict[str, str]:
     for job_id in jobs:
         rec, state, _, _ = refresh(ctx, job_id)
         if state.terminal and not rec.meta.get("collected"):
-            REGISTRY.call("job_status", ctx, {"job_id": job_id})
+            job_status_of(ctx, JobStatusRequest(job_id=job_id))
     root = Path(ctx.workspace.root)
     out = {}
     for event in ctx.workspace.ledger.events():
@@ -612,8 +631,10 @@ def _written_by(ctx: ToolContext, jobs: list[str]) -> dict[str, str]:
     return out
 
 
-def cancel_job(ctx: ToolContext, job_id: str) -> Observation:
+@recorded("job_cancel")
+def cancel_job(ctx: ToolContext, params: JobRequest) -> Observation:
     """A tracked job cancelled on the backend that holds it (best effort)."""
+    job_id = params.job_id
     store = open_jobstore(ctx.workspace)
     try:
         record = store.get(job_id)

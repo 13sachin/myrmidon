@@ -44,7 +44,7 @@ def test_brief_reports_coverage_warnings_predecessor_deltas_without_trajectory_s
         raise AssertionError(f"the brief read the trajectory {path}")
 
     monkeypatch.setattr(inspection, "trajectory_span", scanned)
-    brief = inspection.inspect_run(ws_ctx, stage="hot")
+    brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="hot"))
     assert brief.next_call[0] == {"stage_inspect": {"stage": "hot", "detail": "full"}}
     assert (brief.run_id.startswith("hot@"), brief.md_steps_completed,
             brief.warnings_not_inspected, sorted(brief.settings_delta)) == (
@@ -71,7 +71,7 @@ def test_the_brief_of_a_stage_whose_latest_run_failed_is_that_runs(ws_ctx):
         ws.ledger.append(ProvenanceEvent(
             tool="job_status", ok=ok, outputs=[ArtifactRef.from_path(path, "log", root=ws.root)],
             knowledge_refs=[f"collects:{roots[-1]}"]))
-    brief = inspection.inspect_run(ws_ctx, stage="md")
+    brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="md"))
     assert (brief.run_id, brief.stage_files) == (f"md@{roots[1]}", {"log": "md/1/md.log"})
 
 
@@ -107,7 +107,8 @@ def test_a_requested_time_is_stated_only_where_the_logs_step_is_the_run_inputs(
     ws.ledger.append(ProvenanceEvent(
         tool="job_status", outputs=[ArtifactRef.from_path(written, "log", root=ws.root)],
         knowledge_refs=[f"collects:{submitted}"]))
-    assert inspection.inspect_run(ws_ctx, stage="md").coverage.get("requested_ps") == asked
+    brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="md"))
+    assert brief.coverage.get("requested_ps") == asked
 
 
 # (the stage before's settings, this stage's, what the brief states changed): a key one
@@ -177,7 +178,7 @@ def test_run_provenance_binds_to_run_inputs_and_retains_historical_limitations(w
             view.run_id, view.manifest_digest) == (
         [("ligand_parametrize", ["LIGAND_GRAPH_NOT_CHECKED"])],
         [("LIG", "12 hydrogens, net charge 0", "model")], f"md@{submission}", "f" * 64)
-    brief = inspection.inspect_run(ws_ctx, stage="md")
+    brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="md"))
     assert (brief.ok, brief.system["states"]) == (
         True, [{"subject": "LIG", "chosen": "12 hydrogens, net charge 0", "by": "model"}])
     assert (view.availability["simulated"].state,

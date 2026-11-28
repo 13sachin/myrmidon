@@ -35,9 +35,9 @@ def test_explicit_boundary_resolves_original_atoms_without_adding_cap_to_core(ws
     assert selection.atoms == (2,)
     assert selection.boundaries == (ResolvedBoundary(2, 1),)
     assert len(selection.evidence) == 2  # identical core selection shares its proof
-    request = resolved(PartitionRequest(files["topology"], files["structure"], .4,
-                                        components=names, boundaries=pairs, charge=1,
-                                        multiplicity=1), selection)
+    request = resolved(PartitionRequest(topology=files["topology"], coords=files["structure"],
+                                        padding_nm=.4, components=names, boundaries=pairs,
+                                        charge=1, multiplicity=1), selection)
     assert request.boundaries == pairs
     assert (request.charge, request.multiplicity) == (1, 1)
     assert request.selections == ["add id is 2"]

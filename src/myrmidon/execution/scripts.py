@@ -43,7 +43,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext
+from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
@@ -51,6 +51,7 @@ from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.access import allowlist, script_writes, sdk_root, software_reads
 from myrmidon.execution.backend import JobSpec, JobState, Resources, confined
 from myrmidon.execution.collect import collector
+from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import refresh, submit_job
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
 from myrmidon.execution.placement import Placement, place
@@ -805,10 +806,12 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
         core_h_estimate=0.0, placement="session", **common)
 
 
+@recorded("script_run", expensive=True, gate=submission_gate)
 def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
-    """A ``script_run`` call its gate passed, run: the program and every study file it is
-    handed hashed, in the session when it fits the envelope, else booked as a job (and
-    collected, when it ends within ``wait_seconds``)."""
+    """A research script run with provenance: the program and every study file it is handed
+    hashed, in the session when it fits the envelope, else booked as a job under the
+    submission gate (and collected, when it ends within ``wait_seconds``)."""
+    precheck(ctx, script_gate(ctx, params)[0])
     ws = ctx.workspace
     token = uuid.uuid4().hex[:6]
     stem = Path(params.script).stem if params.script else INLINE.removesuffix(".py")

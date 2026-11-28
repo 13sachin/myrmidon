@@ -201,6 +201,7 @@ def tick_cmd(
     """
     import time
 
+    from myrmidon.core.tool import REGISTRY
     from myrmidon.orchestration.continuation import tick
 
     ctx = loop_context(study, config, mock)
@@ -213,7 +214,8 @@ def tick_cmd(
         return
     wake = _agent_wake(ctx, model, endpoint)
     while True:
-        report = tick(ctx, wake=wake)
+        report = tick(ctx, wake=wake, rerun=lambda c, tool, params: REGISTRY.call(
+            tool, c, params))
         typer.echo(report.render())
         if report.blocked:
             raise typer.Exit(3 if "another tick" in report.blocked else 1)

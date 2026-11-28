@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from myrmidon.core.access import SessionPolicy, authorize, is_record
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.engines.inputs import materialize_symlink, searched, symlink_component
 
@@ -20,11 +23,22 @@ def written_kind(path: str) -> str:
     return "mdp" if path.endswith(".mdp") else "file"
 
 
-def write_file(ctx: ToolContext, path: str, content: str, *,
-               materialize: bool = False) -> Observation:
+class FileWriteRequest(BaseModel):
+    path: str = Field(description="study-relative path, e.g. '02_run/em.mdp'")
+    content: str = Field(description="full file content")
+    materialize: bool = Field(
+        default=False,
+        description="if the path goes through a symlink, replace that link with a private "
+        "real copy before writing (never write through a link into shared files)")
+
+
+@recorded("file_write", contract=Contract(produces=(Produces(
+    kind_of=lambda ctx, params: written_kind(str(params.get("path", "")))),)))
+def write_file(ctx: ToolContext, params: FileWriteRequest) -> Observation:
     """``content`` written to ``path`` in the study, hashed: refused outside the study, onto
     the mandate or a record the harness alone writes, and through a symlink unless
     ``materialize`` first replaces the link with a private copy."""
+    path, content, materialize = params.path, params.content, params.materialize
     root = ctx.workspace.root
     target = (root / path).resolve()
     if not str(target).startswith(str(root) + "/"):
@@ -65,10 +79,22 @@ def write_file(ctx: ToolContext, path: str, content: str, *,
     )
 
 
-def read_file(ctx: ToolContext, path: str, max_chars: int, offset: int = 0) -> Observation:
+class FileReadRequest(BaseModel):
+    path: str = Field(
+        description="the path as the researcher gave it: relative to the study or to "
+        "the project directory it was made from, or absolute inside either, or "
+        "<study>/<path> in another study of the project; a directory "
+        "lists what is in it, and an empty path lists the study")
+    max_chars: int = Field(default=8000, ge=1, le=100_000)
+    offset: int = Field(default=0, ge=0, description='character offset for the next page of a file')
+
+
+@recorded("file_read", navigation=True)
+def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
     """A page of the text file ``path`` names (``Workspace.resolve``), or what a directory
     holds with the calls that parse its files, held to what the session may read: an
     observation, never a step of the study."""
+    path, max_chars, offset = params.path, params.max_chars, params.offset
     root = ctx.workspace.root
     # what is read goes to the model's server, and the machine's secrets are files too:
     # the session's policy decides what it may read

@@ -7,10 +7,21 @@ until a step needs judgment or the call's wait is used.
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 
+from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
+from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
 from myrmidon.core.observation import Observation, ToolError
-from myrmidon.core.tool import REGISTRY, ToolContext
-from myrmidon.execution.jobs import WALK_SECONDS
+from myrmidon.core.tool import ToolContext, precheck
+from myrmidon.execution.jobs import (
+    WALK_SECONDS,
+    JobStatusRequest,
+    StageRunRequest,
+    job_status_of,
+    run_findings,
+    submit_stage,
+)
+from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 from myrmidon.orchestration.position import position
 
 #: the states of a stage's latest run that a job still owes its collection
@@ -41,7 +52,7 @@ def _inspected(ctx: ToolContext, stage: str, submission: str) -> bool:
     return False
 
 
-def _walk_stage(ctx: ToolContext, spec, stage, deadline: float
+def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence
                 ) -> tuple[str, Observation | None, str | None]:
     """One stage taken from where it stands, as the study's position states it: (its line,
     the result that stops the walk, the job still running when the wait ended).
@@ -81,17 +92,17 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float
     job_id, submission = (run.job_id, run.submission) if current else (None, None)
     if not current:
         if at.preparation.state != "prepared":
-            prepared = REGISTRY.call("stage_prepare", ctx, {"stage": name})
+            prepared = prepare_stage(ctx, StagePrepareRequest(stage=name), rules=rules)
             if _stopping(prepared):
                 return f"{name}: stopped at its preparation", prepared, None
-        submitted = REGISTRY.call("stage_run", ctx, {"stage": name})
+        submitted = submit_stage(ctx, StageRunRequest(stage=name), rules=rules)
         if _stopping(submitted):
             return f"{name}: stopped at its submission", submitted, None
         job_id, submission = submitted.job_id, submitted.provenance_id
     theirs = []  # what the collection left the researcher to accept, said once the stage is done
     if not current or run.state in LIVE:
         left = max(0, int(deadline - time.monotonic()))
-        status = REGISTRY.call("job_status", ctx, {"job_id": job_id, "wait_seconds": left})
+        status = job_status_of(ctx, JobStatusRequest(job_id=job_id, wait_seconds=left))
         if not status.ok:
             return f"{name}: its job {job_id} did not end as a run", status, None
         if status.state in ("QUEUED", "RUNNING", "UNKNOWN"):
@@ -103,7 +114,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float
         theirs = [f for f in (collected.findings if collected else []) if f.severity == "warn"]
     said = ""
     if not _inspected(ctx, name, submission):
-        inspected = REGISTRY.call("stage_inspect", ctx, {"stage": name})
+        inspected = inspect_run(ctx, RunInspectRequest(stage=name))
         if _stopping(inspected):
             return f"{name}: stopped at its inspection", inspected, None
         said = getattr(inspected, "headline", "") or ""
@@ -112,7 +123,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float
     for label, deliverable in spec.observables.items():
         if deliverable.over != name or label in done:
             continue
-        result = REGISTRY.call("observable_measure", ctx, {"deliverable": label})
+        result = execute_measurement(ctx, MeasurementSpec(deliverable=label))
         if _stopping(result):
             return f"{name}: stopped measuring {label}", result, None
         measured.append(label)
@@ -130,13 +141,16 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float
     return line, None, None
 
 
-def run_through(ctx: ToolContext, params, spec) -> Observation:
+def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Sequence = ()
+                ) -> Observation:
     """The stages from ``stage`` through ``through`` walked in the protocol's order under one
     deadline, each from where it stands (``_walk_stage``). The walk returns at the first
     step that needs judgment, with that step's result; when its wait ends with a job still
     running, with the job; and, once it has waited its time out, before it starts another
-    stage. Made again, it goes on from there. The steps are the stages' own calls: this
-    call writes no file, and no event of its own unless it stops."""
+    stage. Made again, it goes on from there. The steps are the stages' own calls, each held
+    to the researcher's lock ``rules`` (omitted, the locks are checked at each submission):
+    this call writes no file, and no event of its own unless it stops."""
+    precheck(ctx, run_findings(ctx, params, rules))
     order = [s.name for s in spec.stages]
     first, last = order.index(params.stage), order.index(params.through or params.stage)
     seconds = WALK_SECONDS if params.wait_seconds is None else params.wait_seconds
@@ -150,7 +164,7 @@ def run_through(ctx: ToolContext, params, spec) -> Observation:
                 ok=True, record=False, walked=lines, next_stage=stage.name,
                 summary="\n".join([*lines, f"this call's {seconds} s are used before "
                                    f"{stage.name}: make this call again to go on"]))
-        line, stopped, running = _walk_stage(ctx, spec, stage, deadline)
+        line, stopped, running = _walk_stage(ctx, spec, stage, deadline, rules)
         lines.append(line)
         if stopped is not None:
             return Observation(

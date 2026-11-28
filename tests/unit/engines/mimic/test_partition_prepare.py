@@ -118,9 +118,9 @@ def test_changed_library_refreshes_without_replacing_manual_atoms_or_sources(
     assert prepared is not None
     event = list(ws_ctx.workspace.ledger.events())[-1]
     expected = event.params["selections"]
-    assert prepared.parameters.get("selections", []) == expected
-    assert prepared.parameters["coords"] == "coords.gro"
-    assert prepared.parameters["topology"] == "topology.top"
+    assert prepared.request.selections == expected
+    assert prepared.request.coords == "coords.gro"
+    assert prepared.request.topology == "topology.top"
 
 
 def test_boundary_reuse_checks_included_bonds_when_root_inputs_are_unchanged(ws_ctx):

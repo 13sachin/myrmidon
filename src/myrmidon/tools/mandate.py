@@ -118,13 +118,11 @@ class ObservableIn(BaseModel):
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
-class ProtocolWriteParams(BaseModel):
-    system_description: str = Field(default="", description="what will be simulated, in "
-                                    "words: molecules, force field, solvent, box, size")
-    system_files: list[SystemFileIn] = Field(default_factory=list, description="the files "
+class ProtocolWriteParams(ProtocolStatement):
+    system_files: list[SystemFileIn] | None = Field(default=None, description="the files "
                                              "that are the system, built in this session")
-    selections: dict[str, SelectionDefinition] = Field(
-        default_factory=dict, description="named parts of the system the manifest has no id "
+    selections: dict[str, SelectionDefinition] | None = Field(
+        default=None, description="named parts of the system the manifest has no id "
         "for: name -> {of: <component, group or selection>, residues: [\"57\", \"50-60\"] "
         "(numbering: structure) or [\"A:HIS57\"] (numbering: deposit), within: {of, "
         "distance_nm, coordinates: <a structure file>, frame, periodic, include: "
@@ -138,10 +136,8 @@ class ProtocolWriteParams(BaseModel):
         "pseudopotential_loc, pseudopotential_boundaries {El: cap file}, cutoff_ry}, where "
         "method (e.g. blyp_mt) is a preset filling only what is left unset; coupling "
         "{scheme, multipole_order, cutoff_bohr}")
-    protocol: str = Field(default="", description="the published sequence followed, as "
-                          "<id>@v<N>")
-    stages: list[StageIn] = Field(
-        default_factory=list, description="what physically happens, stage by stage, in "
+    stages: list[StageIn] | None = Field(
+        default=None, description="what physically happens, stage by stage, in "
         "order: {name, kind: energy_minimization|molecular_dynamics|"
         "single_point_calculation|force_matching, regime: mm|qmmm|qm, starts_from: <stage "
         "it continues, default the one before>, ensemble: "
@@ -156,8 +152,8 @@ class ProtocolWriteParams(BaseModel):
         "earlier force_matching stage, or a system topology's path: the parameter set it runs on, "
         "default the system's>}. Each stage's "
         "engine file is compiled from these; stage_prepare stage=<name> writes them")
-    observables: dict[str, ObservableIn] = Field(
-        default_factory=dict, description="what the report will contain, by name, in "
+    observables: dict[str, ObservableIn] | None = Field(
+        default=None, description="what the report will contain, by name, in "
         "physical terms: {property, target: <component, group or selection>, reference: "
         "<another> for a relation, atoms: heavy|backbone|ca|all (on every side alike), "
         "align_to: {subsystem: <component, group or selection>, atoms}, reference_frame: "
@@ -169,39 +165,22 @@ class ProtocolWriteParams(BaseModel):
         "1-based atom ordinals. Each endpoint is resolved and pinned before approval")
 
 
-class MandateWriteParams(BaseModel):
-    question: str = Field(default="", description="the researcher's question, verbatim; a "
-                          "revision keeps the revised mandate's")
-    ceiling_core_h: float | None = Field(default=None, description="the most the researcher "
-                                         "lets the study book: theirs to state")
-    locks: list[mandates.LockRule] = Field(
-        default_factory=list, description="what the researcher decided in this "
+class MandateWriteParams(MandateStatement):
+    locks: list[mandates.LockRule] | None = Field(
+        default=None, description="what the researcher decided in this "
         "conversation that the protocol must keep: their words in `said`, and in `locks` "
         "the protocol fields it fixes by path: {\"production.duration_ps\": 1000, "
         "\"nvt.restraints\": [protein, ligand], \"*.temperature_k\": 300}; a value, a list "
         "(one of) or {min, max}. `keys` on `target` locks a booking tool's parameter, the "
         "backend's, or an engine key of a stage's files. A choice the system files, the "
         "ceiling or the approval already hold is recorded with decision_record instead")
-    system_files: list[SystemFileIn] = Field(
+    system_files: list[SystemFileIn | str] = Field(
         default_factory=list, description="files the approval pins besides the protocol's "
         "system files; unset, the protocol's alone")
-    reruns: int = Field(default=1, ge=0, description="identical reruns of a failed job the "
-                        "harness may make on its own")
-    model_fixes: int = Field(default=2, ge=0, description="changes outside the researcher's "
-                             "locks the model may make on its own after a failure")
-    deadline_h: float | None = Field(default=None, description="hours after which the "
-                                     "harness stops and asks")
-    questions: list[str] = Field(default_factory=list, max_length=mandates.MAX_QUESTIONS,
-                                 description="what only the researcher can still answer "
-                                 "(at most 3); the mandate waits on them")
-    revise: bool = Field(default=False, description="replace an approved mandate with a new "
-                         "revision, which the researcher approves again; every field the "
-                         "call leaves out but questions and reason is the revised mandate's")
-    reason: str = Field(default="", description="why the approved mandate is revised")
 
 
 @tool(
-    "protocol_write",
+    write_study_protocol,
     description="Write or update the study's protocol: system and named selections, "
                 "Hamiltonian, stages in physical terms, observables; a field left out stays "
                 "as written. Compiles and prices each stage. Within the mandate's locks and "
@@ -209,20 +188,11 @@ class MandateWriteParams(BaseModel):
     tags={"mandate"},
 )
 def protocol_write(ctx: ToolContext, params: ProtocolWriteParams) -> Observation:
-    stated = params.model_fields_set
-    return write_study_protocol(ctx, ProtocolStatement(**{k: v for k, v in {
-        "system_description": params.system_description,
-        "system_files": [simulation.SystemFile(path=f.path, kind=f.kind)
-                         for f in params.system_files],
-        "selections": params.selections, "hamiltonian": params.hamiltonian,
-        "protocol": params.protocol, "stages": [stage.stage() for stage in params.stages],
-        "observables": {name: o.model_dump(mode="json")
-                        for name, o in params.observables.items()},
-    }.items() if k in stated}, stated=frozenset(stated)))
+    return write_study_protocol(ctx, params)
 
 
 @tool(
-    "mandate_write",
+    write_mandate,
     description="Write the mandate for the researcher to approve over the protocol as it "
                 "stands: their question, their locks on the protocol in their own words, the "
                 "ceiling, the recovery terms; the system is pinned by its bytes. Returns "
@@ -230,12 +200,7 @@ def protocol_write(ctx: ToolContext, params: ProtocolWriteParams) -> Observation
     tags={"mandate"},
 )
 def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
-    stated = params.model_fields_set
-    return write_mandate(ctx, MandateStatement(
-        **{k: getattr(params, k) for k in ("question", "ceiling_core_h", "locks", "reruns",
-                                            "model_fixes", "deadline_h") if k in stated},
-        system_files=[f.path for f in params.system_files], questions=params.questions,
-        revise=params.revise, reason=params.reason, stated=frozenset(stated)))
+    return write_mandate(ctx, params)
 
 
 class MandateShowParams(BaseModel):

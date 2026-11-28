@@ -63,6 +63,7 @@ from myrmidon.engines.structure.prepare import (
     write_instances,
 )
 from myrmidon.execution.backend import Resources
+from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import submit_job
 from myrmidon.knowledge.chemistry import water_names
 from myrmidon.knowledge.databases import ccd_facts
@@ -560,6 +561,7 @@ class LigandParams(BaseModel):
     tags={"prep", "ligand"},
     requires={"acpype"},
     expensive=True,
+    gate=submission_gate,
     contract=Contract(consumes={"structure": "structure"},
                       produces=(Produces("structure", layout_of=new_atoms), Produces("itp"),
                                 Produces("topology"), Produces("position_restraints"))),

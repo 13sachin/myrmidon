@@ -13,12 +13,11 @@ from __future__ import annotations
 
 from datetime import UTC
 from pathlib import Path
-from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.evidence import Basis, DecisionCategory, StudyDecision, unresolved
+from myrmidon.core.evidence import DecisionRequest
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.studies import (
     SCRATCH_DIRNAME,
@@ -28,6 +27,7 @@ from myrmidon.core.studies import (
     other_project,
     project_dir,
     project_studies,
+    record_decision,
     resolve_study_path,
     studies_dir,
     study_dir,
@@ -339,30 +339,12 @@ def _whose(ws: Workspace) -> str:
 # --- a decision: why, on the ledger where a wake, a mandate and the report read it -----
 
 
-class DecisionRecordParams(BaseModel):
-    category: DecisionCategory = Field(
-        description="modeling (the chemical and structural model, the QM/MM partition), "
-        "method (force field, charge model, QM functional, cutoff, coupling, timestep), "
-        "protocol (stages, ensembles, lengths, restraints), analysis (discard window, "
-        "alignment, atom subset, comparisons), diagnosis (a failure's cause, or one ruled out)")
-    subject: str = Field(description="what it is about: a residue, a molecule, a parameter, "
-                         "a stage, a window")
-    choice: str = Field(description="what was chosen, or ruled out; numbers stay in the "
-                        "ledger")
-    by: Literal["researcher", "model", "default"] = Field(
-        default="model", description="researcher (with their words in said), model, or "
-        "default (a named default taken as it stands)")
-    said: str = Field(default="", description="the researcher's words, verbatim")
-    basis: Basis
-
-    @model_validator(mode="after")
-    def _a_decision(self) -> DecisionRecordParams:
-        StudyDecision.model_validate(self.model_dump())  # its rules: a researcher's words
-        return self
+class DecisionRecordParams(DecisionRequest):
+    pass
 
 
 @tool(
-    "decision_record",
+    record_decision,
     description="Record a scientific decision of the study, or a cause ruled out, on its "
     "ledger: its category, subject and choice, who made it and the basis it rests on. A "
     "wake, the mandate's approval and the report read it back.",
@@ -371,11 +353,7 @@ class DecisionRecordParams(BaseModel):
 def decision_record(ctx: ToolContext, params: DecisionRecordParams) -> Observation:
     from myrmidon.knowledge.methods import knowledge_resolver
 
-    precheck(ctx, unresolved(params.basis, ctx.workspace,
-                             knowledge_exists=knowledge_resolver(ctx.protocols)))
-    decision = StudyDecision.model_validate(params.model_dump())
-    return Observation(ok=True, summary=f"{decision.category} decision on "
-                       f"{decision.subject} recorded", result=decision)
+    return record_decision(ctx, params, knowledge_exists=knowledge_resolver(ctx.protocols))
 
 
 # --- the report: the product of a study -----------------------------------------------

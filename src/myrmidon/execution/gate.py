@@ -19,7 +19,6 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.accounting import budget_warnings
-from myrmidon.execution.jobs import spent_under_mandates
 from myrmidon.execution.placement import place
 
 
@@ -202,6 +201,8 @@ def _within(ctx: ToolContext, held: mandates.Mandate, est: float, findings: list
     billed and jobs in flight booked. Its ceiling is the researcher's approval of the
     spend, so the machine's approval threshold has no say under it; the machine's hard
     limit and the fit still do."""
+    from myrmidon.execution.jobs import spent_under_mandates  # jobs declares this gate
+
     ws = ctx.workspace
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)

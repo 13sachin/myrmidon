@@ -34,7 +34,7 @@ from dataclasses import dataclass, field, replace
 from difflib import get_close_matches
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.analysis.observables import property_named
 from myrmidon.core import mandate as mandates
@@ -42,15 +42,17 @@ from myrmidon.core import simulation
 from myrmidon.core.access import SessionPolicy
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import run_length
-from myrmidon.core.evidence import study_decisions
+from myrmidon.core.evidence import DecisionRequest, study_decisions
 from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observation import Observation, ToolError, failed, refused
 from myrmidon.core.simulation import read_protocol
-from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck
+from myrmidon.core.studies import record_decision
+from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, recorded
 from myrmidon.core.validation import Finding
 from myrmidon.core.workspace import PROTOCOL_FILE, Workspace
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.jobs import Spend, spent_under_mandates
+from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 from myrmidon.execution.qm_region import open_chemistry, region_charges
 
 PREVIEW_DIR = "preview"
@@ -143,24 +145,25 @@ def _written(trial, protocol, files: dict[str, str], prices: dict[str, dict]
     each stage taking the place of ``prices``'; stage name -> why it is not in it. Stages a
     QM/MM Hamiltonian or a QM region cannot be written for on this system are left out, so
     the classical ones are still tried."""
-    stages = [s.model_dump(mode="json", exclude_none=True) for s in protocol.stages]
+    stages = [s.model_copy(deep=True) for s in protocol.stages]
     call = {"protocol": protocol.ref,
-            "system_files": [{"path": files[k], "kind": k} for k in SYSTEM_KINDS if k in files],
-            **({"hamiltonian": protocol.hamiltonian.model_dump(mode="json", exclude_none=True)}
+            "system_files": [simulation.SystemFile(path=files[k], kind=k)
+                             for k in SYSTEM_KINDS if k in files],
+            **({"hamiltonian": protocol.hamiltonian.model_copy(deep=True)}
                if protocol.hamiltonian is not None else {})}
-    written = REGISTRY.call("protocol_write", trial, {**call, "stages": stages})
+    written = write_study_protocol(trial, ProtocolStatement(**call, stages=stages))
     if written.ok:
         prices.update(getattr(written, "stage_prices", None) or {})
         return {}
     why = written.error.message if written.error else written.summary
-    classical = [s for s in stages if s.get("regime", "mm") == "mm"]
+    classical = [s for s in stages if s.regime == "mm"]
     if classical and len(classical) < len(stages):
         call.pop("hamiltonian", None)
-        written = REGISTRY.call("protocol_write", trial, {**call, "stages": classical})
+        written = write_study_protocol(trial, ProtocolStatement(**call, stages=classical))
         if written.ok:
             prices.update(getattr(written, "stage_prices", None) or {})
-            return {s["name"]: why for s in stages if s not in classical}
-    return {s["name"]: why for s in stages}
+            return {s.name: why for s in stages if s not in classical}
+    return {s.name: why for s in stages}
 
 
 def _prepared(trial, name: str, common: dict, overrides: dict, stage: PreviewStage) -> tuple:
@@ -174,10 +177,10 @@ def _prepared(trial, name: str, common: dict, overrides: dict, stage: PreviewSta
                 return ps, steps
         return None, None
 
-    own = (length(REGISTRY.call("stage_prepare", trial, {"stage": name, **common}))[1]
+    own = (length(prepare_stage(trial, StagePrepareRequest(stage=name, **common)))[1]
            if overrides else None)
-    prepared = REGISTRY.call("stage_prepare", trial, {
-        "stage": name, **common, **({"overrides": overrides} if overrides else {})})
+    prepared = prepare_stage(trial, StagePrepareRequest(stage=name, **common,
+                                                        overrides=overrides))
     asked = [f for f in prepared.findings if f.id == "INPUTSET_REQUIRED_PARAM_MISSING"]
     if asked:  # the researcher's value, not a broken stage: tried once given
         stage.said += [f"needs, from the researcher: {f.message}" for f in asked]
@@ -201,45 +204,79 @@ APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the est
                   "dialog (Pi), or with `myrmidon approve` at a terminal")
 
 
-@dataclass
-class ProtocolStatement:
-    """A protocol as a call states it: ``stated`` names the fields it sets, a stated None
+class ProtocolStatement(BaseModel):
+    """A protocol as a call states it: the fields it sets (``model_fields_set``), a stated None
     included; each other field is left as the study's protocol holds it (or, for a study
     with none, as its published protocol states it). An observable is stated as a
     deliverable is (``simulation.observable_of``): the Observable's fields and the
     ``reference_frame`` it is measured from."""
 
-    system_description: str | None = None
-    system_files: list[simulation.SystemFile] | None = None
-    selections: dict[str, SelectionDefinition] | None = None
-    hamiltonian: simulation.Hamiltonian | None = None
-    protocol: str | None = None  # the published sequence followed, as <id>@v<N>
-    stages: list[simulation.Stage] | None = None
-    observables: dict[str, dict] | None = None
-    stated: frozenset[str] = frozenset()
+    system_description: str | None = Field(default=None, description="what will be "
+                                           "simulated, in words: molecules, force field, "
+                                           "solvent, box, size")
+    system_files: list[simulation.SystemFile] | None = Field(
+        default=None, description="the files that are the system, each by path and kind")
+    selections: dict[str, SelectionDefinition] | None = Field(
+        default=None, description="named parts of the system the manifest has no id for")
+    hamiltonian: simulation.Hamiltonian | None = Field(
+        default=None, description="how the energy is computed: MM, QM and their coupling")
+    protocol: str | None = Field(default=None, description="the published sequence "
+                                 "followed, as <id>@v<N>")
+    stages: list[simulation.Stage] | None = Field(
+        default=None, description="what physically happens, stage by stage, in order")
+    observables: dict[str, dict] | None = Field(
+        default=None, description="what the report will contain, by name, in physical terms")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
-        return replace(self, **fields, stated=self.stated | set(fields))
+        return self.model_copy(update=fields)
 
 
-@dataclass
-class MandateStatement:
-    """A mandate as a call states it: ``stated`` names the fields it sets, a stated None
+class MandateStatement(BaseModel):
+    """A mandate as a call states it: the fields it sets (``model_fields_set``), a stated None
     included; on a revision, each other field is the revised mandate's. ``system_files``
     are pinned besides the protocol's system files."""
 
-    question: str | None = None
-    ceiling_core_h: float | None = None
-    locks: list[mandates.LockRule] | None = None
-    system_files: list[str] = field(default_factory=list)
-    reruns: int | None = None
-    model_fixes: int | None = None
-    deadline_h: float | None = None
-    questions: list[str] = field(default_factory=list)
-    revise: bool = False
-    reason: str = ""
-    stated: frozenset[str] = frozenset()
+    question: str | None = Field(default=None, description="the researcher's question, "
+                                 "verbatim; a revision keeps the revised mandate's")
+    ceiling_core_h: float | None = Field(default=None, description="the most the researcher "
+                                         "lets the study book, in core-hours")
+    locks: list[mandates.LockRule] | None = Field(
+        default=None, description="what the researcher decided that the protocol must keep: "
+        "their words, and the protocol fields it fixes by path")
+    system_files: list[str] = Field(default_factory=list, description="files the approval "
+                                    "pins besides the protocol's system files")
+    reruns: int | None = Field(default=None, ge=0, description="identical reruns of a failed "
+                               "job the harness may make on its own (default 1)")
+    model_fixes: int | None = Field(default=None, ge=0, description="changes outside the "
+                                    "researcher's locks the model may make on its own after a "
+                                    "failure (default 2)")
+    deadline_h: float | None = Field(default=None, description="hours after which the "
+                                     "harness stops and asks")
+    questions: list[str] = Field(default_factory=list, max_length=mandates.MAX_QUESTIONS,
+                                 description="what only the researcher can still answer; the "
+                                 "mandate waits on them")
+    revise: bool = Field(default=False, description="replace an approved mandate with a new "
+                         "revision, which the researcher approves again; every field the "
+                         "call leaves out but questions and reason is the revised mandate's")
+    reason: str = Field(default="", description="why the approved mandate is revised")
+
+
+def _as_stated(params: ProtocolStatement) -> ProtocolStatement:
+    """The call in the statement's own types, whatever spelling its fields were read in: each
+    stage as the protocol holds it (its kind as the call spelled it), each system file by its
+    path and kind, each observable as its fields."""
+    values = dict(params)
+    if params.stages is not None:
+        values["stages"] = [simulation.Stage.model_validate(
+            {**s.model_dump(), "kind": s._kind_as_written or s.kind}) for s in params.stages]
+    if params.system_files is not None:
+        values["system_files"] = [simulation.SystemFile(path=f.path, kind=f.kind)
+                                  for f in params.system_files]
+    if params.observables is not None:
+        values["observables"] = {name: o.model_dump(mode="json") if isinstance(o, BaseModel)
+                                 else o for name, o in params.observables.items()}
+    return ProtocolStatement.model_construct(_fields_set=set(params.model_fields_set), **values)
 
 
 def _unknown_params(observables: dict[str, dict]) -> list[str]:
@@ -460,7 +497,7 @@ def _from_protocol(ctx: ToolContext, params: ProtocolStatement) -> ProtocolState
     update: dict = {"protocol": protocol.ref}
     if not params.stages:  # its observables are measured over its own stages
         update["stages"] = [s.model_copy(deep=True) for s in protocol.stages]
-        if not params.observables and "observables" not in params.stated:
+        if not params.observables and "observables" not in params.model_fields_set:
             update["observables"] = {d["name"]: {k: v for k, v in d.items() if k != "name"}
                                      for d in protocol.deliverables}
     if params.hamiltonian is None and protocol.hamiltonian is not None:
@@ -477,16 +514,17 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
     observables = {name: {**o.model_dump(mode="json", exclude={"reference_state"}),
                           "reference_frame": _frame_words(o)}
                    for name, o in held.observables.items()}
-    other = "protocol" in params.stated and params.protocol != held.protocol
+    stated = params.model_fields_set
+    other = "protocol" in stated and params.protocol != held.protocol
     held_fields = {
         "system_description": s.description,
         "system_files": [simulation.SystemFile(path=f.path, kind=f.kind) for f in s.files],
         "selections": {**_selections_of(s.subsystems), **s.selections},
-        **({} if "system_files" in params.stated or other
+        **({} if "system_files" in stated or other
            else {"hamiltonian": held.hamiltonian}),
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
                              "observables": observables})}
-    return params.filled(**{k: v for k, v in held_fields.items() if k not in params.stated})
+    return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
 
 def _frame_words(o) -> str | None:
@@ -763,13 +801,14 @@ def _record_charges(ctx: ToolContext, spec: simulation.SimulationSpec,
     for path, (value, words) in derived.items():
         if recorded.get(path) == value:
             continue
-        REGISTRY.call("decision_record", ctx, {
+        record_decision(ctx, DecisionRequest.model_validate({
             "category": "modeling", "subject": path, "choice": str(value), "by": "default",
             "basis": {"says": words, "references": [
                 {"kind": "file", "ref": source, "claim": "the topology charges of the "
-                 "region's atoms, as the system's manifest holds them"}] if source else []}})
+                 "region's atoms, as the system's manifest holds them"}] if source else []}}))
 
 
+@recorded("protocol_write")
 def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observation:
     """The study's protocol written from a protocol_write call: the call's fields over the
     protocol the study holds and its published protocol's, bound to the system's manifest,
@@ -780,7 +819,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     if (old := mandates.schema_refusal(ws)) is not None:
         return refused([old])
     existing = read_protocol(ws)
-    named_protocol = "protocol" in params.stated
+    params = _as_stated(params)
+    named_protocol = "protocol" in params.model_fields_set
     if existing is not None:
         params = _carried(params, existing)
     stated = params
@@ -794,13 +834,13 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         why = f"no protocol {stated.protocol!r} on this machine; published: {known}"
         return Observation(ok=False, summary=why, error=ToolError(
             code="PROTOCOL_UNKNOWN", message=why, hint="name one of them, or none"))
-    params = replace(
-        params, system_description=params.system_description or "",
+    params = params.model_copy(update=dict(
+        system_description=params.system_description or "",
         system_files=params.system_files or [], selections=params.selections or {},
         protocol=params.protocol or "", stages=params.stages or [],
         observables={name: {**d, "property": property_named(d["property"])}
                      if d.get("property") else d
-                     for name, d in (params.observables or {}).items()})
+                     for name, d in (params.observables or {}).items()}))
     try:
         params = _seed_sources(ctx, params, existing)
     except (ValueError, OSError, KeyError) as exc:
@@ -921,6 +961,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     return obs
 
 
+@recorded("mandate_write")
 def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
     """The study's mandate written from a mandate_write call: the question, the ceiling, the
     researcher's locks held to the protocol as it stands, the recovery terms, and the system
@@ -931,13 +972,17 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
         return refused([old])
     existing = mandates.read_mandate(ws)
     spec = read_protocol(ws)
+    stated = params.model_fields_set
+    # a system file stated as an object of the call, by its path
+    params = params.model_copy(update={"system_files": [
+        f if isinstance(f, str) else f.path for f in params.system_files]})
     if params.revise and existing is not None:
-        params = replace(params, **{k: v for k, v in {
+        params = params.model_copy(update={k: v for k, v in {
             "question": existing.question, "ceiling_core_h": existing.ceiling_core_h or None,
             "locks": [rule.model_copy(deep=True) for rule in existing.locks],
             "reruns": existing.recovery.reruns, "model_fixes": existing.recovery.model_fixes,
             "deadline_h": existing.recovery.deadline_h}.items()
-            if k not in params.stated or (k == "question" and not (params.question or "").strip())})
+            if k not in stated or (k == "question" and not (params.question or "").strip())})
     if not (params.question or "").strip():
         return failed("MANDATE_QUESTION_MISSING", "a mandate states the researcher's "
                       "question, verbatim", "question: the researcher's words")
@@ -1068,7 +1113,7 @@ def _seed_sources(ctx, params, existing):
                 "files": _pinned(ctx, stage.seed.files, prior.seed.files
                                  if prior is not None and prior.seed else [])})})
         stages.append(stage)
-    return replace(params, stages=stages)
+    return params.model_copy(update={"stages": stages})
 
 
 def _system_views(ctx: ToolContext, params: ProtocolStatement

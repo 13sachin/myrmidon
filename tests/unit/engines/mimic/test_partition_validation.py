@@ -28,6 +28,6 @@ def test_residue_numbers_are_refused_only_on_a_renumbered_view(changed, selectio
 
     view = MimicView(Path("system.top"), Path("view/system.top"), Path("view/view.json"),
                      changed=changed)
-    found = renumbered_findings(PartitionRequest("system.top", "conf.gro", .4,
-                                                 selections=selections), view)
+    found = renumbered_findings(PartitionRequest(
+        topology="system.top", coords="conf.gro", padding_nm=.4, selections=selections), view)
     assert [f.id for f in found] == ([code] if code else [])

@@ -1,15 +1,21 @@
-"""Tool registry: the single choke point where rigor is enforced.
+"""Recorded steps and the tool registry: the single choke point where rigor is enforced.
 
-Tools are pure functions ``(ToolContext, params) -> Observation`` registered
-once with a pydantic params model. The registry — not the tool — handles:
+A step is a function ``(ToolContext, request, **kwargs) -> Observation`` its owning package
+declares with ``@recorded``: its ledger name, its contract, the files it parses, whether it
+needs a study and, for one that books resources, the gate it is held to. Called from Python
+or through a tool, the step runner — not the step — handles:
 
-- parameter validation against the schema,
+- what the request leaves to the study, filled (``sized``) before anything judges it,
 - the one gate: a call that books resources is held to the researcher's approved mandate
-  (execution/gate.py); a tool checks its own preconditions inline (`precheck`),
-- provenance recording for every call, inputs included, with the ids of the findings
-  it surfaced (knowledge that lives in gates, parsers and diagnostics, not in a store).
+  (execution/gate.py), with the step's own preconditions (`precheck`); a booking step that
+  declares no gate refuses,
+- provenance recording for every call, inputs hashed before it runs, with the ids of the
+  findings it surfaced (knowledge that lives in gates, parsers and diagnostics, not in a
+  store), and its outputs held to its contract.
 
-The same registry backs both the MCP server and the native agent loop.
+A tool (``@tool``) names a step to the model: its description and the params model that
+reads a model's call, a subclass of the step's request. The same registry backs both the
+MCP server and the native agent loop.
 """
 
 from __future__ import annotations
@@ -39,7 +45,7 @@ from myrmidon.core.provenance import (
     ProvenanceEvent,
     new_event_id,
 )
-from myrmidon.core.validation import Finding, decide
+from myrmidon.core.validation import Finding, Precondition, decide
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
@@ -154,6 +160,30 @@ class ToolContext:
 
 
 @dataclass(frozen=True)
+class Step:
+    """A recorded step as its owning package declares it: the name the ledger records it
+    under, the request model its calls are, and what the runner holds each call to."""
+
+    name: str
+    fn: Callable  # (ctx, request, **kwargs) -> Observation: the step's own body
+    request_model: type[BaseModel]
+    contract: Contract | None = None
+    reads: tuple[FileReader, ...] = ()
+    needs_workspace: bool = True
+    expensive: bool = False  # it runs an engine or books: the submission gate applies
+    # engine names that must be available; a function of none, for names only the loaded
+    # engines know, read when a tool names the step
+    requires: frozenset[str] | Callable[[], frozenset[str]] = frozenset()
+    # finds something to act on rather than acts: a lookup, a listing, a status report.
+    # The report does not count it as work.
+    navigation: bool = False
+    counts_as_work: bool = True
+    # where a call that books resources runs, what it costs and whether the approved
+    # mandate carries it (execution/gate.py); told the step's name
+    gate: Callable[..., tuple[list[Finding], list[str]]] | None = None
+
+
+@dataclass(frozen=True)
 class ToolSpec:
     name: str
     description: str
@@ -176,9 +206,14 @@ class ToolSpec:
     contract: Contract | None = None
 
 
+def _books(model) -> bool:
+    """Whether a call of this request model books resources: it states ``resources()``."""
+    return callable(getattr(model, "resources", None))
+
+
 def books(spec: ToolSpec) -> bool:
     """Whether a call of this tool books resources: its params state ``resources()``."""
-    return callable(getattr(spec.params_model, "resources", None))
+    return _books(spec.params_model)
 
 
 def walks(params: BaseModel) -> bool:
@@ -189,20 +224,332 @@ def walks(params: BaseModel) -> bool:
     return bool(callable(said) and said())
 
 
+#: every recorded step, by the name the ledger records it under
+STEPS: dict[str, Step] = {}
+
+#: the step a tool is calling on behalf of its registry call, and the request it was handed:
+#: that step's own entry runs its body without recording again; any other step, or this one
+#: with another request (a walk's next stage), records its own event
+_ACTIVE_STEP: ContextVar[tuple[str, int] | None] = ContextVar("_ACTIVE_STEP", default=None)
+
+
+def _held_to(name: str, model: type[BaseModel], contract: Contract | None,
+             fn: Callable | None, expensive: bool) -> None:
+    """What a step or tool must declare to be judged as it runs: a booking's priced fields,
+    its preview, its checks first; a contract over parameters it takes."""
+    if _books(model):
+        # the gate prices a booking from these fields; a step that books resources without
+        # naming them would be priced as free
+        fields = getattr(model, "RESOURCE_FIELDS", None)
+        if not fields or set(fields) - set(model.model_fields):
+            raise MyrmidonError(f"'{name}' books resources and must name the fields its cost "
+                                "is computed from in RESOURCE_FIELDS")
+        if "preview" not in model.model_fields:
+            raise MyrmidonError(f"'{name}' books resources and must take preview")
+        # its own checks are collected before anything books (`_collected`)
+        if fn is not None and not _checks_first(fn):
+            raise MyrmidonError(f"'{name}' books resources and must call precheck first")
+        # the cost gate prices every booking before it exists
+        if not expensive:
+            raise MyrmidonError(f"'{name}' books resources and must be expensive=True")
+    # a contract over parameters the step does not take would check nothing
+    if contract is not None:
+        unknown = contract.params_named() - set(model.model_fields)
+        if unknown:
+            raise MyrmidonError(f"'{name}': its contract names parameters it does not have: "
+                                f"{', '.join(sorted(unknown))}")
+        unread = {out.when.split(".", 1)[0] for out in contract.produces
+                  if out.when} - set(contract.consumes)
+        if unread:
+            raise MyrmidonError(f"'{name}': its contract conditions an output on parameters "
+                                f"it does not consume: {', '.join(sorted(unread))}")
+
+
+def _request_model(fn: Callable, name: str) -> type[BaseModel]:
+    """The pydantic model a function's second parameter is annotated with."""
+    import inspect
+
+    params = list(inspect.signature(fn).parameters.values())
+    if len(params) < 2:
+        raise MyrmidonError(f"'{name}' must take (ctx, request)")
+    annotation = params[1].annotation
+    if isinstance(annotation, str):  # from __future__ annotations
+        annotation = eval(annotation, fn.__globals__)  # noqa: S307 - the module's own name
+    if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
+        raise MyrmidonError(f"'{name}': its request must be a pydantic model")
+    return annotation
+
+
+def recorded(
+    name: str,
+    *,
+    contract: Contract | None = None,
+    reads: tuple[FileReader, ...] = (),
+    needs_workspace: bool = True,
+    expensive: bool = False,
+    gate: Callable[..., tuple[list[Finding], list[str]]] | None = None,
+    requires: frozenset[str] | set[str] | Callable[[], frozenset[str]] = frozenset(),
+    navigation: bool = False,
+    counts_as_work: bool = True,
+):
+    """Declare a recorded step: ``fn(ctx, request, **kwargs)``, its request a pydantic model.
+    Called from Python, it is judged and recorded as a tool's call of it is (``run_step``);
+    keyword arguments pass to it and never into the ledger event's parameters."""
+
+    def decorate(fn: Callable) -> Callable:
+        import functools
+
+        model = _request_model(fn, name)
+        _held_to(name, model, contract, fn, expensive)
+        step = Step(name=name, fn=fn, request_model=model, contract=contract,
+                    reads=tuple(reads), needs_workspace=needs_workspace, expensive=expensive,
+                    requires=requires if callable(requires) else frozenset(requires),
+                    navigation=navigation, counts_as_work=counts_as_work, gate=gate)
+        held = STEPS.get(name)
+        if held is not None and (held.fn.__module__, held.fn.__qualname__) != (
+                fn.__module__, fn.__qualname__):
+            raise MyrmidonError(f"step '{name}' declared twice")
+        STEPS[name] = step
+
+        @functools.wraps(fn)
+        def run(ctx: ToolContext, request: BaseModel, **kwargs) -> Observation:
+            if _ACTIVE_STEP.get() == (name, id(request)):  # its tool's call: recorded there
+                token = _ACTIVE_STEP.set(None)
+                try:
+                    return fn(ctx, request, **kwargs)
+                finally:
+                    _ACTIVE_STEP.reset(token)
+            return run_step(step, ctx, request, lambda c, r: fn(c, r, **kwargs))
+
+        run.step = step
+        return run
+
+    return decorate
+
+
+def run_step(step: Step, ctx: ToolContext | None, request: BaseModel,
+             body: Callable[[ToolContext, BaseModel], Observation]) -> Observation:
+    """One call of a step, judged and recorded: what it leaves unset sized, its inputs hashed,
+    a booking held to the step's gate with its own checks, its findings and contract checked
+    after it runs, and its event appended to the study's ledger (none without a study)."""
+    event = CALL_EVENT.set(new_event_id())
+    bound = CALL_MANDATE.set("")
+    active = _ACTIVE_STEP.set(None)
+    try:
+        return _run(step, ctx, request, body)
+    finally:
+        _ACTIVE_STEP.reset(active)
+        CALL_MANDATE.reset(bound)
+        CALL_EVENT.reset(event)
+
+
+def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
+         body: Callable[[ToolContext, BaseModel], Observation]) -> Observation:
+    name = step.name
+    workspace = getattr(ctx, "workspace", None)
+    if step.needs_workspace and workspace is None:
+        return Observation(
+            ok=False, summary=f"{name} needs an open study",
+            error=ToolError(code="NO_STUDY", message=f"{name} needs an open study",
+                            hint="study_open with no path opens the active one or names "
+                            "this project's studies; study_create makes a new one"),
+            failure="no_workspace")
+
+    unsized: list[Finding] = []
+    sized = getattr(params, "sized", None)
+    if callable(sized) and workspace is not None:
+        # what the call leaves unset that the study can fill (a walltime from the run's
+        # length, a deliverable's measurement): filled before anything judges it or the
+        # ledger records it, so both see the call that is made
+        try:
+            params = sized(ctx)
+        except Exception as exc:  # noqa: BLE001 — the call runs as given, and says so
+            unsized.append(Finding(
+                id="CALL_NOT_SIZED",
+                message=f"{name} could not fill what the call left unset "
+                f"({type(exc).__name__}: {exc}); it runs as given"))
+
+    booking = _books(params) and not walks(params)
+    if booking:
+        # the approved mandate a submission is made under: its event and its job say so
+        held = holding_mandate(workspace)
+        CALL_MANDATE.set(held.digest if held is not None else "")
+
+    # what this call consumes, hashed before the step can touch it: the runner records the
+    # data-flow edges so no step has to remember to
+    dumped = params.model_dump(mode="json", exclude_none=True)
+    inputs = (consumed_inputs(dumped, workspace.root, workspace.origin)
+              if workspace is not None else [])
+    inputs += _included(name, inputs, ctx)
+
+    approved_ids: list[str] = []  # warn-severity ids a person's own call accepted
+    findings: list[Finding] = [*unsized]
+
+    # the one gate: a booking against the mandate, with the step's own checks. A block
+    # refuses; a warn refuses unless a person makes the call
+    if booking and step.gate is None:
+        obs = refused([Precondition(
+            id="BOOKING_UNGATED",
+            message=f"{name} books resources and reached the runner with no submission gate: "
+            "nothing judged what it would cost or whether the mandate carries it",
+            suggestion="declare the step's gate where it is defined: "
+            "@recorded(..., gate=submission_gate)")],
+            failure="gate_refused", summary=f"{name} refused: no gate judges its booking")
+        _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=0.0,
+                kind="gate_refused")
+        return obs
+    judged = booking
+    if booking:
+        try:
+            found = [*_collected(body, ctx, params), *step.gate(ctx, params, name)[0]]
+        except Exception as exc:  # a gate bug is a refusal the model is told, never a
+            # crash of the session it runs in (an OSError from a gate's stat, say)
+            obs = Observation(ok=False, failure="raised",
+                              summary=f"{name}'s gate raised {type(exc).__name__}: "
+                              f"{exc}; the call was not made",
+                              error=ToolError(code="GATE_RAISED", message=str(exc)))
+            _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=0.0,
+                    kind="gate_refused")
+            return obs
+        decision = decide(found, person=bool(getattr(ctx, "person", None)))
+        approved_ids = decision.approved
+        findings = decision.advisory
+        if getattr(params, "preview", False):
+            previewed = _preview(name, decision, params)
+            _record(ctx, step, dumped, previewed, approved_ids, inputs, duration_s=0.0,
+                    kind="observe")
+            return previewed
+        if not decision.allowed:
+            stopped = _refusal(name, [*decision.blocking, *decision.unapproved],
+                               decision.advisory)
+            _record(ctx, step, dumped, stopped, approved_ids, inputs, duration_s=0.0,
+                    kind="gate_refused")
+            return stopped
+
+    start = time.monotonic()
+    consumed = CALL_INPUTS.set(inputs)
+    raised = CALL_FINDINGS.set([])
+    checks = CALL_CHECKS.set("judged" if judged else None)
+    try:
+        obs = body(ctx, params)
+    except Refused as exc:
+        obs = _refusal(name, exc.findings, [])
+    except MyrmidonError as exc:
+        obs = Observation(ok=False, summary=f"{name} failed: {exc}", failure="raised",
+                          error=ToolError(code="FAILED", message=str(exc)))
+    except Exception as exc:  # step bug or dependency failure: stay structured
+        import traceback
+
+        tb = "".join(traceback.format_exception(exc)).splitlines()
+        obs = Observation(
+            ok=False,
+            summary=f"{name} raised {type(exc).__name__}: {exc}",
+            log_tail="\n".join(tb[-15:]),
+            failure="raised",
+            error=ToolError(code="RAISED", message=f"{type(exc).__name__}: {exc}"),
+        )
+    finally:
+        noticed = CALL_FINDINGS.get()
+        CALL_FINDINGS.reset(raised)
+        CALL_INPUTS.reset(consumed)
+        CALL_CHECKS.reset(checks)
+    duration = time.monotonic() - start
+
+    if not obs.ok and obs.error is None:
+        # a failure that states no code is the harness's fault: said, never silent
+        obs.error = ToolError(code="FAILURE_UNCODED", message=obs.summary)
+        obs.findings = [*obs.findings, Finding(
+            id="FAILURE_UNCODED", message=f"{name} failed without stating a code")]
+    if obs.failure != "gate_refused":
+        obs.findings = [*findings, *noticed, *obs.findings]
+        # a warn the step's own check let through is one the person calling accepted
+        approved_ids = [*approved_ids, *(f.id for f in noticed if f.severity == "warn"
+                                         and f.id not in approved_ids)]
+    if obs.ok and workspace is not None:
+        # a number the approved mandate names as a deliverable, measured otherwise; the
+        # call has run, so a fault here is said and the call is still recorded
+        try:
+            obs.findings = [*obs.findings, *deliverable_findings(workspace, name, dumped)]
+        except Exception as exc:  # noqa: BLE001
+            obs.findings = [*obs.findings, Finding(
+                id="DELIVERABLE_CHECK_FAILED",
+                message=f"the mandate's deliverables could not be compared: {exc}")]
+    if obs.ok and step.contract is not None and workspace is not None:
+        # the step held to its contract: a kind it declared it would write under these
+        # inputs and did not record is said, never passed over
+        missing, read_findings = check_outputs(step.contract, ctx, dumped, obs.artifacts)
+        obs.findings = [*obs.findings, *read_findings, *(
+            Finding(id="CONTRACT_OUTPUT_MISSING", message=f"{name}: {note}")
+            for note in missing)]
+    _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=duration,
+            kind="gate_refused" if obs.failure == "gate_refused" else obs.kind)
+    return obs
+
+
+def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
+            approved: list[str], inputs: list[ArtifactRef], duration_s: float,
+            kind: str = "call") -> None:
+    workspace = getattr(ctx, "workspace", None)
+    if workspace is None:
+        return
+    if not obs.record and obs.ok:
+        return  # e.g. an unchanged job poll: nothing happened worth a ledger line
+    if kind in STOPS and stop_reason(step.name, obs) == _last_stop(workspace):
+        obs.findings = [*obs.findings, Finding(
+            id="STOPPED_AGAIN",
+            message=f"{step.name} was stopped twice in a row for one reason, with "
+            f"nothing recorded between ({stop_reason(step.name, obs)[1]}): do not make "
+            "this call again as it stands; the researcher is told",
+            details={"tool": step.name, "reason": stop_reason(step.name, obs)[1]})]
+    bound = CALL_MANDATE.get()
+    # what a measuring call read, as its typed result states it for the event
+    measured = obs.result.measured() if obs.result is not None else {}
+    if measured and not bound:  # a measurement is of the mandate holding when made
+        held = holding_mandate(workspace)
+        bound = held.digest if held is not None else ""
+    # a look is not a step of the study: its event names what the observation itself
+    # read, never the files its parameters happen to name
+    event_inputs = (list(obs.inputs) if kind == "observe"
+                    else _merge_inputs(inputs, obs.inputs))
+    shown = REGISTRY.params_model(step.name) or step.request_model
+    event = ProvenanceEvent(
+        event_id=CALL_EVENT.get() or new_event_id(),
+        tool=step.name,
+        params=params,
+        command=obs.command,
+        engine_versions=ctx.engine_versions(),
+        myrmidon_version=myrmidon.__version__,
+        inputs=event_inputs,
+        outputs=obs.artifacts,
+        warnings_acknowledged=approved,
+        ok=obs.ok,
+        error=obs.error,
+        findings=obs.findings,
+        duration_s=round(duration_s, 3),
+        exit_code=getattr(obs, "exit_code", None),
+        log_tail=obs.log_tail,
+        kind=kind,
+        knowledge_refs=knowledge_refs(obs),
+        params_schema=params_schema_hash(shown),
+        mandate=bound,
+        measured=measured,
+        result=obs.result,
+        layouts=layout_records(step.contract, ctx, params, event_inputs, obs.artifacts)
+        if step.contract is not None and obs.ok else [],
+        synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
+    )
+    obs.provenance_id = workspace.ledger.append(event)
+
+
 class ToolRegistry:
     def __init__(self) -> None:
-        self._tools: dict[str, tuple[ToolSpec, ToolFn]] = {}
-        # where a call that books resources runs, what it costs and whether the approved
-        # mandate carries it, applied beside the tool's own gate to every such tool
-        # (execution/gate.py, installed by register_all); it is told the tool's name
-        self.submission_gate: Callable[..., tuple[list[Finding], list[str]]] \
-            | None = None
+        self._tools: dict[str, tuple[ToolSpec, ToolFn, Step]] = {}
         # Capture a view before the action; the returned function attaches the view after
         # recording. Installed by the composition root, with no higher-layer core import.
         self.result_finalizer: Callable[[ToolContext], Callable[[Observation], None]] \
             | None = None
 
-    def register(self, spec: ToolSpec, fn: ToolFn) -> None:
+    def register(self, spec: ToolSpec, fn: ToolFn, step: Step | None = None) -> None:
         if spec.name in self._tools:
             raise MyrmidonError(f"tool '{spec.name}' registered twice")
         # a description is read on every turn a client shows the tool: what it is for, not
@@ -211,69 +558,46 @@ class ToolRegistry:
             raise MyrmidonError(
                 f"tool '{spec.name}': its description is {len(spec.description)} characters; "
                 f"at most {MAX_DESCRIPTION}")
-        # the gate prices a booking from these fields; a tool that books resources without
-        # naming them would be priced as free
-        if books(spec):
-            fields = getattr(spec.params_model, "RESOURCE_FIELDS", None)
-            if not fields or set(fields) - set(spec.params_model.model_fields):
-                raise MyrmidonError(
-                    f"tool '{spec.name}' books resources and must name the fields its "
-                    "cost is computed from in RESOURCE_FIELDS"
-                )
-            if "preview" not in spec.params_model.model_fields:
-                raise MyrmidonError(
-                    f"tool '{spec.name}' books resources and must take preview"
-                )
-            # its own checks are collected before anything books (`_collected`)
-            if not _checks_first(fn):
-                raise MyrmidonError(
-                    f"tool '{spec.name}' books resources and must call precheck first"
-                )
-            # the cost gate prices every booking before it exists
-            if not spec.expensive:
-                raise MyrmidonError(
-                    f"tool '{spec.name}' books resources and must be expensive=True"
-                )
-        # a contract over parameters the tool does not take would check nothing
-        if spec.contract is not None:
-            unknown = spec.contract.params_named() - set(spec.params_model.model_fields)
-            if unknown:
-                raise MyrmidonError(
-                    f"tool '{spec.name}': its contract names parameters it does not have: "
-                    f"{', '.join(sorted(unknown))}"
-                )
-            unread = {out.when.split(".", 1)[0] for out in spec.contract.produces
-                      if out.when} - set(spec.contract.consumes)
-            if unread:
-                raise MyrmidonError(
-                    f"tool '{spec.name}': its contract conditions an output on parameters "
-                    f"it does not consume: {', '.join(sorted(unread))}"
-                )
-        self._tools[spec.name] = (spec, fn)
+        if step is None:  # a tool whose body is its own step
+            step = Step(name=spec.name, fn=fn, request_model=spec.params_model,
+                        contract=spec.contract, reads=spec.reads,
+                        needs_workspace=spec.needs_workspace, expensive=spec.expensive,
+                        requires=spec.requires, navigation=spec.navigation,
+                        counts_as_work=spec.counts_as_work)
+        elif not issubclass(spec.params_model, step.request_model):
+            raise MyrmidonError(f"tool '{spec.name}': its params must subclass the step's "
+                                f"request, {step.request_model.__name__}")
+        _held_to(spec.name, spec.params_model, step.contract, step.fn, step.expensive)
+        self._tools[spec.name] = (spec, fn, step)
 
     def specs(self) -> list[ToolSpec]:
-        return [spec for spec, _ in self._tools.values()]
+        return [spec for spec, _, _ in self._tools.values()]
 
     def get(self, name: str) -> ToolSpec:
         if name not in self._tools:
             raise UnknownToolError(f"unknown tool '{name}'")
         return self._tools[name][0]
 
+    def params_model(self, name: str) -> type[BaseModel] | None:
+        """The params model of the tool that names this step; None for none."""
+        held = self._tools.get(name)
+        return held[0].params_model if held is not None else None
+
     def function(self, name: str) -> ToolFn:
         """The registered function behind a tool, for reading what it checks."""
         if name not in self._tools:
             raise UnknownToolError(f"unknown tool '{name}'")
-        return self._tools[name][1]
+        return self._tools[name][2].fn
 
     def available(self, engines: dict) -> list[ToolSpec]:
         """Specs whose engine requirements are satisfied on this machine."""
         up = {name for name, info in engines.items() if getattr(info, "available", False)}
-        return [spec for spec, _ in self._tools.values() if spec.requires <= up]
+        return [spec for spec, _, _ in self._tools.values() if spec.requires <= up]
 
     def readers(self, path: Path) -> list[tuple[str, FileReader]]:
         """The tools that parse this file, with how; empty for most files."""
         out = []
-        for spec, _ in self._tools.values():
+        for spec, _, _ in self._tools.values():
             for reader in spec.reads:
                 try:
                     if reader.matches(path):
@@ -283,245 +607,51 @@ class ToolRegistry:
         return sorted(out, key=lambda pair: pair[0])
 
     def call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
-        event = CALL_EVENT.set(new_event_id())
-        mandate = CALL_MANDATE.set("")
-        try:
-            finish = None
-            view_error = None
-            if self.result_finalizer is not None:
-                try:
-                    finish = self.result_finalizer(ctx)
-                except Exception as exc:  # a view failure must not prevent the action
-                    view_error = f"{type(exc).__name__}: {exc}"
-            obs = self._call(name, ctx, raw_params)
-            if finish is not None:
-                try:
-                    shown = obs.model_copy(deep=True)
-                    finish(shown)
-                    obs = shown
-                except Exception as exc:  # preserve the completed action's original result
-                    view_error = f"{type(exc).__name__}: {exc}"
-            if view_error is not None:
-                obs.findings = [*obs.findings, Finding(
-                    id="STUDY_VIEW_FAILED",
-                    message=f"The study view could not be derived: {view_error}")]
-            return obs
-        finally:
-            CALL_MANDATE.reset(mandate)
-            CALL_EVENT.reset(event)
-
-    def _call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
+        """A model's call of a tool: its parameters read by the tool's params model, the
+        step it names run and recorded once (``run_step``), and the study's view attached."""
         if name not in self._tools:
             raise UnknownToolError(f"unknown tool '{name}'")
-        spec, fn = self._tools[name]
+        spec, fn, step = self._tools[name]
+        finish = None
+        view_error = None
+        if self.result_finalizer is not None:
+            try:
+                finish = self.result_finalizer(ctx)
+            except Exception as exc:  # a view failure must not prevent the action
+                view_error = f"{type(exc).__name__}: {exc}"
+
+        def body(c: ToolContext, p: BaseModel) -> Observation:
+            token = _ACTIVE_STEP.set((step.name, id(p)))
+            try:
+                return fn(c, p)
+            finally:
+                _ACTIVE_STEP.reset(token)
 
         try:
             params = spec.params_model.model_validate(lenient(spec.params_model, raw_params))
         except ValidationError as exc:
             missing = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()
                               if e["type"] == "missing"})
-            return Observation(
+            obs = Observation(
                 ok=False, summary=f"invalid parameters for {name}: {exc}",
                 error=ToolError(code="INVALID_PARAMS", message=str(exc),
                                 hint="correct the parameters the message names"
                                 + (f"; give {', '.join(missing)}" if missing else "")),
                 failure="invalid_params")
-
-        if spec.needs_workspace and ctx.workspace is None:
-            return Observation(
-                ok=False, summary=f"{name} needs an open study",
-                error=ToolError(code="NO_STUDY", message=f"{name} needs an open study",
-                                hint="study_open with no path opens the active one or names "
-                                "this project's studies; study_create makes a new one"),
-                failure="no_workspace")
-
-        unsized: list[Finding] = []
-        sized = getattr(params, "sized", None)
-        if callable(sized) and ctx.workspace is not None:
-            # what the call leaves unset that the study can fill (a walltime from the run's
-            # length, a deliverable's measurement): filled before anything judges it or the
-            # ledger records it, so both see the call that is made
+        else:
+            obs = run_step(step, ctx, params, body)
+        if finish is not None:
             try:
-                params = sized(ctx)
-            except Exception as exc:  # noqa: BLE001 — the call runs as given, and says so
-                unsized.append(Finding(
-                    id="CALL_NOT_SIZED",
-                    message=f"{name} could not fill what the call left unset "
-                    f"({type(exc).__name__}: {exc}); it runs as given"))
-
-        booking = books(spec) and not walks(params)
-        if booking:
-            # the approved mandate a submission is made under: its event and its job say so
-            held = holding_mandate(ctx.workspace)
-            CALL_MANDATE.set(held.digest if held is not None else "")
-
-        # what this call consumes, hashed before the tool can touch it: the registry
-        # records the data-flow edges so no tool has to remember to
-        dumped = params.model_dump(mode="json", exclude_none=True)
-        inputs = (consumed_inputs(dumped, ctx.workspace.root, ctx.workspace.origin)
-                  if ctx.workspace else [])
-        inputs += _included(name, inputs, ctx)
-
-        approved_ids: list[str] = []  # warn-severity ids a person's own call accepted
-        findings: list[Finding] = [*unsized]
-
-        # the one gate: a booking against the mandate, with the tool's own checks. A block
-        # refuses; a warn refuses unless a person makes the call
-        submission = self.submission_gate if booking else None
-        judged = submission is not None
-        if submission is not None:
-            try:
-                found = [*_collected(fn, ctx, params), *submission(ctx, params, name)[0]]
-            except Exception as exc:  # a gate bug is a refusal the model is told, never a
-                # crash of the session it runs in (an OSError from a gate's stat, say)
-                obs = Observation(ok=False, failure="raised",
-                                  summary=f"{name}'s gate raised {type(exc).__name__}: "
-                                  f"{exc}; the call was not made",
-                                  error=ToolError(code="GATE_RAISED", message=str(exc)))
-                self._record(ctx, spec, dumped, obs, approved_ids, inputs,
-                             duration_s=0.0, kind="gate_refused")
-                return obs
-            decision = decide(found, person=bool(ctx.person))
-            approved_ids = decision.approved
-            findings = decision.advisory
-            if booking and getattr(params, "preview", False):
-                previewed = _preview(name, decision, params)
-                self._record(ctx, spec, dumped, previewed, approved_ids, inputs,
-                             duration_s=0.0, kind="observe")
-                return previewed
-            if not decision.allowed:
-                refused = _refusal(name, [*decision.blocking, *decision.unapproved],
-                                   decision.advisory)
-                self._record(ctx, spec, dumped, refused, approved_ids, inputs,
-                             duration_s=0.0, kind="gate_refused")
-                return refused
-
-        start = time.monotonic()
-        consumed = CALL_INPUTS.set(inputs)
-        raised = CALL_FINDINGS.set([])
-        checks = CALL_CHECKS.set("judged" if judged else None)
-        try:
-            obs = fn(ctx, params)
-        except Refused as exc:
-            obs = _refusal(name, exc.findings, [])
-        except MyrmidonError as exc:
-            obs = Observation(ok=False, summary=f"{name} failed: {exc}", failure="raised",
-                              error=ToolError(code="FAILED", message=str(exc)))
-        except Exception as exc:  # tool bug or dependency failure: stay structured
-            import traceback
-
-            tb = "".join(traceback.format_exception(exc)).splitlines()
-            obs = Observation(
-                ok=False,
-                summary=f"{name} raised {type(exc).__name__}: {exc}",
-                log_tail="\n".join(tb[-15:]),
-                failure="raised",
-                error=ToolError(code="RAISED", message=f"{type(exc).__name__}: {exc}"),
-            )
-        finally:
-            noticed = CALL_FINDINGS.get()
-            CALL_FINDINGS.reset(raised)
-            CALL_INPUTS.reset(consumed)
-            CALL_CHECKS.reset(checks)
-        duration = time.monotonic() - start
-
-        if not obs.ok and obs.error is None:
-            # a failure that states no code is the harness's fault: said, never silent
-            obs.error = ToolError(code="FAILURE_UNCODED", message=obs.summary)
+                shown = obs.model_copy(deep=True)
+                finish(shown)
+                obs = shown
+            except Exception as exc:  # preserve the completed action's original result
+                view_error = f"{type(exc).__name__}: {exc}"
+        if view_error is not None:
             obs.findings = [*obs.findings, Finding(
-                id="FAILURE_UNCODED", message=f"{name} failed without stating a code")]
-        if obs.failure != "gate_refused":
-            obs.findings = [*findings, *noticed, *obs.findings]
-            # a warn the tool's own check let through is one the person calling accepted
-            approved_ids = [*approved_ids, *(f.id for f in noticed if f.severity == "warn"
-                                             and f.id not in approved_ids)]
-        if obs.ok and ctx.workspace is not None:
-            # a number the approved mandate names as a deliverable, measured otherwise; the
-            # call has run, so a fault here is said and the call is still recorded
-            try:
-                obs.findings = [*obs.findings,
-                                *deliverable_findings(ctx.workspace, name, dumped)]
-            except Exception as exc:  # noqa: BLE001
-                obs.findings = [*obs.findings, Finding(
-                    id="DELIVERABLE_CHECK_FAILED",
-                    message=f"the mandate's deliverables could not be compared: {exc}")]
-        if obs.ok and spec.contract is not None and ctx.workspace is not None:
-            # the tool held to its contract: a kind it declared it would write under
-            # these inputs and did not record is said, never passed over
-            missing, read_findings = check_outputs(spec.contract, ctx, dumped, obs.artifacts)
-            obs.findings = [*obs.findings, *read_findings, *(
-                Finding(id="CONTRACT_OUTPUT_MISSING",
-                        message=f"{name}: {note}")
-                for note in missing)]
-        self._record(
-            ctx, spec, dumped, obs, approved_ids, inputs,
-            duration_s=duration, kind="gate_refused" if obs.failure == "gate_refused"
-            else obs.kind,
-        )
+                id="STUDY_VIEW_FAILED",
+                message=f"The study view could not be derived: {view_error}")]
         return obs
-
-    def _record(
-        self,
-        ctx: ToolContext,
-        spec: ToolSpec,
-        params: dict,
-        obs: Observation,
-        approved: list[str],
-        inputs: list[ArtifactRef],
-        duration_s: float,
-        kind: str = "call",
-    ) -> None:
-        workspace = ctx.workspace
-        if workspace is None:
-            return
-        if not obs.record and obs.ok:
-            return  # e.g. an unchanged job poll: nothing happened worth a ledger line
-        if kind in STOPS and stop_reason(spec.name, obs) == _last_stop(workspace):
-            obs.findings = [*obs.findings, Finding(
-                id="STOPPED_AGAIN",
-                message=f"{spec.name} was stopped twice in a row for one reason, with "
-                f"nothing recorded between ({stop_reason(spec.name, obs)[1]}): do not make "
-                "this call again as it stands; the researcher is told",
-                details={"tool": spec.name, "reason": stop_reason(spec.name, obs)[1]})]
-        bound = CALL_MANDATE.get()
-        # what a measuring call read, as its typed result states it for the event
-        measured = obs.result.measured() if obs.result is not None else {}
-        if measured and not bound:  # a measurement is of the mandate holding when made
-            held = holding_mandate(workspace)
-            bound = held.digest if held is not None else ""
-        # a look is not a step of the study: its event names what the observation itself
-        # read, never the files its parameters happen to name
-        event_inputs = (list(obs.inputs) if kind == "observe"
-                        else _merge_inputs(inputs, obs.inputs))
-        event = ProvenanceEvent(
-            event_id=CALL_EVENT.get() or new_event_id(),
-            tool=spec.name,
-            params=params,
-            command=obs.command,
-            engine_versions=ctx.engine_versions(),
-            myrmidon_version=myrmidon.__version__,
-            inputs=event_inputs,
-            outputs=obs.artifacts,
-            warnings_acknowledged=approved,
-            ok=obs.ok,
-            error=obs.error,
-            findings=obs.findings,
-            duration_s=round(duration_s, 3),
-            exit_code=getattr(obs, "exit_code", None),
-            log_tail=obs.log_tail,
-            kind=kind,
-            knowledge_refs=knowledge_refs(obs),
-            params_schema=params_schema_hash(spec.params_model),
-            mandate=bound,
-            measured=measured,
-            result=obs.result,
-            layouts=layout_records(spec.contract, ctx, params, event_inputs, obs.artifacts)
-            if spec.contract is not None and obs.ok else [],
-            synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
-        )
-        obs.provenance_id = workspace.ledger.append(event)
-
-
 
 
 def stop_reason(tool: str, stopped) -> tuple[str, str, str]:
@@ -563,8 +693,8 @@ def _checks_first(fn: ToolFn) -> bool:
             and getattr(first.value.func, "id", "") == "precheck")
 
 
-def _collected(fn: ToolFn, ctx: ToolContext, params: BaseModel) -> list[Finding]:
-    """A booking tool's own findings, collected without running it: its first statement is
+def _collected(fn: Callable, ctx: ToolContext, params: BaseModel) -> list[Finding]:
+    """A booking step's own findings, collected without running it: its first statement is
     `precheck`, which hands them over in this mode."""
     token = CALL_CHECKS.set("collect")
     try:
@@ -677,7 +807,10 @@ def lenient(model: type[BaseModel], raw: dict) -> dict:
 
 
 def contract_of(tool: str) -> Contract | None:
-    """The registered tool's contract; None for an unknown tool or one without."""
+    """The contract of the step a ledger event names; None for an unknown one or one
+    without."""
+    if tool in STEPS:
+        return STEPS[tool].contract
     try:
         return REGISTRY.get(tool).contract
     except UnknownToolError:
@@ -715,23 +848,32 @@ REGISTRY = ToolRegistry()
 
 
 def tool(
-    name: str,
+    step: str | Callable,
     *,
     description: str,
     tags: frozenset[str] | set[str] = frozenset(),
+    session_opener: bool = False,
+    report_params: tuple[str, ...] = (),
     requires: frozenset[str] | set[str] = frozenset(),
     expensive: bool = False,
     needs_workspace: bool = True,
     reads: tuple[FileReader, ...] = (),
     navigation: bool = False,
     counts_as_work: bool = True,
-    session_opener: bool = False,
-    report_params: tuple[str, ...] = (),
     contract: Contract | None = None,
+    gate: Callable[..., tuple[list[Finding], list[str]]] | None = None,
     registry: ToolRegistry = REGISTRY,
 ):
-    """Register a tool. The decorated function's second argument must be
-    annotated with its pydantic params model."""
+    """Name a step to the model: ``step``, a ``@recorded`` function, gives the tool its name
+    and everything the runner holds its calls to; the decorated function's second argument
+    is annotated with its params model, a subclass of the step's request, and the function
+    calls the step with the call's params. A tool named by a string is its own step,
+    declared here (``requires`` .. ``gate``)."""
+    held: Step | None = getattr(step, "step", None)
+    if held is not None and (requires or expensive or not needs_workspace or reads
+                             or navigation or not counts_as_work or contract or gate):
+        raise MyrmidonError(f"tool '{held.name}': its step declares what it is held to")
+    name = held.name if held is not None else step
 
     def decorate(fn: ToolFn) -> ToolFn:
         import inspect
@@ -745,22 +887,26 @@ def tool(
             annotation = inspect.get_annotations(fn, eval_str=True)[param_names[1]]
         if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
             raise MyrmidonError(f"tool '{name}': params must be a pydantic model")
+        own = held or Step(name=name, fn=fn, request_model=annotation, contract=contract,
+                           reads=tuple(reads), needs_workspace=needs_workspace,
+                           expensive=expensive, requires=frozenset(requires),
+                           navigation=navigation, counts_as_work=counts_as_work, gate=gate)
         spec = ToolSpec(
             name=name,
             description=description,
             params_model=annotation,
             tags=frozenset(tags),
-            requires=frozenset(requires),
-            expensive=expensive,
-            needs_workspace=needs_workspace,
-            reads=tuple(reads),
-            navigation=navigation,
-            counts_as_work=counts_as_work,
+            requires=own.requires() if callable(own.requires) else own.requires,
+            expensive=own.expensive,
+            needs_workspace=own.needs_workspace,
+            reads=own.reads,
+            navigation=own.navigation,
+            counts_as_work=own.counts_as_work,
             session_opener=session_opener,
             report_params=tuple(report_params),
-            contract=contract,
+            contract=own.contract,
         )
-        registry.register(spec, fn)
+        registry.register(spec, fn, own)
         return fn
 
     return decorate

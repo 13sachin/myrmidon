@@ -43,6 +43,7 @@ from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, contract_of
 from myrmidon.core.workspace import INBOX_FILENAME
+from myrmidon.engines.file_origin import FileCheckRequest, check_file
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.orchestration.report import trace_lines
@@ -199,6 +200,9 @@ class WakeResult:
 
 #: (prompt, transcript directory, most turns) -> how the wake ended
 Wake = Callable[[str, Path, int], WakeResult]
+#: (context, the tool a failed submission was made with, its recorded parameters) -> the
+#: identical rerun's observation, made as that tool's call is
+Rerun = Callable[[ToolContext, str, dict], Observation]
 
 
 @dataclass
@@ -254,10 +258,12 @@ def _lock(path: Path):
     return handle
 
 
-def tick(ctx: ToolContext, *, wake: Wake | None = None,
+def tick(ctx: ToolContext, *, wake: Wake | None = None, rerun: Rerun | None = None,
          registry: ToolRegistry = REGISTRY) -> Report:
     """One pass under the approved mandate. Nothing runs without one that holds; a second
-    tick that finds the study locked returns at once saying so."""
+    tick that finds the study locked returns at once saying so. ``rerun`` makes a failed
+    submission's identical rerun; without it, every failure is the agent's to take.
+    ``registry`` attaches the study's view to what a tick observes."""
     ws = ctx.workspace
     report = Report()
     mandate = mandates.holding(ws)
@@ -272,7 +278,7 @@ def tick(ctx: ToolContext, *, wake: Wake | None = None,
     ctx.unattended, ctx.person = True, None
     state = State(ws.state_dir / RECOVERY_FILE, mandate.digest)
     try:
-        _pass(ctx, mandate, state, report, wake, registry)
+        _pass(ctx, mandate, state, report, wake, rerun, registry)
     finally:
         state.save()
         ctx.unattended, ctx.person = was
@@ -280,7 +286,7 @@ def tick(ctx: ToolContext, *, wake: Wake | None = None,
     return report
 
 
-def _pass(ctx, mandate, state: State, report: Report, wake, registry) -> None:
+def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> None:
     ws = ctx.workspace
     inbox = Inbox(ws.root)
     _read_answers(inbox, state)
@@ -309,24 +315,24 @@ def _pass(ctx, mandate, state: State, report: Report, wake, registry) -> None:
             continue  # cancelled by a person or by the agent: left as it was
         # a failure the agent collected is the agent's to fix: rerunning it could undo
         # the fix it has already submitted
-        if (failure.collection.params.get("job_id") not in state.collected
+        if (rerun is None or failure.collection.params.get("job_id") not in state.collected
                 or not _rerunnable(failure, state, mandate)):
             waking.append(failure)
             state.pending.append(failure.collection.event_id)
             continue
         root = state.chain.get(failure.submission.event_id, failure.submission.event_id)
-        rerun = registry.call(failure.submission.tool, ctx, dict(failure.submission.params))
-        if rerun.ok and getattr(rerun, "job_id", None) and rerun.provenance_id:
+        again = rerun(ctx, failure.submission.tool, dict(failure.submission.params))
+        if again.ok and getattr(again, "job_id", None) and again.provenance_id:
             state.reruns[root] = state.reruns.get(root, 0) + 1
-            state.chain[rerun.provenance_id] = root
+            state.chain[again.provenance_id] = root
             state.save()
-            report.reran.append(f"{failure.submission.tool} as {rerun.job_id}")
-            report.running.append(rerun.job_id)
+            report.reran.append(f"{failure.submission.tool} as {again.job_id}")
+            report.running.append(again.job_id)
             continue
-        if rerun.error is not None and rerun.error.code in THEIRS:
+        if again.error is not None and again.error.code in THEIRS:
             state.pending.append(failure.collection.event_id)
             _park(inbox, state, report, f"The rerun of {failure.submission.tool} was refused: "
-                  f"{rerun.error.message}", [rerun.summary], [CONTINUE, STOP, REVISE])
+                  f"{again.error.message}", [again.summary], [CONTINUE, STOP, REVISE])
             return
         failure.rerun = rerun
         waking.append(failure)
@@ -357,7 +363,7 @@ def _pass(ctx, mandate, state: State, report: Report, wake, registry) -> None:
         state.shown += unseen
         state.notified = True
         return
-    _wake(ctx, mandate, state, report, wake, registry, waking, unseen, inbox)
+    _wake(ctx, mandate, state, report, wake, waking, unseen, inbox)
 
 
 def _rerunnable(failure: Failure, state: State, mandate) -> bool:
@@ -371,9 +377,9 @@ def _rerunnable(failure: Failure, state: State, mandate) -> bool:
             and state.reruns.get(root, 0) < mandate.recovery.reruns)
 
 
-def _wake(ctx, mandate, state, report, wake, registry, waking, unseen, inbox) -> None:
+def _wake(ctx, mandate, state, report, wake, waking, unseen, inbox) -> None:
     ws = ctx.workspace
-    prompt = compose(ctx, mandate, waking, unseen, registry)
+    prompt = compose(ctx, mandate, waking, unseen)
     directory = ws.state_dir / WAKES_DIR
     directory.mkdir(parents=True, exist_ok=True)
     started = {"ts": _now(), "fix": bool(waking), "prompt_sha256": _sha(prompt.encode())}
@@ -401,8 +407,7 @@ def _wake(ctx, mandate, state, report, wake, registry, waking, unseen, inbox) ->
                for e in refused], [STOP, REVISE])
 
 
-def compose(ctx, mandate, waking: list[Failure], unseen: list[str],
-            registry=REGISTRY) -> str:
+def compose(ctx, mandate, waking: list[Failure], unseen: list[str]) -> str:
     """The wake's prompt, from the study alone: the mandate, what ended since the last
     turn, and for a failure its log's last lines and what its engine says of its text
     inputs."""
@@ -438,7 +443,7 @@ def compose(ctx, mandate, waking: list[Failure], unseen: list[str],
         for art in failure.submission.inputs:
             if art.size_bytes > SENSED_BYTES:
                 continue
-            check = registry.call("file_check", ctx, {"path": art.path})
+            check = check_file(ctx, FileCheckRequest(path=art.path), rules=mandate.locks)
             seen = [f.message for f in check.findings]
             if seen:
                 lines += [f"What its engine says of {art.path}:",
@@ -458,7 +463,7 @@ def _line(failure: Failure) -> str:
 def _collect(ctx, state: State, report: Report, registry) -> None:
     """Every tracked job that has ended, collected through job_status; a job still
     running is named in the report."""
-    from myrmidon.execution.jobs import existing_jobstore, refresh
+    from myrmidon.execution.jobs import JobStatusRequest, existing_jobstore, job_status_of, refresh
 
     store = existing_jobstore(ctx.workspace)
     if store is None:
@@ -481,7 +486,7 @@ def _collect(ctx, state: State, report: Report, registry) -> None:
             continue
         state.collected.append(rec.job_id)
         state.save()  # recorded as the tick's before the collection, which may not return
-        registry.call("job_status", ctx, {"job_id": rec.job_id})
+        job_status_of(ctx, JobStatusRequest(job_id=rec.job_id))
         report.collected.append(f"{rec.job_id} {job_state.value.lower()}")
 
 

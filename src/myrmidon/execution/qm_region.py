@@ -6,9 +6,9 @@ region cut by a covalent boundary)."""
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import replace
 from pathlib import Path
 
+from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.simulation import (
@@ -19,7 +19,7 @@ from myrmidon.core.simulation import (
     read_protocol,
     selection_words,
 )
-from myrmidon.core.tool import ToolContext, precheck
+from myrmidon.core.tool import ToolContext, precheck, recorded
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.inputs import resolve_in_ws
@@ -37,8 +37,10 @@ from myrmidon.engines.registry import qm_partitioner
 def resolved(request: PartitionRequest, resolution: QMSelection) -> PartitionRequest:
     """A request bound to the atoms its components resolved to: their selection commands
     before its own raw ones, the rest of the request as stated."""
-    return replace(request, selections=[*resolution.commands, *request.selections],
-                   resolution=resolution)
+    out = request.model_copy(update={"selections": [*resolution.commands,
+                                                    *request.selections]})
+    out._resolution = resolution
+    return out
 
 
 def region_selections(ctx: ToolContext, topology: str, coords: str,
@@ -108,6 +110,13 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
                        atoms, tuple(pairs), manifest)
 
 
+@recorded("qm_region", requires=lambda: qm_partitioner().requires if qm_partitioner()
+          else frozenset(),
+          contract=Contract(consumes={"topology": "topology", "coords": "structure",
+                                      "template": "cpmd_input", "pp_info": "pp_info"},
+                            upstream="template",
+                            produces=(Produces("cpmd_input"), Produces("index"),
+                                      Produces("qm_selection"))))
 def partition_region(ctx: ToolContext, request: PartitionRequest) -> Observation:
     """The QM region a request names partitioned by the engine that selects one: its
     components resolved against the system's manifest first, the system's facts checked."""

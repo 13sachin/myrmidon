@@ -11,10 +11,10 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
-from myrmidon.core.contracts import includes_of
+from myrmidon.core.contracts import Contract, Produces, includes_of
 from myrmidon.core.evidence import StagePreparation
 from myrmidon.core.lineage import latest_outputs, stage_parameters
 from myrmidon.core.observation import (
@@ -27,7 +27,7 @@ from myrmidon.core.observation import (
 )
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import REGISTRY, ToolContext, precheck
+from myrmidon.core.tool import ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.file_origin import sidecar_path
@@ -45,7 +45,7 @@ from myrmidon.engines.registry import (
     qm_partitioner,
     rendered_files,
 )
-from myrmidon.execution.qm_region import preparation_request
+from myrmidon.execution.qm_region import partition_region, preparation_request
 from myrmidon.execution.seed import (
     place_companions,
     prepare_compiled,
@@ -593,7 +593,8 @@ def rendered_kind(ctx, params: dict) -> str | None:
     return _rendered_kinds().get(kind) if kind else None
 
 
-def apply_inputset(ctx: ToolContext, params: InputSetRequest, rules: Sequence = ()
+@recorded("inputset_apply", contract=Contract(produces=(Produces(kind_of=rendered_kind),)))
+def apply_inputset(ctx: ToolContext, params: InputSetRequest, *, rules: Sequence = ()
                    ) -> Observation:
     """An input set's or a protocol stage's file rendered as ``inputset_apply`` asks,
     every value naming its origin, held to the researcher's lock ``rules`` (omitted, the
@@ -830,11 +831,17 @@ def _partition(ctx: ToolContext, spec, stage, structure: str | None, topology: s
     if engine is None:
         return None, []
     topology = topology or system_file(ctx, spec, "topology", stage.name)
-    call = engine.prepare_partition(
-        ctx, preparation_request(ctx, spec, stage, structure, topology, rules))
+    try:
+        call = engine.prepare_partition(
+            ctx, preparation_request(ctx, spec, stage, structure, topology, rules))
+    except ValidationError as exc:  # the region the stage states cannot be partitioned
+        return Observation(ok=False, summary=f"invalid parameters for {engine.tool}: {exc}",
+                           error=ToolError(code="INVALID_PARAMS", message=str(exc),
+                                           hint="state the stage's qm_region so that it "
+                                           "partitions: protocol_write it again")), []
     if call is None:
         return None, []
-    return REGISTRY.call(engine.tool, ctx, call.parameters), call.artifacts
+    return partition_region(ctx, call.request), call.artifacts
 
 
 def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) -> Observation:
@@ -842,7 +849,11 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
                        error=ToolError(code=code, message=summary, hint=hint), **fields)
 
 
-def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequence = ()
+@recorded("stage_prepare", expensive=True,
+          contract=Contract(consumes={"structure": "structure", "topology": "topology",
+                                      "index": "index", "restraint_reference": "structure"},
+                            reads={"mdp": "mdp"}))
+def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Sequence = ()
                   ) -> Observation:
     """A protocol stage's engine inputs prepared as ``stage_prepare`` asks: its QM region
     partitioned where it needs one, each file rendered, its run input compiled, held to
@@ -932,10 +943,11 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequence
         engine = adapter(template.engine)
         output = stage_dir / (template.file_name
                               or f"{stage.name}{rendered_files()[template.renders][1]}")
-        rendered = REGISTRY.call("inputset_apply", ctx, {
-            "stage": stage.name, "output": ctx.workspace.relpath(output),
-            "structure": structure, "topology": topology, "index": index,
-            "overrides": {k: v for k, v in params.overrides.items() if engine.reads_key(k)}})
+        rendered = apply_inputset(ctx, InputSetRequest(
+            stage=stage.name, output=ctx.workspace.relpath(output),
+            structure=structure, topology=topology, index=index,
+            overrides={k: v for k, v in params.overrides.items() if engine.reads_key(k)}),
+            rules=rules)
         findings += rendered.findings
         if not rendered.ok:
             return _refused(rendered.summary, rendered.error.code if rendered.error

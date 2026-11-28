@@ -469,7 +469,7 @@ def test_a_statistic_the_result_lacks_is_a_finding_on_an_adhoc_call(monkeypatch)
         summary="read", profile={"peak_height": 2.0, "peak_position_a": 3.5}))
     params = MeasureParams(property="rdf", structure="s", trajectory="t", statistics=["mean"])
     params._statistics = ["mean"]
-    obs = measure.execute_measurement(None, params)
+    obs = measure.execute_measurement.__wrapped__(None, params)  # no study: the step's body
     assert [f.details["asked"] for f in obs.findings if f.id == "STATISTIC_NOT_HELD"] == [
         ["mean"]]
 
