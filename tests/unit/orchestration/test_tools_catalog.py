@@ -16,6 +16,8 @@ def _named(obs) -> set[str]:
 LOOKUPS = [
     ("method", "blyp_mt@v5", None, {"blyp_mt"}),
     ("method", "method:blyp_mt@v5", None, {"blyp_mt"}),
+    ("inputset", "method:blyp_mt@v5", None, {"blyp_mt"}),
+    ("method", "nonexistentxyz", None, set()),
     ("method", "blyp_mt@v999", "METHOD_OTHER_VERSION", set()),
     ("method", "", None, {"amber", "blyp_mt", "mimic"}),
     ("protocol", "qmmm_solvated_solute", None, {"qmmm_solvated_solute"}),

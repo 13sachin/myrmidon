@@ -1,20 +1,10 @@
 # Snapshot sampling
 
-`snapshot_select` picks starting configurations or reference frames from a stage's run or a
-trajectory. Which frames, and how many, are the researcher's; their spacing is a sampling
+`snapshot_select` picks starting configurations or reference frames (its fields are in its
+schema). Which frames, and how many, are the researcher's; their spacing is a sampling
 claim the report states.
 
 ## Choosing frames
-
-| Need | Field |
-|---|---|
-| indices the researcher named | `frames` (0-based) |
-| evenly spaced frames | `n_frames` |
-| the frame nearest an ionic temperature, second half of a coupled run | `target_temperature_k` |
-| a time on the run's own clock | `time_ps` |
-| an earlier run or one segment | `run` (`<stage>@<event>`), `segment` |
-| one trajectory, the k-th frame the k-th index (a rerun's input) | `output: trajectory` |
-| a pair displaced to target distances | `coords`, `pair`, `targets_a`, `rigid_group` |
 
 - Frames are spread over the trajectory. Frames closer than the correlation time of the
   quantity in question are not independent: state their spacing beside any count.

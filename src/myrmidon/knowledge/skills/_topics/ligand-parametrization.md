@@ -1,38 +1,24 @@
 # Ligand parametrization
 
-`ligand_parametrize` runs once per organic species (acpype: GAFF2/GAFF atom types, AM1-BCC or
-Gasteiger charges) and writes coordinates, the .itp, a topology and heavy-atom restraints. A
-metal centre or a heme is refused: its parameters come from outside.
+`ligand_parametrize` runs once per organic species; its fields and charge controls are in its
+schema, and how a waiting state is put to the researcher is the guidance's. A metal centre or
+a heme is refused: its parameters come from outside.
 
 ## The chemical state
 
-```text
-no state given
-  ├─ one state computed, or Dimorphite-DL's        ──► taken, recorded with by='protocol'
-  └─ none, several, or no compound record          ──► the call waits: put its question to
-                                                       the researcher as worded, every state
-researcher named a state (goal or answer)          ──► state=<key>, by='researcher', said=<words>
-a state outside those computed                     ──► net_charge and hydrogens
-                                                       (from_record, from_smiles with smiles,
-                                                       from_dictionary, add_at_ph with ph)
-```
-
-- A deposited copy is one of `structure_select`'s ligand files (heavy atoms); a bonded .sdf or
-  .mol2 states its own bonds and charges.
 - The net charge and hydrogen count of the state taken are the harness's reading of that
   state; contacts, neutrality or geometry never rank one state over another.
+- A state outside those computed is the researcher's, stated with its net charge and where
+  its hydrogens come from.
 - `basis` records what the state rests on (events, files, cited sources); it settles nothing.
 
-## Force field and charge controls
+## Charges
 
-| Field | Use |
-|---|---|
-| `atom_types` | the atom-type family |
-| `charge_method` | `bcc` (AM1-BCC from an AM1 calculation) or `gas` (Gasteiger) |
-| `multiplicity` | the spin multiplicity passed to the charge calculation; an open shell is the researcher's |
-| `charge_keywords` | sqm keywords passed through `-k`; they replace the default string, so state every setting the calculation needs |
-| `name` | the molecule and residue name in the topology |
-| `restraint_fc` | the force constant of the heavy-atom restraints |
+```text
+an open shell                          ──► the multiplicity is the researcher's
+custom sqm keywords (`charge_keywords`) ──► they replace the default string: state every
+                                            setting the calculation needs
+```
 
 ## Before the build
 

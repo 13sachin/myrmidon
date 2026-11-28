@@ -301,6 +301,7 @@ def topics() -> dict[str, Path]:
     root = skills_dir() / "_topics"
     return {p.stem: p for p in sorted(root.glob("*.md"))} if root.is_dir() else {}
 
+
 def read_skill_properties(skill_md: Path) -> dict[str, str]:
     """A SKILL.md's frontmatter, as the listing and the contract test both need it.
 

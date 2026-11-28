@@ -34,14 +34,13 @@ TOPIC_WORDS = 500
 SECTIONS = ["## Scope", "## Decisions", "## Workflow", "## Topics on demand", "## Reporting"]
 TOPIC_LINK = re.compile(r'skill_lookup\(topic="([^"]+)"\)')
 
-# A value that leaked into prose: a number with a physical unit, a decimal assigned, or a
-# number assigned to a field named for its unit. An integer electronic descriptor (ZV=10,
-# 2s2p, 3d) is the file's identity, not a value to source.
+# A value that leaked into prose: a number with a physical unit, or a number assigned. A
+# pseudopotential's valence (ZV=10) and an orbital label (2s2p, 3d) are a file's identity,
+# not a value to source.
 UNITS = (r"nm|ps|fs|ns|K\b|bar|core-h|a\.u\.|Å|°|kg/m|steps?|iterations?|frames?|%|Hartree"
          r"|Ry\b|bohr|Ha\b|kJ|kcal")
 NUMBER_WITH_UNIT = re.compile(rf"\d(?:\.\d+)?(?:e-?\d+)?\s*(?:{UNITS})")
-DECIMAL_ASSIGNED = re.compile(r"[=:]\s*-?\d*\.\d")
-UNIT_FIELD_ASSIGNED = re.compile(r"_(?:nm|ps|fs|ns|k|bar|ry|bohr|ha|core_h|fc)\s*[=:]\s*-?\d")
+ASSIGNMENT = re.compile(r"(?<!\bZV)\s*=\s*-?\d")
 
 
 def _body(path: Path) -> str:
@@ -122,6 +121,16 @@ def test_no_value_leaks_into_skill_or_topic_prose(skills):
     texts += [(f"_topics/{n}", p.read_text()) for n, p in topics().items()]
     offenders = [f"{name}: {line.strip()[:90]}" for name, text in texts
                  for line in text.splitlines()
-                 if NUMBER_WITH_UNIT.search(line) or DECIMAL_ASSIGNED.search(line)
-                 or UNIT_FIELD_ASSIGNED.search(line)]
+                 if NUMBER_WITH_UNIT.search(line) or ASSIGNMENT.search(line)]
     assert not offenders, "a value is stated in skill prose:\n  " + "\n  ".join(offenders)
+
+
+# (a line of skill prose, whether the lint calls it a value)
+LINES = [("`distance_nm=1.0`", True), ("at 300 K", True), ("`ref_t=300`", True),
+         ("a cutoff of 70 Ry", True), ("magnesium at ZV=10", False), ("2s2p semicore", False),
+         ("a 3d metal", False)]
+
+
+@pytest.mark.parametrize("line,leaks", LINES)
+def test_the_value_lint_tells_a_value_from_a_files_identity(line, leaks):
+    assert bool(NUMBER_WITH_UNIT.search(line) or ASSIGNMENT.search(line)) is leaks

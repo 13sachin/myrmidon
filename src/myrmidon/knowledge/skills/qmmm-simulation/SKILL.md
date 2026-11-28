@@ -61,18 +61,20 @@ unknown; a short tutorial sequence does not establish convergence for another sy
    | `min_vacuum_bohr`, `qm_cell_bohr` | the padding chosen |
 
    Then its findings, and `file_read` of the input in full.
-5. Approved: `stage_run stage=<first> through=<last>`. Preparation keeps an expert partition,
-   derives the stage index and finds coordinates and restarts from the stages before.
-   `stage_inspect` reads completion and wavefunction convergence.
-6. The NVE check and the heating measurements decide whether production is supported.
-   `observable_measure` measures the deliverables; they are the promise, not a ceiling on
-   further supported analysis. A changed length or method is a revision.
+5. Approved: `stage_run stage=<first> through=<the NVE stage>`. Preparation keeps an expert
+   partition, derives the stage index and finds coordinates and restarts from the stages
+   before. `stage_inspect` reads completion and wavefunction convergence.
+6. The NVE drift against its fluctuation, and then the heating measurements, decide whether
+   the next stage is supported: the walk does not judge them, so walk on from the next stage
+   only after you have. `observable_measure` measures the deliverables; they are the promise,
+   not a ceiling on further supported analysis. A changed length or method is a revision.
 
 Stop when:
 
 - the partition leaves charge or multiplicity open: ask; the answer goes into
   `decisions_yours` and the stage's `qm_region`;
 - boundary or electronic-state evidence is missing: state what is unresolved;
+- prepqm refuses a selection: report the commands it names; never shrink the region;
 - a run failed or did not converge: `troubleshooting` before spending again;
 - no measurement takes the requested property: state the gap.
 

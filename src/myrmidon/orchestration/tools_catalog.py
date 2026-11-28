@@ -283,8 +283,11 @@ def _methods(q: str) -> Observation:
             return failed("METHOD_OTHER_VERSION", f"{method.id} is loaded at v{method.version}",
                           f"query: {method.ref}")
         found = [method]
+    if not found:
+        return Observation(ok=True, summary=f"no method matches {q!r}; an empty query lists "
+                           "them all")
     card = method_context(found)
-    return Observation(ok=bool(found), summary=card.compact() or f"no method matches {q!r}",
+    return Observation(ok=True, summary=card.compact(),
                        method_context=card.model_dump(mode="json"))
 
 
@@ -375,7 +378,7 @@ def catalog_lookup(ctx: ToolContext, params: CatalogLookupParams) -> Observation
         return _tools(ctx, q)
     if params.kind == "protocol":
         return _protocols(ctx, q)
-    if params.kind == "method":
+    if params.kind == "method" or q.startswith("method:"):  # a cited method, by its citation
         return _methods(q)
     if params.kind == "observable":
         return _observables(ctx, q.removeprefix("observable:"))

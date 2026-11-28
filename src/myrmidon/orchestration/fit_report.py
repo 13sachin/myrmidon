@@ -394,7 +394,7 @@ def _scan_of(stage: str | None, mandate) -> list | None:
     return found.scan.values if found.scan.parameter == "frames" else None
 
 
-def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -> dict:
+def _comparison_block(root: Path, calls: list[ProvenanceEvent], mandate=None) -> dict:
     """Every topology compared with the reference: its forces (the latest per topology) and the
     pair geometries measured against the reference ensemble, each re-read from the file the call
     wrote."""
@@ -402,9 +402,8 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
 
     forces: dict[str, dict] = {}
     measured: dict[str, Measurement] = {}
-    for ev in events:
-        if (measured_property(ev.params) != "force_rmse"
-                or ev.kind != "call" or not ev.ok):
+    for ev in calls:
+        if measured_property(ev.params) != "force_rmse" or not ev.ok:
             continue
         a = next((x for x in ev.outputs if x.role == "data"), None)
         path = _current(root, a)
@@ -427,8 +426,8 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
             refused.append({"topology": label, "event": forces.pop(label)["event"],
                             "why": why})
     geometry = []
-    for ev in events:
-        if (ev.kind != "call" or not ev.ok or measured_property(ev.params) != "pair_distance"
+    for ev in calls:
+        if (not ev.ok or measured_property(ev.params) != "pair_distance"
                 or not ev.params.get("reference")):
             continue
         a = next((x for x in ev.outputs if x.path.endswith(".npz")), None)
@@ -447,8 +446,8 @@ def _comparison_block(root: Path, events: list[ProvenanceEvent], mandate=None) -
             "mae": float(np.mean([abs(p["mean"] - p["reference_mean"]) for p in pairs.values()])),
         })
     minimisations = []
-    for ev in events:
-        if ev.kind != "call" or not ev.ok or not _booked_stage(ev):
+    for ev in calls:
+        if not ev.ok or not _booked_stage(ev):
             continue
         frames = _scan_of(named_stage(ev), mandate)
         if not frames:
@@ -470,7 +469,7 @@ def _booked_stage(event) -> bool:
 def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
     """The campaign as data: every value re-parsed from a ledger-recorded file."""
     view = LedgerView.read(ws)
-    events = view.calls
+    calls = view.calls
     root = ws.root
     from myrmidon.core.mandate import read_mandate
 
@@ -481,8 +480,8 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
                  and _booked_stage(ev) else None)
         return found is not None and found.kind == kind and found.regime != "mm"
 
-    single_points = [e for e in events if e.ok and of_kind(e, "single_point")]
-    frames = [e for e in events if e.ok and any(a.role == "snapshot" for a in e.outputs)]
+    single_points = [e for e in calls if e.ok and of_kind(e, "single_point")]
+    frames = [e for e in calls if e.ok and any(a.role == "snapshot" for a in e.outputs)]
     refusals = view.refusals
     rounds = []
     for rnd in find_rounds(view):
@@ -514,7 +513,7 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
                 for e in frames],
         },
         "rounds": rounds,
-        "comparison": _comparison_block(root, events, mandate),
+        "comparison": _comparison_block(root, calls, mandate),
         "gate_refusals": [
             {"tool": e.tool, "timestamp": e.timestamp.isoformat(timespec="seconds"),
              "findings": e.knowledge_refs} for e in refusals],

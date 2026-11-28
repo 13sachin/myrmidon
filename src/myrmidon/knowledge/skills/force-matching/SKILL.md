@@ -32,7 +32,7 @@ metadata:
 | researcher | frames as a count or stride; the QM selection and method; what happens to a failed frame; the ceiling | `decisions_yours` |
 | researcher | which parameters the fit moves, `fit_mode` (`charges`, `bonded`, `both`), the strategy | locked as `<fit>.fit_mode` |
 | researcher | the candidates and what "better" means, as one constraint listing every value (a sweep is one mandate); whether a fitted term is defensible chemistry | `decisions_yours` |
-| proposed | the QM charge read from the topology; the partition's `derived_multiplicity`; the fit template's restraint weights with their rationale | `decisions_proposed` with the source |
+| proposed | reference: the QM charge read from the topology, the partition's `derived_multiplicity`; fit: the QM charge the reference stage states, the template's restraint weights with their rationale | `decisions_proposed` with the source |
 | yours | frames spread over the trajectory; the probe; the held-out frames; the starting topology as an arm | recorded |
 
 ## Workflow
