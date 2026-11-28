@@ -244,16 +244,17 @@ def _energy(ctx: ToolContext, run: StageRun, out: Joined, terms: list[str]) -> J
                              f"(exit {held.proc.returncode})")
                 out.log_tail = tail((held.proc.stderr or "") + (held.proc.stdout or ""))
                 return out
+            if not held.series:  # a segment that wrote no frame of the terms
+                continue
             if names is not None and list(held.series) != names:
                 out.error = (f"{part.path} holds the terms {list(held.series)}, the segment "
                              f"before it {names}: they are no one series")
                 return out
             names = list(held.series)
             units.add(held.unit)
-            first = next(iter(held.series.values()), None)
+            first = next(iter(held.series.values()))
             series.append(np.column_stack([first.time_ps, *(s.values for s in
-                                                            held.series.values())])
-                          if first is not None and first.values else np.empty((0, 2)))
+                                                            held.series.values())]))
     held = [d for d in series if d.size]
     starts = [float(d[0, 0]) for d in held]
     if any(b <= a for a, b in zip(starts, starts[1:], strict=False)):
@@ -261,7 +262,7 @@ def _energy(ctx: ToolContext, run: StageRun, out: Joined, terms: list[str]) -> J
                      f"one before ({starts} ps), so they do not join into one series; "
                      "a script reads each segment's series (s.energy is refused the same way)")
         return out
-    data = merged_series(series)
+    data = merged_series(series) if series else np.empty((0, 2))
     path = fresh_path(ws.stage("analysis") / f"{run.stage}_energy.json")
     write_series_table(path, [float(t) for t in data[:, 0]] if data.size else [],
                        {name: [float(v) for v in data[:, i]] if data.size else []

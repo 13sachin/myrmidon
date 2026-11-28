@@ -344,7 +344,7 @@ def _bound(ctx: ToolContext, run: StageRun, obs: Observation, full: bool) -> Non
     ).model_dump(mode="json", exclude_none=True)
     view = run_provenance(ws, run)
     unchecked = sorted({d for p in view.preparation for d in p["unchecked_domains"]})
-    states = [{k: s[k] for k in ("choice_id", "chosen", "by")} for s in view.intended_states]
+    states = [{k: s[k] for k in ("subject", "chosen", "by")} for s in view.intended_states]
     brief = {**({"states": states} if states else {}),
              **({"unchecked": unchecked} if unchecked else {})}
     obs.system = view.model_dump(mode="json") if full else (brief or None)

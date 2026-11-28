@@ -6,8 +6,8 @@ the order of the registry. Loading the GROMACS tools first loads engines/gromacs
 which declares what a GROMACS system is made of — its kinds that carry identity and the
 files a topology includes — before any call is judged by them.
 
-Each module holds a tool's parameters, its contract and its one call into the package that
-does the work; ``tools/gromacs.py`` is the one that imports an engine's package, GROMACS's."""
+Each module holds its tools' parameters, contracts and dispatch into the packages that do
+the work; ``tools/gromacs.py`` is the one that imports an engine's package, GROMACS's."""
 
 # ruff: noqa: F401 - importing a tool module is what registers its tools
 

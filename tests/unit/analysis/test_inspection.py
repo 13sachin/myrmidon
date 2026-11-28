@@ -165,7 +165,9 @@ def test_run_provenance_binds_to_run_inputs_and_retains_historical_limitations(w
     submission = ws.ledger.append(ProvenanceEvent(
         tool="stage_run", params={"stage": "md"}, inputs=[tpr], knowledge_refs=["stage:md"]))
     ws.ledger.append(ProvenanceEvent(
-        tool="job_status", outputs=[_file(ws, "md/md.xtc", "frames", "trajectory")],
+        tool="job_status", outputs=[_file(ws, "md/md.xtc", "frames", "trajectory"), _file(
+            ws, "md/md.log", (Path(__file__).parents[2] / "fixtures/gromacs/mdrun_npt_completed.log"
+                              ).read_text(), "log")],
         knowledge_refs=[f"collects:{submission}"]))
     _prepared(ws, "[ moleculetype ]\nLIG 3\n; again\n", "LIGAND_IDENTITY_CHECKED")
 
@@ -175,5 +177,8 @@ def test_run_provenance_binds_to_run_inputs_and_retains_historical_limitations(w
             view.run_id, view.manifest_digest) == (
         [("ligand_parametrize", ["LIGAND_GRAPH_NOT_CHECKED"])],
         [("LIG", "12 hydrogens, net charge 0", "model")], f"md@{submission}", "f" * 64)
+    brief = inspection.inspect_run(ws_ctx, stage="md")
+    assert (brief.ok, brief.system["states"]) == (
+        True, [{"subject": "LIG", "chosen": "12 hydrogens, net charge 0", "by": "model"}])
     assert (view.availability["simulated"].state,
             view.availability["simulated"].reason_code) == ("unavailable", inspection.NOT_RECORDED)
