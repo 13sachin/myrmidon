@@ -24,6 +24,7 @@ from myrmidon.core.lineage import (
 from myrmidon.core.observation import EventTime, JobFreshness, ToolError, ViewFreshness
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.execution.jobstore import JobRecord
+from myrmidon.orchestration.ledger_view import LedgerView
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ class RunPosition:
     mandate: str = ''
 
 
-def run_positions(events: list[ProvenanceEvent], jobs: list[JobRecord],
+def run_positions(view: LedgerView, jobs: list[JobRecord],
                   measurements: dict[str, dict[str, ProvenanceEvent]] | None = None,
                   deliverables=()) -> list[RunPosition]:
     """Execution and collection separately, one entry per recorded stage submission.
@@ -52,17 +53,12 @@ def run_positions(events: list[ProvenanceEvent], jobs: list[JobRecord],
     terminal state says nothing about collection or scientific success.
     """
     tracked = {j.meta['event_id']: j for j in jobs if j.meta.get('event_id')}
-    collected = {}
-    for event in events:
-        if event.kind != 'call':
-            continue
-        for ref in event.knowledge_refs:
-            if ref.startswith(COLLECTS):
-                collected[ref.removeprefix(COLLECTS)] = event
+    collected = view.collections
+    events = view.events
     out = []
-    for event in events:
+    for event in view.calls:
         stage = named_stage(event)
-        if not stage or not event.ok or event.kind != 'call':
+        if not stage or not event.ok:
             continue
         job = tracked.get(event.event_id)
         collection = collected.get(event.event_id)
@@ -130,9 +126,9 @@ class PreparationPosition:
     mandate_digest: str | None = None
 
 
-def preparation_position(ws, stage: str, events: list[ProvenanceEvent],
-                         jobs: list[JobRecord],
-                         mandate_digest: str | None = None) -> PreparationPosition:
+def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord],
+                         mandate_digest: str | None = None,
+                         runs: list[RunPosition] | None = None) -> PreparationPosition:
     """The recorded stage inputs, retained as history when their identity changes.
 
     Reuse lineage's preparation boundary and latest-file-per-kind rule. Verify both the
@@ -141,7 +137,9 @@ def preparation_position(ws, stage: str, events: list[ProvenanceEvent],
     """
     from myrmidon.core.evidence import StagePreparation
 
-    submitted = {r.submission for r in run_positions(events, jobs)}
+    events = view.events
+    submitted = {r.submission for r in (runs if runs is not None
+                                        else run_positions(view, jobs))}
     held = {}
     stated = None  # the mandate the latest preparation says it read, whatever it wrote
     for event in stage_preparations(ws, stage, events=events):
@@ -440,12 +438,13 @@ class StudyPosition:
     measurements: tuple[MeasurementPosition, ...]
 
 
-def position(ws) -> StudyPosition:
+def position(ws, view: LedgerView | None = None) -> StudyPosition:
     """One read-only study position, shared by tool results and derived status views."""
     from myrmidon.core.mandate import MANDATE_FILE, approvals, compute_digest, read_mandate
     from myrmidon.execution.jobs import existing_jobstore
 
-    events = list(ws.ledger.events())
+    view = view or LedgerView.read(ws)
+    events = view.events
     store = existing_jobstore(ws)
     jobs = store.list() if store is not None else []
     spine = preparation_spine(ws, events)
@@ -461,13 +460,13 @@ def position(ws) -> StudyPosition:
         if measurement.status == 'measured' and measurement.submission is not None:
             held = matched.setdefault(measurement.submission, {})
             held[measurement.deliverable] = measurement.event
-    runs = run_positions(events, jobs, matched, mandate.deliverables if mandate else [])
+    runs = run_positions(view, jobs, matched, mandate.deliverables if mandate else [])
     subjects = []
     stages = []
-    order = {e.event_id: i for i, e in enumerate(events)}
+    order = view.order
     if mandate is not None:
         for stage in mandate.method.stages:
-            prepared = preparation_position(ws, stage.name, events, jobs, current)
+            prepared = preparation_position(ws, stage.name, view, jobs, current, runs)
             history = tuple(r for r in runs if r.stage == stage.name)
             state, source = prepared.state, prepared.source_event
             present, prior = None, False
@@ -537,7 +536,7 @@ def position(ws) -> StudyPosition:
     approval = next((a for a in reversed(signed) if mandate and a.digest == mandate.digest), None)
     subjects.append(PositionSubject('mandate', state, approval.event_id if approval else None,
                                     category='mandate', identity=current or ''))
-    by_id = {e.event_id: e for e in events}
+    by_id = view.by_id
     subjects = [replace(s, identity=s.identity + _event_identity(by_id.get(s.source_event)))
                 for s in subjects]
     displayed = [s for s in subjects if s.category != 'preparation' or mandate is None]

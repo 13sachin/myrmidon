@@ -16,6 +16,7 @@ from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY, books
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.registry import FitReaders, fit_adapter
+from myrmidon.orchestration.ledger_view import LedgerView
 from myrmidon.orchestration.summary import summarize
 
 
@@ -141,13 +142,6 @@ def _out_paths(ev: ProvenanceEvent) -> set[str]:
     return {a.path for a in ev.outputs}
 
 
-def _last(events: list[ProvenanceEvent], tool: str, pred) -> ProvenanceEvent | None:
-    for ev in reversed(events):
-        if ev.tool == tool and ev.kind == "call" and ev.ok and pred(ev):
-            return ev
-    return None
-
-
 _STAGE_NUMBER_RE = re.compile(r"^\d{2,}_")
 
 
@@ -175,17 +169,16 @@ def _fit_inputs(fit: ProvenanceEvent) -> tuple[str | None, str | None]:
     return (named.get("fm_input"), named.get("reference_dataset") or named.get("fmdata"))
 
 
-def _link_round(events: list[ProvenanceEvent], stage: str,
-                evs: list[ProvenanceEvent]) -> FMRound:
+def _link_round(view: LedgerView, stage: str, evs: list[ProvenanceEvent]) -> FMRound:
     ok = [e for e in evs if e.ok]
     rnd = FMRound(stage=stage, results=(ok or evs)[-1], attempts=len(evs))
     if not ok:
         rnd.notes.append("no clean collection of a fit on this stage: it did not complete")
-    by_id = {e.event_id: e for e in events}
+    by_id = view.by_id
     rnd.fit = next((by_id[ref[len("collects:"):]] for ref in rnd.results.knowledge_refs
                     if ref.startswith("collects:") and ref[len("collects:"):] in by_id), None)
     if rnd.fit:
-        wrote = {a.path: e for e in events if e.ok and e.kind == "call" and e is not rnd.fit
+        wrote = {a.path: e for e in view.calls if e.ok and e is not rnd.fit
                  for a in e.outputs}
         fm_input, fmdata = _fit_inputs(rnd.fit)
         rnd.plan = wrote.get(fm_input)
@@ -197,13 +190,13 @@ def _link_round(events: list[ProvenanceEvent], stage: str,
     return rnd
 
 
-def find_rounds(events: list[ProvenanceEvent]) -> list[FMRound]:
+def find_rounds(view: LedgerView) -> list[FMRound]:
     """One round per fit stage whose fit was read back, linked by artifact paths."""
     by_stage: dict[str, list[ProvenanceEvent]] = {}
-    for ev in events:
+    for ev in view.calls:
         if is_fit_collection(ev):
             by_stage.setdefault(_fit_stage(ev), []).append(ev)
-    rounds = [_link_round(events, stage, evs) for stage, evs in by_stage.items()]
+    rounds = [_link_round(view, stage, evs) for stage, evs in by_stage.items()]
     rounds.sort(key=lambda r: r.results.timestamp)
     return rounds
 
@@ -476,13 +469,9 @@ def _booked_stage(event) -> bool:
 
 def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
     """The campaign as data: every value re-parsed from a ledger-recorded file."""
-    events = list(ws.ledger.events())
+    view = LedgerView.read(ws)
+    events = view.calls
     root = ws.root
-    versions: dict[str, str] = {}
-    myr = ""
-    for e in events:
-        versions.update(e.engine_versions)
-        myr = e.myrmidon_version or myr
     from myrmidon.core.mandate import read_mandate
 
     mandate = read_mandate(ws)
@@ -492,12 +481,11 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
                  and _booked_stage(ev) else None)
         return found is not None and found.kind == kind and found.regime != "mm"
 
-    single_points = [e for e in events if e.kind == "call" and e.ok and of_kind(e, "single_point")]
-    frames = [e for e in events if e.kind == "call" and e.ok and any(
-        a.role == "snapshot" for a in e.outputs)]
-    refusals = [e for e in events if e.kind == "gate_refused"]
+    single_points = [e for e in events if e.ok and of_kind(e, "single_point")]
+    frames = [e for e in events if e.ok and any(a.role == "snapshot" for a in e.outputs)]
+    refusals = view.refusals
     rounds = []
-    for rnd in find_rounds(events):
+    for rnd in find_rounds(view):
         rounds.append({
             "stage": rnd.stage, "timestamp": rnd.results.timestamp.isoformat(timespec="seconds"),
             "clean": rnd.results.ok, "notes": rnd.notes,
@@ -507,14 +495,15 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
             "parameters": _parameters_block(root, rnd),
             "candidate": _ref(_art(rnd.candidate, "topology")),
         })
-    s = summarize(ws, "all", backend=backend, compute=compute, poll_usage=backend is not None)
+    s = summarize(ws, "all", backend=backend, compute=compute, poll_usage=backend is not None,
+                  view=view)
     meta = ws.meta
     return {
         "workspace": {"name": meta.get("name", root.name), "path": str(root),
                       "description": meta.get("description", ""),
                       "created": meta.get("created")},
-        "engines": {k: v for k, v in sorted(versions.items()) if v != "unknown"},
-        "myrmidon_version": myr,
+        "engines": {k: v for k, v in sorted(view.engine_versions.items()) if v != "unknown"},
+        "myrmidon_version": view.myrmidon_version,
         "reference": {
             "single_points": len(single_points),
             "snapshot_selections": [

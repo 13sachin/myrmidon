@@ -24,6 +24,7 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
+from myrmidon.orchestration.ledger_view import LedgerView
 
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)\s*([mhd])$")
 
@@ -62,9 +63,9 @@ def window_start(since: str | None, events: list[ProvenanceEvent]) -> datetime:
 
 def summarize(
     ws: Workspace, since: str | None = "session", backend=None, compute=None,
-    poll_usage: bool = True,
+    poll_usage: bool = True, view: LedgerView | None = None,
 ) -> Observation:
-    events = list(ws.ledger.events())
+    events = (view or LedgerView.read(ws)).events
     start = window_start(since, events)
     end = datetime.now(UTC)
     window = [ev for ev in events if ev.timestamp >= start]
@@ -250,7 +251,7 @@ def statusline(ws: Workspace) -> str:
     `job_status`, which is also what collects it.
     """
     name = ws.meta.get("name", ws.root.name)
-    events = list(ws.ledger.events())
+    events = LedgerView.read(ws).events
     parts = [f"myrmidon {name}", f"{len(events)} ev"]
     store = existing_jobstore(ws)
     if store is not None:
@@ -277,9 +278,10 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
     from myrmidon.execution.jobs import spent_under_mandates
     from myrmidon.orchestration.position import position, position_details
 
-    view = view if view is not None else position(ws)
+    ledger = LedgerView.read(ws)
+    view = view if view is not None else position(ws, ledger)
     details = position_details(view)
-    events = list(ws.ledger.events())
+    events = ledger.events
     mandate = read_mandate(ws)
     freshness = view.freshness
     last = freshness.last_event
@@ -351,7 +353,7 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
         lines.append(f"- {ev.event_id} {ev.tool}: {finding.message}")
         lines += evidence(finding.model_dump(mode='json'))
     lines += ['', '## Session summary', '', render(summarize(
-        ws, since='all', compute=compute, poll_usage=False)), '']
+        ws, since='all', compute=compute, poll_usage=False, view=ledger)), '']
     return '\n'.join(lines)
 
 

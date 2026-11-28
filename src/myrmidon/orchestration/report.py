@@ -12,6 +12,7 @@ from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution.simulated import SimulatedBackend
+from myrmidon.orchestration.ledger_view import LedgerView
 from myrmidon.orchestration.measurement_evidence import deliverable_measurement, measured_of
 from myrmidon.orchestration.summary import summarize
 
@@ -44,14 +45,11 @@ def _params_line(ev: ProvenanceEvent) -> str:
 
 
 def render_report(ws: Workspace, compute=None, backend=None) -> str:
-    events = list(ws.ledger.events())
+    view = LedgerView.read(ws)
+    events, refusals, versions = view.events, view.refusals, view.engine_versions
     meta = ws.meta
-    calls = [e for e in events if e.kind == "call" and not bookkeeping(e.tool)]
+    calls = [e for e in view.calls if not bookkeeping(e.tool)]
     ok_calls = [e for e in calls if e.ok]
-    refusals = [e for e in events if e.kind == "gate_refused"]
-    versions: dict[str, str] = {}
-    for e in events:
-        versions.update(e.engine_versions)
     lines = [
         f"# {meta.get('name', ws.root.name)} — study report from the ledger",
         "",
@@ -86,7 +84,8 @@ def render_report(ws: Workspace, compute=None, backend=None) -> str:
             lines.append(
                 f"- {e.timestamp.isoformat(timespec='seconds')}  {e.tool}  {_params_line(e)}{att}"
             )
-    s = summarize(ws, "all", backend=backend, compute=compute, poll_usage=backend is not None)
+    s = summarize(ws, "all", backend=backend, compute=compute, poll_usage=backend is not None,
+                  view=view)
     lines += ["", "## Jobs and compute", ""]
     if s.jobs:
         for j in s.jobs:
@@ -182,7 +181,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     from myrmidon.execution.jobs import existing_jobstore, spent_under_mandates
 
     ws = ctx.workspace
-    events = list(ws.ledger.events())
+    view = LedgerView.read(ws)
+    events = view.events
     signed = mandates.approvals(ws)
     digests = {a.digest for a in signed}
     since = min((a.timestamp for a in signed if a.timestamp), default=None)
@@ -192,7 +192,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     s["question"] = [mandate.question]
     store = existing_jobstore(ws)
     runs = [rec for rec in (store.list() if store else []) if rec.meta.get("mandate") in digests]
-    by_id = {ev.event_id: ev for ev in events}
+    by_id = view.by_id
     lin = lineage(ws)
     order = [stage.name for stage in mandate.method.stages]
 

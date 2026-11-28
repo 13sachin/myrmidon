@@ -7,6 +7,7 @@ from myrmidon.core.observation import JobState
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.execution.backend import JobSpec
 from myrmidon.execution.jobstore import JobRecord
+from myrmidon.orchestration.ledger_view import LedgerView
 
 
 def _job(state=JobState.RUNNING, **meta):
@@ -32,7 +33,7 @@ def _submission():
 def test_job_state_does_not_invent_collection(state, expected):
     from myrmidon.orchestration.position import run_positions
 
-    runs = run_positions([_submission()], [_job(state)])
+    runs = run_positions(LedgerView([_submission()]), [_job(state)])
     assert len(runs) == 1
     assert (runs[0].stage, runs[0].submission, runs[0].state) == (
         'equilibrate', 'ev-submit', expected)
@@ -47,7 +48,7 @@ def test_collection_outcome_is_separate_from_scheduler_state(ok, expected):
 
     collection = ProvenanceEvent(event_id='ev-collect', tool='collect', ok=ok,
                                  knowledge_refs=['collects:ev-submit', 'ENGINE_OUTCOME'])
-    run = run_positions([_submission(), collection], [_job(JobState.COMPLETED)])[0]
+    run = run_positions(LedgerView([_submission(), collection]), [_job(JobState.COMPLETED)])[0]
     assert run.state == expected
     assert run.source_event == 'ev-collect'
     assert run.findings == ('ENGINE_OUTCOME',)
@@ -61,7 +62,7 @@ def test_runs_remain_distinct_when_a_stage_is_submitted_again():
                                  knowledge_refs=['collects:ev-submit'])
     second = first.model_copy(update={'event_id': 'ev-second'})
     newer = _job().model_copy(update={'job_id': 'job-b', 'meta': {'event_id': 'ev-second'}})
-    runs = run_positions([first, collection, second], [_job(JobState.COMPLETED), newer])
+    runs = run_positions(LedgerView([first, collection, second]), [_job(JobState.COMPLETED), newer])
     assert [(r.submission, r.state) for r in runs] == [
         ('ev-submit', 'collected, unmeasured'), ('ev-second', 'running')]
 
@@ -71,7 +72,7 @@ def test_a_failed_preview_is_not_a_failed_run():
 
     refused = ProvenanceEvent(tool='preview', kind='gate_refused', ok=False,
                                knowledge_refs=['stage:equilibrate'])
-    assert run_positions([refused], []) == []
+    assert run_positions(LedgerView([refused]), []) == []
 
 
 def test_collection_keeps_run_identity_when_job_store_is_absent():
@@ -79,7 +80,7 @@ def test_collection_keeps_run_identity_when_job_store_is_absent():
 
     collection = ProvenanceEvent(event_id='ev-collect', tool='collect',
                                  knowledge_refs=['collects:ev-submit'])
-    run = run_positions([_submission(), collection], [])[0]
+    run = run_positions(LedgerView([_submission(), collection]), [])[0]
     assert run.submission == 'ev-submit'
     assert run.job_id is None
     assert run.state == 'collected, unmeasured'
@@ -105,7 +106,7 @@ def test_prepared_stage_requires_recorded_artifact_not_a_directory(ws_ctx):
 
     ws = ws_ctx.workspace
     ws.stage('equilibrate')
-    view = preparation_position(ws, 'equilibrate', list(ws.ledger.events()), [])
+    view = preparation_position(ws, 'equilibrate', LedgerView.read(ws), [])
     assert view.state == 'not started'
     assert view.source_event is None
     assert not view.files
@@ -116,7 +117,7 @@ def test_prepared_stage_carries_current_files_and_source_event(ws_ctx):
 
     ws = ws_ctx.workspace
     event = _prepared(ws)
-    view = preparation_position(ws, 'equilibrate', list(ws.ledger.events()), [])
+    view = preparation_position(ws, 'equilibrate', LedgerView.read(ws), [])
     assert view.state == 'prepared'
     assert view.source_event == event.event_id
     assert view.files == tuple(event.outputs)
@@ -134,7 +135,7 @@ def test_preparation_retains_history_but_exposes_changed_or_missing_bytes(ws_ctx
         (ws.root / path).unlink()
     else:
         (ws.root / path).write_text('different bytes\n')
-    view = preparation_position(ws, 'equilibrate', list(ws.ledger.events()), [])
+    view = preparation_position(ws, 'equilibrate', LedgerView.read(ws), [])
     assert view.state == 'prepared, stale'
     assert view.source_event == event.event_id
     assert view.files == tuple(event.outputs)
@@ -151,7 +152,7 @@ def test_a_tracked_submission_does_not_become_a_preparation(ws_ctx):
     submitted = _submission().model_copy(update={
         'outputs': [ArtifactRef.from_path(path, 'run_input', root=ws.root)]})
     ws.ledger.append(submitted)
-    view = preparation_position(ws, 'equilibrate', list(ws.ledger.events()), [_job()])
+    view = preparation_position(ws, 'equilibrate', LedgerView.read(ws), [_job()])
     assert view.state == 'not started'
     assert not view.files
 
@@ -163,7 +164,7 @@ def test_failed_preparation_does_not_replace_previous_success(ws_ctx):
     event = _prepared(ws)
     ws.ledger.append(ProvenanceEvent(tool='prepare', ok=False,
                                     knowledge_refs=['stage:equilibrate']))
-    view = preparation_position(ws, 'equilibrate', list(ws.ledger.events()), [])
+    view = preparation_position(ws, 'equilibrate', LedgerView.read(ws), [])
     assert view.state == 'prepared'
     assert view.source_event == event.event_id
 
@@ -248,7 +249,8 @@ def test_measured_run_still_exposes_unmet_deliverables_and_unassessed_sufficienc
     missing = Deliverable(name='energy', property='potential_energy', over='equilibrate')
     deliverables = [d, missing]
     measurements = run_measurements(events, deliverables, {'approved'}, None)
-    run = run_positions(events, [_job(JobState.COMPLETED)], measurements, deliverables)[0]
+    run = run_positions(LedgerView(events), [_job(JobState.COMPLETED)], measurements,
+                        deliverables)[0]
     assert run.state == 'measured, deliverables incomplete'
     assert run.measured == ('motion',)
     assert run.unmet == ('energy',)
@@ -261,7 +263,7 @@ def test_measured_does_not_claim_scientific_sufficiency():
 
     events, d = _measured_run()
     measurements = run_measurements(events, [d], {'approved'}, None)
-    run = run_positions(events, [_job(JobState.COMPLETED)], measurements, [d])[0]
+    run = run_positions(LedgerView(events), [_job(JobState.COMPLETED)], measurements, [d])[0]
     assert run.state == 'measured'
     assert run.measured == ('motion',)
     assert not run.unmet
@@ -549,7 +551,7 @@ def test_preparation_identity_is_compared_without_erasing_its_artifacts(
         event.result = StagePreparation(stage='equilibrate', mandate_digest=recorded)
         event.event_id = 'ev-bound-preparation'
         ws.ledger.append(event)
-    view = preparation_position(ws, 'equilibrate', list(ws.ledger.events()), [],
+    view = preparation_position(ws, 'equilibrate', LedgerView.read(ws), [],
                                 mandate_digest=current)
     assert view.state == state
     assert view.files == tuple(event.outputs)
@@ -817,5 +819,5 @@ def test_collected_run_history_preserves_the_engine_failure_message():
     error = ToolError(code='ENGINE_FAILED', message='iteration did not converge')
     collection = ProvenanceEvent(tool='collect', ok=False, error=error,
                                  knowledge_refs=['collects:ev-submit'])
-    run = run_positions([_submission(), collection], [_job(JobState.FAILED)])[0]
+    run = run_positions(LedgerView([_submission(), collection]), [_job(JobState.FAILED)])[0]
     assert run.error == error

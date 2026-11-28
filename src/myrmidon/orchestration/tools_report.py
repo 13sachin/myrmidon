@@ -8,6 +8,7 @@ from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, precheck, tool
 from myrmidon.core.validation import Precondition
+from myrmidon.orchestration.ledger_view import LedgerView
 
 # --- the journal: why, left where a wake and the report read it ----------------------
 
@@ -73,7 +74,7 @@ def study_report_gate(ctx: ToolContext, params: StudyReportParams):
     from myrmidon.orchestration.fit_report import find_rounds
 
     checked = ["mandate_exists"]
-    fitted = find_rounds(list(ctx.workspace.ledger.events()))
+    fitted = find_rounds(LedgerView.read(ctx.workspace))
     if read_mandate(ctx.workspace) is None and not fitted:
         return [Precondition(
             id="REPORT_NO_MANDATE",
@@ -149,7 +150,7 @@ def _fit_tables(ctx: ToolContext, params: StudyReportParams) -> dict:
     )
 
     ws = ctx.workspace
-    if not find_rounds(list(ws.ledger.events())):
+    if not find_rounds(LedgerView.read(ws)):
         return {"text": "", "said": "", "data": {}, "rounds": []}
     data = build_fit_report(ws, compute=ctx.config.compute, backend=ctx.backend)
     digest, bits = [], []
