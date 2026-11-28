@@ -215,9 +215,8 @@ def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
             f"without converging: largest force {ran.get('final_max_force_kj_mol_nm')} "
             f"kJ/mol/nm against the tolerance emtol = "
             f"{tolerance.group(1) if tolerance else 'unread'}",
-            suggestion="go on from what it left: stage_run with stage and through set "
-            "to the next stage; or minimise further: more steps for this stage "
-            "(mandate_write with revise=true)",
+            suggestion="stage_run through the next stage, or more steps for this one in a "
+            "revised mandate",
             details={"steps": ran.get("minimisation_steps"),
                      "final_max_force_kj_mol_nm": ran.get("final_max_force_kj_mol_nm"),
                      "emtol": float(tolerance.group(1)) if tolerance else None})]

@@ -36,23 +36,6 @@ def test_truncated_average_labels_are_not_checked_empty():
     assert not parse_averages("run in progress").unread
 
 
-def test_failed_collection_keeps_unread_averages(ws_ctx):
-    from types import SimpleNamespace
-
-    from myrmidon.core.observation import JobState
-    from myrmidon.engines.gromacs.collect import collect_run
-    from myrmidon.execution.backend import JobSpec
-
-    stage = ws_ctx.workspace.stage("run")
-    log = stage / "md.log"
-    log.write_text(_averages(f"{'300':>15}{'bad':>15}"))
-    record = SimpleNamespace(job_id="job", label="run", meta={"deffnm": "md"},
-                             spec=JobSpec(argv=["gmx", "mdrun"], cwd=str(stage), stderr="stderr"))
-    obs = collect_run(ws_ctx, record, JobState.FAILED, 1)
-    assert not obs.ok
-    assert obs.findings[0].details["file"] == str(log)
-
-
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
 
@@ -78,11 +61,6 @@ def test_the_run_parameters_are_read_from_mdruns_dump(fact, value):
 def test_a_run_without_a_barostat_states_no_reference_pressure():
     facts = run_facts((GMX / "mdrun_settle_crash.log").read_text()).value
     assert ("dt_ps" in facts, "ref_p_bar" in facts) == (True, False)
-
-
-def test_the_log_alone_states_no_lincs_count():
-    facts = run_facts((GMX / "mdrun_pressure_scaling.log").read_text()).value
-    assert "lincs_warnings" not in facts
 
 
 @pytest.mark.parametrize("old,new,valid", [

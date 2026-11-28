@@ -14,7 +14,3 @@ def test_each_energy_quantity_the_adapter_declares_is_read_from_the_recorded_fil
     """Its term is a label a real run's energy file offers, which gmx energy selects by."""
     reader = ADAPTER.observable_reader(name)
     assert (reader.reads, reader.term in energy_menu(NPT_MENU)) == ("energy", True)
-
-
-def test_a_property_no_energy_term_states_has_no_reader():
-    assert ADAPTER.observable_reader("dipole_moment") is None

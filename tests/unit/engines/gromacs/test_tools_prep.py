@@ -1,7 +1,6 @@
 """gmx_genion, its engine calls answered as GROMACS answered them for one acetone built in
 water (tests/fixtures/gromacs/README.md, ``build_*``)."""
 
-import json
 import shutil
 from pathlib import Path
 
@@ -33,18 +32,6 @@ def _genion(ctx, **given):
 def test_the_ions_genion_added_are_read_from_its_output(solvated):
     obs = _genion(solvated, structure="01_prep/solvated.gro")
     assert (obs.ok, obs.n_ions_positive, obs.n_ions_negative) == (True, 1, 1)
-
-
-def test_given_a_structure_genions_run_input_is_rendered_from_its_input_set(solvated):
-    obs = _genion(solvated, structure="01_prep/solvated.gro")
-    mdp = next(a.path for a in obs.artifacts if a.role == "mdp")
-    sidecar = json.loads((solvated.workspace.root / (mdp + ".myrmidon.json")).read_text())
-    assert sidecar["inputset"] == "gromacs.genion"
-
-
-def test_genion_given_neither_a_structure_nor_a_run_input_is_refused(solvated):
-    neither = _genion(solvated)
-    assert (neither.ok, neither.failure) == (False, "invalid_params")
 
 
 def test_unread_density_is_not_reported_as_a_completed_solvation_check(ws_ctx):

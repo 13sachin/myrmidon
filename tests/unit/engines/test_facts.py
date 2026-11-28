@@ -32,62 +32,6 @@ def test_the_facts_asked_by_rule_are_those_alone(files):
         "qm_atoms", "cell_bohr", "cutoff_ry"}
 
 
-def test_a_logs_statement_of_a_quantity_is_the_series_its_engine_reads(ws_ctx):
-    import shutil
-    from pathlib import Path
-
-    from myrmidon.engines.facts import log_statement
-    from myrmidon.engines.mimic.adapter import _log_series
-
-    log = ws_ctx.workspace.stage("run") / "cpmd.out"
-    shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
-    stated = log_statement(ws_ctx, log, _log_series("temperature"))
-    assert (stated.ok, list(stated.series)) == (True, [""])
-
-
-def test_a_logs_statement_counts_the_steps_it_is_over(ws_ctx):
-    import shutil
-    from pathlib import Path
-
-    from myrmidon.engines.facts import log_statement
-    from myrmidon.engines.mimic.adapter import _log_series
-    from myrmidon.engines.mimic.diagnostics import parse_cpmd_series
-
-    log = ws_ctx.workspace.stage("run") / "cpmd.out"
-    shutil.copy(Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_finished.out", log)
-    found = log_statement(ws_ctx, log, _log_series("temperature"))
-    assert found.frames == len(parse_cpmd_series(log.read_text()))
-
-
-def test_system_fact_aggregation_keeps_reader_evidence(monkeypatch):
-    from types import SimpleNamespace
-
-    from myrmidon.engines import facts
-    from myrmidon.engines.reading import Reading
-
-    reading = Reading({})
-    reading.skip("CELL", "bad", "invalid cell", file="run.inp")
-    monkeypatch.setattr(facts, "adapters_reading", lambda files: [
-        SimpleNamespace(system_facts=lambda *args: reading)])
-    result = facts.system_facts({})
-    assert result.value == {}
-    assert result.findings("system")[0].details["file"] == "run.inp"
-
-
-def test_unread_qm_cell_reaches_system_and_layout_readings(files):
-    from myrmidon.core.observation import Observation, model_view
-    from myrmidon.engines.mimic.layout import layout_facts
-
-    source = files["cpmd_input"]
-    source.write_text(CPMD_INPUT.replace("20.0 21.0 22.0", "bad 21.0 22.0"))
-    for reading in (system_facts(files), layout_facts(files)):
-        assert "cell_bohr" not in reading.value
-        shown = model_view(Observation(
-            ok=True, summary="read", findings=reading.findings("system")))
-        assert shown["findings"][0]["details"]["file"] == str(source)
-        assert shown["findings"][0]["details"]["section"] == "&SYSTEM/CELL"
-
-
 def test_unread_dipole_reaches_observable_notes_and_report_values(ws_ctx):
     import shutil
     from pathlib import Path

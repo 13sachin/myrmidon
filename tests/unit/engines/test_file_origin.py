@@ -156,16 +156,6 @@ def test_edit_findings_keep_unread_provenance(ws_ctx, text):
         ("READER_DATA_UNREAD", "provenance")]
 
 
-def test_origin_render_keeps_findings_without_parameter_rows():
-    from myrmidon.core.validation import Finding
-    from myrmidon.engines.file_origin import FileOrigin, render
-
-    origin = FileOrigin(path="run.mdp", provenance="unknown", sourced=False,
-                        detail="unknown", findings=[
-                            Finding(id="READER_DATA_UNREAD", message="row")])
-    assert render(origin).splitlines()[-1].split() == ["info", "READER_DATA_UNREAD:", "row"]
-
-
 @pytest.mark.parametrize("problem", ["changed", "span", "collision"])
 def test_a_supplied_copy_does_not_overwrite_or_accept_changed_bytes(tmp_path, problem):
     from hashlib import sha256

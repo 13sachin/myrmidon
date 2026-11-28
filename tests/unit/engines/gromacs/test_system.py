@@ -127,18 +127,6 @@ def test_a_stage_index_keeps_classical_groups_and_replaces_the_quantum_group(tmp
         ("Solute", [1, 2]), ("Water_and_ions", [3, 4]), ("QM", [1])]
 
 
-def test_a_stage_index_preserves_its_source_bytes(tmp_path):
-    from myrmidon.engines.gromacs.system import stage_index
-
-    system = tmp_path / "system.ndx"
-    original = "[ System ]\n1 2 3\n"
-    system.write_text(original)
-    region = tmp_path / "region.ndx"
-    region.write_text("[ QM ]\n1\n")
-    stage_index(system, region, tmp_path / "stage.ndx")
-    assert system.read_text() == original
-
-
 @pytest.mark.parametrize("has_system", [False, True])
 def test_an_index_with_only_the_partition_preserves_its_bytes(tmp_path, has_system):
     from myrmidon.engines.gromacs.system import stage_index

@@ -258,7 +258,7 @@ def build_inputs(ws_ctx, engine):
     ('genion', {}, 'GMX_GENION_FAILED'),
     ('make_ndx', {}, 'GMX_MAKE_NDX_FAILED'),
 ])
-def test_every_engine_step_failure_carries_a_hint(ws_ctx, engine, build_inputs,
+def test_every_engine_step_failure_is_its_own_code(ws_ctx, engine, build_inputs,
                                                  command, overrides, code):
     from myrmidon.engines.gromacs.build import build_system
     from myrmidon.engines.structure.tools_system import BuildParams
@@ -266,7 +266,6 @@ def test_every_engine_step_failure_carries_a_hint(ws_ctx, engine, build_inputs,
     engine.answer('gromacs', command, returncode=1, stderr='Fatal error:\ninput rejected\n')
     result = build_system(ws_ctx, BuildParams(**{**build_inputs, **overrides}))
     assert not result.ok and result.error.code == code
-    assert result.error.hint
 
 
 def _build_with_terminus(ws_ctx, engine, start):

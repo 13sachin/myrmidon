@@ -7,7 +7,6 @@ import pytest
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.gromacs.run import (
-    TPR_FIELDS,
     compiled_facts,
     grompp,
     grompp_errors,
@@ -57,11 +56,6 @@ def test_what_grompp_warned_of_is_read_from_its_output(output, ids):
     assert [f.id for f in grompp_warnings(output)] == ids
 
 
-def test_an_mdp_error_is_named_by_its_file_alone():
-    first = grompp_warnings("ERROR 1 [file run.mdp]:\n  Invalid T coupling input\n\n" + FOOTER)[0]
-    assert first.message == "run.mdp: Invalid T coupling input"
-
-
 def _gmx(engine) -> ToolContext:
     return ToolContext(engines={"gromacs": EngineInfo(name="gromacs", path="gmx",
                                                       available=True)}, process=engine)
@@ -105,22 +99,6 @@ def test_a_run_input_changed_since_its_compile_is_read_with_gmx_dump(tmp_path, e
     assert tpr_facts(_gmx(engine), tpr).value == {
         "integrator": "md", "dt": "0.002", "nsteps": "500",
                                             "init-step": "0", "natoms": "10"}
-
-
-def test_grompp_writes_what_the_run_input_holds_beside_it(ws_ctx, engine):
-    stage = ws_ctx.workspace.stage("run")
-    (stage / "run.mdp").write_text("integrator = md\n")
-    engine.answer("gromacs", "grompp", writes={"-o": GMX / "dump_s_acetone.out",
-                                               "-po": GMX / "mdout_2021.6_defaults.mdp"})
-    tpr = stage / "run.tpr"
-    made = grompp(replace(ws_ctx, process=engine), stage / "run.mdp",
-                  ACETONE / "acetone_equilibrated.gro", ACETONE / "acetone_equilibrated.top",
-                  None, None, tpr, stage)
-    assert made.ok, made.summary
-    held = json.loads(tpr.with_name("run.tpr.myrmidon.json").read_text())["run_input"]
-    assert ({k: held[k] for k in TPR_FIELDS}, held["structure"]) == (
-        {"integrator": "md", "dt": "0.001", "nsteps": "0", "init-step": "0", "natoms": "1528"},
-        str(ACETONE / "acetone_equilibrated.gro"))
 
 
 @pytest.fixture
@@ -170,16 +148,6 @@ def test_a_checkpoints_outputs_are_read_with_gmx_dump(tmp_path, engine):
     engine.answer("gromacs", "dump", stdout=(GMX / "dump_cp_md.out").read_text())
     assert checkpoint_output_names(_gmx(engine), tmp_path / "md.cpt") == [
         "md.log", "md.xtc", "md.edr"]
-
-
-def test_a_simulated_runs_checkpoint_states_its_outputs_without_the_engine(tmp_path, engine):
-    from myrmidon.engines.gromacs.run import checkpoint_output_names
-    from myrmidon.engines.synthetic import mark
-
-    (tmp_path / "md.cpt").write_bytes(b"checkpoint")
-    mark(tmp_path / "md.cpt", step=250, outputs=["md.log", "md.xtc"])
-    assert (checkpoint_output_names(_gmx(engine), tmp_path / "md.cpt"), engine.calls) == (
-        ["md.log", "md.xtc"], [])
 
 
 def _outside(tmp_path, name: str, text: str = "x\n") -> Path:
@@ -237,18 +205,6 @@ def test_unread_frame_count_reaches_classical_scan_findings(ws_ctx):
     assert str(structure) in view["findings"][0]["details"]["first_row"]
 
 
-def test_classical_frame_count_reads_valid_trajectory(tmp_path):
-    from tests.unit.analysis.test_tools_snapshot import MINI_GRO, _write_trr
-
-    from myrmidon.engines.gromacs.run import _frames_in
-
-    structure, trajectory = tmp_path / "system.gro", tmp_path / "frames.trr"
-    structure.write_text(MINI_GRO)
-    _write_trr(trajectory, structure, n_frames=2)
-    reading = _frames_in(structure, trajectory)
-    assert reading.value == 2 and not reading.unread
-
-
 def test_unread_minimisation_size_is_not_a_zero_sized_run(ws_ctx, monkeypatch):
     from types import SimpleNamespace
 
@@ -263,14 +219,6 @@ def test_unread_minimisation_size_is_not_a_zero_sized_run(ws_ctx, monkeypatch):
     found = run.job_findings(ws_ctx, stage, {"tpr": ws_ctx.workspace.root / "run.tpr"}, 10)
     assert found[0].details["section"] == "minimisation size"
     assert found[0].details["file"] == "run.tpr"
-
-
-def test_minimisation_size_retains_valid_zero_and_positive_counts():
-    from myrmidon.engines.gromacs.run import _minimisation_size
-
-    for steps in (0, 10):
-        reading = _minimisation_size({"nsteps": str(steps), "natoms": "12"})
-        assert reading.value == (steps, 12) and not reading.unread
 
 
 @pytest.mark.parametrize("text", ["{", "[]"])

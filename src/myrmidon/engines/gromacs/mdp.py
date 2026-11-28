@@ -191,9 +191,7 @@ def mdp_findings(params: dict[str, str]) -> list[Finding]:
         if not params.get("qmmm_grps", "").strip():
             out.append(MIMIC_NO_QMMM_GRPS.finding(
                 "integrator = mimic with no QMMM-grps",
-                means="the MM side does not know which atoms are quantum",
-                suggestion="QMMM-grps = the QM atoms' index group (qm_region writes it), and "
-                "that index among the system files"))
+                suggestion="QMMM-grps = the QM index group qm_region writes"))
         if params.get("tcoupl", "").strip() and not _says(params, "tcoupl", "no"):
             out.append(MIMIC_THERMOSTAT.finding(
                 f"tcoupl = {params['tcoupl']} in a MiMiC run",
@@ -211,26 +209,22 @@ def mdp_findings(params: dict[str, str]) -> list[Finding]:
         if params.get("constraints", "").strip() and not _says(params, "constraints", "none"):
             out.append(MIMIC_CONSTRAINTS.finding(
                 f"constraints = {params['constraints']} in a MiMiC run",
-                means="constraints on the QM atoms fight the QM forces; the quantum solute has "
-                "to be flexible", suggestion="constraints = none"))
+                suggestion="constraints = none"))
     if not params.get("nsteps", "").strip() and not _says(params, "integrator", *_MINIMISERS):
         out.append(NSTEPS_UNSET.finding(
             "nsteps is not set", means="GROMACS defaults nsteps to 0: the run integrates "
             "nothing, and ends as one that finished", assumption="nsteps = 0",
-            suggestion="state the stage's steps or duration_ps in the mandate, and "
-            "stage_prepare it again"))
+            suggestion="the stage's steps or duration_ps in the mandate"))
     if _says(params, "gen_vel", *yes):
         if not params.get("gen_seed", "").strip() or _says(params, "gen_seed", "-1"):
             out.append(RANDOM_SEED.finding(
                 f"gen_vel = yes with gen_seed = {params.get('gen_seed') or 'unset'}",
-                means="grompp draws a fresh seed: the starting velocities are not on record, "
-                "and a second grompp of the same inputs starts elsewhere",
-                assumption="gen_seed = -1 (random)", suggestion="gen_seed = an integer"))
+                assumption="gen_seed = -1 (random): the starting velocities are not on record",
+                suggestion="gen_seed = an integer"))
         if _says(params, "continuation", *yes):
             out.append(GEN_VEL_ON_CONTINUATION.finding(
                 "gen_vel = yes with continuation = yes",
-                means="new velocities on a continuation discard the state the run continues "
-                "from", suggestion="gen_vel = no on a continuation"))
+                suggestion="gen_vel = no on a continuation"))
     return out
 
 

@@ -447,8 +447,7 @@ class Pdb2gmxAnswers:
             differences.append((f"requested all {self.merge_all_count} chain merges; "
                                 f"engine offered {len(self.merged)}", {"kind": "chain merge",
                                 "requested": self.merge_all_count, "offered": len(self.merged)}))
-        findings = [Finding(id="BUILD_CHOICE_NOT_APPLIED", message=text, details=details,
-                            suggestion="inspect the engine output and adjust the requested choices")
+        findings = [Finding(id="BUILD_CHOICE_NOT_APPLIED", message=text, details=details)
                     for text, details in differences]
         findings += self.link_evidence.findings("pdb2gmx products")
         for pair, wanted, actual in zip(self.link_pairs, self.link_answers,
@@ -460,9 +459,7 @@ class Pdb2gmxAnswers:
                 id="BUILD_CHOICE_UNVERIFIED" if actual is None else "BUILD_CHOICE_NOT_APPLIED",
                 message=f"disulfide {' / '.join(labels)}: requested {wanted}; verified {actual}",
                 details={"kind": "disulfide", "endpoints": labels,
-                         "requested": wanted, "actual": actual},
-                suggestion="inspect the immediate preparation topology and "
-                           "coordinate correspondence"))
+                         "requested": wanted, "actual": actual}))
         return findings
 
 

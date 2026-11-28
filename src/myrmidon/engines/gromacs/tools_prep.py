@@ -75,10 +75,9 @@ def gmx_pdb2gmx(ctx: ToolContext, params: Pdb2gmxParams) -> Observation:
             advisory.append(Finding(
                 id="STRUCTURE_HAS_NO_ATOMS",
                 message=f"GROMACS read no atoms from {params.structure}: the file has no "
-                "parsable ATOM/HETATM records — it is empty or not a structure (a saved "
-                "error page, a truncated download). No force field, water model or -ignh "
-                "changes that.",
-                suggestion="report the input as corrupt; do not retry with other flags",
+                "parsable ATOM/HETATM records: no force field, water model or -ignh changes "
+                "that",
+                suggestion="report the input as corrupt",
             ))
         data = dict(command=command, log_tail=tail(proc.stderr))
         if advisory:
@@ -209,12 +208,9 @@ def solvate_gate(ctx: ToolContext, params: SolvateParams):
         warnings.append(Finding(
             id="SOLVATE_ALREADY_SOLVATED",
             message=f"{params.structure} already holds {count} {residue} molecules, "
-            f"{density:.1f} per nm³ of its box: "
-            "solvating it again wraps a second shell around a solvated box and the "
-            "system is not the one you meant. The entry to a solvation is the "
-            "bare solute; an equilibrated box is some earlier stage's output.",
-            suggestion="start from the solute structure, or skip this step if the box "
-            "is already the system you want",
+            f"{density:.1f} per nm³ of its box: solvating it again wraps a second shell "
+            "around it",
+            suggestion="the bare solute structure",
         ))
     return warnings, checked
 
@@ -352,10 +348,9 @@ def gmx_genion(ctx: ToolContext, params: GenionParams) -> Observation:
             advisory.append(Finding(
                 id="GENION_TOPOLOGY_ALREADY_EDITED",
                 message=f"genion failed after rewriting {topology.name} "
-                f"({len(backups)} GROMACS backup(s): {backups[-1].name}). Retrying against "
-                "it would add ions on top of the ones already counted.",
-                suggestion=f"retry from the original topology ({params.topology}) or the "
-                f"backup {backups[-1].name}, not from the edited copy",
+                f"({len(backups)} GROMACS backup(s): {backups[-1].name}): a retry on it adds "
+                "ions on top of those already counted",
+                suggestion=f"the original topology ({params.topology}) or {backups[-1].name}",
             ))
         why = gmx_error(proc)
         return failed("GMX_GENION_FAILED", why,

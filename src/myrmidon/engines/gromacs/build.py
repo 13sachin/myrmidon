@@ -48,21 +48,6 @@ from myrmidon.text import tail
 _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
 _SOLVENT = re.compile(r"Number of solvent molecules:\s*(\d+)")
 
-_FAILURE_HINTS = {
-    "GMX_PDB2GMX_FAILED": "Check the named residue against forcefield; if the error names "
-    "only input hydrogens, system_build accepts ignore_hydrogens=true to regenerate them.",
-    "GMX_EDITCONF_FAILED": "Check the coordinates and the requested box_type and distance_nm "
-    "before retrying system_build.",
-    "GMX_SOLVATE_FAILED": "Check water and the box coordinates; an already solvated system "
-    "can be given to system_build with solvate=false.",
-    "GROMPP_FAILED": "Correct the topology include or coordinate mismatch named by grompp "
-    "before retrying system_build with the completed structure and topology.",
-    "GMX_GENION_FAILED": "Check positive_ion and negative_ion against the force field's "
-    "ions.itp, and concentration_mol_l against the available solvent before retrying system_build.",
-    "GMX_MAKE_NDX_FAILED": "Check that the completed structure is readable; retry system_build "
-    "with that structure and topology, leaving completed box, solvent and ion steps disabled.",
-}
-
 
 def ion_charges(itp: Path) -> Reading[dict[str, int]]:
     """Complete ion charges, with unread atoms preventing partial charge totals."""
@@ -262,7 +247,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
             **facts)
         if found:
             return refused([*found, *findings], **data)
-        return failed(code, why, hint=_FAILURE_HINTS.get(code, ""), findings=findings, **data)
+        return failed(code, why, findings=findings, **data)
 
     # (a) the topology: pdb2gmx on the structure, the one given, or the force field's alone
     structure = resolve_in_ws(ctx, p.structure) if p.structure else None
@@ -300,7 +285,6 @@ def build_system(ctx: ToolContext, p) -> Observation:
             # No data lost: the unanswered prompt and its requested choice become the refusal.
             return stop("pdb2gmx", str(exc), found=[Precondition(
                 id="BUILD_CHOICE_UNANSWERED", message=str(exc),
-                suggestion="supply the named choice using the engine's listed options",
                 needs=["termini", "disulfides", "merge_chains"])])
         if proc.returncode != 0 or not gro.exists():
             return stop("pdb2gmx", gmx_error(proc), proc, code="GMX_PDB2GMX_FAILED")
@@ -432,10 +416,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
                         found=[Precondition(id="SOLVATE_WATER_UNDEFINED",
                             message="The supplied topology has no SOL molecule definition or "
                                     "parent force field from which to include the water model.",
-                            suggestion="For standalone components, pass their structure and itp "
-                                       "in ligands with forcefield and water, leaving structure "
-                                       "and topology unset; for an existing system, supply its "
-                                       "complete topology including the water model.",
+                            suggestion="the components in ligands with forcefield and water, "
+                                       "or the system's complete topology with its water model",
                             needs=["topology", "ligands", "forcefield", "water"])])
         if "SOL" not in solvent_read.value and forcefield:
             top_s.write_text(with_water_model(top_s.read_text(), forcefield, p.water))
@@ -478,8 +460,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 message="no ions are named, and "
                 + (f"{forcefield}.ff/ions.itp" if forcefield else "no force field")
                 + " names no sodium and chloride molecules here",
-                suggestion="name positive_ion and negative_ion as the force field's ions.itp "
-                "names its molecules", needs=["positive_ion", "negative_ion"])])
+                suggestion="positive_ion and negative_ion as the force field's ions.itp names "
+                "them", needs=["positive_ion", "negative_ion"])])
         facts.update(positive_ion=pos, negative_ion=neg, ions_from=", ".join(dict.fromkeys(
             "given" if given else f"{forcefield}.ff/ions.itp"
             for given in (p.positive_ion, p.negative_ion))))

@@ -64,10 +64,9 @@ def grompp_warnings(stderr: str) -> list[Finding]:
                 Finding(
                     id="GROMPP_NET_CHARGE",
                     message=f"system net charge {charge.group(1)} e with Ewald electrostatics: "
-                    "GROMACS would add a uniform background charge and the dynamics would be "
-                    "of the wrong system. Neutralise it with system_build given this "
-                    "structure and topology (solvate false when it holds its water), then "
-                    "grompp the neutral system it returns. " + text,
+                    "GROMACS adds a uniform background charge. " + text,
+                    suggestion="system_build on this structure and topology (solvate false "
+                    "when it holds its water)",
                 )
             )
         else:
@@ -91,9 +90,7 @@ def throughput_warning(length_ns: float, walltime_min: int, ctx: ToolContext) ->
             message=f"the run is {length_ns:g} ns; {walltime_min} min of walltime would need "
             f"{required:.0f} ns/day, above this machine's plausible ceiling of {cap:g} ns/day "
             f"(compute.plausible_ns_per_day) — mdrun will stop at the time limit after roughly "
-            f"{reach:g} ns, not the run that was asked for. Book enough walltime (and the "
-            "core-hours that implies), split into checkpointed segments, or report that the "
-            "run does not fit the allowance.",
+            f"{reach:g} ns, not the run that was asked for",
         )
     return Finding(
         id="RUN_LENGTH",
@@ -118,10 +115,8 @@ def minimisation_warning(
             f"machine's plausible {rate:g} atom-steps/s "
             f"(compute.plausible_em_atom_steps_per_s) a {walltime_min} min booking "
             f"reaches about {reach} steps, so the job is killed at the time limit "
-            "unless it converges first. Book more walltime, or check that the system is "
-            "the size you meant — an unexpectedly large box is the usual cause.",
-            suggestion="raise walltime_min, or check the atom count against the system "
-            "you intended",
+            "unless it converges first",
+            suggestion="raise walltime_min",
         )
     return Finding(
         id="EM_LENGTH",
@@ -226,8 +221,7 @@ def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path],
         found.append(Finding(
             id="GROMPP_MAXWARN",
             message=f"max_warn={max_warn} suppresses grompp's own warnings (net charge under PME, "
-            "mismatched constraints, ...). Each suppressed warning is a physics decision: fix "
-            "the cause rather than carry it into the run input that runs dynamics."))
+            "mismatched constraints, ...)"))
     stopping = [f for f in found if f.severity == "block"]
     if stopping:
         return Observation(
@@ -265,8 +259,7 @@ def _held_to_manifest(ctx: ToolContext, out: Observation, tpr: Path, pp: Path,
         out.ok = False
         out.summary = f"{tpr.name} is not the stage asked: " + "; ".join(refused)
         out.error = ToolError(code=code, message=refused[0], hint=(
-            "the stage's restraints are met by the switches the manifest verified, or by rows "
-            "generated for them: prepare the stage again without a define of your own"
+            "stage_prepare the stage again, without a define of your own"
             if code == "RESTRAINT_COVERAGE" else "compile it on the system's own topology, "
             "or one that lays its atoms out the same"))
         out.findings.append(Finding(id=code, message="; ".join(refused)))
@@ -572,8 +565,7 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             id="STAGE_NO_FRAMES",
             message=f"stage {stage.name} works over frames, and no collected run it starts from "
             "wrote a trajectory",
-            suggestion="run the stage it starts from first, or name the frames: inputs "
-            "{trajectory: <path>}")]
+            suggestion="inputs {trajectory: <path>}, or run the stage it starts from first")]
     if stage.kind == "minimize" and frame_batch(stage):
         if "structure" in inputs:
             reading = _frames_in(inputs["structure"], inputs["trajectory"])
@@ -585,17 +577,15 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
                 findings.append(Precondition(
                     id="STAGE_FRAMES_OUT_OF_RANGE",
                     message=f"frame index out of range {past}: the trajectory has {total} frames",
-                    suggestion="the frames are the stage's scan, as the mandate states it: give "
-                    "the trajectory that holds them, or revise the scan (mandate_write with "
-                    "revise=true and the reason)", needs=["inputs"]))
+                    suggestion="the trajectory that holds the scan's frames, or a revised scan",
+                    needs=["inputs"]))
         return findings
     tpr = inputs.get("tpr")
     if tpr is None:
         return [Precondition(
             id="STAGE_NOT_PREPARED",
             message=f"stage {stage.name} has no compiled run input",
-            suggestion=f"stage_prepare stage={stage.name}: its structure and topology must be "
-            "there for it to compile")]
+            suggestion=f"stage_prepare stage={stage.name}")]
     facts = tpr_facts(ctx, tpr)
     fields = facts.value
     findings.extend(facts.findings(ctx.workspace.relpath(tpr)))
@@ -605,8 +595,7 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
                 id="RERUN_TPR_COUPLED",
                 message=f"{tpr.name} is a coupled run input: a classical rerun evaluates the MM "
                 "side alone and drops the QM region's electrostatics",
-                suggestion="build the rerun's run input from a classical stage (a single_point "
-                "stage with regime mm, for a force comparison)"))
+                suggestion="a classical stage's run input (single_point, regime mm)"))
         return findings
     if "checkpoint" in inputs:
         names = checkpoint_output_names(ctx, inputs["checkpoint"])

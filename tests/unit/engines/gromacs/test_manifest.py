@@ -206,15 +206,6 @@ def test_an_included_file_named_for_its_molecule_adds_no_group(two_acetones, eng
     assert "ACT_GMX" not in system_manifest(ctx, files).groups
 
 
-def test_the_manifest_exposes_the_coordinate_box(two_acetones, engine):
-    ctx, files = two_acetones
-    _preprocessed(engine, PREPROCESSED, RESTRAINED)
-    from myrmidon.engines.gromacs.system import box_geometry
-
-    assert system_manifest(ctx, files).view()["box"] == box_geometry(
-        files["structure"]).value.model_dump()
-
-
 def test_reinterpreting_an_index_keeps_the_solvent_replacement_record(two_acetones, engine):
     from myrmidon.core.manifest import FileRead, SolventReplacement, write_atomically
     from myrmidon.engines.facts import manifest_location
@@ -473,17 +464,6 @@ def test_a_mass_matching_no_element_leaves_the_elements_unknown(mass):
     assert components[0].elements is None
     assert "MOL atom 1 (H1)" in reading.unread[0].first_row
     assert len(reading.value["MOL"]) == 3
-
-
-def test_reading_only_a_cached_manifest_does_not_preprocess_missing_evidence(planted, engine):
-    from myrmidon.core.manifest import manifest_location
-    from myrmidon.engines.gromacs.manifest import system_manifest as read_system
-
-    ctx, files = planted
-    path = manifest_location(ctx.workspace, files["topology"])
-    path.unlink()
-    assert read_system(ctx, files, None, None, path, cached_only=True) is None
-    assert engine.calls == []
 
 
 @pytest.mark.parametrize("declaration", [

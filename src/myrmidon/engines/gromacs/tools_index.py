@@ -140,9 +140,8 @@ def gmx_make_ndx(ctx: ToolContext, params: MakeNdxParams) -> Observation:
             [Precondition(
                 id="NDX_COMMAND_REJECTED",
                 message="; ".join(f"{c!r}: {m}" for c, m in rejected),
-                suggestion="a group number counts every group before it, including any a "
-                "failed command left behind; build the index again from the commands that "
-                "were meant, reading the numbers from `groups`",
+                suggestion="the index again from the commands meant, with group numbers read "
+                "from `groups` (a failed command's group still counts)",
             ), *resolution],
             summary=f"make_ndx skipped {len(rejected)} of {len(params.commands)} command(s); "
             "the index it wrote is not the one asked for",
@@ -277,8 +276,7 @@ def gmx_genrestr(ctx: ToolContext, params: GenrestrParams) -> Observation:
                 message=f"the atoms are {name}'s, whose first atom is atom {first} of "
                 f"{params.structure}; inside [ moleculetype ] {name} they are numbered from "
                 f"1, so these numbers are off by {first - 1}",
-                suggestion=f"run genrestr on {name}'s own coordinates, numbered from 1 (the "
-                "structure it had before it was combined into the system)",
+                suggestion=f"genrestr on {name}'s own coordinates, numbered from 1",
             )],
             summary=f"the restraints are numbered from the structure, not from {name}",
             molecule=name,

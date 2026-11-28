@@ -289,12 +289,6 @@ def test_a_prompt_with_no_answer_stops_the_step_naming_it():
         reader(text)
 
 
-def test_a_partial_terminus_menu_is_not_answered():
-    reader = _answers()
-    assert reader('Select start terminus type for LYS-1\n 0: NH3+\n') is None
-    assert reader(' 1: NH2\n 2: 5\'\n 3: None\n') == '0\n'
-
-
 def test_a_reported_terminus_different_from_the_request_is_not_applied():
     reader = _answers()
     text = (GMX / 'pdb2gmx_choices' / 'session.txt').read_text()

@@ -300,10 +300,8 @@ def molecule_pieces(text: str, templates: dict[str, list[TemplateAtom]]) -> list
                 f"{mol}: its {len(atoms)} atoms are {len(pieces)} pieces of "
                 f"{', '.join(str(len(p)) for p in pieces)} atoms; apart from the largest: "
                 + "; ".join(", ".join(a) for a in apart),
-                means="the pieces move as separate molecules: a molecule's bonds were lost, "
-                "or one moleculetype holds parts that are not bonded",
-                suggestion="build the molecule's topology again from its bonded structure; "
-                "parts that are not bonded go in moleculetypes of their own")
+                means="the pieces move as separate molecules",
+                suggestion="the molecule's topology again, from its bonded structure")
             finding.details = {"molecule": mol, "pieces": [len(p) for p in pieces],
                                "apart": apart}
             found.append(finding)
