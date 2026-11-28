@@ -366,7 +366,8 @@ class EngineAdapter:
     #: (ctx, spec, stage, the inputs prepared for it, a run asked to continue?) -> what else
     #: its run reads, by kind, from the run it starts from and the system
     stage_inputs: Callable[..., tuple[dict, list[Finding]]] | None = None
-    #: (ctx, stage, inputs by kind, walltime) -> what stops or is worth saying of the run
+    #: (ctx, stage, inputs by kind, walltime, extend_ps, continuing, rules=the researcher's
+    #: locks) -> what stops or is worth saying of the run
     job_findings: Callable[..., list] | None = None
     #: (ctx, stage, inputs, layout, cores, extend_ps, continuing, frames) -> (minutes, why)
     #: its run is booked for
@@ -431,7 +432,8 @@ class EngineAdapter:
     #: (topology, include search paths, the plan, the stage directory, name) -> ([a topology
     #: derived to include the plan's generated rows, the files of those rows], why none)
     write_restraints: Callable[..., tuple] | None = None
-    #: (ctx, spec, stage, the structure it starts from) -> what stops the stage's render
+    #: (ctx, spec, stage, the structure it starts from, the researcher's locks) -> what stops
+    #: the stage's render
     prepare_findings: Callable[..., list] | None = None
     #: how this engine sets a caller's keys in a supplied deck by recorded splices
     splicer: DeckSplicer | None = None

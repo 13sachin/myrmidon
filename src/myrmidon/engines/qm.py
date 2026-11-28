@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, TypedDict
 
@@ -66,6 +67,8 @@ class PartitionPreparation:
     topology: str | None
     selection: QMSelection
     previous: dict[str, QMSelection] = field(default_factory=dict)
+    #: the researcher's locks the partition is held to
+    rules: tuple = ()
 
 
 class PartitionParameters(TypedDict, total=False):
@@ -152,8 +155,8 @@ class QMMethod(Protocol):
     """A QM engine's account of a protocol's QM part: its potentials' evidence, and the
     pricer of its stages (with no study, the engine's reference alone)."""
 
-    def evidence(self, ctx: ToolContext, spec: SimulationSpec,
-                 manifest: Manifest | None) -> QMEvidence: ...
+    def evidence(self, ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None,
+                 rules: Sequence = ()) -> QMEvidence: ...
 
     def pricer(self, ctx: ToolContext | None, spec: SimulationSpec,
                manifest: Manifest | None) -> QMStepPricer: ...

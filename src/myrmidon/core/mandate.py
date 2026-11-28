@@ -294,15 +294,17 @@ def why_not_holding(ws) -> str:
 
 def prepared_under(ws) -> str:
     """What a stage's preparation is made under, as it records it: the mandate's digest
-    computed now, and the protocol's bytes where the study holds a protocol file of its own,
-    so a stage prepared before either changed is prepared again; "" without a mandate."""
+    computed now, and what the protocol simulates where the study holds a protocol file of
+    its own (``SimulationSpec.simulation_digest``), so a stage prepared before either changed
+    is prepared again, and one prepared before an observable was added stands; "" without a
+    mandate."""
     mandate = read_mandate(ws)
     if mandate is None:
         return ""
     digest = compute_digest(ws, mandate)
-    protocol = file_hash(ws, PROTOCOL_FILE)
-    return (hashlib.sha256(f"{digest}\0{protocol}".encode()).hexdigest() if protocol
-            else digest)
+    spec = read_protocol(ws) if (ws.root / PROTOCOL_FILE).is_file() else None
+    return (hashlib.sha256(f"{digest}\0{spec.simulation_digest()}".encode()).hexdigest()
+            if spec is not None else digest)
 
 
 def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: str = "",

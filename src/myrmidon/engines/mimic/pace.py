@@ -4,6 +4,7 @@ this machine: a coupled stage's walltime priced from both."""
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -351,11 +352,11 @@ def pricer(ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | N
 class MimicQM:
     """The QM method capability: its potentials' evidence and its stages' pricer."""
 
-    def evidence(self, ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None
-                 ) -> QMEvidence:
+    def evidence(self, ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None,
+                 rules: Sequence = ()) -> QMEvidence:
         from myrmidon.engines.mimic.pseudopotentials import evidence
 
-        return evidence(ctx, spec, manifest)
+        return evidence(ctx, spec, manifest, rules)
 
     def pricer(self, ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | None
                ) -> MimicPricer:

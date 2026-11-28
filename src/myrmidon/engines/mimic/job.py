@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
@@ -272,9 +273,11 @@ def _caller_keywords(ctx, method_input: Path) -> dict:
 
 # Preconditions for submitting coupled stages.
 def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min: int,
-                 extend_ps: float | None = None, continuing: bool = False) -> list[Finding]:
-    """What stops a coupled stage's run: the gate on its input, its compiled MM half, and the
-    state it restarts from. A continuation's RESTART line is added when its job is built."""
+                 extend_ps: float | None = None, continuing: bool = False,
+                 rules: Sequence = ()) -> list[Finding]:
+    """What stops a coupled stage's run under the researcher's lock ``rules``: the gate on its
+    input, its compiled MM half, and the state it restarts from. A continuation's RESTART
+    line is added when its job is built."""
     if coupled_seed(stage):
         return _supplied_findings(ctx, stage, inputs)
     if is_scan(stage):
@@ -295,7 +298,8 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     runtime = (check_dependencies(ctx, inputs["cpmd_input"])
                if inputs["cpmd_input"].is_file() else None)
     found, _ = coupled_findings(ctx, rel("cpmd_input"), rel("tpr"), rel("restart"),
-                                rel("geometry"), pp_lookup=runtime.lookup if runtime else None)
+                                rel("geometry"), pp_lookup=runtime.lookup if runtime else None,
+                                rules=rules)
     if runtime is not None:
         found.extend(runtime.findings)
     if continuing:

@@ -545,9 +545,9 @@ def _bind(ctx: ToolContext, spec: simulation.SimulationSpec) -> tuple[list[str],
 
 
 def _method_card(ctx: ToolContext, spec: simulation.SimulationSpec, methods, *,
-                 preview=False):
-    """The knowledge card with the region's potentials resolved by the engine, and that
-    resolution (None without a QM part)."""
+                 preview=False, rules: Sequence = ()):
+    """The knowledge card with the region's potentials resolved by the engine under the
+    researcher's lock ``rules``, and that resolution (None without a QM part)."""
     from myrmidon.analysis.selection import protocol_manifest
     from myrmidon.engines.registry import adapter_with
     from myrmidon.knowledge.methods import MethodFit, method_context, protocol_of
@@ -560,7 +560,7 @@ def _method_card(ctx: ToolContext, spec: simulation.SimulationSpec, methods, *,
     else:
         manifest = protocol_manifest(ctx, spec)
     owner = adapter_with("qm_method")
-    evidence = (owner.qm_method.evidence(ctx, spec, manifest)
+    evidence = (owner.qm_method.evidence(ctx, spec, manifest, rules)
                 if owner is not None and owner.qm_method is not None and "qm" in methods.values
                 else None)
     qm = methods.specs.get("qm")
@@ -573,7 +573,8 @@ def _method_card(ctx: ToolContext, spec: simulation.SimulationSpec, methods, *,
     return card, evidence
 
 
-def _method_evidence(ctx: ToolContext, spec: simulation.SimulationSpec, facts: dict):
+def _method_evidence(ctx: ToolContext, spec: simulation.SimulationSpec, facts: dict,
+                     rules: Sequence = ()):
     """The method card the protocol's Hamiltonian is computed with, its evidence shown beside
     the energy, refused before anything binds where its methods or potentials are unknown."""
     from myrmidon.core.validation import Precondition
@@ -584,7 +585,7 @@ def _method_evidence(ctx: ToolContext, spec: simulation.SimulationSpec, facts: d
     precheck(ctx, [Precondition(id="MANDATE_METHOD_UNKNOWN", message=message,
                                suggestion="name a loaded method for this role",
                                needs=["hamiltonian"]) for message in methods.missing])
-    card, evidence = _method_card(ctx, spec, methods)
+    card, evidence = _method_card(ctx, spec, methods, rules=rules)
     findings = []
     if evidence is not None:
         precheck(ctx, list(evidence.refusals))
@@ -861,7 +862,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     findings = [*reading.findings("system"), *(Finding.model_validate(f) for f in
                 (manifest_view or {}).get("selection_findings", []))]
     read = _read_system(spec, facts)
-    card, method_findings = _method_evidence(ctx, spec, facts)
+    card, method_findings = _method_evidence(ctx, spec, facts, locks)
     defaults = _derived_charges(ws)
     asked, derived = region_charges(ctx, spec, locks, defaults)
     chemistry = open_chemistry(ws, spec.stages, locks)

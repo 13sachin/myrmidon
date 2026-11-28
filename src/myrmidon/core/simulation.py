@@ -41,6 +41,7 @@ from myrmidon.core.manifest import (
     ResolvedSelection,
     SelectionDefinition,
     read_manifest,
+    selection_key,
 )
 from myrmidon.core.observable import Observable, StateRef
 from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
@@ -548,6 +549,31 @@ class SimulationSpec(_Strict):
         """Every auxiliary or supplied content pin; system roots are held separately."""
         return [*self.system.pins(), *(file.pin for stage in self.stages
                                      for file in _supplied(stage) if file.pin is not None)]
+
+    def stage_references(self) -> list[str | SelectionDefinition]:
+        """Every reference to atoms the stages make, in order: their restraint targets, QM
+        components and QM boundary atoms."""
+        out: list[str | SelectionDefinition] = [r.target for s in self.stages
+                                                for r in s.restraints]
+        out += [c for s in self.stages if s.qm_region for c in s.qm_region.components]
+        out += [endpoint.selection() for s in self.stages if s.qm_region
+                for pair in s.qm_region.boundaries for endpoint in (pair.core, pair.cap)]
+        return out
+
+    def simulation_digest(self) -> str:
+        """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages
+        and the atoms the stages' references resolved to. An observable, or a selection only
+        an observable names, leaves it unchanged: what is measured is not what is run."""
+        stated = {selection_key(ref) for ref in self.stage_references()}
+        body = {"files": [f.model_dump(mode="json") for f in self.system.files],
+                "subsystems": {k: v.model_dump(mode="json")
+                               for k, v in self.system.subsystems.items()},
+                "resolved": {k: pin.sha256 for k, pin in self.system.resolved.items()
+                             if k in stated},
+                "hamiltonian": self.hamiltonian.model_dump(mode="json"),
+                "stages": [stage.model_dump(mode="json") for stage in self.stages]}
+        text = json.dumps(body, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode()).hexdigest()
 
 
 def lock_path(path: str) -> tuple[str, str]:

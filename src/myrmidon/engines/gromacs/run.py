@@ -33,6 +33,12 @@ def first_error(text: str, otherwise: str) -> str:
     return found[0].message if found else otherwise
 
 
+def gmx_error(proc) -> str:
+    """What a GROMACS program that stopped names as the cause: its first error in its own
+    words, else its exit status."""
+    return first_error(proc.stdout + "\n" + proc.stderr, f"exit {proc.returncode}")
+
+
 def grompp_errors(stderr: str) -> list[Finding]:
     """What made grompp stop, in its own words without the boilerplate after them: each
     ``ERROR n [file, line]`` block, else the fatal error's lines — except the fatal error
@@ -553,7 +559,8 @@ def _minimisation_size(fields: dict) -> Reading[tuple[int, int] | None]:
 
 
 def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min: int,
-                 extend_ps: float | None = None, continuing: bool = False) -> list[Finding]:
+                 extend_ps: float | None = None, continuing: bool = False,
+                 rules=()) -> list[Finding]:
     """What stops a classical run or is worth saying of it: the input it must have, whether the
     booked walltime can cover what its .tpr carries, a checkpoint that does not name this run's
     files, a coupled .tpr rerun as if it were classical, frames past a trajectory's end."""

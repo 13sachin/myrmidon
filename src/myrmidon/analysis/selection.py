@@ -461,10 +461,7 @@ def legacy(manifest: Manifest, name: str, sub, ws=None) -> ResolvedSelection | S
 def references(spec) -> list[str | int | SelectionDefinition]:
     """Every reference to atoms a protocol makes, once, in order: its stages' restraint
     targets and QM components, its observables' sides, and its named selections."""
-    out = [r.target for s in spec.stages for r in s.restraints]
-    out += [c for s in spec.stages if s.qm_region for c in s.qm_region.components]
-    out += [endpoint.selection() for s in spec.stages if s.qm_region
-            for pair in s.qm_region.boundaries for endpoint in (pair.core, pair.cap)]
+    out = list(spec.stage_references())
     out += [n for d in spec.observables.values()
             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n]
     out += list(spec.system.selections)

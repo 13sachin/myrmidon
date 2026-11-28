@@ -8,6 +8,7 @@ input set's rationale beside it; a key the input set never mentions is an additi
 
 Nothing in the file is myrmidon's — no marker, no lock. The record is in the sidecar and
 the diff is computed when it is needed, so editing the file in any editor works.
+``check_file`` puts this beside what the file's engine makes of it, for ``file_check``.
 """
 
 from __future__ import annotations
@@ -17,11 +18,14 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core.access import SessionPolicy, authorize
 from myrmidon.core.artifacts import Splice, apply_splices
+from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.sourcing import ParameterSource, parameter_source
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import Finding, decide
+from myrmidon.engines.inputs import resolve_in_ws, searched
 from myrmidon.engines.reading import Reading
-from myrmidon.engines.registry import adapter_rendering, renderer_of
+from myrmidon.engines.registry import InputCheck, adapter_rendering, adapters, renderer_of
 
 UNCHANGED, CHANGED, ADDED, REMOVED = (
     "unchanged", "changed", "added", "removed"
@@ -343,3 +347,45 @@ def render(origin: FileOrigin) -> str:
             lines.append(f"  {finding.severity:<5} {finding.id}: {finding.message}")
     return "\n".join(lines)
 
+
+def check_file(ctx, path: str, tpr: str = "") -> Observation:
+    """One engine input file checked without running it, for ``file_check``: what its
+    engine makes of it (``EngineAdapter.input_findings``, with ``tpr`` the run input a
+    QM/MM input couples to), where each value came from and what changed by hand since it
+    was rendered. A look, never a step; refused for its first blocking finding."""
+    # what the session may not read is refused whether or not it exists
+    if not authorize(SessionPolicy.of(ctx), ctx.workspace.resolve(path), "read",
+                     named=path).is_file():
+        return failed("FILE_NOT_FOUND", f"no file at {path} in {searched(ctx)}",
+                      "file_read on the directory that should hold it lists what is there",
+                      path=path)
+    real = resolve_in_ws(ctx, path)
+    # the engine whose input it is says what it makes of it
+    check = next((found for engine in adapters() if engine.input_findings
+                  and (found := engine.input_findings(ctx, path, real, tpr))),
+                 InputCheck("other", "file", [], []))
+    kind, warnings, checked = check.kind, list(check.findings), list(check.checked)
+    origin = file_origin(ctx, path)
+    known = {w.id for w in warnings}
+    warnings += [w for w in origin.findings if w.id not in known]
+    checked = [*checked, "parameter_source"]
+    decision = decide(warnings)
+    obs = Observation(
+        ok=not decision.blocking,
+        summary=f"{check.label} check of {path}: {len(decision.blocking)} blocking, "
+        f"{len(decision.advisory)} advisory across: {', '.join(checked)}\n"
+        + render(origin),
+        path=path,
+        file_kind=kind,
+        findings=[*decision.blocking, *decision.unapproved, *decision.advisory],
+        provenance=origin.provenance,
+        sourced=origin.sourced,
+        inputset=origin.inputset,
+        keys=[k.model_dump() for k in origin.keys],
+        yours=[k.key for k in origin.yours],
+        edited=origin.edited,
+    )
+    if decision.blocking:  # the first blocking finding is what the file is refused for
+        obs.error = refused(decision.blocking).error
+    obs.kind = "observe"  # a look at a file: counted apart from the work, never a node
+    return obs

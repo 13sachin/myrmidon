@@ -84,7 +84,8 @@ def fm_dataset_frames(ctx: ToolContext, dataset: Path) -> int | None:
 
 
 def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min: int,
-                 extend_ps: float | None = None, continuing: bool = False) -> list[Finding]:
+                 extend_ps: float | None = None, continuing: bool = False,
+                 rules=()) -> list[Finding]:
     """What stops a fit: an input it cannot run without, one its input file does not state, a
     topology mimicpy cannot rewrite."""
     missing = [k for k in FIT_INPUTS if k not in inputs]

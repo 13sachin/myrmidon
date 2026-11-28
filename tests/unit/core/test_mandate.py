@@ -70,6 +70,40 @@ def test_an_approval_binds_the_pinned_bytes(ws_ctx, changed, unchanged):
     assert (compute_digest(ws, mandate) == digest) == unchanged
 
 
+def _pin(name: str, digit: str) -> dict:
+    return {"path": f"system/{name}.json", "sha256": digit * 64}
+
+
+MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+      "steps": 10, "restraints": ["protein"]}
+HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin("protein", "0")}},
+        "stages": [MD]}
+
+
+# (the protocol's part written again, as it is then; whether a stage prepared before stands):
+# what is measured, or the atoms only a measurement names, is not what is run
+@pytest.mark.parametrize("part,written,stands", [
+    ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, True),
+    ("system", {"selections": {"pocket": {"of": "protein", "residues": ["57"]}},
+                "resolved": {"protein": _pin("protein", "0"), "pocket": _pin("pocket", "1")}},
+     True),
+    ("system", {"resolved": {"protein": _pin("protein", "2")}}, False),
+    ("stages", [{**MD, "temperature_k": 310}], False),
+    ("hamiltonian", {"mm": "charmm36"}, False),
+])
+def test_a_stage_prepared_stands_while_what_is_simulated_is_unchanged(ws_ctx, part, written,
+                                                                       stands):
+    from myrmidon.core.mandate import prepared_under, write_mandate
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+
+    ws = ws_ctx.workspace
+    write_protocol(ws, SimulationSpec.model_validate(HELD))
+    write_mandate(ws, Mandate(question="q"))
+    under = prepared_under(ws)
+    write_protocol(ws, SimulationSpec.model_validate({**HELD, part: written}))
+    assert (prepared_under(ws) == under) == stands
+
+
 def test_the_approval_shows_the_protocols_method_evidence():
     from myrmidon.core.mandate import render
     from myrmidon.core.simulation import Hamiltonian, SimulationSpec

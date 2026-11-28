@@ -152,16 +152,6 @@ class ToolContext:
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}
 
-    def locks(self) -> list:
-        """The researcher's locks the study's mandate states (core/mandate.py::LockRule),
-        each with their words in ``said``, the protocol fields it holds in ``locks`` and the
-        engine keys in ``keys`` on ``target``: what a stage's chemistry, an engine's check or
-        a compile defers to as theirs; empty without a study or a mandate."""
-        from myrmidon.core.mandate import read_mandate
-
-        mandate = read_mandate(self.workspace)
-        return list(mandate.locks) if mandate is not None else []
-
 
 @dataclass(frozen=True)
 class ToolSpec:

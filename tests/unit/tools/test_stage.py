@@ -490,11 +490,8 @@ def test_stage_preparation_records_the_mandate_and_protocol_it_compiled_under(
     _approved(ws_ctx, complex_system)
     prepared = _prepared(ws_ctx, complex_system, 'none', stage='production')
     event = ws_ctx.workspace.ledger.get(prepared.provenance_id)
-    under = mandates.prepared_under(ws_ctx.workspace)
-    REGISTRY.call("protocol_write", ws_ctx, {"observables": {"energy": {
-        "property": "potential_energy", "over": "production"}}})
-    assert (event.result.stage, event.result.mandate_digest,
-            mandates.prepared_under(ws_ctx.workspace) != under) == ('production', under, True)
+    assert (event.result.stage, event.result.mandate_digest) == (
+        'production', mandates.prepared_under(ws_ctx.workspace))
 
 
 def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
@@ -1142,15 +1139,15 @@ def test_stage_preview_exposes_unread_layout_facts(ws_ctx, nvt_system, monkeypat
     from dataclasses import replace
 
     from myrmidon.core.observation import model_view
-    from myrmidon.tools import stage as stage_tools
+    from myrmidon.execution import jobs as stage_jobs
 
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
     assert prepared.ok
-    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
+    engine = stage_jobs._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     from myrmidon.engines.reading import Reading
 
     unread_engine = replace(engine, layout_facts=lambda *args: Reading({"atoms": "invalid"}))
-    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
+    monkeypatch.setattr(stage_jobs, "_engine_of", lambda stage: unread_engine)
     result = model_view(REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True}))
     assert [f["details"]["section"] for f in result["findings"]
             if f["id"] == "READER_DATA_UNREAD"] == ["atoms"]
@@ -1161,14 +1158,14 @@ def test_stage_preview_exposes_unread_frame_history(ws_ctx, nvt_system, monkeypa
 
     from myrmidon.core.observation import model_view
     from myrmidon.engines.reading import Unread
-    from myrmidon.tools import stage as stage_tools
+    from myrmidon.execution import jobs as stage_jobs
 
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
     assert prepared.ok
-    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
+    engine = stage_jobs._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     finding = Unread("completed frames", 1, "{", "invalid JSON").finding("frames.json")
     unread_engine = replace(engine, scan_frames=lambda *args: (None, [finding]))
-    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
+    monkeypatch.setattr(stage_jobs, "_engine_of", lambda stage: unread_engine)
     result = model_view(REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True}))
     assert any(f.get("details") == finding.details for f in result["findings"])
 
@@ -1179,13 +1176,13 @@ def test_stage_preview_exposes_input_selection_findings(ws_ctx, nvt_system, monk
 
     from myrmidon.core.observation import model_view
     from myrmidon.engines.reading import Unread
-    from myrmidon.tools import stage as stage_tools
+    from myrmidon.execution import jobs as stage_jobs
 
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
-    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
+    engine = stage_jobs._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     finding = Unread("trajectory frames", 1, "structure + trajectory", "unread").finding("bad.xtc")
     unread_engine = replace(engine, stage_inputs=lambda *args: (supplied, [finding]))
-    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
+    monkeypatch.setattr(stage_jobs, "_engine_of", lambda stage: unread_engine)
     result = model_view(REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True}))
     assert any(f.get("details") == finding.details for f in result["findings"])
 
@@ -1195,16 +1192,16 @@ def test_stage_submission_preserves_job_construction_findings(ws_ctx, nvt_system
 
     from myrmidon.core.observation import model_view
     from myrmidon.engines.reading import Unread
-    from myrmidon.tools import stage as stage_tools
+    from myrmidon.execution import jobs as stage_jobs
 
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
-    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
+    engine = stage_jobs._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     finding = Unread("cached run input", 1, "{", "invalid JSON").finding("run.json")
 
     def build(*args):
         return replace(engine.build_job(*args), findings=[finding])
 
-    monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: replace(engine, build_job=build))
+    monkeypatch.setattr(stage_jobs, "_engine_of", lambda stage: replace(engine, build_job=build))
     obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
     assert obs.ok, obs.summary
     assert any(f.get("details") == finding.details for f in model_view(obs)["findings"])
@@ -1369,7 +1366,7 @@ STEPS = [({"ok": False, "summary": "s"}, True),
 @pytest.mark.parametrize("result,stops", STEPS)
 def test_a_walk_stops_at_a_step_that_needs_judgment(result, stops):
     from myrmidon.core.observation import Observation
-    from myrmidon.tools.stage import _stopping
+    from myrmidon.orchestration.walk import _stopping
 
     assert _stopping(Observation.model_validate(result)) is stops
 
@@ -1450,11 +1447,12 @@ def test_a_walk_stops_after_a_minimisation_that_did_not_converge(ws_ctx, calls, 
     ({"walltime_min": 1, "inputs": {"tpr": "other"}}, "SEED_INPUT_IDENTITY"),
 ])
 def test_a_compiled_seeds_run_resource_and_transform_contract(supplied_study, options, code):
-    from myrmidon.tools.stage import StageRunParams, _run_findings
+    from myrmidon.execution.jobs import run_findings
+    from myrmidon.tools.stage import StageRunParams
 
     (supplied_study.workspace.root / "other").write_bytes(b"other")
     params = StageRunParams(stage="supplied", **options).sized(supplied_study)
-    assert code in {f.id for f in _run_findings(supplied_study, params)}
+    assert code in {f.id for f in run_findings(supplied_study, params)}
 
 
 # (the overrides the compiled seed was prepared with last; the CUTOFF the submitted input

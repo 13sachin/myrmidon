@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.mimic.cpmd_input import (
@@ -14,7 +16,8 @@ from myrmidon.engines.mimic.supplied import (
 )
 
 
-def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:
+def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None,
+                     rules: Sequence = ()) -> list[Finding]:
     """What keeps a stage's QM region from being the approved one on these coordinates: chemistry
     its selection leaves open; atoms none of the mandate's selections holds; and, on a coupled
     fresh start, where CPMD takes the QM atoms from the input the selection wrote and GROMACS the
@@ -32,7 +35,7 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None) -> li
             message=f"stage {stage.name}'s QM region states no charge",
             suggestion="protocol_write again: it reads the charge from the topology")]
     ws = ctx.workspace
-    locks = ctx.locks()
+    locks = list(rules)
     chemistry = open_chemistry(ws, [stage], locks, stage.name)
     found: list[Finding] = [
         Precondition(id="QM_REGION_OPEN", message=question,

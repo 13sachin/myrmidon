@@ -181,13 +181,3 @@ def test_the_ions_genion_added_are_read_from_its_output(solvated):
     obs = _genion(solvated, structure="01_prep/solvated.gro")
     assert (obs.ok, obs.n_ions_positive, obs.n_ions_negative) == (True, 1, 1)
 
-
-def test_unread_density_is_not_reported_as_a_completed_solvation_check(ws_ctx):
-    from myrmidon.tools.gromacs import SolvateParams, solvate_gate
-
-    path = ws_ctx.workspace.stage("input") / "box.gro"
-    path.write_text("empty\n0\ninvalid\n")
-    findings, checked = solvate_gate(ws_ctx, SolvateParams(
-        structure=ws_ctx.workspace.relpath(path), topology="unused.top"))
-    assert (checked, [(f.id, f.details.get("section")) for f in findings]) == (
-        ["input_files"], [("READER_DATA_UNREAD", "box")])

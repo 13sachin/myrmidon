@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from myrmidon.core.tool import ToolContext
@@ -29,9 +30,10 @@ from myrmidon.knowledge.catalog import for_engine
 
 
 def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: str | None,
-                     geometry_from: str | None, *, pp_lookup: PPLookup | None = None
-                     ) -> tuple[list[Finding], list[str]]:
-    """What stops a coupled run before it is booked, and what is worth saying of it."""
+                     geometry_from: str | None, *, pp_lookup: PPLookup | None = None,
+                     rules: Sequence = ()) -> tuple[list[Finding], list[str]]:
+    """What stops a coupled run before it is booked, and what is worth saying of it; a
+    potential's functional the researcher's lock ``rules`` accept is not refused."""
     warnings: list[Finding] = []
     checked = ["input_files", "cpmd_engine", "cpmd_sections", "charge_multiplicity", "qm_cell"]
 
@@ -69,7 +71,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
         checked.append("pseudopotentials")
         warnings.extend(uncovered)
         warnings.extend(deck_findings(sections, inp.parent, library, xc_accepted(
-            ctx.locks())))
+            list(rules))))
     warnings.extend(_chemistry_findings(ctx, inp, sections))
     checked.extend(("restart_available", "geometry_available"))
     warnings.extend(_restart_findings(ctx, sections, restart_from, geometry_from))

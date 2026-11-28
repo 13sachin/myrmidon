@@ -172,7 +172,7 @@ allow_indirect_imports = true
 # What is simulated and measured is the same with or without an approval: the protocol, the
 # observables and every package that compiles, runs or reads a stage never import the
 # mandate. The submission gate is the one consumer below the tools that holds a job to it;
-# a researcher's locks reach a compile as the rules its caller passes (ToolContext.locks).
+# a researcher's locks reach a compile or an engine's check as the rules the tool passes.
 [[tool.importlinter.contracts]]
 name = "Simulation and analysis never read the mandate"
 type = "forbidden"

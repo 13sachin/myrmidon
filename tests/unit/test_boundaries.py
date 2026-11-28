@@ -11,8 +11,8 @@ TOOL_PLACES = {}
 #: where a file name of an engine's suffix still stands in engine-blind code: structure and
 #: coordinate files the shared readers and tools write or read by their format
 GRAMMAR_PLACES = {'analysis/trajectory.py': 1, 'analysis/selection.py': 2,
-                  'analysis/snapshots.py': 3, 'tools/workspace.py': 2,
-                  'analysis/measure.py': 1, 'tools/stage.py': 1,
+                  'analysis/snapshots.py': 3,
+                  'analysis/measure.py': 1,
                   'tools/structure.py': 1, 'tools/analysis.py': 1}
 
 

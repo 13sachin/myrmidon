@@ -1,22 +1,35 @@
 """Submitting a job and looking at it again: the one path every tool that books the
-scheduler goes through."""
+scheduler goes through; a protocol stage's run sized, checked and submitted as one job
+(``stage_run``); a tracked job waited on, collected once into the ledger and held to the
+inputs its submission hashed (``job_status``), or cancelled (``job_cancel``)."""
 
 from __future__ import annotations
 
 import subprocess
+import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.lineage import COLLECTS, stage_files
+from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.provenance import CALL_INPUTS
-from myrmidon.core.tool import ToolContext
-from myrmidon.errors import MyrmidonError
+from myrmidon.core.simulation import read_protocol
+from myrmidon.core.stage_run import StageRun, StageRunError
+from myrmidon.core.tool import REGISTRY, ToolContext
+from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.registry import Layout, run_kinds
+from myrmidon.errors import JobNotFoundError, MyrmidonError
+from myrmidon.execution import receipt
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.backend import JobSpec, JobState
 from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobRecord, JobStore, open_jobstore
+from myrmidon.execution.seed import COMPANION, companion_findings, stage_companions
+from myrmidon.knowledge.methods import running_adapter
 
 
 class SubmittedJob(NamedTuple):
@@ -158,3 +171,380 @@ def spent_under_mandates(workspace, digests: set[str], backend,
         billed = billed_core_h(store, rec, backend, compute)
         used += booking if billed is None else billed
     return Spend(used=round(used, 3), in_flight=round(in_flight, 3))
+
+
+def size_run(ctx: ToolContext, params):
+    """A stage_run call with what it leaves to the harness filled: the files the ledger says
+    the stage reads (so the gate holds each to the mandate), its layout on these cores, and
+    its walltime within what the partition grants."""
+    spec = read_protocol(ctx.workspace)
+    stage = spec.stage(params.stage) if spec is not None else None
+    engine = _engine_of(stage)
+    if engine is None or params.walks():
+        return params
+    begins = spec.starts_from(stage)
+    # a stage that starts from itself extends a run that left something to extend; until one
+    # has, its run is a first run
+    continuing = params.continue_run or (
+        begins is not None and begins.name == stage.name
+        and _left_a_restart(ctx, stage.name))
+    inputs = {**stage_files(ctx.workspace, stage.name), **params.inputs}
+    supplied, input_findings = engine.stage_inputs(ctx, spec, stage, inputs, continuing)
+    inputs |= {**supplied, **params.inputs}
+    snapshot = params.snapshot or params.inputs.get("geometry")
+    if snapshot:
+        inputs["geometry"] = snapshot
+    inputs = {k: v for k, v in inputs.items()
+              if k in run_kinds() or k.startswith(COMPANION) or k in params.inputs}
+    files = {k: ctx.workspace.resolve(v) for k, v in inputs.items()}
+    _, node = ctx.config.compute.billing(params.partition)
+    cores = params.cores or node.cores_per_node
+    layout_reading = engine.layout_facts(files, stage)
+    found = engine.resolve_layout(cores, layout_reading.value)
+    # a compiled seed's layout is its own to fit: no smaller one is compiled for it
+    capacity = [Precondition(id="STAGE_LAYOUT_CAPACITY", needs=["cores"], message=(
+        f"stage {stage.name}'s layout takes {found.cores} cores, given {cores}"))
+                ] if found.cores > cores and stage.seed and stage.seed.compiled else []
+    minutes, why = params.walltime_min, ""
+    if minutes is None and not _unpriced(stage):  # nothing it runs has a pace
+        minutes, why = engine.size_walltime(ctx, stage, files, found, found.cores,
+                                            params.extend_ps, continuing, params.frames)
+        minutes = minutes or ctx.config.compute.unmeasured_walltime_min
+        if node.max_walltime_min and minutes > node.max_walltime_min:
+            minutes = node.max_walltime_min
+            why += f"; capped at the {minutes} min the partition grants: continue the stage"
+    # a scan's run names the frames it computes, so a run beside it computes others
+    frames, frame_findings = (engine.scan_frames(ctx, stage, params.frames)
+                              if engine.scan_frames else (None, []))
+    return params.model_copy(update={
+        # what the stage states the fit moves, unless the call says otherwise, which is
+        # refused
+        "fit_mode": (params.fit_mode if "fit_mode" in params.model_fields_set
+                     else stage.fit_mode or params.fit_mode),
+        "frames": params.frames if frames is None else frames,
+        "inputs": inputs, "cores": cores, "walltime_min": minutes,
+        "continue_run": continuing, "snapshot": snapshot,
+        "layout": {"ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
+                   "partner_ntasks": found.partner_ntasks, "why": found.why,
+                   "walltime_why": why,
+                   "findings": [f.model_dump(mode="json")
+                                for f in [*capacity, *found.findings, *frame_findings,
+                                          *input_findings,
+                                          *layout_reading.findings("layout inputs")]]}})
+
+
+def _left_a_restart(ctx: ToolContext, stage: str) -> bool:
+    """Whether the latest run of ``stage``, however it ended, left a state to go on from."""
+    try:
+        left = StageRun.left(ctx.workspace, stage)
+    except StageRunError:
+        return False
+    return any(left.file(role) is not None for role in ("checkpoint", "restart"))
+
+
+def _engine_of(stage):
+    """The adapter that runs this stage; None for no stage or one no template tells."""
+    return running_adapter(stage) if stage is not None else None
+
+
+def run_findings(ctx: ToolContext, params, rules: Sequence = ()) -> list[Finding]:
+    """What stops a stage's run or is worth saying of it under the researcher's lock
+    ``rules``, with what its sizing read, including on early refusals."""
+    found = _run_checks(ctx, params, rules)
+    for value in params.layout.get("findings", []):
+        finding = Finding.read(value)
+        if finding not in found:
+            found.append(finding)
+    return found
+
+
+def _run_checks(ctx: ToolContext, params, rules: Sequence) -> list[Finding]:
+    """What stops the stage's run: no such stage, or what its engine says of its inputs."""
+    spec = read_protocol(ctx.workspace)
+    stage = spec.stage(params.stage) if spec is not None else None
+    order = [s.name for s in spec.stages] if spec else []
+    unknown = [n for n in (params.stage, params.through) if n is not None and n not in order]
+    if unknown:
+        return [Precondition(id="MANDATE_STAGE_UNKNOWN",
+                             message=f"the protocol names no stage {unknown[0]!r}"
+                             + (f"; its stages: {', '.join(order)}" if order else ""),
+                             needs=["stage", "through"])]
+    if params.walks():
+        if params.through and order.index(params.through) < order.index(params.stage):
+            return [Precondition(
+                id="STAGE_WALK_ORDER", needs=["stage", "through"],
+                message=f"{params.through} comes before {params.stage} in the protocol's "
+                f"order ({', '.join(order)})")]
+        return []
+    engine = _engine_of(stage)
+    if engine is None:
+        return [Precondition(id="MANDATE_STAGE_TEMPLATE",
+                             message=f"no engine here runs stage {stage.name} ({stage.kind}, "
+                             f"{stage.regime})",
+                             suggestion="the engine's binary in the machine config "
+                             "(myrmidon doctor)")]
+    files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
+    if (stage.seed is not None and stage.seed.compiled
+            and (params.continue_run or params.extend_ps or params.snapshot or params.frames
+                 or params.fit_mode != "both")):
+        return [Precondition(id="SEED_TRANSFORMATION_UNAVAILABLE",
+            suggestion="no continuation, extension, snapshot or frame overrides; a revised "
+                       "seed instead",
+            message="a compiled seed carries its own initialization")]
+    unknown = sorted(k for k in set(files) - run_kinds() if not k.startswith(COMPANION))
+    prepared = stage_files(ctx.workspace, stage.name)  # a companion other than these is given
+    seeded = companion_findings(ctx.workspace, stage, files, {
+        k: v for k, v in params.inputs.items() if k.startswith(COMPANION) and v != prepared.get(k)})
+    if _unpriced(stage) and params.walltime_min is None:
+        seeded.append(Precondition(id="STAGE_WALLTIME_REQUIRED", needs=["walltime_min"],
+                                   message=f"stage {stage.name} runs what no template prices "
+                                   "(an engine task, a compiled seed): state its walltime_min"))
+    if seeded:
+        return seeded
+    if unknown:
+        return [Precondition(id="STAGE_INPUT_UNKNOWN",
+                             message=f"a stage's run reads no {', '.join(unknown)}; it reads "
+                             + ", ".join(sorted(run_kinds())), needs=["inputs"])]
+    missing = [Precondition(id=f"INPUT_MISSING_{kind.upper()}",
+                            message=f"{kind} not found: {params.inputs[kind]}",
+                            needs=["inputs"])
+               for kind, path in files.items() if not path.is_file()]
+    if missing:
+        return missing
+    scanned = stage.scan is not None and stage.scan.parameter == "frames"
+    outside = sorted({int(f) for f in params.frames}
+                     - ({int(f) for f in stage.scan.values} if scanned else set()))
+    if outside:
+        return [Precondition(id="STAGE_FRAMES_NOT_SCANNED",
+                             message=f"frames {outside} are none of stage {stage.name}'s scan",
+                             suggestion="name frames the stage's scan holds, or revise the "
+                             "protocol's scan", needs=["frames"])]
+    remaining, frame_findings = (engine.scan_frames(ctx, stage, [])
+                                 if scanned and engine.scan_frames and not params.frames
+                                 else (None, []))
+    if remaining == []:
+        return [Precondition(
+            id="STAGE_NOTHING_TO_RUN",
+            message=f"every frame of stage {stage.name}'s scan has been computed, or is in a "
+            "job not yet collected", needs=["frames"],
+            suggestion=f"job_status on a running one; dataset_collect stage={stage.name}; or "
+            "name frames to compute again"), *frame_findings]
+    if stage.fit_mode and params.fit_mode != stage.fit_mode:
+        return [Precondition(
+            id="STAGE_FIT_MODE",
+            message=f"stage {stage.name} fits {stage.fit_mode}, as the protocol states; this "
+            f"call asks for {params.fit_mode}", needs=["fit_mode"],
+            suggestion="leave fit_mode out")]
+    if params.extend_ps and not params.continue_run:
+        return [Precondition(
+            id="STAGE_EXTEND_WITHOUT_CONTINUE",
+            message="extend_ps goes further than a run went, and this call starts one afresh",
+            suggestion="continue_run: true, to extend the stage's last run",
+            needs=["continue_run"])]
+    if params.continue_run and not {"checkpoint", "restart"} & set(files):
+        return [Precondition(
+            id="STAGE_NOTHING_TO_CONTINUE",
+            message=f"stage {stage.name} has left nothing to continue from: no run of it wrote a "
+            "checkpoint or a restart, or its job has not been collected",
+            suggestion=f"job_status on its job, or stage_run stage={stage.name} from the start")]
+    return [*_source_findings(ctx, params, files), *engine.job_findings(
+        ctx, stage, files, params.walltime_min or 60, params.extend_ps, params.continue_run,
+        rules=rules)]
+
+
+def _source_findings(ctx: ToolContext, params, files: dict) -> list[Finding]:
+    """Where the parameter files the run reads came from, and what was changed in them since
+    they were rendered: said before the job, so a hand's edit is on the record."""
+    from myrmidon.core.contracts import parameter_kinds
+    from myrmidon.core.sourcing import parameter_source, sourced_finding, unsourced_finding
+    from myrmidon.engines.file_origin import edit_findings
+
+    named = [params.inputs[k] for k in files if k in parameter_kinds()]
+    sources = [parameter_source(ctx.workspace, path) for path in named]
+    found = [f for f in (unsourced_finding(sources), sourced_finding(sources)) if f is not None]
+    for path in named:
+        found += edit_findings(ctx, path)
+    return found
+
+
+def submit_stage(ctx: ToolContext, params, spec) -> Observation:
+    """A protocol stage's run, sized and checked (``size_run``, ``run_findings``), built by
+    the engine that runs it and submitted as one job, its companions placed beside it."""
+    stage = spec.stage(params.stage)
+    engine = _engine_of(stage)
+    files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
+    layout = Layout(params.layout["ntasks"], params.layout["cpus_per_task"],
+                    params.layout["partner_ntasks"], params.layout["why"])
+    job = engine.build_job(ctx, stage, files, layout, params)
+    placed = stage_companions(ctx.workspace, stage, files, Path(job.spec.cwd))
+    job.artifacts += placed
+    if placed and job.spec.receipt_inputs:  # what the node reads is hashed, companions too
+        job.spec.receipt_inputs = [*job.spec.receipt_inputs,
+                                   *(str(ctx.workspace.resolve(a.path)) for a in placed)]
+    job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
+    walltime_why = params.layout.get("walltime_why")
+    return Observation(
+        ok=True,
+        summary=f"stage {stage.name} submitted as {job_id}: {job.summary} ({layout.why}; booked "
+        f"{est} core-h for {params.walltime_min} min"
+        + (f": {walltime_why}" if walltime_why else "") + "). Poll with job_status.",
+        command=job.spec.argv, artifacts=job.artifacts, findings=job.findings,
+        job_id=job_id, state="QUEUED",
+        core_h_estimate=est, refs=[f"stage:{stage.name}"])
+
+
+def _unpriced(stage) -> bool:
+    """A stage no template prices: an engine task, or a compiled seed."""
+    return stage.kind == "task" or (stage.seed is not None and stage.seed.compiled)
+
+
+def job_status_of(ctx: ToolContext, job_id: str, wait_seconds: int = 0) -> Observation:
+    """One tracked job's state and progress, waited on up to ``wait_seconds`` until it ends;
+    once it has ended, its collection (``collected``)."""
+    try:
+        record, state, exit_code, changed = refresh(ctx, job_id)
+    except JobNotFoundError as exc:
+        return _unknown(exc)
+    if wait_seconds and not state.terminal:
+        deadline = time.monotonic() + wait_seconds
+        # first look soon, then back off to every 5 s: a job that ends in half a second is
+        # collected at once, and a scheduler is asked a handful of times more at most
+        interval = 0.2
+        while time.monotonic() < deadline and record.meta.get('refresh_status') != 'failed':
+            time.sleep(min(interval, max(0.1, deadline - time.monotonic())))
+            interval = min(5.0, interval * 2)
+            record, state, exit_code, moved = refresh(ctx, job_id)
+            changed = changed or moved
+            if state.terminal:
+                break
+    if state.terminal:
+        return collected(ctx, job_id, state, exit_code)
+
+    from myrmidon.execution.collect import run_progress
+
+    progress, line = run_progress(record)
+    status = f"is {state.value}"
+    if record.meta.get('refresh_status') == 'failed':
+        status = f"last known {state.value}; refresh failed: {record.meta['refresh_error']}"
+    obs = Observation(
+        ok=True,
+        summary=f"{job_id} {status}" + (f", {line}" if line else ""),
+        job_id=job_id,
+        state=state.value,
+        exit_code=exit_code,
+        progress=progress,
+        core_h_estimate=record.meta.get("core_h_estimate"),
+    )
+    # A poll that found nothing new is not an event: on a long campaign unchanged polls
+    # would otherwise be most of the ledger, burying the calls that mattered.
+    # One that did see a change is still a look, not an action, so it is recorded as an
+    # observation: the summary counts it apart from the work.
+    obs.record = changed
+    obs.kind = "observe"
+    return obs
+
+
+def _unknown(exc: JobNotFoundError) -> Observation:
+    """A job id the study's job store does not hold."""
+    return failed("JOB_NOT_FOUND", str(exc), "job_id: the id a submission returned")
+
+
+def collected(ctx: ToolContext, job_id: str, state: JobState,
+              exit_code: int | None) -> Observation:
+    """A job that has ended, collected exactly once into the ledger.
+
+    The first look after the end is the collection — a ``call`` event carrying the
+    artifacts (they are in the ledger because *this* call is the one that finds out).
+    Every later look returns the same outcome as an observation.
+    """
+    store = open_jobstore(ctx.workspace)
+    record = store.get(job_id)
+    already = bool(record.meta.get("collected"))
+    from myrmidon.execution.collect import collect_job
+
+    obs = collect_job(ctx, record, state, exit_code)
+    _held_to_receipt(ctx, obs, record)
+    for key, value in (
+        ("job_id", job_id), ("state", state.value), ("exit_code", exit_code),
+        ("core_h_estimate", record.meta.get("core_h_estimate")),
+    ):
+        if getattr(obs, key, None) in (None, ""):
+            setattr(obs, key, value)
+    if not obs.summary.startswith(job_id):
+        obs.summary = f"{job_id} {state.value.lower()}: {obs.summary}"
+    if already:
+        obs.kind, obs.record = "observe", False
+    else:
+        store.set_meta(job_id, collected=True)
+        obs.kind, obs.record = "call", True
+        # the job's outputs were made from what its submission read: the ledger's edge
+        # from a run's files back to its inputs is this event naming that call
+        if record.meta.get("event_id"):
+            obs.refs = [*obs.refs, f"{COLLECTS}{record.meta['event_id']}"]
+    return obs
+
+
+def _held_to_receipt(ctx: ToolContext, obs: Observation, record) -> None:
+    """The job's node receipt against the inputs its submission hashed: a file that changed
+    before the engine read it — other than into what a job this one waited on wrote, by its
+    collection in the ledger — ran an experiment nobody approved, so the result is refused."""
+    moved, execution = receipt.changed(record.spec.receipt, record.meta.get("input_hashes", {}))
+    if execution:
+        obs.execution = execution
+    if moved:
+        written = _written_by(ctx, record.meta.get("after") or [])
+        moved = {p: sha for p, sha in moved.items()
+                 if written.get(str(Path(p).resolve())) != sha}
+    if not moved:
+        return
+    names = ", ".join(ctx.workspace.relpath(Path(p)) for p in sorted(moved))
+    refusal = Precondition(
+        id="RECEIPT_INPUT_CHANGED",
+        message=f"{names} changed between the submission and the job's start on the node: "
+        "the run read other bytes than the ones the call was checked and booked against",
+        suggestion="build the input again and submit it anew; the run's files are kept but "
+        "not accepted")
+    obs.ok = False
+    obs.findings = [refusal, *obs.findings]
+    obs.error = ToolError(code=refusal.id, message=refusal.message, hint=refusal.suggestion)
+    obs.summary = f"{record.job_id} not accepted: {refusal.message}"
+
+
+def _written_by(ctx: ToolContext, jobs: list[str]) -> dict[str, str]:
+    """absolute path -> hash, for what the given jobs wrote as their collections recorded
+    it; a job that has ended uncollected is collected first, so the ledger can say."""
+    if not jobs:
+        return {}
+    for job_id in jobs:
+        rec, state, _, _ = refresh(ctx, job_id)
+        if state.terminal and not rec.meta.get("collected"):
+            REGISTRY.call("job_status", ctx, {"job_id": job_id})
+    root = Path(ctx.workspace.root)
+    out = {}
+    for event in ctx.workspace.ledger.events():
+        if event.tool == "job_status" and event.ok and event.params.get("job_id") in jobs:
+            for art in event.outputs:
+                path = Path(art.path) if Path(art.path).is_absolute() else root / art.path
+                out[str(path.resolve())] = art.sha256
+    return out
+
+
+def cancel_job(ctx: ToolContext, job_id: str) -> Observation:
+    """A tracked job cancelled on the backend that holds it (best effort)."""
+    store = open_jobstore(ctx.workspace)
+    try:
+        record = store.get(job_id)
+    except JobNotFoundError as exc:
+        return _unknown(exc)
+    if record.state.terminal:
+        return failed("JOB_ALREADY_ENDED", f"{job_id} already {record.state.value}",
+                      "job_status: what the job left", job_id=job_id,
+                      state=record.state.value)
+    booked_on(ctx.backend, record).cancel(record.handle, record.spec)
+    store.update(job_id, JobState.CANCELLED)
+    return Observation(
+        ok=True,
+        summary=f"{job_id} cancelled",
+        job_id=job_id,
+        state=JobState.CANCELLED.value,
+    )

@@ -17,6 +17,13 @@
 Which atoms a switch holds is the manifest's (grompp's own preprocessing of that switch);
 the union of switches is trusted only once the compile that writes the run input has
 preprocessed them together.
+
+gmx genrestr writes a group's restraints as their atoms are numbered in the structure it is
+given, while ``[ position_restraints ]`` numbers them within their molecule. Restraining a
+ligand picked out of the whole complex writes the complex's numbers into the ligand's
+restraints: grompp then refuses them as out of range or, for a molecule large enough,
+restrains other atoms. The topology's layout says which molecule the atoms are in and where
+it starts.
 """
 
 from __future__ import annotations
@@ -26,9 +33,16 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import Manifest
-from myrmidon.core.validation import Finding
-from myrmidon.engines.gromacs.itp import itp_rows, molecule_layout
+from myrmidon.core.observation import Observation, failed, refused
+from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.gromacs.common import run_gmx, tail
+from myrmidon.engines.gromacs.index import IndexGroup, listed_groups, resolve_repeated_names
+from myrmidon.engines.gromacs.itp import expanded_topology, itp_rows, molecule_layout, molecule_of
+from myrmidon.engines.gromacs.run import gmx_error
+from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.reading import Reading
 
 #: the switch a generated restraint include is guarded by
@@ -36,6 +50,7 @@ GENERATED = "MYRMIDON_POSRES"
 _PREFIX = "gromacs:define:"
 _INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
 _SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
+_GENRESTR_GROUP = re.compile(r"Group\s+(\d+)\s+\(\s*(.+?)\)\s+has\s+(\d+) elements")
 
 
 @dataclass
@@ -362,3 +377,94 @@ def preprocessed_check(text: str, manifest: Manifest, restrained: set[int] | Non
             refused.append(f"the run input restrains {len(extra)} atom(s) not asked: "
                            f"{_labels(manifest, extra)}")
     return record, refused
+
+
+def genrestr(ctx: ToolContext, p) -> Observation:
+    """gmx genrestr on ``p.group`` of ``p.structure`` at ``p.force_constants``, its numbering
+    checked against the molecules of ``p.topology``; a group that spans molecules or is not
+    numbered from its molecule's first atom is refused. The groups genrestr offers when it
+    finds none are read from its printed listing, which no library reads."""
+    stage = ctx.workspace.stage(p.stage)
+    out = stage_output(stage, p.output)
+    fc = [f"{v:g}" for v in p.force_constants]
+    source = ["-f", str(resolve_in_ws(ctx, p.structure))]
+    if p.index:
+        source += ["-n", str(resolve_in_ws(ctx, p.index))]
+    group, resolved = p.group, []
+    if not group.strip().isdigit():  # a name GROMACS lists twice for one set of atoms
+        (quoted,), resolved = resolve_repeated_names(
+            [f'"{group}"'], listed_groups(ctx, source, stage, out.name))
+        group = quoted if resolved else group
+    args = ["genrestr", *source[:2], "-o", str(out), "-fc", *fc, *source[2:]]
+    proc = run_gmx(ctx, args, cwd=stage, stdin=group + "\n")
+    command = list(proc.args)
+    if proc.returncode != 0 or not out.exists():
+        text = proc.stdout + "\n" + proc.stderr
+        available = [IndexGroup(number=int(n), name=name, atoms=int(k))
+                     for n, name, k in _GENRESTR_GROUP.findall(text)] or None
+        data = dict(command=command, log_tail=tail(text, 30), available_groups=available)
+        if "No such group" in text:
+            return failed("GENRESTR_GROUP_NOT_FOUND", f"genrestr found no group "
+                          f"{p.group!r}", "group: a name or number of available_groups, "
+                          "or index: an .ndx that holds it", **data)
+        why = gmx_error(proc)
+        return failed("GMX_GENRESTR_FAILED", why, summary=f"genrestr failed: {why}", **data)
+    atoms = [int(f[0]) for f in (ln.split() for ln in out.read_text().splitlines())
+             if len(f) >= 2 and f[0].isdigit()]
+    if not atoms:
+        return failed("GENRESTR_NO_ATOMS", f"{p.output} restrains no atoms",
+                      "group: one that holds atoms", command=command)
+    top = resolve_in_ws(ctx, p.topology)
+    gmx_info = ctx.engines.get("gromacs")
+    search = (Path(gmx_info.data_dir),) if gmx_info is not None and gmx_info.data_dir else ()
+    text, unresolved = expanded_topology(top, search)
+    where = molecule_of(molecule_layout(text), atoms)
+    base = dict(command=command, restrained_atoms=len(atoms), first_atom=min(atoms),
+                last_atom=max(atoms), force_constants=p.force_constants)
+    if where == "spans":
+        return refused(
+            [Precondition(
+                id="GENRESTR_SPANS_MOLECULES",
+                message=f"group {p.group!r} holds atoms of more than one molecule of "
+                f"{p.topology}'s [ molecules ]; one [ position_restraints ] block "
+                "belongs to one moleculetype",
+                suggestion="restrain each molecule from a group of its own atoms",
+            )],
+            summary=f"atoms {min(atoms)}-{max(atoms)} lie in more than one molecule",
+            **base,
+        )
+    if isinstance(where, tuple) and where[1] != 1:
+        name, first = where
+        return refused(
+            [Precondition(
+                id="GENRESTR_NOT_MOLECULE_NUMBERING",
+                message=f"the atoms are {name}'s, whose first atom is atom {first} of "
+                f"{p.structure}; inside [ moleculetype ] {name} they are numbered from "
+                f"1, so these numbers are off by {first - 1}",
+                suggestion=f"genrestr on {name}'s own coordinates, numbered from 1",
+            )],
+            summary=f"the restraints are numbered from the structure, not from {name}",
+            molecule=name,
+            **base,
+        )
+    warnings = [Finding(id="NDX_NAME_RESOLVED", message="; ".join(resolved))] if resolved else []
+    if where is None:
+        warnings.append(Finding(
+            id="GENRESTR_LAYOUT_UNKNOWN",
+            message=f"could not follow {p.topology}'s molecules as far as these atoms: "
+            f"no definition read for a molecule before them (unresolved includes: "
+            f"{unresolved or 'none'}); the numbering was not checked",
+        ))
+    molecule = where[0] if isinstance(where, tuple) else None
+    return Observation(
+        ok=True,
+        summary=f"{len(atoms)} atoms of {p.group} restrained at {' '.join(fc)} "
+        "kJ mol^-1 nm^-2"
+        + (f"; include it inside [ moleculetype ] {molecule}, after its sections and "
+           "before the next moleculetype, under an #ifdef the run's define names"
+           if molecule else ""),
+        artifacts=[ArtifactRef.from_path(out, "position_restraints", root=ctx.workspace.root)],
+        findings=warnings,
+        molecule=molecule,
+        **base,
+    )

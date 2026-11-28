@@ -55,7 +55,7 @@ ADAPTER = EngineAdapter(
     layout_facts=lambda files, stage: Reading({}),
     resolve_layout=lambda cores, facts: Layout(1, cores),
     size_walltime=lambda *args: (5, "temporary engine"),
-    job_findings=lambda *args: [], build_job=build, simulate=simulate)
+    job_findings=lambda *args, rules=(): [], build_job=build, simulate=simulate)
 '''
 
 

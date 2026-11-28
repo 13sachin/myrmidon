@@ -18,10 +18,22 @@ def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, nvt_ran
 
 
 
-@pytest.mark.parametrize("case,code", [("allowed", None), ("budget", "MANDATE_CEILING"),
-    ("violated_key", "MANDATE_DECISION"), ("unread_lock", "MANDATE_DECISION"),
-    ("no_protocol", "MANDATE_DECISION")])
-def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
+# (the ceiling, the researcher's locks, whether the protocol is on disk, the refusal): a key
+# the seed's deck holds otherwise, a field the stage states nothing of, a lock on a stage no
+# protocol on disk states, a wildcard over every stage's temperature
+@pytest.mark.parametrize("ceiling,locks,protocol,code", [
+    (None, [], True, None),
+    (0.0001, [], True, "MANDATE_CEILING"),
+    (None, [{"said": "one step", "target": "supplied", "keys": {"&CPMD/MAXSTEP": 1}}], True,
+     "MANDATE_DECISION"),
+    (None, [{"said": "chosen temperature", "locks": {"supplied.temperature_k": 300}}], True,
+     "MANDATE_DECISION"),
+    (None, [{"said": "at 300 K throughout", "locks": {"*.temperature_k": 300}}], True,
+     "MANDATE_DECISION"),
+    (None, [{"said": "one step", "target": "supplied", "locks": {"supplied.steps": 1}}], False,
+     "MANDATE_DECISION"),
+])
+def test_a_compiled_seeds_submission_authority(supplied_study, ceiling, locks, protocol, code):
     from myrmidon.core import mandate as mandates
     from myrmidon.core.tool import CALL_MANDATE
     from myrmidon.execution.gate import submission_gate
@@ -29,21 +41,12 @@ def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
 
     ctx, ws = supplied_study, supplied_study.workspace
     mandate = mandates.read_mandate(ws)
-    if case == "budget":
-        mandate.ceiling_core_h = 0.0001
-    if case == "violated_key":
-        mandate.locks.append(mandates.LockRule(said="one step", target="supplied",
-                                               keys={"&CPMD/MAXSTEP": 1}))
-    if case == "no_protocol":  # a lock on a stage no protocol on disk states binds the job
-        mandate.locks.append(mandates.LockRule(said="one step", target="supplied",
-                                               locks={"supplied.steps": 1}))
-    if case == "unread_lock":
-        mandate.locks.append(mandates.LockRule(said="chosen temperature",
-                                               locks={"supplied.temperature_k": 300}))
+    mandate.ceiling_core_h = ceiling or mandate.ceiling_core_h
+    mandate.locks += [mandates.LockRule.model_validate(rule) for rule in locks]
     mandate = mandates.write_mandate(ws, mandate)
     mandates.record_approval(ws, mandate, approver="researcher", via="terminal")
     params = StageRunParams(stage="supplied", walltime_min=1, cores=2).sized(ctx)
-    if case == "no_protocol":
+    if not protocol:
         (ws.root / "protocol.yaml").unlink()
     token = CALL_MANDATE.set(mandate.digest)
     try:

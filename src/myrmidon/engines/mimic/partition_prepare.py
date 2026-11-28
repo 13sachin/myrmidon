@@ -1,5 +1,7 @@
 """Plan and reuse a generated partition from resolved selections and recorded inputs."""
 
+from collections.abc import Sequence
+
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import QMRegion, SimulationSpec, Stage
@@ -37,7 +39,7 @@ def prepare_partition(ctx: ToolContext,
             if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
     if not made and any(f.kind == "qm_selection" for f in spec.system.files):
         return None
-    settings = region_settings(ctx, spec, stage, request.selection)
+    settings = region_settings(ctx, spec, stage, request.selection, request.rules)
     precheck(ctx, list(settings.refusals))
     padding, table = settings.padding_nm, settings.pp_table
     manual_commands = None
@@ -167,7 +169,8 @@ def _boundary_source_current(ctx: ToolContext, event: ProvenanceEvent,
 
 
 def region_settings(ctx: ToolContext, spec: SimulationSpec, stage: Stage,
-                    selection: QMSelection | None = None) -> RegionSettings:
+                    selection: QMSelection | None = None, rules: Sequence = ()
+                    ) -> RegionSettings:
     """The padding in nm and prepqm's potential table a stage's region is partitioned with:
     the stage's padding, else its QM method's; the table of every element the choices name,
     and what refuses the selection's own elements (every chosen one with no selection)."""
@@ -190,5 +193,5 @@ def region_settings(ctx: ToolContext, spec: SimulationSpec, stage: Stage,
         caps = element_counts(selection.manifest, [b.cap for b in selection.boundaries])
         if core is not None and caps is not None:
             found = {stage.name: Atoms(core, caps, selection.atoms)}
-    plan = resolve_species(ctx, spec, qm, found)
+    plan = resolve_species(ctx, spec, qm, found, rules)
     return RegionSettings(padding, pp_table(qm), tuple(plan.refusals))

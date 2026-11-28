@@ -8,12 +8,14 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.gromacs.run import (
     compiled_facts,
+    gmx_error,
     grompp,
     grompp_errors,
     grompp_warnings,
     tpr_facts,
     write_sidecar,
 )
+from myrmidon.engines.process import Completed
 from myrmidon.engines.reading import Reading
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
@@ -350,3 +352,12 @@ def test_compiled_atom_identity_retains_dump_failure_evidence(tmp_path, engine, 
     found = compiled_atom_identity(_gmx(engine), tpr)
     assert (found.value is not None, bool(found.unread)) == (valid, not valid)
     assert (found.value or {}).get("sha256", "") == sha256_file(tpr) * valid
+
+
+def test_a_stopped_gromacs_programs_error_is_its_fatal_errors_first_paragraph():
+    """What pdb2gmx names as the cause, the atom and residue, not its exit status."""
+    proc = Completed(args=["gmx", "pdb2gmx"], returncode=1,
+                     stdout=(GMX / "pdb2gmx_hydrogen_not_in_rtp.out").read_text(),
+                     stderr=(GMX / "pdb2gmx_hydrogen_not_in_rtp.err").read_text())
+    assert gmx_error(proc) == ("Atom HB3 in residue ASN 1 was not found in rtp entry NASN "
+                               "with 16 atoms while sorting atoms.")

@@ -1,9 +1,28 @@
-"""make_ndx's account of its commands and the groups an index file holds."""
+"""gmx make_ndx: the index it writes, its account of its commands and the groups an index
+file holds.
+
+make_ndx reads its commands from a prompt and carries on past one it cannot apply: it prints
+the error and writes the index from the rest, exit 0, and a group number that shifted under
+an earlier failure silently names the wrong group (tests/fixtures/gromacs/make_ndx_missing_group.*).
+So the commands' output is read prompt by prompt, and the groups are reported from the
+written index, never from what was asked."""
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
+from pydantic import BaseModel
+
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.observation import Observation, failed, refused
+from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Finding, Precondition
+from myrmidon.engines.gromacs.common import run_gmx, tail
+from myrmidon.engines.gromacs.run import gmx_error
+from myrmidon.engines.inputs import resolve_in_ws, stage_output
+
+_GROUP_LINE = re.compile(r"^\s*(\d+)\s+(.+?)\s*:\s+(\d+) atoms\s*$", re.MULTILINE)
 _REJECTION = re.compile(r"Syntax error|Group is empty|does not exist|^Error", re.MULTILINE)
 
 
@@ -62,3 +81,104 @@ def resolve_repeated_names(commands: list[str], groups: list[tuple[str, list[int
             return [*out, *commands[i:]], said
         out.append(_QUOTED.sub(number, c))
     return out, said
+
+
+class IndexGroup(BaseModel):
+    number: int
+    name: str
+    atoms: int
+
+
+def listed_groups(ctx: ToolContext, source: list[str], stage: Path, name: str
+                  ) -> list[tuple[str, list[int]]]:
+    """The groups GROMACS offers for ``source`` (``-f`` and, given, ``-n``), with their
+    atoms: the index make_ndx writes when told nothing but q; none when it writes none."""
+    probe = stage / f".{name}.groups.ndx"
+    probe.unlink(missing_ok=True)
+    listed = run_gmx(ctx, ["make_ndx", *source, "-o", str(probe)], cwd=stage, stdin="q\n")
+    groups = ndx_groups(probe.read_text()) if listed.returncode == 0 and probe.exists() else []
+    probe.unlink(missing_ok=True)
+    return groups
+
+
+def make_ndx(ctx: ToolContext, structure: str, commands: list[str], index: str | None,
+             output: str, stage_name: str) -> Observation:
+    """The index make_ndx writes from ``commands`` over ``structure`` (and ``index``), with
+    every group as written; a command it could not apply refuses the index. The groups that
+    existed before the commands are counted from its printed listing, which no library
+    reads."""
+    stage = ctx.workspace.stage(stage_name)
+    out = stage_output(stage, output)
+    source = ["-f", str(resolve_in_ws(ctx, structure))]
+    if index:
+        source += ["-n", str(resolve_in_ws(ctx, index))]
+    args = ["make_ndx", *source, "-o", str(out)]
+    sent, resolved = commands, []
+    if any('"' in c for c in sent):  # the groups a quoted name could mean, as listed
+        sent, resolved = resolve_repeated_names(
+            sent, listed_groups(ctx, source, stage, out.name))
+    proc = run_gmx(ctx, args, cwd=stage, stdin="\n".join([*sent, "q"]) + "\n")
+    command = list(proc.args)
+    if proc.returncode != 0 or not out.exists():
+        why = gmx_error(proc)
+        return failed("GMX_MAKE_NDX_FAILED", why, summary=f"make_ndx failed: {why}",
+                      command=command,
+                      log_tail=tail(proc.stdout + "\n" + proc.stderr, 40))  # the fatal error last
+    listing = proc.stdout.split("\n> ", 1)[0]
+    n_before = len(_GROUP_LINE.findall(listing))
+    groups = [IndexGroup(number=i, name=name, atoms=len(members))
+              for i, (name, members) in enumerate(ndx_groups(out.read_text()))]
+    rejected = rejected_ndx_commands(proc.stdout, commands)
+    for cmd in commands:  # 'name N X' on a group that does not exist is silent
+        parts = cmd.split()
+        if len(parts) == 3 and parts[0] == "name" and parts[1].isdigit() and not (
+                int(parts[1]) < len(groups) and groups[int(parts[1])].name == parts[2]):
+            rejected.append((cmd, "no group was renamed: that group number does not exist"))
+    created = groups[n_before:]
+    resolution = [Finding(id="NDX_NAME_RESOLVED", message="; ".join(resolved))] if resolved else []
+    if rejected:
+        return refused(
+            [Precondition(
+                id="NDX_COMMAND_REJECTED",
+                message="; ".join(f"{c!r}: {m}" for c, m in rejected),
+                suggestion="the index again from the commands meant, with group numbers read "
+                "from `groups` (a failed command's group still counts)",
+            ), *resolution],
+            summary=f"make_ndx skipped {len(rejected)} of {len(commands)} command(s); "
+            "the index it wrote is not the one asked for",
+            command=command,
+            log_tail=tail(proc.stdout, 40),
+            groups=groups,
+            created=created,
+        )
+    # a rename makes no group, so it is said with what the renamed group holds
+    renamed = []
+    for cmd in commands:
+        parts = cmd.split()
+        if len(parts) == 3 and parts[0] == "name" and parts[1].isdigit():
+            number = int(parts[1])
+            if number < len(groups) and groups[number].name == parts[2]:
+                renamed.append(groups[number])
+    # GROMACS matches a group's name whatever its case; its default groups repeat a name for
+    # one set of atoms (a residue and its molecule), which any of them means alike
+    held: dict[str, set[tuple[int, ...]]] = {}
+    for name, members in ndx_groups(out.read_text()):
+        held.setdefault(name.lower(), set()).add(tuple(members))
+    repeated = sorted({g.name for g in groups if len(held[g.name.lower()]) > 1})
+    return Observation(
+        ok=True,
+        summary=f"index with {len(groups)} groups; made "
+        + (", ".join(f"{g.number} {g.name} ({g.atoms} atoms)" for g in created) or "none")
+        + ("; renamed " + ", ".join(f"{g.number} to {g.name} ({g.atoms} atoms)"
+                                    for g in renamed) if renamed else ""),
+        command=command,
+        artifacts=[ArtifactRef.from_path(out, "index", root=ctx.workspace.root)],
+        groups=groups,
+        created=created,
+        findings=[*([Finding(
+            id="NDX_GROUP_NAME_REPEATED",
+            message="groups holding different atoms are named " + ", ".join(repeated)
+            + ": a run parameter naming it takes the first, whatever the others hold",
+            suggestion="build the index again with one group per name")] if repeated else []),
+            *resolution],
+    )

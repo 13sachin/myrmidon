@@ -59,7 +59,7 @@ class GromacsPartner:
 PARTNER: PartnerEngine = GromacsPartner()
 
 
-def seed_findings(ctx: ToolContext, _mandate, stage, _structure) -> list:
+def seed_findings(ctx: ToolContext, _spec, stage, _structure, _rules=()) -> list:
     """A classical compiled seed's tpr compiled for the MiMiC integrator: mdrun would wait for
     a QM partner the stage never starts."""
     from myrmidon.core.validation import Precondition

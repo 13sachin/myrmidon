@@ -6,7 +6,7 @@ only warns of (``:215-240``). Choosing the files is the scientist's (the qmmm sk
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -212,9 +212,10 @@ def qm_values(spec: SimulationSpec) -> dict[str, Any]:
 
 
 def resolve_species(ctx: ToolContext, spec: SimulationSpec, qm: Mapping[str, Any],
-                    found: Mapping[str, Atoms | None]) -> Plan:
+                    found: Mapping[str, Atoms | None], rules: Sequence = ()) -> Plan:
     """Every element the regions hold checked against the launch library; every element the
-    choices name when a region is unresolved."""
+    choices name when a region is unresolved. A potential whose functional differs is
+    accepted where one of the researcher's lock ``rules`` accepts it."""
     from myrmidon.engines.mimic.pp_runtime import launch_lookup
 
     if found and all(found.values()):
@@ -227,16 +228,18 @@ def resolve_species(ctx: ToolContext, spec: SimulationSpec, qm: Mapping[str, Any
     library = launch_lookup(ctx, ctx.workspace.root if ctx.workspace else
                             Path(ctx.config.studies_root).expanduser()).value.library
     return plan_species(qm, core, caps, library if library and library.is_absolute() else None,
-                        xc_accepted(ctx.locks()))
+                        xc_accepted(list(rules)))
 
 
-def evidence(ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None) -> QMEvidence:
-    """What refuses the protocol's QM potentials before any spend, and whether they resolve."""
+def evidence(ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None,
+             rules: Sequence = ()) -> QMEvidence:
+    """What refuses the protocol's QM potentials before any spend, under the researcher's
+    lock ``rules``, and whether they resolve."""
     qm = qm_values(spec)
     if not qm:
         return QMEvidence()
     found = regions(ctx, spec, manifest)
-    plan = resolve_species(ctx, spec, qm, found)
+    plan = resolve_species(ctx, spec, qm, found, rules)
     elements = tuple(sorted({el for a in found.values() if a for el in (*a.core, *a.caps)}))
     known = bool(found) and all(found.values()) and all(r.sha256 for r in plan.rows)
     verdict = "incompatible" if plan.refusals else "compatible" if known else "unknown"

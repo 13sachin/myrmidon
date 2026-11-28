@@ -129,11 +129,13 @@ def partition_region(ctx: ToolContext, request: PartitionRequest) -> Observation
 
 
 def preparation_request(ctx: ToolContext, spec: SimulationSpec, stage: Stage,
-                        structure: str | None, topology: str | None) -> PartitionPreparation:
+                        structure: str | None, topology: str | None,
+                        rules: Iterable = ()) -> PartitionPreparation:
     """Resolve current and prior semantic selections before engine preparation chooses reuse."""
     engine = qm_partitioner()
     if not structure or not topology or stage.qm_region is None or engine is None:
-        return PartitionPreparation(spec, stage, structure, topology, QMSelection())
+        return PartitionPreparation(spec, stage, structure, topology, QMSelection(),
+                                    rules=tuple(rules))
     selection = region_selections(ctx, topology, structure, stage.qm_region.components,
                                   stage.qm_region.boundaries)
     previous = {}
@@ -142,7 +144,8 @@ def preparation_request(ctx: ToolContext, spec: SimulationSpec, stage: Stage,
             previous[event.event_id] = region_selections(
                 ctx, topology, structure, event.params.get("components") or [],
                 [QMBoundary.model_validate(b) for b in event.params.get("boundaries", [])])
-    return PartitionPreparation(spec, stage, structure, topology, selection, previous)
+    return PartitionPreparation(spec, stage, structure, topology, selection, previous,
+                                tuple(rules))
 
 
 def open_chemistry(ws: Workspace, stages: list[Stage], rules: list,

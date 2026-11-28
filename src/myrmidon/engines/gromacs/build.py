@@ -32,13 +32,14 @@ from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
     Pdb2gmxAnswers,
     Pdb2gmxPromptError,
+    artifact,
     genion_run_input,
     pdb2gmx_charge,
     pdb2gmx_decisions,
     water_density,
 )
-from myrmidon.engines.gromacs.run import first_error
-from myrmidon.engines.inputs import resolve_in_ws
+from myrmidon.engines.gromacs.run import gmx_error, grompp_warnings
+from myrmidon.engines.inputs import require_input, resolve_in_ws, stage_output
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import gro as coordinates
 from myrmidon.engines.structure.prepare import SystemProfile, read_structure_atoms
@@ -47,6 +48,10 @@ from myrmidon.text import tail
 
 _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
 _SOLVENT = re.compile(r"Number of solvent molecules:\s*(\d+)")
+#: GROMACS' two wordings for a structure file with no atom records
+_NO_ATOMS_RE = re.compile(
+    r"Read 0 atoms|Number of atoms.*\bis 0\b|deduce atomnumbers when no pdb information"
+)
 
 
 def solvent_added(text: str) -> int | None:
@@ -168,12 +173,6 @@ def structure_findings(p) -> list[Precondition]:
         "system's coordinates are read as a .gro in the topology's atom order",
         suggestion="give the system's .gro, or leave topology null to parametrise the "
         "structure", needs=["structure", "topology"])]
-
-
-def gmx_error(proc) -> str:
-    """What a GROMACS program that stopped names as the cause: its first error in its own
-    words, else its exit status."""
-    return first_error(proc.stdout + "\n" + proc.stderr, f"exit {proc.returncode}")
 
 
 def rebox_solute(structure: Path, topology: Path, manifest: Manifest, target: Path
@@ -607,3 +606,263 @@ def _net_charge(top: Path, search: tuple[Path, ...]) -> Reading[float | None]:
     if not read.unread and layout and all(m in charges for m, _, _ in layout):
         value = round(sum(n * charges[m] for m, n, _ in layout), 4) + 0.0
     return Reading(value, read.unread)
+
+
+def pdb2gmx(ctx: ToolContext, structure: str, forcefield: str, water: str,
+            ignore_hydrogens: bool, output_prefix: str) -> Observation:
+    """pdb2gmx on ``structure`` in the named force field and water model: its coordinates and
+    topology, with the atom count, and the net charge and choices read from its output."""
+    stage = ctx.workspace.stage("prep")
+    source = resolve_in_ws(ctx, structure)
+    prefix = stage_output(stage, output_prefix).name  # into its own stage
+    gro = stage / f"{prefix}.gro"
+    top = stage / f"{prefix}.top"
+    itp = stage / f"{prefix}_posre.itp"
+    args = [
+        "pdb2gmx", "-f", str(source), "-o", str(gro), "-p", str(top),
+        "-i", str(itp), "-ff", forcefield, "-water", water,
+    ]
+    if ignore_hydrogens:
+        args.append("-ignh")
+    proc = run_gmx(ctx, args, cwd=stage)
+    command = list(proc.args)
+    if proc.returncode != 0 or not gro.exists():
+        advisory = []
+        if _NO_ATOMS_RE.search(proc.stderr + proc.stdout):
+            advisory.append(Finding(
+                id="STRUCTURE_HAS_NO_ATOMS",
+                message=f"GROMACS read no atoms from {structure}: the file has no "
+                "parsable ATOM/HETATM records: no force field, water model or -ignh changes "
+                "that",
+                suggestion="report the input as corrupt",
+            ))
+        data = dict(command=command, log_tail=tail(proc.stderr))
+        if advisory:
+            return refused(advisory, summary=f"pdb2gmx failed (exit {proc.returncode}): the "
+                           "input structure contains no atoms", **data)
+        why = gmx_error(proc)
+        return failed("GMX_PDB2GMX_FAILED", why, summary=f"pdb2gmx failed: {why}", **data)
+    n_atoms, box = read_gro_info(gro)
+    charge = pdb2gmx_charge(proc.stderr + proc.stdout)
+    gmx_info = ctx.engines.get("gromacs")
+    search = [Path(gmx_info.data_dir)] if gmx_info and gmx_info.data_dir else []
+    defines_fact = system.restraint_defines(top, search)
+    tc_fact = system.coupling_groups(top, search)
+    defines_list = [d for d in defines_fact.value.split() if d]
+    profile = SystemProfile(
+        protein_atoms=n_atoms,
+        forcefield=forcefield,
+        restraint_defines=defines_list,
+        tc_grps=tc_fact.value,
+        **pdb2gmx_decisions(proc.stdout + proc.stderr),
+    )
+    return Observation(
+        ok=True,
+        summary=(
+            f"Topology generated with {forcefield}/{water}: "
+            f"{n_atoms} atoms, net charge "
+            f"{charge if charge is not None else 'not reported by GROMACS'}"
+        ),
+        command=command,
+        artifacts=[
+            artifact(ctx, gro, "structure"),
+            artifact(ctx, top, "topology"),
+        ],
+        n_atoms=n_atoms,
+        box_nm=box,
+        net_charge=charge,
+        forcefield=forcefield,
+        water_model=water,
+        system_profile=profile.model_dump(exclude_defaults=True),
+    )
+
+
+def editconf(ctx: ToolContext, structure: str, box_type: str, distance_nm: float,
+             output: str) -> Observation:
+    """editconf centring ``structure`` in a ``box_type`` box at ``distance_nm`` from the
+    solute; a clearance below 1.0 nm is said."""
+    stage = ctx.workspace.stage("prep")
+    source = resolve_in_ws(ctx, structure)
+    out = stage_output(stage, output)
+    args = [
+        "editconf", "-f", str(source), "-o", str(out),
+        "-c", "-d", str(distance_nm), "-bt", box_type,
+    ]
+    proc = run_gmx(ctx, args, cwd=stage)
+    command = list(proc.args)
+    if proc.returncode != 0 or not out.exists():
+        why = gmx_error(proc)
+        return failed("GMX_EDITCONF_FAILED", why, summary=f"editconf failed: {why}",
+                      command=command, log_tail=tail(proc.stderr))
+    n_atoms, box = read_gro_info(out)
+    warnings = []
+    if distance_nm < 1.0:
+        warnings.append(
+            Finding(
+                id="BOX_CLEARANCE_TIGHT",
+                message=f"solute-box distance {distance_nm} nm < 1.0 nm — with "
+                "typical 1.0-1.2 nm cutoffs the solute may see its periodic image",
+            )
+        )
+    return Observation(
+        ok=True,
+        summary=f"Box defined: {box_type}, d = {distance_nm} nm, "
+        f"box = {box} nm",
+        command=command,
+        artifacts=[artifact(ctx, out, "structure")],
+        findings=warnings,
+        n_atoms=n_atoms,
+        box_nm=box,
+    )
+
+
+def solvation_findings(ctx: ToolContext, structure: str) -> tuple[list[Finding], list[str]]:
+    """(findings, checks made) on solvating ``structure``: one that is already solvated is
+    refused.
+
+    A second solvation shell is not an error GROMACS reports: it wraps thousands of waters
+    around a box that is already solvated, and every later step runs on a system many
+    times the size that was meant.
+    """
+    warnings: list[Finding] = []
+    checked = ["input_files"]
+    path, missing = require_input(ctx, "structure", structure)
+    if missing:
+        return [missing], checked
+    reading = water_density(path)
+    count, residue, density = reading.value
+    warnings += reading.findings(str(path))
+    if not reading.unread:
+        checked.append("already_solvated")
+    if density is not None and density > SOLVATED_DENSITY:
+        warnings.append(Finding(
+            id="SOLVATE_ALREADY_SOLVATED",
+            message=f"{structure} already holds {count} {residue} molecules, "
+            f"{density:.1f} per nm³ of its box: solvating it again wraps a second shell "
+            "around it",
+            suggestion="the bare solute structure",
+        ))
+    return warnings, checked
+
+
+def solvate(ctx: ToolContext, structure: str, topology: str, solvent_coords: str,
+            output: str) -> Observation:
+    """solvate filling the box of ``structure`` with ``solvent_coords``, on a copy of
+    ``topology`` in the stage; the solvent count is read from its output."""
+    stage = ctx.workspace.stage("prep")
+    source = resolve_in_ws(ctx, structure)
+    given = resolve_in_ws(ctx, topology)
+    # solvate rewrites the topology it is given. Edit a copy in this stage rather than the
+    # file the study started from: mutating a planted input destroys the starting point
+    # the ledger's input hash names.
+    consumed = [artifact(ctx, source, "structure"), artifact(ctx, given, "topology")]
+    staged = stage_topology(stage, given)
+    out = stage_output(stage, output)
+    args = [
+        "solvate", "-cp", str(source), "-cs", solvent_coords,
+        "-o", str(out), "-p", str(staged),
+    ]
+    proc = run_gmx(ctx, args, cwd=stage)
+    command = list(proc.args)
+    if proc.returncode != 0 or not out.exists():
+        why = gmx_error(proc)
+        return failed("GMX_SOLVATE_FAILED", why, summary=f"solvate failed: {why}",
+                      command=command, log_tail=tail(proc.stderr))
+    n_atoms, box = read_gro_info(out)
+    n_solvent = solvent_added(proc.stderr + proc.stdout)
+    return Observation(
+        ok=True,
+        summary=f"Solvated: {n_solvent if n_solvent is not None else '?'} solvent "
+        f"molecules, {n_atoms} atoms total",
+        command=command,
+        inputs=consumed,
+        artifacts=[
+            artifact(ctx, out, "structure"),
+            artifact(ctx, staged, "topology"),
+        ],
+        n_atoms=n_atoms,
+        n_solvent=n_solvent,
+        box_nm=box,
+    )
+
+
+def genion(ctx: ToolContext, p) -> Observation:
+    """genion replacing ``p.replace_group`` with ions, from ``p.tpr`` or a run input built
+    from ``p.structure``, on a copy of ``p.topology`` in the stage; the ion counts are read
+    from its output."""
+    stage = ctx.workspace.stage("prep")
+    given = resolve_in_ws(ctx, p.topology)
+    built = []
+    if p.tpr is not None:
+        tpr = resolve_in_ws(ctx, p.tpr)
+    else:
+        tpr, built, stopped = _genion_run_input(ctx, stage, p.structure, given)
+        if stopped is not None:
+            return stopped
+    # genion rewrites the topology too — see solvate
+    consumed = [artifact(ctx, tpr, "tpr"), artifact(ctx, given, "topology")]
+    topology = stage_topology(stage, given)
+    out = stage_output(stage, p.output)
+    args = [
+        "genion", "-s", str(tpr), "-o", str(out), "-p", str(topology),
+        "-pname", p.positive_ion, "-nname", p.negative_ion,
+    ]
+    if p.neutralize:
+        args.append("-neutral")
+    if p.concentration_mol_l is not None:
+        args += ["-conc", str(p.concentration_mol_l)]
+    if p.index:
+        args += ["-n", str(resolve_in_ws(ctx, p.index))]
+    proc = run_gmx(ctx, args, cwd=stage, stdin=p.replace_group + "\n")
+    command = list(proc.args)
+    if proc.returncode != 0 or not out.exists():
+        # genion rewrites -p before it writes -o; GROMACS keeps the prior version as
+        # #name.N#. If one is there, the topology this call used is not the one it was
+        # given any more, and a retry against it adds a second round of ions.
+        backups = sorted(stage.glob(f"#{topology.name}.*#"))
+        advisory = []
+        if backups:
+            advisory.append(Finding(
+                id="GENION_TOPOLOGY_ALREADY_EDITED",
+                message=f"genion failed after rewriting {topology.name} "
+                f"({len(backups)} GROMACS backup(s): {backups[-1].name}): a retry on it adds "
+                "ions on top of those already counted",
+                suggestion=f"the original topology ({p.topology}) or {backups[-1].name}",
+            ))
+        why = gmx_error(proc)
+        return failed("GMX_GENION_FAILED", why,
+                      advisory[0].suggestion if advisory else "",
+                      summary=f"genion failed: {why}"
+                      + (f" after editing {topology.name}" if advisory else ""),
+                      command=command, log_tail=tail(proc.stderr), findings=advisory)
+    n_atoms, box = read_gro_info(out)
+    n_pos, n_neg = ions_added(proc.stderr + proc.stdout)
+    return Observation(
+        ok=True,
+        summary=f"Ions added: +{n_pos if n_pos is not None else '?'} / "
+        f"-{n_neg if n_neg is not None else '?'}; {n_atoms} atoms total",
+        command=command,
+        inputs=consumed,
+        artifacts=[
+            *built,
+            artifact(ctx, out, "structure"),
+            artifact(ctx, topology, "topology"),
+        ],
+        n_atoms=n_atoms,
+        n_ions_positive=n_pos,
+        n_ions_negative=n_neg,
+        box_nm=box,
+    )
+
+
+def _genion_run_input(ctx: ToolContext, stage: Path, structure: str, topology: Path):
+    """(the .tpr genion reads, its artifacts, a failed observation or None)."""
+    tpr, files, proc = genion_run_input(ctx, stage, resolve_in_ws(ctx, structure), topology)
+    if tpr is None:
+        why = gmx_error(proc)
+        return None, [], failed(
+            "GROMPP_FAILED", why, summary=f"grompp could not make genion's run input from "
+            f"{structure} and {ctx.workspace.relpath(topology)}: {why}",
+            command=list(proc.args), findings=grompp_warnings(proc.stderr),
+            log_tail=tail(proc.stderr, 30))
+    return tpr, [artifact(ctx, path, role) for path, role in files], None
