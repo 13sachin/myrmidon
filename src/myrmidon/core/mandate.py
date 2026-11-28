@@ -11,8 +11,9 @@ Its digest covers the file without the digest, the current contents of every fil
 ``system.resolved``): an edited mandate, a replaced system file or a pinned file whose bytes
 changed is a different mandate, and an approval given for the old digest does not hold for
 it. A schema 3 mandate names the system's parts by the ids its manifest gives them
-(components, groups) and by the selections it defines; a schema 1 or 2 file states its
-``subsystems`` in the topology's vocabulary and keeps the digest it was approved with. An
+(components, groups) and by the selections it defines; a schema 2 file states its
+``subsystems`` in the topology's vocabulary and keeps the digest it was approved with; a
+schema 1 file is refused (``MANDATE_SCHEMA_UNSUPPORTED``). An
 approval is a ledger event (``mandate_approve``) recorded by the researcher's own act —
 `myrmidon approve`, a client's dialog, Hermes's `/approve` — never by a tool the model is
 handed.
@@ -39,8 +40,10 @@ from pydantic import (
     ConfigDict,
     Field,
     WithJsonSchema,
+    field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import PreparedForm, Reference
@@ -143,7 +146,7 @@ SubsystemKind = Literal["protein", "ligand", "nucleic", "membrane", "cofactor", 
 
 
 class Subsystem(_Strict):
-    """A named physical part of the system as a schema 1 or 2 file states it, in the
+    """A named physical part of the system as a schema 2 file states it, in the
     topology's and the structure's own vocabulary; read as a selection of the system's
     manifest (analysis/selection.py). ``kind`` is chemical only."""
 
@@ -244,7 +247,7 @@ class Pin(_Strict):
 class System(_Strict):
     description: str = ""
     files: list[SystemFile] = Field(default_factory=list)
-    #: a schema 1 or 2 file's parts; a schema 3 mandate names the manifest's
+    #: a schema 2 file's parts; a schema 3 mandate names the manifest's
     subsystems: dict[str, Subsystem] = Field(default_factory=dict)
     hamiltonian: Hamiltonian = Field(default_factory=Hamiltonian)
     #: the manifest every reference is resolved against, as approved
@@ -502,17 +505,6 @@ LOCKABLE = ("kind", "regime", "ensemble", "temperature_k", "pressure_bar", "dura
 class Method(_Strict):
     protocol: str = ""
     stages: list[Stage] = Field(default_factory=list)
-    #: a schema 1 file's stages, in the words they were written in
-    described: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _words(cls, data: Any) -> Any:
-        """A schema 1 file says its stages in words: they are kept as words."""
-        if isinstance(data, dict) and any(isinstance(x, str) for x in data.get("stages", [])):
-            data = {**data, "described": [*data.get("described", []), *data["stages"]],
-                    "stages": []}
-        return data
 
     @model_validator(mode="after")
     def _named_once(self) -> Method:
@@ -677,8 +669,8 @@ class Deliverable(_Strict):
     """A number the report will contain: in physical terms, an observable (``property``)
     of a ``target`` subsystem — against a ``reference`` subsystem for a relation between
     two —, its atoms filtered alike on every side, superposed on ``align_to`` from
-    ``reference_frame``, summarised over the run of stage ``over`` by ``statistics``; or, as
-    a schema 1 file states it, the measuring ``tool`` and the ``params`` that define it."""
+    ``reference_frame``, summarised over the run of stage ``over`` by ``statistics``; or the
+    measuring ``tool`` and the ``params`` that define it."""
 
     name: str
     property: str = ""
@@ -767,6 +759,16 @@ class Mandate(_Strict):
     reason: str = ""
     digest: str = ""
 
+    @field_validator("schema_version")
+    @classmethod
+    def _supported(cls, value: int) -> int:
+        if value < 2:  # the oldest schema read: 2
+            raise PydanticCustomError(
+                "MANDATE_SCHEMA_UNSUPPORTED",
+                "a schema {schema} mandate is not read: write the study's mandate again",
+                {"schema": value})
+        return value
+
     @model_validator(mode="after")
     def _restrained_atoms(self) -> Mandate:
         """A schema 3 restraint named by its target alone holds its heavy atoms, written out;
@@ -808,31 +810,14 @@ class Mandate(_Strict):
             return _pruned(body)
         for key in ("manifest", "selections", "resolved"):
             body["system"].pop(key, None)
-        if self.schema_version == 2:
-            # hashed as it was written: restraints as words, a region's subsystems
-            for stage in body["method"]["stages"]:
-                stage["restraints"] = [r["target"] for r in stage["restraints"]]
-                if stage.get("qm_region"):
-                    region = stage["qm_region"]
-                    stage["qm_region"] = {"subsystems": region.pop("components"), **region}
-            return _pruned(body)
-        # a schema 1 file is hashed as it was written then: every field, none of the later
-        for f in body["system"]["files"]:
-            f.pop("source", None)
-        for deliverable in body.get("deliverables", []):
-            if not deliverable.get("params"):
-                deliverable.pop("params", None)
-            for later in ("property", "target", "reference", "atoms", "align_to",
-                          "reference_frame", "statistics"):
-                deliverable.pop(later, None)
-        for decision in [*body["decisions"]["yours"], *body["decisions"]["proposed"]]:
-            for later in ("locks", "event", "references", "comments", "preparations", "derived"):
-                decision.pop(later, None)
-        body["system"].pop("subsystems", None)
-        body["system"].pop("hamiltonian", None)
-        body["cost"].pop("unpriced", None)
-        body["method"]["stages"] = body["method"].pop("described")
-        return body
+        # a schema 2 file is hashed as it was written: restraints as words, a region's
+        # subsystems
+        for stage in body["method"]["stages"]:
+            stage["restraints"] = [r["target"] for r in stage["restraints"]]
+            if stage.get("qm_region"):
+                region = stage["qm_region"]
+                stage["qm_region"] = {"subsystems": region.pop("components"), **region}
+        return _pruned(body)
 
 
 #: fields a mandate keeps even when empty: the file's own shape
@@ -1368,7 +1353,7 @@ def render(mandate: Mandate, spent: Spend | None = None,
     pad = " " * 14
     priced = priced or {}
     lines = [f"QUESTION      {mandate.question}", ""]
-    lines.append(f"SYSTEM        {mandate.system.description or '(not described)'}")
+    lines.append(f"SYSTEM        {mandate.system.description or '(no description)'}")
     if detail and mandate.system.files:
         lines.append(pad + "files: " + "  ".join(
             f"{f.source or f.path} [{f.kind}]" for f in mandate.system.files))
@@ -1392,8 +1377,6 @@ def render(mandate: Mandate, spent: Spend | None = None,
     lines.append("")
     method = mandate.method.protocol or "(no published protocol named)"
     lines.append(f"METHOD        {method}")
-    if mandate.method.described:
-        lines.append(pad + "  →  ".join(mandate.method.described))
     for stage in mandate.method.stages:
         price = ("" if detail or (core_h or {}).get(stage.name) is None
                  else f"  [{core_h[stage.name]:g} core-h]")

@@ -430,7 +430,7 @@ def index_selection(spans: list[tuple[int, int]], atoms: str | None = None) -> s
 
 
 def legacy(manifest: Manifest, name: str, sub, ws=None) -> ResolvedSelection | SelectionFinding:
-    """A schema 1 or 2 subsystem read as a selection of the manifest: its name when the
+    """A schema 2 subsystem read as a selection of the manifest: its name when the
     manifest has a component or group of that name, else its molecule types, else its
     residue names, narrowed to its residue numbers as the structure numbers them. A chain,
     which the manifest does not carry, is a finding."""
@@ -492,7 +492,7 @@ def mandate_selection(ctx, mandate, reference: str | int | SelectionDefinition,
                       manifest: Manifest | None = None
                       ) -> ResolvedSelection | SelectionFinding:
     """The atoms a reference the mandate makes denotes: the selection it pins, verified
-    against its pin; for a schema 1 or 2 mandate, its subsystem read through the manifest
+    against its pin; for a schema 2 mandate, its subsystem read through the manifest
     its system files publish now. Never re-evaluated from a definition once pinned."""
     from myrmidon.core.mandate import pinned_selection
 
