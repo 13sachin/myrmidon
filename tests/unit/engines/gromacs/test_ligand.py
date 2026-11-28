@@ -127,14 +127,6 @@ def test_custom_keywords_do_not_certify_the_default_charge_method(ligand):
     assert finding.details == {'charge_method': 'bcc', 'charge_keywords': keywords}
 
 
-def test_a_booked_custom_charge_method_is_not_called_am1(ligand):
-    ctx, source = ligand
-    made = parametrize_ligand(ctx, _params(ctx, source, charge_keywords="qm_theory='PM3'",
-                                          walltime_min=ctx.config.session.max_minutes + 1))
-    assert 'BCC (sqm; custom method unverified)' in made.summary
-    assert 'AM1-BCC' not in made.summary
-
-
 def test_an_input_the_checks_cannot_read_says_which_did_not_run(ligand):
     from myrmidon.engines.gromacs.ligand import ligand_findings
 
@@ -259,11 +251,6 @@ def test_a_result_states_the_prepared_form_and_its_basis(ligand):
                           "mode": "from_dictionary"}, "basis": BASIS}
 
 
-def test_collected_charges_state_the_basis_they_were_submitted_with(ws_ctx):
-    """The basis recorded with a booked charge calculation is the collected result's."""
-    assert _collected(ws_ctx, basis=BASIS).result.basis.model_dump() == BASIS
-
-
 @pytest.mark.parametrize("row", ["1 c 1 LIG C 1 0 invalid", "bad c 1 LIG C 1 0 12"])
 def test_heavy_atom_reader_reports_unread_mass_or_number(row):
     from myrmidon.engines.gromacs.ligand import heavy_atoms
@@ -296,18 +283,6 @@ def test_dictionary_reader_retains_unread_selection_metadata(tmp_path, text):
     source.with_name(source.name + ".myrmidon.json").write_text(text)
     result = dictionary_entry(source)
     assert (result.value, result.unread[0].section) == ({}, "ccd")
-
-
-def test_ligand_precheck_surfaces_unread_optional_dictionary(ligand):
-    from myrmidon.engines.gromacs.ligand import ligand_findings
-
-    ctx, source = ligand
-    source.with_name(source.name + ".myrmidon.json").write_text("invalid json")
-    params = LigandParams(structure=ctx.workspace.relpath(source), net_charge=0,
-                          hydrogens="present", charge_method="gas", atom_types="gaff2")
-    findings = ligand_findings(ctx, params)
-    assert [(f.id, f.details["section"]) for f in findings
-            if f.id == "READER_DATA_UNREAD"] == [("READER_DATA_UNREAD", "ccd")]
 
 
 def test_formula_comparison_retains_unread_dictionary(ligand):

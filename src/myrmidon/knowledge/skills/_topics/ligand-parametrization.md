@@ -9,7 +9,9 @@ a heme is refused: its parameters come from outside.
 - The net charge and hydrogen count of the state taken are the harness's reading of that
   state; contacts, neutrality or geometry never rank one state over another.
 - A state outside those computed is the researcher's, stated with its net charge and where
-  its hydrogens come from.
+  its hydrogens come from (a SMILES with `from_smiles`).
+- A bonded file of the molecule (`present`) is one the researcher supplies, never one built to
+  pass a refusal.
 - `basis` records what the state rests on (events, files, cited sources); it settles nothing.
 
 ## Charges

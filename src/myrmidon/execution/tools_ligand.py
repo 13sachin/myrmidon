@@ -201,9 +201,9 @@ def _checks(ctx: ToolContext, params: LigandParams) -> list:
             id="LIGAND_STATE_UNKNOWN",
             message=f"'{params.state}' is none of the states computed for {params.structure}: "
             + ("; ".join(f"'{c.key}' ({c.label})" for c in states) or "none are stated"),
-            suggestion="set state to one of these keys, exactly as written" if states else
-            "leave state out and give the state's own hydrogens and net_charge, with by and "
-            "said", needs=["state"], details={"states": [c.key for c in states]})]
+            suggestion="one of these keys, exactly as written" if states else
+            "no state: its own hydrogens and net_charge", needs=["state"],
+            details={"states": [c.key for c in states]})]
     engine = adapter_with("ligand_findings")
     return [*unresolved(params.basis, ctx.workspace),
             *(engine.ligand_findings(ctx, params) if engine is not None else [])]

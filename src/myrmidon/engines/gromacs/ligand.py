@@ -57,8 +57,7 @@ from myrmidon.text import tail
 
 CHARGE_METHODS = {"bcc": "AM1-BCC (sqm)", "gas": "Gasteiger"}
 
-_CHARGE_RETRY = ("Set charge_keywords to adjust sqm convergence or optimisation controls; "
-                 "check multiplicity against the intended electronic state")
+_CHARGE_RETRY = "charge_keywords (sqm convergence controls), or the multiplicity meant"
 
 
 def _charge_label(method: str, keywords: str | None) -> str:
@@ -207,17 +206,15 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
         return [*reading.findings(str(sidecar_path(source.parent, source.name))), Precondition(
             id="LIGAND_DICTIONARY_ABSENT",
             message=f"{params.structure} has no dictionary entry with its atoms beside it",
-            suggestion="take another of the states computed for it (state); or give the "
-            "state's source without state ('from_record', 'from_smiles' with its SMILES, or "
-            "'add_at_ph') and its net_charge, with by and said", needs=["state", "hydrogens"])]
+            suggestion="another computed state, or hydrogens 'from_record', 'from_smiles' or "
+            "'add_at_ph' with its net_charge", needs=["state", "hydrogens"])]
     reference = int(entry["reference_charge"])
     if params.net_charge != reference:
         return [Precondition(
             id="LIGAND_CHARGE_NOT_THE_DICTIONARYS",
             message=f"from_dictionary gives the dictionary's reference form, at net charge "
             f"{reference}; net charge {params.net_charge} is another form",
-            suggestion=f"set net_charge to {reference} for the reference form, or hydrogens "
-            "'from_record', 'from_smiles' or 'add_at_ph' with the charge of the state meant",
+            suggestion=f"net_charge {reference}, or the hydrogens of the state meant",
             needs=["net_charge", "hydrogens"])]
     atoms, _, _ = _complete_pdb(source.read_text(errors="replace"), str(source))
     extra, missing = atoms_differ(atoms, entry)
@@ -226,9 +223,8 @@ def dictionary_findings(source: Path, params) -> list[Finding]:
             id="LIGAND_ATOMS_DIFFER_FROM_CCD",
             message=f"the deposit's heavy atoms {', '.join(extra) or 'none'} are not the "
             f"dictionary's, and its {', '.join(missing) or 'none'} are not deposited",
-            suggestion="give the state as a SMILES of the deposited molecule (hydrogens "
-            "'from_smiles'); a bonded file of it ('present') is one the researcher supplies, "
-            "not one to build", needs=["structure", "hydrogens"])]
+            suggestion="hydrogens 'from_smiles' with the deposited molecule's SMILES",
+            needs=["structure", "hydrogens"])]
     return []
 
 
@@ -277,10 +273,9 @@ def topology_identity(text: str, oracle: dict | None, why: str = "") -> list[Fin
             message=f"the topology's bonds join its {len(atoms)} atoms into {len(pieces)} "
             f"pieces of {', '.join(str(len(p)) for p in pieces)} atoms; apart from the "
             "largest: " + "; ".join(", ".join(d) for d in detached),
-            means="the molecule's bonds were lost before acpype typed it: the detached atoms "
-            "would drift through the box as molecules of their own",
-            suggestion="give the molecule its bonds: a bonded .mol2 with hydrogens "
-            "('present'), or another way of placing them", needs=["structure", "hydrogens"],
+            means="the molecule's bonds were lost before acpype typed it",
+            suggestion="a bonded .mol2 with hydrogens ('present')",
+            needs=["structure", "hydrogens"],
             details={"pieces": [len(p) for p in pieces], "detached": detached}))
     unchecked = list(_IDENTITY_CHECKS)
     if oracle is None:
@@ -412,8 +407,7 @@ def ligand_findings(ctx: ToolContext, params) -> list:
             id="LIGAND_OUTSIDE_GAFF",
             message=f"{params.structure} holds {', '.join(outside)}, for which GAFF and GAFF2 "
             "have no atom type: a metal centre or an element outside a small organic molecule",
-            suggestion="bring the component's parameters built outside (its structure, .itp "
-            "and restraints) as one of system_build's ligands",
+            suggestion="its own structure, .itp and restraints as a system_build ligand",
             needs=["structure"])]
     found = dictionary_findings(structure, params)
     unchecked = ["elements_supported"] if _stated_elements(structure) is None else []
@@ -422,7 +416,6 @@ def ligand_findings(ctx: ToolContext, params) -> list:
             id="LIGAND_CHECKS_NOT_RUN",
             message=f"{params.structure}: could not run {', '.join(unchecked)}; these checks "
                     "require readable PDB atoms with stated elements",
-            suggestion="supply a PDB with explicit elements to run these checks",
             details={"file": params.structure, "checks": unchecked}))
     if params.hydrogens != "from_dictionary":
         found += dictionary_entry(structure).findings(
@@ -435,19 +428,14 @@ def ligand_findings(ctx: ToolContext, params) -> list:
         found.append(Finding(
             id="LIGAND_CHARGES_BOOKED",
             message=f"the charge calculation is booked as a job of {booked} min "
-            f"({placement.reason}); estimated {minutes} min: {why}",
-            suggestion="charge_method='gas' runs in the session and costs nothing; on a "
-            "machine that bills nodes whole, the job's node is billed whole"))
+            f"({placement.reason}); estimated {minutes} min: {why}"))
     return found
 
 
 def _underspecified(message: str, **details) -> Refused:
     return Refused([Precondition(
         id="LIGAND_STATE_UNDERSPECIFIED", message=message,
-        suggestion="name one of the states computed for it (state), or give the state as a "
-        "SMILES of this molecule (hydrogens 'from_smiles'); a bonded file ('present' with its "
-        "hydrogens, 'add_by_valence' filled as drawn) is one the researcher supplies, not one "
-        "to build",
+        suggestion="a computed state, or hydrogens 'from_smiles' with this molecule's SMILES",
         needs=["state", "hydrogens", "smiles", "structure"], details=details)])
 
 
@@ -592,11 +580,9 @@ def parametrize_ligand(ctx: ToolContext, params):
                 id="LIGAND_ODD_ELECTRONS" if params.multiplicity == 1 else "LIGAND_SPIN_ELECTRONS",
                 message=f"{h} hydrogens and net charge {params.net_charge} leave "
                 f"{electrons} electrons, incompatible with multiplicity {params.multiplicity}",
-                means="electron count and multiplicity must permit nonnegative integer "
-                "populations of both spin states"
-                + "".join(f"; {said}" for said in _states_said(ctx, source)),
-                suggestion="state the net charge of the protonation the hydrogens give, or "
-                "another protonation and its multiplicity",
+                means="; ".join(_states_said(ctx, source)) or None,
+                suggestion="the net charge the hydrogens give, or another state and its "
+                "multiplicity",
                 needs=["net_charge", "hydrogens", "multiplicity"],
                 details={"hydrogens": h, "states": [
                     c.key for c in (choice.candidates if choice else ())]}), *differs],
@@ -736,8 +722,6 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             id="LIGAND_CHARGE_METHOD_UNVERIFIED",
             message="custom charge_keywords replace sqm settings; a completion marker "
                     "does not establish that these charges use the AM1-BCC method",
-            suggestion="verify the charge method from the sqm input/output before using "
-                       "the parameters",
             details={"charge_method": method_key, "charge_keywords": facts["charge_keywords"]}))
     define = f"POSRES_{name.upper()}"
     fc = facts["restraint_fc"]
@@ -760,9 +744,8 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
         findings.append(Precondition(
             id="LIGAND_COORDINATES_MISMATCH",
             message=f"{gro.name} holds {n_gro} atoms and {itp.name} defines {len(atoms)}",
-            suggestion="the parametrisation's own files disagree: bring the molecule's "
-            "parameters built outside as one of system_build's ligands, or another "
-            "structure of it", needs=["structure"]))
+            suggestion="the molecule's parameters built outside, as a system_build ligand",
+            needs=["structure"]))
     if method_key == "bcc" and not completed:
         findings.append(Precondition(
             id="LIGAND_SQM_INCOMPLETE",
@@ -775,9 +758,8 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
             message=f"{posre.name} restrains atoms {_ranges(restrained) or 'none'}, and the "
             f"heavy atoms of {name} are {_ranges(heavy)}: the restraints are not the "
             "molecule's heavy atoms numbered within it",
-            suggestion="the parametrisation's own files disagree: bring the molecule's "
-            "parameters built outside as one of system_build's ligands, or another "
-            "structure of it", needs=["structure"]))
+            suggestion="the molecule's parameters built outside, as a system_build ligand",
+            needs=["structure"]))
     bonded = run / f"{name}_h.sdf"
     try:
         oracle, why = bonded_graph(read_bonded(bonded)), ""

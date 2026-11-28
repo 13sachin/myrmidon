@@ -126,9 +126,8 @@ def _refused(id: str, message: str, details: dict | None = None):
 
     return Refused([Precondition(
         id=id, message=message, needs=["state", "hydrogens", "smiles", "structure"],
-        suggestion="name another of the states computed for it (state), or give the state "
-        "as a SMILES of this molecule (hydrogens 'from_smiles'); a bonded file of it with its "
-        "hydrogens (hydrogens 'present') is one the researcher supplies, not one to build",
+        suggestion="another computed state, or hydrogens 'from_smiles' with this molecule's "
+        "SMILES",
         details=details or {})])
 
 
@@ -288,9 +287,7 @@ def state_mol(graph, deposited: Path, entry: dict):
             id="LIGAND_ATOMS_DIFFER_FROM_CCD",
             message=f"the deposit's heavy atoms {', '.join(extra) or 'none'} are not the "
             f"dictionary's, and its {', '.join(missing) or 'none'} are not deposited",
-            suggestion="give the state as a SMILES of the deposited molecule (hydrogens "
-            "'from_smiles'); a bonded file of it (hydrogens 'present') is one the researcher "
-            "supplies, not one to build",
+            suggestion="hydrogens 'from_smiles' with the deposited molecule's SMILES",
             needs=["structure", "hydrogens"], details={"extra": extra, "missing": missing})])
     conformer = Chem.Conformer(reference.GetNumAtoms())
     for i, name in enumerate(names):
