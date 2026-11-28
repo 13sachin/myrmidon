@@ -142,3 +142,21 @@ def test_a_coupled_stage_whose_topology_is_refused_says_so_to_the_script(ws_ctx)
     stage = json.loads((cwd / CONTEXT).read_text())["stages"]["production"]
     assert ("analysis_topology" in stage["files"], bool(stage["analysis_topology_refused"])) == (
         False, True)
+
+
+def test_a_runs_series_are_read_once_and_copied_to_each_script(nvt_ran, monkeypatch):
+    """A second script on the same collected run reads no engine output again: it is handed a
+    copy of what the first read, a file of its own, not a link into the study's state."""
+    from myrmidon.execution import study_context
+
+    reads = []
+    real = study_context._series
+    monkeypatch.setattr(study_context, "_series", lambda *a: reads.append(a) or real(*a))
+    ws = nvt_ran.workspace
+    copies = []
+    for cwd in (ws.stage("scripts"), ws.stage("scripts_again")):
+        write_study_context(nvt_ran, cwd, SDK)
+        held = json.loads((cwd / CONTEXT).read_text())["stages"]["nvt"]
+        copies.append(cwd / held["series"])
+    assert (len(reads), copies[0].read_bytes() == copies[1].read_bytes(),
+            copies[1].is_symlink()) == (1, True, False)

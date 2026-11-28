@@ -33,3 +33,35 @@ def test_a_copy_is_the_approved_bytes_or_their_recorded_splices(tmp_path, source
             "sha256": hashlib.sha256(APPROVED.replace(b"  70", b"  90.")).hexdigest(),
             "splices": [s.record() for s in splices]}))
     assert derived_from(prepared, approved, hashlib.sha256(APPROVED).hexdigest()) is held
+
+
+# (whether the study has hashed the file before, whether the ledger recorded it as it is,
+# whether its bytes are read again in a new process)
+@pytest.mark.parametrize("hashed,recorded,read", [
+    (True, False, False), (False, True, False), (False, False, True)])
+def test_an_unchanged_large_file_is_hashed_once_across_processes(tmp_path, monkeypatch,
+                                                                 hashed, recorded, read):
+    from datetime import UTC, datetime, timedelta
+
+    from myrmidon.core import artifacts
+
+    study = tmp_path / "study"
+    (study / ".myrmidon").mkdir(parents=True)
+    trajectory = study / "md" / "md.xtc"
+    trajectory.parent.mkdir()
+    trajectory.write_bytes(b"x" * artifacts.PERSISTED_BYTES)
+    digest = hashlib.sha256(trajectory.read_bytes()).hexdigest()
+    if hashed:
+        artifacts.sha256_cached(trajectory)
+    if recorded:
+        at = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
+        ref = {"path": "md/md.xtc", "role": "trajectory", "sha256": digest,
+               "size_bytes": artifacts.PERSISTED_BYTES}
+        (study / "myrmidon.ledger.jsonl").write_text(json.dumps(
+            {"timestamp": at, "tool": "job_status", "outputs": [ref]}) + "\n")
+    monkeypatch.setattr(artifacts, "_HASH_CACHE", {})  # a new process
+    monkeypatch.setattr(artifacts, "_PERSISTED", {})
+    opened = []
+    real = artifacts.sha256_file
+    monkeypatch.setattr(artifacts, "sha256_file", lambda p, *a: opened.append(p) or real(p))
+    assert (artifacts.sha256_cached(trajectory), bool(opened)) == (digest, read)

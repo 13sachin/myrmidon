@@ -107,12 +107,12 @@ def restart_as_recorded(ctx: ToolContext, restart, given: str) -> list[Finding]:
     since — by another run writing into the same directory, or by hand — makes a chain the
     ledger cannot vouch for. A path no call ever produced has nothing to compare against
     and passes: the ledger records it as this call's input."""
-    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.artifacts import sha256_cached
 
     recorded = ctx.workspace.ledger.last_output(ctx.workspace.relpath(restart))
     if recorded is None:
         return []
-    now = sha256_file(restart)
+    now = sha256_cached(restart)
     if now == recorded.sha256:
         return []
     return [Precondition(

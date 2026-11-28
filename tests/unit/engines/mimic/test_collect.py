@@ -127,3 +127,23 @@ def test_a_run_that_did_not_work_is_coded_by_what_stopped_it(ws_ctx, log, local_
     if local_error:
         (stage / "LocalError-0-0-0.log").write_text((FIXTURES / local_error).read_text())
     assert diagnose_log(ws_ctx, stage / "cpmd.out").error.code == code
+
+
+# (the restarts a run left, what its LATEST says, the one it ended in): restarts written in
+# rotation leave an older one beside the latest, which the next segment must not read
+@pytest.mark.parametrize("written,latest,ended", [
+    (["RESTART.1"], None, "RESTART.1"),
+    (["RESTART.1", "RESTART.2"], "./RESTART.2\n      3\n", "RESTART.2"),
+    (["RESTART.1", "RESTART.2"], "/run/segment/RESTART.1\n      4\n", "RESTART.1"),
+    (["RESTART.1", "RESTART.2"], "RESTART.3\n", "RESTART.1"),
+    ([], "RESTART.1\n", None),
+])
+def test_the_restart_a_run_ended_in_is_the_one_latest_names(tmp_path, written, latest, ended):
+    from myrmidon.engines.mimic.collect import latest_restart
+
+    for name in written:
+        (tmp_path / name).write_bytes(name.encode())
+    if latest is not None:
+        (tmp_path / "LATEST").write_text(latest)
+    found = latest_restart(tmp_path)
+    assert (found.name if found else None) == ended

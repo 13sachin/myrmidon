@@ -14,7 +14,9 @@ that imports ``myrmidon_study``."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -229,6 +231,39 @@ def _series(ctx: ToolContext, run: StageRun, terms: list[str], out: Path
     return out, coverage
 
 
+def _read_once(ctx: ToolContext, run: StageRun, present: dict, out: Path
+               ) -> tuple[list[str] | None, Path | None, dict]:
+    """(the run's energy terms, its series as ``out``, what each covers), read by the engines'
+    readers at most once for a collected run: kept under the study's ``.myrmidon/series/`` by
+    the run and the hashes its ledger records of the files read, and copied beside the
+    script — never linked, for a confined script cannot read the study's state directory."""
+    read = [*run.files("energy"), *run.files("qm_log"), *run.files("log")]
+    key = hashlib.sha256(json.dumps([run.run_id, [a.sha256 for a in read]]).encode()
+                         ).hexdigest()[:32]
+    held = ctx.workspace.state_dir / "series"
+    record, arrays = held / f"{key}.json", held / f"{key}.npz"
+    try:
+        kept = json.loads(record.read_text())
+        if kept["series"]:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(arrays, out)
+        return kept["terms"], out if kept["series"] else None, kept["coverage"]
+    except (OSError, ValueError, KeyError):
+        pass
+    root = ctx.workspace.root
+    reader = (engine_reading(ctx, run.stage, Path(present["energy"][-1]), "energy_terms")[0]
+              if "energy" in present else None)
+    terms = (reader.energy_terms(ctx, root / present["energy"][-1]).value or []
+             if reader is not None else None)
+    series, coverage = _series(ctx, run, terms or [], out)
+    held.mkdir(parents=True, exist_ok=True)
+    if series is not None:
+        shutil.copyfile(series, arrays)
+    record.write_text(json.dumps({"terms": terms, "series": series is not None,
+                                  "coverage": coverage}))
+    return terms, series, coverage
+
+
 def _run_files(ctx: ToolContext, run: StageRun, analysed: dict[str, AnalysisTopology]
                ) -> dict:
     """The files a run left that are on disk, by role, oldest segment first, with the run
@@ -359,13 +394,10 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
                                    "system"))
         handed += [_ref(root, root / p, role) for role, paths in present.items()
                    for p in paths]
-        energy_reader = (engine_reading(ctx, name, Path(present["energy"][-1]), "energy_terms")[0]
-                         if "energy" in present else None)
-        if energy_reader is not None:
-            entry["energy_terms"] = energy_reader.energy_terms(
-                ctx, root / present["energy"][-1]).value or []
-        series, entry["coverage"] = _series(ctx, run, entry.get("energy_terms", []),
-                                            cwd / SERIES / f"{name}.npz")
+        terms, series, entry["coverage"] = _read_once(ctx, run, present,
+                                                     cwd / SERIES / f"{name}.npz")
+        if terms is not None:
+            entry["energy_terms"] = terms
         if series is not None:
             entry["series"] = str(series.relative_to(cwd))
             handed.append(_ref(root, series, "study_series"))

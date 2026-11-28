@@ -27,11 +27,28 @@ from myrmidon.execution.collect import collector, progress
 from myrmidon.execution.jobstore import JobRecord
 from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
 
-RESTART_NAME = "RESTART.1"
+#: what CPMD writes a run's restarts as (``RESTART.1``, ``RESTART.2``, ... with ``&CPMD/RESTFILE``
+#: above one, written in rotation), and the file whose first line names the latest of them
+RESTART_GLOB = "RESTART.*"
+FIRST_RESTART = "RESTART.1"
 LATEST_NAME = "LATEST"
 
 _STOPS = re.compile(r"PROGRAM STOPS|ERROR")
 _FPE_NOTE = "Note: The following floating-point exceptions are signalling"
+
+
+def latest_restart(cwd: Path) -> Path | None:
+    """The restart a run wrote last: the ``RESTART.<n>`` its ``LATEST`` names on its first line
+    (a path, of which the file's name is read in the run's directory); ``RESTART.1`` where
+    there is no ``LATEST`` or it names no restart there."""
+    try:
+        named = Path((cwd / LATEST_NAME).read_text().splitlines()[0].strip()).name
+    except (OSError, IndexError):  # No data lost: with no LATEST, CPMD wrote RESTART.1
+        named = ""
+    for name in (named, FIRST_RESTART):
+        if name.startswith("RESTART.") and (cwd / name).is_file():
+            return cwd / name
+    return None
 
 
 def cpmd_last_words(cwd: Path) -> str | None:
@@ -144,9 +161,15 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
     # what the next segment restarts from, and what a decision about it reads. Without
     # these a continuation has nothing to reference, and CPMD stops in ZHRWF when no
     # restart reaches its directory.
+    # with restarts written in rotation, the one LATEST names is the state the run ended in;
+    # each other is an older state, kept as a backup, never handed to the next segment
+    latest = latest_restart(cwd)
+    for path in sorted(cwd.glob(RESTART_GLOB)):
+        if path.is_file():
+            obs.artifacts.append(ArtifactRef.from_path(
+                path, "restart" if path == latest else "restart_backup", root=root))
     for name, role in (
-        (RESTART_NAME, "restart"), (LATEST_NAME, "restart_index"),
-        ("ENERGIES", "energies"), ("GEOMETRY", "geometry"),
+        (LATEST_NAME, "restart_index"), ("ENERGIES", "energies"), ("GEOMETRY", "geometry"),
         ("TRAJECTORY", "qm_trajectory"),
     ):
         path = cwd / name

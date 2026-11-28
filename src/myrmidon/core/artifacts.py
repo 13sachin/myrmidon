@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,7 +41,7 @@ class ArtifactRef(BaseModel):
         return cls(
             path=rel,
             role=role,
-            sha256=sha256_file(path),
+            sha256=sha256_cached(path),
             size_bytes=path.stat().st_size,
         )
 
@@ -49,13 +50,113 @@ _MAX_PATH_CHARS = 4096
 #: (abs path, mtime_ns, size) -> sha256. A study hashes the same trajectory once per
 #: process however many nodes consume it.
 _HASH_CACHE: dict[tuple[str, int, int], str] = {}
+#: what a study hashed, kept in its state directory (core/workspace.py::STATE_DIRNAME)
+HASHES_FILE = "hashes.json"
+#: a file smaller than this is read again rather than kept: rewriting the record costs more
+PERSISTED_BYTES = 1 << 20
+#: study root -> (the record's (mtime_ns, size) when read, path -> [mtime_ns, size, sha256])
+_PERSISTED: dict[Path, tuple[tuple[int, int] | None, dict[str, list]]] = {}
+
+
+def _study_of(path: Path) -> Path | None:
+    """The study a file lies in: the nearest directory above it with a state directory."""
+    from myrmidon.core.workspace import STATE_DIRNAME
+
+    for parent in path.parents:
+        if (parent / STATE_DIRNAME).is_dir():
+            return parent
+    return None
+
+
+def _ledger_hashes(root: Path) -> dict[str, list]:
+    """What the study's ledger recorded of each file, where the file on disk is still the one
+    it recorded: its size the same and last written no later than the event."""
+    from datetime import datetime
+
+    from myrmidon.core.provenance import LEDGER_FILENAME
+
+    out: dict[str, list] = {}
+    try:
+        lines = (root / LEDGER_FILENAME).read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            event = json.loads(line)
+            at = int(datetime.fromisoformat(event["timestamp"]).timestamp() * 1e9)
+        except (ValueError, KeyError, TypeError):
+            continue
+        for ref in [*(event.get("inputs") or []), *(event.get("outputs") or [])]:
+            if not isinstance(ref, dict) or (ref.get("size_bytes") or 0) < PERSISTED_BYTES:
+                continue
+            rel = str(ref.get("path", ""))
+            try:
+                st = (root / rel).stat()
+            except OSError:
+                continue
+            if st.st_size == ref["size_bytes"] and st.st_mtime_ns <= at and ref.get("sha256"):
+                out[rel] = [st.st_mtime_ns, st.st_size, ref["sha256"]]
+    return out
+
+
+def _persisted(root: Path) -> dict[str, list]:
+    """The study's ``hashes.json``, read again when another process wrote it since; seeded
+    from the ledger where the study has none yet."""
+    from myrmidon.core.workspace import STATE_DIRNAME
+
+    record = root / STATE_DIRNAME / HASHES_FILE
+    try:
+        st = record.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    held = _PERSISTED.get(root)
+    if held is not None and held[0] == stamp:
+        return held[1]
+    try:
+        entries = json.loads(record.read_text()) if stamp else _ledger_hashes(root)
+    except (OSError, ValueError):
+        entries = {}
+    _PERSISTED[root] = (stamp, entries if isinstance(entries, dict) else {})
+    return _PERSISTED[root][1]
+
+
+def _persist(root: Path, rel: str, entry: list) -> None:
+    """Keep one file's hash in the study's ``hashes.json``, written whole and replaced at once;
+    a process that may not write there (a confined script) keeps it in memory alone."""
+    from myrmidon.core.workspace import STATE_DIRNAME
+
+    entries = _persisted(root)
+    entries[rel] = entry
+    record = root / STATE_DIRNAME / HASHES_FILE
+    tmp = record.with_name(f".{HASHES_FILE}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(entries, sort_keys=True))
+        os.replace(tmp, record)
+        st = record.stat()
+        _PERSISTED[root] = ((st.st_mtime_ns, st.st_size), entries)
+    except OSError:
+        tmp.unlink(missing_ok=True)
 
 
 def sha256_cached(path: Path) -> str:
+    """A file's SHA-256, read once while its modification time and size stay: within a
+    process, and across processes through its study's ``.myrmidon/hashes.json`` (seeded
+    from what the ledger recorded), so an unchanged multi-GB trajectory, restart or grid is
+    never read again byte by byte."""
     st = path.stat()
     key = (str(path), st.st_mtime_ns, st.st_size)
-    if key not in _HASH_CACHE:
-        _HASH_CACHE[key] = sha256_file(path)
+    if key in _HASH_CACHE:
+        return _HASH_CACHE[key]
+    root = _study_of(Path(os.path.abspath(path))) if st.st_size >= PERSISTED_BYTES else None
+    rel = str(Path(os.path.abspath(path)).relative_to(root)) if root is not None else ""
+    entry = _persisted(root).get(rel) if root is not None else None
+    if entry is not None and entry[:2] == [st.st_mtime_ns, st.st_size]:
+        _HASH_CACHE[key] = entry[2]
+        return entry[2]
+    _HASH_CACHE[key] = sha256_file(path)
+    if root is not None:
+        _persist(root, rel, [st.st_mtime_ns, st.st_size, _HASH_CACHE[key]])
     return _HASH_CACHE[key]
 
 
