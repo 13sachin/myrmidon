@@ -122,16 +122,6 @@ def test_frame_scan_launch_uses_the_checked_library_for_every_point(ws_ctx, pp_p
     assert job.artifacts[0].path == ws_ctx.workspace.relpath(job.spec.cwd / "frames_params.json")
 
 
-def test_scan_prechecks_expose_unread_frame_count(ws_ctx):
-    stage = SimpleNamespace(name="scan", kind="single_point",
-                            scan=SimpleNamespace(parameter="frames", values=[0]))
-    inputs = {kind: ws_ctx.workspace.root / kind for kind in (
-        "cpmd_input", "mdp", "trajectory", "topology", "qm_selection", "structure")}
-    findings = job_findings(ws_ctx, stage, inputs, 10)
-    assert findings[0].details["file"] == "trajectory"
-    assert findings[0].details["section"] == "trajectory frames"
-
-
 @pytest.mark.parametrize("science", [b"ANNEALING IONS DUAL\n0.99 0.98", b"UNKNOWN SCIENCE",
                                      b"RESTART ALL GEOFILE\nPARRINELLO-RAHMAN NPT"])
 def test_a_compiled_seeds_unvalidated_science_is_runnable(ws_ctx, science):

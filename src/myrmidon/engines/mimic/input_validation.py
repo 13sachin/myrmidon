@@ -43,8 +43,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
                 id="CPMD_UNAVAILABLE",
                 message="CPMD is not available on this machine"
                 + (f" — {cpmd_info.hint}" if cpmd_info else ""),
-                suggestion="doctor says which engines this machine has; name the missing "
-                "one to the researcher",
+                suggestion="the cpmd binary in the machine config (myrmidon doctor)",
             )
         )
 
@@ -120,8 +119,7 @@ def restart_as_recorded(ctx: ToolContext, restart, given: str) -> list[Finding]:
         message=f"{given} is not the file the ledger recorded at that path: it hashes to "
                 f"{now[:12]}…, the run that produced it recorded {recorded.sha256[:12]}…. "
                 "A continuation from it would not continue the run the ledger shows.",
-        suggestion="restart from the `restart` artifact job_status returned for the run "
-                   "you mean to continue; its directory holds only that run's files",
+        suggestion="the `restart` artifact job_status returned for the run to continue",
     )]
 
 
@@ -164,8 +162,7 @@ def _chemistry_findings(ctx: ToolContext, inp: Path,
         warnings.append(
             Precondition(
                 id="QM_CHARGE_MISSING",
-                message="&SYSTEM has no CHARGE — stage_prepare the stage (charge must be "
-                "explicit, never assumed)",
+                message="&SYSTEM has no CHARGE",
                 suggestion="stage_prepare the stage",
             )
         )
@@ -177,8 +174,8 @@ def _chemistry_findings(ctx: ToolContext, inp: Path,
         warnings.append(
             Precondition(
                 id="QM_MULTIPLICITY_UNCONFIRMED",
-                message="the input states no multiplicity — stage_prepare the stage (closed-shell "
-                "runs carry it in the .myrmidon.json sidecar, open-shell runs in &SYSTEM)",
+                message="the input states no multiplicity (closed-shell runs carry it in the "
+                ".myrmidon.json sidecar, open-shell runs in &SYSTEM)",
                 suggestion="stage_prepare the stage",
             )
         )
@@ -199,8 +196,7 @@ def _restart_findings(ctx: ToolContext, sections: dict[str, list[str]],
                 message="the run input asks to RESTART, and there is no restart to read: "
                 "CPMD reads the wavefunction from the file LATEST names in the working "
                 "directory and stops in ZHRWF with FILE NOT FOUND when it is not there.",
-                suggestion="collect the run the stage starts from: its restart is found in the "
-                "ledger; or name it, inputs {restart: <path>}",
+                suggestion="inputs {restart: <path>}, or collect the run the stage starts from",
             )
         )
     if restart_from:

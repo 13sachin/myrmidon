@@ -152,9 +152,7 @@ def rerun_mdp_warnings(mdp: dict) -> list[Finding]:
                     [f"integrator = {mdp['integrator']}"] if mdp.get("integrator", "").lower()
                     == "mimic" else []
                 ) + ("".join(f", {k} = {mdp[k]}" for k in qmmm_keys) if qmmm_keys else "")
-                + "): the force-matching rerun must be a plain classical mdp, or the "
-                "bonded target loses the QM electrostatics — and mimicpy "
-                "refuses it after the queue wait anyway",
+                + "): mimicpy refuses it for the classical rerun, after the queue wait",
                 suggestion="integrator = md, no QMMM-grps, nstfout = 1",
             )
         )

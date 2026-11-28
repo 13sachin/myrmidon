@@ -30,15 +30,13 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
         return [Precondition(
             id="QM_REGION_OPEN",
             message=f"stage {stage.name}'s QM region states no charge",
-            suggestion="mandate_write reads it from the topology, or asks the researcher: "
-            "write the mandate again and answer what it asks")]
+            suggestion="mandate_write again: it reads the charge from the topology")]
     ws = ctx.workspace
     chemistry = open_chemistry(ws, [stage], mandate.decisions.yours, stage.name)
     found: list[Finding] = [
         Precondition(id="QM_REGION_OPEN", message=question,
-                     suggestion="ask the researcher, then revise the mandate: a stated "
-                     "multiplicity goes in the stage's qm_region, a charge in a decision locking "
-                     "qm_region.charge")
+                     suggestion="the researcher's answer: a multiplicity in the stage's "
+                     "qm_region, a charge in a decision locking qm_region.charge")
         for question in chemistry.questions] + list(chemistry.findings)
     merged = system_file(ws, mandate, "cpmd_input", stage.name)
     selected = next((ev for ev in reversed(list(ws.ledger.events()))
@@ -60,8 +58,7 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
             f"the topology it was partitioned from, and the stage states "
             f"{stage.qm_region.charge}: CPMD would run the region at a charge its atoms do not "
             "carry",
-            suggestion="write the mandate again so the charge is read from the topology as it "
-            "is, or, for a charge the researcher means otherwise, a decision of theirs locking "
+            suggestion="mandate_write again, or a researcher's decision locking "
             f"{stage.name}.qm_region.charge"))
     approved = [f.path for f in mandate.system.files if f.kind == "qm_selection"
                 and ws.resolve(f.path).is_file()]
@@ -72,8 +69,8 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
             id="QM_SELECTION_NOT_APPROVED",
             message=f"the QM selection this stage reads ({wrote.path}) is none the approved "
             f"mandate holds ({', '.join(approved)}): which atoms are quantum is the researcher's",
-            suggestion="select the approved atoms, or revise the mandate with the reason, "
-            "stating system_files with this selection: a revision keeps the files it held"))
+            suggestion="the approved selection, or a revised mandate whose system_files hold "
+            "this one"))
     from myrmidon.engines.mimic.batch import is_scan
 
     begins = mandate.method.starts_from(stage)

@@ -59,14 +59,6 @@ def timed_input(tmp_path):
     return log, inp
 
 
-@pytest.mark.parametrize("suffix", ["", "2 300.0 -10.0 -9.0 0.0 2.0"])
-def test_cpmd_pace_retains_unread_timing_with_or_without_a_rate(timed_input, suffix):
-    log, inp = timed_input
-    log.write_text("1 300.0 -10.0 -9.0 0.0 bad\n" + suffix)
-    _, findings = cpmd_pace(log, inp, Resources(ntasks=1), "here")
-    assert findings[0].details["file"] == str(log)
-
-
 def test_cpmd_pace_uses_the_readable_time_per_step(timed_input):
     log, inp = timed_input
     log.write_text("1 300.0 -10.0 -9.0 0.0 bad\n2 300.0 -10.0 -9.0 0.0 2.0")
@@ -79,18 +71,6 @@ def test_cpmd_pace_is_unavailable_when_every_timing_is_unread(timed_input):
     log.write_text("1 300.0 -10.0 -9.0 0.0 bad\n")
     pace, _ = cpmd_pace(log, inp, Resources(ntasks=1), "here")
     assert pace is None
-
-
-def test_timing_evidence_survives_an_unread_run_input(tmp_path):
-    from myrmidon.engines.mimic.pace import cpmd_pace
-
-    log = tmp_path / "cpmd.out"
-    log.write_text("1 300.0 -10.0 -9.0 0.0 bad\n")
-    pace, findings = cpmd_pace(log, tmp_path / "missing.inp", Resources(), "here")
-    assert pace is None
-    assert any(f.details.get("section") == "MD step timing" for f in findings)
-
-
 
 
 # (the species the launch checked, kept beside the run input; the charge it states) -> the

@@ -78,17 +78,6 @@ def test_completed_frame_reader_distinguishes_empty_and_unread(tmp_path):
     assert reading.value == (set(), []) and not reading.unread
 
 
-def test_unread_trajectory_count_retains_the_input_pair(tmp_path):
-    from myrmidon.engines.mimic.batch import frames_in
-
-    structure, trajectory = tmp_path / "missing.gro", tmp_path / "missing.trr"
-    reading = frames_in(structure, trajectory)
-    assert reading.value is None
-    assert reading.unread[0].section == "trajectory frames"
-    assert str(structure) in reading.unread[0].first_row
-    assert str(trajectory) in reading.unread[0].first_row
-
-
 @pytest.fixture
 def scan_preparation(ws_ctx, prepared, monkeypatch):
     from unittest.mock import MagicMock

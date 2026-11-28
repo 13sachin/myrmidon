@@ -175,8 +175,7 @@ def pp_findings(sections: dict[str, list[str]], run_dir: Path | None,
             message=f"{element} in the QM region is given the pseudopotential {name}, which "
             f"neither {library} nor the run directory holds; CPMD would stop with ECPFILE "
             "NOT FOUND after the job starts",
-            suggestion=f"add a pseudopotential for {element} of the method's family to the "
-            "library and name it in pp_info, or leave the element out of the QM region"))
+            suggestion=f"a {element} potential of the method's family in pp_info"))
     return out, True
 
 

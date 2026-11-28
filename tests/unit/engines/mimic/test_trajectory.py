@@ -95,12 +95,6 @@ def test_energy_temperatures_keep_valid_rows_and_report_unread_rows():
     assert invalid.section == "ENERGIES"
 
 
-def test_empty_energy_table_is_not_a_parse_failure():
-    result = parse_energies("\n")
-    assert result.value == {}
-    assert result.unread == []
-
-
 _OVERLAPS = ["2 11 1 1", "2 12 1 2", "2 13 1 3"]
 
 

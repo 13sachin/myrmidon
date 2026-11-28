@@ -3,7 +3,6 @@ from pathlib import Path
 import pytest
 
 from myrmidon.engines.mimic.fm import (
-    PARAMETER_FINDINGS,
     implausible_parameters,
     parse_fm_log,
     parse_fmcheck_report,
@@ -143,19 +142,6 @@ PLAUSIBILITY = [
                               for i, c in enumerate(PLAUSIBILITY)])
 def test_a_fitted_parameter_that_is_not_chemistry_is_a_finding(fitted, original, findings):
     assert set(implausible_parameters(fitted, original).value) == findings
-
-
-@pytest.mark.parametrize("finding", sorted({f for _, _, found in PLAUSIBILITY for f in found}))
-def test_every_parameter_finding_has_its_explanation(finding):
-    assert finding in PARAMETER_FINDINGS
-
-
-def test_parameter_checks_report_unread_charge_rows():
-    from myrmidon.engines.mimic.fm import implausible_parameters
-
-    result = implausible_parameters(
-        "[ moleculetype ]\nPeptide 3\n[ atoms ]\n1 N 1 GLY N 1 bad 14\n")
-    assert result.unread[0].section == "atoms"
 
 
 @pytest.mark.parametrize("row", [

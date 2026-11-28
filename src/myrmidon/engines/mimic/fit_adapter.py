@@ -25,8 +25,7 @@ def _stage_text(request: StageRender) -> StageText:
     n = reading.value
     findings = [FEW_SNAPSHOTS.finding(
         f"the fit's stride selects only {n} snapshot(s)",
-        means="a parameter fit on fewer than 100 snapshots overfits them and validates poorly",
-        suggestion="widen the stride, or collect more reference frames")] if (
+        means="a fit on fewer than 100 snapshots overfits them and validates poorly")] if (
         n is not None and n < 100) else []
     return StageText(fm.render_fminput(request.values, request.origin, request.header),
                      findings=reading.findings("fminput.dat") + findings)

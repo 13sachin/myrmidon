@@ -264,20 +264,14 @@ def region_findings(electrons: int | None, multiplicity: int | None,
         out.append(PP_LMAX_ALL_S.finding(
             f"the QM region's {', '.join(heavy_lmax_s)} carry LMAX=S",
             means="prepqm gives every species LMAX=S when no pseudopotential table names its "
-            "channels; a non-hydrogen atom needs its p channel (a norm-conserving "
-            "Troullier-Martins C, N or O is LMAX=P), or CPMD computes its nonlocal term with too "
-            "few projectors and says nothing",
-            suggestion="pp_info naming each element's file and LMAX, and select the region "
-            "again"))
+            "channels, and CPMD then computes a heavy atom's nonlocal term with too few "
+            "projectors and says nothing",
+            suggestion="pp_info naming each element's file and LMAX"))
     if (electrons is not None and multiplicity is not None
             and electrons % 2 != (multiplicity - 1) % 2):
         out.append(MULTIPLICITY_PARITY.finding(
-            f"multiplicity {multiplicity} for {electrons} electrons",
-            means="a multiplicity of 2S+1 needs 2S unpaired electrons: an even count cannot be "
-            "a doublet, an odd one cannot be a singlet; CPMD would run a state the region "
-            "cannot have",
-            suggestion="check the QM region's charge and the multiplicity against its "
-            "electrons"))
+            f"multiplicity {multiplicity} for {electrons} electrons: a state the region "
+            "cannot have"))
     return out
 
 

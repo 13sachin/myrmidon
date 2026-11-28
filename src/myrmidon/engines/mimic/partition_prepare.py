@@ -68,8 +68,7 @@ def prepare_partition(ctx: ToolContext,
                 message="The recorded expert QM selection or its source files are unavailable "
                         "or changed; stage components cannot replace its commands",
                 needs=["selections"],
-                suggestion="repeat the explicit QM selection on the intended source files "
-                           "and prepare the stage again")])
+                suggestion="the explicit QM selection again, on the intended source files")])
             if _same_chemistry(ctx, latest, region, table, padding):
                 return None
             # Refresh dependencies without replacing expert commands or their source coordinates.

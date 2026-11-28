@@ -126,7 +126,7 @@ def _unchosen(ctx: ToolContext, params: PartitionRequest, pp: Reading[SpeciesCou
         id="QM_PP_SPECIES_UNCHOSEN", needs=["hamiltonian.qm"],
         message=f"prepqm wrote {row['name']}, which the potential table names nowhere: its "
                 "default for an element the choices lack",
-        suggestion="state the element's file and LMAX in hamiltonian.qm and prepare again",
+        suggestion="the element's file and LMAX in hamiltonian.qm",
         details={"species": row["name"]}) for row in pp.value["species"]
         if row["name"] not in named]
 
@@ -157,10 +157,8 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
         findings.append(Finding(
             id="QM_CHARGE_ROUNDED",
             message=f"the selected atoms' MM charges sum to {rounded_from:g}, which prepqm "
-            f"rounded to {declared_charge}: a region that cuts a covalent bond or part of a "
-            "residue's charge distribution sums to a non-integer, and its QM charge is the "
-            "researcher's, not the rounding's",
-            suggestion="say what the selection cuts, and put the charge to the researcher",
+            f"rounded to {declared_charge}: the region's QM charge is the researcher's, not "
+            "the rounding's",
         ))
     multiplicity = chemistry["multiplicity"]
     return Observation(

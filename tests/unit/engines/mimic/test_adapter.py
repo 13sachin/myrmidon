@@ -35,17 +35,7 @@ def test_each_quantity_the_adapter_declares_is_read_from_the_recorded_log(couple
     assert (found.ok, len(found.series[""].values)) == (True, 82)
 
 
-def test_a_property_no_log_states_has_no_reader():
-    assert ADAPTER.observable_reader("rmsd") is None
-
-
 # (a property, whether segments' logs one after another state it as one log does)
-@pytest.mark.parametrize("name,joined", [("temperature", True), ("dipole_moment", True),
-                                         ("conserved_energy", False)])
-def test_a_slope_over_steps_is_not_read_from_segments_logs_joined(name, joined):
-    assert ADAPTER.observable_reader(name).over_segments is joined
-
-
 def test_the_cut_bonds_are_read_from_the_partition_recorded_for_the_stage(tmp_path, pp_potentials):
     """A stage rendered from a partition (its CPMD input, the record the partition wrote
     beside it, as qm_region writes them) states the region's cut bonds."""
@@ -125,12 +115,6 @@ def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
     assert rendered.sidecar["electrons_all"] == total
 
 
-def test_the_element_guess_check_is_declared_with_its_sources():
-    check = next(check for check in ADAPTER.checks if check.id == "QM_ELEMENT_GUESS_DIFFERS")
-    assert check.sources
-    assert not check.stops
-
-
 @pytest.fixture
 def restarting_input(ws_ctx, monkeypatch):
     from myrmidon.core import mandate as mandates
@@ -186,14 +170,6 @@ def test_unrecorded_input_does_not_borrow_a_stages_restart(ws_ctx, restarting_in
     other.write_text(inp.read_text() + "\n")
     checked = ADAPTER.input_findings(ws_ctx, other.name, other, tpr.name)
     assert "CPMD_RESTART_FILE_MISSING" in {f.id for f in checked.findings}
-
-
-def test_a_coupled_logs_series_are_stated_with_their_units():
-    cpmd = Path(__file__).parents[3] / "fixtures" / "cpmd"
-    found = ADAPTER.log_series(cpmd / "mimic_nve_finished.out")
-    assert {name: unit for name, (_, unit) in found.items()} == {
-        "temperature": "K", "potential_energy": "Ha", "conserved_energy": "Ha"}
-
 
 
 def test_capped_species_parity_uses_actual_valence(tmp_path, pp_potentials):

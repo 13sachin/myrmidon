@@ -199,8 +199,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     partner = adapter("gromacs").partner
     if partner is None:
         precheck(ctx, [Precondition(id="MM_PARTNER_UNAVAILABLE",
-            message="The MM adapter has no coupled command capability", needs=["engine"],
-            suggestion="configure an MM engine with coupled partner support")])
+            message="The MM adapter has no coupled command capability", needs=["engine"])])
     command = partner.command(ctx, PartnerCommandRequest(
         run_input=Path(RUN_TPR), prefix=stage.name))
     pp_info = (ws.resolve(selection.params["pp_info"])
@@ -264,8 +263,8 @@ def _caller_keywords(ctx, method_input: Path) -> dict:
     if reading.unread:
         precheck(ctx, [Precondition(id="SCAN_INPUT_RECORD_UNREAD",
             message=f"the provenance of {method_input.name} cannot be read, so the keys its "
-            "caller set cannot be carried to each frame", suggestion="stage_prepare the stage "
-            "again"), *reading.findings(str(method_input))])
+            "caller set cannot be carried to each frame",
+            suggestion="stage_prepare the stage"), *reading.findings(str(method_input))])
     record = reading.value or {}
     user, lsd = caller_keywords(record.get("values") or {}, record.get("origin") or {})
     return {"user_keywords": sorted(user), "lsd": lsd}
@@ -306,7 +305,7 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             found.append(Precondition(
                 id="STAGE_NOTHING_TO_CONTINUE",
                 message=f"stage {stage.name}'s last run reached every step it was asked",
-                suggestion="extend_ps, to take the stage further"))
+                suggestion="stage_run continue_run with extend_ps"))
     sections = parse_cpmd(inputs["cpmd_input"].read_text())
     restarts = any(line.strip().upper().startswith("RESTART")
                    for line in sections.get("CPMD", []))
@@ -315,8 +314,7 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             id="STAGE_SNAPSHOT_UNREAD",
             message=f"stage {stage.name}'s input has no RESTART line, so CPMD would start from "
             f"the coordinates it states and never read {inputs['geometry'].name}",
-            suggestion="qm_region on the snapshot's structure, then stage_prepare with it as "
-            "structure: a fresh stage starts from that"))
+            suggestion="qm_region on the snapshot's structure, then stage_prepare from it"))
     return found
 
 
@@ -337,8 +335,7 @@ def _supplied_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list
         engine = ctx.engines.get(name)
         if engine is None or not engine.available:
             found.append(Precondition(id="SEED_ENGINE_UNAVAILABLE",
-                suggestion="doctor lists missing engines; configure the required binary "
-                           "before retrying",
+                suggestion=f"the {name} binary in the machine config (myrmidon doctor)",
                 message=f"a coupled compiled seed requires available {name}"))
     if not found:
 
@@ -346,7 +343,7 @@ def _supplied_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list
         found.extend(facts.findings(str(inputs["tpr"])))
         if facts.value.integrator != "mimic":
             found.append(Precondition(id="SEED_PARTNER_INTEGRATOR",
-                suggestion="supply a TPR compiled for MiMiC, then revise and approve the seed",
+                suggestion="supply a TPR compiled for MiMiC",
                 message="the supplied TPR must identify the MiMiC integrator for the "
                         "coupled process to communicate; read "
                         + repr(facts.value.integrator)))
@@ -362,9 +359,7 @@ def _scan_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Fin
             id="STAGE_NO_FRAMES" if "trajectory" in absent else "STAGE_NOT_PREPARED",
             message=f"stage {stage.name} computes single points over frames, and has no "
             + ", ".join(absent),
-            suggestion=f"stage_prepare stage={stage.name}, and name the trajectory the "
-            "frames are in (inputs {trajectory: <path>}) unless a stage it starts from "
-            "wrote one")]
+            suggestion=f"stage_prepare stage={stage.name}, inputs {{trajectory: <path>}}")]
     reading = (frames_in(inputs["structure"], inputs["trajectory"])
                if "structure" in inputs else Reading(None))
     total = reading.value
@@ -373,7 +368,6 @@ def _scan_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Fin
     return ([Precondition(
         id="STAGE_FRAMES_OUT_OF_RANGE",
         message=f"frame index out of range {past}: the trajectory has {total} frames",
-        suggestion="the frames are the stage's scan, as the mandate states it: give "
-        "the trajectory that holds them, or revise the scan (mandate_write with "
-        "revise=true and the reason)", needs=["inputs"])
+        suggestion="the trajectory that holds the scan's frames, or a revised scan",
+        needs=["inputs"])
     ] if past else []) + findings

@@ -315,25 +315,23 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
         out.append(MIMIC_BOX_MISSING.finding(
             "&MIMIC has no BOX line",
             means="the whole system's box is how MiMiC places the QM cell in the MM box",
-            suggestion="let stage_prepare merge &MIMIC from the system qm_region wrote"))
+            suggestion="stage_prepare the stage"))
     if vacuum is not None and vacuum < 1.0:
         out.append(QM_CELL_NO_VACUUM.finding(
             f"QM cell {cell} bohr leaves {vacuum} bohr around the QM atoms",
             means="with no vacuum around the QM region CPMD/MiMiC segfaults in the short-range "
             "potential, and says nothing that names the cause",
-            suggestion="qm_region with padding_nm >= 0.3"))
+            suggestion="qm_region with a larger padding_nm"))
     elif vacuum is not None and vacuum < 5.0:
         out.append(QM_CELL_TIGHT.finding(
             f"only {vacuum} bohr between the QM atoms and the cell wall (cell {cell} bohr)",
-            means="the electron density touches the wall; the isolated-molecule Poisson solver "
-            "needs several bohr of vacuum", suggestion="padding_nm >= 0.3 in qm_region"))
+            suggestion="qm_region with a larger padding_nm"))
     if restart_from and not has_keyword(sections, "CPMD", "RESTART"):
         out.append(RESTART_FILE_UNUSED.finding(
             f"restart_from names {restart_from}, and the input has no RESTART line",
             means="CPMD starts from scratch and ignores the file: the run is not the "
             "continuation it looks like",
-            suggestion="render the input with RESTART (the continuation stages carry it), or "
-            "drop restart_from"))
+            suggestion="a continuation stage, which carries RESTART, or no restart_from"))
     if any(block.keyword.startswith("CONSTRAINTS") and any(
             line.split()[:1] == ["RESTRAINTS"] for line in map(str.upper, block.lines))
            for block in section_blocks(sections, "ATOMS")):
@@ -342,15 +340,12 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             means="in MiMiC coupled runs CPMD's native restraints have segfaulted when the "
             "restraint force is first applied, in builds without PLUMED hooks (a candidate: "
             "not yet seen again on a run here)",
-            suggestion="displaced single points for geometries at chosen distances, unless the "
-            "build is known to support restraints under MiMiC"))
+            suggestion="displaced single points at the chosen distances"))
     if not maxstep and not optimising:
         out.append(MAXSTEP_UNSET.finding(
             "&CPMD has no MAXSTEP, and the run is dynamics",
-            means="CPMD runs its compiled default number of MD steps: the stage's length is not "
-            "on record", assumption="CPMD's compiled default number of MD steps",
-            suggestion="state the stage's steps or duration_ps in the mandate, and "
-            "stage_prepare it again"))
+            assumption="CPMD's compiled default number of MD steps",
+            suggestion="the stage's steps or duration_ps in the mandate"))
     limit = (_first_number(maxstep) if optimising and has_keyword(sections, "CPMD", "MAXSTEP")
              else Reading(None))
     out.extend(limit.findings(source))
@@ -359,7 +354,7 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             f"a WAVEFUNCTION OPTIMIZATION run with MAXSTEP {maxstep}",
             means="MAXSTEP bounds SCF iterations here; an unconverged single point still exits "
             "0, and its forces are unusable as reference data",
-            suggestion="leave maxsteps unset so CPMD uses its own SCF limit"))
+            suggestion="maxsteps unset: CPMD's own SCF limit"))
     return [*out, *catalog_findings(
         keyword_status(sections, catalog), catalog, KEY_CHECKS, noun="keyword",
         unknown_means="CPMD lists it among the unknown keywords and runs without it")]

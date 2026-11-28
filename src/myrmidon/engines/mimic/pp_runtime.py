@@ -80,15 +80,15 @@ def check_dependencies(ctx: ToolContext, run_input: Path,
     if lookup.unread:
         result.findings.append(Precondition(id="PP_RUNTIME_CONTEXT_UNREAD",
             message="The configured launch pseudopotential environment cannot be read.",
-            suggestion="repair the configured environment script and prepare the stage again"))
+            suggestion="the machine config's env_script"))
         return result
     library = lookup.value.library
     if library is None or not library.is_absolute():
         result.findings.append(Precondition(id="PP_RUNTIME_LIBRARY_REQUIRED",
             message="Generated runs require an absolute pseudopotential library; preparation-local "
                     "files are not staged into the run directory.",
-            suggestion="configure an absolute PP library and prepare again, or supply an approved "
-                       "native inventory with explicit local dependencies"))
+            suggestion="an absolute PP library in the machine config, or an approved native "
+                       "inventory with explicit local dependencies"))
         return result
     result.lookup = PPLookup(library.resolve())
     # With no allocated run directory, only the external library can provide evidence.
@@ -110,7 +110,7 @@ def check_dependencies(ctx: ToolContext, run_input: Path,
         result.findings.append(Precondition(id="PP_DEPENDENCY_REPREPARE",
             message="The generated input's pseudopotential dependencies are missing, changed, "
                     "shadowed or differ from the prepared species evidence.",
-            suggestion="prepare the region and stage again with the intended exact PP files",
+            suggestion="qm_region and stage_prepare again",
             details={"prepared": expected, "observed": actual,
                      "library": str(result.lookup.library), "unstaged_local": local}))
     return result
@@ -200,6 +200,6 @@ def checked_assignment(run_input: Path, checked: RuntimePotentials,
     if assignment.unread or not assignment.value:
         raise Refused([Precondition(id="PP_DEPENDENCY_REPREPARE",
             message="The frame template cannot establish each QM atom's potential identity.",
-            suggestion="prepare the region and stage again"),
+            suggestion="qm_region and stage_prepare again"),
             *assignment.findings(str(run_input))])
     return assignment.value

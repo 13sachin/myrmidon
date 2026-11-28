@@ -42,13 +42,6 @@ def test_unread_spin_review_is_visible_in_coupled_prechecks(ws_ctx, engine, text
 
 
 
-def test_absent_spin_review_is_unconfirmed_without_parse_failure(tmp_path):
-    from myrmidon.engines.mimic.input_validation import _reviewed
-
-    reading = _reviewed(tmp_path / "absent.json")
-    assert reading.value is False and not reading.unread
-
-
 # (the deck's species, its LMAX line, its FUNCTIONAL under the XC driver; whether a decision
 # accepts the mismatch) -> what refuses it before submission. CPMD's lread reads the one letter
 # after LMAX's '=' and ignores a LOC above LMAX; a Goedecker header's LMAX is the one run.

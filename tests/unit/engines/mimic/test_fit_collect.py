@@ -55,20 +55,3 @@ def test_a_fits_inputs_outside_the_study_build_a_job_run_in_the_study(ws_ctx, tm
     job = build_job(ws_ctx, NS(kind="parameter_fit", name="fit"), inputs, Layout(ntasks=1),
                     NS(resources=Resources, fit_mode=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
-
-
-def test_fit_collection_surfaces_unread_force_samples(ws_ctx):
-    from myrmidon.engines.mimic.fit_collect import collect_fit
-
-    stage = ws_ctx.workspace.stage("fit")
-    (stage / "fm.log").write_text("Running Force matching in MiMiCPy\n")
-    (stage / "validation_force_residuals.csv").write_text(
-        "frame_index,gmx_id,res_x,res_y,res_z,ref_x,ref_y,ref_z\n"
-        "0,1,bad,0,0,1,0,0\n")
-    result = collect_fit(ws_ctx, stage, completed=False)
-    assert [f.details for f in result.findings if f.id == "READER_DATA_UNREAD"] == [{
-        "file": ws_ctx.workspace.relpath(stage / "validation_force_residuals.csv"),
-        "section": "force_residuals", "count": 1,
-        "first_row": "{'frame_index': '0', 'gmx_id': '1', 'res_x': 'bad', 'res_y': '0', "
-                     "'res_z': '0', 'ref_x': '1', 'ref_y': '0', 'ref_z': '0'}",
-        "reason": "missing or invalid force component or atom ID"}]

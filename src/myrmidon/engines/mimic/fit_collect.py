@@ -92,9 +92,7 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
         return [Precondition(
             id="STAGE_NOT_PREPARED",
             message=f"stage {stage.name} has no {', '.join(missing)}",
-            suggestion="stage_prepare the fit, which renders its input and its classical "
-            "rerun's; dataset_collect the reference run it fits against; qm_region writes the "
-            "selection and the index")]
+            suggestion="stage_prepare the fit; dataset_collect its reference run")]
     from myrmidon.engines.gromacs.mdp import parse_mdp_file
 
     findings = list(itp_atomtypes_warnings(inputs["topology"]))
@@ -106,15 +104,13 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
         findings.append(Precondition(
             id="FM_STRIDE_BEYOND_DATASET",
             message=f"the fit's stride ends at {stride[1].strip()}, and its dataset holds {held} "
-            "configurations: re-collect, or narrow the stride",
-            suggestion="dataset_collect again over the frames the stride names, or a "
-            "stride within the dataset"))
+            "configurations",
+            suggestion="dataset_collect over the stride's frames, or a stride within the dataset"))
     for required in ("stride", "qm_total_charge"):
         if required not in keys:
             findings.append(Precondition(
                 id="FM_INPUT_INCOMPLETE",
-                message=f"fminput has no '{required}': stage_prepare writes it (explicit, never "
-                "assumed)", suggestion="stage_prepare the stage"))
+                message=f"fminput has no '{required}'", suggestion="stage_prepare the stage"))
     return findings
 
 
@@ -267,10 +263,6 @@ def collect_fit(ctx: ToolContext, stage_dir: Path, original_itp: str | None = No
         warnings.append(Finding(
             id=finding,
             message=f"{len(rows)} fitted {PARAMETER_FINDINGS[finding]} ({shown})",
-            suggestion="do not use this candidate as it stands: add reference snapshots, "
-            "or restrict what the fit may change (charges only). Read the parameter "
-            "tables in the study report — validation scores can look acceptable while the "
-            "parameters are not.",
         ))
     bits = []
     if unphysical:
