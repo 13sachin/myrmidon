@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Result
@@ -123,11 +123,15 @@ class StructurePreparation(Result):
 
 
 class StagePreparation(Result):
-    """The mandate identity read when a stage's run files were compiled."""
+    """What the protocol simulated when a stage's run files were compiled: its
+    ``simulation_digest`` (core/simulation.py::protocol_digest). A preparation recorded
+    before the protocol was its identity reads its ``mandate_digest`` here, which no
+    protocol's digest matches, so it reads as prepared under another protocol."""
 
     result_type: Literal["stage_preparation"] = "stage_preparation"
     stage: str
-    mandate_digest: str
+    protocol_digest: str = Field(validation_alias=AliasChoices("protocol_digest",
+                                                               "mandate_digest"))
 
     def shown(self) -> dict:
         return {"preparation": self.model_dump(exclude={"result_type"})}

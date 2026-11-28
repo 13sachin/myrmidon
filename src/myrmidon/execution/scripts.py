@@ -36,12 +36,14 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, Literal
+
+from pydantic import BaseModel, Field
 
 from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
@@ -406,6 +408,113 @@ SDK_MODULE = "myrmidon_study"
 DEFAULT_WALLTIME_MIN = 30
 
 
+class ScriptRequest(BaseModel):
+    """A research script run with provenance: the program and every study file it is
+    handed hashed before the run, its outputs after."""
+
+    #: the fields this submission's cost is computed from
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("ntasks", "cpus_per_task", "walltime_min")
+    #: a call whose resources fit the session envelope runs in the session, not as a job
+    SESSION_OK: ClassVar[bool] = True
+
+    preview: bool = Field(default=False, description=PREVIEW_HELP)
+    script: str = Field(default="", description="script path: study-relative or absolute "
+                        "(e.g. a file in the research repository); or give `code`")
+    code: str = Field(default="", description="a Python program to run as it stands, kept "
+                      "as analysis.py in the call's own directory")
+    kind: Literal["glue", "analysis", "physics"] = Field(
+        default="analysis",
+        description="what the script is. 'glue': turns files into files and claims no "
+        "number (declare `outputs`). 'analysis': computes numbers and writes them to "
+        "`results`, a JSON object of name → value the harness reads back as the script's "
+        "values, never as an engine's measurement. 'physics': computes what an engine "
+        "computes, so its numbers are the script's author's and the report says so",
+    )
+    results: str | None = Field(
+        default=None,
+        description="an analysis script's results file, relative to cwd (by default the "
+        "call's own run directory), where the script writes it: a JSON object of name → "
+        "value, hashed and read into the observation's `results`",
+    )
+    args: list[str] = Field(default_factory=list, description="command-line arguments")
+    interpreter: str | None = Field(
+        default=None,
+        description="'python' (default for .py — the harness's own interpreter), 'sh', "
+        "'bash', or a path; null for an executable script",
+    )
+    inputs: list[str] = Field(
+        default_factory=list,
+        description="files the script reads, relative to cwd or to the study root (hashed "
+        "into provenance; must exist)",
+    )
+    outputs: list[str] = Field(
+        default_factory=list,
+        description="files or globs the script must produce, relative to cwd (by default "
+        "the call's own run directory), where the script may write and they are collected; "
+        "hashed at collection, a missing one fails the job",
+    )
+    cwd: str | None = Field(
+        default=None,
+        description="working directory (default: the call's own run directory in its "
+        "stage); outside the study is allowed but flagged",
+    )
+    stage: str = Field(default="scripts", description="study stage for logs and outputs")
+    studies: list[str] = Field(default_factory=list, description="other studies of the "
+                               "project, by directory name, a study script reads beside this "
+                               "one; each run's files hashed as inputs")
+    env: dict[str, str] = Field(default_factory=dict)
+    ntasks: int = Field(
+        default=1, ge=1,
+        description="scheduler tasks; the script runs once PER TASK (srun replicates it). "
+        "A wrapper that starts its own MPI engine keeps ntasks=1 with cpus_per_task set "
+        "to the cores it needs, unsets PMI_*/PMIX_* and step-scoped SLURM_* variables, "
+        "and starts the engine with `srun --overlap -n <ranks>` — a nested srun otherwise "
+        "attaches the ranks to the outer one-task step",
+    )
+    cpus_per_task: int = Field(default=1, ge=1)
+    gpus: int = Field(default=0, ge=0)
+    walltime_min: int | None = Field(
+        default=None, ge=1,
+        description="minutes the script may run. Within the machine's session envelope "
+        "(cores × minutes) it runs in the session and books nothing; above it, it is a job. "
+        f"Unset: a glue or analysis script gets the session's minutes, a physics one "
+        f"{DEFAULT_WALLTIME_MIN}",
+    )
+    partition: str | None = None
+    account: str | None = Field(
+        default=None,
+        description="Slurm account to bill instead of the machine default "
+        "(e.g. a second project's budget)",
+    )
+    after: list[str] = Field(
+        default_factory=list, description="tracked job ids that must complete OK first"
+    )
+    wait_seconds: int = Field(
+        default=0, ge=0, le=600,
+        description="block up to this long and return collected results if the script "
+        "finishes (short analyses: one call instead of three)",
+    )
+    label: str | None = None
+
+    def resources(self) -> Resources:
+        """What this submission books: the submission gate prices it, so a booking that
+        states no resources is never priced as free."""
+        return Resources(ntasks=self.ntasks, cpus_per_task=self.cpus_per_task, gpus=self.gpus,
+                         walltime_min=self.walltime_min or DEFAULT_WALLTIME_MIN,
+                         partition=self.partition, account=self.account)
+
+    def sized(self, ctx: ToolContext) -> ScriptRequest:
+        """A walltime for a script that states none: glue and analysis that fit the
+        session's cores run there, for as long as it allows; anything else books the
+        default."""
+        if self.walltime_min is not None:
+            return self
+        fits = self.ntasks * self.cpus_per_task <= ctx.config.session.max_cores and not self.gpus
+        minutes = (ctx.config.session.max_minutes
+                   if self.kind in ("glue", "analysis") and fits else DEFAULT_WALLTIME_MIN)
+        return self.model_copy(update={"walltime_min": minutes})
+
+
 def _study_env(study: Path, mpl: Path, path: str) -> dict[str, str]:
     """What a Python script needs to read the study: the context file, the installed SDK's
     directory first on its import path (``path``, the one it had, after it), no bytecode
@@ -420,24 +529,13 @@ def is_inside(root: Path, path: Path) -> bool:
     return path == root or str(path).startswith(str(root) + "/")
 
 
-def script_interpreter(params, script: Path) -> str | None:
+def script_interpreter(params: ScriptRequest, script: Path) -> str | None:
     name = params.interpreter
     if name is None:
         name = _INTERPRETERS.get(script.suffix)
     if name == "python":
         return sys.executable  # the harness env; same filesystem on the compute nodes
     return name
-
-
-def script_resources(params) -> Resources:
-    return Resources(
-        ntasks=params.ntasks,
-        cpus_per_task=params.cpus_per_task,
-        gpus=params.gpus,
-        walltime_min=params.walltime_min or DEFAULT_WALLTIME_MIN,
-        partition=params.partition,
-        account=params.account,
-    )
 
 
 def _resolve(ctx: ToolContext, path: str, operation: Operation = "read") -> Path:
@@ -480,7 +578,7 @@ def _resolve_input(ctx: ToolContext, path: str, cwd: str | None) -> Path:
 
 
 def _placement(ctx: ToolContext, params) -> Placement:
-    return place(script_resources(params), ctx.config.session, after=bool(params.after))
+    return place(params.resources(), ctx.config.session, after=bool(params.after))
 
 
 def _enforced(ctx: ToolContext) -> bool:
@@ -515,7 +613,7 @@ def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str)
     return str(path)
 
 
-def script_gate(ctx: ToolContext, params) -> tuple[list[Finding], list[str]]:
+def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding], list[str]]:
     """What holds of a ``script_run`` call before it runs, and what was checked: one program
     named or given, its kind's declarations, the script and its interpreter, then
     :func:`_gated`."""
@@ -707,12 +805,10 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
         core_h_estimate=0.0, placement="session", **common)
 
 
-def run_script(ctx: ToolContext, params, governed: dict) -> Observation:
+def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
     """A ``script_run`` call its gate passed, run: the program and every study file it is
     handed hashed, in the session when it fits the envelope, else booked as a job (and
-    collected, when it ends within ``wait_seconds``). ``governed`` is what the study's
-    mandate states that a script reads (its question, digest and locks), which its caller
-    reads."""
+    collected, when it ends within ``wait_seconds``)."""
     ws = ctx.workspace
     token = uuid.uuid4().hex[:6]
     stem = Path(params.script).stem if params.script else INLINE.removesuffix(".py")
@@ -735,7 +831,7 @@ def run_script(ctx: ToolContext, params, governed: dict) -> Observation:
     # harness writes for the script, in a directory of the call's own, is its output too
     study = stage / f".study-{token}"
     handed = (write_study_context(ctx, study, sdk_root() / SDK_MODULE / "__init__.py",
-                                  siblings, governed) if reads_study else [])
+                                  siblings) if reads_study else [])
     wrote = [a for a in handed if (ws.root / a.path).resolve().is_relative_to(study.resolve())]
     if params.code:  # the program the call was given, kept as the file it ran
         wrote.insert(0, ArtifactRef.from_path(script, "script", root=ws.root))
@@ -749,7 +845,7 @@ def run_script(ctx: ToolContext, params, governed: dict) -> Observation:
                            or os.environ.get("PYTHONPATH", "")) if reads_study else {})},
         stdout=f"{script.stem}-{token}.out",
         stderr=f"{script.stem}-{token}.err",
-        resources=script_resources(params),
+        resources=params.resources(),
         sandbox=_script_policy(ctx, params, cwd, stage, token) if _enforced(ctx) else None,
     )
     commit, dirty = git_state(ctx, script)

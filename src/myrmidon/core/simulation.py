@@ -503,6 +503,8 @@ class SimulationSpec(_Strict):
 
     #: the published sequence the stages follow, as ``<id>@v<N>``
     protocol: str = ""
+    #: the researcher's question the study answers, verbatim; not part of what is simulated
+    question: str = ""
     system: SystemSpec = Field(default_factory=SystemSpec)
     hamiltonian: Hamiltonian = Field(default_factory=Hamiltonian)
     stages: list[Stage] = Field(default_factory=list)
@@ -898,6 +900,15 @@ def _loaded(path: Path) -> dict | None:
     except (OSError, yaml.YAMLError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def protocol_digest(ws) -> str:
+    """What a stage's preparation is made under: the study's protocol's
+    ``simulation_digest``, so a stage prepared before what it simulates changed is prepared
+    again, and a mandate revised or written later leaves it standing; "" without a
+    protocol."""
+    spec = read_protocol(ws)
+    return spec.simulation_digest() if spec is not None else ""
 
 
 def read_protocol(ws) -> SimulationSpec | None:

@@ -326,8 +326,7 @@ class StudyView:
     # --- what the study rests on ----------------------------------------------------------
     def decisions(self) -> dict:
         """The study's decisions as its ledger records them (``recorded``: each with its
-        category, subject, choice, who made it and its basis), and the researcher's locks
-        the mandate states (``locks``: each with their words and what it holds)."""
+        category, subject, choice, who made it and its basis)."""
         return dict(self.context.get("decisions", {}))
 
     def stage_settings(self, stage: str) -> dict[str, dict]:

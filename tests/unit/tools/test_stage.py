@@ -46,7 +46,6 @@ from tests.conftest import (
 )
 from tests.unit.findings_catalog import blocking
 
-from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import stage_files
 from myrmidon.core.mandate import read_mandate
 from myrmidon.core.simulation import SystemFile, read_protocol
@@ -485,17 +484,18 @@ def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
     assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR"
 
 
-def test_stage_preparation_records_the_mandate_and_protocol_it_compiled_under(
-        ws_ctx, complex_system):
+def test_stage_preparation_records_the_protocol_it_compiled_under(ws_ctx, complex_system):
+    from myrmidon.core.simulation import protocol_digest
+
     _approved(ws_ctx, complex_system)
     prepared = _prepared(ws_ctx, complex_system, 'none', stage='production')
     event = ws_ctx.workspace.ledger.get(prepared.provenance_id)
-    under = mandates.prepared_under(ws_ctx.workspace)
+    under = protocol_digest(ws_ctx.workspace)
     # production states its sampling: an observable over it changes nothing it compiles
     REGISTRY.call("protocol_write", ws_ctx, {"observables": {"energy": {
         "property": "potential_energy", "over": "production"}}})
-    assert (event.result.stage, event.result.mandate_digest,
-            mandates.prepared_under(ws_ctx.workspace)) == ('production', under, under)
+    assert (event.result.stage, event.result.protocol_digest,
+            protocol_digest(ws_ctx.workspace)) == ('production', under, under)
 
 
 def test_stage_preparation_records_generated_partition_inputs(ws_ctx):

@@ -41,11 +41,15 @@ def context(nvt_ran, tmp_path):
     return json.loads((cwd / CONTEXT).read_text()), refs
 
 
-def test_the_context_names_the_studys_decisions_and_stage_sidecar_settings(context):
+def test_the_context_names_the_studys_question_decisions_and_stage_sidecar_settings(
+        context, nvt_ran):
+    from myrmidon.core.mandate import read_mandate
+
     held, _ = context
     (decided,) = held["decisions"]["recorded"]
-    assert ((decided["subject"], decided["by"]),
-            held["settings"]["nvt"]["integrator"]["owner"] != "") == (("LIG", "researcher"), True)
+    assert (held["question"], (decided["subject"], decided["by"]),
+            held["settings"]["nvt"]["integrator"]["owner"] != "") == (
+        read_mandate(nvt_ran.workspace).question, ("LIG", "researcher"), True)
 
 
 def test_every_file_the_context_names_is_returned_as_an_input(context):

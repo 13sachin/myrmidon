@@ -59,7 +59,7 @@ from myrmidon.core.simulation import (
     stage_words,
 )
 from myrmidon.core.validation import Finding, Locks, Precondition
-from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
+from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.text import YAML_LOADER
 
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
@@ -298,21 +298,6 @@ def why_not_holding(ws) -> str:
         return (f"mandate revision {mandate.revision} ({mandate.digest[:12]}) is not "
                 "approved yet: the researcher approves it")
     return ""
-
-
-def prepared_under(ws) -> str:
-    """What a stage's preparation is made under, as it records it: the mandate's digest
-    computed now, and what the protocol simulates where the study holds a protocol file of
-    its own (``SimulationSpec.simulation_digest``), so a stage prepared before either changed
-    is prepared again, and one prepared before an observable was added stands; "" without a
-    mandate."""
-    mandate = read_mandate(ws)
-    if mandate is None:
-        return ""
-    digest = compute_digest(ws, mandate)
-    spec = read_protocol(ws) if (ws.root / PROTOCOL_FILE).is_file() else None
-    return (hashlib.sha256(f"{digest}\0{spec.simulation_digest()}".encode()).hexdigest()
-            if spec is not None else digest)
 
 
 def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: str = "",

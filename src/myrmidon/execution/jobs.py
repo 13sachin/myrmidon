@@ -11,7 +11,9 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import ClassVar, Literal, NamedTuple
+
+from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import sha256_file
@@ -20,16 +22,95 @@ from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.provenance import CALL_INPUTS
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import REGISTRY, ToolContext
+from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.registry import Layout, run_kinds
 from myrmidon.errors import JobNotFoundError, MyrmidonError
 from myrmidon.execution import receipt
 from myrmidon.execution.accounting import spec_core_h
-from myrmidon.execution.backend import JobSpec, JobState
+from myrmidon.execution.backend import JobSpec, JobState, Resources
 from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobRecord, JobStore, open_jobstore
 from myrmidon.execution.seed import COMPANION, companion_findings, stage_companions
 from myrmidon.knowledge.methods import running_adapter
+
+#: the longest one call of a walk waits, in all: within what a client lets a tool call take
+WALK_SECONDS = 540
+
+
+class StageRunRequest(BaseModel):
+    """A protocol stage's run, submitted as one job; or, with ``through`` or a wait, the
+    stages walked in order."""
+
+    #: the fields this submission's cost is computed from
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cores", "walltime_min", "partition")
+
+    preview: bool = Field(default=False, description=PREVIEW_HELP)
+    stage: str = Field(description="a stage the study's protocol names, prepared first "
+                       "unless walked through")
+    through: str | None = Field(
+        default=None, description="run from `stage` through this stage in the protocol's "
+        "order, preparing, submitting, collecting and measuring each stage's deliverables "
+        "until a finding, refusal or a run that did not finish stops the walk")
+    wait_seconds: int | None = Field(
+        default=None, ge=0, le=WALK_SECONDS, description="seconds this call waits in all; "
+        f"unset, none for one stage and {WALK_SECONDS} through several")
+    walltime_min: int | None = Field(
+        default=None, ge=1, description="scheduler time limit; unset, sized from the stage's "
+        "length at the pace measured on this machine, within what the partition grants. "
+        "Required for what no template prices: a task, a compiled seed")
+    cores: int | None = Field(
+        default=None, ge=1, description="cores to divide among the engine's ranks and threads; "
+        "unset, one node of the partition, which is what a whole-node partition bills")
+    partition: str | None = Field(default=None, description="scheduler partition for this run "
+                                  "(default: the machine config's)")
+    account: str | None = Field(default=None, description="scheduler account to bill for this "
+                                "run, instead of the machine config's")
+    fit_mode: Literal["both", "charges", "bonded"] = Field(
+        default="both", description="a force_matching stage: what it fits, charges (DRESP), "
+        "bonded parameters, or both; a stage that states its fit_mode runs that")
+    continue_run: bool = Field(
+        default=False, description="go on from what this stage's last run left: a run stopped at "
+        "its walltime, or one a stage that starts from itself extends")
+    extend_ps: float | None = Field(default=None, gt=0, description="with continue_run: how many "
+                                    "ps further than the run's end; unset, to the end it states")
+    frames: list[int] = Field(default_factory=list, description="a stage of single points over "
+                              "frames: the frames this run computes (the first alone, a probe); "
+                              "unset, every frame of its scan no run has computed")
+    snapshot: str | None = Field(default=None, description="a geometry a snapshot selection "
+                                 "wrote, for a coupled stage to start from in place of the "
+                                 "restart's")
+    inputs: dict[str, str] = Field(
+        default_factory=dict, description="files by kind, each read in place of what the ledger "
+        "says the stage reads (trajectory, restart, geometry, ...); the rest are resolved. "
+        "A seeded stage's supplied files hold only at their approved bytes or recorded edits")
+    layout: dict = Field(default_factory=dict, description="filled by the harness: the ranks and "
+                         "threads the engine's rules chose, and why")
+
+    @model_validator(mode="after")
+    def _one_stage_or_a_walk(self) -> StageRunRequest:
+        own = sorted(self.model_fields_set - {"stage", "through", "wait_seconds"})
+        if self.walks() and any(getattr(self, name) != type(self).model_fields[name].default
+                                and getattr(self, name) not in ([], {}) for name in own):
+            raise ValueError(f"{', '.join(own)} is of one stage's run, and a walk sizes each "
+                             "stage itself: leave out through and wait_seconds")
+        return self
+
+    def walks(self) -> bool:
+        """Whether the call walks stages (``through``, or a wait on its one stage) in place
+        of submitting one: it books nothing itself, each stage's own call does."""
+        return self.through is not None or bool(self.wait_seconds)
+
+    def resources(self) -> Resources:
+        """What the run books: its layout's ranks and threads for its walltime."""
+        return Resources(
+            ntasks=(self.layout.get("ntasks", 1) + self.layout.get("partner_ntasks", 0)),
+            cpus_per_task=self.layout.get("cpus_per_task", 1),
+            walltime_min=self.walltime_min or 60,
+            partition=self.partition, account=self.account)
+
+    def sized(self, ctx: ToolContext) -> StageRunRequest:
+        """The call with what it leaves to the harness filled (``size_run``)."""
+        return size_run(ctx, self)
 
 
 class SubmittedJob(NamedTuple):
@@ -173,7 +254,7 @@ def spent_under_mandates(workspace, digests: set[str], backend,
     return Spend(used=round(used, 3), in_flight=round(in_flight, 3))
 
 
-def size_run(ctx: ToolContext, params):
+def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     """A stage_run call with what it leaves to the harness filled: the files the ledger says
     the stage reads (so the gate holds each to the mandate), its layout on these cores, and
     its walltime within what the partition grants."""
@@ -247,9 +328,11 @@ def _engine_of(stage):
     return running_adapter(stage) if stage is not None else None
 
 
-def run_findings(ctx: ToolContext, params, rules: Sequence = ()) -> list[Finding]:
+def run_findings(ctx: ToolContext, params: StageRunRequest, rules: Sequence = ()
+                 ) -> list[Finding]:
     """What stops a stage's run or is worth saying of it under the researcher's lock
-    ``rules``, with what its sizing read, including on early refusals."""
+    ``rules`` (omitted, the locks are checked at submission), with what its sizing read,
+    including on early refusals."""
     found = _run_checks(ctx, params, rules)
     for value in params.layout.get("findings", []):
         finding = Finding.read(value)
@@ -258,7 +341,7 @@ def run_findings(ctx: ToolContext, params, rules: Sequence = ()) -> list[Finding
     return found
 
 
-def _run_checks(ctx: ToolContext, params, rules: Sequence) -> list[Finding]:
+def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> list[Finding]:
     """What stops the stage's run: no such stage, or what its engine says of its inputs."""
     spec = read_protocol(ctx.workspace)
     stage = spec.stage(params.stage) if spec is not None else None
@@ -367,7 +450,7 @@ def _source_findings(ctx: ToolContext, params, files: dict) -> list[Finding]:
     return found
 
 
-def submit_stage(ctx: ToolContext, params, spec) -> Observation:
+def submit_stage(ctx: ToolContext, params: StageRunRequest, spec) -> Observation:
     """A protocol stage's run, sized and checked (``size_run``, ``run_findings``), built by
     the engine that runs it and submitted as one job, its companions placed beside it."""
     stage = spec.stage(params.stage)

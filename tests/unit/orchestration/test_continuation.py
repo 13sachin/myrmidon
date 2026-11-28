@@ -127,7 +127,7 @@ def parked(ws_ctx):
 
 
 def test_continue_grants_one_more_wake(parked):
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox
 
     inbox = Inbox(parked.workspace.root)
     before = len(_recorded(parked.workspace)[1])
@@ -138,8 +138,7 @@ def test_continue_grants_one_more_wake(parked):
 
 
 def test_stop_ends_the_mandates_unattended_run(parked):
-    from myrmidon.orchestration.continuation import tick
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox, tick
 
     inbox = Inbox(parked.workspace.root)
     inbox.answer(inbox.open_questions()[-1].entry_id, "stop", by="researcher")
@@ -148,8 +147,7 @@ def test_stop_ends_the_mandates_unattended_run(parked):
 
 def test_a_revised_mandate_once_approved_starts_afresh(parked):
     """The old failures stay handled: the revision reruns nothing of them."""
-    from myrmidon.orchestration.continuation import tick
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox, tick
 
     inbox = Inbox(parked.workspace.root)
     inbox.answer(inbox.open_questions()[-1].entry_id, "stop", by="researcher")
@@ -165,8 +163,7 @@ def test_a_revised_mandate_once_approved_starts_afresh(parked):
 def test_without_a_wake_model_the_researcher_is_told_once(ws_ctx):
     """A failure waiting on the agent, with no model to wake, is one notice, not one a
     tick."""
-    from myrmidon.orchestration.continuation import tick
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox, tick
 
     ws = ws_ctx.workspace
     structure_mandate(ws_ctx, reruns=0, model_fixes=2)

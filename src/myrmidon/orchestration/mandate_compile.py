@@ -834,8 +834,11 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
               if s.parameters_from and s.parameters_from not in names else s
               for s in params.stages]
     try:
+        held = mandates.read_mandate(ws)
         spec = simulation.SimulationSpec(
             protocol=params.protocol, hamiltonian=params.hamiltonian or simulation.Hamiltonian(),
+            question=held.question if held is not None else
+            existing.question if existing is not None else "",
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
             stages=stages)
@@ -850,7 +853,6 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return _unbound(said)
     from myrmidon.execution.gate import protocol_facts
 
-    held = mandates.read_mandate(ws)
     locks = list(held.locks) if held is not None else []
     approved = mandates.holding(ws)
     moved = mandates.unpinned(ws, spec, approved) if approved is not None else []
@@ -998,6 +1000,10 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
         reason=params.reason or (existing.reason if existing is not None and not approved
                                  else ""))
     mandate = mandates.write_mandate(ws, mandate)
+    if spec is not None and (ws.root / PROTOCOL_FILE).is_file() \
+            and spec.question != mandate.question:
+        # the question the study answers, carried where a script and a report read it
+        simulation.write_protocol(ws, spec.model_copy(update={"question": mandate.question}))
     if mandate.status == "needs_input":
         summary = (f"mandate revision {mandate.revision} waits on the researcher: ask them "
                    + " ".join(mandate.questions) + " Then write it again with the answers.")

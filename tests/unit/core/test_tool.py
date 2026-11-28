@@ -551,7 +551,7 @@ def stopping(ws_ctx):
 
 
 def _notices(ctx, subject: str) -> int:
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox
 
     return sum(1 for note in Inbox(ctx.workspace.root).notices() if note.subject == subject)
 

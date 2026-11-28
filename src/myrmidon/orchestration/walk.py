@@ -10,11 +10,8 @@ import time
 
 from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import REGISTRY, ToolContext
+from myrmidon.execution.jobs import WALK_SECONDS
 from myrmidon.orchestration.position import position
-
-#: the longest one call of a walk waits, in all: within what a client lets a tool call take
-WALK_SECONDS = 540
-
 
 #: the states of a stage's latest run that a job still owes its collection
 LIVE = ("queued", "running", "unknown", "ended, not collected")

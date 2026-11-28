@@ -536,28 +536,31 @@ def test_receipt_invalid_preparation_cannot_establish_a_prepared_form(ws_ctx):
     assert not view.forms
 
 
-@pytest.mark.parametrize('recorded,current,state', [
-    ('same', 'same', 'prepared'),
-    ('earlier', 'current', 'prepared, stale'),
-    (None, 'current', 'prepared, mandate identity not recorded'),
+# (the key the preparation's event recorded its identity under, as a ledger written before
+# the protocol was the identity has it; that identity; the protocol's now; the state)
+@pytest.mark.parametrize('key,recorded,current,state', [
+    ('protocol_digest', 'same', 'same', 'prepared'),
+    ('protocol_digest', 'earlier', 'current', 'prepared, stale'),
+    ('mandate_digest', 'earlier', 'current', 'prepared, stale'),
+    (None, None, 'current', 'prepared, protocol identity not recorded'),
 ])
 def test_preparation_identity_is_compared_without_erasing_its_artifacts(
-        ws_ctx, recorded, current, state):
+        ws_ctx, key, recorded, current, state):
     from myrmidon.core.evidence import StagePreparation
     from myrmidon.orchestration.position import preparation_position
 
     ws = ws_ctx.workspace
     event = _prepared(ws)
     if recorded:
-        event.result = StagePreparation(stage='equilibrate', mandate_digest=recorded)
+        event.result = StagePreparation.model_validate({'stage': 'equilibrate', key: recorded})
         event.event_id = 'ev-bound-preparation'
         ws.ledger.append(event)
     view = preparation_position(ws, 'equilibrate', LedgerView.read(ws), [],
-                                mandate_digest=current)
+                                protocol_digest=current)
     assert view.state == state
     assert view.files == tuple(event.outputs)
     assert view.source_event == event.event_id
-    assert view.mandate_digest == recorded
+    assert view.protocol_digest == recorded
 
 
 def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monkeypatch):
@@ -582,21 +585,31 @@ def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monke
     assert 'mandate needs input' in view.study
 
 
-def test_whole_study_position_retains_preparation_after_mandate_change(ws_ctx):
+# (what is written again after the preparation; the stage's state then): a mandate's
+# question is not what is simulated, a stage's temperature is
+@pytest.mark.parametrize('changed,state', [('mandate', 'prepared'),
+                                           ('protocol', 'prepared, stale')])
+def test_whole_study_position_holds_preparation_to_the_protocol(ws_ctx, changed, state):
     from myrmidon.core.evidence import StagePreparation
-    from myrmidon.core.mandate import prepared_under, write_mandate
+    from myrmidon.core.mandate import write_mandate
+    from myrmidon.core.simulation import protocol_digest, read_protocol, write_protocol
     from myrmidon.orchestration.position import position
 
     ws = ws_ctx.workspace
     mandate = _position_mandate(ws)
     event = _prepared(ws)
-    event.result = StagePreparation(stage='equilibrate', mandate_digest=prepared_under(ws))
+    event.result = StagePreparation(stage='equilibrate', protocol_digest=protocol_digest(ws))
     event.event_id = 'ev-bound-preparation'
     ws.ledger.append(event)
     assert position(ws).stages[0].state == 'prepared'
-    write_mandate(ws, mandate.model_copy(update={'question': 'Changed study question'}))
+    if changed == 'mandate':
+        write_mandate(ws, mandate.model_copy(update={'question': 'Changed study question'}))
+    else:
+        spec = read_protocol(ws)
+        write_protocol(ws, spec.model_copy(update={'stages': [
+            spec.stages[0].model_copy(update={'temperature_k': 310})]}))
     view = position(ws)
-    assert view.stages[0].state == 'prepared, stale'
+    assert view.stages[0].state == state
     assert view.stages[0].preparation.files == tuple(event.outputs)
 
 

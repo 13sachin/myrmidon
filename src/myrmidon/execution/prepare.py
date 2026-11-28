@@ -11,6 +11,8 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import includes_of
 from myrmidon.core.evidence import StagePreparation
@@ -51,6 +53,76 @@ from myrmidon.execution.seed import (
 )
 from myrmidon.knowledge.catalog import canonical
 from myrmidon.knowledge.methods import TemplateStore, templates_for
+
+
+class InputSetRequest(BaseModel):
+    """One engine file rendered from an input set or a protocol stage."""
+
+    inputset: str = Field(default="", description="an input set's id, for a run outside the "
+                          "protocol's stages; empty renders the protocol stage ``stage``")
+    method: str | None = Field(
+        default=None,
+        description="for a purpose input set, its method set: how interactions are computed. "
+        "Default for GROMACS: the one covering the force field the topology includes")
+    topology: str | None = Field(
+        default=None, description="the topology the run uses: the force field, the solute's "
+        "restraints and the coupling groups are read from it")
+    index: str | None = Field(default=None, description="the index file the run uses: "
+                              "coupling groups an index splits, the QM atoms' group")
+    structure: str | None = Field(default=None, description="the structure the run starts "
+                                  "from: whether it continues a run (carries velocities)")
+    output: str | None = Field(
+        default=None,
+        description="study-relative path to write, e.g. '02_run/nvt.mdp'; omitted, every "
+        "value is resolved with its origin and sources and nothing is written")
+    stage: str | None = Field(
+        default=None,
+        description="a stage the study's protocol names: its file is compiled from the "
+        "stage's physical terms, the force field's method and the system's facts, whatever "
+        "input set is named. The output's suffix names the engine (.mdp, .inp); topology and "
+        "index default to the protocol's")
+    overrides: dict = Field(
+        default_factory=dict,
+        description="parameters set by the caller, each recorded as origin 'user' (a changed "
+        "value as INPUTSET_VALUE_OVERRIDDEN), and what the input set lists as "
+        "required_from_user")
+    materialize: bool = Field(
+        default=False,
+        description="if the output path goes through a symlink, replace that link with a "
+        "private real copy before writing")
+
+    def sized(self, ctx: ToolContext) -> InputSetRequest:
+        """A stage the study's protocol names is rendered from the protocol, whatever input
+        set the call also names: its physical terms, not a set's, are what is approved."""
+        if not (self.stage and self.inputset):
+            return self
+        spec = read_protocol(ctx.workspace)
+        if spec is None or spec.stage(self.stage) is None:
+            return self
+        return self.model_copy(update={"inputset": ""})
+
+
+class StagePrepareRequest(BaseModel):
+    """A protocol stage's engine inputs, compiled in one step."""
+
+    stage: str = Field(description="a stage the study's protocol names")
+    structure: str | None = Field(
+        default=None, description="what the stage starts from; default: the structure the run "
+        "it starts from left, or for a coupled stage and the first stage the system's")
+    topology: str | None = Field(default=None, description="default: the one the stage's "
+                                 "parameters_from names, else the system's; another, to run "
+                                 "this one render on it")
+    index: str | None = Field(default=None, description="default: the system's")
+    restraint_reference: str | None = Field(
+        default=None, description="coordinates position restraints hold atoms at; default: the "
+        "structure the stage starts from")
+    overrides: dict = Field(default_factory=dict, description="engine keys set by the caller, "
+                            "each recorded as origin 'user'; every other value is the "
+                            "protocol's, the method's or the system's. A CPMD key is "
+                            "'&SECTION/KEYWORD' with its value lines as one string (a block's "
+                            "body, an &ATOMS sub-block); true for a keyword alone")
+    max_warn: int = Field(default=0, description="warnings the compile of the run input may "
+                          "suppress: each is a physics decision")
 
 
 def get_protocol_store(ctx: ToolContext):
@@ -521,10 +593,12 @@ def rendered_kind(ctx, params: dict) -> str | None:
     return _rendered_kinds().get(kind) if kind else None
 
 
-def apply_inputset(ctx: ToolContext, params, rules: Sequence = ()) -> Observation:
+def apply_inputset(ctx: ToolContext, params: InputSetRequest, rules: Sequence = ()
+                   ) -> Observation:
     """An input set's or a protocol stage's file rendered as ``inputset_apply`` asks,
-    every value naming its origin, held to the researcher's lock ``rules``; with no
-    output, the values resolved and nothing written."""
+    every value naming its origin, held to the researcher's lock ``rules`` (omitted, the
+    locks are checked at submission); with no output, the values resolved and nothing
+    written."""
     precheck(ctx, inputset_apply_gate(ctx, params, rules)[0])
     from myrmidon.engines.registry import StageRender, adapter_rendering
 
@@ -768,12 +842,13 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
                        error=ToolError(code=code, message=summary, hint=hint), **fields)
 
 
-def prepare_stage(ctx: ToolContext, params, rules: Sequence = (), under: str = ""
+def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequence = ()
                   ) -> Observation:
     """A protocol stage's engine inputs prepared as ``stage_prepare`` asks: its QM region
     partitioned where it needs one, each file rendered, its run input compiled, held to
-    the researcher's lock ``rules``; a compiled seed copied as approved. The preparation
-    records ``under``, the identity it is made under (core/mandate.py::prepared_under)."""
+    the researcher's lock ``rules`` (omitted, the locks are checked at submission); a
+    compiled seed copied as approved. The preparation records what the protocol simulates
+    (core/simulation.py::protocol_digest), the identity it is made under."""
     spec = read_protocol(ctx.workspace)
     stage = spec.stage(params.stage) if spec is not None else None
     if stage is None:
@@ -791,7 +866,8 @@ def prepare_stage(ctx: ToolContext, params, rules: Sequence = (), under: str = "
         obs = prepare_compiled(ctx, stage, params.overrides,
                                _prepare_findings(ctx, spec, stage, None, rules))
         if obs.ok:
-            obs.result = StagePreparation(stage=stage.name, mandate_digest=under)
+            obs.result = StagePreparation(stage=stage.name,
+                                          protocol_digest=spec.simulation_digest())
         return obs
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
     if not templates:
@@ -907,7 +983,7 @@ def prepare_stage(ctx: ToolContext, params, rules: Sequence = (), under: str = "
         obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
     if obs.ok:
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
-        obs.result = StagePreparation(stage=stage.name, mandate_digest=under)
+        obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest())
     obs.values = values
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review

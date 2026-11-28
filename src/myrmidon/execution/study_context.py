@@ -104,14 +104,13 @@ def _residues(root: Path) -> dict[str, dict]:
             for index, label in load_residue_map(root).value.items()}
 
 
-def _decisions(ws, decided: dict) -> dict:
-    """The study's decisions as its ledger records them, each with its event, and those the
-    mandate states (``decided``)."""
+def _decisions(ws) -> dict:
+    """The study's decisions as its ledger records them, each with its event."""
     from myrmidon.core.evidence import study_decisions
 
     recorded = [{"event": event, **d.model_dump(mode="json", exclude={"result_type"})}
                 for event, d in study_decisions(ws.ledger.events())]
-    return {"recorded": recorded, **decided}
+    return {"recorded": recorded}
 
 
 def _settings(ctx: ToolContext, stage: str) -> tuple[dict[str, dict], list[Path]]:
@@ -351,15 +350,14 @@ def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[Ar
 
 
 def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
-                        studies: dict[str, Path] | None = None,
-                        governed: dict | None = None) -> list[ArtifactRef]:
+                        studies: dict[str, Path] | None = None) -> list[ArtifactRef]:
     """The study as a script in ``cwd`` reads it: the context file and the series extracted
     for it written there (data only: the script imports the SDK where it is installed), and
     the ArtifactRef of every file the context names and of ``sdk``, the SDK's source the
     script imports, for the call to hash as its inputs before the run; ``studies``, other
-    studies of the project by name, with each stage's latest run and its files; ``governed``,
-    what the study's mandate states of it (``question``, ``mandate``: its digest, and
-    ``decisions``). The files written in ``cwd`` are the call's own outputs too."""
+    studies of the project by name, with each stage's latest run and its files. The study's
+    question is its protocol's and its decisions its ledger's. The files written in ``cwd``
+    are the call's own outputs too."""
     ws = ctx.workspace
     root = ws.root
     spec = read_protocol(ws)
@@ -404,17 +402,14 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
         stages[name] = entry
     context = {
         "root": str(root), "study": root.name,
-        "question": (governed or {}).get("question", ""),
-        "mandate": (governed or {}).get("mandate", ""),
+        "question": spec.question if spec is not None else "",
         "stages": stages, "selections": selections, "selections_manifest": resolved_in,
         "run_selections": run_selections, "residues": residues,
         "runs": (runs := _runs(ctx, analysed)),
-        "decisions": _decisions(ws, (governed or {}).get("decisions", {})),
+        "decisions": _decisions(ws),
         "settings": settings,
     }
-    mandate_file = root / "mandate.yaml"
-    handed += [_ref(root, sdk, "study_sdk"), *(_ref(root, p, "system") for p in pinned),
-               *([_ref(root, mandate_file, "mandate")] if mandate_file.is_file() else [])]
+    handed += [_ref(root, sdk, "study_sdk"), *(_ref(root, p, "system") for p in pinned)]
     # what the script was handed, as its call hashes it: what a measurement or a figure
     # it records may cite
     seen = {a.path for a in handed}

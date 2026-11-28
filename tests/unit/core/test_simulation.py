@@ -172,3 +172,40 @@ def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(ws_
         stages=[Stage(name="em", kind="energy_minimization", restraints=["protein"])],
         observables={"energy": Observable(property="potential_energy", over="em")}))
     assert read_protocol(ws_ctx.workspace) == written
+
+
+def _pin(name: str, digit: str) -> dict:
+    return {"path": f"system/{name}.json", "sha256": digit * 64}
+
+
+MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+      "steps": 10, "restraints": ["protein"]}
+SAMPLED = {**MD, "name": "sampled", "sampling_ps": 1}
+HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin("protein", "0")}},
+        "stages": [MD, SAMPLED]}
+
+
+# (the protocol's part written again, as it is then; whether a stage prepared before stands):
+# what is measured over a stage that states its sampling, the atoms only a measurement
+# names, or the question asked, is not what is run; an observable over a stage that states
+# none sets its frames
+@pytest.mark.parametrize("part,written,stands", [
+    ("observables", {"energy": {"property": "potential_energy", "over": "sampled"}}, True),
+    ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, False),
+    ("system", {"selections": {"pocket": {"of": "protein", "residues": ["57"]}},
+                "resolved": {"protein": _pin("protein", "0"), "pocket": _pin("pocket", "1")}},
+     True),
+    ("system", {"resolved": {"protein": _pin("protein", "2")}}, False),
+    ("stages", [{**MD, "temperature_k": 310}, SAMPLED], False),
+    ("hamiltonian", {"mm": "charmm36"}, False),
+    ("question", "Another question", True),
+])
+def test_a_stage_prepared_stands_while_what_is_simulated_is_unchanged(ws_ctx, part, written,
+                                                                       stands):
+    from myrmidon.core.simulation import SimulationSpec, protocol_digest, write_protocol
+
+    ws = ws_ctx.workspace
+    write_protocol(ws, SimulationSpec.model_validate(HELD))
+    under = protocol_digest(ws)
+    write_protocol(ws, SimulationSpec.model_validate({**HELD, part: written}))
+    assert (protocol_digest(ws) == under) == stands

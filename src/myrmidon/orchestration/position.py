@@ -124,11 +124,11 @@ class PreparationPosition:
     source_event: str | None = None
     files: tuple[ArtifactRef, ...] = ()
     stale: tuple[str, ...] = ()
-    mandate_digest: str | None = None
+    protocol_digest: str | None = None
 
 
 def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord],
-                         mandate_digest: str | None = None,
+                         protocol_digest: str | None = None,
                          runs: list[RunPosition] | None = None) -> PreparationPosition:
     """The recorded stage inputs, retained as history when their identity changes.
 
@@ -142,7 +142,7 @@ def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord]
     submitted = {r.submission for r in (runs if runs is not None
                                         else run_positions(view, jobs))}
     held = {}
-    stated = None  # the mandate the latest preparation says it read, whatever it wrote
+    stated = None  # the protocol the latest preparation says it read, whatever it wrote
     for event in stage_preparations(ws, stage, events=events):
         if event.event_id not in submitted:
             if isinstance(event.result, StagePreparation):
@@ -164,19 +164,19 @@ def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord]
     bound = next((event.result for event in reversed(events) if event.event_id in writers
                   and isinstance(event.result, StagePreparation)), None)
     state = 'prepared, stale' if stale else 'prepared'
-    if mandate_digest is not None:
+    if protocol_digest is not None:
         identities = [*(e.result for _, e in held.values()), *([stated] if stated else [])]
         if any(isinstance(r, StagePreparation) and (
-                r.mandate_digest != mandate_digest or r.stage != stage) for r in identities):
+                r.protocol_digest != protocol_digest or r.stage != stage) for r in identities):
             state = 'prepared, stale'
         elif not any(isinstance(r, StagePreparation) for r in identities) and not stale:
             # a file a nested render wrote is bound by the preparation that made the call
-            state = 'prepared, mandate identity not recorded'
+            state = 'prepared, protocol identity not recorded'
     return PreparationPosition(stage=stage, state=state,
                                source_event=latest.event_id,
                                files=tuple(artifact for artifact, _ in held.values()),
                                stale=tuple(stale),
-                               mandate_digest=bound.mandate_digest if bound else None)
+                               protocol_digest=bound.protocol_digest if bound else None)
 
 
 @dataclass(frozen=True)
@@ -445,7 +445,6 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
         MANDATE_FILE,
         approvals,
         compute_digest,
-        prepared_under,
         read_mandate,
     )
     from myrmidon.core.simulation import read_protocol
@@ -474,7 +473,7 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     stages = []
     order = view.order
     if spec is not None:
-        under = prepared_under(ws) if mandate is not None else None
+        under = spec.simulation_digest()
         for stage in spec.stages:
             prepared = preparation_position(ws, stage.name, view, jobs, under, runs)
             history = tuple(r for r in runs if r.stage == stage.name)
@@ -641,7 +640,7 @@ def told_researcher(ws, obs) -> None:
     stopped twice in a row for one reason, what was tried and what stopped it. A notice: the
     answer comes back through the conversation, and one already there is not written
     again."""
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox
 
     notes = [(str(f.details.get("tool", "study")), f.message)
              for f in obs.findings if f.id == "STOPPED_AGAIN"]

@@ -230,7 +230,7 @@ def inbox_cmd(
 ) -> None:
     """What waits on a person: each parked question with its evidence and its options.
     Answer one with `myrmidon answer ID OPTION`."""
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox
 
     ws = resolve_workspace(study, config_file(config))
     if ws is None:
@@ -267,7 +267,7 @@ def answer_cmd(
     """Answer a parked question by its option id. The next tick carries it out."""
     import getpass
 
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox
 
     ws = resolve_workspace(study, config_file(config))
     if ws is None:
@@ -298,8 +298,7 @@ def status_cmd(
     from myrmidon.core.evidence import study_decisions
     from myrmidon.core.tool import REGISTRY
     from myrmidon.execution.collect import pending_lines
-    from myrmidon.orchestration.continuation import progress
-    from myrmidon.orchestration.spool import Inbox
+    from myrmidon.orchestration.continuation import Inbox, progress
 
     ctx = loop_context(study, config, mock=False)
     ws = ctx.workspace

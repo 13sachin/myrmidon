@@ -1,5 +1,5 @@
 """A copy stands for a supplied file only as its approved bytes or the recorded splices a
-preparation of its stage wrote under the approved mandate."""
+preparation of its stage wrote under the protocol as it stands."""
 
 import json
 import shutil
@@ -53,10 +53,21 @@ def test_a_spliced_copy_stands_for_its_pin_only_as_its_preparation_wrote_it(supp
     assert supplied_identity(ws, "supplied", submitted, pin) is holds
 
 
-def test_a_copy_prepared_under_an_earlier_revision_stands_for_nothing(supplied_study):
+# (what changes after the preparation; whether its copy still stands for the pin): a
+# mandate's ceiling is not what is simulated, a protocol's Hamiltonian is
+@pytest.mark.parametrize("changed, holds", [("ceiling", True), ("hamiltonian", False)])
+def test_a_copy_stands_while_the_protocol_it_was_prepared_under_stands(supplied_study,
+                                                                       changed, holds):
+    from myrmidon.core.simulation import write_protocol
+
     ws = supplied_study.workspace
     prepared, pin = _prepared(supplied_study)
-    assert write_study(supplied_study, {
-        "revise": True, "reason": "a larger ceiling", "ceiling_core_h": 20}).ok
-    record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
-    assert supplied_identity(ws, "supplied", prepared, pin) is False
+    if changed == "ceiling":
+        assert write_study(supplied_study, {
+            "revise": True, "reason": "a larger ceiling", "ceiling_core_h": 20}).ok
+        record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
+    else:
+        spec = read_protocol(ws)
+        write_protocol(ws, spec.model_copy(update={"hamiltonian": spec.hamiltonian.model_copy(
+            update={"mm": "charmm36"})}))
+    assert supplied_identity(ws, "supplied", prepared, pin) is holds
