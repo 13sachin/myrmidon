@@ -367,7 +367,8 @@ def test_a_protocol_is_priced_on_the_machine_that_looks_it_up(ctx):
         ctx.config.compute.partitions = {"p": PartitionCompute(
             cores_per_node=128, billed_per_node_h=billed, node_exclusive=True)}
         ctx.config.compute.default_partition = "p"
-        found = REGISTRY.call("protocol_lookup", ctx, {"query": "mimic_qmmm_solvated_solute"})
+        found = REGISTRY.call("catalog_lookup", ctx, {"kind": "protocol",
+                                                 "query": "mimic_qmmm_solvated_solute"})
         preview = REGISTRY.call("protocol_preview", ctx,
                                 {"protocol": "mimic_qmmm_solvated_solute"})
         assert preview.ok, preview.summary

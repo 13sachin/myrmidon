@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Is this input right, and what would the engine assume where it says nothing?"
-  myrmidon-tools: "study_open study_create file_check knowledge_search inputset_lookup file_read mandate_write mandate_show"
+  myrmidon-tools: "study_open study_create file_check knowledge_search catalog_lookup file_read mandate_write mandate_show"
 ---
 
 ## Scope
@@ -36,7 +36,7 @@ set to compare against and the passages to cite.
 2. For each key left unset, `knowledge_search` for that option and quote what the engine
    assumes, with its citation.
 3. For a choice, `knowledge_search` for the decision and each alternative it names.
-4. When a stage template or input set fits, `inputset_lookup` with its id for the sourced
+4. When a stage template or input set fits, `catalog_lookup kind=inputset` with its id for the sourced
    values; a key that differs is reported, not changed.
 
 ## Stop

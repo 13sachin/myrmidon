@@ -212,7 +212,7 @@ def tool_context(workspace: str):
     """A ToolContext bound to a workspace when there is one.
 
     It does not refuse without one: half the registry (``study_create``,
-    ``inputset_lookup``, ``doctor``, ``lookup``) needs no workspace, and for the other
+    ``catalog_lookup``, ``doctor``, ``lookup``) needs no workspace, and for the other
     half ``REGISTRY.call`` says so itself.
     """
     from myrmidon.server.mcp_server import build_context

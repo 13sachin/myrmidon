@@ -13,7 +13,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Is my QM/MM input right before I spend the allocation?"
-  myrmidon-tools: "study_open protocol_lookup protocol_preview mandate_write mandate_show inputset_lookup knowledge_search tool_lookup qm_region stage_prepare stage_run stage_inspect observable_measure job_status study_report"
+  myrmidon-tools: "study_open catalog_lookup protocol_preview mandate_write mandate_show knowledge_search qm_region stage_prepare stage_run stage_inspect observable_measure job_status study_report"
   myrmidon-protocols: "mimic_qmmm_solvated_solute"
   myrmidon-stages: "cpmd.minimize cpmd.dynamics cpmd.single_point gromacs.mimic"
 ---
@@ -24,7 +24,7 @@ Everything between an equilibrated classical box and the first coupled run: the 
 and the coupled stages of `mimic_qmmm_solvated_solute`. Not here: building the
 box (`setup-and-equilibrate`), reference forces (`fm-reference`), the fit
 (`fm-fit-and-validate`), a failed run (`diagnose-a-failed-run`). When `qm_region` is
-not among your tools, `tool_lookup` names the engine it needs: say so and stop.
+not among your tools, `catalog_lookup kind=tool` names the engine it needs: say so and stop.
 
 ## The researcher decides
 

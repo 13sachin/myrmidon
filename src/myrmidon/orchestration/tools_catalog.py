@@ -1,0 +1,382 @@
+"""The lab's catalog, looked up in one call: the tools and the engines they need, the
+published protocols priced on this machine, the stage templates and input sets, the methods
+with their sourced values, and the observables each engine states."""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from myrmidon.core.observation import (
+    InputSetHit,
+    InputSetSource,
+    Observation,
+    ProtocolHit,
+    failed,
+)
+from myrmidon.core.tool import ToolContext, tool
+from myrmidon.core.tool_profiles import shown as shown_by
+
+#: how many tools a tool lookup names
+TOOL_HITS = 6
+
+
+class CatalogLookupParams(BaseModel):
+    kind: Literal["tool", "protocol", "inputset", "method", "observable"] = Field(
+        default="inputset",
+        description="what to look up: a tool for a job, a published protocol, a stage "
+        "template or input set, a method's sourced values, an observable's engine terms")
+    query: str = Field(
+        default="",
+        description="words to match, or an id (`<id>@v<N>` for an exact version). Empty "
+        "lists the kind's whole catalog; a tool lookup needs the job in your own words")
+
+
+def _tools(ctx: ToolContext, query: str) -> Observation:
+    """Keyword overlap against the name, description and tags of every tool the profile
+    shows, whether or not its engines are here: a tool whose engine this machine lacks is
+    not in the model's list, and this names it rather than leave a script to reimplement it.
+    A tool the profile does not show is never named, since the model cannot call it."""
+    from myrmidon.core.tool import REGISTRY
+
+    profiled = shown_by(ctx.config.tool_profile)
+    specs = [s for s in REGISTRY.specs() if profiled is None or s.name in profiled]
+    up = {name for name, info in ctx.engines.items() if getattr(info, "available", False)}
+    missing = {s.name: sorted(s.requires - up) for s in specs if not s.requires <= up}
+    words = {w for w in re.split(r"[^a-z0-9]+", query.lower()) if len(w) > 2}
+
+    def score(spec) -> int:
+        blob = f"{spec.name} {spec.description} {' '.join(sorted(spec.tags))}".lower()
+        return sum(1 for w in words if w in blob)
+
+    ranked = sorted(((score(s), s) for s in specs), key=lambda p: -p[0])
+    hits = [s for n, s in ranked if n][:TOOL_HITS]
+    shown = [s.name for s in hits if s.name not in missing]
+    hidden = [s.name for s in hits if s.name in missing]
+
+    def gist(spec) -> str:
+        text = " ".join(spec.description.split())
+        return text if len(text) <= 110 else text[:110].rsplit(" ", 1)[0] + "..."
+
+    def tag(spec) -> str:
+        needs = missing.get(spec.name)
+        return f" [NOT AVAILABLE HERE: needs {', '.join(needs)}]" if needs else ""
+
+    lines = [f"{s.name}{tag(s)}: {gist(s)}" for s in hits]
+    summary = (f"{len(specs) - len(missing)} of {len(specs)} tools are available on this "
+               "machine. "
+               + ("\n".join(lines) if lines else f"no tool matches {query!r}"))
+    if hidden:
+        summary += (f"\n{len(hidden)} of these need an engine this machine does not have "
+                    f"({', '.join(missing[hidden[0]])} for {hidden[0]}). Do not reimplement "
+                    "one: name it and stop, so the user can install the engine or move to a "
+                    "machine that has it.")
+    return Observation(ok=bool(hits), summary=summary, shown=shown, hidden=hidden)
+
+
+def _protocol_hit(ctx: ToolContext, w, *, full: bool = False) -> ProtocolHit:
+    from myrmidon.execution.pace import price_protocol, read_paces
+
+    prices = price_protocol(w, ctx.config.compute, read_paces(ctx.config.studies_root))
+    return ProtocolHit(
+        id=w.id,
+        title=w.title,
+        applicability=w.applicability,
+        system_class=w.system_class,
+        scope=w.scope,
+        layer=w.layer,
+        version=w.version,
+        given=w.given,
+        stages=[{**s.model_dump(mode="json", exclude_none=True, exclude_defaults=not full),
+                 **({"core_h": prices[s.name].core_h} if prices[s.name].core_h else {})}
+                for s in w.stages],
+        deliverables=[d.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+                      for d in w.deliverables] if full else [],
+        hamiltonian=(w.hamiltonian.model_dump(mode="json", exclude_none=True, exclude={"mm"})
+                     if w.hamiltonian is not None else None),
+        total_core_h=round(sum(p.core_h or 0.0 for p in prices.values()), 3),
+        unpriced=[f"{name} ({p.basis})" for name, p in prices.items() if p.core_h is None],
+        citations=[s.text for s in w.sources] if full else [],
+        pitfalls=w.pitfalls,
+        notes=w.notes if full else "",
+    )
+
+
+def _adjustable(inputset) -> tuple[dict, dict]:
+    """(rationale, derivable) — why each value is what it is, and how to obtain the ones
+    the input set refuses to supply.
+
+    There is no third map of pre-approved "tunable" keys: an input set's author, who has
+    never seen the study, cannot know which parameter the researcher came to vary, so a
+    value set otherwise is said each time, with the why.
+    """
+    rationale, derivable = {}, {}
+    for key, spec in inputset.parameters.items():
+        if spec.rationale:
+            rationale[key] = spec.rationale
+        if spec.derivable:
+            derivable[key] = spec.derivable
+    return rationale, derivable
+
+
+def _inputset_hit(inputset, *, full: bool = False, values: bool = False) -> InputSetHit:
+    """Project an InputSet onto the wire shape.
+
+    A listing returns the compact summary a mandate needs (`required_from_user`, `derivable`,
+    `pitfalls`) so the result stays well within the client's output cap; several sets named
+    by id add their parameter maps (``values``); one set by id returns its full parameter
+    map, rationale and sources.
+    """
+    rationale, derivable = _adjustable(inputset)
+    required = {
+        key: spec.derivable or "ask the user"
+        for key, spec in inputset.unsupplied().items()
+    }
+    if not full:
+        # a listing names what each set leaves open in a clause; one set by id says why
+        def clause(text: str) -> str:
+            first = text.split(". ")[0].split("; ")[0]
+            return first if len(first) <= 90 else first[:89] + "…"
+
+        return InputSetHit(
+            id=inputset.id,
+            title=inputset.title,
+            applicability="",
+            system_class=inputset.system_class,
+            scope=inputset.scope,
+            layer=inputset.layer,
+            version=inputset.version,
+            renders=inputset.renders,
+            required_from_user={k: clause(v) for k, v in required.items()},
+            derivable={k: clause(v) for k, v in derivable.items()},
+            parameters=inputset.values() if values else {},
+        )
+    return InputSetHit(
+        id=inputset.id,
+        title=inputset.title,
+        applicability=inputset.applicability,
+        system_class=inputset.system_class,
+        scope=inputset.scope,
+        layer=inputset.layer,
+        version=inputset.version,
+        renders=inputset.renders,
+        parameters=inputset.values(),
+        required_from_user=required,
+        rationale=rationale,
+        derivable=derivable,
+        sources=[InputSetSource(**s.model_dump()) for s in inputset.sources],
+        citations=inputset.citations,
+        pitfalls=inputset.pitfalls,
+        validated_by=inputset.validated_by,
+        notes=inputset.notes,
+    )
+
+
+#: where a key read from the run before comes from, in words
+FROM_RUN_WORDS = ("the final ionic temperature of the collected run the stage starts from, "
+                  "read from its log at render, unless temperature_k.start_k is stated")
+
+
+def _said(form, reads: str):
+    """Where a template's key takes its value from, in words: its source, then what shapes
+    it — the states it is written in, a default, its unit, the numbers beside it, how often
+    it repeats."""
+    from myrmidon.knowledge.methods import FROM_RUN
+
+    if form.value is not None and not (form.when or form.repeat):
+        return form.value
+    if form.value is not None:
+        out = f"{form.value}"
+    elif form.from_stage in FROM_RUN:
+        out = FROM_RUN_WORDS
+    elif form.from_stage:
+        out = f"the stage's {form.from_stage}"
+    elif form.from_method:
+        out = f"the {form.of or reads} method's {form.from_method}"
+    elif form.from_system:
+        out = f"read from the system ({form.from_system})"
+    else:
+        out = f"by the stage's {form.by_stage}: " + ", ".join(
+            f"{k} -> {v}" for k, v in form.map.items())
+    if form.with_:
+        out += " then " + " ".join(str(v) for v in form.with_)
+    if form.unit:
+        out += f", in {form.unit}"
+    if form.default is not None:
+        out += f", else {form.default}"
+    if form.repeat:
+        out += f", once per {form.repeat.replace('_', ' ')}"
+    if form.when:
+        out += "; when " + ", ".join(f"{k} is {v}" for k, v in form.when.items())
+    return out
+
+
+def _template_hit(template, store, *, full: bool = False, values: bool = False) -> InputSetHit:
+    """A stage template on the wire, as an input set is: what a stage of its kinds renders,
+    each key with where its value comes from."""
+    from myrmidon.knowledge.methods import FROM_RUN, flattened, with_inherited
+
+    template = with_inherited(template, store)
+    forms, sources = flattened(template, store)
+    return InputSetHit(
+        id=template.id, title=template.title,
+        applicability=template.applicability if full else "",
+        system_class=f"{', '.join(template.kinds)} stages, {', '.join(template.regimes)}",
+        scope=template.scope, layer=template.layer, version=template.version,
+        renders=template.renders,
+        parameters={k: _said(f, template.reads) for k, f in forms.items()}
+        if full or values else {},
+        # what the stage must state for the file to be written; what the render reads from
+        # the run before (a ramp's start) is derivable, not the researcher's
+        required_from_user={k: f"the stage's {f.from_stage}" for k, f in forms.items()
+                            if f.required and f.from_stage and f.from_stage not in FROM_RUN},
+        derivable={k: FROM_RUN_WORDS for k, f in forms.items() if f.from_stage in FROM_RUN},
+        rationale={k: f.rationale for k, f in forms.items() if f.rationale} if full else {},
+        sources=[InputSetSource(**x.model_dump()) for x in sources] if full else [],
+        pitfalls=template.pitfalls,
+    )
+
+
+def _protocols(ctx: ToolContext, q: str) -> Observation:
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    store = ctx.protocols or ProtocolStore.default()
+    if q:
+        try:
+            exact, _ = store.get_versioned(q)
+            return Observation(
+                ok=True,
+                summary=f"1 published pipeline matched: {exact.id}@v{exact.version}. "
+                f"To price its stages for the mandate: protocol_preview "
+                f"protocol={exact.id}.",
+                protocols=[_protocol_hit(ctx, exact, full=True)],
+            )
+        except KeyError:
+            pass
+    found = store.search(q) if q else sorted(store.all(), key=lambda w: w.id)
+    full = len(found) == 1
+    hits = [_protocol_hit(ctx, w, full=full) for w in found]
+    what = f"matching {q!r}" if q else "the whole store"
+    first = hits[0].id if hits else "<id>"
+    return Observation(
+        ok=True,
+        summary=f"{len(hits)} published pipeline(s), {what}. To price one for the "
+        f"mandate: protocol_preview protocol={first}. Each is a starting point — adapt "
+        "it, or carry out stages of your own and cite none.",
+        protocols=hits,
+    )
+
+
+def _methods(q: str) -> Observation:
+    """One method by id, at the version named when ``@v<N>`` is given, or those matching."""
+    from myrmidon.knowledge.methods import MethodStore, method_context
+
+    store = MethodStore.default()
+    try:
+        method, wanted = store.get_versioned(q)
+    except KeyError:
+        found = store.search(q) if q else sorted(store.all(), key=lambda m: m.id)
+    else:
+        if wanted is not None and str(method.version) != wanted:
+            return failed("METHOD_OTHER_VERSION", f"{method.id} is loaded at v{method.version}",
+                          f"query: {method.ref}")
+        found = [method]
+    card = method_context(found)
+    return Observation(ok=bool(found), summary=card.compact() or f"no method matches {q!r}",
+                       method_context=card.model_dump(mode="json"))
+
+
+def _observables(ctx: ToolContext, named: str) -> Observation:
+    """What each property offered reports (``observable_contracts``), or the one named;
+    with a study's mandate, which of them each stage's engine states."""
+    from myrmidon.analysis.observables import OBSERVABLES, observable_contracts
+    from myrmidon.analysis.resolve import reader_of
+    from myrmidon.core.mandate import read_mandate
+
+    contracts = observable_contracts([named] if named else None)
+    if not contracts:
+        return failed("OBSERVABLE_UNKNOWN", f"no property {named!r} is offered here",
+                      "an empty query lists every property")
+    mandate = read_mandate(ctx.workspace) if ctx.workspace is not None else None
+    stages = {s.name: [c["name"] for c in contracts
+                       if OBSERVABLES[c["name"]].stated_by == "extractor"
+                       or reader_of(c["name"], s) is not None]
+              for s in (mandate.method.stages if mandate else [])}
+    return Observation(ok=True, summary="; ".join(
+        f"{c['name']}: {c['meaning']} ("
+        + ", ".join(f"{e['engine']}: {e['term']}, {e['unit']}" for e in c["stated_by"]) + ")"
+        for c in contracts), observables=contracts, **({"by_stage": stages} if stages else {}))
+
+
+def _inputsets(ctx: ToolContext, q: str) -> Observation:
+    from myrmidon.knowledge.inputsets import InputSetStore
+    from myrmidon.knowledge.methods import Template, TemplateStore
+
+    store = ctx.inputsets if ctx.inputsets is not None else InputSetStore.default()
+    templates = TemplateStore.default()
+    # the sets and templates the query names by id: one alone in full, several with values
+    sets = store.all()
+    chosen = [t for t in templates.all() if t.kinds]  # the ones a stage is told with
+    by_name = {**{t.id: t for t in chosen},
+               **{a: s for s in sets for a in getattr(s, "aliases", ())},
+               **{s.id: s for s in sets}}  # an id before any alias
+    named = []
+    for word in q.replace(",", " ").split():
+        name = word.strip(".;:()[]'\"").removeprefix("inputset:").partition("@")[0]
+        found = by_name.get(name)
+        if found is not None and found not in named:
+            named.append(found)
+
+    def hit(item, *, full: bool = False, values: bool = False) -> InputSetHit:
+        if isinstance(item, Template):
+            return _template_hit(item, templates, full=full, values=values)
+        return _inputset_hit(item, full=full, values=values)
+
+    if named:
+        alone = len(named) == 1
+        return Observation(
+            ok=True,
+            summary=f"{len(named)} named: " + ", ".join(
+                f"{p.id}@v{p.version} ({p.layer})" for p in named)
+            + ("" if alone else "; each with its values — name one alone for its rationale "
+               "and sources"),
+            inputsets=[hit(p, full=alone, values=True) for p in named],
+        )
+    listing = not q
+    leaves = {t.id for t in chosen}
+    hits = (sorted([*sets, *chosen], key=lambda p: p.id) if listing else
+            [*store.search(q), *(t for t in templates.search(q) if t.id in leaves)])
+    full = len(hits) == 1
+    if listing:
+        summary = (f"{len(chosen)} stage template(s) and {len(sets)} input set(s); pass "
+                   "query='<id>' for one's keys, where each value comes from, and sources")
+    else:
+        summary = f"{len(hits)} matched" + (
+            f"; best: {hits[0].id}@v{hits[0].version} ({hits[0].layer})" if hits else
+            " — an empty query lists them all")
+    return Observation(ok=True, summary=summary, inputsets=[hit(p, full=full) for p in hits])
+
+
+@tool(
+    "catalog_lookup",
+    navigation=True,
+    description="The lab's catalog by kind: the tool for a job, even one whose engine is not "
+    "here (ask before scripting what an engine computes); published protocols priced here, a "
+    "starting point, never a rule; what a stage renders, key by key; a method's sourced "
+    "values; each observable's engine terms.",
+    tags={"knowledge", "inputsets"},
+    needs_workspace=False,
+)
+def catalog_lookup(ctx: ToolContext, params: CatalogLookupParams) -> Observation:
+    q = params.query.strip()
+    if params.kind == "tool":
+        return _tools(ctx, q)
+    if params.kind == "protocol":
+        return _protocols(ctx, q)
+    if params.kind == "method":
+        return _methods(q)
+    if params.kind == "observable":
+        return _observables(ctx, q.removeprefix("observable:"))
+    return _inputsets(ctx, q)

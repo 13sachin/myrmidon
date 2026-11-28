@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
-  myrmidon-tools: "study_open study_create protocol_lookup protocol_preview lookup mandate_write mandate_show inputset_lookup knowledge_search tool_lookup journal_write fetch_pdb structure_select ligand_parametrize system_build stage_inspect observable_measure job_status study_report stage_prepare stage_run"
+  myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup mandate_write mandate_show knowledge_search journal_write fetch_pdb structure_select ligand_parametrize system_build stage_inspect observable_measure job_status study_report stage_prepare stage_run"
   myrmidon-protocols: "mimic_qmmm_solvated_solute protein_ligand_complex_in_water"
   myrmidon-stages: "gromacs.minimize gromacs.dynamics"
 ---
@@ -22,7 +22,7 @@ metadata:
 A structure in, an equilibrated system and its measured properties out, for a protein, a
 complex, a nucleic acid, a bilayer or a small molecule: the moves are the same, the values
 come from the mandate's stages, compiled with their templates and the force field's
-method. `protocol_lookup` names a published sequence whose `system_class` fits
+method. `catalog_lookup kind=protocol` names a published sequence whose `system_class` fits
 (`protein_ligand_complex_in_water` for a deposited complex,
 `mimic_qmmm_solvated_solute` for the classical half of a solute headed for QM/MM). Not here:
 the QM region (`qmmm-preflight`), reference forces (`fm-reference`), a fit
@@ -93,7 +93,7 @@ returns every completed step's files and the failing log: read the log, then cal
 topology (`solvate: false` once it holds its water). Supply an existing index among the
 system files to keep its groups; `stage_prepare` adds the QM group for a coupled stage.
 
-Read the findings each build call returns before the next one. `protocol_lookup` names a
+Read the findings each build call returns before the next one. `catalog_lookup kind=protocol` names a
 published sequence whose stages are a starting point. Then `mandate_write`: the system files
 with their kinds (structure, topology, index); any part of the system its manifest has no id
 for, as a named selection (`selections`: residues of a component, atoms within a distance of

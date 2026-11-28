@@ -95,7 +95,7 @@ class ScriptRunParams(BaseModel):
         "`results`, a JSON object of name → value the harness reads back as the script's "
         "values, never as an engine's measurement. 'physics': computes what an engine "
         "computes, so its numbers are the script's author's and the report says so — "
-        "tool_lookup first",
+        "catalog_lookup kind=tool first",
     )
     results: str | None = Field(
         default=None,
@@ -321,7 +321,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
             id="SCRIPT_IS_PHYSICS",
             message="this script computes what an engine computes: its numbers are its "
             "author's, not an engine's, and the report will say so",
-            suggestion="tool_lookup for the engine that computes this, and say in the "
+            suggestion="catalog_lookup kind=tool for the engine that computes this, and say in the "
             "report why the script is the source",
         ))
     if "\n" in params.script or len(params.script) > 4096 or \

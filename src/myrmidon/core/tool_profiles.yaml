@@ -15,7 +15,6 @@ study:
   - ligand_parametrize
   - system_build
   # the mandate
-  - protocol_lookup
   - protocol_preview
   - mandate_write
   - mandate_show
@@ -33,19 +32,15 @@ study:
   - dataset_collect
   # knowledge
   - skill_lookup
-  - inputset_lookup
+  - catalog_lookup
   - knowledge_search
   - lookup
-  - tool_lookup
   # files and the harness
   - file_read
   - file_write
   - file_check
   - script_run
   - doctor
-  # looking at a structure
-  - viz_open
-  - viz_command
 
 # QM/MM dynamics and observables; reference-dataset collection belongs to fitting.
 qmmm:
@@ -57,7 +52,6 @@ qmmm:
   - structure_select
   - ligand_parametrize
   - system_build
-  - protocol_lookup
   - protocol_preview
   - mandate_write
   - mandate_show
@@ -70,14 +64,11 @@ qmmm:
   - qm_region
   - snapshot_select
   - skill_lookup
-  - inputset_lookup
+  - catalog_lookup
   - knowledge_search
   - lookup
-  - tool_lookup
   - file_read
   - file_write
   - file_check
   - script_run
   - doctor
-  - viz_open
-  - viz_command

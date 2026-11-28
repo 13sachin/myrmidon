@@ -149,8 +149,9 @@ def unsourced_finding(sources: list[ParameterSource]) -> Finding | None:
         "stage's file written by stage_prepare records which inputset each value came "
         "from, and which values the caller set instead",
         suggestion="stage_prepare for a stage of the mandate writes the file with its "
-        "sources; inputset_lookup names an inputset that covers this step. If the values "
-        "came from the user, say so in the answer so the record is not silent about it",
+        "sources; catalog_lookup kind=inputset names an inputset that covers this step. If "
+        "the values came from the user, say so in the answer so the record is not silent "
+        "about it",
     )
 
 

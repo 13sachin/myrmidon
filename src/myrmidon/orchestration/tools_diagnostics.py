@@ -1,16 +1,13 @@
-"""Tools that report on the harness itself: the session summary, the tool list and the
-engines this machine has."""
+"""Tools that report on the harness itself: the session summary and the engines this
+machine has."""
 
 from __future__ import annotations
-
-import re
 
 from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import Observation
 from myrmidon.core.studies import SCRATCH_DIRNAME, studies_dir, workspace_strays
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.core.tool_profiles import shown as shown_by
 
 
 class EmptyParams(BaseModel):
@@ -39,71 +36,6 @@ def session_summary(ctx: ToolContext, params: SessionSummaryParams) -> Observati
     return summarize(
         ctx.workspace, params.since, backend=ctx.backend, compute=ctx.config.compute,
     )
-
-
-class ToolLookupParams(BaseModel):
-    query: str = Field(
-        description="what you are trying to do, in your own words — 'compare candidate "
-        "force fields against a QM/MM reference', 'pick frames from a trajectory'")
-    limit: int = Field(default=6, description="how many tools to name")
-
-
-@tool(
-    "tool_lookup",
-    navigation=True,
-    description="Which tool does this job, including tools that exist but need an engine not "
-                "installed here. Ask before scripting something an engine computes: a script that "
-                "reimplements an engine produces numbers nobody can trace.",
-    tags={"knowledge"},
-    needs_workspace=False,
-)
-def tool_lookup(ctx: ToolContext, params: ToolLookupParams) -> Observation:
-    """Keyword overlap against the name, description and tags of every tool the profile
-    shows, whether or not its engines are here; a tool the profile does not show is never
-    named, since the model cannot call it.
-
-    The model is shown the profile's tools whose engines this machine has, and a tool whose
-    engine is absent is not in its list. An agent that cannot see `observable_measure` and
-    is asked which force field agrees best with a QM/MM reference reimplements molecular
-    mechanics in a script and reports numbers that are not the engine's. What this tool adds is the
-    sentence the agent could not otherwise say: *the tool for this exists, and it needs
-    an engine that is not installed here*.
-    """
-    from myrmidon.core.tool import REGISTRY
-
-    profiled = shown_by(ctx.config.tool_profile)
-    specs = [s for s in REGISTRY.specs() if profiled is None or s.name in profiled]
-    up = {name for name, info in ctx.engines.items() if getattr(info, "available", False)}
-    missing = {s.name: sorted(s.requires - up) for s in specs if not s.requires <= up}
-    words = {w for w in re.split(r"[^a-z0-9]+", params.query.lower()) if len(w) > 2}
-
-    def score(spec) -> int:
-        blob = f"{spec.name} {spec.description} {' '.join(sorted(spec.tags))}".lower()
-        return sum(1 for w in words if w in blob)
-
-    ranked = sorted(((score(s), s) for s in specs), key=lambda p: -p[0])
-    hits = [s for n, s in ranked if n][:max(1, params.limit)]
-    shown = [s.name for s in hits if s.name not in missing]
-    hidden = [s.name for s in hits if s.name in missing]
-
-    def gist(spec) -> str:
-        text = " ".join(spec.description.split())
-        return text if len(text) <= 110 else text[:110].rsplit(" ", 1)[0] + "..."
-
-    def tag(spec) -> str:
-        needs = missing.get(spec.name)
-        return f" [NOT AVAILABLE HERE: needs {', '.join(needs)}]" if needs else ""
-
-    lines = [f"{s.name}{tag(s)}: {gist(s)}" for s in hits]
-    summary = (f"{len(specs) - len(missing)} of {len(specs)} tools are available on this "
-               "machine. "
-               + ("\n".join(lines) if lines else f"no tool matches {params.query!r}"))
-    if hidden:
-        summary += (f"\n{len(hidden)} of these need an engine this machine does not have "
-                    f"({', '.join(missing[hidden[0]])} for {hidden[0]}). Do not reimplement "
-                    "one: name it and stop, so the user can install the engine or move to a "
-                    "machine that has it.")
-    return Observation(ok=bool(hits), summary=summary, shown=shown, hidden=hidden)
 
 
 @tool(

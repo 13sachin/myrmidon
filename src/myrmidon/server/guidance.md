@@ -2,7 +2,7 @@
 
 1. Anything that runs, submits or parses an engine goes through the myrmidon tools, never
    the shell: they hash every input and output and record every call in the ledger. A tool
-   whose engine this machine lacks is not in your list: `tool_lookup` names it and the
+   whose engine this machine lacks is not in your list: `catalog_lookup kind=tool` names it and the
    engine it needs; name it and stop rather than scripting around it.
 2. Files are cheap. Read inputs, logs and outputs with any file tool you have, or
    `file_read`, which also lists a directory. Engine data is where `doctor` says; read it
@@ -18,7 +18,7 @@
    for reading. A refused command is the sandbox, not a fault to work around.
 3. Numbers come from observations. Never state a value no tool returned, nor estimate one
    an engine computes. Sources come from tools too: `knowledge_search` is the engines' own
-   documentation for the installed version, `inputset_lookup` the methods, stage templates and
+   documentation for the installed version, `catalog_lookup` the methods, stage templates and
    parameter sets with their sources; cite the passage or the method's, template's or set's id and
    version. Reporting a true failure is a correct answer; a fabricated success is the only
    wrong one.
@@ -45,7 +45,7 @@
    what a source supports, ask only what none does or what reads two ways; the
    deliverables as observables of components, groups or selections (`property`, `target`,
    `reference`, `atoms`, `align_to`, `over` a stage, `statistics`, `window`; what each
-   property reports on each engine: `inputset_lookup` with query `observables`); and their
+   property reports on each engine: `catalog_lookup kind=observable`); and their
    ceiling. The harness compiles each
    stage into its engine's keys and each deliverable into its measurement, prices the
    stages, and returns `needs_input` with questions to ask, or `ready`. The

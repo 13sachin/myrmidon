@@ -1,4 +1,4 @@
-"""InputSet store (schema v2, three layers), and inputset_lookup."""
+"""InputSet store (schema v2, three layers)."""
 
 import shutil
 from dataclasses import replace

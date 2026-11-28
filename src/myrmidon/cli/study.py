@@ -106,7 +106,7 @@ def protocol_list() -> None:
     from myrmidon.core.tool import REGISTRY
 
     ctx = tool_context("")
-    obs = REGISTRY.call("inputset_lookup", ctx, {"query": ""})
+    obs = REGISTRY.call("catalog_lookup", ctx, {"kind": "inputset", "query": ""})
     typer.echo(render_protocol_list(obs) if obs.ok else obs.summary)
     raise typer.Exit(0 if obs.ok else 1)
 
@@ -121,7 +121,7 @@ def protocol_show(
     from myrmidon.core.tool import REGISTRY
 
     ctx = tool_context("")
-    obs = REGISTRY.call("inputset_lookup", ctx, {"query": inputset})
+    obs = REGISTRY.call("catalog_lookup", ctx, {"kind": "inputset", "query": inputset})
     hit = next((p for p in obs.inputsets if p.id == inputset), None)
     if hit is None:
         typer.echo(f"no inputset '{inputset}' — myrmidon inputset list")

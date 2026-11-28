@@ -13,7 +13,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Build a better force field for this molecule — and of these candidates, which one agrees best?"
-  myrmidon-tools: "study_open mandate_write mandate_show inputset_lookup knowledge_search tool_lookup stage_prepare stage_run snapshot_select observable_measure study_report job_status file_write file_check"
+  myrmidon-tools: "study_open mandate_write mandate_show catalog_lookup knowledge_search stage_prepare stage_run snapshot_select observable_measure study_report job_status file_write file_check"
   myrmidon-protocols: "fm_reference_singlepoint"
   myrmidon-stages: "gromacs.single_point gromacs.minimize"
 ---
@@ -28,7 +28,7 @@ candidate is usable. Fits of your own and topologies the user brought compare th
 one metric, the same held-out frames, one table, the starting topology as an arm. No
 protocol publishes this half; the mandate states its stages as the study's own. Not here:
 the reference (`fm-reference`), the classical box (`setup-and-equilibrate`). Without
-a fitting engine on this machine, `tool_lookup` names the missing one: say so and stop.
+a fitting engine on this machine, `catalog_lookup kind=tool` names the missing one: say so and stop.
 
 ## The researcher decides
 

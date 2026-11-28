@@ -260,4 +260,4 @@ def schema_words() -> str:
     return (f"property, one physical quantity — {groups}. statistics, how its series is "
             f"summarised — {stats}; unset: {', '.join(DEFAULT_STATISTICS)}. Which quantities a "
             "stage can give depends on the engine that runs it: the mandate states it per "
-            "deliverable, and inputset_lookup with query 'observables' lists them")
+            "deliverable, and catalog_lookup kind=observable lists them")

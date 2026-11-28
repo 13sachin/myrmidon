@@ -9,7 +9,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Compare the ligand's geometry in the classical and the QM/MM runs."
-  myrmidon-tools: "study_open stage_inspect observable_measure file_read script_run tool_lookup protocol_lookup skill_lookup mandate_show"
+  myrmidon-tools: "study_open stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup mandate_show"
   myrmidon-protocols: "qmmm_ligand_in_protein qmmm_solvated_solute"
 ---
 
@@ -35,7 +35,7 @@ record where you departed from one.
 2. `observable_measure` with `deliverable=<name>` measures what the mandate promised. For
    a further look, its fields are `stage`, `property`, `target`, `reference_subsystem`,
    `atoms`, `align_to`, `reference_state`, `pairs`, `selection`, `window` and
-   `statistics`; `tool_lookup` and the tool's own schema hold the rest. The properties
+   `statistics`; `catalog_lookup kind=tool` and the tool's own schema hold the rest. The properties
    offered are the tool's description; a property it does not list is not there.
 3. Name atoms through the study's subsystems, its selections and named atom `pairs`; keep
    the unit, the fit (`align_to`) and the reference structure explicit on both sides.

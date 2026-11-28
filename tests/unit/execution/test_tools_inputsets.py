@@ -56,15 +56,6 @@ def test_inputset_apply_accepts_versioned_id_and_refuses_wrong_version(ws_ctx):
     assert [w.id for w in blocking(wrong)] == ["INPUTSET_OTHER_VERSION"]
 
 
-def test_lookup_listings_fit_within_client_cap_and_single_id_returns_full(ws_ctx):
-    all_sets = REGISTRY.call("inputset_lookup", ws_ctx, {"query": ""})
-    # a ramp's start is read from the run before: derivable, never the researcher's
-    dyn = next(h for h in all_sets.inputsets if h.id == "cpmd.dynamics")
-    assert "&CPMD/MAXSTEP" in dyn.required_from_user
-    assert {"&CPMD/TEMPERATURE RAMP", "&CPMD/BERENDSEN IONS"} <= set(dyn.derivable)
-    assert not {"&CPMD/TEMPERATURE RAMP", "&CPMD/BERENDSEN IONS"} & set(dyn.required_from_user)
-
-
 def test_reused_partition_unread_potential_refuses_render_with_files_retained(
         ws_ctx, pp_potentials, tmp_path, monkeypatch):
     import shutil

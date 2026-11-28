@@ -22,6 +22,7 @@ def register_all() -> None:
         ctx, environment_reader=engine_environment)
     # isort: off
     from myrmidon.execution import tools_inputsets
+    from myrmidon.orchestration import tools_catalog
     from myrmidon.analysis import tools_dataset
     from myrmidon.analysis import tools_inspect
     from myrmidon.orchestration import tools_diagnostics
@@ -37,7 +38,6 @@ def register_all() -> None:
     from myrmidon.execution import tools_ligand
     from myrmidon.orchestration import tools_mandate
     from myrmidon.analysis import tools_measure
-    from myrmidon.execution import tools_protocols
     from myrmidon.analysis import tools_qm_region
     from myrmidon.orchestration import tools_report
     from myrmidon.execution import tools_scripts

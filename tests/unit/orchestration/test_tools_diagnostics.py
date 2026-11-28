@@ -1,12 +1,4 @@
-"""tool_lookup names the tools the model is shown and those missing an engine."""
-
-from myrmidon.orchestration.tools_diagnostics import ToolLookupParams, tool_lookup
-
-
-def test_tool_lookup_names_a_shown_tool_whose_engine_is_missing(ctx):
-    assert "chimerax" not in ctx.engines
-    obs = tool_lookup(ctx, ToolLookupParams(query="open a structure in chimerax", limit=50))
-    assert "viz_open" in obs.hidden
+"""doctor names the engines this machine has, where they are and their data."""
 
 
 def test_doctor_exposes_engine_locations_and_force_fields(ctx, tmp_path):

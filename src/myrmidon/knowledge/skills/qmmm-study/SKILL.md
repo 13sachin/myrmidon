@@ -10,7 +10,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Study this system with QM/MM and report the observables."
-  myrmidon-tools: "study_open protocol_lookup protocol_preview mandate_write mandate_show inputset_lookup knowledge_search system_build qm_region stage_prepare stage_run stage_inspect observable_measure job_status study_report"
+  myrmidon-tools: "study_open catalog_lookup protocol_preview mandate_write mandate_show knowledge_search system_build qm_region stage_prepare stage_run stage_inspect observable_measure job_status study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
   myrmidon-stages: "cpmd.minimize cpmd.dynamics gromacs.mimic"
 ---
@@ -27,7 +27,7 @@ a side chain alone does not supply its boundary pseudopotentials or physical cha
 
 Record their question, requested observables, stated region and method, and compute
 ceiling in the mandate. Propose unstated choices with their sources. Read the method
-evidence from `inputset_lookup` and `protocol_preview`: supported elements, available
+evidence from `catalog_lookup kind=inputset` and `protocol_preview`: supported elements, available
 pseudopotentials, value sources and the systems on which values were validated. Unknown
 evidence stays unknown; a short tutorial sequence does not establish convergence for a
 different system.
@@ -59,7 +59,7 @@ different system.
 
 ## Drive
 
-1. `study_open`; `protocol_lookup` for the system class. State what the selected quantum
+1. `study_open`; `catalog_lookup kind=protocol` for the system class. State what the selected quantum
    region is intended to explain and what observable will test the question;
    `skill_lookup skill=analyse-qmmm-trajectory` says which measurements and which
    trajectory or electronic outputs that question needs, so the stages write them.
