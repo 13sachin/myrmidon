@@ -540,8 +540,8 @@ def deliverable_rows(spec, events, digests, since) -> tuple[list[str], list, dic
     """(the Deliverables Table, its values, each deliverable as report.json states it): each
     deliverable's quantities with the statistics the measurement that read them stated, from
     its ledger event; NOT measured where no event under an approved revision did. A
-    deliverable stated as a call of its own (a dataset, a fit) states no single number: its
-    row says the call was made, and its tables follow. Nothing is recomputed here."""
+    deliverable stated as a call of its own states no single number: its row says the call
+    was made. Nothing is recomputed here."""
     from myrmidon.core.observation import ReportValue
 
     lines = ["| Deliverable | Stage | Result | Unit |", "|---|---|---|---|"]

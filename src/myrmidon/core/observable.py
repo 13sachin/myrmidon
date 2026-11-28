@@ -174,8 +174,8 @@ class SeriesProgress(_Strict):
 
 
 class Observable(_Strict):
-    """What is measured, in physical terms; or, for a number a tool of its own measures (a
-    dataset, a fit), that ``tool`` and the ``params`` that define it."""
+    """What is measured, in physical terms; or, for a number a tool of its own measures, that
+    ``tool`` and the ``params`` that define it."""
 
     property: str = ""
     target: str = ""

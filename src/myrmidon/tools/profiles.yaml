@@ -42,7 +42,7 @@ study:
   - script_run
   - doctor
 
-# QM/MM dynamics and observables; reference-dataset collection belongs to fitting.
+# QM/MM dynamics and observables.
 qmmm:
   - study_create
   - study_open

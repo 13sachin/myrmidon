@@ -1,7 +1,7 @@
 # Myrmidon
 
-**An agent harness for molecular simulation.** Your coding agent drives GROMACS, CPMD/MiMiC
-QM/MM and MiMiCPy force matching through Myrmidon's tools: every number is parsed from the
+**An agent harness for molecular simulation.** Your coding agent drives GROMACS and CPMD/MiMiC
+QM/MM through Myrmidon's tools: every number is parsed from the
 engine, nothing runs until you approve its cost, and every study leaves a ledger of what
 ran.
 
