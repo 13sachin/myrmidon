@@ -25,18 +25,18 @@ from myrmidon.analysis.selection import (
     SelectionFinding,
     atom_words,
     index_selection,
-    mandate_selection,
+    protocol_selection,
     structure_layout,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.analysis.series import DEFAULT_STATISTICS, statistic_unit
-from myrmidon.core.mandate import Deliverable, Mandate
 from myrmidon.core.manifest import Manifest, NamedAtom, ResolvedSelection, selection_key
 from myrmidon.core.observable import Observable, StateRef, Window, pair_references
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.registry import ObservableReader, observable_reader
 
 if TYPE_CHECKING:
+    from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.tool import ToolContext
     from myrmidon.core.workspace import Workspace
 
@@ -115,22 +115,22 @@ def side_names(observable: Observable) -> list[str]:
                                *pair_references(o.pairs)]))
 
 
-def sides_of(ctx: ToolContext, mandate: Mandate | None, manifest: Manifest | None,
+def sides_of(ctx: ToolContext, spec: SimulationSpec | None, manifest: Manifest | None,
              observable: Observable) -> Sides:
-    """The atoms each subsystem an Observable names resolved to: what the mandate states of
-    it (the selection it pins, or an older file's subsystem); a name a pinning mandate does
-    not pin, what its manifest resolves it to, with the selections the mandate defines."""
+    """The atoms each subsystem an Observable names resolved to: what the protocol states of
+    it (the selection it pins, or an older file's subsystem); a name a pinning protocol does
+    not pin, what its manifest resolves it to, with the selections the protocol defines."""
     out: Sides = {}
-    pins = mandate is not None and bool(mandate.system.resolved
-                                         or mandate.system.manifest is not None)
+    pins = spec is not None and bool(spec.system.resolved
+                                     or spec.system.manifest is not None)
     endpoints = pair_references(observable.pairs)
     for name in side_names(observable):
         ref = endpoints.get(name, name)
-        if mandate is not None and (not pins or name in mandate.system.resolved
-                                    or name in endpoints or manifest is None):
-            out[name] = mandate_selection(ctx, mandate, ref, manifest)
-        elif mandate is not None:
-            out[name] = resolve_reference(manifest, ref, mandate.system.selections,
+        if spec is not None and (not pins or name in spec.system.resolved
+                                 or name in endpoints or manifest is None):
+            out[name] = protocol_selection(ctx, spec, ref, manifest)
+        elif spec is not None:
+            out[name] = resolve_reference(manifest, ref, spec.system.selections,
                                           ctx.workspace)
         elif manifest is None:
             out[name] = SelectionFinding("SELECTION_NO_MANIFEST", "no manifest of the system "
@@ -146,7 +146,7 @@ def kinds_of(manifest: Manifest, selection: ResolvedSelection) -> set[str]:
             if a <= c.end and c.start <= b}
 
 
-def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest | None,
+def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manifest | None,
             sides: Sides, name: str = "", ws: Workspace | None = None,
             ran: bool = True) -> Resolved:
     """The extractor and the parameters that measure ``observable`` over the run of its
@@ -154,7 +154,7 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
     Observable states is set: a side it leaves unnamed is the call's own selection. In the
     study's workspace ``ws`` a reference state becomes the file it names (:func:`state_file`):
     a structure file always, the end of a stage once the stages have ``ran``; before, as a
-    mandate is written, a stage's end is only read."""
+    protocol is written, a stage's end is only read."""
     o = observable
     label = name or o.property
     out = Resolved(name=name, tool=MEASURE_TOOL, over=o.over, statistics=list(o.statistics),
@@ -165,11 +165,11 @@ def resolve(observable: Observable, mandate: Mandate | None, manifest: Manifest 
             f"{group}: {', '.join(n for n in names if n in offered())}"
             for group, names in GROUPS.items()))
         return out
-    stage = mandate.method.stage(o.over) if mandate else None
+    stage = spec.stage(o.over) if spec else None
     out.reader = reader_of(o.property, stage)
     out.reads = out.reader.reads if out.reader is not None else reads_of(o.property)
     if silent := silent_engine(o.property, stage):
-        out.problems.append(silent_words(label, o.property, silent, stage, mandate))
+        out.problems.append(silent_words(label, o.property, silent, stage, spec))
         return out
     out.problems += [f"{label}: {why}" for why in asked_problems(found, o, stage)]
     if out.problems:
@@ -269,14 +269,14 @@ def reader_of(name: str, stage) -> ObservableReader | None:
     return observable_reader(name, engine, "") if engine is not None else None
 
 
-def silent_words(label: str, name: str, engine: str, stage, mandate) -> str:
+def silent_words(label: str, name: str, engine: str, stage, spec) -> str:
     """Why a property is not measured over a stage whose engine states none of it: what that
     engine states, and the stages whose engine states the property asked."""
     from myrmidon.engines.registry import adapter
 
     states = [n for n in offered()
               if adapter(engine).observable_reader and adapter(engine).observable_reader(n)]
-    others = [s.name for s in mandate.method.stages if reader_of(name, s) is not None]
+    others = [s.name for s in spec.stages if reader_of(name, s) is not None]
     return (f"{label}: {engine} runs {stage.name} and states no {name} of its runs; it states "
             f"{', '.join(states) or 'none of the properties'}"
             + (f"; {name} is stated over {', '.join(others)}" if others else ""))
@@ -358,30 +358,25 @@ def state_file(state: StateRef, ws: Workspace, manifest: Manifest | None) -> tup
     return rel, ""
 
 
-def resolve_deliverable(mandate: Mandate, deliverable: Deliverable, sides: Sides,
+def resolve_deliverable(spec: SimulationSpec, name: str, d: Observable, sides: Sides,
                         manifest: Manifest | None = None, ws: Workspace | None = None,
                         ran: bool = True) -> Resolved:
-    """The measuring call of a deliverable as the mandate states it: its Observable
-    resolved, held to naming every subsystem its property relates."""
-    d = deliverable
+    """The measuring call of the protocol's observable ``name``: the Observable resolved,
+    held to naming every subsystem its property relates; one a tool measures by its own
+    parameters, that call."""
     if not d.property:  # a deliverable stated as a tool's own call
-        return Resolved(name=d.name, tool=d.tool, params=dict(d.params), over=d.over,
+        return Resolved(name=name, tool=d.tool, params=dict(d.params), over=d.over,
                         statistics=list(d.statistics))
-    try:
-        observable = d.observable(mandate)
-    except ValueError as exc:
-        return Resolved(name=d.name, tool=MEASURE_TOOL, over=d.over,
-                        statistics=list(d.statistics), problems=[f"{d.name}: {exc}"])
-    out = resolve(observable, mandate, manifest, sides, name=d.name, ws=ws, ran=ran)
+    out = resolve(d, spec, manifest, sides, name=name, ws=ws, ran=ran)
     found = OBSERVABLES.get(d.property)
     if found is None or found.stated_by != "extractor":
         return out
     if "target" not in found.takes and not d.pairs:
-        out.problems.append(f"{d.name}: a {d.property} names its atom pairs, which a "
+        out.problems.append(f"{name}: a {d.property} names its atom pairs, which a "
                             "deliverable must state in pairs")
     elif "target" in found.takes and not d.target:
-        out.problems.append(f"{d.name}: {d.property} is measured on a target subsystem")
+        out.problems.append(f"{name}: {d.property} is measured on a target subsystem")
     elif "reference" in found.takes and not d.reference:
-        out.problems.append(f"{d.name}: {d.property} relates the target to a reference "
+        out.problems.append(f"{name}: {d.property} relates the target to a reference "
                             "subsystem")
     return out

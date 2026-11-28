@@ -48,6 +48,7 @@ from tests.unit.findings_catalog import blocking
 from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import stage_files
 from myrmidon.core.mandate import read_mandate
+from myrmidon.core.simulation import SystemFile, read_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
@@ -316,11 +317,11 @@ def test_a_stated_multiplicity_the_regions_electrons_cannot_have_is_said(ws_ctx)
     assert "QM_MULTIPLICITY_PARITY" in {f.id for f in prepared.findings}
 
 
-def _method_table(ctx, held):
+def _method_table(ctx, spec):
     from myrmidon.engines.mimic.partition_prepare import region_settings
 
     table = ctx.workspace.root / "current_pp_info.dat"
-    table.write_text(region_settings(ctx, held, held.method.stages[0]).pp_table)
+    table.write_text(region_settings(ctx, spec, spec.stages[0]).pp_table)
     return ctx.workspace.relpath(table)
 
 
@@ -330,8 +331,10 @@ def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
     from myrmidon.tools.qmmm import DatasetCollectParams
 
     call, mandates = _study_before_selecting(ws_ctx, [_qmmm("one"), _qmmm("two", starts_from="")])
-    planned = mandates.Mandate(question="q", system={"hamiltonian": call["hamiltonian"]},
-                               method={"stages": call["stages"]})
+    from myrmidon.core.simulation import SimulationSpec
+
+    planned = SimulationSpec.model_validate({"hamiltonian": call["hamiltonian"],
+                                             "stages": call["stages"]})
     pp_info = _method_table(ws_ctx, planned)
     gro = "01_input/acetone_equilibrated.gro"
     assert not REGISTRY.call("qm_region", ws_ctx, {
@@ -410,7 +413,7 @@ def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_set
     mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
                              approver="researcher", via="terminal")
     selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
-                          pp_info=_method_table(ws_ctx, read_mandate(ws_ctx.workspace)))
+                          pp_info=_method_table(ws_ctx, read_protocol(ws_ctx.workspace)))
     side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
                                         if a.role == "provenance"))
     # Decision input fixture: no claim that the engine derived an unresolved spin.
@@ -442,12 +445,13 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
                                    "regime": "qmmm", "ensemble": "NVE", "steps": 10,
                                    "qm_region": REGION}])
     ws = ws_ctx.workspace
-    _select_on(ws_ctx, "01_input/acetone_equilibrated.gro", pp_info=_method_table(ws_ctx, held))
+    _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
+               pp_info=_method_table(ws_ctx, read_protocol(ws)))
     own = ws.stage("input") / "own.ndx"
     own.write_text("[ Custom ]\n1 2\n")
     region = ws.resolve(latest_outputs(ws, "qm_region")["index"])
     held.system.files = [f for f in held.system.files if f.kind != "index"]
-    held.system.files.append(mandates.SystemFile(path=ws.relpath(own), kind="index"))
+    held.system.files.append(SystemFile(path=ws.relpath(own), kind="index"))
     mandates.write_mandate(ws, held)
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production"})
     assert prepared.ok, prepared.summary
@@ -513,14 +517,14 @@ def test_fragmented_instantiated_moleculetype_blocks_stage_prepare(ws_ctx, compl
     from myrmidon.core.validation import Precondition
 
     _approved(ws_ctx, complex_system)
-    held = selection.mandate_manifest
+    held = selection.protocol_manifest
 
     def fragmented(ctx, mandate):
         made = held(ctx, mandate)
         apart = Precondition(id="TOPOLOGY_MOLECULE_FRAGMENTED", message="LIG: 2 pieces")
         return made.model_copy(update={"findings": [*made.findings, apart]})
 
-    monkeypatch.setattr(selection, "mandate_manifest", fragmented)
+    monkeypatch.setattr(selection, "protocol_manifest", fragmented)
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {
         "structure": complex_system["structure"], "topology": complex_system["topology"],
         "stage": "nvt"})
@@ -861,9 +865,9 @@ def test_a_coupled_stage_compiles_on_the_coordinates_its_region_was_selected_on(
         assert refused.error.code == "QM_REGION_ON_OTHER_COORDINATES"
     from myrmidon.engines.mimic.partition_prepare import region_settings
 
-    held = read_mandate(ws_ctx.workspace)
+    spec = read_protocol(ws_ctx.workspace)
     table = ws_ctx.workspace.root / "current_pp_info.dat"
-    table.write_text(region_settings(ws_ctx, held, held.method.stages[1]).pp_table)
+    table.write_text(region_settings(ws_ctx, spec, spec.stages[1]).pp_table)
     selected = _select_on(ws_ctx, left, pp_info=ws_ctx.workspace.relpath(table))
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert prepared.ok, prepared.summary

@@ -117,7 +117,7 @@ def test_a_sidecars_electrons_are_the_valence_count_with_all_electrons_beside(
 
 @pytest.fixture
 def restarting_input(ws_ctx, monkeypatch):
-    from myrmidon.core import mandate as mandates
+    from myrmidon.core import simulation
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
 
@@ -138,9 +138,9 @@ def restarting_input(ws_ctx, monkeypatch):
         knowledge_refs=[f"collects:{submitted.event_id}"],
         outputs=[ArtifactRef.from_path(restart, "restart", root=ws.root)]))
     stage = SimpleNamespace(name="next", kind="molecular_dynamics", scan=None)
-    mandate = SimpleNamespace(system=SimpleNamespace(files=[]), method=SimpleNamespace(
-        stage=lambda name: stage, starts_from=lambda stage: SimpleNamespace(name="previous")))
-    monkeypatch.setattr(mandates, "read_mandate", lambda ws: mandate)
+    spec = SimpleNamespace(system=SimpleNamespace(files=[]), stage=lambda name: stage,
+                           starts_from=lambda stage: SimpleNamespace(name="previous"))
+    monkeypatch.setattr(simulation, "read_protocol", lambda ws: spec)
     return inp, tpr, restart
 
 

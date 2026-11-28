@@ -45,22 +45,22 @@ FIT_INPUTS = ("topology", "structure", "reference_dataset", "trajectory", "index
 FITTED_PREFIXES = ("opt_", "resp_")
 
 
-def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool
+def stage_inputs(ctx: ToolContext, spec, stage, prepared: dict, continuing: bool
                  ) -> tuple[dict, list[Finding]]:
     """What a fit reads besides the files its preparation rendered (its input and its classical
     rerun's): the system's files, the selection, and the latest reference dataset with the
     trajectory collected beside it."""
     from myrmidon.core.lineage import latest_dataset, stage_parameters, system_file
 
-    begins = mandate.method.starts_from(stage)
+    begins = spec.starts_from(stage)
 
     out: dict[str, str] = {}
     # the selection of the run the fit reads, whose dataset holds those atoms
     reads = begins.name if begins is not None else stage.name
     for kind in ("topology", "structure", "index", "qm_selection"):
-        named = system_file(ctx.workspace, mandate, kind, reads)
+        named = system_file(ctx.workspace, spec, kind, reads)
         if kind == "topology" and stage.parameters_from:  # a refit of an earlier fit's set
-            named = stage_parameters(ctx.workspace, mandate, stage)[0]
+            named = stage_parameters(ctx.workspace, spec, stage)[0]
         if named and kind not in prepared:
             out[kind] = named
     dataset = latest_dataset(ctx.workspace, begins.name if begins is not None else None)

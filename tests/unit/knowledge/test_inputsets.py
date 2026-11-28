@@ -10,7 +10,7 @@ from tests.conftest import GROMACS_FIXTURES, compiles, fixture_sets, prepqm_answ
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.invariants import evaluate_invariants
-from myrmidon.core.mandate import Mandate
+from myrmidon.core.simulation import SimulationSpec, spec_of_mandate
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.gromacs.mdp import parse_mdp, parse_mdp_file, render_mdp, validate_mdp
 from myrmidon.engines.gromacs.system import coupling_groups, restraint_defines
@@ -287,10 +287,11 @@ SUBSYSTEMS = {"ligand": {"kind": "ligand", "molecules": ["ACT"]},
               "solvent": {"kind": "solvent", "molecules": ["SOL"]}}  # as a schema 2 file
 
 
-def protocol_mandate(protocol: str) -> Mandate:
-    """A mandate whose stages and Hamiltonian are the protocol's, on the tutorial system."""
+def protocol_mandate(protocol: str) -> SimulationSpec:
+    """A schema 2 mandate's protocol whose stages and Hamiltonian are the published one's, on
+    the tutorial system."""
     shipped = ProtocolStore.builtin().get(protocol)
-    return Mandate.model_validate({"schema": 2, "question": protocol, "system": {
+    return spec_of_mandate({"schema": 2, "question": protocol, "system": {
         "subsystems": SUBSYSTEMS,
         "hamiltonian": {"mm": "amber",
                         **shipped.hamiltonian.model_dump(exclude_none=True, exclude={"mm"})}},
@@ -311,7 +312,7 @@ def compiled(stage: str, engine: str, protocol: str = "mimic_qmmm_solvated_solut
     """One stage of the protocol told one engine, as the tutorial ran it on its system."""
     mandate = protocol_mandate(protocol)
     store = TemplateStore.builtin()
-    found = mandate.method.stage(stage)
+    found = mandate.stage(stage)
     template = with_inherited(templates_for(found.model_dump(mode="json"), store, engine)[0],
                               store)
     methods = methods_for(mandate, MethodStore.builtin(), "amber03")
@@ -486,9 +487,9 @@ def _qm_study(ws_ctx, protocol: str, stages: list[dict] | None = None) -> dict:
     written = REGISTRY.call("mandate_write", ws_ctx, {
         "question": protocol, "protocol": protocol, "ceiling_core_h": 500.0,
         "system_files": [{"path": p, "kind": k} for k, p in files.items()],
-        "hamiltonian": mandate.system.hamiltonian.model_dump(exclude_none=True),
+        "hamiltonian": mandate.hamiltonian.model_dump(exclude_none=True),
         "stages": stages or [s.model_dump(mode="json", exclude_none=True)
-                             for s in mandate.method.stages]})
+                             for s in mandate.stages]})
     assert written.ok, written.summary
     return files
 

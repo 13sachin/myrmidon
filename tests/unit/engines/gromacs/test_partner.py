@@ -12,7 +12,7 @@ GROMACS = Path(__file__).parents[3] / "fixtures" / "gromacs"
                                          ("dump_s_acetone.out", [])],
                          ids=["compiled_for_mimic", "compiled_for_md"])
 def test_a_classical_compiled_seed_refuses_a_tpr_compiled_for_mimic(ws_ctx, dump, codes):
-    from myrmidon.core.mandate import Stage, pin_file
+    from myrmidon.core.simulation import Stage, pin_file
     from myrmidon.engines.gromacs.partner import seed_findings
 
     ws_ctx.process.answer("gromacs", "dump", stdout=(GROMACS / dump).read_text())

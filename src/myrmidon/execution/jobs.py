@@ -11,7 +11,6 @@ from typing import NamedTuple
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import sha256_file
-from myrmidon.core.mandate import Spend
 from myrmidon.core.provenance import CALL_INPUTS
 from myrmidon.core.tool import ToolContext
 from myrmidon.errors import MyrmidonError
@@ -125,6 +124,19 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
     billed = spec_core_h(record.spec, compute, minutes=elapsed / 60.0)
     store.set_meta(record.job_id, core_h_billed=billed)
     return billed
+
+
+class Spend(NamedTuple):
+    """What a study's jobs hold against its ceiling: ``used``, what its ended jobs were
+    billed (an ended job's booking while its billing is not known), and ``in_flight``, the
+    bookings of the jobs that have not ended."""
+
+    used: float = 0.0
+    in_flight: float = 0.0
+
+    @property
+    def total(self) -> float:
+        return round(self.used + self.in_flight, 3)
 
 
 def spent_under_mandates(workspace, digests: set[str], backend,

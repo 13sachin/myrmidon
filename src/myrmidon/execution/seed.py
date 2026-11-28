@@ -18,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, derived_from
-from myrmidon.core.mandate import Stage
+from myrmidon.core.simulation import Stage
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import Workspace
 from myrmidon.knowledge.catalog import Catalog

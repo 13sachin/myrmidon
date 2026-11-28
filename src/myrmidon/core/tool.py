@@ -152,6 +152,16 @@ class ToolContext:
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}
 
+    def locks(self) -> list:
+        """The rules the study's mandate settles (core/mandate.py), each with the words in
+        ``said``, the stage fields it holds in ``locks`` and the engine keys in ``keys`` on
+        ``target``: what a stage's chemistry, an engine's check or a compile defers to as
+        settled. None without a study or a mandate."""
+        from myrmidon.core.mandate import read_mandate
+
+        mandate = read_mandate(self.workspace)
+        return mandate.rules() if mandate is not None else []
+
 
 @dataclass(frozen=True)
 class ToolSpec:

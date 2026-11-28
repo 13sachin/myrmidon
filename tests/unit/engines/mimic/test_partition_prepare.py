@@ -7,8 +7,8 @@ def recorded_partition(ws_ctx, request):
     from pathlib import Path
 
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.mandate import Mandate
     from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
     from myrmidon.engines.mimic.partition_record import pp_facts
     from myrmidon.engines.mimic.pp_runtime import prepared_potentials
@@ -41,12 +41,12 @@ def recorded_partition(ws_ctx, request):
     if mutation == "target":
         target = ws.root / "next-frame.gro"
         target.write_text("a different requested frame")
-    mandate = Mandate(question="q", method={"stages": [{"name": "generated",
+    mandate = SimulationSpec.model_validate({"stages": [{"name": "generated",
                                                         "kind": "energy_minimization",
         "regime": "qmmm", "steps": 10, "qm_region": {
             "components": ["solute"], "charge": 0, "padding_nm": 0.4}}]})
     resolved = QMSelection(commands=["add id is 1"])
-    return PartitionPreparation(mandate, mandate.method.stages[0], target.name, top.name,
+    return PartitionPreparation(mandate, mandate.stages[0], target.name, top.name,
                                 resolved, {event.event_id: resolved}), reuse
 
 
@@ -87,7 +87,7 @@ def test_unverified_expert_commands_cannot_be_replaced_by_stage_components(
 ])
 @pytest.mark.parametrize("recorded_partition", [([], ["add id is 1"], "", True)], indirect=True)
 def test_reuse_identity_includes_explicit_partition_chemistry(ws_ctx, recorded_partition, change):
-    from myrmidon.core.mandate import QMRegion
+    from myrmidon.core.simulation import QMRegion
     from myrmidon.engines.mimic.partition_prepare import _same_chemistry
 
     request, _ = recorded_partition
@@ -129,8 +129,8 @@ def test_boundary_reuse_checks_included_bonds_when_root_inputs_are_unchanged(ws_
     from pathlib import Path
 
     from myrmidon.core.artifacts import ArtifactRef, sha256_file
-    from myrmidon.core.mandate import Mandate
     from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec
     from myrmidon.engines.mimic.partition_prepare import _boundary_source_current
     from myrmidon.engines.mimic.view import system_view
     from myrmidon.engines.qm import PartitionPreparation, QMSelection
@@ -147,12 +147,12 @@ def test_boundary_reuse_checks_included_bonds_when_root_inputs_are_unchanged(ws_
     side.write_text(json.dumps({"boundary_source_sha256": sha256_file(view.record)}))
     event = ProvenanceEvent(tool="qm_region", outputs=[
         ArtifactRef.from_path(side, "provenance", root=ws.root)])
-    mandate = Mandate(question="q", method={"stages": [{"name": "qm",
+    mandate = SimulationSpec.model_validate({"stages": [{"name": "qm",
                                                         "kind": "single_point_calculation",
         "regime": "qmmm", "qm_region": {"components": ["solute"], "boundaries": [{
             "core": {"of": "solute", "name": "C1"},
             "cap": {"of": "solute", "name": "C2"}}]}}]})
-    request = PartitionPreparation(mandate, mandate.method.stages[0], coords.name, top.name,
+    request = PartitionPreparation(mandate, mandate.stages[0], coords.name, top.name,
                                    QMSelection())
     roots = (sha256_file(top), sha256_file(coords))
     assert _boundary_source_current(ws_ctx, event, request)

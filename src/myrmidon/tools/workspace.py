@@ -39,11 +39,10 @@ from pydantic import BaseModel, Field
 from myrmidon.core.access import Operation, SessionPolicy, authorize, is_record
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.mandate import MANDATE_FILE
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition, decide
-from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
+from myrmidon.core.workspace import MANDATE_FILE, META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
 from myrmidon.engines.inputs import materialize_symlink, symlink_component
 from myrmidon.engines.registry import InputCheck, adapters
@@ -721,6 +720,18 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
         core_h_estimate=0.0, placement="session", **common)
 
 
+def _governed(ws) -> dict:
+    """What the study's mandate states that a script reads: its question, its digest and its
+    decisions, the researcher's and the proposed."""
+    from myrmidon.core.mandate import read_mandate
+
+    mandate = read_mandate(ws)
+    if mandate is None:
+        return {}
+    return {"question": mandate.question, "mandate": mandate.digest,
+            "decisions": mandate.decisions.model_dump(mode="json")}
+
+
 @tool(
     "script_run",
     report_params=('script', 'args', 'walltime_min', 'ntasks'),
@@ -755,7 +766,7 @@ def script_run(ctx: ToolContext, params: ScriptRunParams) -> Observation:
     # harness writes for the script, in a directory of the call's own, is its output too
     study = stage / f".study-{token}"
     handed = (write_study_context(ctx, study, sdk_root() / SDK_MODULE / "__init__.py",
-                                  siblings) if reads_study else [])
+                                  siblings, _governed(ws)) if reads_study else [])
     wrote = [a for a in handed if (ws.root / a.path).resolve().is_relative_to(study.resolve())]
     if params.code:  # the program the call was given, kept as the file it ran
         wrote.insert(0, ArtifactRef.from_path(script, "script", root=ws.root))

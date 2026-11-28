@@ -13,7 +13,7 @@ TPR = (FIXTURES / "cpmd" / "native_state.tpr").read_bytes()
 def supplied_stage(ws_ctx, content=SUPPLIED, files=None):
     """A task stage seeded with a complete CPMD input, its tpr and two companions, each
     pinned; ``files`` in their place when given."""
-    from myrmidon.core.mandate import Stage, SuppliedFile, pin_file
+    from myrmidon.core.simulation import Stage, SuppliedFile, pin_file
 
     ws_ctx.process.answer("gromacs", "dump", stdout=(
         FIXTURES / "gromacs" / "dump_s_solvated.out").read_text())

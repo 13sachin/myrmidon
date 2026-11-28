@@ -420,8 +420,7 @@ def _protocol_hit(ctx: ToolContext, w, *, full: bool = False) -> ProtocolHit:
         stages=[{**s.model_dump(mode="json", exclude_none=True, exclude_defaults=not full),
                  **({"core_h": prices[s.name].core_h} if prices[s.name].core_h else {})}
                 for s in w.stages],
-        deliverables=[d.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
-                      for d in w.deliverables] if full else [],
+        deliverables=list(w.deliverables) if full else [],
         hamiltonian=(w.hamiltonian.model_dump(mode="json", exclude_none=True, exclude={"mm"})
                      if w.hamiltonian is not None else None),
         total_core_h=round(sum(p.core_h or 0.0 for p in prices.values()), 3),

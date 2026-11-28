@@ -10,18 +10,16 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.mandate import (
-    Decision,
-    Mandate,
-    Proposal,
-    QMBoundary,
-    Stage,
-    charge_lock,
-    read_mandate,
-    selection_words,
-)
 from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.simulation import (
+    QMBoundary,
+    SimulationSpec,
+    Stage,
+    charge_lock,
+    read_protocol,
+    selection_words,
+)
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import system_facts, system_requirements
@@ -89,13 +87,13 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
                       boundaries: list[QMBoundary] = ()
                       ) -> QMSelection:
     """(the selection commands the named atoms come to, why a name does not resolve, what
-    each name resolved to): the atoms the mandate pinned for each name, else the ones the
+    each name resolved to): the atoms the protocol pinned for each name, else the ones the
     manifest of these files resolves it to, held to these files' own layout and taken in by
     their ordinals, in the partitioning engine's words."""
     from myrmidon.analysis.selection import (
         SelectionFinding,
-        mandate_manifest,
-        mandate_selection,
+        protocol_manifest,
+        protocol_selection,
         resolve,
         same_layout,
         union,
@@ -110,8 +108,8 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
         return QMSelection(unresolved=[f"{n}: no engine here selects a QM region" for n in names])
     files = {"topology": resolve_in_ws(ctx, topology), "structure": resolve_in_ws(ctx, coords)}
     here = system_manifest(ctx, files)
-    mandate = read_mandate(ctx.workspace)
-    manifest = mandate_manifest(ctx, mandate) if mandate is not None else here
+    spec = read_protocol(ctx.workspace)
+    manifest = protocol_manifest(ctx, spec) if spec is not None else here
     if manifest is None or here is None:
         return QMSelection(unresolved=[f"{n}: no manifest of these files to resolve it in"
                                        for n in names])
@@ -120,7 +118,7 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
                                        "system's manifest does" for n in names])
     unresolved, found_all, resolved = [], [], {}
     for name in names:
-        found = (mandate_selection(ctx, mandate, name, manifest) if mandate is not None
+        found = (protocol_selection(ctx, spec, name, manifest) if spec is not None
                  else resolve(manifest, name, ws=ctx.workspace))
         if isinstance(found, SelectionFinding):
             unresolved.append(f"{name}: {found.message}")
@@ -136,7 +134,7 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
         endpoints = []
         for endpoint in (boundary.core, boundary.cap):
             name = endpoint.selection()
-            found = (mandate_selection(ctx, mandate, name, manifest) if mandate is not None
+            found = (protocol_selection(ctx, spec, name, manifest) if spec is not None
                      else resolve(manifest, name, ws=ctx.workspace))
             if isinstance(found, SelectionFinding) or sum(b - a + 1 for a, b in found.spans) != 1:
                 unresolved.append(f"{endpoint.words()}: boundary endpoint must resolve to one atom")
@@ -169,12 +167,12 @@ def partition_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     return engine.partition_qm(ctx, params.request(selection))
 
 
-def preparation_request(ctx: ToolContext, mandate: Mandate, stage: Stage,
+def preparation_request(ctx: ToolContext, spec: SimulationSpec, stage: Stage,
                         structure: str | None, topology: str | None) -> PartitionPreparation:
     """Resolve current and prior semantic selections before engine preparation chooses reuse."""
     engine = qm_partitioner()
     if not structure or not topology or stage.qm_region is None or engine is None:
-        return PartitionPreparation(mandate, stage, structure, topology, QMSelection())
+        return PartitionPreparation(spec, stage, structure, topology, QMSelection())
     selection = region_selections(ctx, topology, structure, stage.qm_region.components,
                                   stage.qm_region.boundaries)
     previous = {}
@@ -183,15 +181,16 @@ def preparation_request(ctx: ToolContext, mandate: Mandate, stage: Stage,
             previous[event.event_id] = region_selections(
                 ctx, topology, structure, event.params.get("components") or [],
                 [QMBoundary.model_validate(b) for b in event.params.get("boundaries", [])])
-    return PartitionPreparation(mandate, stage, structure, topology, selection, previous)
+    return PartitionPreparation(spec, stage, structure, topology, selection, previous)
 
 
-def open_chemistry(ws: Workspace, stages: list[Stage], decisions: list[Decision],
+def open_chemistry(ws: Workspace, stages: list[Stage], rules: list,
                    selected_for: str | None = None) -> RegionQuestions:
-    """Ask the partition capability about chemistry the generated stages leave open."""
+    """Ask the partition capability about chemistry the generated stages and the researcher's
+    lock ``rules`` leave open."""
     engine = qm_partitioner()
     generated = [stage for stage in stages if not (stage.seed and stage.seed.compiled)]
-    return (engine.open_chemistry(ws, generated, decisions, selected_for)
+    return (engine.open_chemistry(ws, generated, rules, selected_for)
             if engine else RegionQuestions())
 
 
@@ -213,46 +212,42 @@ def atoms_extent_bohr(structure: Path, ordinals: Iterable[int]
     return float(span[0]), float(span[1]), float(span[2])
 
 
-def region_charges(ctx: ToolContext, mandate: Mandate) -> list[str]:
+def region_charges(ctx: ToolContext, spec: SimulationSpec, rules: list,
+                   derived: dict[str, int]) -> tuple[list[str], dict[str, tuple[int, str]]]:
     """Each coupled stage's QM region charge the stage leaves unstated, as the sum of the
-    topology charges of the atoms its components resolved to (each atom once), proposed with
-    the manifest as its source; the questions for a region whose sum is unknown or no integer
-    (a region that cuts a molecule's charge distribution)."""
-    from myrmidon.analysis.selection import mandate_manifest, mandate_selection, union
+    topology charges of the atoms its components resolved to (each atom once), set on the
+    stage: (the questions for a region whose sum is unknown or no integer, a region that cuts
+    a molecule's charge distribution; each charge derived, by its path, with its words). A
+    charge an earlier derivation set (``derived``, by its path) is derived again from the
+    system as it is now, unless the researcher's ``rules`` lock one: a revision keeps no
+    charge an older topology gave."""
+    from myrmidon.analysis.selection import protocol_manifest, protocol_selection, union
     from myrmidon.core.manifest import ResolvedSelection
 
-    manifest = mandate_manifest(ctx, mandate)
-    source = mandate.system.manifest.path if mandate.system.manifest else next(
-        (f.path for f in mandate.system.files if f.kind == "topology"), "")
+    manifest = protocol_manifest(ctx, spec)
 
     def charge(names: list[str]) -> float | None:
         if manifest is None:
             return None
-        found = [mandate_selection(ctx, mandate, n, manifest) for n in names]
+        found = [protocol_selection(ctx, spec, n, manifest) for n in names]
         if not all(isinstance(f, ResolvedSelection) for f in found):
             return None  # a name that resolves to no atoms: the question is asked
         return union(manifest, found, "+".join(selection_key(n) for n in names)).charge
 
-    # a charge this derivation proposed and the researcher has not confirmed is derived again,
-    # from the system as it is now: a revision keeps no charge an older topology gave
-    proposed = {path: value for p in mandate.decisions.proposed for path, value in p.locks.items()
-                if path.endswith(".qm_region.charge")}
-    asked = []
-    for stage in mandate.method.stages:
+    asked: list[str] = []
+    made: dict[str, tuple[int, str]] = {}
+    for stage in spec.stages:
         if stage.seed and stage.seed.compiled:  # its QM region is its own CPMD input's
             continue
         region = stage.qm_region
         path = f"{stage.name}.qm_region.charge"
         if region is None:
             continue
-        locked = charge_lock(mandate.decisions.yours, stage.name)
-        if path in proposed:
-            # a proposal is read again when the stage still holds it, and gone when the stage
-            # states a charge of its own or the researcher decides one
-            if proposed[path] == region.charge or locked is not None:
-                region.charge = None
-            mandate.decisions.proposed = [p for p in mandate.decisions.proposed
-                                          if path not in p.locks]
+        locked = charge_lock(rules, stage.name)
+        # a derived charge is read again when the stage still holds it, and gone when the
+        # stage states a charge of its own or the researcher locks one
+        if path in derived and (derived[path] == region.charge or locked is not None):
+            region.charge = None
         if region.charge is None and isinstance(locked, int):
             region.charge = locked  # the researcher's
         if region.boundaries:
@@ -274,8 +269,6 @@ def region_charges(ctx: ToolContext, mandate: Mandate) -> list[str]:
         region.charge = round(total)
         names = [n if isinstance(n, str) else selection_words(n)
                  for n in region.components]
-        mandate.decisions.proposed.append(Proposal(
-            what=f"stage {stage.name}'s QM region carries charge {region.charge}, the sum of "
-            f"the topology charges of {', '.join(names)}",
-            locks={f"{stage.name}.qm_region.charge": region.charge}, source=source))
-    return asked
+        made[path] = (region.charge, f"stage {stage.name}'s QM region carries charge "
+                      f"{region.charge}, the sum of the topology charges of {', '.join(names)}")
+    return asked, made

@@ -2,9 +2,15 @@ import pytest
 
 from myrmidon.analysis.resolve import resolve, resolve_deliverable, sides_of, state_file
 from myrmidon.analysis.selection import resolve as resolve_reference
-from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage, Subsystem, System
 from myrmidon.core.manifest import Component, Manifest, ResolvedSelection, TemplateAtom
 from myrmidon.core.observable import Observable, StateRef
+from myrmidon.core.simulation import (
+    SimulationSpec,
+    Stage,
+    Subsystem,
+    SystemSpec,
+    legacy_observable,
+)
 
 
 def _atoms(resname, *names):
@@ -29,8 +35,8 @@ BACKBONE = "name N CA C O P O5' C5' C3' O3'"
 
 
 def _compiled(deliverable):
-    return resolve_deliverable(Mandate(question="q"), Deliverable(name="d", **deliverable),
-                               SIDES, MANIFEST)
+    spec = SimulationSpec()
+    return resolve_deliverable(spec, "d", legacy_observable(deliverable, spec), SIDES, MANIFEST)
 
 
 def test_named_atom_pair_resolves_to_its_pinned_ordinals(ws_ctx):
@@ -42,9 +48,9 @@ def test_named_atom_pair_resolves_to_its_pinned_ordinals(ws_ctx):
 
 
 def test_atom_pair_with_a_missing_pin_is_not_resolved_again(ws_ctx):
-    from myrmidon.core.mandate import pin_manifest
+    from myrmidon.core.simulation import pin_manifest
 
-    mandate = Mandate(question="q", system=System(
+    mandate = SimulationSpec(system=SystemSpec(
         manifest=pin_manifest(ws_ctx.workspace, MANIFEST)))
     observable = Observable(property="pair_distance", pairs={"contact": [
         {"of": "JZ4#1", "name": "C1"}, {"of": "Protein_chain_A#1", "name": "N"}]})
@@ -90,12 +96,11 @@ def test_a_deliverable_compiles_to_the_measurement_of_the_atoms_it_names(deliver
     assert (out.problems, out.params[key]) == ([], value)
 
 
-# a filter a side has no atoms for, a reference that resolved to none, a minimisation the
-# mandate has none of, and a measurement it cannot make are each said
+# a filter a side has no atoms for, a reference that resolved to none, and a measurement it
+# cannot make are each said
 UNMEASURABLE = [
     {"property": "rmsd", "target": "ligand", "atoms": "backbone"},
     {"property": "rmsd", "target": "pocket"},
-    {"property": "rmsd", "target": "ligand", "reference_frame": "minimised"},
     {"property": "pair_distance", "target": "ligand"},
     {"property": "min_distance", "target": "ligand"},
 ]
@@ -134,7 +139,7 @@ def test_an_ad_hoc_superposition_resolves_without_a_target():
 def test_a_stages_property_is_read_as_the_engine_that_runs_it_states_it(regime, region, reads):
     stage = Stage(name="md", kind="molecular_dynamics", regime=regime, qm_region=region,
                   ensemble="NVE", duration_ps=1)
-    mandate = Mandate(question="q", method=Method(stages=[stage]))
+    mandate = SimulationSpec(stages=[stage])
     observable = Observable(property="temperature", over="md")
     assert resolve(observable, mandate, None, {}).reads == reads
 
@@ -149,22 +154,22 @@ def test_a_property_the_engine_running_the_stage_states_none_of_is_unmeasurable(
         prop, regime, region, refused):
     stage = Stage(name="md", kind="molecular_dynamics", regime=regime, qm_region=region,
                   ensemble="NVE", duration_ps=1)
-    mandate = Mandate(question="q", method=Method(stages=[stage]))
+    mandate = SimulationSpec(stages=[stage])
     out = resolve(Observable(property=prop, over="md"), mandate, None, {})
     assert len(out.problems) == int(refused)
 
 
-def _stages() -> Mandate:
+def _stages() -> SimulationSpec:
     md = Stage(name="production", kind="molecular_dynamics", ensemble="NVE", duration_ps=1)
-    return Mandate(question="q", method=Method(stages=[Stage(name="em",
-                                                             kind="energy_minimization"), md]))
+    return SimulationSpec(stages=[Stage(name="em", kind="energy_minimization"), md])
 
 
 @pytest.mark.parametrize("reference_frame", ["minimised", "em", "inputs/crystal.gro"])
 def test_a_mandate_states_a_reference_state_before_any_stage_has_run(reference_frame):
-    d = Deliverable(name="d", property="rmsd", target="ligand", over="production",
-                    reference_frame=reference_frame)
-    assert resolve_deliverable(_stages(), d, SIDES, MANIFEST).problems == []
+    spec = _stages()
+    d = legacy_observable(dict(property="rmsd", target="ligand", over="production",
+                    reference_frame=reference_frame), spec)
+    assert resolve_deliverable(spec, "d", d, SIDES, MANIFEST).problems == []
 
 
 def _gro(names: list[str]) -> str:
@@ -197,7 +202,7 @@ def test_an_ad_hoc_relation_takes_the_calls_own_second_selection():
 
 
 def test_an_older_mandates_subsystem_is_read_through_the_manifest(ws_ctx):
-    older = Mandate(question="q", system=System(subsystems={
+    older = SimulationSpec(system=SystemSpec(subsystems={
         "lig": Subsystem(kind="ligand", resnames=["JZ4"])}))
     sides = sides_of(ws_ctx, older, MANIFEST, Observable(property="rmsd", target="lig"))
     assert isinstance(sides["lig"], ResolvedSelection)
@@ -206,23 +211,25 @@ def test_an_older_mandates_subsystem_is_read_through_the_manifest(ws_ctx):
 @pytest.mark.parametrize("reference_frame", ["missing.gro", "0"])
 def test_a_structure_to_measure_from_is_held_to_the_study_as_the_mandate_is_written(
         ws_ctx, reference_frame):
-    d = Deliverable(name="d", property="rmsd", target="ligand", over="production",
-                    reference_frame=reference_frame)
-    out = resolve_deliverable(_stages(), d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
+    spec = _stages()
+    d = legacy_observable(dict(property="rmsd", target="ligand", over="production",
+                    reference_frame=reference_frame), spec)
+    out = resolve_deliverable(spec, "d", d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
     assert len(out.problems) == 1
 
 
 def test_a_stages_end_is_read_not_sought_as_the_mandate_is_written(ws_ctx):
-    d = Deliverable(name="d", property="rmsd", target="ligand", over="production",
-                    reference_frame="minimised")
-    out = resolve_deliverable(_stages(), d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
+    spec = _stages()
+    d = legacy_observable(dict(property="rmsd", target="ligand", over="production",
+                    reference_frame="minimised"), spec)
+    out = resolve_deliverable(spec, "d", d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
     assert out.problems == []
 
 
 def _over(stage_fields: dict, **observable) -> list[str]:
-    """The problems of ``observable`` resolved over one stage ``md`` of a mandate."""
+    """The problems of ``observable`` resolved over one stage ``md`` of a protocol."""
     stage = Stage(name="md", kind="molecular_dynamics", ensemble="NVE", **stage_fields)
-    mandate = Mandate(question="q", method=Method(stages=[stage]))
+    mandate = SimulationSpec(stages=[stage])
     return resolve(Observable(over="md", **observable), mandate, MANIFEST, SIDES).problems
 
 

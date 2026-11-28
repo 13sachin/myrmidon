@@ -2,7 +2,6 @@ import pytest
 
 from myrmidon.analysis.selection import SelectionFinding, index_selection, legacy, resolve
 from myrmidon.core.artifacts import sha256_file
-from myrmidon.core.mandate import Subsystem
 from myrmidon.core.manifest import (
     Component,
     Correspondence,
@@ -12,6 +11,7 @@ from myrmidon.core.manifest import (
     SelectionDefinition,
     TemplateAtom,
 )
+from myrmidon.core.simulation import Subsystem
 from myrmidon.core.workspace import Workspace
 
 #: (resnr, resname, name, x, y, z): chain A's residue 57 reaches the first ligand, the second
@@ -279,11 +279,11 @@ def test_an_index_group_resolves_to_its_atoms(system):
 
 def test_boundary_endpoints_are_pinned_with_other_mandate_references():
     from myrmidon.analysis.selection import references
-    from myrmidon.core.mandate import Mandate
     from myrmidon.core.manifest import SelectionDefinition
+    from myrmidon.core.simulation import SimulationSpec
 
-    mandate = Mandate(question="q", method={"stages": [{"name": "qm",
-                                                        "kind": "single_point_calculation",
+    mandate = SimulationSpec.model_validate({"stages": [{"name": "qm",
+                                                         "kind": "single_point_calculation",
         "regime": "qmmm", "qm_region": {"components": ["solute"], "boundaries": [{
             "core": {"of": "protein", "residue": "A:42", "name": "CB"},
             "cap": {"of": "protein", "residue": "A:42", "name": "CA"}}]}}]})

@@ -13,6 +13,7 @@ from __future__ import annotations
 from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import submission_findings
 from myrmidon.core.provenance import CALL_MANDATE
+from myrmidon.core.simulation import SimulationSpec, locks_on, restraint_key
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.engines.reading import Reading
@@ -94,72 +95,74 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
     """``expect(kind, stage)`` for the submission check: the keys a parameter file of that
     kind must hold for the researcher's locks on that stage, compiled from the mandate over
     the facts its system files hold (execution/stage.py). None when nothing is locked."""
-    if not any(d.locks for d in held.decisions.yours):
+    rules = held.rules()
+    if not any(d.locks for d in rules):
         return None
     from myrmidon.engines.registry import rendered_files
     from myrmidon.execution.stage import expected_keys
     from myrmidon.knowledge.inputsets import rendering_engine
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
 
-    reading = mandate_facts(ctx, held)
+    spec = held.spec()
+    reading = mandate_facts(ctx, spec)
     facts = reading.value
     ff = facts.get("forcefield")
     templates, methods = TemplateStore.default(), MethodStore.default()
-    hamiltonian = methods_for(held, methods, ff.value if ff is not None else None)
+    hamiltonian = methods_for(spec, methods, ff.value if ff is not None else None)
     engine_of = {kind: rendering_engine(renders)
                  for renders, (kind, _) in rendered_files().items()}
 
     def expect(kind: str, stage: str | None):
-        declared = held.method.stage(stage)
+        declared = spec.stage(stage)
         if declared is not None and declared.seed is not None and declared.seed.compiled:
             return {}, [f"a compiled seed's high-level lock {field} is unread: {said}; use an "
                         "explicit engine-key decision where supported" for field, _, said
-                        in mandates.locks_on(held, stage)]
+                        in locks_on(spec, rules, stage)]
         engine = engine_of.get(kind)
         if engine is None:
             return {}, []
-        values, notes = expected_keys(held, stage, engine, templates=templates,
+        values, notes = expected_keys(spec, rules, stage, engine, templates=templates,
                                       methods=hamiltonian, facts=facts)
         return values, notes + [f.message for f in reading.findings("system")]
     return expect
 
 
-def mandate_facts(ctx: ToolContext, mandate: mandates.Mandate) -> Reading[dict]:
-    """The facts the mandate's system files hold: its topology's force field, restraints
+def mandate_facts(ctx: ToolContext, spec: SimulationSpec) -> Reading[dict]:
+    """The facts the protocol's system files hold: its topology's force field, restraints
     and groups, its index's QM group, its structure's starting state."""
     from myrmidon.engines.facts import data_dir_of, system_facts
 
     files = {}
-    for f in mandate.system.files:
+    for f in spec.system.files:
         path = ctx.workspace.resolve(f.path)
         if path.is_file():
             files.setdefault(f.kind, path)
     facts = system_facts(files, data_dir_of(ctx.engines))
-    facts.value.update(manifest_facts(ctx, mandate))
+    facts.value.update(manifest_facts(ctx, spec))
     return facts
 
 
-def manifest_facts(ctx: ToolContext, mandate: mandates.Mandate) -> dict:
+def manifest_facts(ctx: ToolContext, spec: SimulationSpec) -> dict:
     """What the system's manifest says a stage's render reads: the kinds of its
     components, and for each stage's restraints the switches that hold exactly the atoms
     they ask (or the rows generated for them), else why nothing does."""
-    from myrmidon.analysis.selection import SelectionFinding, mandate_manifest, stage_restraints
+    from myrmidon.analysis.selection import SelectionFinding, protocol_manifest, stage_restraints
     from myrmidon.knowledge.catalog import SystemFact
     from myrmidon.knowledge.methods import COMPONENT_KINDS
 
-    manifest = mandate_manifest(ctx, mandate)
+    manifest = protocol_manifest(ctx, spec)
     if manifest is None or manifest.status != "resolved":
         return {}
-    pinned = mandate.system.manifest.path if mandate.system.manifest else ""
+    pinned = spec.system.manifest.path if spec.system.manifest else ""
     facts = {COMPONENT_KINDS: SystemFact(
         key=COMPONENT_KINDS, value=" ".join(sorted({c.kind for c in manifest.components})),
         rule="manifest", read=[pinned] if pinned else [], sha256=manifest.digest)}
     parts, unmet = {}, {}
-    for stage in mandate.method.stages:
+    for stage in spec.stages:
         if not stage.restraints:
             continue
-        key = mandates.restraint_key(stage.restraints, mandate.schema_version)
-        plan = stage_restraints(ctx, mandate, stage.restraints, manifest)
+        key = restraint_key(stage.restraints, spec.default_restrained)
+        plan = stage_restraints(ctx, spec, stage.restraints, manifest)
         if isinstance(plan, SelectionFinding):
             unmet[key] = plan.message
         elif plan.why:

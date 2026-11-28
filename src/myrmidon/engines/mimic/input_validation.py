@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import require_input, resolve_in_ws
@@ -70,7 +69,7 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
         checked.append("pseudopotentials")
         warnings.extend(uncovered)
         warnings.extend(deck_findings(sections, inp.parent, library, xc_accepted(
-            read_mandate(ctx.workspace) if ctx.workspace else None)))
+            ctx.locks())))
     warnings.extend(_chemistry_findings(ctx, inp, sections))
     checked.extend(("restart_available", "geometry_available"))
     warnings.extend(_restart_findings(ctx, sections, restart_from, geometry_from))

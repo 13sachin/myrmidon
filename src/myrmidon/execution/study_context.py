@@ -5,7 +5,7 @@ file the context names is returned as an input of the call, so the ledger hashes
 script was handed before it ran.
 
 A confined script cannot import the harness, so what needs the harness's own readers is read
-here: the subsystems as MDAnalysis selections of the atom indices the mandate pins, the
+here: the subsystems as MDAnalysis selections of the atom indices the protocol pins, the
 residues, the study's decisions, each stage's settings with their sources, each
 energy file's terms, and the series only an engine's tool or reader reads (an energy file's
 terms, a coupled log's per-step table). The engines are reached through their adapters, so a
@@ -25,16 +25,16 @@ from myrmidon.analysis.segments import continued, engine_reading, joined
 from myrmidon.analysis.selection import (
     FILTERS,
     index_selection,
-    mandate_manifest,
-    mandate_selection,
+    protocol_manifest,
+    protocol_selection,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files
-from myrmidon.core.mandate import read_mandate
 from myrmidon.core.manifest import ResolvedSelection, read_manifest
 from myrmidon.core.observable import MeasurementContext, measurement_records
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
@@ -56,25 +56,25 @@ def _ref(root: Path, path: Path, role: str) -> ArtifactRef:
                        size_bytes=path.stat().st_size)
 
 
-def _selections(ctx: ToolContext, mandate
+def _selections(ctx: ToolContext, spec
                 ) -> tuple[dict[str, dict[str, str]], list[Path], str]:
-    """Each subsystem the study names (the mandate's pinned references, its selections, the
+    """Each subsystem the study names (the protocol's pinned references, its selections, the
     manifest's components and groups) as an MDAnalysis selection of its atoms per filter;
     the files they were read from; the digest of the manifest they were resolved in."""
-    manifest = mandate_manifest(ctx, mandate) if mandate is not None else None
+    manifest = protocol_manifest(ctx, spec) if spec is not None else None
     if manifest is None:
         return {}, [], ""
-    names = [*mandate.system.resolved, *mandate.system.selections,
+    names = [*spec.system.resolved, *spec.system.selections,
              *(c.id for c in manifest.components), *manifest.groups, *manifest.index_groups]
     out: dict[str, dict[str, str]] = {}
     for name in dict.fromkeys(names):
-        held = (mandate_selection(ctx, mandate, name, manifest)
-                if name in mandate.system.resolved
-                else resolve_reference(manifest, name, mandate.system.selections,
+        held = (protocol_selection(ctx, spec, name, manifest)
+                if name in spec.system.resolved
+                else resolve_reference(manifest, name, spec.system.selections,
                                        ctx.workspace))
         if isinstance(held, ResolvedSelection):
             out[name] = {f: index_selection(held.spans, f) for f in FILTERS}
-    pinned = [ctx.workspace.root / pin.path for pin in mandate.system.pins()]
+    pinned = [ctx.workspace.root / pin.path for pin in spec.system.pins()]
     return out, [p for p in pinned if p.is_file()], manifest.digest
 
 
@@ -102,14 +102,13 @@ def _residues(root: Path) -> dict[str, dict]:
             for index, label in load_residue_map(root).value.items()}
 
 
-def _decisions(ws, mandate) -> dict:
-    """The study's decisions as its ledger records them, each with its event, and the
-    mandate's decisions, the researcher's and the proposed."""
+def _decisions(ws, decided: dict) -> dict:
+    """The study's decisions as its ledger records them, each with its event, and those the
+    mandate states (``decided``)."""
     from myrmidon.core.evidence import study_decisions
 
     recorded = [{"event": event, **d.model_dump(mode="json", exclude={"result_type"})}
                 for event, d in study_decisions(ws.ledger.events())]
-    decided = mandate.decisions.model_dump(mode="json") if mandate is not None else {}
     return {"recorded": recorded, **decided}
 
 
@@ -317,24 +316,26 @@ def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[Ar
 
 
 def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
-                        studies: dict[str, Path] | None = None) -> list[ArtifactRef]:
+                        studies: dict[str, Path] | None = None,
+                        governed: dict | None = None) -> list[ArtifactRef]:
     """The study as a script in ``cwd`` reads it: the context file and the series extracted
     for it written there (data only: the script imports the SDK where it is installed), and
     the ArtifactRef of every file the context names and of ``sdk``, the SDK's source the
     script imports, for the call to hash as its inputs before the run; ``studies``, other
-    studies of the project by name, with each stage's latest run and its files. The files written in
-    ``cwd`` are the call's own outputs too."""
+    studies of the project by name, with each stage's latest run and its files; ``governed``,
+    what the study's mandate states of it (``question``, ``mandate``: its digest, and
+    ``decisions``). The files written in ``cwd`` are the call's own outputs too."""
     ws = ctx.workspace
     root = ws.root
-    mandate = read_mandate(ws)
+    spec = read_protocol(ws)
     handed: list[ArtifactRef] = []
     cwd.mkdir(parents=True, exist_ok=True)
-    selections, pinned, resolved_in = _selections(ctx, mandate)
+    selections, pinned, resolved_in = _selections(ctx, spec)
     run_selections: dict[str, dict] = {}
     residues = _residues(root)
     stages: dict[str, dict] = {}
     settings: dict[str, dict] = {}
-    names = [s.name for s in mandate.method.stages] if mandate is not None else []
+    names = [s.name for s in spec.stages] if spec is not None else []
     analysed: dict[str, AnalysisTopology] = {}  # each run's topology checked once
     for name in names:
         rendered, read = _settings(ctx, name)
@@ -371,12 +372,13 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
         stages[name] = entry
     context = {
         "root": str(root), "study": root.name,
-        "question": mandate.question if mandate is not None else "",
-        "mandate": mandate.digest if mandate is not None else "",
+        "question": (governed or {}).get("question", ""),
+        "mandate": (governed or {}).get("mandate", ""),
         "stages": stages, "selections": selections, "selections_manifest": resolved_in,
         "run_selections": run_selections, "residues": residues,
         "runs": (runs := _runs(ctx, analysed)),
-        "decisions": _decisions(ws, mandate), "settings": settings,
+        "decisions": _decisions(ws, (governed or {}).get("decisions", {})),
+        "settings": settings,
     }
     mandate_file = root / "mandate.yaml"
     handed += [_ref(root, sdk, "study_sdk"), *(_ref(root, p, "system") for p in pinned),

@@ -16,7 +16,7 @@ from tests.conftest import (
 from tests.conftest import COMPLEX_LOCKS as LOCKS
 from tests.conftest import COMPLEX_STAGES as STAGES
 
-from myrmidon.analysis.selection import SelectionFinding, mandate_selection
+from myrmidon.analysis.selection import SelectionFinding, protocol_selection
 from myrmidon.core import mandate as mandates
 from myrmidon.core.tool import REGISTRY
 
@@ -57,7 +57,7 @@ def test_mandate_pins_inline_qm_atoms_for_later_stage_selection(study):
         "components": [spec.model_dump(mode="json")], "charge": 0, "padding_nm": 0.4}}]}
     obs = _write(study, decisions_yours=[], **params)
     assert obs.ok, obs.error
-    found = mandate_selection(study[0], _held(study), spec)
+    found = protocol_selection(study[0], _held(study), spec)
     assert found.definition == spec
 
 
@@ -226,7 +226,7 @@ def test_a_pinned_selection_changed_or_gone_lapses_the_approval(approved, edit):
     pinned.write_text(pinned.read_text() + " ")
     pinned.unlink(missing_ok=edit != "deleted")
     assert (mandates.holding(ws), mandates.pinned_changes(ws, _held(approved)),
-            isinstance(mandate_selection(approved[0], _held(approved), "ligand"),
+            isinstance(protocol_selection(approved[0], _held(approved), "ligand"),
                        SelectionFinding)) == (None, [ws.relpath(pinned)], True)
 
 
@@ -504,11 +504,11 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
     unread = [f for f in model_view(obs)["findings"] if f["id"] == "READER_DATA_UNREAD"]
     assert unread[0]["details"]["file"] == side
     assert unread[0]["details"]["section"] == "region chemistry"
-    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.engines.mimic.preparation import prepare_findings
 
-    mandate = read_mandate(ws_ctx.workspace)
-    findings = prepare_findings(ws_ctx, mandate, mandate.method.stages[0], gro)
+    spec = read_protocol(ws_ctx.workspace)
+    findings = prepare_findings(ws_ctx, spec, spec.stages[0], gro)
     assert any(f.id == "READER_DATA_UNREAD" and f.details["file"] == side for f in findings)
 
 

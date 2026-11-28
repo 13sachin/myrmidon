@@ -39,7 +39,7 @@ def test_a_seed_sits_between_the_template_and_the_stage(key, value, origin, deck
 
 
 def _stage(regime, files):
-    from myrmidon.core.mandate import Stage
+    from myrmidon.core.simulation import Stage
 
     return Stage.model_validate({"name": "s", "kind": "task", "regime": regime,
                                  "qm_region": {"components": ["ligand"]} if regime != "mm"
@@ -75,7 +75,7 @@ APPROVED = b"DISTANCE ATOMS=1,2 LABEL=d\n"
     (APPROVED, {"companion:plumed.dat": "other.dat"}, ["SEED_COMPANION_GIVEN"]),
 ], ids=["as_approved", "edited_after_preparation", "absent", "named_by_the_call"])
 def test_a_companion_runs_only_as_approved(ws_ctx, held, given, codes):
-    from myrmidon.core.mandate import pin_file
+    from myrmidon.core.simulation import pin_file
     from myrmidon.execution.seed import companion_findings
 
     ws = ws_ctx.workspace

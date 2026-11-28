@@ -79,7 +79,7 @@ def test_unread_boundary_graph_refuses_even_in_judged_mode(ws_ctx, monkeypatch):
     import pytest
     from tests.conftest import complex_manifest
 
-    from myrmidon.core.mandate import QMBoundary
+    from myrmidon.core.simulation import QMBoundary
     from myrmidon.core.tool import CALL_CHECKS, Refused
     from myrmidon.engines.mimic import partition
     from myrmidon.engines.mimic.view import MimicView
@@ -135,7 +135,7 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
     recorded output without a table, given the preset's table, names files the table does not."""
     from tests.conftest import _study_before_selecting, prepqm_answers
 
-    from myrmidon.core.mandate import Mandate
+    from myrmidon.core.simulation import spec_of_mandate
     from myrmidon.engines.mimic.partition import partition_qm
     from myrmidon.engines.mimic.pseudopotentials import pp_table, qm_values
     from myrmidon.engines.qm import QMSelection
@@ -143,7 +143,7 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
 
     _study_before_selecting(ws_ctx, [])
     table = ws_ctx.workspace.root / "pp_info.dat"
-    table.write_text(pp_table(qm_values(Mandate.model_validate({
+    table.write_text(pp_table(qm_values(spec_of_mandate({
         "question": "q", "system": {"hamiltonian": {"qm": {"method": "blyp_mt"}}}}))))
     prepqm_answers(ws_ctx.process, "act")
     result = partition_qm(ws_ctx, QMRegionParams(

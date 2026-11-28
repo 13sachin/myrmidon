@@ -27,45 +27,38 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Annotated, Any, Literal, NamedTuple
+from typing import Any, Literal
 
 import yaml
-from pydantic import (
-    AliasChoices,
-    BaseModel,
-    BeforeValidator,
-    ConfigDict,
-    Field,
-    PrivateAttr,
-    WithJsonSchema,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core import simulation
+from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm, Reference, study_decisions
-from myrmidon.core.manifest import (
-    Manifest,
-    NamedAtom,
-    ResolvedSelection,
-    SelectionDefinition,
-    read_manifest,
-)
-from myrmidon.core.observable import (
-    Align,
-    AtomFilter,
-    AtomPair,
-    Observable,
-    StateRef,
-    Statistic,
-    Window,
-)
 from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.simulation import (
+    DEFAULT_RESTRAINED,
+    Hamiltonian,
+    Pin,
+    SimulationSpec,
+    Stage,
+    SystemSpec,
+    _Strict,
+    constraint_words,
+    field_value,
+    file_hash,
+    holds,
+    lock_path,
+    observable_words,
+    parameter_set_problems,
+    pruned,
+    selection_words,
+    stage_graph_problems,
+    stage_words,
+)
 from myrmidon.core.validation import Finding, Locks, Precondition
 from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.text import YAML_LOADER
@@ -78,503 +71,30 @@ ARCHIVE_DIR = "mandates"
 MAX_QUESTIONS = 3
 #: the schema a mandate is written in: its parts named by the system's manifest
 SCHEMA = 3
-#: where a mandate's pinned manifest and resolved selections are kept, never overwritten
-PINNED_DIR = "system"
 
 
-def _as_list(value: Any) -> Any:
-    """A list as a model may write it: one item, null, or a JSON list as text."""
-    if value is None:
-        return []
-    if isinstance(value, str):
-        text = value.strip()
-        if text.startswith("["):
-            try:
-                parsed = json.loads(text)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, list):
-                return parsed
-        # one item, or several written in a line: names and numbers hold no space or comma
-        return [w for w in text.replace(",", " ").split() if w]
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return [value]
-    return value
+class System(SystemSpec):
+    """The system as a schema 2 or 3 mandate states it, its Hamiltonian among its fields."""
 
-
-def _listed(items: dict) -> WithJsonSchema:
-    """A list's schema that also admits the spellings ``_as_list`` reads."""
-    return WithJsonSchema({"anyOf": [{"type": "array", "items": items}, items,
-                                     {"type": "null"}]})
-
-
-#: names: a list of words, or one word
-Words = Annotated[list[str], BeforeValidator(_as_list), _listed({"type": "string"})]
-
-
-def _as_residues(value: Any) -> Any:
-    """Residue numbers as a model may write them: a range as "first-last", or as a pair of
-    numbers inside the list ([[1, 163]]; a flat [1, 163] is two residues)."""
-    return [f"{item[0]}-{item[1]}" if isinstance(item, list) and len(item) == 2
-            and all(isinstance(i, int) and not isinstance(i, bool) for i in item) else item
-            for item in _as_list(value)]
-
-
-#: residue numbers: a list of numbers or ranges ("first-last", or [first, last]), or one
-Residues = Annotated[list[int | str], BeforeValidator(_as_residues), WithJsonSchema(
-    {"anyOf": [{"type": "array", "items": {"anyOf": [
-        {"type": "integer"}, {"type": "string"},
-        {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}]}},
-        {"type": "integer"}, {"type": "string"}, {"type": "null"}]})]
-
-
-class _Strict(BaseModel):
-    """A field the file does not define is an edit nobody made through the harness."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class SystemFile(_Strict):
-    path: str
-    kind: str
-    sha256: str = ""
-    #: ``<study>/<path>``: the file as another study of this project wrote it, whose ledger
-    #: says how it came to be; "" for the researcher's own file
-    source: str = ""
-
-
-SubsystemKind = Literal["protein", "ligand", "nucleic", "membrane", "cofactor", "solvent",
-                        "ions"]
-
-
-class Subsystem(_Strict):
-    """A named physical part of the system as a schema 2 file states it, in the
-    topology's and the structure's own vocabulary; read as a selection of the system's
-    manifest (analysis/selection.py). ``kind`` is chemical only."""
-
-    kind: SubsystemKind
-    molecules: Words = Field(default_factory=list)  # moleculetype names
-    resnames: Words = Field(default_factory=list)
-    chains: Words = Field(default_factory=list)
-    # residue numbers as the built structure numbers them; a range is "first-last"
-    resid: Residues = Field(default_factory=list)
-    charge: float | None = None
-
-    def names(self) -> list[str]:
-        """What the topology may call it: its molecule types, then its residue names."""
-        return list(dict.fromkeys([*self.molecules, *self.resnames]))
-
-
-#: the angular-momentum letters a pseudopotential channel is named by
-_CHANNELS = frozenset("SPDFGH")
-
-
-def _unset(value: Any) -> bool:
-    return value is None or value in ({}, [])
-
-
-class QM(_Strict):
-    """The QM part of the Hamiltonian as independent choices: a functional, per element a
-    potential file, its LMAX and LOC and a boundary cap's file, and a plane-wave cutoff.
-    ``method`` names a preset (knowledge/methods/) whose values fill only what is left unset
-    here; a per-element entry stated here wins over the preset's."""
-
-    method: str | None = Field(default=None, exclude_if=_unset)
-    functional: str | None = Field(default=None, exclude_if=_unset)
-    pseudopotential_species: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
-    pseudopotential_lmax: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
-    pseudopotential_loc: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
-    pseudopotential_boundaries: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
-    cutoff_ry: float | None = None
-
-    def describe(self) -> str:
-        """The choices as the approval reads them."""
-        stated = self.model_dump(exclude={"method", "cutoff_ry"}, exclude_none=True)
-        return " ".join([*filter(None, [self.method]), *(
-            f"{k.removeprefix('pseudopotential_')} {v}" for k, v in stated.items() if v)]) + (
-            f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "")
-
-    @model_validator(mode="after")
-    def _stated(self) -> QM:
-        if not self.method and not self.functional:
-            raise ValueError("hamiltonian.qm needs a functional or a method preset")
-        for name in ("pseudopotential_lmax", "pseudopotential_loc"):
-            bad = {el: v for el, v in getattr(self, name).items() if v not in _CHANNELS}
-            if bad:
-                raise ValueError(f"{name}: {bad} is no channel letter; CPMD reads only S, P, "
-                                 "D, F, G or H, in capitals")
-        return self
-
-
-class Coupling(_Strict):
-    scheme: str  # a coupling method id (knowledge/methods/)
-    multipole_order: int | None = None
-    cutoff_bohr: float | None = None
-
-
-class Hamiltonian(_Strict):
-    """How the system's energy is computed: ``mm`` a force-field method id read from the
-    topology, ``qm`` and ``coupling`` a QM method and its coupling with the values this
-    study calibrates."""
-
-    mm: str = ""
-    qm: QM | None = None
-    coupling: Coupling | None = None
-    #: Evidence read by the tool when it writes this mandate, shown beside the energy.
-    evidence: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _method(cls, data: Any) -> Any:
-        """A Hamiltonian named by one word: the force field's method id, or ``mm`` for a
-        classical one read from the topology."""
-        if isinstance(data, str):
-            word = data.strip()
-            return {} if word.lower() in ("mm", "classical", "") else {"mm": word}
-        return data
-
-
-class Pin(_Strict):
-    """A file the mandate binds by its contents: its path in the study and the SHA-256 of
-    its bytes; a manifest's also by its payload digest (core/manifest.py)."""
-
-    path: str
-    sha256: str
-    digest: str = ""
-    #: what a selection's file holds, as the researcher reads it beside its name
-    atoms: int | None = None
-    charge: float | None = None
-
-
-class System(_Strict):
-    description: str = ""
-    files: list[SystemFile] = Field(default_factory=list)
-    #: a schema 2 file's parts; a schema 3 mandate names the manifest's
-    subsystems: dict[str, Subsystem] = Field(default_factory=dict)
     hamiltonian: Hamiltonian = Field(default_factory=Hamiltonian)
-    #: the manifest every reference is resolved against, as approved
-    manifest: Pin | None = None
-    #: scientific subsets, as intent: name -> definition over components, groups, selections
-    selections: dict[str, SelectionDefinition] = Field(default_factory=dict)
-    #: every reference the mandate makes -> the file of the atoms it resolved to
-    resolved: dict[str, Pin] = Field(default_factory=dict)
-
-    def pins(self) -> list[Pin]:
-        """Every file the mandate binds by its contents besides its system files."""
-        return [*([self.manifest] if self.manifest else []), *self.resolved.values()]
-
-
-#: what a stage computes, by the community's name for it: a local minimum of the energy; a
-#: trajectory integrated in time; the energy and forces at fixed nuclei (an MM rerun
-#: included); force-field parameters fitted to reference forces; an engine operation a seed
-#: states
-StageKind = Literal["energy_minimization", "molecular_dynamics", "single_point_calculation",
-                    "force_matching", "task"]
-#: the kind names an older mandate, template, job or stage file states, by the name each
-#: now is
-LEGACY_KINDS = {"minimize": "energy_minimization", "dynamics": "molecular_dynamics",
-                "single_point": "single_point_calculation", "parameter_fit": "force_matching"}
-
-
-def canonical_kind(value):
-    """A stage kind by its present name, an older study's spelling read as the one it is."""
-    return LEGACY_KINDS.get(value, value) if isinstance(value, str) else value
-
-
-def canonical_template(name: str) -> str:
-    """A stage template's id by its present name: ``gromacs.dynamics``, as an older study
-    names it, is ``gromacs.molecular_dynamics``."""
-    engine, dot, kind = name.rpartition(".")
-    return f"{engine}.{LEGACY_KINDS[kind]}" if dot and kind in LEGACY_KINDS else name
-
-
-Regime = Literal["mm", "qmmm", "qm"]
-Ensemble = Literal["NVE", "NVT", "NPT"]
-
-
-class QMBoundary(_Strict):
-    """An original MM atom capped across its explicit bond to a QM core atom."""
-
-    core: NamedAtom
-    cap: NamedAtom
-
-
-class QMRegion(_Strict):
-    """The atoms a stage treats quantum mechanically — components, groups or selections
-    (a schema 2 file's ``subsystems``) — with the region's chemistry."""
-
-    components: Annotated[list[str | SelectionDefinition], BeforeValidator(_as_list)] = Field(
-        min_length=1, validation_alias=AliasChoices("components", "subsystems"))
-    #: unset, the sum of its atoms' topology charges, which mandate_write proposes with the
-    #: topology as its source; a sum that is no integer is the researcher's to state
-    charge: int | None = None
-    #: unset, what the region's electrons decide, as the QM selection read them
-    multiplicity: int | None = Field(default=None, ge=1)
-    padding_nm: float | None = None
-    boundaries: list[QMBoundary] = Field(default_factory=list, exclude_if=lambda v: not v)
-
-
-class Ramp(_Strict):
-    """A temperature carried from where the stage the ramping stage starts from ended to
-    ``to_k``: the start is a fact of that stage's run, known once it has run."""
-
-    to_k: float
-    start_k: float | None = None
-    rate_k_per_au: float | None = None
-
-
-class Scan(_Strict):
-    """One value of ``parameter`` per point (``hamiltonian.qm.cutoff_ry``,
-    ``<stage>.qm_region.padding_nm``, ``system.topology``)."""
-
-    parameter: str
-    values: list[Any] = Field(min_length=1)
-
-
-class Converge(_Strict):
-    observable: str
-    tolerance: float
-    reference: Any = None
-
-
-RestraintAtoms = Literal["all", "heavy", "backbone"]
-#: the atoms a restraint named by its target alone holds, as a schema 3 mandate writes it
-DEFAULT_RESTRAINED = "heavy"
-
-
-class Restraint(_Strict):
-    """Atoms held in place at their reference positions: those of ``target`` (a component,
-    a group or a selection) the atom filter keeps. ``atoms`` unset is a schema 2 file's
-    word: whatever the topology's restraint switches hold of the target."""
-
-    target: str
-    atoms: RestraintAtoms | None = None
-    #: the force constant of restraints generated where the system's switches hold none;
-    #: unset, the one the system's own switches agree on
-    k_kj_mol_nm2: float | None = Field(default=None, gt=0)
-
-
-def restraint_key(restraints: list, schema: int = SCHEMA) -> str:
-    """One stage's restraints as one key, whatever their order or spelling: what the
-    system's facts are read for (``ligand:heavy + protein:heavy``)."""
-    items = [r if isinstance(r, Restraint) else Restraint.model_validate(
-        r if isinstance(r, dict) else {"target": r}) for r in restraints]
-    return " + ".join(sorted(
-        f"{r.target}:{r.atoms or (DEFAULT_RESTRAINED if schema >= 3 else '')}"
-        + (f":{r.k_kj_mol_nm2:g}" if r.k_kj_mol_nm2 else "") for r in items))
-
-
-def _as_restraints(value: Any) -> Any:
-    """Restraints as a model may write them: targets as words, or ``{target, atoms}``."""
-    return [{"target": item} if isinstance(item, str) else item for item in _as_list(value)]
-
-
-Restraints = Annotated[list[Restraint], BeforeValidator(_as_restraints), WithJsonSchema(
-    {"anyOf": [{"type": "array", "items": {"anyOf": [
-        {"type": "string"},
-        {"type": "object", "properties": {"target": {"type": "string"}, "atoms": {
-            "enum": ["all", "heavy", "backbone"]}, "k_kj_mol_nm2": {"type": "number"}},
-         "required": ["target"]}]}},
-        {"type": "string"}, {"type": "null"}]})]
-
-
-class SuppliedFile(_Strict):
-    """One file the researcher supplied, pinned by its bytes, and where the run reads it."""
-
-    source: str
-    destination: str
-    role: str = Field(min_length=1)
-    pin: Pin | None = None
-
-    @model_validator(mode="after")
-    def _destination(self) -> SuppliedFile:
-        if (self.destination.startswith("/") or "\\" in self.destination
-                or any(part in ("", ".", "..") for part in self.destination.split("/"))):
-            raise ValueError("a supplied file's destination is a relative file path "
-                             "without empty/dot components")
-        return self
-
-
-#: the engine files a seed may supply, by their file kind: a deck a stage's file is compiled
-#: on (mdp, cpmd_input), or a compiled run input (tpr) that takes the mdp's place
-SEED_ROLES = ("mdp", "cpmd_input", "tpr")
-
-
-class StageSeed(_Strict):
-    """A researcher's own engine files for a stage, each pinned: a deck (role ``mdp`` or
-    ``cpmd_input``, at most one each) the stage's file is compiled on, the harness still
-    partitioning the QM region and compiling the run input; a compiled run input (``tpr``, in
-    the mdp's place), with which the seed is a compiled system (``compiled``) the harness
-    transports, a CPMD input beside it complete with its atoms and coupling; a file of role
-    ``companion`` (an index, a reference structure, a PLUMED input) is placed beside the run
-    under its destination."""
-
-    files: list[SuppliedFile] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _roles(self) -> StageSeed:
-        roles = [file.role for file in self.files]
-        if any(role not in (*SEED_ROLES, "companion") for role in roles):
-            raise ValueError(f"a seed's files are {', '.join(SEED_ROLES)} or companion")
-        if any(roles.count(role) > 1 for role in SEED_ROLES):
-            raise ValueError("a seed holds at most one deck of each engine")
-        if "mdp" in roles and "tpr" in roles:
-            raise ValueError("a seed's tpr is compiled from an mdp: supply one or the other")
-        names = [file.destination for file in self.files]
-        if len(set(names)) != len(names) or any(
-                other.startswith(name + "/") for name in names for other in names):
-            raise ValueError("seed destinations collide with a file or its parent")
-        return self
-
-    def deck(self, role: str) -> SuppliedFile | None:
-        return next((file for file in self.files if file.role == role), None)
-
-    @staticmethod
-    def key(file: SuppliedFile) -> str:
-        """A supplied file's role among a stage's prepared files and run inputs: its deck
-        kind, or ``companion:<destination>``."""
-        return file.role if file.role != "companion" else f"companion:{file.destination}"
-
-    @property
-    def compiled(self) -> bool:
-        """Whether the seed carries its own compiled system: a tpr, transported as approved."""
-        return self.deck("tpr") is not None
-
-    @property
-    def companions(self) -> list[SuppliedFile]:
-        return [file for file in self.files if file.role == "companion"]
-
-
-class Stage(_Strict):
-    """One physical transition of the system, in physical terms only; what an engine reads
-    for it is compiled from these and the system (execution/stage.py)."""
-
-    name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
-    kind: Annotated[StageKind, BeforeValidator(canonical_kind)]
-    #: the kind as the file spells it, where an older study spells it another way: what its
-    #: digest was approved over
-    _kind_as_written: str | None = PrivateAttr(default=None)
-    #: the researcher's own decks and companion files the stage is compiled on
-    seed: StageSeed | None = Field(default=None, exclude_if=lambda v: v is None)
-    regime: Regime = "mm"
-    #: the stage whose collected run this one continues from: unset, the stage before it; an
-    #: earlier one when stages branch; itself to extend a finished run
-    starts_from: str = ""
-    ensemble: Ensemble | None = None
-    temperature_k: float | Ramp | None = None
-    pressure_bar: float | None = None
-    duration_ps: float | None = Field(default=None, gt=0)
-    steps: int | None = Field(default=None, ge=0)
-    restraints: Restraints = Field(default_factory=list)  # what is held in place
-    sampling_ps: float | None = Field(default=None, gt=0)
-    qm_region: QMRegion | None = None
-    scan: Scan | None = None
-    converge: Converge | None = None
-    #: a parameter fit's parameters that move: the charges, the bonded terms, or both; unset,
-    #: what its run is asked
-    fit_mode: Literal["both", "charges", "bonded"] | None = None
-    #: the parameter set this stage runs on: an earlier force_matching stage, whose collected
-    #: run's topology it is, or the path of a system file of kind topology; unset, the system's
-    parameters_from: str = ""
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _as_written(cls, data, handler) -> Stage:
-        stage = handler(data)
-        written = data.get("kind") if isinstance(data, dict) else None
-        if written in LEGACY_KINDS:
-            stage._kind_as_written = written
-        return stage
-
-    @model_validator(mode="after")
-    def _physical(self) -> Stage:
-        said = []
-        if self.name in LOCKABLE:
-            said.append(f"a stage is not named after a field ({self.name})")
-        if self.kind == "task" and (self.seed is None or not any(
-                self.seed.deck(role) for role in SEED_ROLES)):
-            said.append("a task states its engine operation in a seed's deck (mdp or "
-                        "cpmd_input)")
-        if self.seed and self.seed.compiled:
-            if self.starts_from or self.parameters_from:
-                said.append("a compiled seed carries its own initialization and parameters")
-            if self.qm_region is not None:
-                said.append("a compiled seed's QM region is its own CPMD input's")
-            coupled = self.seed.deck("cpmd_input") is not None
-            if coupled != (self.regime != "mm"):
-                said.append("a compiled seed is coupled exactly when it carries a CPMD input "
-                            f"beside its tpr; this one is {self.regime}")
-            stated = [k for k in COMPILED_TERMS if getattr(self, k) is not None]
-            if stated or self.restraints:
-                said.append("a compiled seed states its operation in its own files: "
-                            f"{', '.join(stated or ['restraints'])} cannot be held to it")
-        if self.kind == "molecular_dynamics":
-            if self.ensemble is None:
-                said.append("molecular_dynamics runs in an ensemble: NVE, NVT or NPT")
-            if self.duration_ps is None and self.steps is None:
-                said.append("molecular_dynamics has a length: duration_ps or steps")
-        if self.duration_ps is not None and self.steps is not None:
-            said.append("a length is duration_ps or steps, not both")
-        if self.ensemble in ("NVT", "NPT") and self.temperature_k is None:
-            said.append(f"{self.ensemble} holds a temperature: temperature_k")
-        if self.ensemble == "NPT" and self.pressure_bar is None:
-            said.append("NPT holds a pressure: pressure_bar")
-        if (self.regime in ("qmmm", "qm") and self.qm_region is None
-                and not (self.seed and self.seed.compiled)):
-            said.append(f"a {self.regime} stage names its QM region: qm_region")
-        if self.fit_mode is not None and self.kind != "force_matching":
-            said.append("fit_mode says what a force_matching stage moves")
-        if said:
-            raise ValueError(f"stage {self.name}: " + "; ".join(said))
-        return self
-
-
-#: the stage terms a compiled seed's own files state, which no harness reading holds them to
-COMPILED_TERMS = ("ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps",
-                  "sampling_ps", "scan", "converge", "fit_mode")
-
-
-#: the stage fields a decision may lock
-LOCKABLE = ("kind", "regime", "ensemble", "temperature_k", "pressure_bar", "duration_ps",
-            "steps", "restraints", "sampling_ps", "qm_region", "scan", "converge", "fit_mode")
 
 
 class Method(_Strict):
+    """The stages as a schema 2 or 3 mandate states them, under the protocol they follow."""
+
     protocol: str = ""
     stages: list[Stage] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _named_once(self) -> Method:
-        names = [s.name for s in self.stages]
-        twice = sorted({n for n in names if names.count(n) > 1})
-        if twice:
-            raise ValueError(f"stage name(s) {', '.join(twice)} used twice: name each "
-                             "stage once and run it as often as needed")
-        for i, stage in enumerate(self.stages):
-            if stage.starts_from and stage.starts_from not in [*names[:i], stage.name]:
-                raise ValueError(f"stage {stage.name} starts from {stage.starts_from!r}, which "
-                                 "is no earlier stage")
-            ramp = stage.temperature_k
-            if isinstance(ramp, Ramp) and ramp.start_k is None and i == 0:
-                raise ValueError(f"stage {stage.name} ramps from where the stage before it "
-                                 "ended, and no stage comes before it: state the ramp's start_k")
+    def _graph(self) -> Method:
+        said = stage_graph_problems(self.stages)
+        if said:
+            raise ValueError(said[0])
         return self
 
     def stage(self, name: str | None) -> Stage | None:
         return next((s for s in self.stages if s.name == name), None)
 
-    def starts_from(self, stage: Stage | str) -> Stage | None:
-        """The stage whose collected run this one continues from: the one it names, else the
-        one before it; None for the first stage."""
-        name = stage if isinstance(stage, str) else stage.name
-        names = [s.name for s in self.stages]
-        if name not in names:
-            return None
-        found = self.stages[names.index(name)]
-        if found.starts_from:
-            return self.stage(found.starts_from)
-        at = names.index(name)
-        return self.stages[at - 1] if at else None
 
 
 class Decision(_Strict):
@@ -677,39 +197,6 @@ def proposal_lines(p: Proposal, indent: str = "  ") -> list[str]:
             *(f"{indent}  model comment: {comment}" for comment in p.comments)]
 
 
-class Deliverable(_Strict):
-    """A number the report will contain: in physical terms, an observable (``property``)
-    of a ``target`` subsystem — against a ``reference`` subsystem for a relation between
-    two —, its atoms filtered alike on every side, superposed on ``align_to`` from
-    ``reference_frame``, summarised over the run of stage ``over`` by ``statistics``; or the
-    measuring ``tool`` and the ``params`` that define it."""
-
-    name: str
-    property: str = ""
-    target: str = ""
-    reference: str = ""
-    atoms: AtomFilter | None = None  # heavy, unless stated
-    align_to: Align | None = None
-    #: stage_start, unless stated; an earlier stage (where it ended); "minimised"; a path
-    reference_frame: str | None = None
-    over: str = ""
-    statistics: list[Statistic] = Field(default_factory=list)
-    tool: str = ""
-    params: dict[str, Any] = Field(default_factory=dict)
-    pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
-    #: the part of the stage's run its statistics reduce; the whole run when unset
-    window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
-
-    def observable(self, mandate: Mandate | None = None) -> Observable:
-        """The Observable the deliverable names, its reference state read against
-        ``mandate``'s stages (StateRef.parse); ValueError when that state is none of them."""
-        return Observable(
-            property=self.property, target=self.target, reference=self.reference,
-            atoms=self.atoms, align_to=self.align_to, over=self.over,
-            statistics=list(self.statistics), pairs=self.pairs, window=self.window,
-            reference_state=StateRef.parse(self.reference_frame, mandate, self.over))
-
-
 class Cost(_Strict):
     estimate_core_h: float = 0.0
     ceiling_core_h: float = 0.0
@@ -727,24 +214,13 @@ def estimate_words(cost: Cost) -> str:
     return f"not estimated: {left} not priced yet" if left else ""
 
 
-class Spend(NamedTuple):
-    """What a study's jobs hold against its ceiling: ``used``, what its ended jobs were
-    billed (an ended job's booking while its billing is not known), and ``in_flight``, the
-    bookings of the jobs that have not ended."""
-
-    used: float = 0.0
-    in_flight: float = 0.0
-
-    @property
-    def total(self) -> float:
-        return round(self.used + self.in_flight, 3)
-
-
-def cost_words(cost: Cost, spent: Spend) -> str:
+def cost_words(cost: Cost, spent=None) -> str:
     """The cost as every approval says it: the estimate, the ceiling the approval allows at
-    most, then what the study's jobs used and hold in flight."""
+    most, then what the study's jobs used and hold in flight (``spent``, its ``used`` and
+    ``in_flight``: execution/jobs.py::Spend)."""
+    used, in_flight = (spent.used, spent.in_flight) if spent is not None else (0.0, 0.0)
     return (f"{estimate_words(cost) or 'not priced'}; at most {cost.ceiling_core_h:g} "
-            f"core-h; {spent.used:g} core-h used, {spent.in_flight:g} in flight")
+            f"core-h; {used:g} core-h used, {in_flight:g} in flight")
 
 
 class Recovery(_Strict):
@@ -761,7 +237,8 @@ class Mandate(_Strict):
     system: System = Field(default_factory=System)
     method: Method = Field(default_factory=Method)
     decisions: Decisions = Field(default_factory=Decisions)
-    deliverables: list[Deliverable] = Field(default_factory=list)
+    #: each as the file states it; what it measures is the protocol's (``spec``)
+    deliverables: list[dict[str, Any]] = Field(default_factory=list)
     cost: Cost = Field(default_factory=Cost)
     recovery: Recovery = Field(default_factory=Recovery)
     status: Literal["ready", "needs_input"] = "needs_input"
@@ -792,26 +269,40 @@ class Mandate(_Strict):
         return self
 
     @model_validator(mode="after")
-    def _parameter_sets(self) -> Mandate:
-        """Each stage runs on a parameter set the researcher can read in the mandate: an
-        earlier parameter fit's, or a topology among the system's files."""
-        fits: list[str] = []  # the parameter fits before the stage
-        topologies = {f.path for f in self.system.files if f.kind == "topology"}
-        for stage in self.method.stages:
-            named = stage.parameters_from
-            if named and named not in topologies and named not in fits:
-                raise ValueError(
-                    f"stage {stage.name} runs on parameters from {named!r}, which is neither "
-                    f"an earlier force_matching stage ({', '.join(fits) or 'none'}) nor a system "
-                    f"file of kind topology ({', '.join(sorted(topologies)) or 'none'})")
-            if stage.kind == "force_matching":
-                fits.append(stage.name)
+    def _protocol(self) -> Mandate:
+        """Each stage runs on a parameter set the mandate holds, and each deliverable names
+        an observable over its stages."""
+        said = parameter_set_problems(self.method.stages, self.system.files)
+        if said:
+            raise ValueError(said[0])
+        self.spec()
         return self
+
+    def spec(self) -> SimulationSpec:
+        """The protocol the mandate states, holding the mandate's own stages and system
+        files: a change to one is a change to the other."""
+        from myrmidon.core.simulation import legacy_observable
+
+        system = SystemSpec.model_construct(**{k: getattr(self.system, k)
+                                               for k in SystemSpec.model_fields})
+        spec = SimulationSpec.model_construct(
+            protocol=self.method.protocol, system=system, hamiltonian=self.system.hamiltonian,
+            stages=self.method.stages, observables={})
+        spec._restrained = DEFAULT_RESTRAINED if self.schema_version >= 3 else ""
+        spec.observables = {str(d.get("name", "")): legacy_observable(d, spec)
+                            for d in self.deliverables}
+        return spec
 
     def pins(self) -> list[Pin]:
         """Every auxiliary or supplied content pin; system roots are held separately."""
-        return [*self.system.pins(), *(file.pin for stage in self.method.stages
-                                     for file in _supplied(stage) if file.pin is not None)]
+        return self.spec().pins()
+
+    def rules(self) -> list[Decision]:
+        """What compiles and checks a stage defer to as settled: the researcher's decisions,
+        then each proposal's engine keys under its words (a proposal locks no stage field)."""
+        return [*self.decisions.yours,
+                *(Decision(said=p.what, target=p.target, keys=p.keys)
+                  for p in self.decisions.proposed if p.keys)]
 
     def body(self) -> dict:
         """The file's fields without the digest, in the order the file has them. What a
@@ -835,107 +326,12 @@ class Mandate(_Strict):
 
 
 #: fields a mandate keeps even when empty: the file's own shape
-_KEPT = {"questions", "files", "stages", "deliverables", "yours", "proposed", "restraints",
-         "reason", "protocol", "description"}
+_KEPT = frozenset({"questions", "files", "stages", "deliverables", "yours", "proposed",
+                   "restraints", "reason", "protocol", "description"})
 
 
-def _pruned(value, key: str = ""):
-    """``value`` without the None and empty fields nobody stated; what a decision locks is
-    stated, empty or not."""
-    if key in ("locks", "keys"):
-        return value
-    if isinstance(value, dict):
-        out = {}
-        for k, v in value.items():
-            v = _pruned(v, k)
-            if v is None or (v in ({}, [], "") and k not in _KEPT):
-                continue
-            out[k] = v
-        return out
-    if isinstance(value, list):
-        return [_pruned(v) for v in value]
-    return value
-
-
-def lock_path(path: str) -> tuple[str, str]:
-    """(stage name or ``*``, field path) of a lock's path: ``production.duration_ps``,
-    ``*.temperature_k``, ``temperature_k``, ``nvt.qm_region.charge``."""
-    head, _, rest = path.partition(".")
-    if head in LOCKABLE:
-        return "*", path
-    return head, rest
-
-
-def field_value(stage: Stage | dict, field: str):
-    """A stage's value at a field path, as JSON: ``qm_region.charge``, ``restraints``."""
-    value: Any = stage.model_dump(mode="json") if isinstance(stage, Stage) else stage
-    for part in field.split("."):
-        if not isinstance(value, dict):
-            return None
-        value = value.get(part)
-    return value
-
-
-def holds(value, constraint) -> bool:
-    """Whether a stage's value meets a lock: a range on a number, the same items for a list
-    field, every stated item for a mapping, one of a list for a scalar, else equal."""
-    if isinstance(constraint, dict) and constraint and set(constraint) <= {"min", "max"}:
-        if not isinstance(value, int | float) or isinstance(value, bool):
-            return False
-        lo, hi = constraint.get("min"), constraint.get("max")
-        return (lo is None or value >= lo) and (hi is None or value <= hi)
-    if isinstance(constraint, dict):
-        return isinstance(value, dict) and all(holds(value.get(k), c)
-                                               for k, c in constraint.items())
-    if isinstance(value, list):
-        return isinstance(constraint, list) and sorted(map(_item, value)) == sorted(
-            _item(c, value) for c in constraint)
-    if isinstance(constraint, list):
-        return any(holds(value, c) for c in constraint)
-    if isinstance(value, int | float) and isinstance(constraint, int | float):
-        return abs(value - constraint) <= 1e-9 * max(1.0, abs(constraint))
-    return value == constraint
-
-
-def _item(item, among: list | None = None) -> str:
-    """A list item as a lock compares it: a restraint by its target, and by its atoms when
-    the lock states them (``[protein]`` holds a stage restraining protein's heavy atoms)."""
-    if isinstance(item, dict) and "target" in item:
-        return json.dumps({k: v for k, v in item.items() if v is not None}, sort_keys=True)
-    if among is not None and any(isinstance(v, dict) and "target" in v for v in among):
-        found = next((v for v in among if isinstance(v, dict) and v.get("target") == item),
-                     None)
-        return _item(found) if found is not None else str(item)
-    return str(item)
-
-
-def locks_on(mandate: Mandate, stage: str | None) -> list[tuple[str, Any, str]]:
-    """(field, constraint, said) of every lock on ``stage``: its own and every stage's
-    (``*``); for a stage the method does not name, every stage's only."""
-    named = mandate.method.stage(stage) is not None
-    out = []
-    for decision in mandate.decisions.yours:
-        for path, constraint in decision.locks.items():
-            on, field = lock_path(path)
-            if on == "*" or (named and on == stage):
-                out.append((field, constraint, decision.said))
-    return out
-
-
-def charge_lock(decisions: list, stage: str):
-    """The QM region charge the researcher's decisions lock for ``stage``: a lock on its
-    ``qm_region.charge`` or every stage's (``*.qm_region.charge``, ``qm_region.charge``), or
-    on its ``qm_region`` with a charge among the fields it states; None when none does."""
-    for decision in decisions:
-        for path, constraint in decision.locks.items():
-            on, field = lock_path(path)
-            if on not in ("*", stage):
-                continue
-            if field == "qm_region.charge":
-                return constraint
-            if field == "qm_region" and isinstance(constraint, dict) and "charge" in constraint:
-                return constraint["charge"]
-    return None
+def _pruned(value):
+    return pruned(value, kept=_KEPT)
 
 
 def lock_findings(mandate: Mandate) -> list[str]:
@@ -952,30 +348,18 @@ def lock_findings(mandate: Mandate) -> list[str]:
                 out.append(f"\"{decision.said}\" locks {path}: no stage {on!r} in the "
                            f"method (stages: {', '.join(stages) or 'none'})")
                 continue
-            if root not in LOCKABLE:
+            if root not in simulation.LOCKABLE:
                 out.append(f"\"{decision.said}\" locks {path}: a stage has no field "
-                           f"{root!r} (fields: {', '.join(LOCKABLE)})")
+                           f"{root!r} (fields: {', '.join(simulation.LOCKABLE)})")
                 continue
             for stage in ([stages[on]] if on != "*" else stages.values()):
                 value = field_value(stage, field)
                 if on == "*" and value is None:
                     continue  # every stage's lock binds the stages that have the field
                 if not holds(value, constraint):
-                    out.append(f"\"{decision.said}\" locks {path} to {_constraint(constraint)}"
+                    out.append(f"\"{decision.said}\" locks {path} to {constraint_words(constraint)}"
                                f", and stage {stage.name} has {value}: make them agree")
     return out
-
-
-def _file(ws, path: str) -> Path:
-    return ws.resolve(path)
-
-
-def file_hash(ws, path: str) -> str | None:
-    """A system file's sha256 now; None when it is gone."""
-    try:
-        return sha256_cached(_file(ws, path))
-    except OSError:
-        return None
 
 
 def compute_digest(ws, mandate: Mandate) -> str:
@@ -993,59 +377,6 @@ def pinned_changes(ws, mandate: Mandate) -> list[str]:
     """Each pinned file whose bytes are not the ones the mandate binds, or that is gone."""
     return [pin.path for pin in mandate.pins() if file_hash(ws, pin.path) != pin.sha256]
 
-
-def pinned_manifest(ws, mandate: Mandate) -> Manifest | None:
-    """The manifest the mandate pins, read only when its bytes and its payload are the
-    ones pinned; None otherwise, or when it pins none."""
-    pin = mandate.system.manifest
-    if pin is None or file_hash(ws, pin.path) != pin.sha256:
-        return None
-    found = read_manifest(_file(ws, pin.path))
-    return found if found is not None and found.digest == pin.digest else None
-
-
-def pinned_selection(ws, mandate: Mandate, reference: str) -> ResolvedSelection | None:
-    """The atoms a reference the mandate makes resolved to, read only when the file's
-    bytes are the ones pinned; None otherwise, or when it pins none for it."""
-    pin = mandate.system.resolved.get(reference)
-    if pin is None or file_hash(ws, pin.path) != pin.sha256:
-        return None
-    try:
-        return ResolvedSelection.model_validate_json(_file(ws, pin.path).read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def pin_file(ws, name: str, content: bytes) -> Pin:
-    """``content`` kept under the study's ``system/`` as ``name``, written once: a file
-    there of the same name is never overwritten, and one whose bytes differ is kept apart."""
-    sha = hashlib.sha256(content).hexdigest()
-    where = ws.root / PINNED_DIR
-    where.mkdir(exist_ok=True)
-    path = where / name
-    if path.is_file() and sha256_cached(path) != sha:
-        path = where / f"{sha[:16]}-{name}"
-    if not path.is_file():
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        tmp.write_bytes(content)
-        tmp.replace(path)
-    return Pin(path=ws.relpath(path), sha256=sha)
-
-
-def pin_manifest(ws, manifest: Manifest) -> Pin:
-    """The manifest, kept as ``system/<digest>.system.json`` and pinned by both its bytes
-    and its payload digest."""
-    pin = pin_file(ws, f"{manifest.digest}.system.json",
-                   manifest.model_dump_json(indent=1).encode())
-    return pin.model_copy(update={"digest": manifest.digest})
-
-
-def pin_selection(ws, selection: ResolvedSelection) -> Pin:
-    """A resolved selection, kept as ``system/<sha256>.selection.json``, its identity the
-    SHA-256 of its canonical bytes."""
-    pin = pin_file(ws, f"{selection.digest}.selection.json", selection.canonical())
-    return pin.model_copy(update={"atoms": len(selection.atoms()),
-                                  "charge": selection.charge})
 
 
 def read_mandate(ws) -> Mandate | None:
@@ -1168,13 +499,13 @@ def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: st
     under the digest they read. Returns the event id."""
     inputs = [ArtifactRef.from_path(ws.root / MANDATE_FILE, MANDATE_ROLE, ws.root)]
     for f in mandate.system.files:
-        path = _file(ws, f.path)
+        path = ws.resolve(f.path)
         inputs.append(ArtifactRef(path=f.path, role=f.kind, sha256=f.sha256,
                                   size_bytes=path.stat().st_size if path.is_file() else 0))
     for pin in mandate.pins():
-        path = _file(ws, pin.path)
+        path = ws.resolve(pin.path)
         role = next((file.role for stage in mandate.method.stages
-                     for file in _supplied(stage) if file.pin == pin),
+                     for file in (stage.seed.files if stage.seed else []) if file.pin == pin),
                     "manifest" if pin.digest else "selection")
         inputs.append(ArtifactRef(path=pin.path, role=role,
                                   sha256=pin.sha256,
@@ -1189,20 +520,9 @@ def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: st
     return ws.ledger.append(event)
 
 
-def _constraint(value: Any) -> str:
-    if isinstance(value, dict) and set(value) <= {"min", "max"}:
-        lo, hi = value.get("min"), value.get("max")
-        return (f"between {lo} and {hi}" if lo is not None and hi is not None
-                else f"at least {lo}" if lo is not None else f"at most {hi}")
-    if value == []:
-        return "none"
-    if isinstance(value, list):
-        return "one of " + ", ".join(str(v) for v in value)
-    return str(value)
-
 
 def _keys(keys: dict[str, Any]) -> str:
-    return ", ".join(f"{k} {_constraint(v)}" for k, v in keys.items())
+    return ", ".join(f"{k} {constraint_words(v)}" for k, v in keys.items())
 
 
 def _on(target: str) -> str:
@@ -1221,8 +541,9 @@ def deliverable_findings(ws, tool: str, params: dict) -> list[Finding]:
             *_measured_on(ws, mandate, tool, params)]
 
 
-def _matches(d: Deliverable, tool: str, params: dict) -> bool:
-    """Whether a call measures ``d``: its tool, with every parameter that defines it."""
+def _matches(d, tool: str, params: dict) -> bool:
+    """Whether a call measures observable ``d``: its tool, with every parameter that defines
+    it."""
     return (d.tool.split()[0:1] == [tool] and bool(d.params)
             and all(params.get(k) == v for k, v in d.params.items()))
 
@@ -1233,8 +554,9 @@ def _measured_on(ws, mandate: Mandate, tool: str, params: dict) -> list[Finding]
     from myrmidon.core.artifacts import consumed_inputs
     from myrmidon.core.lineage import lineage
 
-    mine = [d for d in mandate.deliverables
-            if d.over and mandate.method.stage(d.over) is not None and _matches(d, tool, params)]
+    spec = mandate.spec()
+    mine = [(name, d) for name, d in spec.observables.items()
+            if d.over and spec.stage(d.over) is not None and _matches(d, tool, params)]
     if not mine or holding(ws) is None:
         return []
     lin = lineage(ws)
@@ -1242,7 +564,7 @@ def _measured_on(ws, mandate: Mandate, tool: str, params: dict) -> list[Finding]
             for ref in consumed_inputs(params, ws.root, ws.origin)
             if any(ev.event_id in lin.submissions for ev in lin.writers.get(ref.sha256, ()))]
     out = []
-    for d in mine:
+    for name, d in mine:
         for path, stages in runs:
             if d.over in stages:
                 continue
@@ -1250,7 +572,7 @@ def _measured_on(ws, mandate: Mandate, tool: str, params: dict) -> list[Finding]
                     else "a run of no stage the mandate names")
             out.append(Finding(
                 id="DELIVERABLE_STAGE_MISMATCH",
-                message=f"if this call measures {d.name!r}, it measures it on {path}, which "
+                message=f"if this call measures {name!r}, it measures it on {path}, which "
                 f"{made} wrote, not stage {d.over}",
                 suggestion=f"stage_prepare stage={d.over} writes its run input; run it with "
                 f"stage_run stage={d.over} and measure its output"))
@@ -1258,120 +580,30 @@ def _measured_on(ws, mandate: Mandate, tool: str, params: dict) -> list[Finding]
 
 
 def _measured_otherwise(ws, mandate: Mandate, tool: str, params: dict) -> list[Finding]:
-    mine = [d for d in mandate.deliverables if d.params and d.tool.split()[0:1] == [tool]]
+    mine = [(name, d) for name, d in mandate.spec().observables.items()
+            if d.params and d.tool.split()[0:1] == [tool]]
     if not mine:
         return []
-    same = [d for d in mine if params.get(next(iter(d.params))) == next(iter(d.params.values()))]
-    if not same or any(all(params.get(k) == v for k, v in d.params.items()) for d in same):
+    same = [(name, d) for name, d in mine
+            if params.get(next(iter(d.params))) == next(iter(d.params.values()))]
+    if not same or any(all(params.get(k) == v for k, v in d.params.items()) for _, d in same):
         return []
     if holding(ws) is None:  # what an unapproved mandate states binds nothing yet
         return []
     out: list[Finding] = []
-    for d in same:
+    for name, d in same:
         differ = [f"{k} {params.get(k)!r}, not {v!r}" for k, v in d.params.items()
                   if params.get(k) != v]
         out.append(Finding(
             id="DELIVERABLE_MEASURED_OTHERWISE",
-            message=f"if this call measures {d.name!r}, it measures it otherwise than the "
+            message=f"if this call measures {name!r}, it measures it otherwise than the "
             "approved mandate states: " + "; ".join(differ),
             suggestion="measure it as the mandate states, or revise the mandate with the "
             "reason; a different measurement needs nothing"))
     return out
 
 
-def _supplied(stage: Stage) -> list[SuppliedFile]:
-    """The files the researcher supplied for a stage: its seed's."""
-    return list(stage.seed.files) if stage.seed else []
-
-
-def stage_words(stage: Stage) -> str:
-    """A stage in physical words: ``dynamics NPT, 300 K, 1 bar, 1000 ps, restrained:
-    protein, ligand``."""
-    bits = [f"{stage.kind}" + (f" {stage.ensemble}" if stage.ensemble else "")
-            + (f" ({stage.regime})" if stage.regime != "mm" else "")
-            + (" seeded from " + ", ".join(f"{f.destination} ({f.role})"
-                                           for f in stage.seed.files) if stage.seed else "")]
-    temp = stage.temperature_k
-    if isinstance(temp, Ramp):
-        begins = stage.starts_from or "the stage before it"
-        bits.append(f"from where {begins} ends to {temp.to_k:g} K")
-    elif temp is not None:
-        bits.append(f"{temp:g} K")
-    if stage.pressure_bar is not None:
-        bits.append(f"{stage.pressure_bar:g} bar")
-    if stage.duration_ps is not None:
-        bits.append(f"{stage.duration_ps:g} ps")
-    if stage.steps is not None:
-        bits.append(f"{stage.steps} steps")
-    if stage.sampling_ps is not None:
-        bits.append(f"a frame every {stage.sampling_ps:g} ps")
-    bits.append("restrained: " + ", ".join(restraint_words(r) for r in stage.restraints)
-                if stage.restraints else "unrestrained")
-    if stage.qm_region is not None:
-        q = stage.qm_region
-        names = [c if isinstance(c, str) else selection_words(c) for c in q.components]
-        bits.append(f"QM: {', '.join(names)}, charge {q.charge}"
-                    + (f", multiplicity {q.multiplicity}" if q.multiplicity is not None else "")
-                    + (f", padding {q.padding_nm:g} nm" if q.padding_nm is not None else ""))
-    if stage.scan is not None:
-        bits.append(f"scanning {stage.scan.parameter} over "
-                    + ", ".join(str(v) for v in stage.scan.values))
-    if stage.converge is not None:
-        bits.append(f"converged on {stage.converge.observable} to "
-                    f"{stage.converge.tolerance:g}")
-    return ", ".join(bits)
-
-
-def selection_words(d: SelectionDefinition) -> str:
-    """``residues 50-60 of protein, within 0.5 nm of ligand``."""
-    bits = [(f"residues {', '.join(d.residues)}"
-             + (" (deposit numbering)" if d.numbering == "deposit" else "") + " of "
-             if d.residues else "") + d.of]
-    if d.within is not None:
-        w = d.within
-        bits.append(f"{'residues' if w.include == 'residues' else 'atoms'} within "
-                    f"{w.distance_nm:g} nm of {w.of} on {w.coordinates}"
-                    + (f" frame {w.frame}" if w.frame is not None else "")
-                    + ("" if w.periodic else ", not periodic"))
-    if d.atoms:
-        bits.append(f"{d.atoms} atoms")
-    return ", ".join(bits)
-
-
-def restraint_words(r: Restraint) -> str:
-    """``protein (heavy atoms)``; a schema 2 word as it was written."""
-    if not r.atoms:
-        return r.target
-    return f"{r.target} ({r.atoms} atoms" + (
-        f", {r.k_kj_mol_nm2:g} kJ/mol/nm²)" if r.k_kj_mol_nm2 else ")")
-
-
-def deliverable_words(d: Deliverable, sampled: str = "") -> str:
-    """A deliverable in physical words: ``rmsd of ligand (heavy atoms), superposed on
-    protein (backbone) from the stage's first frame, over production: mean, max``, and
-    what its stage writes for it (``sampled``: ``101 trajectory frames, one every 2 ps``)."""
-    if d.pairs:
-        pairs = [f"{label}: " + " to ".join(str(a) if isinstance(a, int) else a.words()
-                                           for a in pair) for label, pair in d.pairs.items()]
-        bits = [f"{d.property} of " + "; ".join(pairs)]
-    elif not d.target:  # a property of the run as a whole
-        bits = [d.property]
-    else:
-        atoms = d.atoms or "heavy"
-        what = f"{d.property} of {d.target}" + (f" to {d.reference}" if d.reference else "")
-        bits = [f"{what} ({atoms} atoms)" if atoms != "all" else what]
-    start = d.reference_frame or "stage_start"
-    if d.align_to is not None:
-        bits.append(f"superposed on {d.align_to.subsystem} ({d.align_to.atoms} atoms)")
-    if d.align_to is not None or start != "stage_start":
-        bits.append("from " + ("the stage's first frame" if start == "stage_start"
-                               else start))
-    said = "; ".join(x for x in (", ".join(d.statistics), sampled) if x)
-    return ", ".join(bits) + (f", over {d.over}" if d.over else "") + (
-        f": {said}" if said else "")
-
-
-def render(mandate: Mandate, spent: Spend | None = None,
+def render(mandate: Mandate, spent=None,
            compiled: dict[str, list[str]] | None = None,
            priced: dict[str, str] | None = None,
            measured: dict[str, str] | None = None, detail: bool = False,
@@ -1450,22 +682,23 @@ def render(mandate: Mandate, spent: Spend | None = None,
         who = f'you: "{d.said}"' if d.by == "researcher" else d.by
         lines.append(f"{pad}  {d.category}, {d.subject}: {d.choice} ({who})")
     lines.append("")
-    lines.append("DELIVERABLES  " + ("" if mandate.deliverables else "(none named)"))
-    for d in mandate.deliverables:
+    observables = mandate.spec().observables
+    lines.append("DELIVERABLES  " + ("" if observables else "(none named)"))
+    for name, d in observables.items():
         if d.property:
-            lines.append(f"{pad}{d.name}: "
-                         + deliverable_words(d, (sampled or {}).get(d.name, "")))
+            lines.append(f"{pad}{name}: "
+                         + observable_words(d, (sampled or {}).get(name, "")))
         else:
             how = ", ".join(x for x in (f"by {d.tool}" if d.tool and detail else "",
                                         f"over {d.over}" if d.over else "") if x)
-            lines.append(f"{pad}{d.name}" + (f" ({how})" if how else ""))
+            lines.append(f"{pad}{name}" + (f" ({how})" if how else ""))
         if detail and d.params:
             lines.append(f"{pad}  measured as "
                          + ", ".join(f"{k} {json.dumps(v)}" for k, v in d.params.items()))
-        if (detail or d.pairs) and (measured or {}).get(d.name):
-            lines.append(f"{pad}    → {measured[d.name]}")
+        if (detail or d.pairs) and (measured or {}).get(name):
+            lines.append(f"{pad}    → {measured[name]}")
     lines.append("")
-    lines.append(f"COST          {cost_words(mandate.cost, spent or Spend())}.")
+    lines.append(f"COST          {cost_words(mandate.cost, spent)}.")
     for name, basis in priced.items():
         if detail or name in mandate.cost.unpriced:
             lines.append(f"{pad}{name}: {basis}")
@@ -1484,7 +717,7 @@ def render(mandate: Mandate, spent: Spend | None = None,
     return "\n".join(lines)
 
 
-def view(ws, mandate: Mandate | None, spent: Spend | None = None,
+def view(ws, mandate: Mandate | None, spent=None,
          compiled: dict[str, list[str]] | None = None,
          priced: dict[str, str] | None = None,
          measured: dict[str, str] | None = None, detail: bool = False,
@@ -1494,7 +727,7 @@ def view(ws, mandate: Mandate | None, spent: Spend | None = None,
     ``detail`` the model's and an auditor's), the numbers, the digest, and what keeps it
     from being approved now ("" when nothing does)."""
     blocked = ""
-    spent = spent or Spend()
+    used, in_flight = (spent.used, spent.in_flight) if spent is not None else (0.0, 0.0)
     if mandate is None:
         why = why_not_holding(ws)
         return {"kind": "mandate", "study": str(ws.root), "text": why, "digest": "",
@@ -1520,23 +753,12 @@ def view(ws, mandate: Mandate | None, spent: Spend | None = None,
         "estimate_core_h": mandate.cost.estimate_core_h,
         "estimate": estimate_words(mandate.cost),
         "ceiling_core_h": mandate.cost.ceiling_core_h,
-        "spent_core_h": spent.total,
-        "used_core_h": spent.used,
-        "in_flight_core_h": spent.in_flight,
+        "spent_core_h": round(used + in_flight, 3),
+        "used_core_h": used,
+        "in_flight_core_h": in_flight,
         "cost": cost_words(mandate.cost, spent),
         "choices": choices(mandate.decisions),
         "approved": mandate.digest in approved_digests(ws),
         "blocked": blocked,
     }
 
-
-def solvent_findings(mandate: Mandate, manifest: Manifest | None) -> list[Finding]:
-    """A system with replacement solvent starts with a classical stage."""
-    replacement = manifest.solvent_replacement if manifest else None
-    stages = mandate.method.stages
-    if replacement and not replacement.equilibrated and stages and stages[0].regime != "mm":
-        return [Precondition(
-            id="SYSTEM_SOLVENT_NOT_EQUILIBRATED",
-            message="the replacement solvent has not been equilibrated",
-            suggestion="start this system with classical equilibration before coupled stages")]
-    return []

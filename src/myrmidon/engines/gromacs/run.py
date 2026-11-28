@@ -483,7 +483,7 @@ def checkpoint_output_names(ctx: ToolContext, cpt) -> list[str]:
     return _CPT_OUTPUT_RE.findall(proc.stdout)
 
 
-def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool
+def stage_inputs(ctx: ToolContext, spec, stage, prepared: dict, continuing: bool
                  ) -> tuple[dict, list[Finding]]:
     """What a classical stage's run reads besides what was prepared: to continue, the checkpoint
     its last run left; a frame batch, the trajectory of the run it starts from, with the
@@ -498,16 +498,16 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
             if "tpr" in left:  # the run input that wrote it, however far it had been extended
                 out["tpr"] = left["tpr"]
     if frame_batch(stage) and "trajectory" not in prepared:
-        begins = mandate.method.starts_from(stage)
+        begins = spec.starts_from(stage)
         run = stage_run(ctx.workspace, begins.name) if begins else None
         found = next((a.path for a in (run[0] if run else []) if a.role == "trajectory"), None)
         if found:
             out["trajectory"] = found
     if frame_batch(stage):
         for kind in ("topology", "structure", "index"):
-            named = next((f.path for f in mandate.system.files if f.kind == kind), None)
+            named = next((f.path for f in spec.system.files if f.kind == kind), None)
             if kind == "topology" and stage.parameters_from:  # the parameter set it runs on
-                named = stage_parameters(ctx.workspace, mandate, stage)[0]
+                named = stage_parameters(ctx.workspace, spec, stage)[0]
             if named and kind not in prepared:
                 out[kind] = named
     return out, []

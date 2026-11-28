@@ -1,6 +1,6 @@
 import pytest
 
-from myrmidon.core.mandate import Mandate
+from myrmidon.core.simulation import SimulationSpec
 from myrmidon.execution.qm_region import region_charges
 
 
@@ -21,8 +21,8 @@ def test_inline_qm_selection_is_sent_as_atom_ordinals(ws_ctx):
 def test_explicit_boundary_resolves_original_atoms_without_adding_cap_to_core(ws_ctx):
     from tests.conftest import planted_complex
 
-    from myrmidon.core.mandate import QMBoundary
     from myrmidon.core.manifest import SelectionDefinition
+    from myrmidon.core.simulation import QMBoundary
     from myrmidon.engines.qm import ResolvedBoundary
     from myrmidon.execution.qm_region import QMRegionParams, region_selections
 
@@ -49,13 +49,12 @@ def test_boundary_physical_choices_are_not_inferred_from_topology(ws_ctx, charge
     from tests.conftest import planted_complex
 
     files = planted_complex(ws_ctx)
-    mandate = Mandate(question="q", system={"files": [
+    spec = SimulationSpec.model_validate({"system": {"files": [
         {"path": files["structure"], "kind": "structure"},
-        {"path": files["topology"], "kind": "topology"}]}, method={"stages": [{
+        {"path": files["topology"], "kind": "topology"}]}, "stages": [{
         "name": "qm", "kind": "single_point_calculation", "regime": "qmmm", "qm_region": {
             "components": ["ligand"], "charge": charge, "multiplicity": spin,
             "boundaries": [{"core": {"of": "protein", "name": "CB"},
                             "cap": {"of": "protein", "name": "CA"}}]}}]})
-    assert len(region_charges(ws_ctx, mandate)) == questions
-    assert mandate.method.stages[0].qm_region.charge == charge
-    assert not mandate.decisions.proposed
+    asked, derived = region_charges(ws_ctx, spec, [], {})
+    assert (len(asked), spec.stages[0].qm_region.charge, derived) == (questions, charge, {})

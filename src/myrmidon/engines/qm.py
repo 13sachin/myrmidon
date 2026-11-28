@@ -7,9 +7,9 @@ from typing import Protocol, TypedDict
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.mandate import Decision, Mandate, QMBoundary, Stage
 from myrmidon.core.manifest import Manifest, SelectionDefinition
 from myrmidon.core.observation import Observation
+from myrmidon.core.simulation import QMBoundary, SimulationSpec, Stage
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.core.workspace import Workspace
@@ -60,7 +60,7 @@ class PartitionRequest:
 
 @dataclass(frozen=True)
 class PartitionPreparation:
-    mandate: Mandate
+    spec: SimulationSpec
     stage: Stage
     structure: str | None
     topology: str | None
@@ -114,16 +114,16 @@ class QMPartitioner(Protocol):
 
     def atom_selections(self, spans: list[tuple[int, int]]) -> list[str]: ...
 
-    def region_settings(self, ctx: ToolContext, mandate: Mandate, stage: Stage,
+    def region_settings(self, ctx: ToolContext, spec: SimulationSpec, stage: Stage,
                         selection: QMSelection | None = None) -> RegionSettings: ...
 
-    def open_chemistry(self, ws: Workspace, stages: list[Stage], decisions: list[Decision],
+    def open_chemistry(self, ws: Workspace, stages: list[Stage], rules: list,
                        selected_for: str | None = None) -> RegionQuestions: ...
 
 
 @dataclass(frozen=True)
 class QMEvidence:
-    """What the QM part's potentials are for a mandate's regions, before any spend: what
+    """What the QM part's potentials are for a protocol's regions, before any spend: what
     refuses it, and whether every region's potentials resolve (``compatible``,
     ``incompatible`` or ``unknown``) over which elements."""
 
@@ -149,11 +149,11 @@ class QMStepPricer(Protocol):
 
 
 class QMMethod(Protocol):
-    """A QM engine's account of a mandate's QM part: its potentials' evidence, and the
+    """A QM engine's account of a protocol's QM part: its potentials' evidence, and the
     pricer of its stages (with no study, the engine's reference alone)."""
 
-    def evidence(self, ctx: ToolContext, mandate: Mandate,
+    def evidence(self, ctx: ToolContext, spec: SimulationSpec,
                  manifest: Manifest | None) -> QMEvidence: ...
 
-    def pricer(self, ctx: ToolContext | None, mandate: Mandate,
+    def pricer(self, ctx: ToolContext | None, spec: SimulationSpec,
                manifest: Manifest | None) -> QMStepPricer: ...

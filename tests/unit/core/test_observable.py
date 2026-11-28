@@ -1,9 +1,9 @@
-"""A reference state is read from a mandate's words once, against the mandate's stages."""
+"""A reference state is read from a protocol's words once, against the protocol's stages."""
 
 import pytest
 
-from myrmidon.core.mandate import Deliverable, Mandate, Method, Stage
 from myrmidon.core.observable import Observable, StateRef
+from myrmidon.core.simulation import SimulationSpec, Stage, legacy_observable
 
 
 def _md(name: str) -> Stage:
@@ -11,9 +11,9 @@ def _md(name: str) -> Stage:
 
 
 @pytest.fixture
-def mandate() -> Mandate:
-    return Mandate(question="q", method=Method(stages=[
-        Stage(name="em", kind="energy_minimization"), _md("nvt"), _md("production"), _md("cool")]))
+def mandate() -> SimulationSpec:
+    return SimulationSpec(stages=[
+        Stage(name="em", kind="energy_minimization"), _md("nvt"), _md("production"), _md("cool")])
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -37,15 +37,15 @@ def test_a_reference_frame_naming_no_earlier_stage_is_refused(mandate, text):
 
 
 def test_minimised_is_refused_when_no_minimisation_precedes_the_stage():
-    dynamics = Mandate(question="q", method=Method(stages=[_md("md")]))
+    dynamics = SimulationSpec(stages=[_md("md")])
     with pytest.raises(ValueError):
         StateRef.parse("minimised", dynamics, "md")
 
 
 def test_a_deliverables_observable_carries_its_parsed_reference_state(mandate):
-    d = Deliverable(name="lig", property="rmsd", target="ligand", over="production",
-                    reference_frame="minimised", statistics=["mean"])
-    assert d.observable(mandate) == Observable(
+    d = {"name": "lig", "property": "rmsd", "target": "ligand", "over": "production",
+         "reference_frame": "minimised", "statistics": ["mean"]}
+    assert legacy_observable(d, mandate) == Observable(
         property="rmsd", target="ligand", over="production", statistics=["mean"],
         reference_state=StateRef(kind="stage_end", stage="em"))
 

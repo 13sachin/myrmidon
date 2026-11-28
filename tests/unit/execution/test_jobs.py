@@ -6,11 +6,10 @@ from types import SimpleNamespace as NS
 import pytest
 
 from myrmidon.config import ComputeDefaults
-from myrmidon.core.mandate import Spend
 from myrmidon.core.observation import JobState
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.backend import JobSpec, Resources
-from myrmidon.execution.jobs import billed_core_h, booked_on, spent_under_mandates
+from myrmidon.execution.jobs import Spend, billed_core_h, booked_on, spent_under_mandates
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.execution.local import LocalBackend
 from myrmidon.execution.simulated import Completed, SimulatedBackend

@@ -166,7 +166,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     with the partition the stage's region was made with, and CPMD and GROMACS run in each."""
     import MDAnalysis as mda
 
-    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.engines.mimic.partition_prepare import region_settings
     from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
     from myrmidon.engines.mimic.qm_region import mimicpy_bin
@@ -194,7 +194,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     region = stage.qm_region
     # each frame is partitioned as the stage's region was: by the call that made it, else as
     # the stage and its method state
-    settings = region_settings(ctx, read_mandate(ws), stage)
+    settings = region_settings(ctx, read_protocol(ws), stage)
     padding, table = settings.padding_nm, settings.pp_table
     partner = adapter("gromacs").partner
     if partner is None:

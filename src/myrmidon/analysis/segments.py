@@ -81,14 +81,14 @@ def joined(ctx: ToolContext, run: StageRun, role: str, terms: tuple[str, ...] = 
 def engine_reading(ctx: ToolContext, stage: str, path: Path, hook: str
                    ) -> tuple[EngineAdapter | None, str]:
     """The engine whose ``hook`` reads ``path`` of ``stage``'s run: the engine that ran the
-    stage, as the mandate names it; for a stage the mandate does not name, the engine whose
+    stage, as the protocol names it; for a stage the protocol does not name, the engine whose
     files carry the path's suffix. (None, why) where that engine does not fill the hook,
     naming both: another engine's reader never stands in for it."""
-    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.knowledge.methods import running_adapter
 
-    mandate = read_mandate(ctx.workspace)
-    named = next((s for s in (mandate.method.stages if mandate else []) if s.name == stage),
+    spec = read_protocol(ctx.workspace)
+    named = next((s for s in (spec.stages if spec else []) if s.name == stage),
                  None)
     engine = running_adapter(named) if named is not None else adapter_owning(path)
     if engine is None:

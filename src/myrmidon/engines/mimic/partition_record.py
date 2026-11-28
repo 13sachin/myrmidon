@@ -11,8 +11,8 @@ from typing import TypedDict
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import declare_identity
-from myrmidon.core.mandate import Decision, Stage
 from myrmidon.core.manifest import SelectionDefinition
+from myrmidon.core.simulation import Stage, charge_lock
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Check, Finding
 from myrmidon.core.workspace import Workspace
@@ -84,11 +84,12 @@ def _read_chemistry(path: Path) -> Reading[dict]:
     return reading
 
 
-def open_chemistry(ws: Workspace, stages: list[Stage], decisions: list[Decision],
+def open_chemistry(ws: Workspace, stages: list[Stage], rules: list,
                    selected_for: str | None = None) -> RegionQuestions:
     """What the latest QM selection (for a stage, if named) left open of the region's chemistry
-    and no stage or decision settles: a charge whose atoms sum to no integer is the researcher's
-    unless they locked it, a multiplicity the electrons do not decide unless a stage states it."""
+    and no stage or researcher's lock (``rules``) settles: a charge whose atoms sum to no
+    integer is the researcher's unless they locked it, a multiplicity the electrons do not
+    decide unless a stage states it."""
     from myrmidon.core.lineage import latest_outputs
 
     regions = [s.qm_region for s in stages if s.qm_region is not None]
@@ -100,11 +101,9 @@ def open_chemistry(ws: Workspace, stages: list[Stage], decisions: list[Decision]
         return RegionQuestions(findings=reading.findings(side))
     left = reading.value
     questions = []
-    from myrmidon.core.mandate import charge_lock
-
     # a lock settles the charge of the stage it names, and no other stage's
     named = [selected_for] if selected_for else [s.name for s in stages]
-    decided = any(charge_lock(decisions, n) is not None for n in named)
+    decided = any(charge_lock(rules, n) is not None for n in named)
     if left.get("charge") is None and not decided:
         questions.append("What is the QM region's net charge? (the selected atoms' topology "
                          "charges sum to no integer: say what the selection cuts)")

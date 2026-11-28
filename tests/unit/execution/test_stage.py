@@ -5,13 +5,14 @@ from tests.conftest import FIXTURES, NVT_100PS, QMMM, _qmmm_stage
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
-from myrmidon.core.mandate import Mandate, Ramp, Stage
+from myrmidon.core.mandate import Decision
 from myrmidon.core.manifest import ResolvedSelection
+from myrmidon.core.simulation import Ramp, SimulationSpec, Stage, spec_of_mandate
 from myrmidon.engines.facts import system_facts
 from myrmidon.execution.pace import price_stage
 from myrmidon.execution.stage import (
     Frames,
-    compile_mandate,
+    compile_protocol,
     compile_stage,
     expected_keys,
     ramp_started,
@@ -83,18 +84,23 @@ STAGES = [
 LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
          {"said": "300 K", "locks": {"*.temperature_k": 300}}]
 
-EQUILIBRATION = Mandate.model_validate({
-    "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-    "method": {"stages": STAGES}, "decisions": {"yours": LOCKS}})
+def _protocol(data: dict) -> tuple[SimulationSpec, list[Decision]]:
+    """(the protocol, the researcher's lock rules) a mandate-shaped mapping states."""
+    return spec_of_mandate(data), [Decision.model_validate(d)
+                                   for d in data.get("decisions", {}).get("yours", [])]
 
 
-def _compiled(mandate, stage, facts, overrides=None, engine="gromacs"):
+EQUILIBRATION, EQUILIBRATION_LOCKS = _protocol({
+    "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": STAGES},
+    "decisions": {"yours": LOCKS}})
+
+
+def _compiled(spec, stage, facts, overrides=None, engine="gromacs", rules=()):
     templates = TemplateStore.builtin()
-    methods = methods_for(mandate, MethodStore.builtin(), "amber03")
-    (template,) = templates_for(mandate.method.stage(stage).model_dump(mode="json"), templates,
-                                engine)
-    return compile_stage(mandate, stage, template, templates=templates, methods=methods,
-                         facts=facts, overrides=overrides)
+    methods = methods_for(spec, MethodStore.builtin(), "amber03")
+    (template,) = templates_for(spec.stage(stage).model_dump(mode="json"), templates, engine)
+    return compile_stage(spec, stage, template, templates=templates, methods=methods,
+                         facts=facts, overrides=overrides, rules=rules)
 
 
 def _system(tmp_path, gro):
@@ -108,7 +114,7 @@ def _system(tmp_path, gro):
 def test_a_duration_without_a_method_time_step_cannot_wait_for_rendering():
     from myrmidon.knowledge.methods import Methods
 
-    mandate = Mandate.model_validate({"question": "q", "method": {"stages": [
+    mandate = spec_of_mandate({"question": "q", "method": {"stages": [
         {"name": "sample", "kind": "molecular_dynamics", "duration_ps": 10,
          "ensemble": "NVE"}]}})
     templates = TemplateStore.builtin()
@@ -130,7 +136,8 @@ RENDERED = [
 
 @pytest.mark.parametrize("gro,stage,holds", RENDERED)
 def test_a_stage_compiles_to_what_its_engine_reads(tmp_path, gro, stage, holds):
-    values = _compiled(EQUILIBRATION, stage, _system(tmp_path, gro)).values
+    values = _compiled(EQUILIBRATION, stage, _system(tmp_path, gro),
+                       rules=EQUILIBRATION_LOCKS).values
     assert {key: values[key] for key in holds} == holds
 
 
@@ -148,9 +155,10 @@ OVERRIDDEN = [
 def test_an_override_is_written_and_held_to_the_locks_on_its_key(tmp_path, stage, overrides,
                                                                  held, breaks):
     facts = _system(tmp_path, AT_REST)
-    compiled = _compiled(EQUILIBRATION, stage, facts, overrides)
+    compiled = _compiled(EQUILIBRATION, stage, facts, overrides, rules=EQUILIBRATION_LOCKS)
     key, value = held
-    locked, _ = expected_keys(EQUILIBRATION, stage, "gromacs", templates=TemplateStore.builtin(),
+    locked, _ = expected_keys(EQUILIBRATION, EQUILIBRATION_LOCKS, stage, "gromacs",
+                              templates=TemplateStore.builtin(),
                               methods=methods_for(EQUILIBRATION, MethodStore.builtin(),
                                                   "amber03"), facts=facts)
     assert (compiled.values[key], key in locked and not satisfies(value, locked[key][0])) == (
@@ -159,14 +167,13 @@ def test_an_override_is_written_and_held_to_the_locks_on_its_key(tmp_path, stage
 
 def _stepped(target: str, keys: dict, stage: dict, system: dict, engine: str):
     """One stage compiled under a decision of the researcher's on its integration step."""
-    mandate = Mandate.model_validate({
-        "question": "q", "system": system, "method": {"stages": [stage]},
+    spec, rules = _protocol({
+        "system": system, "method": {"stages": [stage]},
         "decisions": {"yours": [{"said": "their step", "target": target, "keys": keys}]}})
     templates = TemplateStore.builtin()
-    (template,) = templates_for(mandate.method.stages[0].model_dump(mode="json"), templates,
-                                engine)
-    return compile_stage(mandate, stage["name"], template, templates=templates,
-                         methods=methods_for(mandate, MethodStore.builtin()))
+    (template,) = templates_for(spec.stages[0].model_dump(mode="json"), templates, engine)
+    return compile_stage(spec, stage["name"], template, templates=templates,
+                         methods=methods_for(spec, MethodStore.builtin()), rules=rules)
 
 
 # where the decision is held: on every parameter file, on the stage, on the stage's template
@@ -186,13 +193,12 @@ def test_a_settled_timestep_is_read_however_its_key_and_value_are_spelled(keys):
 
 
 def test_a_locked_duration_is_held_at_the_steps_of_the_settled_step():
-    mandate = Mandate.model_validate({
-        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-        "method": {"stages": [NVT_100PS]},
+    spec, rules = _protocol({
+        "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": [NVT_100PS]},
         "decisions": {"yours": [{"said": "100 ps at 1 fs", "locks": {"nvt.duration_ps": 100},
                                  "target": "nvt", "keys": {"dt": 0.001}}]}})
-    expected, _ = expected_keys(mandate, "nvt", "gromacs", templates=TemplateStore.builtin(),
-                                methods=methods_for(mandate, MethodStore.builtin()))
+    expected, _ = expected_keys(spec, rules, "nvt", "gromacs", templates=TemplateStore.builtin(),
+                                methods=methods_for(spec, MethodStore.builtin()))
     assert expected["nsteps"][0] == 100000
 
 
@@ -203,17 +209,16 @@ def test_a_timestep_settled_for_another_stage_leaves_the_methods():
 
 
 def _locked(system, stage, locks, engine, kinds):
-    mandate = Mandate.model_validate({"question": "q", "system": system,
-                                      "method": {"stages": [stage]},
-                                      "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
+    spec, rules = _protocol({"system": system, "method": {"stages": [stage]},
+                             "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
     facts = {"component_kinds": SystemFact(key="component_kinds", value=kinds, rule="test")}
     templates = TemplateStore.builtin()
-    methods = methods_for(mandate, MethodStore.builtin())
-    view = mandate.method.stage(stage["name"]).model_dump(mode="json")
+    methods = methods_for(spec, MethodStore.builtin())
+    view = spec.stage(stage["name"]).model_dump(mode="json")
     (template,) = templates_for(view, templates, engine)
-    compiled = compile_stage(mandate, stage["name"], template, templates=templates,
-                             methods=methods, facts=facts)
-    expected, _ = expected_keys(mandate, stage["name"], engine, templates=templates,
+    compiled = compile_stage(spec, stage["name"], template, templates=templates,
+                             methods=methods, facts=facts, rules=rules)
+    expected, _ = expected_keys(spec, rules, stage["name"], engine, templates=templates,
                                 methods=methods, facts=facts)
     return compiled.values, {k: c for k, (c, _, _) in expected.items()}
 
@@ -260,16 +265,15 @@ def test_a_lock_binds_the_keys_that_follow_the_locked_field(system, kinds, stage
 
 
 def _anywhere(locks, key):
-    mandate = Mandate.model_validate({
-        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-        "method": {"stages": STAGES},
+    spec, rules = _protocol({
+        "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": STAGES},
         "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
     facts = {"define": SystemFact(key="define", value="", rule="restraint_coverage",
                                   parts={"protein:heavy": "-DPOSRES",
                                          "ligand:heavy + protein:heavy": "-DPOSRES -DPOSRES_LIG"})}
     expected, unresolved = expected_keys(
-        mandate, None, "gromacs", templates=TemplateStore.builtin(),
-        methods=methods_for(mandate, MethodStore.builtin()), facts=facts)
+        spec, rules, None, "gromacs", templates=TemplateStore.builtin(),
+        methods=methods_for(spec, MethodStore.builtin()), facts=facts)
     return expected[key], unresolved
 
 
@@ -321,7 +325,7 @@ def test_a_stage_held_at_one_temperature_is_not_ramped():
 
 #: coupled stages that state no sampling, or their own; a deliverable reads the frames of the
 #: one measured, of the minimisation and of the single point
-STRIDED = Mandate.model_validate({"question": "q", "system": QMMM, "deliverables": [
+STRIDED = spec_of_mandate({"question": "q", "system": QMMM, "deliverables": [
     {"name": name, "property": "rmsd", "target": "solute", "over": name}
     for name in ("measured", "cool", "single")],
                                   "method": {"stages": [
@@ -334,7 +338,7 @@ STRIDED = Mandate.model_validate({"question": "q", "system": QMMM, "deliverables
 
 def _by_engine(stage: str) -> dict[str, dict]:
     templates = TemplateStore.builtin()
-    view = STRIDED.method.stage(stage).model_dump(mode="json")
+    view = STRIDED.stage(stage).model_dump(mode="json")
     return {t.engine: compile_stage(STRIDED, stage, t, templates=templates,
                                     methods=methods_for(STRIDED, MethodStore.builtin())).values
             for t in templates_for(view, templates)}
@@ -352,7 +356,7 @@ def test_both_engines_write_a_coupled_stage_at_one_stride(stage, stride):
 
 #: 10 ps stages: one a trajectory deliverable reads, one an energy deliverable reads, one
 #: stating its sampling, one no deliverable reads, one only a log deliverable reads
-MEASURED = Mandate.model_validate({
+MEASURED = spec_of_mandate({
     "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
     "method": {"stages": [
         {"name": "em", "kind": "energy_minimization"},
@@ -384,7 +388,7 @@ def test_a_stages_compile_states_the_frames_its_run_writes(stage, frames):
 
 
 def _mandate_compiled(mandate):
-    return compile_mandate(
+    return compile_protocol(
         mandate, templates=TemplateStore.builtin(),
         methods=methods_for(mandate, MethodStore.builtin(), "amber03"), facts={}, atoms=None,
         paces=[], compute=ComputeDefaults(),
@@ -402,8 +406,8 @@ def test_a_deliverable_is_approved_with_the_frames_its_stage_writes_for_it(name,
     assert (sampled.reads, sampled.frames, sampled.by_default) == (reads, frames, by_default)
 
 
-def _measured_over(duration_ps: float) -> Mandate:
-    return Mandate.model_validate({
+def _measured_over(duration_ps: float) -> SimulationSpec:
+    return spec_of_mandate({
         "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
         "method": {"stages": [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
                                "temperature_k": 300, "duration_ps": duration_ps}]},
@@ -431,7 +435,7 @@ def test_a_deliverable_never_thins_what_a_stage_writes_by_its_templates_default(
 # (the coupled stage, where its interval came from): the method's by kind, or its own
 @pytest.mark.parametrize("stage,origin", [("prod", "default"), ("stated", "stage")])
 def test_a_coupled_stages_unstated_interval_is_the_methods_default(stage, origin):
-    view = STRIDED.method.stage(stage).model_dump(mode="json")
+    view = STRIDED.stage(stage).model_dump(mode="json")
     (gromacs,) = templates_for(view, TemplateStore.builtin(), "gromacs")
     res = compile_stage(STRIDED, stage, gromacs, templates=TemplateStore.builtin(),
                         methods=methods_for(STRIDED, MethodStore.builtin()))
@@ -442,7 +446,7 @@ def test_a_coupled_stages_unstated_interval_is_the_methods_default(stage, origin
 # time between them to state
 @pytest.mark.parametrize("stage", ["cool", "single"])
 def test_a_coupled_stage_that_is_no_dynamics_states_no_frames_over_time(stage):
-    view = STRIDED.method.stage(stage).model_dump(mode="json")
+    view = STRIDED.stage(stage).model_dump(mode="json")
     (gromacs,) = templates_for(view, TemplateStore.builtin(), "gromacs")
     assert compile_stage(STRIDED, stage, gromacs, templates=TemplateStore.builtin(),
                          methods=methods_for(STRIDED, MethodStore.builtin())).frames is None
@@ -456,7 +460,7 @@ def test_a_coupled_stage_is_priced_by_the_engine_its_template_runs(monkeypatch):
     from myrmidon.engines.qm import PricedSteps
     from myrmidon.execution import pace as pricing
 
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+    mandate = spec_of_mandate({"question": "q", "system": QMMM,
                                       "method": {"stages": [_qmmm_stage(steps=1000)]}})
     template = TemplateStore.builtin().get("cpmd.molecular_dynamics").model_copy(update={
         "engine": "another", "pricing": {"throughput": "s_per_step"}})
@@ -470,14 +474,14 @@ def test_a_coupled_stage_is_priced_by_the_engine_its_template_runs(monkeypatch):
 
     owner = SimpleNamespace(qm_method=SimpleNamespace(pricer=lambda *args: Pricer()))
     monkeypatch.setattr(registry, "adapter", lambda name: owner if name == "another" else None)
-    priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
+    priced = price_stage(mandate, mandate.stages[0], templates=TemplateStore.builtin(),
                          methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
                          paces=[], compute=ComputeDefaults(cores_per_node=48, node_exclusive=True))
     assert (priced.measured, priced.walltime_min, asked) == (True, 105, [("prod", 1000, 48)])
 
 
 def test_the_poisson_solver_is_read_from_the_qm_method():
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+    mandate = spec_of_mandate({"question": "q", "system": QMMM,
                                       "method": {"stages": [_qmmm_stage()]}})
     templates = TemplateStore.builtin()
     methods = methods_for(mandate, MethodStore.builtin())
@@ -531,7 +535,7 @@ def test_a_template_constant_keeps_its_validation_statement():
     templates = TemplateStore.builtin()
     template = templates.get("cpmd.molecular_dynamics")
     mandate = STRIDED.model_copy(deep=True)
-    mandate.method.stage("prod").ensemble = "NVE"
+    mandate.stage("prod").ensemble = "NVE"
     compiled = compile_stage(mandate, "prod", template, templates=templates,
                              methods=methods_for(mandate, MethodStore.builtin()))
     key = "&CPMD/CONVERGENCE ORBITALS"
@@ -547,7 +551,7 @@ def test_in_key_method_evidence_survives_rendering(coupled_compilation):
 
 def test_a_mandate_cutoff_keeps_no_validation_claim_from_the_default():
     mandate = STRIDED.model_copy(deep=True)
-    mandate.system.hamiltonian.qm.cutoff_ry = 85
+    mandate.hamiltonian.qm.cutoff_ry = 85
     templates = TemplateStore.builtin()
     compiled = compile_stage(mandate, "prod", templates.get("cpmd.molecular_dynamics"),
                              templates=templates,
@@ -572,7 +576,7 @@ _RESTART_HEADER = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
      {_RESTART_HEADER: False, "&CPMD/RESTART COORDINATES": True}),
 ])
 def test_explicit_override_preserves_its_complete_header(stage, overrides, expected):
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+    mandate = spec_of_mandate({"question": "q", "system": QMMM,
         "method": {"stages": [_qmmm_stage(name="fresh", ensemble="NVE"),
                                _qmmm_stage(name="prod", ensemble="NVE")]}})
     compiled = _compiled(mandate, stage, {}, overrides, engine="cpmd")
@@ -584,14 +588,28 @@ def test_explicit_override_preserves_its_complete_header(stage, overrides, expec
 
 
 def test_a_compiled_seed_is_previewed_unpriced():
-    from myrmidon.core.mandate import Mandate
     from myrmidon.knowledge.methods import Methods
 
-    mandate = Mandate.model_validate({"question": "q", "method": {"stages": [{
+    mandate = spec_of_mandate({"question": "q", "method": {"stages": [{
         "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
             {"source": "a", "destination": "a", "role": "cpmd_input"},
             {"source": "b", "destination": "b", "role": "tpr"}]}}]}})
-    result = compile_mandate(mandate, templates=TemplateStore.builtin(), methods=Methods(),
+    result = compile_protocol(mandate, templates=TemplateStore.builtin(), methods=Methods(),
                             facts={}, atoms=None, paces=[], compute=ComputeDefaults())
     assert result.problems == [] and result.requirements == []
     assert result.unpriced == ["supplied"] and result.estimate_core_h == 0
+
+
+@pytest.mark.parametrize("regimes,blocked", [(["qmmm"], True), (["mm", "qmmm"], False)])
+def test_fresh_solvent_requires_a_classical_first_stage(regimes, blocked):
+    from myrmidon.core.manifest import FileRead, Manifest, SolventReplacement
+    from myrmidon.execution.stage import solvent_findings
+
+    spec = SimulationSpec.model_validate({"stages": [
+        {"name": f"stage{i}", "kind": "molecular_dynamics", "regime": regime, "ensemble": "NVE",
+         "steps": 10, "qm_region": {"components": ["solute"], "charge": 0}}
+        for i, regime in enumerate(regimes)]})
+    manifest = Manifest(solvent_replacement=SolventReplacement(
+        mapping=FileRead(role="atom_mapping", path="mapping.json", sha256="abc")))
+    assert [f.id for f in solvent_findings(spec, manifest)] == (
+        ["SYSTEM_SOLVENT_NOT_EQUILIBRATED"] if blocked else [])

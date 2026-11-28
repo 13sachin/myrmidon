@@ -99,7 +99,8 @@ def test_an_engine_added_as_an_adapter_and_data_takes_a_stage_to_a_collected_run
                                    "steps": 7}]},
         }))
         record_approval(ws_ctx.workspace, mandate, approver="researcher", via="terminal")
-        priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),
+        priced = price_stage(mandate.spec(), mandate.method.stages[0],
+                             templates=TemplateStore.builtin(),
                              methods=Methods(), atoms=None, paces=[], compute=ws_ctx.config.compute)
         assert priced.walltime_min == 5 and priced.core_h > 0
         prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "evaluate"})

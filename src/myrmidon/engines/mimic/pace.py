@@ -8,8 +8,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from myrmidon.config import ComputeDefaults
-from myrmidon.core.mandate import Mandate, Stage
 from myrmidon.core.manifest import Manifest
+from myrmidon.core.simulation import SimulationSpec, Stage
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.file_origin import rewrite_for_run
@@ -298,7 +298,7 @@ def qm_walltime(steps: int, points: list[Region], cores: int, paces: list[Pace],
 
 @dataclass(frozen=True)
 class MimicPricer:
-    """A mandate's QM stages priced on their regions and the paces measured here."""
+    """A protocol's QM stages priced on their regions and the paces measured here."""
 
     regions: dict[str, Region]
     paces: list[Pace]
@@ -312,7 +312,7 @@ class MimicPricer:
                                                      else ""))
 
 
-def pricer(ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
+def pricer(ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | None
            ) -> MimicPricer:
     """Each QM stage's region before it is prepared, and the paces measured here: the chosen
     functional and cutoff; its potentials' valences less its charge; its atoms' extent in the
@@ -321,13 +321,13 @@ def pricer(ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
     from myrmidon.execution.pace import read_paces, study_paces
     from myrmidon.execution.qm_region import atoms_extent_bohr
 
-    qm = qm_values(mandate)
+    qm = qm_values(spec)
     study = ctx is not None and ctx.workspace is not None and bool(qm)
-    found = regions(ctx, mandate, manifest) if study and ctx else {}
-    plan = resolve_species(ctx, mandate, qm, found) if study and ctx else None
-    structure = next((f.path for f in mandate.system.files if f.kind == "structure"), None)
+    found = regions(ctx, spec, manifest) if study and ctx else {}
+    plan = resolve_species(ctx, spec, qm, found) if study and ctx else None
+    structure = next((f.path for f in spec.system.files if f.kind == "structure"), None)
     out: dict[str, Region] = {}
-    for stage in mandate.method.stages:
+    for stage in spec.stages:
         if stage.qm_region is None or stage.regime == "mm":
             continue
         atoms = found.get(stage.name)
@@ -351,15 +351,15 @@ def pricer(ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
 class MimicQM:
     """The QM method capability: its potentials' evidence and its stages' pricer."""
 
-    def evidence(self, ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
+    def evidence(self, ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None
                  ) -> QMEvidence:
         from myrmidon.engines.mimic.pseudopotentials import evidence
 
-        return evidence(ctx, mandate, manifest)
+        return evidence(ctx, spec, manifest)
 
-    def pricer(self, ctx: ToolContext | None, mandate: Mandate, manifest: Manifest | None
+    def pricer(self, ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | None
                ) -> MimicPricer:
-        return pricer(ctx, mandate, manifest)
+        return pricer(ctx, spec, manifest)
 
 
 def input_region(sections: dict, valence: int | None, source: str) -> Reading[Region]:

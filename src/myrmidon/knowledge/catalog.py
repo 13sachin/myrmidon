@@ -424,7 +424,7 @@ class SystemFact(BaseModel):
     read: list[str] = Field(default_factory=list)  # the files it read
     sha256: str = ""  # of what it read, in order
     # the value for each part a stage takes of it: a stage's restraints, by its
-    # restraint key (core/mandate.restraint_key)
+    # restraint key (core/simulation.py::restraint_key)
     parts: dict[str, str] = Field(default_factory=dict)
     # why a part has no value: the atoms asked that nothing holds exactly
     unmet: dict[str, str] = Field(default_factory=dict)

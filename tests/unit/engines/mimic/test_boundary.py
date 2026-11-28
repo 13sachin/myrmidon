@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.core.mandate import QMBoundary
 from myrmidon.core.manifest import Component, Manifest, ResidueLabel, TemplateAtom
+from myrmidon.core.simulation import QMBoundary
 from myrmidon.engines.mimic.boundary import boundary_assignment, validate_boundary
 from myrmidon.engines.partner import TopologyGraph
 from myrmidon.engines.qm import PartitionRequest, QMSelection, ResolvedBoundary

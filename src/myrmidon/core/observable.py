@@ -3,7 +3,8 @@
 An :class:`Observable` is the scientific question a number answers: a property of a target
 subsystem, against a reference subsystem for a relation between two, its atoms filtered
 alike on every side, superposed on ``align_to`` from a reference state, summarised over the
-run of stage ``over``. A deliverable is a named, approved Observable; an ad-hoc measurement
+run of stage ``over``; or the measuring ``tool`` and the ``params`` that define it. A
+deliverable is an Observable the protocol names (core/simulation.py); an ad-hoc measurement
 is an unnamed one. A :class:`StateRef` is one configuration of the system a superposition
 starts from. A :class:`Measurement` is an Observable measured: its quantities, the atoms
 each side resolved to and the files it read. Two measurements compare when their
@@ -28,7 +29,7 @@ from myrmidon.core.observation import Result
 from myrmidon.core.validation import Finding
 
 if TYPE_CHECKING:
-    from myrmidon.core.mandate import Mandate
+    from myrmidon.core.simulation import SimulationSpec
 
 AtomFilter = Literal["heavy", "backbone", "ca", "all"]
 #: how a series is summarised in numbers (analysis/series.py states each one's meaning), and
@@ -47,11 +48,11 @@ def pair_references(pairs: dict[str, AtomPair]) -> dict[str, SelectionDefinition
             for pair in pairs.values() for atom in pair]
     return {selection_key(ref): ref for ref in refs}
 
-#: how a mandate spells the end of the latest minimisation before the measured stage
+#: how a protocol spells the end of the latest minimisation before the measured stage
 MINIMISED = ("minimised", "minimized")
 #: the spelling of the measured stage's own first frame
 STAGE_START = "stage_start"
-#: a stage's name as the mandate allows it; anything else is read as a path
+#: a stage's name as the protocol allows it; anything else is read as a path
 _STAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 
@@ -76,8 +77,8 @@ class StateRef(_Strict):
     path: str = ""
 
     @classmethod
-    def parse(cls, text: str | None, mandate: Mandate | None, over: str) -> StateRef:
-        """The state a mandate's ``reference_frame`` names for a measurement over stage
+    def parse(cls, text: str | None, spec: SimulationSpec | None, over: str) -> StateRef:
+        """The state a ``reference_frame`` names for a measurement over stage
         ``over``: unset or ``stage_start`` is that stage's first frame; a stage's name is
         where that stage ended; ``minimised`` is where the latest minimisation before
         ``over`` ended; anything else is a structure file. ValueError when the stage is
@@ -87,21 +88,21 @@ class StateRef(_Strict):
             return cls(kind="stage_start", stage=over)
         if not _STAGE_NAME.match(said):
             return cls(kind="structure", path=said)
-        stages = list(mandate.method.stages) if mandate is not None else []
+        stages = list(spec.stages) if spec is not None else []
         names = [s.name for s in stages]
         until = names.index(over) + 1 if over in names else len(names)
         if said.lower() in MINIMISED:
-            if mandate is None:
-                raise ValueError(f"{said!r} names the latest minimisation, and no mandate "
+            if spec is None:
+                raise ValueError(f"{said!r} names the latest minimisation, and no protocol "
                                  "states the stages")
             found = [s.name for s in stages[:until] if s.kind == "energy_minimization"]
             if not found:
                 raise ValueError(f"{said!r} names the latest minimisation before {over}, and "
-                                 "the mandate has none")
+                                 "the protocol has none")
             return cls(kind="stage_end", stage=found[-1])
-        if mandate is not None:
+        if spec is not None:
             if said not in names:
-                raise ValueError(f"{said!r} is no stage of the mandate; stages: "
+                raise ValueError(f"{said!r} is no stage of the protocol; stages: "
                                  + ", ".join(names))
             if names.index(said) >= until:
                 raise ValueError(f"stage {said} comes after {over}, so where it ends is no "
@@ -173,9 +174,10 @@ class SeriesProgress(_Strict):
 
 
 class Observable(_Strict):
-    """What is measured, in physical terms."""
+    """What is measured, in physical terms; or, for a number a tool of its own measures (a
+    dataset, a fit), that ``tool`` and the ``params`` that define it."""
 
-    property: str
+    property: str = ""
     target: str = ""
     reference: str = ""  # second subsystem, for a relation between two
     atoms: AtomFilter | None = None  # heavy, unless stated
@@ -186,6 +188,8 @@ class Observable(_Strict):
     pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
     #: the part of the stage's run summarised; the whole run when unset
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
+    tool: str = Field(default="", exclude_if=lambda v: not v)
+    params: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     def digest(self) -> str:
         """The SHA-256 of what is measured, whatever stage it is measured over: equal for

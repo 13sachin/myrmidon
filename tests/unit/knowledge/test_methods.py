@@ -13,7 +13,8 @@ from tests.conftest import (
     prepqm_answers,
 )
 
-from myrmidon.core.mandate import Mandate, read_mandate, record_approval
+from myrmidon.core.mandate import Decision, read_mandate, record_approval
+from myrmidon.core.simulation import SimulationSpec
 from myrmidon.core.tool import REGISTRY
 from myrmidon.knowledge.methods import (
     PS_PER,
@@ -37,10 +38,10 @@ from myrmidon.knowledge.methods import (
 def test_a_step_that_is_not_one_positive_number_is_said_before_anything_is_rendered(decisions):
     from myrmidon.knowledge.methods import step_problems
 
-    mandate = Mandate.model_validate({
-        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-        "method": {"stages": [NVT_100PS]}, "decisions": {"yours": decisions}})
-    assert len(step_problems(mandate, TemplateStore.builtin())) == 1
+    spec = SimulationSpec.model_validate({"hamiltonian": {"mm": "amber"},
+                                          "stages": [NVT_100PS]})
+    rules = [Decision.model_validate(d) for d in decisions]
+    assert len(step_problems(spec, rules, TemplateStore.builtin())) == 1
 
 
 # (a template, the key and unit it writes the integration step in)
@@ -59,15 +60,12 @@ def test_a_settled_timestep_of_a_coupled_stage_is_read_in_its_engines_unit():
     from myrmidon.knowledge.methods import effective_step_ps
 
     stage = {**_qmmm_stage(), "steps": None, "duration_ps": 2.0}
-    mandate = Mandate.model_validate({
-        "question": "q", "system": QMMM, "method": {"stages": [stage]},
-        "decisions": {"yours": [{"said": "their step", "target": stage["name"],
-                                 "keys": {"&CPMD/TIMESTEP": 4}}]}})
+    spec = SimulationSpec.model_validate({**QMMM, "stages": [stage]})
+    rules = [Decision(said="their step", target=stage["name"], keys={"&CPMD/TIMESTEP": 4})]
     templates = TemplateStore.builtin()
-    (template,) = templates_for(mandate.method.stages[0].model_dump(mode="json"), templates,
-                                "cpmd")
-    step, origin = effective_step_ps(mandate, mandate.method.stages[0], template,
-                                     methods_for(mandate, MethodStore.builtin()), templates)
+    (template,) = templates_for(spec.stages[0].model_dump(mode="json"), templates, "cpmd")
+    step, origin = effective_step_ps(rules, spec.stages[0], template,
+                                     methods_for(spec, MethodStore.builtin()), templates)
     assert (step, origin) == (4 * PS_PER["au"], "mandate:their step")
 
 
@@ -93,9 +91,8 @@ def test_the_force_field_resolves_to_the_method_that_computes_it(tmp_path, named
     text = (MethodStore.builtin_dir() / "amber.yaml").read_text()
     (site / "amber14sb.yaml").write_text(text.replace("id: amber", "id: amber14sb").replace(
         "forcefields: [amber]", "forcefields: [amber14sb]"))
-    mandate = Mandate.model_validate({"question": "q",
-                                      "system": {"hamiltonian": {"mm": named}}})
-    methods = methods_for(mandate, MethodStore(site_path=site), included or None)
+    spec = SimulationSpec.model_validate({"hamiltonian": {"mm": named}})
+    methods = methods_for(spec, MethodStore(site_path=site), included or None)
     assert ((methods.specs["mm"].id if "mm" in methods.specs else None),
             bool(methods.missing)) == (resolved, resolved is None)
 
@@ -144,8 +141,8 @@ BLYP_MT = {"functional": "GGA_XC_BLYP",
 def test_a_qm_part_takes_the_preset_only_where_the_mandate_leaves_it_unset(qm, values):
     from myrmidon.knowledge.methods import methods_for
 
-    mandate = Mandate.model_validate({"question": "q", "system": {"hamiltonian": {"qm": qm}}})
-    methods = methods_for(mandate, MethodStore.builtin())
+    spec = SimulationSpec.model_validate({"hamiltonian": {"qm": qm}})
+    methods = methods_for(spec, MethodStore.builtin())
     assert not methods.missing
     assert {k: v for k, (v, _) in methods.values["qm"].items()} == values
 
@@ -243,9 +240,10 @@ def test_a_mandate_written_from_a_protocol_holds_its_stages_deliverables_and_ham
     protocol = ProtocolStore.builtin().get(name)
     held = read_mandate(ws_ctx.workspace)
     assert (written.ok, held.method.protocol, [s.name for s in held.method.stages],
-            [d.name for d in held.deliverables], held.system.hamiltonian.qm.method) == (
+            [d["name"] for d in held.deliverables], held.system.hamiltonian.qm.method) == (
         True, protocol.ref, [s.name for s in protocol.stages],
-        [d.name for d in protocol.deliverables], protocol.hamiltonian.qm.method), written.summary
+        [d["name"] for d in protocol.deliverables], protocol.hamiltonian.qm.method), \
+        written.summary
 
 
 def test_an_unknown_protocol_is_refused(ws_ctx):
@@ -415,8 +413,8 @@ def test_a_stage_basis_source_must_resolve_in_the_protocol(tmp_path):
 def test_every_protocol_deliverable_names_a_property_that_is_offered():
     from myrmidon.analysis.observables import offered
 
-    named = {d.property for p in ProtocolStore.builtin().all() for d in p.deliverables
-             if d.property}
+    named = {d["property"] for p in ProtocolStore.builtin().all() for d in p.deliverables
+             if d.get("property")}
     assert named - set(offered()) == set()
 
 
@@ -484,7 +482,7 @@ def test_approval_exposes_the_protocol_stage_basis():
 # (a compiled seed's decks; the engine that runs it): the main program of a coupled seed
 @pytest.mark.parametrize("roles, engine", [(["cpmd_input", "tpr"], "cpmd"), (["tpr"], "gromacs")])
 def test_a_compiled_seed_runs_on_the_engine_its_files_are_read_by(roles, engine):
-    from myrmidon.core.mandate import Stage
+    from myrmidon.core.simulation import Stage
     from myrmidon.knowledge.methods import running_adapter
 
     stage = Stage(name="supplied", kind="task", regime="qmmm" if "cpmd_input" in roles

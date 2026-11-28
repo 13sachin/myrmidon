@@ -104,8 +104,8 @@ def stage_output(stage: Path, name: str) -> Path:
     return out
 
 
-def system_file(ctx: ToolContext, mandate, kind: str, stage: str | None = None) -> str | None:
+def system_file(ctx: ToolContext, spec, kind: str, stage: str | None = None) -> str | None:
     """The study's file of a system kind (``core.lineage.system_file``)."""
     from myrmidon.core.lineage import system_file as study_file
 
-    return study_file(ctx.workspace, mandate, kind, stage)
+    return study_file(ctx.workspace, spec, kind, stage)

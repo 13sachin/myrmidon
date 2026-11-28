@@ -192,7 +192,7 @@ def _measured_once(prop, quantity, frames=None, units=None):
     event = ProvenanceEvent(tool="observable_measure", mandate="d" * 64,
                             measured=measurement.measured(), result=measurement)
     stale = event.model_copy(update={"mandate": "", "event_id": "ev-unbound"})
-    _, values, record = deliverable_rows(mandate, [event, stale], {"d" * 64}, None)
+    _, values, record = deliverable_rows(mandate.spec(), [event, stale], {"d" * 64}, None)
     return values, record, event, measurement
 
 

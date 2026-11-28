@@ -118,11 +118,12 @@ def project_studies(studies_root: Path, origin: str, limit: int = 8,
     newest first, each
     ``{name, question, reported, outputs}``: its mandate's question (else the question it was
     created with), whether it has written its report, and what the latest collected run of
-    each of its mandate's stages wrote, each ``{stage, role, path}`` by the role its collection
+    each of its protocol's stages wrote, each ``{stage, role, path}`` by the role its collection
     recorded and the ``<study>/<path>`` a study of the same project reads it by
     (``Workspace.resolve``)."""
     from myrmidon.core.lineage import stage_run
     from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.core.workspace import META_FILENAME
     from myrmidon.errors import WorkspaceError
 
@@ -144,9 +145,9 @@ def project_studies(studies_root: Path, origin: str, limit: int = 8,
             ws = Workspace.open(meta.parent)
         except (OSError, ValueError, WorkspaceError):
             continue
-        mandate = read_mandate(ws)
+        mandate, spec = read_mandate(ws), read_protocol(ws)
         outputs: list[dict] = []
-        for stage in (mandate.method.stages if mandate is not None else []):
+        for stage in (spec.stages if spec is not None else []):
             run = stage_run(ws, stage.name)
             seen: set[str] = set()
             for art in (run[0] if run else []):

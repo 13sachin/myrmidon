@@ -426,7 +426,7 @@ def index_selection(spans: list[tuple[int, int]], atoms: str | None = None) -> s
     return f"({base}) and {word}" if len(spans) > 1 else f"{base} and {word}"
 
 
-# --- what a mandate names --------------------------------------------------------------------
+# --- what a protocol names -------------------------------------------------------------------
 
 
 def legacy(manifest: Manifest, name: str, sub, ws=None) -> ResolvedSelection | SelectionFinding:
@@ -458,74 +458,76 @@ def legacy(manifest: Manifest, name: str, sub, ws=None) -> ResolvedSelection | S
     return _resolved(manifest, atoms, [*whole.derivation, step], reference=name)
 
 
-def references(mandate) -> list[str | int | SelectionDefinition]:
-    """Every reference to atoms a mandate makes, once, in order: its stages' restraint
-    targets and QM components, its deliverables' sides, and its named selections."""
-    out = [r.target for s in mandate.method.stages for r in s.restraints]
-    out += [c for s in mandate.method.stages if s.qm_region for c in s.qm_region.components]
-    out += [endpoint.selection() for s in mandate.method.stages if s.qm_region
+def references(spec) -> list[str | int | SelectionDefinition]:
+    """Every reference to atoms a protocol makes, once, in order: its stages' restraint
+    targets and QM components, its observables' sides, and its named selections."""
+    out = [r.target for s in spec.stages for r in s.restraints]
+    out += [c for s in spec.stages if s.qm_region for c in s.qm_region.components]
+    out += [endpoint.selection() for s in spec.stages if s.qm_region
             for pair in s.qm_region.boundaries for endpoint in (pair.core, pair.cap)]
-    out += [n for d in mandate.deliverables
+    out += [n for d in spec.observables.values()
             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n]
-    out += list(mandate.system.selections)
-    out += [ref for d in mandate.deliverables for ref in pair_references(d.pairs).values()]
+    out += list(spec.system.selections)
+    out += [ref for d in spec.observables.values()
+            for ref in pair_references(d.pairs).values()]
     return list({selection_key(ref): ref for ref in out}.values())
 
 
-def mandate_manifest(ctx, mandate) -> Manifest | None:
-    """The manifest a mandate's references are read against: the one it pins, verified
-    against its pin; for a mandate that pins none, the one its system files publish now."""
-    from myrmidon.core.mandate import pinned_manifest
+def protocol_manifest(ctx, spec) -> Manifest | None:
+    """The manifest a protocol's references are read against: the one it pins, verified
+    against its pin; for a protocol that pins none, the one its system files publish now."""
+    from myrmidon.core.simulation import pinned_manifest
     from myrmidon.engines.facts import system_manifest
 
-    if mandate.system.manifest is not None:
-        return pinned_manifest(ctx.workspace, mandate)
+    if spec.system.manifest is not None:
+        return pinned_manifest(ctx.workspace, spec)
     files = {}
-    for f in mandate.system.files:
+    for f in spec.system.files:
         path = ctx.workspace.resolve(f.path)
         if path.is_file():
             files.setdefault(f.kind, path)
     return system_manifest(ctx, files)
 
 
-def mandate_selection(ctx, mandate, reference: str | int | SelectionDefinition,
-                      manifest: Manifest | None = None
-                      ) -> ResolvedSelection | SelectionFinding:
-    """The atoms a reference the mandate makes denotes: the selection it pins, verified
-    against its pin; for a schema 2 mandate, its subsystem read through the manifest
-    its system files publish now. Never re-evaluated from a definition once pinned."""
-    from myrmidon.core.mandate import pinned_selection
+def protocol_selection(ctx, spec, reference: str | int | SelectionDefinition,
+                       manifest: Manifest | None = None
+                       ) -> ResolvedSelection | SelectionFinding:
+    """The atoms a reference the protocol makes denotes: the selection it pins, verified
+    against its pin; for a schema 2 mandate's stages, its subsystem read through the
+    manifest its system files publish now. Never re-evaluated from a definition once
+    pinned."""
+    from myrmidon.core.simulation import pinned_selection
 
     ws = ctx.workspace
     key = selection_key(reference)
-    if mandate.system.resolved or mandate.system.manifest is not None:
-        found = pinned_selection(ws, mandate, key)
+    if spec.system.resolved or spec.system.manifest is not None:
+        found = pinned_selection(ws, spec, key)
         if found is not None:
             return found
-        pin = mandate.system.resolved.get(key)
+        pin = spec.system.resolved.get(key)
         return SelectionFinding(
             "SELECTION_NOT_PINNED", f"{reference}: " + (
                 f"its pinned file {pin.path} is gone or changed" if pin is not None
-                else "the mandate pins no atoms for it"), list(mandate.system.resolved))
-    manifest = manifest or mandate_manifest(ctx, mandate)
+                else "the protocol pins no atoms for it"), list(spec.system.resolved))
+    manifest = manifest or protocol_manifest(ctx, spec)
     if manifest is None:
         return SelectionFinding("SELECTION_NO_MANIFEST", "no engine here publishes a "
                                 "manifest of the system's files to read it against")
-    sub = mandate.system.subsystems.get(key)
+    sub = spec.system.subsystems.get(key)
     if sub is not None:
         return legacy(manifest, reference, sub, ws)
-    return resolve(manifest, reference, mandate.system.selections, ws)
+    return resolve(manifest, reference, spec.system.selections, ws)
 
 
-def stage_restraints(ctx, mandate, restraints: list, manifest: Manifest | None = None):
+def stage_restraints(ctx, spec, restraints: list, manifest: Manifest | None = None):
     """What a stage's restraints come to on the system, as the engine that publishes its
     manifest meets them (``EngineAdapter.restraint_plan``): the atoms each asks — its
     target's, held to its atom filter — and the switches, or generated rows, that hold
     exactly those; or the finding that keeps them from being read."""
-    from myrmidon.core.mandate import Restraint
+    from myrmidon.core.simulation import Restraint
     from myrmidon.engines.registry import adapter_with
 
-    manifest = manifest or mandate_manifest(ctx, mandate)
+    manifest = manifest or protocol_manifest(ctx, spec)
     engine = adapter_with("restraint_plan")
     if manifest is None or engine is None:
         return SelectionFinding("SELECTION_NO_MANIFEST", "no engine here publishes a manifest "
@@ -534,7 +536,7 @@ def stage_restraints(ctx, mandate, restraints: list, manifest: Manifest | None =
     items = [r if isinstance(r, Restraint) else Restraint.model_validate(
         r if isinstance(r, dict) else {"target": r}) for r in restraints]
     for r in items:
-        target = mandate_selection(ctx, mandate, r.target, manifest)
+        target = protocol_selection(ctx, spec, r.target, manifest)
         if isinstance(target, SelectionFinding):
             return target
         atoms = target.atoms()

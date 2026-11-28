@@ -168,3 +168,18 @@ ignore_imports = [
     "myrmidon.tools.gromacs -> myrmidon.engines.gromacs.*",
 ]
 allow_indirect_imports = true
+
+# What is simulated and measured is the same with or without an approval: the protocol, the
+# observables and every package that compiles, runs or reads a stage never import the
+# mandate. The submission gate is the one consumer below the tools that holds a job to it;
+# a researcher's locks reach a compile as the rules its caller passes (ToolContext.locks).
+[[tool.importlinter.contracts]]
+name = "Simulation and analysis never read the mandate"
+type = "forbidden"
+source_modules = [
+    "myrmidon.core.simulation", "myrmidon.core.observable",
+    "myrmidon.engines", "myrmidon.analysis", "myrmidon.knowledge", "myrmidon.execution",
+]
+forbidden_modules = ["myrmidon.core.mandate"]
+ignore_imports = ["myrmidon.execution.gate -> myrmidon.core.mandate"]
+allow_indirect_imports = true

@@ -34,12 +34,12 @@ def test_scan_input_selection_retains_failed_trajectory_reads(ws_ctx, monkeypatc
     monkeypatch.setattr(lineage, "stage_run", lambda *args: (outputs, None))
     monkeypatch.setattr(lineage, "stage_parameters", lambda *args: (None, None))
     monkeypatch.setattr(lineage, "system_file", lambda *args: None)
-    mandate = SimpleNamespace(
+    spec = SimpleNamespace(
         system=SimpleNamespace(files=[SimpleNamespace(path="system.gro", kind="structure")]),
-        method=SimpleNamespace(starts_from=lambda stage: SimpleNamespace(name="prior")))
+        starts_from=lambda stage: SimpleNamespace(name="prior"))
     stage = SimpleNamespace(name="scan", kind="single_point_calculation",
                             scan=SimpleNamespace(parameter="frames"))
-    chosen, findings = stage_inputs(ws_ctx, mandate, stage, {}, False)
+    chosen, findings = stage_inputs(ws_ctx, spec, stage, {}, False)
     assert chosen["trajectory"] == "valid.trr"
     assert findings[0].details["file"] == "missing.xtc"
     assert findings[0].details["section"] == "trajectory frames"

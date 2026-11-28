@@ -171,16 +171,16 @@ def test_failed_preparation_does_not_replace_previous_success(ws_ctx):
 
 def _measured_run():
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.mandate import Deliverable
-    from myrmidon.core.observable import Measurement
+    from myrmidon.core.observable import Measurement, Observable, StateRef
 
     output = ArtifactRef(path='run/trajectory.dat', sha256='a' * 64,
                          role='trajectory', size_bytes=10)
     collection = ProvenanceEvent(event_id='ev-collect', tool='collect', outputs=[output],
                                  knowledge_refs=['collects:ev-submit'])
-    deliverable = Deliverable(name='motion', property='rmsd', target='solute', over='equilibrate')
-    measurement = Measurement.of(deliverable.observable(),
-                                 deliverable='motion', inputs=[output])
+    deliverable = Observable(property='rmsd', target='solute', over='equilibrate',
+                             reference_state=StateRef(kind='stage_start', stage='equilibrate'))
+    measurement = Measurement.of(deliverable.model_copy(), deliverable='motion',
+                                 inputs=[output])
     measured = ProvenanceEvent(event_id='ev-measure', tool='measure', result=measurement,
                                inputs=[output], mandate='approved')
     return [_submission(), collection, measured], deliverable
@@ -190,7 +190,7 @@ def test_measurement_is_associated_with_the_collected_run_it_read():
     from myrmidon.orchestration.position import run_measurements
 
     events, d = _measured_run()
-    found = run_measurements(events, [d], {'approved'}, None)
+    found = run_measurements(events, {'motion': d}, {'approved'}, None)
     assert found == {'ev-submit': {'motion': events[-1]}}
 
 
@@ -214,7 +214,7 @@ def test_measurement_must_match_approval_definition_and_run_inputs(change):
         d.target = 'other'
     else:
         measured.knowledge_refs = ['DELIVERABLE_STAGE_MISMATCH']
-    assert run_measurements(events, [d], {'approved'}, None) == {}
+    assert run_measurements(events, {'motion': d}, {'approved'}, None) == {}
 
 
 def test_newer_unmeasured_run_keeps_earlier_measurement_distinct():
@@ -226,7 +226,7 @@ def test_newer_unmeasured_run_keeps_earlier_measurement_distinct():
         'event_id': 'ev-later-collect', 'knowledge_refs': ['collects:ev-later'],
         'outputs': [events[1].outputs[0].model_copy(update={'sha256': 'b' * 64})]})
     events.extend([later, later_collection])
-    assert run_measurements(events, [d], {'approved'}, None) == {
+    assert run_measurements(events, {'motion': d}, {'approved'}, None) == {
         'ev-submit': {'motion': events[2]}}
 
 
@@ -238,16 +238,16 @@ def test_ambiguous_identical_run_outputs_do_not_assign_one_measurement_to_both()
     later_collection = events[1].model_copy(update={
         'event_id': 'ev-later-collect', 'knowledge_refs': ['collects:ev-later']})
     events[2:2] = [later, later_collection]
-    assert run_measurements(events, [d], {'approved'}, None) == {}
+    assert run_measurements(events, {'motion': d}, {'approved'}, None) == {}
 
 
 def test_measured_run_still_exposes_unmet_deliverables_and_unassessed_sufficiency():
-    from myrmidon.core.mandate import Deliverable
+    from myrmidon.core.observable import Observable
     from myrmidon.orchestration.position import run_measurements, run_positions
 
     events, d = _measured_run()
-    missing = Deliverable(name='energy', property='potential_energy', over='equilibrate')
-    deliverables = [d, missing]
+    missing = Observable(property='potential_energy', over='equilibrate')
+    deliverables = {'motion': d, 'energy': missing}
     measurements = run_measurements(events, deliverables, {'approved'}, None)
     run = run_positions(LedgerView(events), [_job(JobState.COMPLETED)], measurements,
                         deliverables)[0]
@@ -262,8 +262,9 @@ def test_measured_does_not_claim_scientific_sufficiency():
     from myrmidon.orchestration.position import run_measurements, run_positions
 
     events, d = _measured_run()
-    measurements = run_measurements(events, [d], {'approved'}, None)
-    run = run_positions(LedgerView(events), [_job(JobState.COMPLETED)], measurements, [d])[0]
+    measurements = run_measurements(events, {'motion': d}, {'approved'}, None)
+    run = run_positions(LedgerView(events), [_job(JobState.COMPLETED)], measurements,
+                        {'motion': d})[0]
     assert run.state == 'measured'
     assert run.measured == ('motion',)
     assert not run.unmet
@@ -290,7 +291,7 @@ def test_measurement_over_continued_segments_belongs_to_one_run(fresh_join, firs
     if fresh_join:
         measurement.knowledge_refs = ['joins:ev-submit', 'joins:ev-continued']
     history = [events[0], first_collection, continued, final_collection, measurement]
-    assert run_measurements(history, [d], {'approved'}, None) == {
+    assert run_measurements(history, {'motion': d}, {'approved'}, None) == {
         'ev-continued': {'motion': measurement}}
 
 
@@ -299,7 +300,7 @@ def test_measurement_cannot_use_collection_with_changed_receipt_inputs():
 
     events, d = _measured_run()
     events[1].knowledge_refs.append('RECEIPT_INPUT_CHANGED')
-    assert run_measurements(events, [d], {'approved'}, None) == {}
+    assert run_measurements(events, {'motion': d}, {'approved'}, None) == {}
 
 
 def test_reading_only_old_segment_does_not_measure_an_extended_run():
@@ -313,7 +314,7 @@ def test_reading_only_old_segment_does_not_measure_an_extended_run():
         'outputs': [events[1].outputs[0].model_copy(update={
             'path': 'continued/trajectory.dat', 'sha256': 'b' * 64})]})
     events[2:2] = [continued, final_collection]
-    assert run_measurements(events, [d], {'approved'}, None) == {}
+    assert run_measurements(events, {'motion': d}, {'approved'}, None) == {}
 
 
 @pytest.mark.parametrize('change,status,reason', [
@@ -328,7 +329,7 @@ def test_historical_measurements_remain_visible_when_not_current(change, status,
     from myrmidon.orchestration.position import measurement_positions
 
     events, d = _measured_run()
-    deliverables = [d]
+    deliverables = {'motion': d}
     if change == 'definition':
         d.target = 'other'
     elif change == 'stage':
@@ -336,7 +337,7 @@ def test_historical_measurements_remain_visible_when_not_current(change, status,
     elif change == 'approval':
         events[-1].mandate = 'previous'
     elif change == 'removed':
-        deliverables = []
+        deliverables = {}
     elif change == 'identity':
         events[-1].inputs = []
     else:
@@ -365,12 +366,12 @@ def test_changed_measurement_input_retains_evidence_but_is_stale(ws_ctx):
     events[-1].inputs = [artifact]
     events[-1].result.inputs = [artifact]
     path.write_text('changed\n')
-    view = measurement_positions(events, [d], {'approved'}, None, ws=ws)[0]
+    view = measurement_positions(events, {'motion': d}, {'approved'}, None, ws=ws)[0]
     assert view.status == 'stale'
     assert 'trajectory.dat' in view.reason
     assert view.submission == 'ev-submit'
     assert view.event is events[-1]
-    assert run_measurements(events, [d], {'approved'}, None, ws=ws) == {}
+    assert run_measurements(events, {'motion': d}, {'approved'}, None, ws=ws) == {}
 
 
 def _built_system(ws, directory=""):
@@ -560,7 +561,8 @@ def test_preparation_identity_is_compared_without_erasing_its_artifacts(
 
 
 def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monkeypatch):
-    from myrmidon.core.mandate import Mandate, Method, Stage, write_mandate
+    from myrmidon.core.mandate import Mandate, Method, write_mandate
+    from myrmidon.core.simulation import Stage
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.orchestration.position import position
 
@@ -586,7 +588,8 @@ def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monke
 
 def test_whole_study_position_retains_preparation_after_mandate_change(ws_ctx):
     from myrmidon.core.evidence import StagePreparation
-    from myrmidon.core.mandate import Mandate, Method, Stage, write_mandate
+    from myrmidon.core.mandate import Mandate, Method, write_mandate
+    from myrmidon.core.simulation import Stage
     from myrmidon.orchestration.position import position
 
     ws = ws_ctx.workspace
@@ -642,7 +645,8 @@ def test_position_changes_do_not_compare_different_workspaces(ws_ctx):
 
 
 def _position_mandate(ws):
-    from myrmidon.core.mandate import Mandate, Method, Stage, write_mandate
+    from myrmidon.core.mandate import Mandate, Method, write_mandate
+    from myrmidon.core.simulation import Stage
 
     return write_mandate(ws, Mandate(question='Study motion', method=Method(stages=[
         Stage(name='equilibrate', kind='molecular_dynamics', ensemble='NVT',
@@ -804,12 +808,13 @@ def test_measurement_from_another_approved_mandate_is_historical_not_current():
     from myrmidon.orchestration.position import measurement_positions, run_measurements
 
     events, d = _measured_run()
-    current = Mandate(question='Current study', deliverables=[d], digest='current')
-    view = measurement_positions(events, [d], {'approved', 'current'}, None, current)[0]
+    current = Mandate(question='Current study', digest='current', deliverables=[
+        {'name': 'motion', 'property': 'rmsd', 'target': 'solute', 'over': 'equilibrate'}])
+    view = measurement_positions(events, {'motion': d}, {'approved', 'current'}, None, current)[0]
     assert view.status == 'stale'
     assert 'mandate identity' in view.reason
     assert view.submission == 'ev-submit'
-    assert run_measurements(events, [d], {'approved', 'current'}, None, current) == {}
+    assert run_measurements(events, {'motion': d}, {'approved', 'current'}, None, current) == {}
 
 
 def test_collected_run_history_preserves_the_engine_failure_message():

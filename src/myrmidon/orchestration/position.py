@@ -45,7 +45,7 @@ class RunPosition:
 
 def run_positions(view: LedgerView, jobs: list[JobRecord],
                   measurements: dict[str, dict[str, ProvenanceEvent]] | None = None,
-                  deliverables=()) -> list[RunPosition]:
+                  observables: dict | None = None) -> list[RunPosition]:
     """Execution and collection separately, one entry per recorded stage submission.
 
     A job record or collection reference establishes a submission; a stage reference on
@@ -77,7 +77,8 @@ def run_positions(view: LedgerView, jobs: list[JobRecord],
             state = job.state.value.lower()
         measured = (measurements or {}).get(event.event_id, {}) if (
             collection is not None and collection.ok) else {}
-        unmet = tuple(d.name for d in deliverables if d.over == stage and d.name not in measured)
+        unmet = tuple(name for name, d in (observables or {}).items()
+                      if d.over == stage and name not in measured)
         if measured:
             state = 'measured, deliverables incomplete' if unmet else 'measured'
             ids = {e.event_id for e in measured.values()}
@@ -206,7 +207,7 @@ def _measurement_run(history, event, stage: str) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
-def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: set[str],
+def measurement_positions(events: list[ProvenanceEvent], observables: dict, digests: set[str],
                           since, mandate=None, ws=None) -> list[MeasurementPosition]:
     """Historical measurements and why each does or does not establish current progress.
 
@@ -222,7 +223,6 @@ def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: 
 
         current_identity = compute_digest(ws, mandate)
     history, out = [], []
-    by_name = {d.name: d for d in deliverables}
     for event in events:
         history.append(event)
         if event.kind != 'call':
@@ -231,11 +231,12 @@ def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: 
         named = stated.get('deliverable', '')
         if stated and not named and 'measurements' in stated:
             continue  # a script's own measurements stand for no deliverable
-        matches = ([by_name.get(named)] if stated else
-                   [d for d in deliverables if not d.property and d.tool == event.tool])
-        for deliverable in matches:
+        matches = ([(named, observables.get(named))] if stated else
+                   [(n, d) for n, d in observables.items()
+                    if not d.property and d.tool == event.tool])
+        for found, deliverable in matches:
             stage = stated.get('stage', '') or (deliverable.over if deliverable else '')
-            name = named or (deliverable.name if deliverable else '')
+            name = named or found
             submission = _measurement_run(history, event, stage)
             status, reason = 'measured', ''
             if not event.ok:
@@ -245,7 +246,7 @@ def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: 
                 reason = 'no current deliverable names this result'
             elif 'DELIVERABLE_STAGE_MISMATCH' in event.knowledge_refs:
                 status, reason = 'stale', 'the recorded measurement has a stage mismatch finding'
-            elif deliverable_measurement(deliverable, [event], digests, since) is None:
+            elif deliverable_measurement(name, deliverable, [event], digests, since) is None:
                 status, reason = 'not approved', 'not measured under an approved mandate'
             elif current_identity is not None and event.mandate != current_identity:
                 status, reason = 'stale', 'the mandate identity changed'
@@ -254,7 +255,7 @@ def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: 
             elif deliverable.property and not stated.get('observable_digest'):
                 status, reason = 'definition unknown', 'no recorded observable definition digest'
             elif (deliverable.property and stated['observable_digest'] !=
-                  deliverable.observable(mandate).digest()):
+                  deliverable.digest()):
                 status, reason = 'stale', 'the deliverable definition changed'
             elif submission is None:
                 status = 'run unresolved'
@@ -272,11 +273,11 @@ def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: 
     return out
 
 
-def run_measurements(events: list[ProvenanceEvent], deliverables, digests: set[str],
+def run_measurements(events: list[ProvenanceEvent], observables: dict, digests: set[str],
                      since, mandate=None, ws=None) -> dict[str, dict[str, ProvenanceEvent]]:
     """Current positive matches from the same projection that keeps stale history visible."""
     found: dict[str, dict[str, ProvenanceEvent]] = {}
-    for view in measurement_positions(events, deliverables, digests, since, mandate, ws):
+    for view in measurement_positions(events, observables, digests, since, mandate, ws):
         if view.status == 'measured' and view.submission is not None:
             found.setdefault(view.submission, {})[view.deliverable] = view.event
     return found
@@ -453,14 +454,14 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     digests = {a.digest for a in signed}
     since = min((a.timestamp for a in signed if a.timestamp), default=None)
     current = compute_digest(ws, mandate) if mandate is not None else None
-    measurements = measurement_positions(events, mandate.deliverables if mandate else [],
-                                          digests, since, mandate, ws)
+    observables = mandate.spec().observables if mandate is not None else {}
+    measurements = measurement_positions(events, observables, digests, since, mandate, ws)
     matched = {}
     for measurement in measurements:
         if measurement.status == 'measured' and measurement.submission is not None:
             held = matched.setdefault(measurement.submission, {})
             held[measurement.deliverable] = measurement.event
-    runs = run_positions(view, jobs, matched, mandate.deliverables if mandate else [])
+    runs = run_positions(view, jobs, matched, observables)
     subjects = []
     stages = []
     order = view.order

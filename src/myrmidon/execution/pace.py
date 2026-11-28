@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
-from myrmidon.core.mandate import Hamiltonian, Mandate, Method, Stage, System
+from myrmidon.core.simulation import Hamiltonian, SimulationSpec, Stage
 from myrmidon.core.validation import Finding
 from myrmidon.engines.qm import QMStepPricer
 from myrmidon.knowledge.catalog import load
@@ -176,17 +176,18 @@ def booked_minutes(minutes: float, start: float = 2.0) -> int:
     return max(5, 5 * math.ceil((minutes + start) / 5))
 
 
-def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
+def price_stage(spec: SimulationSpec, stage: Stage, *, templates: TemplateStore,
                 methods: Methods, atoms: int | None, paces: list[Pace], compute,
-                margin: float = MARGIN, qm: QMStepPricer | None = None) -> Price:
+                margin: float = MARGIN, qm: QMStepPricer | None = None,
+                rules: list = ()) -> Price:
     """A stage's booking, one node of the default partition: its walltime from the
     template's fixed walltime, or from its length at the pace measured on this machine
     (the study's own runs first, then the machine's cache), scaled to the system's atoms
     and the node's cores; unmeasured, at ``compute.plausible_ns_per_day``, the fastest a
     run plausibly goes here, so the price is a floor and says so, and a coupled stage at the
     machine's reference step scaled to its electrons, cell and cutoff, each scan point at its
-    own. A walltime is capped at what the
-    partition grants."""
+    own. A step the researcher's ``rules`` settle is the step priced. A walltime is capped at
+    what the partition grants."""
     view = stage.model_dump(mode="json")
     chosen = [t for t in templates_for(view, templates) if not t.auxiliary]
     priced_by = next((t for t in chosen if t.pricing.get("throughput")),
@@ -196,9 +197,9 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
     paces = [p for p in paces if p.engine == engine]
     _, billing = compute.billing()
     price = Price(stage=stage.name)
-    step_ps = (effective_step_ps(mandate, stage, priced_by, methods, templates)[0]
+    step_ps = (effective_step_ps(list(rules), stage, priced_by, methods, templates)[0]
                if priced_by is not None else methods.step_ps(stage.regime))
-    steps = derived(view, mandate, step_ps)["steps"]
+    steps = derived(view, spec, step_ps)["steps"]
     if steps is None and stage.kind == "single_point_calculation":
         # from a cold start, several coupled steps' worth of wavefunction optimisation
         steps = (load(engine).decomposition.get("single_point_steps", 10)
@@ -221,7 +222,7 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
         from myrmidon.engines.registry import adapter
 
         owner = adapter(engine) if engine else None
-        pricer = qm or (owner.qm_method.pricer(None, mandate, None)
+        pricer = qm or (owner.qm_method.pricer(None, spec, None)
                         if owner is not None and owner.qm_method is not None else None)
         if pricer is None:
             price.basis = f"unpriced: {engine or 'no engine'} prices no QM step"
@@ -249,11 +250,10 @@ def price_protocol(protocol: Protocol, compute, paces: list) -> dict[str, Price]
     """Each stage, priced on this machine for a system the protocol does not hold: its price
     wherever a length and a template price it, at the machine's measured paces or its
     unmeasured floor."""
-    mandate = Mandate(question=protocol.title, system=System(
-        hamiltonian=protocol.hamiltonian or Hamiltonian()), method=Method(
-        protocol=protocol.ref, stages=protocol.stages))
-    methods = methods_for(mandate, MethodStore.default(), None)
-    out = {stage.name: price_stage(mandate, stage, templates=TemplateStore.default(),
+    spec = SimulationSpec(protocol=protocol.ref, hamiltonian=protocol.hamiltonian
+                          or Hamiltonian(), stages=protocol.stages)
+    methods = methods_for(spec, MethodStore.default(), None)
+    out = {stage.name: price_stage(spec, stage, templates=TemplateStore.default(),
                                    methods=methods, atoms=None, paces=paces,
                                    compute=compute) for stage in protocol.stages}
     for stage in protocol.stages:  # a classical step is the force field's, which a system names

@@ -14,7 +14,7 @@ from myrmidon.engines.mimic.supplied import (
 )
 
 
-def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -> list[Finding]:
+def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:
     """What keeps a stage's QM region from being the approved one on these coordinates: chemistry
     its selection leaves open; atoms none of the mandate's selections holds; and, on a coupled
     fresh start, where CPMD takes the QM atoms from the input the selection wrote and GROMACS the
@@ -32,13 +32,14 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
             message=f"stage {stage.name}'s QM region states no charge",
             suggestion="mandate_write again: it reads the charge from the topology")]
     ws = ctx.workspace
-    chemistry = open_chemistry(ws, [stage], mandate.decisions.yours, stage.name)
+    locks = ctx.locks()
+    chemistry = open_chemistry(ws, [stage], locks, stage.name)
     found: list[Finding] = [
         Precondition(id="QM_REGION_OPEN", message=question,
                      suggestion="the researcher's answer: a multiplicity in the stage's "
                      "qm_region, a charge in a decision locking qm_region.charge")
         for question in chemistry.questions] + list(chemistry.findings)
-    merged = system_file(ws, mandate, "cpmd_input", stage.name)
+    merged = system_file(ws, spec, "cpmd_input", stage.name)
     selected = next((ev for ev in reversed(list(ws.ledger.events()))
                      if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"
                      and any(a.path == merged for a in ev.outputs)), None)
@@ -48,9 +49,9 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
     found.extend(f for f in charge_findings if f not in found)
     # a charge the researcher decided is theirs to differ from the topology's (an oxidised
     # state, a radical cation of a neutral ligand); any other is the atoms' own
-    from myrmidon.core.mandate import charge_lock
+    from myrmidon.core.simulation import charge_lock
 
-    decided = charge_lock(mandate.decisions.yours, stage.name) is not None
+    decided = charge_lock(locks, stage.name) is not None
     if declared is not None and not decided and declared != stage.qm_region.charge:
         found.append(Precondition(
             id="QM_CHARGE_DISAGREES",
@@ -60,7 +61,7 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
             "carry",
             suggestion="mandate_write again, or a researcher's decision locking "
             f"{stage.name}.qm_region.charge"))
-    approved = [f.path for f in mandate.system.files if f.kind == "qm_selection"
+    approved = [f.path for f in spec.system.files if f.kind == "qm_selection"
                 and ws.resolve(f.path).is_file()]
     wrote = next((a for a in selected.outputs if a.role == "qm_selection"), None)
     if approved and wrote and ws.resolve(wrote.path).read_text() not in {
@@ -73,7 +74,7 @@ def prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) ->
             "this one"))
     from myrmidon.engines.mimic.batch import is_scan
 
-    begins = mandate.method.starts_from(stage)
+    begins = spec.starts_from(stage)
     coupled_before = begins is not None and begins.regime != "mm" and begins.name != stage.name
     coords = next((i for i in selected.inputs if i.role == "coords"), None)
     # a scan's frames are each partitioned on their own coordinates, in its job
@@ -99,7 +100,7 @@ def _sidecar_charge(ws, partition) -> tuple[int | None, list[Finding]]:
     return reading.value.get("charge"), reading.findings(side)
 
 
-def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: bool
+def stage_inputs(ctx: ToolContext, spec, stage, prepared: dict, continuing: bool
                  ) -> tuple[dict, list[Finding]]:
     """What a coupled stage's run reads besides what was prepared: the restart and the geometry
     the run it starts from left, when its input asks to restart, and the structure its layout
@@ -112,11 +113,11 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
         return _supplied_inputs(ctx, stage, prepared)
     out: dict[str, str] = {}
     findings: list[Finding] = []
-    named = next((f.path for f in mandate.system.files if f.kind == "structure"), None)
+    named = next((f.path for f in spec.system.files if f.kind == "structure"), None)
     if named and "structure" not in prepared:
         out["structure"] = named
     if is_scan(stage):  # each frame is partitioned in the job, from the system's files
-        begins = mandate.method.starts_from(stage)
+        begins = spec.starts_from(stage)
         run = stage_run(ctx.workspace, begins.name) if begins is not None else None
         written = [a.path for a in (run[0] if run else []) if a.role == "trajectory"]
         # the compressed trajectory carries the stride the stage states, unless it holds fewer
@@ -131,8 +132,8 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
                 break
         out |= {k: v for k, v in (
             ("trajectory", found),
-            ("topology", stage_parameters(ctx.workspace, mandate, stage)[0]),
-            ("qm_selection", system_file(ctx.workspace, mandate, "qm_selection", stage.name)))
+            ("topology", stage_parameters(ctx.workspace, spec, stage)[0]),
+            ("qm_selection", system_file(ctx.workspace, spec, "qm_selection", stage.name)))
             if v and k not in prepared}
         return out, findings
     if "cpmd_input" not in prepared:
@@ -142,7 +143,7 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
     if continuing:
         outputs = stage_left(ctx.workspace, stage.name)
     else:
-        begins = mandate.method.starts_from(stage)
+        begins = spec.starts_from(stage)
         if begins is None or not restarts:
             return out, findings
         run = stage_run(ctx.workspace, begins.name)

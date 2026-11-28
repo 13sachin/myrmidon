@@ -1,8 +1,8 @@
 """Plan and reuse a generated partition from resolved selections and recorded inputs."""
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
-from myrmidon.core.mandate import Mandate, QMRegion, Stage
 from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.simulation import QMRegion, SimulationSpec, Stage
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Precondition
 from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
@@ -22,12 +22,12 @@ def prepare_partition(ctx: ToolContext,
     The caller resolves names against the pinned manifest. Reuse compares those commands
     with the recorded selection artifact and input hashes, for old and current calls.
     """
-    mandate, stage = request.mandate, request.stage
+    spec, stage = request.spec, request.stage
     structure, topology = request.structure, request.topology
     region = stage.qm_region
     if region is None or region.charge is None or stage.regime == "mm" or not structure:
         return None  # a region with no charge is refused before anything is partitioned
-    begins = mandate.method.starts_from(stage)
+    begins = spec.starts_from(stage)
     if begins is not None and begins.regime != "mm" and begins.name != stage.name:
         return None
     ws = ctx.workspace
@@ -35,9 +35,9 @@ def prepare_partition(ctx: ToolContext,
         return None
     made = [ev for ev in ws.ledger.events()
             if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"]
-    if not made and any(f.kind == "qm_selection" for f in mandate.system.files):
+    if not made and any(f.kind == "qm_selection" for f in spec.system.files):
         return None
-    settings = region_settings(ctx, mandate, stage, request.selection)
+    settings = region_settings(ctx, spec, stage, request.selection)
     precheck(ctx, list(settings.refusals))
     padding, table = settings.padding_nm, settings.pp_table
     manual_commands = None
@@ -166,7 +166,7 @@ def _boundary_source_current(ctx: ToolContext, event: ProvenanceEvent,
             == sha256_file(view.record))
 
 
-def region_settings(ctx: ToolContext, mandate: Mandate, stage: Stage,
+def region_settings(ctx: ToolContext, spec: SimulationSpec, stage: Stage,
                     selection: QMSelection | None = None) -> RegionSettings:
     """The padding in nm and prepqm's potential table a stage's region is partitioned with:
     the stage's padding, else its QM method's; the table of every element the choices name,
@@ -179,7 +179,7 @@ def region_settings(ctx: ToolContext, mandate: Mandate, stage: Stage,
     )
     from myrmidon.knowledge.methods import element_counts
 
-    qm = qm_values(mandate)
+    qm = qm_values(spec)
     region = stage.qm_region
     padding = region.padding_nm if region and region.padding_nm else qm.get("qm_cell_padding_nm")
     if not qm:
@@ -190,5 +190,5 @@ def region_settings(ctx: ToolContext, mandate: Mandate, stage: Stage,
         caps = element_counts(selection.manifest, [b.cap for b in selection.boundaries])
         if core is not None and caps is not None:
             found = {stage.name: Atoms(core, caps, selection.atoms)}
-    plan = resolve_species(ctx, mandate, qm, found)
+    plan = resolve_species(ctx, spec, qm, found)
     return RegionSettings(padding, pp_table(qm), tuple(plan.refusals))

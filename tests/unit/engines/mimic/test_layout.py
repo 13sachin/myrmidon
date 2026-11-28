@@ -2,7 +2,7 @@ from myrmidon.engines.mimic.layout import resolve_layout
 
 
 def test_a_compiled_seeds_layout_retains_optional_facts_and_reports_unverified_mesh(tmp_path):
-    from myrmidon.core.mandate import Stage
+    from myrmidon.core.simulation import Stage
     from myrmidon.engines.mimic.layout import layout_facts
 
     path = tmp_path / "input.inp"

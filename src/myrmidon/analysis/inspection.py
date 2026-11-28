@@ -25,10 +25,10 @@ from myrmidon.analysis.snapshots import trajectory_span
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability, study_decisions
 from myrmidon.core.lineage import COLLECTS, lineage, named_stage
-from myrmidon.core.mandate import read_mandate
 from myrmidon.core.manifest import read_manifest
 from myrmidon.core.observable import MeasurementContext, measurement_records
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import REGISTRY, ToolContext, books
 from myrmidon.core.validation import Finding
@@ -68,7 +68,7 @@ class RunProvenance(BaseModel):
     preparation: list[dict] = Field(default_factory=list)
     #: what was simulated, as the run's manifest and run-input record state it
     simulated: dict[str, object] = Field(default_factory=dict)
-    #: engine key -> requested (the mandate revision the run was submitted under),
+    #: engine key -> requested (the stage as the study's protocol states it),
     #: rendered (the run's own input file), observed (the run input's record)
     settings: dict[str, dict] = Field(default_factory=dict)
     availability: dict[str, EvidenceAvailability] = Field(default_factory=dict)
@@ -104,7 +104,7 @@ def run_manifest(ws, run: StageRun) -> str:
 def run_provenance(ws, run: StageRun) -> RunProvenance:
     """What ``run`` (StageRun.resolve) simulated and how its system was prepared, read from
     its first segment's inputs and the ledger events that wrote them: nothing is read from
-    the study as it stands now (the current mandate, the current system files) or from the
+    the study as it stands now (the current protocol, the current system files) or from the
     network; a value the run's own records do not hold is stated unavailable
     (``NOT_RECORDED_FOR_RUN``), never filled in."""
     first = run.segments[0]
@@ -183,8 +183,8 @@ def _prepared(ws, inputs) -> tuple[list[dict], list[dict]]:
 def _settings(ws, run: StageRun, first, record: dict
               ) -> tuple[dict[str, dict], EvidenceAvailability]:
     """Each engine key of the run: rendered from the input file its first segment was
-    submitted on, observed from its run input's record, requested from the mandate when the
-    revision the run was submitted under is the one on disk."""
+    submitted on, observed from its run input's record, requested by the stage as the study's
+    protocol states it now."""
     rendered: dict[str, str] = {}
     sections: dict[str, str] = {}
     sources = []
@@ -201,10 +201,9 @@ def _settings(ws, run: StageRun, first, record: dict
                 if isinstance(v, str | int | float)}
     submission = next((ev for ev in ws.ledger.events()
                        if ev.event_id == first.submission), None)
-    mandate = read_mandate(ws)
+    spec = read_protocol(ws)
     requested: dict[str, str] = {}
-    if (mandate is not None and submission is not None and submission.mandate
-            and submission.mandate == mandate.digest and (st := mandate.method.stage(run.stage))):
+    if spec is not None and submission is not None and (st := spec.stage(run.stage)):
         requested = {k: str(v) for k, v in st.model_dump(exclude_none=True).items()
                      if isinstance(v, str | int | float) and k != "name"}
     keys = dict.fromkeys([*rendered, *observed, *requested])
@@ -366,8 +365,8 @@ def _held_to_ceiling(obs: Observation) -> None:
 def _delta(ws, run: StageRun, view) -> dict[str, list]:
     """Each engine key the run rendered other than the stage it continues did: [that
     stage's value, this run's]; empty where it continues none or either rendered none."""
-    mandate = read_mandate(ws)
-    before = mandate.method.starts_from(run.stage) if mandate is not None else None
+    spec = read_protocol(ws)
+    before = spec.starts_from(run.stage) if spec is not None else None
     if before is None:
         return {}
     try:

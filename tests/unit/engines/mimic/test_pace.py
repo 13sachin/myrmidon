@@ -8,7 +8,7 @@ import pytest
 from tests.conftest import FIXTURES, QMMM, _qmmm_stage
 
 from myrmidon.config import ComputeDefaults
-from myrmidon.core.mandate import Mandate, Stage
+from myrmidon.core.simulation import Stage, spec_of_mandate
 from myrmidon.engines.mimic.diagnostics import seconds_per_step as log_seconds_per_step
 from myrmidon.engines.mimic.pace import (
     NM_BOHR,
@@ -133,9 +133,9 @@ def test_a_coupled_stage_is_priced_from_the_seconds_a_step_took_here(tmp_path, p
                                                                      minutes):
     kept = _cached(tmp_path, {"engine": "cpmd", "atoms": 10, "cores": 48, "s_per_step": SECONDS,
                               "cutoff_ry": 70.0})
-    mandate = Mandate.model_validate({"question": "q", "system": QMMM,
+    mandate = spec_of_mandate({"question": "q", "system": QMMM,
                                       "method": {"stages": [_qmmm_stage(steps=1000)]}})
-    stage = mandate.method.stages[0]
+    stage = mandate.stages[0]
     priced = price_stage(mandate, stage, templates=TemplateStore.builtin(),
                          methods=methods_for(mandate, MethodStore.builtin()), atoms=None,
                          paces=[], compute=COMPUTE, qm=MimicPricer(

@@ -106,7 +106,7 @@ def test_frame_scan_launch_uses_the_checked_library_for_every_point(ws_ctx, pp_p
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "reference"})
     assert prepared.ok, prepared.error
     stage = held.method.stage("reference")
-    additions, _ = stage_inputs(ws_ctx, held, stage, prepared.files, False)
+    additions, _ = stage_inputs(ws_ctx, held.spec(), stage, prepared.files, False)
     inputs = {kind: ws_ctx.workspace.resolve(path)
               for kind, path in (prepared.files | additions).items()}
     inputs["trajectory"] = ws_ctx.workspace.root / "trajectory.trr"

@@ -22,13 +22,12 @@ from myrmidon.analysis.observables import (
 )
 from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.analysis.segments import joined
-from myrmidon.analysis.selection import mandate_manifest
+from myrmidon.analysis.selection import protocol_manifest
 from myrmidon.analysis.series import DEFAULT_STATISTICS
 from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.evidence import CoverageSpan
 from myrmidon.core.lineage import latest_dataset, lineage
-from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observable import (
     Align,
     AtomFilter,
@@ -40,6 +39,7 @@ from myrmidon.core.observable import (
     Window,
 )
 from myrmidon.core.observation import Observation, ToolError, failed
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
@@ -48,7 +48,7 @@ from myrmidon.engines.registry import ObservableReader, observable_reader
 
 
 class MeasureParams(BaseModel):
-    """One measurement in physical terms: a deliverable the mandate names, or a property of
+    """One measurement in physical terms: a deliverable the protocol names, or a property of
     the subsystems named over a stage's run or over the files named. A field the schema does
     not have is refused, never measured without: a superposition or a second subsystem
     left out is another number."""
@@ -56,8 +56,8 @@ class MeasureParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     deliverable: str | None = Field(
-        default=None, description="a deliverable the mandate names: measured as approved — "
-        "its subsystems, superposition and statistics from the mandate, over the files its "
+        default=None, description="a deliverable the protocol names: measured as approved — "
+        "its subsystems, superposition and statistics from the protocol, over the files its "
         "stage's run wrote, found in the ledger")
     stage: str = Field(default="", description="the stage whose run is measured (with property); "
                        "a deliverable's is its own")
@@ -167,26 +167,22 @@ def _refused(params: MeasureParams, code: str, why: str, hint: str = "") -> Meas
 
 
 def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
-    """The call as its Observable resolves: a deliverable's as the mandate states it, with
+    """The call as its Observable resolves: a deliverable's as the protocol states it, with
     what the call set aside; the call's own otherwise, each field it states where it left
     the parameter unset. On what the stage's latest collected run wrote, when it names one."""
-    mandate = read_mandate(ctx.workspace)
+    spec = read_protocol(ctx.workspace)
     if params.deliverable:
-        found = next((d for d in (mandate.deliverables if mandate else [])
-                      if d.name == params.deliverable), None)
+        found = (spec.observables if spec else {}).get(params.deliverable)
         if found is None:
-            names = ", ".join(d.name for d in mandate.deliverables) if mandate else ""
+            names = ", ".join(spec.observables) if spec else ""
             return _refused(params, "MEASURE_DELIVERABLE_UNKNOWN",
-                            f"the mandate names no deliverable {params.deliverable!r}"
+                            f"the protocol names no deliverable {params.deliverable!r}"
                             + (f"; it names: {names}" if names else ""),
-                            "set deliverable to one the mandate names")
+                            "set deliverable to one the protocol names")
         if not found.property:
             return _refused(params, "MEASURE_DELIVERABLE_IS_A_CALL",
-                            f"{found.name} is stated as a call of its own: make it")
-        try:
-            observable = found.observable(mandate)
-        except ValueError as exc:
-            return _refused(params, "MEASURE_DELIVERABLE_UNRESOLVED", f"{found.name}: {exc}")
+                            f"{params.deliverable} is stated as a call of its own: make it")
+        observable = found
     else:
         twice = [(field, own) for field, owns in _STATED_TWICE.items()
                  for own in owns if getattr(params, field) and own in params.model_fields_set]
@@ -195,7 +191,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
                             + "; ".join(f"{field} and {own}" for field, own in twice),
                             "unset " + ", ".join(own for _, own in twice))
         try:
-            state = (StateRef.parse(params.reference_state, mandate, params.stage)
+            state = (StateRef.parse(params.reference_state, spec, params.stage)
                      if params.reference_state else None)
         except ValueError as exc:
             return _refused(params, "MEASURE_REFERENCE_STATE_UNKNOWN", str(exc),
@@ -208,11 +204,12 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
             statistics=list(params.statistics), window=params.window)
     stated = side_names(observable) or (observable.reference_state is not None
                                         and observable.reference_state.kind == "structure")
-    manifest = _manifest(ctx, mandate, params) if stated else None
-    sides = sides_of(ctx, mandate, manifest, observable)
+    manifest = _manifest(ctx, spec, params) if stated else None
+    sides = sides_of(ctx, spec, manifest, observable)
     ws = ctx.workspace
-    resolved = (resolve_deliverable(mandate, found, sides, manifest, ws=ws) if params.deliverable
-                else resolve(observable, mandate, manifest, sides, ws=ws))
+    resolved = (resolve_deliverable(spec, params.deliverable, found, sides, manifest, ws=ws)
+                if params.deliverable
+                else resolve(observable, spec, manifest, sides, ws=ws))
     if resolved.problems:
         return _refused(params, "MEASURE_OBSERVABLE_UNRESOLVED", "; ".join(resolved.problems))
     what = params.deliverable or params.property
@@ -224,14 +221,16 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
         # the atoms and the reference are the approved Observable's alone
         approved = {**{k: fields[k].default for k in _GOVERNED}, **stated}
         said = [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
-                        message=f"{key} {getattr(params, key)!r} set aside: {found.name} is "
-                        f"measured with {key} {value!r}, as the mandate states")
+                        message=f"{key} {getattr(params, key)!r} set aside: "
+                        f"{params.deliverable} is measured with {key} {value!r}, as the "
+                        "protocol states")
                 for key, value in approved.items()
                 if key in params.model_fields_set and getattr(params, key) != value]
         out = params.model_copy(update=approved)
         said += [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
-                         message=f"{field} {getattr(params, field)!r} set aside: {found.name} "
-                         "is measured on the subsystems the mandate states")
+                         message=f"{field} {getattr(params, field)!r} set aside: "
+                         f"{params.deliverable} is measured on the subsystems the protocol "
+                         "states")
                  for field in (*_STATED_TWICE, "reference_subsystem", "align_to", "atoms")
                  if getattr(params, field)]
     else:
@@ -270,13 +269,13 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     return out
 
 
-def _manifest(ctx: ToolContext, mandate, params: MeasureParams):
-    """The manifest an Observable's subsystems are read in: the mandate's; with no mandate,
+def _manifest(ctx: ToolContext, spec, params: MeasureParams):
+    """The manifest an Observable's subsystems are read in: the protocol's; with no protocol,
     the one the system files the call names publish."""
     from myrmidon.engines.facts import system_manifest
 
-    if mandate is not None:
-        return mandate_manifest(ctx, mandate)
+    if spec is not None:
+        return protocol_manifest(ctx, spec)
     files = {kind: resolve_in_ws(ctx, path) for kind, path in
              (("topology", params.topology), ("structure", params.structure)) if path}
     return system_manifest(ctx, files)
@@ -298,7 +297,7 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, li
         held = None
     if held is not None and "layout" in held:
         if held.get("layout") != "verified" or held.get("manifest") != manifest.digest:
-            return (f"{run_input} was not compiled on the system the mandate's selections "
+            return (f"{run_input} was not compiled on the system the protocol's selections "
                     "were resolved in: its atoms are not known to be theirs"), []
         return "", []
     from myrmidon.engines.structure.prepare import atom_count
@@ -330,7 +329,7 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
             id="DELIVERABLE_STAGE_MISMATCH",
             message=f"{what} is measured over stage {over}, and {params.trajectory} was written "
             "by " + (f"the run of stage {', '.join(sorted(stages))}" if stages
-                     else "no run of a stage the mandate names"))]
+                     else "no run of a stage the protocol names"))]
         return out
     try:
         run = StageRun.of(ctx.workspace, over)
@@ -418,15 +417,15 @@ def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what
             return _refused(params, "MEASURE_RUN_FILE_MISSING",
                             f"{what} is measured over stage {over}: {exc}")
         out._read = [forces]
-        mandate = read_mandate(ctx.workspace)
+        spec = read_protocol(ctx.workspace)
         ran_on = run.file("topology")
         update["forces"] = forces.path
         update["topology"] = (params.topology or (ran_on.path if ran_on else None)
-                              or system_file(ctx, mandate, "topology", over))
-        update["structure"] = params.structure or system_file(ctx, mandate, "structure", over)
+                              or system_file(ctx, spec, "topology", over))
+        update["structure"] = params.structure or system_file(ctx, spec, "structure", over)
         update["fmdata"] = params.fmdata or latest_dataset(ctx.workspace)
         update["qm_selection"] = (params.qm_selection
-                                  or system_file(ctx, mandate, "qm_selection", over))
+                                  or system_file(ctx, spec, "qm_selection", over))
     if out._refusal:
         return out
     held = out.model_copy(update=update)
@@ -460,8 +459,8 @@ def analysis_topology(ctx: ToolContext, run: StageRun) -> AnalysisTopology:
     run_input = run.file("run_input")
     if run_input is None:
         return AnalysisTopology()
-    mandate = read_mandate(ctx.workspace)
-    stage = next((s for s in (mandate.method.stages if mandate else []) if s.name == run.stage),
+    spec = read_protocol(ctx.workspace)
+    stage = next((s for s in (spec.stages if spec else []) if s.name == run.stage),
                  None)
     engine = running_adapter(stage) if stage is not None else None
     if engine is None or engine.analysis_topology is None:

@@ -331,10 +331,10 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
     if mandate is None or not mandate.deliverables:
         lines.append('No deliverables specified in a readable mandate.')
     else:
-        for deliverable in mandate.deliverables:
-            measured = any(m.deliverable == deliverable.name and m.status == 'measured'
+        for name in mandate.spec().observables:
+            measured = any(m.deliverable == name and m.status == 'measured'
                            for m in view.measurements)
-            lines.append(f"- {deliverable.name}: {'measured' if measured else 'missing'}")
+            lines.append(f"- {name}: {'measured' if measured else 'missing'}")
     if details['measurements']:
         lines += evidence(details['measurements'])
     lines += ['', '## Recent failed calls', '']

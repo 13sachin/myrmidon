@@ -260,7 +260,7 @@ def test_a_coupled_stage_derives_its_index_without_an_index_tool_call(ws_ctx):
     ws = ws_ctx.workspace
     index = ws.stage("input") / "system.ndx"
     index.write_text("[ System ]\n1 2 3\n[ Custom ]\n2 3\n")
-    from myrmidon.core.mandate import SystemFile
+    from myrmidon.core.simulation import SystemFile
 
     held.system.files = [f for f in held.system.files if f.kind != "index"]
     held.system.files.append(SystemFile(path=ws.relpath(index), kind="index"))

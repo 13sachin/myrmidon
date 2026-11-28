@@ -510,13 +510,13 @@ def latest_outputs(ws, tool: str, stage: str | None = None) -> dict[str, str]:
     return {a.role: a.path for a in (own or found)[-1].outputs} if found else {}
 
 
-def system_file(ws, mandate, kind: str, stage: str | None = None) -> str | None:
-    """The study's file of a system kind, for a stage if named: the mandate's, unless a tool
+def system_file(ws, spec, kind: str, stage: str | None = None) -> str | None:
+    """The study's file of a system kind, for a stage if named: the protocol's, unless a tool
     an engine declared to reselect it (``contracts.RESELECTS``) wrote that one, when the
     latest such call for the stage replaces it."""
     from myrmidon.core.contracts import RESELECTS
 
-    named = next((f.path for f in mandate.system.files
+    named = next((f.path for f in spec.system.files
                   if f.kind == kind), None)
     for tool in sorted(RESELECTS):
         selected = latest_outputs(ws, tool, stage).get(kind)
@@ -530,14 +530,14 @@ def system_file(ws, mandate, kind: str, stage: str | None = None) -> str | None:
     return named
 
 
-def stage_parameters(ws, mandate, stage) -> tuple[str | None, str]:
+def stage_parameters(ws, spec, stage) -> tuple[str | None, str]:
     """(the topology a stage runs on, why when there is none yet): the one its
     ``parameters_from`` names, the topology an earlier parameter fit's collected run wrote or
     a topology among the system's files; unset, the system's."""
     named = stage.parameters_from
     if not named:
-        return system_file(ws, mandate, "topology", stage.name), ""
-    fit = mandate.method.stage(named)
+        return system_file(ws, spec, "topology", stage.name), ""
+    fit = spec.stage(named)
     if fit is None:
         return named, ""
     run = stage_run(ws, fit.name)
@@ -750,7 +750,7 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
     stage a file was written for, or ``*`` for all of them)."""
     from myrmidon.core import contracts
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.mandate import canonical_template
+    from myrmidon.core.simulation import canonical_template
 
     # a key the call or its booking cannot hold is no reading of it (mandate_write says so)
     if key in params and target in (tool, "*"):

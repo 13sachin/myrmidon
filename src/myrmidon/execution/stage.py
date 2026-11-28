@@ -1,4 +1,4 @@
-"""A mandate's stage compiled into what an engine reads, and priced.
+"""A protocol's stage compiled into what an engine reads, and priced.
 
 A stage says what physically happens (``energy_minimization``; NPT dynamics at 300 K and 1 bar for
 100 ps with the protein and the ligand restrained). A **stage template**
@@ -39,9 +39,9 @@ from pydantic import BaseModel, Field
 
 from myrmidon.analysis.observables import OBSERVABLES
 from myrmidon.analysis.resolve import reads_over, resolve_deliverable
-from myrmidon.core.mandate import (
-    Mandate,
+from myrmidon.core.simulation import (
     Ramp,
+    SimulationSpec,
     Stage,
     field_value,
     lock_path,
@@ -134,17 +134,17 @@ class Compiled(Resolution):
     sampling: str = Field(default="", exclude=True)
 
 
-def measured_reads(mandate: Mandate, stage_name: str | None) -> set[str]:
-    """What of a run of the stage the deliverables measured over it read: its trajectory,
+def measured_reads(spec: SimulationSpec, stage_name: str | None) -> set[str]:
+    """What of a run of the stage the observables measured over it read: its trajectory,
     its energy file, its log."""
-    stage = mandate.method.stage(stage_name) if stage_name else None
+    stage = spec.stage(stage_name) if stage_name else None
     if stage is None:
         return set()
-    return {reads_over(d.property, stage) for d in mandate.deliverables
+    return {reads_over(d.property, stage) for d in spec.observables.values()
             if d.over == stage.name and d.property in OBSERVABLES}
 
 
-def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int | None,
+def unstated_sampling(spec: SimulationSpec, view: dict, methods: Methods, steps: int | None,
                       templates: TemplateStore) -> tuple[int, str] | None:
     """(the steps between two frames, its origin) of a stage that states no sampling_ps,
     where a default other than its templates' own sets them: a coupled stage's, the
@@ -163,7 +163,7 @@ def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int
     count = next((found for role in (("mm",) if regime == "mm" else ("coupling", "mm"))
                   if (found := methods.values.get(role, {}).get(DEFAULT_FRAMES))), None)
     if count is None or int(count[0]) <= 0 \
-            or not measured_reads(mandate, view.get("name")) & set(SAMPLED):
+            or not measured_reads(spec, view.get("name")) & set(SAMPLED):
         return otherwise
     stage_templates = [t for t in templates_for(view, templates) if not t.auxiliary]
     multiple = math.lcm(*(next((x.sampling_multiple for x in extends_chain(t, templates)
@@ -181,17 +181,18 @@ def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int
     return stride, f"default:{count[1].removeprefix('method:')}.{DEFAULT_FRAMES}"
 
 
-def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Template, *,
+def compile_stage(spec: SimulationSpec, stage: Stage | dict | str, template: Template, *,
                   templates: TemplateStore, methods: Methods,
                   facts: dict[str, SystemFact] | None = None,
-                  overrides: dict[str, Any] | None = None) -> Compiled:
+                  overrides: dict[str, Any] | None = None, rules: list = ()) -> Compiled:
     """One stage told one engine: every key the template states, from the stage, the
-    method, the system's facts and the template itself, each with its origin; a key the
-    template requires and nothing supplies is in ``missing`` with how to supply it."""
+    method, the system's facts and the template itself, each with its origin, and the step
+    the researcher's ``rules`` settle; a key the template requires and nothing supplies is
+    in ``missing`` with how to supply it."""
     if isinstance(stage, str):
-        found = mandate.method.stage(stage)
+        found = spec.stage(stage)
         if found is None:
-            raise KeyError(f"no stage {stage!r} in the mandate's method")
+            raise KeyError(f"no stage {stage!r} in the protocol")
         stage = found
     view = stage.model_dump(mode="json") if isinstance(stage, Stage) else dict(stage)
     params, sources = flattened(template, templates)
@@ -203,11 +204,11 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
         method_offsets[method.ref], by_ref[method.ref] = len(sources), method
         sources.extend(method.sources)
     facts = facts or {}
-    step, settled = effective_step_ps(mandate, view, template, methods, templates)
-    quantities = derived(view, mandate, step, facts)
+    step, settled = effective_step_ps(list(rules), view, template, methods, templates)
+    quantities = derived(view, spec, step, facts)
     origin_of: dict[str, str] = {}
     if quantities["sampling_steps"] is None and (by_default := unstated_sampling(
-            mandate, view, methods, quantities["steps"], templates)):
+            spec, view, methods, quantities["steps"], templates)):
         quantities["sampling_steps"], origin_of["sampling_steps"] = by_default
     res = Compiled(inputset=template.id, version=template.version, renders=template.renders,
                    method=", ".join(m.ref for m in methods.layered()) or None,
@@ -218,10 +219,10 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
     except Exception:  # noqa: BLE001
         catalog = None
     # a target a lock names alone is the stage's own restraint of it, as the lock holds it
-    named = mandate.method.stage(view.get("name"))
+    named = spec.stage(view.get("name"))
     own = {r.target: r for r in (named.restraints if named is not None else [])}
     restrained = restraint_key([own.get(r, r) if isinstance(r, str) else r
-                                for r in view.get("restraints") or []], mandate.schema_version)
+                                for r in view.get("restraints") or []], spec.default_restrained)
     name = view.get("name", "*")
 
     def place(key: str, value: Any, origin: str, basis: ValueBasis | None = None) -> None:
@@ -381,7 +382,7 @@ def _options(stage: dict, field: str, constraint) -> tuple[str, list[dict]]:
     return "one", [at(constraint)]
 
 
-def _alternatives(form: Form, option: dict, value, mandate: Mandate,
+def _alternatives(form: Form, option: dict, value, spec: SimulationSpec,
                   step_ps: float | None, facts: dict[str, SystemFact] | None = None) -> list:
     """The values a file may hold for a key of this option: a word the template chooses
     among for a physical state (a barostat for NPT, whichever the restraints call for) is
@@ -395,7 +396,7 @@ def _alternatives(form: Form, option: dict, value, mandate: Mandate,
     words = []
     for restraints in ([], ["any"]):
         kinds = {k: v for k, v in (facts or {}).items() if k == COMPONENT_KINDS}
-        quantities = derived({**option, "restraints": restraints}, mandate, step_ps, kinds)
+        quantities = derived({**option, "restraints": restraints}, spec, step_ps, kinds)
         word = form.map.get(str(_stage_value(option, quantities, form.by_stage)))
         if word is not None and word not in words:
             words.append(word)
@@ -436,21 +437,21 @@ def _bound(template: Template, templates: TemplateStore, field: str) -> dict[str
     return {k: f for k, f in params.items() if binds(f, field)}
 
 
-def expected_keys(mandate: Mandate, stage_name: str | None, engine: str, *,
+def expected_keys(spec: SimulationSpec, rules: list, stage_name: str | None, engine: str, *,
                   templates: TemplateStore, methods: Methods,
                   facts: dict[str, SystemFact] | None = None
                   ) -> tuple[dict[str, tuple[Any, str]], list[str]]:
     """What a parameter file of ``engine`` written for ``stage_name`` must hold for the
-    researcher's locks: key -> (constraint, their words, whether leaving it unset breaks
-    the lock), each constraint in the form a decision has (equal, one of, ``{min, max}``),
+    researcher's locks (``rules``): key -> (constraint, their words, whether leaving it unset breaks
+    the lock), each constraint in the form a lock has (equal, one of, ``{min, max}``),
     and what cannot be compiled. A key only
     a render supplies (a ramp's start, read from the run before) is the render's. A stage
-    the method does not name is held to every stage's locks, as any template of the engine
+    the protocol does not name is held to every stage's locks, as any template of the engine
     would compile them."""
-    stage = mandate.method.stage(stage_name)
+    stage = spec.stage(stage_name)
     out: dict[str, tuple[Any, str]] = {}
     unresolved: list[str] = []
-    for field, constraint, said in locks_on(mandate, stage_name):
+    for field, constraint, said in locks_on(spec, rules, stage_name):
         if stage is not None:
             view = stage.model_dump(mode="json")
             if field_value(view, field) is None:
@@ -468,9 +469,9 @@ def expected_keys(mandate: Mandate, stage_name: str | None, engine: str, *,
             how, options = _options(view, field, constraint)
             bound = _bound(template, templates, field)
             for option in options:
-                res = compile_stage(mandate, option, template, templates=templates,
-                                    methods=methods, facts=facts)
-                step, _ = effective_step_ps(mandate, option, template, methods, templates)
+                res = compile_stage(spec, option, template, templates=templates,
+                                    methods=methods, facts=facts, rules=rules)
+                step, _ = effective_step_ps(rules, option, template, methods, templates)
                 for key, form in bound.items():
                     if key in res.unbuildable:
                         unresolved.append(f"{key} for \"{said}\": {res.unbuildable[key]}")
@@ -479,7 +480,7 @@ def expected_keys(mandate: Mandate, stage_name: str | None, engine: str, *,
                             unresolved.append(f"{key} for \"{said}\": {res.missing[key]}")
                     elif key in res.values:
                         per_key.setdefault(key, (form, []))[1].extend(
-                            _alternatives(form, option, res.values[key], mandate, step,
+                            _alternatives(form, option, res.values[key], spec, step,
                                           facts))
                     elif form.from_method:
                         unresolved.append(f"{key} for \"{said}\": no method here states "
@@ -500,22 +501,22 @@ def expected_keys(mandate: Mandate, stage_name: str | None, engine: str, *,
     return out, list(dict.fromkeys(unresolved))
 
 
-def lock_problems(mandate: Mandate, templates: TemplateStore) -> list[str]:
+def lock_problems(spec: SimulationSpec, rules: list, templates: TemplateStore) -> list[str]:
     """Each lock nothing compiled for its stages reads: it would hold nothing the
     researcher approved."""
-    return [why for *_, why in unread_locks(mandate, templates)]
+    return [why for *_, why in unread_locks(spec, rules, templates)]
 
 
-def unread_locks(mandate: Mandate, templates: TemplateStore
+def unread_locks(spec: SimulationSpec, rules: list, templates: TemplateStore
                  ) -> list[tuple[int, str, str | None, str]]:
-    """(the decision's index, the lock's path, the mapping item or None for the whole lock,
-    why) for each lock, or item of a locked mapping, nothing compiled for its stages
-    reads."""
+    """(the rule's index among ``rules``, the lock's path, the mapping item or None for the
+    whole lock, why) for each lock, or item of a locked mapping, nothing compiled for its
+    stages reads."""
     out = []
-    for at, decision in enumerate(mandate.decisions.yours):
+    for at, decision in enumerate(rules):
         for path, constraint in decision.locks.items():
             on, field = lock_path(path)
-            stages = [s for s in mandate.method.stages if (on == "*" or s.name == on)
+            stages = [s for s in spec.stages if (on == "*" or s.name == on)
                       and field_value(s, field) is not None]
             # a mapping is locked item by item: each item must bind on its own
             items = ([f"{field}.{k}" for k in constraint] if isinstance(constraint, dict)
@@ -533,7 +534,7 @@ def unread_locks(mandate: Mandate, templates: TemplateStore
     return out
 
 
-# --- the mandate as a whole -------------------------------------------------------------
+# --- the protocol as a whole ------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -546,7 +547,7 @@ class Frames:
 
 
 class Sampled(BaseModel):
-    """What a stage writes for a deliverable: the frames of the file it reads (its
+    """What a stage writes for an observable: the frames of the file it reads (its
     trajectory, its energy file), an energy file's terms, and where the interval between two
     frames came from (``stage:``, ``default:``, ``template:``, ``user``)."""
 
@@ -569,8 +570,8 @@ class Sampled(BaseModel):
                 + (f" ({whose}: the stage states no sampling_ps)" if self.by_default else ""))
 
 
-class MandateCompiled(BaseModel):
-    """The mandate's stages as the engines are told them, and priced."""
+class ProtocolCompiled(BaseModel):
+    """The protocol's stages as the engines are told them, and priced."""
 
     requirements: list[Finding] = Field(default_factory=list)
     problems: list[str] = Field(default_factory=list)  # what keeps a stage from binding
@@ -579,12 +580,12 @@ class MandateCompiled(BaseModel):
     priced: dict[str, str] = Field(default_factory=dict)  # stage -> its price and basis
     prices: dict[str, Price] = Field(default_factory=dict)  # stage -> its price
     unpriced: list[str] = Field(default_factory=list)
-    measured: dict[str, str] = Field(default_factory=dict)  # deliverable -> its call
-    sampled: dict[str, Sampled] = Field(default_factory=dict)  # deliverable -> its frames
+    measured: dict[str, str] = Field(default_factory=dict)  # observable -> its call
+    sampled: dict[str, Sampled] = Field(default_factory=dict)  # observable -> its frames
     estimate_core_h: float = 0.0
 
     def sampled_words(self) -> dict[str, str]:
-        """Each deliverable's frames as the approval line states them."""
+        """Each observable's frames as the approval line states them."""
         return {name: s.words() for name, s in self.sampled.items()}
 
 
@@ -592,35 +593,49 @@ class MandateCompiled(BaseModel):
 STARTING_STATE = frozenset({"continuation", "gen-vel"})
 
 
-def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Methods,
-                    facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
-                    compute, invariants: list = (), sides: dict | None = None,
-                    manifest=None, ws=None,
-                    qm: QMStepPricer | None = None) -> MandateCompiled:
+def solvent_findings(spec: SimulationSpec, manifest) -> list[Finding]:
+    """A system with replacement solvent starts with a classical stage."""
+    from myrmidon.core.validation import Precondition
+
+    replacement = manifest.solvent_replacement if manifest else None
+    stages = spec.stages
+    if replacement and not replacement.equilibrated and stages and stages[0].regime != "mm":
+        return [Precondition(
+            id="SYSTEM_SOLVENT_NOT_EQUILIBRATED",
+            message="the replacement solvent has not been equilibrated",
+            suggestion="start this system with classical equilibration before coupled stages")]
+    return []
+
+
+def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods: Methods,
+                     facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
+                     compute, invariants: list = (), sides: dict | None = None,
+                     manifest=None, ws=None, qm: QMStepPricer | None = None,
+                     rules: list = ()) -> ProtocolCompiled:
     """Every stage compiled by each template that tells an engine it: the keys its
     physical terms set, what only a render supplies, what the stage as stated cannot be
-    told at all; and its price on this machine. ``invariants`` relate values of its stages
+    told at all; and its price on this machine, each at the step the researcher's ``rules``
+    settle. ``invariants`` relate values of its stages
     (``$<stage>.<key>``, a protocol's): one its compiled values break is a problem, one on a
-    value only a render supplies is checked then. A deliverable's sides are the atoms each
+    value only a render supplies is checked then. An observable's sides are the atoms each
     reference resolved to (``sides``) in ``manifest``; a structure it is measured from is
     held to that manifest in the study ``ws``."""
     from myrmidon.core.invariants import evaluate_invariants
-    from myrmidon.core.mandate import solvent_findings
     from myrmidon.engines.facts import system_requirements
 
-    out = MandateCompiled(notes=list(methods.missing),
-                          problems=lock_problems(mandate, templates))
-    generated_regimes = {s.regime for s in mandate.method.stages
+    out = ProtocolCompiled(notes=list(methods.missing),
+                           problems=lock_problems(spec, rules, templates))
+    generated_regimes = {s.regime for s in spec.stages
                          if not (s.seed and s.seed.compiled)}
     out.requirements = [f for regime in sorted(generated_regimes)
                         for f in system_requirements(regime, facts)]
-    out.requirements += solvent_findings(mandate, manifest)
+    out.requirements += solvent_findings(spec, manifest)
     # the system's structure is where the first stage starts; a later one starts from what
     # the stage before it leaves, which its render reads
     later_facts = {k: v for k, v in facts.items() if k not in STARTING_STATE}
     compiled_values: dict[str, dict] = {}
     framed: dict[str, Compiled] = {}  # stage -> the compile that states its frames
-    for at, stage in enumerate(mandate.method.stages):
+    for at, stage in enumerate(spec.stages):
         view = stage.model_dump(mode="json")
         lines = out.lines.setdefault(stage.name, [])
         if stage.seed and stage.seed.compiled:
@@ -642,8 +657,9 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                 lines.append("no engine template tells this stage: its own tool runs it")
             continue
         for template in found:
-            res = compile_stage(mandate, stage, template, templates=templates,
-                                methods=methods, facts=facts if at == 0 else later_facts)
+            res = compile_stage(spec, stage, template, templates=templates,
+                                methods=methods, facts=facts if at == 0 else later_facts,
+                                rules=rules)
             if res.frames is not None and not template.auxiliary:
                 framed.setdefault(stage.name, res)
             compiled_values.setdefault(stage.name, {}).update(res.values)
@@ -654,9 +670,8 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
                      if k in forms and forms[k].depends()]
             lines.append(f"{template.id}: " + (", ".join(shown) or "nothing of the stage's")
                          + (f"; set at render: {', '.join(later)}" if later else ""))
-        price = price_stage(mandate, stage, templates=templates, methods=methods, atoms=atoms,
-                            paces=paces, compute=compute,
-                            qm=qm)
+        price = price_stage(spec, stage, templates=templates, methods=methods, atoms=atoms,
+                            paces=paces, compute=compute, qm=qm, rules=rules)
         out.prices[stage.name] = price
         out.priced[stage.name] = (f"{price.core_h:g} core-h ({price.walltime_min} min): "
                                   if price.core_h is not None else "") + price.basis
@@ -666,20 +681,20 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     out.problems += [f"{r.id}: {r.message} ({r.detail})"
                      for r in evaluate_invariants(list(invariants), compiled_values)
                      if r.status == "violated"]
-    stages = {s.name for s in mandate.method.stages}
-    for d in mandate.deliverables:
+    stages = {s.name for s in spec.stages}
+    for name, d in spec.observables.items():
         if d.over and stages and d.over not in stages:
-            out.problems.append(f"deliverable {d.name} is measured over {d.over!r}, no stage "
-                                f"of the method ({', '.join(sorted(stages))})")
+            out.problems.append(f"deliverable {name} is measured over {d.over!r}, no stage "
+                                f"of the protocol ({', '.join(sorted(stages))})")
         if d.property:
-            measured = resolve_deliverable(mandate, d, sides or {}, manifest, ws=ws,
+            measured = resolve_deliverable(spec, name, d, sides or {}, manifest, ws=ws,
                                            ran=False)
             out.problems += measured.problems
             out.notes += measured.notes
-            out.measured[d.name] = measured.line()
+            out.measured[name] = measured.line()
             if measured.reads in SAMPLED and not measured.problems and d.over in framed:
                 at = framed[d.over]
-                out.sampled[d.name] = Sampled(
+                out.sampled[name] = Sampled(
                     reads=measured.reads, frames=at.frames, origin=at.sampling,
                     terms=[measured.reader.term] if measured.reader else [])
     out.problems = list(dict.fromkeys(out.problems))

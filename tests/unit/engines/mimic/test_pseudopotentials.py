@@ -71,11 +71,11 @@ def test_a_functional_is_compared_by_the_code_cpmd_computes_for_it(functional, c
 
 
 def test_a_researchers_decision_accepts_the_mismatch_it_names_by_functional_and_bytes():
-    from myrmidon.core.mandate import Mandate
+    from myrmidon.core.mandate import Decision
     from myrmidon.engines.mimic.pseudopotentials import xc_accepted
 
-    mandate = Mandate.model_validate({"question": "q", "decisions": {"yours": [
-        {"said": "PBE over the BLYP carbon, as in the comparison", "target": "QM_PP_XC_MISMATCH",
-         "keys": {"functional": "GGA_XC_PBE", "C_MT_BLYP": "a" * 64}},
-        {"said": "a lock", "target": "*", "keys": {"functional": "x"}}]}})
-    assert xc_accepted(mandate) == {("GGA_XC_PBE", "C_MT_BLYP", "a" * 64)}
+    rules = [Decision(said="PBE over the BLYP carbon, as in the comparison",
+                      target="QM_PP_XC_MISMATCH",
+                      keys={"functional": "GGA_XC_PBE", "C_MT_BLYP": "a" * 64}),
+             Decision(said="a lock", target="*", keys={"functional": "x"})]
+    assert xc_accepted(rules) == {("GGA_XC_PBE", "C_MT_BLYP", "a" * 64)}

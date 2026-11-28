@@ -35,17 +35,17 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from myrmidon.core.invariants import Invariant, InvariantResult, evaluate_invariants
-from myrmidon.core.mandate import (
+from myrmidon.core.manifest import Manifest, ResolvedSelection
+from myrmidon.core.simulation import (
     QM,
-    Deliverable,
     Hamiltonian,
-    Mandate,
-    Method,
+    SimulationSpec,
     Stage,
     canonical_kind,
     canonical_template,
+    legacy_observable,
+    stage_graph_problems,
 )
-from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
@@ -376,14 +376,14 @@ class Methods(BaseModel):
         return None
 
 
-def methods_for(mandate: Mandate, store: MethodStore, forcefield: str | None = None
+def methods_for(spec: SimulationSpec, store: MethodStore, forcefield: str | None = None
                 ) -> Methods:
-    """The mandate's Hamiltonian as methods: ``mm`` by its id, else by the force field the
-    topology includes; ``qm`` and ``coupling`` by id, with the values the mandate states
+    """The protocol's Hamiltonian as methods: ``mm`` by its id, else by the force field the
+    topology includes; ``qm`` and ``coupling`` by id, with the values the protocol states
     over the method's own."""
-    ham = mandate.system.hamiltonian
+    ham = spec.hamiltonian
     out = Methods()
-    if mandate.method.stages and all(s.seed and s.seed.compiled for s in mandate.method.stages):
+    if spec.stages and all(s.seed and s.seed.compiled for s in spec.stages):
         return out
     known = {m.id: m for m in store.all()}
 
@@ -484,20 +484,20 @@ def timestep_key(template: Template, templates: TemplateStore) -> tuple[str, str
     return None
 
 
-def effective_step_ps(mandate: Mandate, stage: Stage | dict, template: Template,
+def effective_step_ps(rules: list, stage: Stage | dict, template: Template,
                       methods: Methods, templates: TemplateStore
                       ) -> tuple[float | None, str | None]:
     """The integration step of a stage in ps, and where it comes from, in one order: a
-    settled choice on the key the stage's template writes the step under (a decision of the
-    researcher's, else a proposal, holding that key on every parameter file, on the stage
-    or on the template; read in the unit the template writes), else the method's step
+    settled choice on the key the stage's template writes the step under (one of ``rules``,
+    the researcher's, holding that key on every parameter file, on the stage or on the
+    template; read in the unit the template writes), else the method's step
     (origin None). What a run's length in steps and its sampling interval are derived
     from, so a settled step sets them too."""
     view = stage.model_dump(mode="json") if isinstance(stage, Stage) else dict(stage)
     found = timestep_key(template, templates)
     if found is not None:
         _, unit = found
-        for said, value in settled_steps(mandate, view.get("name"), template, templates):
+        for said, value in settled_steps(rules, view.get("name"), template, templates):
             step = one_step(value)
             if step is not None:
                 return step * PS_PER[unit], f"mandate:{said}"
@@ -512,12 +512,12 @@ def one_step(value: Any) -> float | None:
     return float(numbers[0]) if numbers and len(numbers) == 1 and numbers[0] > 0 else None
 
 
-def settled_steps(mandate: Mandate, stage: str | None, template: Template,
+def settled_steps(rules: list, stage: str | None, template: Template,
                   templates: TemplateStore) -> list[tuple[str, Any]]:
     """(whose words, the value as written) of every settled choice on the step of a stage
-    told with ``template``: a decision of the researcher's, then a proposal, holding the
-    template's step key, in any spelling its engine reads, on every parameter file, on the
-    stage or on the template."""
+    told with ``template``: each of ``rules`` (their words in ``said``, the engine keys they
+    hold in ``keys`` on ``target``) holding the template's step key, in any spelling its
+    engine reads, on every parameter file, on the stage or on the template."""
     found = timestep_key(template, templates)
     if found is None:
         return []
@@ -526,20 +526,18 @@ def settled_steps(mandate: Mandate, stage: str | None, template: Template,
     except Exception:  # noqa: BLE001 - an engine with no catalog reads a key as spelled
         catalog = None
     key = _identity(catalog, found[0])
-    return [(said, value)
-            for said, held in [*((d.said, d) for d in mandate.decisions.yours),
-                               *((p.what, p) for p in mandate.decisions.proposed)]
+    return [(held.said, value) for held in rules
             if canonical_template(held.target.split("@")[0]) in ("*", stage, template.id)
             for given, value in held.keys.items() if _identity(catalog, given) == key]
 
 
-def step_problems(mandate: Mandate, templates: TemplateStore) -> list[str]:
-    """Why a settled step cannot be applied as written, for each stage it is settled on: it
-    is not one positive number, or two choices settle it differently."""
+def step_problems(spec: SimulationSpec, rules: list, templates: TemplateStore) -> list[str]:
+    """Why a step ``rules`` settle cannot be applied as written, for each stage it is settled
+    on: it is not one positive number, or two choices settle it differently."""
     out = []
-    for stage in mandate.method.stages:
+    for stage in spec.stages:
         for template in templates_for(stage.model_dump(mode="json"), templates):
-            held = settled_steps(mandate, stage.name, template, templates)
+            held = settled_steps(rules, stage.name, template, templates)
             unread = [f"\"{said}\" ({value!r})" for said, value in held
                       if one_step(value) is None]
             if unread:
@@ -557,7 +555,7 @@ def spin_multiplicity(stated: int | None) -> int:
     return stated if stated is not None else 1
 
 
-def derived(stage: dict, mandate: Mandate, step_ps: float | None,
+def derived(stage: dict, spec: SimulationSpec, step_ps: float | None,
             facts: dict[str, SystemFact] | None = None) -> dict[str, Any]:
     """The quantities a template reads that the stage implies rather than states; the
     system's facts say whether the structure it starts from carries velocities."""
@@ -565,9 +563,9 @@ def derived(stage: dict, mandate: Mandate, step_ps: float | None,
     ramp = temp if isinstance(temp, dict) else None
     out: dict[str, Any] = {"kind": stage.get("kind")}
     # no run to continue: the first stage, or a run before it that left no wavefunction
-    source = mandate.method.starts_from(stage["name"]) if stage.get("name") else None
+    source = spec.starts_from(stage["name"]) if stage.get("name") else None
     out["fresh_start"] = bool(facts and FRESH_START in facts) or (
-        source is None and bool(mandate.method.stages))
+        source is None and bool(spec.stages))
     steps = stage.get("steps")
     if steps is None and stage.get("duration_ps") and step_ps:
         steps = round(stage["duration_ps"] / step_ps)
@@ -588,7 +586,7 @@ def derived(stage: dict, mandate: Mandate, step_ps: float | None,
                        else "NPT_restrained" if stage.get("restraints")
                        else "NPT_free" if continues else "NPT_from_rest")
     kinds = (facts[COMPONENT_KINDS].value.split() if facts and COMPONENT_KINDS in facts
-             else [s.kind for s in mandate.system.subsystems.values()])
+             else [s.kind for s in spec.system.subsystems.values()])
     membrane = "membrane" in kinds
     out["geometry"] = "membrane" if membrane else "bulk"
     out["pressure_axes"] = 2 if membrane else 1  # in the plane, along the normal
@@ -656,7 +654,9 @@ class Protocol(BaseModel):
     hamiltonian: Hamiltonian | None = None
     stages: list[Stage] = Field(min_length=1)
     stage_basis: dict[str, ValueBasis] = Field(default_factory=dict)
-    deliverables: list[Deliverable] = Field(default_factory=list)
+    #: each in a deliverable's words: its name, the observable's fields, and the
+    #: ``reference_frame`` it is measured from (core/simulation.py::legacy_observable)
+    deliverables: list[dict[str, Any]] = Field(default_factory=list)
     # rules across its stages, each value as ``$<stage>.<key>`` of what the stage renders
     invariants: list[Invariant] = Field(default_factory=list)
     sources: list[Source] = Field(min_length=1)  # without a source it is somebody's habit
@@ -680,22 +680,27 @@ class Protocol(BaseModel):
 
     @model_validator(mode="after")
     def _holds_together(self) -> Protocol:
-        """Its stages as a mandate's method would hold them (each named once, each starting
-        from an earlier one), its deliverables over its stages, its rules on them."""
-        try:
-            Method(stages=self.stages)
-        except ValueError as exc:
-            raise ValueError(f"{self.id}: {exc}") from exc
+        """Its stages as a protocol holds them (each named once, each starting from an
+        earlier one), its deliverables over its stages, its rules on them."""
+        said = stage_graph_problems(self.stages)
+        if said:
+            raise ValueError(f"{self.id}: {said[0]}")
         names = {s.name for s in self.stages}
         for name, basis in self.stage_basis.items():
             if name not in names:
                 raise ValueError(f"{self.id}: basis names absent stage {name!r}")
             if basis.source is not None and basis.source >= len(self.sources):
                 raise ValueError(f"{self.id}: stage {name} points at an absent source")
+        spec = SimulationSpec.model_construct(stages=self.stages)
         for d in self.deliverables:
-            if d.over and d.over not in names:
-                raise ValueError(f"{self.id}: deliverable {d.name} is measured over "
-                                 f"{d.over!r}, no stage of the protocol")
+            over = d.get("over") or ""
+            if over and over not in names:
+                raise ValueError(f"{self.id}: deliverable {d.get('name')} is measured over "
+                                 f"{over!r}, no stage of the protocol")
+            try:
+                legacy_observable(d, spec)
+            except ValueError as exc:
+                raise ValueError(f"{self.id}: deliverable {d.get('name')}: {exc}") from exc
         for invariant in self.invariants:
             unknown = sorted(invariant.scopes - {""} - names)
             if unknown:
@@ -798,14 +803,14 @@ class MethodContext(BaseModel):
         return lines
 
 
-def protocol_of(ctx, mandate: Mandate | None) -> Protocol | None:
-    """The protocol a mandate names as its method; None when it names none this machine
-    has (unknown, or a layer's file that does not load)."""
-    if mandate is None or not mandate.method.protocol:
+def protocol_of(ctx, spec: SimulationSpec | None) -> Protocol | None:
+    """The published protocol a study's stages follow; None when it names none this
+    machine has (unknown, or a layer's file that does not load)."""
+    if spec is None or not spec.protocol:
         return None
     store = ctx.protocols or ProtocolStore.default()
     try:
-        return store.get_versioned(mandate.method.protocol)[0]
+        return store.get_versioned(spec.protocol)[0]
     except (KeyError, ValueError):
         return None
 

@@ -16,6 +16,7 @@ from tests.conftest import (
 )
 
 from myrmidon.core.mandate import read_mandate
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
 
 
@@ -224,7 +225,6 @@ def test_a_fit_runs_nothing_before_its_dataset_is_collected(ws_ctx, shapes):
 def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx):
     """A property of a classical stage and of a coupled one is one call, named by deliverable:
     which extractor reads what is the harness's."""
-    from myrmidon.core import mandate as mandates
 
     deliverable = [
         {"name": "T md", "property": "temperature", "over": "md"},
@@ -244,7 +244,7 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
         {"name": "prod", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
          "steps": 10,
          "temperature_k": 300, "qm_region": REGION}], deliverables=deliverable)
-    assert [d.tool for d in mandates.read_mandate(ws_ctx.workspace).deliverables] == [""] * 5
+    assert [d.tool for d in read_protocol(ws_ctx.workspace).observables.values()] == [""] * 5
     assert held.deliverables
     # nothing has run: measured as approved or not at all
     early = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "T md"})

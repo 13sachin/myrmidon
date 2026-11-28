@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from myrmidon.core.mandate import Mandate
 from myrmidon.core.manifest import Manifest, ResolvedSelection
+from myrmidon.core.simulation import SimulationSpec
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Check, Finding, Precondition
 from myrmidon.engines.mimic.pp_library import PPRecord, lval, read_potential
@@ -54,10 +54,10 @@ class Plan:
         return None if any(v is None for v, _ in counts) else sum(v * n for v, n in counts)
 
 
-def xc_accepted(mandate: Mandate | None) -> Accepted:
-    """(functional, file, sha256) each researcher's decision on ``QM_PP_XC_MISMATCH`` holds."""
-    decisions = mandate.decisions.yours if mandate is not None else []
-    return {(str(d.keys.get("functional")), name, str(sha)) for d in decisions
+def xc_accepted(rules: list) -> Accepted:
+    """(functional, file, sha256) each of the researcher's lock ``rules`` on
+    ``QM_PP_XC_MISMATCH`` holds."""
+    return {(str(d.keys.get("functional")), name, str(sha)) for d in rules
             if d.target == XC_MISMATCH.id for name, sha in d.keys.items() if name != "functional"}
 
 
@@ -176,14 +176,14 @@ class Atoms:
     ordinals: tuple[int, ...]
 
 
-def regions(ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
+def regions(ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None
             ) -> dict[str, Atoms | None]:
     """Each QM stage's core and cap atoms and element counts, from its pinned selections."""
-    from myrmidon.analysis.selection import mandate_selection
+    from myrmidon.analysis.selection import protocol_selection
     from myrmidon.knowledge.methods import element_counts
 
     out: dict[str, Atoms | None] = {}
-    for stage in mandate.method.stages:
+    for stage in spec.stages:
         if stage.qm_region is None or stage.regime == "mm":
             continue
         out[stage.name] = None
@@ -191,7 +191,7 @@ def regions(ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
             continue
         refs = [*stage.qm_region.components, *(b.cap.selection()
                                                for b in stage.qm_region.boundaries)]
-        found = [mandate_selection(ctx, mandate, ref, manifest) for ref in refs]
+        found = [protocol_selection(ctx, spec, ref, manifest) for ref in refs]
         if not all(isinstance(s, ResolvedSelection) for s in found):
             continue
         split = len(stage.qm_region.components)
@@ -203,15 +203,15 @@ def regions(ctx: ToolContext, mandate: Mandate, manifest: Manifest | None
     return out
 
 
-def qm_values(mandate: Mandate) -> dict[str, Any]:
-    """The QM part's values, preset and mandate merged (``knowledge/methods.py``)."""
+def qm_values(spec: SimulationSpec) -> dict[str, Any]:
+    """The QM part's values, preset and protocol merged (``knowledge/methods.py``)."""
     from myrmidon.knowledge.methods import MethodStore, methods_for
 
-    return {k: v for k, (v, _) in methods_for(mandate, MethodStore.default(), None)
+    return {k: v for k, (v, _) in methods_for(spec, MethodStore.default(), None)
             .values.get("qm", {}).items()}
 
 
-def resolve_species(ctx: ToolContext, mandate: Mandate, qm: Mapping[str, Any],
+def resolve_species(ctx: ToolContext, spec: SimulationSpec, qm: Mapping[str, Any],
                     found: Mapping[str, Atoms | None]) -> Plan:
     """Every element the regions hold checked against the launch library; every element the
     choices name when a region is unresolved."""
@@ -227,16 +227,16 @@ def resolve_species(ctx: ToolContext, mandate: Mandate, qm: Mapping[str, Any],
     library = launch_lookup(ctx, ctx.workspace.root if ctx.workspace else
                             Path(ctx.config.studies_root).expanduser()).value.library
     return plan_species(qm, core, caps, library if library and library.is_absolute() else None,
-                        xc_accepted(mandate))
+                        xc_accepted(ctx.locks()))
 
 
-def evidence(ctx: ToolContext, mandate: Mandate, manifest: Manifest | None) -> QMEvidence:
-    """What refuses the mandate's QM potentials before any spend, and whether they resolve."""
-    qm = qm_values(mandate)
+def evidence(ctx: ToolContext, spec: SimulationSpec, manifest: Manifest | None) -> QMEvidence:
+    """What refuses the protocol's QM potentials before any spend, and whether they resolve."""
+    qm = qm_values(spec)
     if not qm:
         return QMEvidence()
-    found = regions(ctx, mandate, manifest)
-    plan = resolve_species(ctx, mandate, qm, found)
+    found = regions(ctx, spec, manifest)
+    plan = resolve_species(ctx, spec, qm, found)
     elements = tuple(sorted({el for a in found.values() if a for el in (*a.core, *a.caps)}))
     known = bool(found) and all(found.values()) and all(r.sha256 for r in plan.rows)
     verdict = "incompatible" if plan.refusals else "compatible" if known else "unknown"

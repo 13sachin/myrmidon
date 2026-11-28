@@ -291,10 +291,10 @@ def parse_energies(text: str) -> Reading[dict[int, float]]:
 def _system(ctx, run) -> dict[str, Path]:
     """The topology and structure of the system a coupled stage's run read: the files its
     run recorded, else the mandate's system, as every MiMiC route finds its view."""
-    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
 
-    mandate = read_mandate(ctx.workspace)
-    files = {f.kind: f.path for f in (mandate.system.files if mandate else [])
+    spec = read_protocol(ctx.workspace)
+    files = {f.kind: f.path for f in (spec.system.files if spec else [])
              if f.kind in ("topology", "structure")}
     for kind in ("topology", "structure"):
         recorded = run.file(kind)

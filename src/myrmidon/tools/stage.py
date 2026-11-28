@@ -34,6 +34,7 @@ from myrmidon.core.observation import (
     inputset_ref,
     refused,
 )
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, REGISTRY, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding, Precondition
@@ -125,12 +126,10 @@ class InputSetApplyParams(BaseModel):
     def sized(self, ctx: ToolContext) -> InputSetApplyParams:
         """A stage the study's mandate names is rendered from the mandate, whatever input
         set the call also names: its physical terms, not a set's, are what is approved."""
-        from myrmidon.core.mandate import read_mandate
-
         if not (self.stage and self.inputset):
             return self
-        mandate = read_mandate(ctx.workspace)
-        if mandate is None or mandate.method.stage(self.stage) is None:
+        spec = read_protocol(ctx.workspace)
+        if spec is None or spec.stage(self.stage) is None:
             return self
         return self.model_copy(update={"inputset": ""})
 
@@ -284,8 +283,7 @@ def _renderers() -> dict[str, str]:
 
 def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     """(template, None, resolution, findings) for a mandate stage: the template of the
-    engine the output's suffix names, compiled over the mandate and the system's facts."""
-    from myrmidon.core.mandate import read_mandate
+    engine the output's suffix names, compiled over the spec and the system's facts."""
     from myrmidon.execution.gate import manifest_facts
     from myrmidon.execution.stage import compile_stage, expected_keys
     from myrmidon.knowledge.methods import (
@@ -297,10 +295,10 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
         with_inherited,
     )
 
-    mandate = read_mandate(ctx.workspace)
-    stage = mandate.method.stage(params.stage) if mandate is not None else None
+    spec = read_protocol(ctx.workspace)
+    stage = spec.stage(params.stage) if spec is not None else None
     if stage is None:
-        names = ", ".join(s.name for s in mandate.method.stages) if mandate else ""
+        names = ", ".join(s.name for s in spec.stages) if spec else ""
         return None, None, None, [Precondition(
             id="MANDATE_STAGE_UNKNOWN",
             message=f"the mandate names no stage {params.stage!r}"
@@ -323,26 +321,27 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     template = with_inherited(found[0], store)
 
     def system(kind: str, given: str | None) -> str | None:
-        return given or system_file(ctx, mandate, kind)
+        return given or system_file(ctx, spec, kind)
 
     reading = read_facts(ctx, system("topology", params.topology), system("index", params.index),
                        params.structure)
     facts = reading.value
-    facts |= _starting_facts(ctx, mandate, stage, template)
-    facts |= manifest_facts(ctx, mandate)
+    facts |= _starting_facts(ctx, spec, stage, template)
+    facts |= manifest_facts(ctx, spec)
     ff = facts.get("forcefield")
-    methods = methods_for(mandate, MethodStore.default(), ff.value if ff else None)
+    methods = methods_for(spec, MethodStore.default(), ff.value if ff else None)
     if methods.missing:
         return template, None, None, [Precondition(
             id="INPUTSET_METHOD_MISSING", message="; ".join(methods.missing),
             suggestion="a method for it goes in the site layer, ~/.config/myrmidon/methods/",
             needs=["topology"]), *reading.findings("system")]
-    begins = mandate.method.starts_from(stage)
+    begins = spec.starts_from(stage)
     stage, read, started = _ramp_from_run(
         ctx, stage, begins.name if begins else None,
-        effective_step_ps(mandate, stage, template, methods, store)[0], template.ramp_hold_au)
-    resolution = compile_stage(mandate, stage, template, templates=store, methods=methods,
-                               facts=facts, overrides=params.overrides)
+        effective_step_ps(ctx.locks(), stage, template, methods, store)[0],
+        template.ramp_hold_au)
+    resolution = compile_stage(spec, stage, template, templates=store, methods=methods,
+                               facts=facts, overrides=params.overrides, rules=ctx.locks())
     if read is not None:  # the ramp's keys trace to the log they were read from
         for key in _from_run_keys(template, store):
             if key in resolution.values and resolution.origin.get(key) != "user":
@@ -354,8 +353,8 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
     if params.overrides:
         from myrmidon.core.lineage import same_words, satisfies
 
-        locked, _ = expected_keys(mandate, stage.name, template.engine, templates=store,
-                                  methods=methods, facts=facts)
+        locked, _ = expected_keys(spec, ctx.locks(), stage.name, template.engine,
+                                  templates=store, methods=methods, facts=facts)
         broken = [f"{k} = {resolution.values[k]} (\"{said}\")"
                   for k, (constraint, said, _) in locked.items()
                   if resolution.origin.get(k) == "user"
@@ -395,7 +394,7 @@ def _from_run_keys(template, store) -> set[str]:
     return {key for key, form in forms.items() if form.from_stage in FROM_RUN}
 
 
-def _starting_facts(ctx: ToolContext, mandate, stage, template) -> dict:
+def _starting_facts(ctx: ToolContext, spec, stage, template) -> dict:
     """What a render reads from the run its stage starts from: that its run left no state to
     restart from, and what the engine takes from the file that run's stage collected."""
     from myrmidon.core.stage_run import StageRun, StageRunError
@@ -403,7 +402,7 @@ def _starting_facts(ctx: ToolContext, mandate, stage, template) -> dict:
     from myrmidon.knowledge.catalog import SystemFact
     from myrmidon.knowledge.methods import FRESH_START
 
-    begins = mandate.method.starts_from(stage)
+    begins = spec.starts_from(stage)
     try:
         run = StageRun.of(ctx.workspace, begins.name) if begins is not None else None
     except StageRunError:
@@ -428,7 +427,7 @@ def _ramp_from_run(ctx: ToolContext, stage, begins: str | None, step: float | No
     what was read, what to say): the final ionic temperature the engine log of that stage's
     latest collected run states, read only when the log is the one collected. The stage as
     it is, with why, while that stage has not run."""
-    from myrmidon.core.mandate import Ramp
+    from myrmidon.core.simulation import Ramp
     from myrmidon.core.stage_run import StageRun, StageRunError
     from myrmidon.engines.facts import run_facts
     from myrmidon.execution.stage import ramp_started
@@ -485,7 +484,7 @@ def _render_kind(resolution, output: str | None) -> str | None:
 def _check_invariants(ctx: ToolContext, inputset, resolution, method=None,
                       stage: str | None = None):
     """The input set's or template's own rules, over the values it resolves to; a rule across
-    a protocol's stages is the compiler's (``compile_mandate``, ``stage_prepare``)."""
+    a protocol's stages is the compiler's (``compile_protocol``, ``stage_prepare``)."""
     from myrmidon.knowledge.inputsets import evaluate_invariants
 
     own = [*inputset.invariants, *(method.invariants if method is not None else [])]
@@ -605,7 +604,6 @@ def _rendered_kind(ctx, params: dict) -> str | None:
 )
 def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation:
     precheck(ctx, inputset_apply_gate(ctx, params)[0])
-    from myrmidon.core.mandate import read_mandate
     from myrmidon.engines.registry import StageRender, adapter_rendering
 
     inputset, method, resolution, findings = _resolve_protocol(ctx, params)
@@ -680,18 +678,18 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
     # an input set supplies the method, never the system: a stage's file takes the rest from
     # what the system holds, as its engine says
     engine = adapter_rendering(kind)
-    mandate = read_mandate(ctx.workspace) if rendered_stage else None
+    spec = read_protocol(ctx.workspace) if rendered_stage else None
     extra: dict = {}
     render_findings: list[Finding] = []
-    if mandate is not None and engine.stage_text is not None:
+    if spec is not None and engine.stage_text is not None:
         files = {k: ctx.workspace.resolve(path) for k in (engine.qm.kinds if engine.qm else ())
-                 if (path := system_file(ctx, mandate, k, params.stage))}
-        seed = mandate.method.stage(params.stage).seed
+                 if (path := system_file(ctx, spec, k, params.stage))}
+        seed = spec.stage(params.stage).seed
         deck = seed.deck(_rendered_kinds()[kind]) if seed is not None else None
         if deck is not None and deck.pin is not None:  # the deck the stage is compiled on
             files["seed"] = ctx.workspace.resolve(deck.pin.path)
         text = engine.stage_text(StageRender(
-            mandate.method.stage(params.stage), resolution.values, resolution.origin, header,
+            spec.stage(params.stage), resolution.values, resolution.origin, header,
             files))
         target.write_text(text.text)
         extra = text.sidecar
@@ -814,7 +812,7 @@ class StagePrepareParams(BaseModel):
                           "suppress: each is a physics decision")
 
 
-def _starting_structure(ctx: ToolContext, mandate, stage) -> tuple[str | None, str]:
+def _starting_structure(ctx: ToolContext, spec, stage) -> tuple[str | None, str]:
     """(the structure a stage's run input is compiled against, why when there is none yet): the
     one the run it starts from left; the first stage's, the system's. A stage extending itself
     starts from what the stage before it left. A coupled stage continuing a coupled one takes its
@@ -822,22 +820,22 @@ def _starting_structure(ctx: ToolContext, mandate, stage) -> tuple[str | None, s
     classical structure before the chain. A parameter fit moves no atom: a stage after one starts
     on the structure the fit reads."""
     seen: set[str] = {stage.name}
-    names = [s.name for s in mandate.method.stages]
-    begins = mandate.method.starts_from(stage)
+    names = [s.name for s in spec.stages]
+    begins = spec.starts_from(stage)
     if begins is not None and begins.name == stage.name:
         at = names.index(stage.name)
-        begins = mandate.method.stages[at - 1] if at else None
+        begins = spec.stages[at - 1] if at else None
     if begins is not None and begins.kind == "force_matching":
-        reads = mandate.method.starts_from(begins) or begins  # as the fit's run reads it
-        return system_file(ctx, mandate, "structure", reads.name), ""
+        reads = spec.starts_from(begins) or begins  # as the fit's run reads it
+        return system_file(ctx, spec, "structure", reads.name), ""
     while stage.regime != "mm" and begins is not None and begins.regime != "mm":
         if begins.name in seen:
             begins = None
             break
         seen.add(begins.name)
-        begins = mandate.method.starts_from(begins)
+        begins = spec.starts_from(begins)
     if begins is None:
-        return system_file(ctx, mandate, "structure"), ""
+        return system_file(ctx, spec, "structure"), ""
     try:
         left = StageRun.of(ctx.workspace, begins.name).file("structure")
     except StageRunError:
@@ -846,21 +844,21 @@ def _starting_structure(ctx: ToolContext, mandate, stage) -> tuple[str | None, s
                                          "and this stage starts from the structure it leaves")
 
 
-def _prepare_findings(ctx: ToolContext, mandate, stage, structure: str | None) -> list[Finding]:
+def _prepare_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:
     """What each engine says stops the stage's render on these coordinates."""
     return [f for a in adapters() if a.prepare_findings
-            for f in a.prepare_findings(ctx, mandate, stage, structure)]
+            for f in a.prepare_findings(ctx, spec, stage, structure)]
 
 
-def _partition(ctx: ToolContext, mandate, stage, structure: str | None,
+def _partition(ctx: ToolContext, spec, stage, structure: str | None,
                topology: str | None) -> tuple[Observation | None, list[ArtifactRef]]:
     """Call the partitioning tool when its adapter says this stage needs a new partition."""
     engine = qm_partitioner()
     if engine is None:
         return None, []
-    topology = topology or system_file(ctx, mandate, "topology", stage.name)
+    topology = topology or system_file(ctx, spec, "topology", stage.name)
     call = engine.prepare_partition(
-        ctx, preparation_request(ctx, mandate, stage, structure, topology))
+        ctx, preparation_request(ctx, spec, stage, structure, topology))
     if call is None:
         return None, []
     return REGISTRY.call(engine.tool, ctx, call.parameters), call.artifacts
@@ -885,14 +883,15 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
                       reads={"mdp": "mdp"}),
 )
 def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
-    mandate = read_mandate(ctx.workspace)
-    stage = mandate.method.stage(params.stage) if mandate is not None else None
+    spec = read_protocol(ctx.workspace)
+    stage = spec.stage(params.stage) if spec is not None else None
     if stage is None:
-        names = ", ".join(s.name for s in mandate.method.stages) if mandate else ""
+        names = ", ".join(s.name for s in spec.stages) if spec else ""
         return _refused(f"the mandate names no stage {params.stage!r}"
                         + (f"; its stages: {names}" if names else ""),
                         "MANDATE_STAGE_UNKNOWN", [])
-    prepared_under = compute_digest(ctx.workspace, mandate)
+    under = read_mandate(ctx.workspace)
+    prepared_under = compute_digest(ctx.workspace, under) if under is not None else ""
     if stage.seed is not None and stage.seed.compiled:
         if any((params.structure, params.topology, params.index, params.restraint_reference,
                 params.max_warn)):
@@ -901,7 +900,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                             "them", "SEED_SYSTEM_COMPILED", [],
                             "set its engine keys with overrides")
         obs = prepare_compiled(ctx, stage, params.overrides,
-                               _prepare_findings(ctx, mandate, stage, None))
+                               _prepare_findings(ctx, spec, stage, None))
         if obs.ok:
             obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
         return obs
@@ -912,13 +911,13 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     unread = seed_deck_findings(stage, {rendered_files()[t.renders][0] for t in templates})
     if unread:
         return _refused(unread[0].message, unread[0].id, unread, unread[0].suggestion or "")
-    structure, later = _starting_structure(ctx, mandate, stage)
+    structure, later = _starting_structure(ctx, spec, stage)
     structure = params.structure or structure
     topology, waits = ((params.topology, "") if params.topology
-                       else stage_parameters(ctx.workspace, mandate, stage))
+                       else stage_parameters(ctx.workspace, spec, stage))
     later = later or waits
     if (not structure and later and stage.qm_region is not None
-            and not system_file(ctx, mandate, "qm_selection", stage.name)):
+            and not system_file(ctx, spec, "qm_selection", stage.name)):
         pending = _later(stage.name, later)
         return _refused(pending.message, pending.id, [pending],
                         "collect the preceding run, then stage_prepare this stage again")
@@ -926,7 +925,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         facts = system_facts({"structure": resolve_in_ws(ctx, structure)})
         precheck(ctx, [*facts.findings("system"),
                        *system_requirements(stage.regime, facts.value)])
-    partitioned, partition_artifacts = _partition(ctx, mandate, stage, structure, topology)
+    partitioned, partition_artifacts = _partition(ctx, spec, stage, structure, topology)
     if partitioned is not None and not partitioned.ok:
         # the engine's own code, words, hint and kept log, as the partition stated them
         summary = f"stage {stage.name}'s QM region could not be partitioned: " + (
@@ -936,11 +935,11 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
             error=partitioned.error or ToolError(code="QM_PARTITION_FAILED", message=summary),
             artifacts=[*partition_artifacts, *partitioned.artifacts],
             **({"log": partitioned.log} if partitioned.log else {}))
-    stopping = _prepare_findings(ctx, mandate, stage, structure)
+    stopping = _prepare_findings(ctx, spec, stage, structure)
     if stopping:
         return _refused(stopping[0].message, stopping[0].id, stopping,
                         stopping[0].suggestion or "", artifacts=partition_artifacts)
-    index = params.index or system_file(ctx, mandate, "index", stage.name)
+    index = params.index or system_file(ctx, spec, "index", stage.name)
     stage_dir = ctx.workspace.stage(stage.name)
     derived_index = None
     index_sources = []
@@ -980,7 +979,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         kind = rendered_files()[template.renders][0]
         prepared[kind] = ctx.workspace.relpath(output)
         values[kind] = rendered.values
-    checked = _protocol_rules(ctx, mandate, stage, values)
+    checked = _protocol_rules(ctx, spec, stage, values)
     broken = [r for r in checked if r.status == "violated"]
     if broken:
         return _refused(f"{broken[0].id}: {broken[0].message} ({broken[0].detail})",
@@ -990,7 +989,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                             "mandate_write with revise=true and the reason")
                             for r in broken], files=prepared,
                         artifacts=partition_artifacts)
-    held, compiled_on, refusal = _held_system(ctx, mandate, stage, params, stage_dir, topology)
+    held, compiled_on, refusal = _held_system(ctx, spec, stage, params, stage_dir, topology)
     findings += held.get("findings", []) if held else []
     if refusal is not None:
         refusal.artifacts += partition_artifacts
@@ -1029,13 +1028,13 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     return obs
 
 
-def _protocol_rules(ctx: ToolContext, mandate, stage, values: dict[str, dict]) -> list:
+def _protocol_rules(ctx: ToolContext, spec, stage, values: dict[str, dict]) -> list:
     """The rules of the mandate's protocol across its stages, over every file this stage
     just rendered and what the other stages already rendered."""
     from myrmidon.execution.stage import rendered_by_stage
     from myrmidon.knowledge.methods import protocol_of
 
-    protocol = protocol_of(ctx, mandate)
+    protocol = protocol_of(ctx, spec)
     if protocol is None or not protocol.invariants:
         return []
     known = rendered_by_stage(ctx)
@@ -1043,7 +1042,7 @@ def _protocol_rules(ctx: ToolContext, mandate, stage, values: dict[str, dict]) -
     return protocol.check_invariants(known)
 
 
-def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, stage_dir: Path,
+def _held_system(ctx: ToolContext, spec, stage, params: StagePrepareParams, stage_dir: Path,
                  topology: str | None) -> tuple[dict | None, str | None, Observation | None]:
     """(what the stage's run input is held to — the system's manifest, and the atoms its
     restraints hold, None when a define of the caller's own replaces them —, the topology it
@@ -1051,11 +1050,11 @@ def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, s
     restraints, and where none holds an atom asked, a topology derived beside the stage that
     includes rows generated for it. A finding of the manifest that stops a run of the
     system (a molecule of several pieces) stops the stage."""
-    from myrmidon.analysis.selection import SelectionFinding, mandate_manifest, stage_restraints
+    from myrmidon.analysis.selection import SelectionFinding, protocol_manifest, stage_restraints
     from myrmidon.engines.facts import data_dir_of
     from myrmidon.knowledge.catalog import canonical
 
-    manifest = mandate_manifest(ctx, mandate)
+    manifest = protocol_manifest(ctx, spec)
     stopping = [f for f in (manifest.findings if manifest is not None else [])
                 if isinstance(f, Finding) and f.severity == "block"]
     if stopping:
@@ -1068,7 +1067,7 @@ def _held_system(ctx: ToolContext, mandate, stage, params: StagePrepareParams, s
         return {"manifest": manifest, "restrained": None}, topology, None  # the caller's own
     if not stage.restraints:
         return {"manifest": manifest, "restrained": set()}, topology, None
-    plan = stage_restraints(ctx, mandate, stage.restraints, manifest)
+    plan = stage_restraints(ctx, spec, stage.restraints, manifest)
     why = plan.message if isinstance(plan, SelectionFinding) else plan.why
     if why:
         findings = [] if isinstance(plan, SelectionFinding) else plan.findings
@@ -1225,19 +1224,19 @@ class StageRunParams(BaseModel):
         """The call with what it leaves to the harness filled: the files the ledger says the
         stage reads (so the gate holds each to the mandate), its layout on these cores, and its
         walltime within what the partition grants."""
-        mandate = read_mandate(ctx.workspace)
-        stage = mandate.method.stage(self.stage) if mandate is not None else None
+        spec = read_protocol(ctx.workspace)
+        stage = spec.stage(self.stage) if spec is not None else None
         engine = _engine_of(stage)
         if engine is None or self.walks():
             return self
-        begins = mandate.method.starts_from(stage)
+        begins = spec.starts_from(stage)
         # a stage that starts from itself extends a run that left something to extend; until one
         # has, its run is a first run
         continuing = self.continue_run or (
             begins is not None and begins.name == stage.name
             and _left_a_restart(ctx, stage.name))
         inputs = {**stage_files(ctx.workspace, stage.name), **self.inputs}
-        supplied, input_findings = engine.stage_inputs(ctx, mandate, stage, inputs, continuing)
+        supplied, input_findings = engine.stage_inputs(ctx, spec, stage, inputs, continuing)
         inputs |= {**supplied, **self.inputs}
         snapshot = self.snapshot or self.inputs.get("geometry")
         if snapshot:
@@ -1307,9 +1306,9 @@ def _run_findings(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
 
 def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
     """What stops the stage's run: no such stage, or what its engine says of its inputs."""
-    mandate = read_mandate(ctx.workspace)
-    stage = mandate.method.stage(params.stage) if mandate is not None else None
-    order = [s.name for s in mandate.method.stages] if mandate else []
+    spec = read_protocol(ctx.workspace)
+    stage = spec.stage(params.stage) if spec is not None else None
+    order = [s.name for s in spec.stages] if spec else []
     unknown = [n for n in (params.stage, params.through) if n is not None and n not in order]
     if unknown:
         return [Precondition(id="MANDATE_STAGE_UNKNOWN",
@@ -1425,10 +1424,10 @@ def _source_findings(ctx: ToolContext, params: StageRunParams, files: dict) -> l
 )
 def stage_run(ctx: ToolContext, params: StageRunParams) -> Observation:
     precheck(ctx, _run_findings(ctx, params))
-    mandate = read_mandate(ctx.workspace)
+    spec = read_protocol(ctx.workspace)
     if params.walks():
-        return _run_through(ctx, params, mandate)
-    stage = mandate.method.stage(params.stage)
+        return _run_through(ctx, params, spec)
+    stage = spec.stage(params.stage)
     engine = _engine_of(stage)
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
     layout = Layout(params.layout["ntasks"], params.layout["cpus_per_task"],
@@ -1478,7 +1477,7 @@ def _inspected(ctx: ToolContext, stage: str, submission: str) -> bool:
     return False
 
 
-def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
+def _walk_stage(ctx: ToolContext, spec, stage, deadline: float
                 ) -> tuple[str, Observation | None, str | None]:
     """One stage taken from where it stands, as the study's position states it: (its line,
     the result that stops the walk, the job still running when the wait ended).
@@ -1548,13 +1547,13 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
         said = getattr(inspected, "headline", "") or ""
     measured = []
     done = set(run.measured) if current else set()
-    for deliverable in mandate.deliverables:
-        if deliverable.over != name or deliverable.name in done:
+    for label, deliverable in spec.observables.items():
+        if deliverable.over != name or label in done:
             continue
-        result = REGISTRY.call("observable_measure", ctx, {"deliverable": deliverable.name})
+        result = REGISTRY.call("observable_measure", ctx, {"deliverable": label})
         if _stopping(result):
-            return f"{name}: stopped measuring {deliverable.name}", result, None
-        measured.append(deliverable.name)
+            return f"{name}: stopped measuring {label}", result, None
+        measured.append(label)
     line = (f"{name}: " + (f"job {job_id} collected" if job_id else "collected")
             + (f" ({said})" if said else "")
             + (f", measured {', '.join(measured)}" if measured else ""))
@@ -1569,27 +1568,27 @@ def _walk_stage(ctx: ToolContext, mandate, stage, deadline: float
     return line, None, None
 
 
-def _run_through(ctx: ToolContext, params: StageRunParams, mandate) -> Observation:
+def _run_through(ctx: ToolContext, params: StageRunParams, spec) -> Observation:
     """The stages from ``stage`` through ``through`` walked in the mandate's order under one
     deadline, each from where it stands (``_walk_stage``). The walk returns at the first
     step that needs judgment, with that step's result; when its wait ends with a job still
     running, with the job; and, once it has waited its time out, before it starts another
     stage. Made again, it goes on from there. The steps are the stages' own calls: this
     call writes no file, and no event of its own unless it stops."""
-    order = [s.name for s in mandate.method.stages]
+    order = [s.name for s in spec.stages]
     first, last = order.index(params.stage), order.index(params.through or params.stage)
     seconds = WALK_SECONDS if params.wait_seconds is None else params.wait_seconds
     deadline = time.monotonic() + seconds
     again = ("A run that lands within minutes: make this call again. A longer one: say the "
              "job and end the turn; the same call, made later, goes on from there.")
     lines: list[str] = []
-    for stage in mandate.method.stages[first:last + 1]:
+    for stage in spec.stages[first:last + 1]:
         if lines and seconds and time.monotonic() >= deadline:
             return Observation(
                 ok=True, record=False, walked=lines, next_stage=stage.name,
                 summary="\n".join([*lines, f"this call's {seconds} s are used before "
                                    f"{stage.name}: make this call again to go on"]))
-        line, stopped, running = _walk_stage(ctx, mandate, stage, deadline)
+        line, stopped, running = _walk_stage(ctx, spec, stage, deadline)
         lines.append(line)
         if stopped is not None:
             return Observation(

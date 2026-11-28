@@ -216,7 +216,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     values = [v for reading in run_readings for v in reading.value]
     reader_findings = [f for reading in run_readings for f in reading.findings("run log")]
 
-    table, found, delivered = deliverable_rows(mandate, events, digests, since)
+    table, found, delivered = deliverable_rows(mandate.spec(), events, digests, since)
     s["results"] = table if mandate.deliverables else ["(the mandate names no deliverables)"]
     values += found
     s["stages"], stages = stage_rows(mandate, staged, segments)
@@ -417,15 +417,16 @@ def departures(mandate, events, staged, signed, since, held, ran: set[str]
     or timed out with no later completed run of its stage (``failed_job``); a refused or
     failed call no later successful call of the same tool for the same stage made good
     (``refused``, ``failed_call``); each revision approved after the first (``revision``)."""
-    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import field_value, locks_on
 
+    spec = mandate.spec()
     out: list[dict] = []
     if held is None:
         out.append({"kind": "unapproved", "revision": mandate.revision})
     for stage in mandate.method.stages:
-        locked = [said for field, _, said in mandates.locks_on(mandate, stage.name)
-                  if stage.name not in ran
-                  and mandates.field_value(stage, field) is not None]
+        locked = [said for field, _, said in locks_on(spec, mandate.decisions.yours,
+                                                       stage.name)
+                  if stage.name not in ran and field_value(stage, field) is not None]
         if locked:
             out.append({"kind": "never_ran", "stage": stage.name,
                         "locked_by": list(dict.fromkeys(locked))})
@@ -503,10 +504,10 @@ def key_outputs(events, staged) -> dict[str, dict[str, str]]:
     return out
 
 
-def parameter_source(mandate, d) -> str:
-    """The parameter set the stage a deliverable is measured over runs on, as the mandate
+def parameter_source(spec, d) -> str:
+    """The parameter set the stage a deliverable is measured over runs on, as the protocol
     names it; "" for the system's."""
-    stage = mandate.method.stage(d.over)
+    stage = spec.stage(d.over)
     return stage.parameters_from if stage is not None else ""
 
 
@@ -530,7 +531,7 @@ def deliverable_record(d, ev, parameters_from: str = "") -> dict:
                 "manifest": next(iter(selections.values()))["manifest"]} if selections else {})}
 
 
-def deliverable_rows(mandate, events, digests, since) -> tuple[list[str], list, dict]:
+def deliverable_rows(spec, events, digests, since) -> tuple[list[str], list, dict]:
     """(the Deliverables Table, its values, each deliverable as report.json states it): each
     deliverable's quantities with the statistics the measurement that read them stated, from
     its ledger event; NOT measured where no event under an approved revision did. A
@@ -541,15 +542,15 @@ def deliverable_rows(mandate, events, digests, since) -> tuple[list[str], list, 
     lines = ["| Deliverable | Stage | Result | Unit |", "|---|---|---|---|"]
     values: list[ReportValue] = []
     record: dict = {}
-    for d in mandate.deliverables:
-        ev = deliverable_measurement(d, events, digests, since)
-        source = parameter_source(mandate, d)
-        record[d.name] = deliverable_record(d, ev, source)
+    for name, d in spec.observables.items():
+        ev = deliverable_measurement(name, d, events, digests, since)
+        source = parameter_source(spec, d)
+        record[name] = deliverable_record(d, ev, source)
         over = (d.over or "—") + (f", parameters from {source}" if source else "")
-        rows = (quantity_rows(d.name, over, measured_of(ev), ev.event_id,
-                              f"deliverable:{d.name}") if ev is not None else ([], []))
+        rows = (quantity_rows(name, over, measured_of(ev), ev.event_id,
+                              f"deliverable:{name}") if ev is not None else ([], []))
         if not rows[0]:
-            lines.append(f"| {d.name} | {over} | "
+            lines.append(f"| {name} | {over} | "
                          f"{'NOT measured' if ev is None else 'made by its own call'} | |")
         lines += rows[0]
         values += rows[1]
