@@ -127,15 +127,34 @@ def test_custom_keywords_do_not_certify_the_default_charge_method(ligand):
     assert finding.details == {'charge_method': 'bcc', 'charge_keywords': keywords}
 
 
-def test_an_input_the_checks_cannot_read_says_which_did_not_run(ligand):
+#: a zinc ion as a deposit holds it
+ZINC = ("HETATM    1 ZN   ZNC A   1      15.000  15.000  15.000  1.00  0.00          ZN\n"
+        "END\n")
+
+# (the file given, what it holds, what the call states beyond the neutral phenol, what stops
+# or is said before anything runs): a .pdb takes its state as a SMILES and a bonded file
+# states its own; an element GAFF has no type for is refused; a bonded file whose atoms do
+# not read says which checks did not run, and its charges booked are priced all the same
+PRECHECKED = [
+    ("jz4.pdb", (LIGAND / "jz4_deposit.pdb").read_text(), {}, []),
+    ("jz4.pdb", (LIGAND / "jz4_deposit.pdb").read_text(), {"smiles": None},
+     ["LIGAND_STATE_UNDERSPECIFIED"]),
+    ("jz4.mol2", (LIGAND / "jz4_dictionary_obabel.mol2").read_text(), {},
+     ["LIGAND_STATE_UNDERSPECIFIED"]),
+    ("zinc.pdb", ZINC, {"smiles": "[Zn+2]"}, ["LIGAND_OUTSIDE_GAFF"]),
+    ("jz4.mol2", "@<TRIPOS>MOLECULE\nLIG\n", {"smiles": None, "walltime_min": 60},
+     ["LIGAND_CHECKS_NOT_RUN", "LIGAND_CHARGES_BOOKED"]),
+]
+
+
+@pytest.mark.parametrize("name,text,over,said", PRECHECKED)
+def test_a_ligand_is_checked_before_anything_runs(ligand, name, text, over, said):
     from myrmidon.engines.gromacs.ligand import ligand_findings
 
     ctx, source = ligand
-    other = source.with_suffix('.mol2')
-    other.write_text('@<TRIPOS>MOLECULE\nLIG\n')
-    findings = ligand_findings(ctx, _params(ctx, other, smiles=None))
-    finding = next(f for f in findings if f.id == 'LIGAND_CHECKS_NOT_RUN')
-    assert finding.details['checks'] == ['elements_supported']
+    given = source.with_name(name)
+    given.write_text(text)
+    assert [f.id for f in ligand_findings(ctx, _params(ctx, given, **over))] == said
 
 
 # (minutes booked beyond the session's limit, what is said before anything runs): charges
@@ -153,14 +172,49 @@ def test_charges_booked_beyond_the_session_are_named_before_they_run(ligand, bey
     assert [f.id for f in findings if f.id == "LIGAND_CHARGES_BOOKED"] == said
 
 
-@pytest.mark.parametrize('multiplicity', [2, 77])
-def test_an_incompatible_spin_is_refused_before_charging(ligand, engine, multiplicity):
+# (what the call states beyond the neutral phenol, what Open Babel wrote of its state, what
+# refuses it before charging): AM1-BCC pairs every electron, so a radical as a singlet, or a
+# spin its electrons cannot have, is refused
+UNPAIRED = [
+    ({"smiles": "CC[CH]c1ccccc1O"}, "jz4_radical_obabel.mol2", "LIGAND_ODD_ELECTRONS"),
+    ({"multiplicity": 2}, "jz4_dictionary_obabel.mol2", "LIGAND_SPIN_ELECTRONS"),
+    ({"multiplicity": 77}, "jz4_dictionary_obabel.mol2", "LIGAND_SPIN_ELECTRONS"),
+]
+
+
+@pytest.mark.parametrize("over,converted,refused", UNPAIRED)
+def test_an_incompatible_spin_is_refused_before_charging(ligand, engine, over, converted,
+                                                        refused):
     ctx, source = ligand
-    made = parametrize_ligand(ctx, _params(ctx, source, multiplicity=multiplicity))
-    assert not any(name == 'acpype' for name, _, _ in engine.calls)
-    assert not made.ok
-    assert made.findings[0].id == 'LIGAND_SPIN_ELECTRONS'
-    assert made.findings[0].needs == ['net_charge', 'smiles', 'multiplicity']
+    engine.answer("obabel", writes={"-O": LIGAND / converted})
+    made = parametrize_ligand(ctx, _params(ctx, source, **over))
+    assert (made.ok, made.findings[0].id, made.findings[0].needs,
+            [e for e, _, _ in engine.calls if e == "acpype"]) == (
+                False, refused, ["net_charge", "smiles", "multiplicity"], [])
+
+
+# (the file acpype wrote, one value of it as recorded and as read instead, what refuses the
+# parametrisation): charges that do not sum to the net charge stated, coordinates of another
+# atom count than the topology, restraints that are not the molecule's heavy atoms
+MISWRITTEN = [
+    ("LIG.acpype/LIG_GMX.itp", "-0.095100", "-0.195100", "LIGAND_CHARGE_SUM"),
+    ("LIG.acpype/LIG_GMX.gro", "\n 22\n", "\n 21\n", "LIGAND_COORDINATES_MISMATCH"),
+    ("LIG.acpype/posre_LIG.itp", "     3     1  1000  1000  1000\n", "",
+     "LIGAND_RESTRAINTS_MISNUMBERED"),
+]
+
+
+@pytest.mark.parametrize("written,recorded,read,refused", MISWRITTEN)
+def test_what_acpype_wrote_is_held_to_the_molecule_asked(ligand, engine, written, recorded,
+                                                         read, refused):
+    ctx, source = ligand
+    text = ACPYPE_WROTE[written].read_text()
+    assert recorded in text
+    engine.answer("acpype", stdout=(LIGAND / "jz4_dictionary_acpype.out").read_text(),
+                  writes={**ACPYPE_WROTE, written: text.replace(recorded, read, 1)})
+    made = parametrize_ligand(ctx, _params(ctx, source))
+    assert (made.ok, [f.id for f in made.findings if f.severity == "block"]) == (
+        False, [refused])
 
 
 def test_a_formula_that_differs_from_the_dictionary_is_a_finding_on_a_completed_call(ligand):

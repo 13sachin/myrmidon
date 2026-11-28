@@ -199,3 +199,38 @@ def test_a_scan_stops_on_a_stage_input_whose_record_cannot_be_read(ws_ctx, recor
     with pytest.raises(Refused) as stopped:
         _caller_keywords(ws_ctx, method)
     assert stopped.value.findings[0].id == "SCAN_INPUT_RECORD_UNREAD"
+
+
+# (the run input the supplied tpr dumps as; what stops the coupled seed): a tpr compiled for
+# another integrator never connects to CPMD, and the coupled job waits on it
+@pytest.mark.parametrize("dump,found", [("dump_s_solvated.out", []),
+                                        ("dump_s_acetone.out", ["SEED_PARTNER_INTEGRATOR"])])
+def test_a_coupled_seed_runs_only_a_tpr_compiled_for_mimic(ws_ctx, dump, found):
+    from myrmidon.execution.seed import prepare_compiled
+
+    stage = supplied_stage(ws_ctx, b"&MIMIC\nPATHS\n1\n/old\n&END\n&CPMD\nMAXSTEP\n 10\n&END\n")
+    obs = prepare_compiled(ws_ctx, stage, {}, [])
+    files = {stage.seed.key(file): ws_ctx.workspace.resolve(obs.files[stage.seed.key(file)])
+             for file in stage.seed.files}
+    ws_ctx.process.answer("gromacs", "dump",
+                          stdout=(FIXTURES / "gromacs" / dump).read_text())
+    assert [f.id for f in job_findings(ws_ctx, stage, files, 1)
+            if f.id == "SEED_PARTNER_INTEGRATOR"] == found
+
+
+# (the stage input's RESTART line; what stops a run from a snapshot): CPMD reads a snapshot's
+# GEOMETRY only when its input restarts, else it starts from the coordinates the input states
+@pytest.mark.parametrize("restart,found", [("", ["STAGE_SNAPSHOT_UNREAD"]),
+                                           (" RESTART COORDINATES GEOFILE\n", [])])
+def test_a_run_from_a_snapshot_reads_its_geometry(ws_ctx, restart, found):
+    deck = (CPMD / "native_state.inp").read_text().replace("&CPMD\n", "&CPMD\n" + restart, 1)
+    where = ws_ctx.workspace.stage("a")
+    (where / "run.inp").write_text(deck)
+    (where / "mimic.tpr").write_bytes((CPMD / "native_state.tpr").read_bytes())
+    (where / "GEOMETRY").write_text((CPMD / "acetone_coupled.GEOMETRY_4atoms").read_text())
+    stage = SimpleNamespace(name="a", kind="molecular_dynamics", regime="qmmm", seed=None,
+                            scan=None)
+    inputs = {"cpmd_input": where / "run.inp", "tpr": where / "mimic.tpr",
+              "geometry": where / "GEOMETRY"}
+    assert [f.id for f in job_findings(ws_ctx, stage, inputs, 10)
+            if f.id == "STAGE_SNAPSHOT_UNREAD"] == found

@@ -422,3 +422,69 @@ def test_a_continuation_names_the_files_its_checkpoint_records(ws_ctx, engine, n
     stage = SimpleNamespace(name=name, kind="molecular_dynamics", scan=None)
     found = job_findings(ws_ctx, stage, {"tpr": tpr, "checkpoint": where / "md.cpt"}, 60)
     assert [f.id for f in found] == said
+
+
+# (the run input a classical rerun of a trajectory is given, as gmx dump -s read it; what is
+# said): a coupled run input rerun classically evaluates the MM side alone, without the QM region's
+# electrostatics
+RERUN = [("dump_s_solvated.out", ["RERUN_TPR_COUPLED"]), ("dump_s_acetone.out", [])]
+
+
+@pytest.mark.parametrize("dumped,said", RERUN)
+def test_a_coupled_run_input_is_not_rerun_as_classical(ws_ctx, engine, dumped, said):
+    from types import SimpleNamespace
+
+    from myrmidon.engines.gromacs.run import job_findings
+
+    where = ws_ctx.workspace.stage("run")
+    (where / "source.tpr").write_bytes(b"compiled")
+    (where / "source.trr").write_bytes(b"frames")
+    engine.answer("gromacs", "dump", stdout=(GMX / dumped).read_text())
+    stage = SimpleNamespace(name="rerun", kind="single_point_calculation", scan=None)
+    inputs = {"tpr": where / "source.tpr", "trajectory": where / "source.trr"}
+    assert [f.id for f in job_findings(ws_ctx, stage, inputs, 60)] == said
+
+
+def _two_atoms():
+    from myrmidon.core.manifest import Component, Manifest, TemplateAtom
+
+    return Manifest(n_atoms=2, templates={"LIG": [
+        TemplateAtom(name=n, resname="LIG", resnr=1, charge=0.0) for n in ("C1", "O1")]},
+        components=[Component(id="LIG#1", molecule="LIG", kind="ligand", index=1, start=1,
+                              atoms_per_copy=2)]).sealed()
+
+
+def _preprocessed(molecule: str = "LIG", restrained: str = "") -> str:
+    """The topology grompp -pp writes for one molecule of two atoms, with its restraint rows."""
+    return (f"[ moleculetype ]\n{molecule} 3\n[ atoms ]\n1 C 1 LIG C1 1 0.0 12.01\n"
+            f"2 O 1 LIG O1 2 0.0 16.00\n[ bonds ]\n1 2 1\n"
+            + (f"[ position_restraints ]\n{restrained}" if restrained else "")
+            + f"[ system ]\nx\n[ molecules ]\n{molecule} 1\n")
+
+
+# (the warnings suppressed, what grompp preprocessed of a stage that restrains nothing, what
+# refuses the run input, what is said): suppressed warnings are said; a run input whose
+# molecules are not the manifest's, or that restrains atoms the stage does not ask, is not
+# the stage asked
+COMPILED = [
+    (1, _preprocessed(), None, ["GROMPP_MAXWARN"]),
+    (0, _preprocessed("OTHER"), "RUN_INPUT_LAYOUT", ["RUN_INPUT_LAYOUT"]),
+    (0, _preprocessed(restrained="1 1 1000 1000 1000\n"), "RESTRAINT_COVERAGE",
+     ["RESTRAINT_COVERAGE"]),
+]
+COMPILED_CODES = {"GROMPP_MAXWARN", "RUN_INPUT_LAYOUT", "RESTRAINT_COVERAGE"}
+
+
+@pytest.mark.parametrize("max_warn,pp,code,said", COMPILED)
+def test_a_stages_run_input_is_held_to_its_system(ws_ctx, engine, max_warn, pp, code, said):
+    from myrmidon.engines.gromacs.run import compile_stage_run_input
+
+    stage = ws_ctx.workspace.stage("run")
+    (stage / "nvt.mdp").write_text("integrator = md\nnsteps = 10\n")
+    engine.answer("gromacs", "grompp", writes={"-o": "run input\n", "-pp": pp})
+    made = compile_stage_run_input(
+        ws_ctx, stage / "nvt.mdp", {"structure": ACETONE / "acetone_equilibrated.gro",
+                                    "topology": ACETONE / "acetone_equilibrated.top"},
+        stage, "nvt", max_warn, {"manifest": _two_atoms(), "restrained": set()})
+    assert (made.error.code if made.error else None,
+            [f.id for f in made.findings if f.id in COMPILED_CODES]) == (code, said)

@@ -110,7 +110,6 @@ def test_reused_partition_unread_potential_refuses_render_with_files_retained(
     (library / "C_MT_BLYP").write_text("unsupported header")
     result = inputset_apply(ws_ctx, InputSetApplyParams(stage="prod", output="render/prod.inp"))
     assert not result.ok
-    assert result.error.code == "QM_PSEUDOPOTENTIAL_UNREAD"
     assert "READER_DATA_UNREAD" in {f.id for f in result.findings}
     assert {a.role for a in result.artifacts} == {"cpmd_input", "provenance"}
     assert all(ws_ctx.workspace.resolve(a.path).is_file() for a in result.artifacts)
@@ -269,11 +268,6 @@ def test_a_charge_the_region_does_not_carry_stops_the_stage_until_it_is_locked(w
     assert _spin_study(ws_ctx, -1, 1, locks).error.code == "QM_CHARGE_DISAGREES"
 
 
-def test_a_stated_multiplicity_the_regions_electrons_cannot_have_is_said(ws_ctx):
-    prepared = _spin_study(ws_ctx, 0, 2, {})
-    assert "QM_MULTIPLICITY_PARITY" in {f.id for f in prepared.findings}
-
-
 def _method_table(ctx, spec):
     from myrmidon.engines.mimic.partition_prepare import region_settings
 
@@ -419,20 +413,6 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
         {(ws.relpath(p), sha256_file(p)) for p in (own, region)})
 
 
-def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
-    coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics", "regime": "qmmm",
-                            "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
-    ws = ws_ctx.workspace
-    source = ws.resolve(next(f.path for f in read_protocol(ws).system.files
-                             if f.kind == "structure"))
-    structure = source.with_name("skewed.gro")
-    structure.write_text("\n".join([*source.read_text().splitlines()[:-1],
-                                    "3 3 3 0 0 0 0 1 1"]) + "\n")
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production",
-                                                "structure": ws.relpath(structure)})
-    assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR"
-
-
 def test_stage_preparation_records_the_protocol_it_compiled_under(ws_ctx, complex_system):
     from myrmidon.core.simulation import protocol_digest
 
@@ -470,26 +450,6 @@ def test_unpartitioned_stage_waits_for_its_predecessors_coordinates(ws_ctx):
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "coupled"})
     assert not prepared.ok
     assert prepared.error.code == "STAGE_RUN_INPUT_LATER"
-
-
-def test_fragmented_instantiated_moleculetype_blocks_stage_prepare(ws_ctx, complex_system,
-                                                                     monkeypatch):
-    from myrmidon.analysis import selection
-    from myrmidon.core.validation import Precondition
-
-    _approved(ws_ctx, complex_system)
-    held = selection.protocol_manifest
-
-    def fragmented(ctx, mandate):
-        made = held(ctx, mandate)
-        apart = Precondition(id="TOPOLOGY_MOLECULE_FRAGMENTED", message="LIG: 2 pieces")
-        return made.model_copy(update={"findings": [*made.findings, apart]})
-
-    monkeypatch.setattr(selection, "protocol_manifest", fragmented)
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {
-        "structure": complex_system["structure"], "topology": complex_system["topology"],
-        "stage": "nvt"})
-    assert (prepared.ok, prepared.error.code) == (False, "TOPOLOGY_MOLECULE_FRAGMENTED")
 
 
 def test_a_failed_partition_reaches_stage_prepare_with_its_cause(ws_ctx):

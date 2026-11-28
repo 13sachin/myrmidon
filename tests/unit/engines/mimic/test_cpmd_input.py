@@ -308,3 +308,37 @@ def test_every_section_is_checked_against_the_catalog_keyword_by_keyword(text, s
     from myrmidon.knowledge.catalog import load
 
     assert [k["status"] for k in keyword_status(parse_cpmd(text), load("cpmd"))] == statuses
+
+
+CHECKED = ("&MIMIC\nPATHS\n1\n/tmp/x\nBOX\n 30 30 30\n&END\n&CPMD\nMIMIC\nMAXSTEP\n 5\n&END\n"
+           "&SYSTEM\nCELL\n 20.0 1.0 1.0 0.0 0.0 0.0\nCHARGE\n 0\n&END\n"
+           "&ATOMS\n*C_MT_BLYP KLEINMAN-BYLANDER\n LMAX=P\n 2\n 10.0 10.0 10.0\n"
+           " 12.0 12.0 12.0\n&END\n")
+
+
+# (a coupled CPMD input, the restart a call names; the findings it raises). The first row
+# raises none. QM atoms with no vacuum around them segfault in the short-range coupling with
+# nothing that names the cause (tests/fixtures/cpmd/segfault_tight_cell.err); a keyword CPMD
+# does not read is run without, one no owner decides is outside the checks.
+@pytest.mark.parametrize("text, restart_from, found", [
+    (CHECKED, None, []),
+    (TIGHT_CELL_INPUT, None, ["QM_CELL_NO_VACUUM"]),
+    (CHECKED.replace(" 20.0 1.0", " 8.0 1.0"), None, ["QM_CELL_TIGHT"]),
+    (CHECKED.replace("BOX\n 30 30 30\n", ""), None, ["MIMIC_BOX_MISSING"]),
+    (CHECKED, "01_qmmm/RESTART.1", ["CPMD_RESTART_FILE_UNUSED"]),
+    (CHECKED.replace(" 12.0 12.0 12.0\n", " 12.0 12.0 12.0\n CONSTRAINTS\n  RESTRAINTS\n"
+                     "   1\n   DIST 1 2 3.0 0.1\n END CONSTRAINTS\n"), None,
+     ["CPMD_RESTRAINTS_UNDER_MIMIC"]),
+    (CHECKED.replace("MAXSTEP\n 5\n", ""), None, ["CPMD_MAXSTEP_UNSET"]),
+    (CHECKED.replace("MAXSTEP\n 5\n", "MAXSTEP\n 5\nTIMESTEPS IONS\n 4\n"), None,
+     ["CPMD_KEYWORD_UNKNOWN"]),
+    (CHECKED.replace("&SYSTEM\n", "&SYSTEM\nSTRESS TENSOR\n 1\n"), None,
+     ["CPMD_KEYWORD_OUT_OF_SCOPE"]),
+    (CHECKED + "&EXTE\n ANY KEYWORD\n  1\n&END\n", None, ["CPMD_KEYWORD_UNVERIFIED"]),
+], ids=["clean", "no_vacuum", "tight_cell", "no_box", "restart_unused", "restraints",
+        "maxstep_unset", "unknown_keyword", "out_of_scope_keyword", "unverified_section"])
+def test_what_cpmd_does_silently_with_an_input_is_said_before_it_runs(text, restart_from, found):
+    from myrmidon.engines.mimic.cpmd_input import cpmd_findings
+    from myrmidon.knowledge.catalog import load
+
+    assert [f.id for f in cpmd_findings(parse_cpmd(text), load("cpmd"), restart_from)] == found

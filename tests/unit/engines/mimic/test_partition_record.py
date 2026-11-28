@@ -40,6 +40,20 @@ def test_a_selection_derives_spin_only_when_its_electrons_decide_it(
     assert (chemistry["multiplicity"], chemistry["electrons"]) == (multiplicity, electrons)
 
 
+# (the region's electrons, the multiplicity stated; whether CPMD would run a spin the region
+# cannot have): acetone's 24 valence electrons, and 23 with one removed
+PARITY = [(24, 1, False), (24, 2, True), (23, 2, False), (23, 1, True), (None, 2, False)]
+
+
+@pytest.mark.parametrize("electrons,multiplicity,said", PARITY)
+def test_a_multiplicity_the_regions_electrons_cannot_have_is_said(electrons, multiplicity,
+                                                                 said):
+    from myrmidon.engines.mimic.partition_record import region_findings
+
+    found = region_findings(electrons, multiplicity)
+    assert ("QM_MULTIPLICITY_PARITY" in {f.id for f in found}) is said
+
+
 def test_a_heavy_atom_left_at_lmax_s_is_said():
     sections = parse_cpmd((PREPQM / "prepqm_acetone.inp").read_text())
     _, findings = region_chemistry(sections, 0, ["add resname is ACT"], {})

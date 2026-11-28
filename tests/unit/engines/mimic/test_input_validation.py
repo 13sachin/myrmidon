@@ -68,3 +68,39 @@ def test_a_decks_species_cpmd_cannot_run_refuse_before_submission(
                           f"*{species} KLEINMAN-BYLANDER\n {channel}\n 1\n 0.0 0.0 0.0\n&END\n")
     decided = {(functional, species, sha)} if accepted else set()
     assert [f.id for f in deck_findings(sections, None, pp_potentials, decided)] == refused
+
+
+COUPLED = ("&MIMIC\nPATHS\n1\n/tmp/x\nBOX\n 30 30 30\n&END\n&CPMD\nMIMIC\nMAXSTEP\n 5\n&END\n"
+           "&SYSTEM\nCHARGE\n 0\n&END\n")
+#: what a coupled input lacks that CPMD or MiMiC stops on, or runs otherwise than meant
+COUPLED_GATES = {"CPMD_NO_MIMIC_SECTION", "MIMIC_PATHS_MISSING", "QM_CHARGE_MISSING",
+                 "CPMD_GEOFILE_WITHOUT_GEOMETRY", "QM_ELEMENT_NOT_COVERED"}
+
+
+# (a coupled run's CPMD input, whether a restart is named; what stops it). A RESTART ... GEOFILE
+# run with no GEOMETRY to read stops in GEOFILE with DO NOT READ OLD COORDINATES
+# (tests/fixtures/cpmd/geofile_without_geometry.LocalError.log); a species no library or run
+# directory holds stops it with ECPFILE NOT FOUND.
+@pytest.mark.parametrize("text, restart, refused", [
+    (COUPLED, False, set()),
+    (COUPLED.replace("&MIMIC\nPATHS\n1\n/tmp/x\nBOX\n 30 30 30\n&END\n", ""), False,
+     {"CPMD_NO_MIMIC_SECTION"}),
+    (COUPLED.replace("PATHS\n1\n/tmp/x\n", ""), False, {"MIMIC_PATHS_MISSING"}),
+    (COUPLED.replace("CHARGE\n 0\n", ""), False, {"QM_CHARGE_MISSING"}),
+    (COUPLED.replace("MAXSTEP", "RESTART COORDINATES WAVEFUNCTION GEOFILE\nMAXSTEP"), True,
+     {"CPMD_GEOFILE_WITHOUT_GEOMETRY"}),
+    (COUPLED + "&ATOMS\n*S_MT_BLYP.psp KLEINMAN-BYLANDER\n LMAX=P\n 1\n 0.0 0.0 0.0\n&END\n",
+     False, {"QM_ELEMENT_NOT_COVERED"}),
+], ids=["coupled", "no_mimic_section", "no_paths", "no_charge", "geofile_without_geometry",
+        "species_not_in_library"])
+def test_a_coupled_input_cpmd_would_stop_on_is_refused_before_submission(
+        ws_ctx, engine, text, restart, refused):
+    stage = ws_ctx.workspace.stage("qmmm")
+    (stage / "cpmd.inp").write_text(text)
+    (stage / "cpmd.inp.myrmidon.json").write_text('{"multiplicity": 1}')
+    (stage / "mimic.tpr").write_text("run input\n")
+    (stage / "RESTART.1").write_text("wavefunction\n")
+    found, _ = coupled_findings(replace(ws_ctx, process=engine), "01_qmmm/cpmd.inp",
+                                "01_qmmm/mimic.tpr", "01_qmmm/RESTART.1" if restart else None,
+                                None)
+    assert {f.id for f in found if f.severity == "block"} & COUPLED_GATES == refused

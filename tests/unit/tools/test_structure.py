@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.structure.prepare import pdb_atom_line
 from myrmidon.tools.structure import BuildParams
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
@@ -405,23 +404,6 @@ def test_charge_keywords_cannot_escape_acpypes_quoted_argument(keyword):
                      atom_types='gaff2', charge_method='bcc', charge_keywords=keyword)
 
 
-def test_unread_ligand_checks_are_visible_on_a_preview(parametrising):
-    source = parametrising.workspace.stage('input') / 'ligand.mol2'
-    source.write_text('@<TRIPOS>MOLECULE\nLIG\n')
-    made = _parametrise(parametrising, parametrising.workspace.relpath(source),
-                        smiles=None, preview=True, walltime_min=1)
-    assert any(f.id == 'LIGAND_CHECKS_NOT_RUN' for f in made.findings)
-
-
-def test_an_element_gaff_has_no_type_for_is_refused_before_anything_runs(parametrising, engine):
-    zinc = parametrising.workspace.stage("input") / "zinc.pdb"
-    zinc.write_text(pdb_atom_line(1, "ZN", "ZNC", "A", 1, "", (15.0, 15.0, 15.0), "ZN")
-                    .replace("ATOM  ", "HETATM") + "\nEND\n")
-    refused = _parametrise(parametrising, parametrising.workspace.relpath(zinc),
-                           smiles="[Zn+2]", net_charge=2)
-    assert (refused.error.code, engine.calls) == ("LIGAND_OUTSIDE_GAFF", [])
-
-
 def test_acpype_is_asked_for_the_types_charges_and_net_charge_stated(parametrising, engine):
     _parametrise(parametrising, _jz4(parametrising))
     (acpype,) = [argv for e, argv, _ in engine.calls if e == "acpype"]
@@ -494,7 +476,6 @@ STATES = [
     ({}, None, "model"),
     ({"by": "researcher", "said": "the phenol stays neutral at pH 7"}, None, "researcher"),
     ({"ph": 7.0}, None, "model"),
-    ({"smiles": None}, "LIGAND_STATE_UNDERSPECIFIED", None),
     ({"by": "researcher"}, "INVALID_PARAMS", None),
 ]
 
@@ -629,18 +610,6 @@ def test_salt_under_a_force_field_whose_ions_are_not_here_is_refused(
                    concentration_mol_l=0.15)
     assert (built.failed_step, "BUILD_IONS_UNRESOLVED" in {f.id for f in built.findings}) == (
         "genion", True)
-
-
-def test_a_box_closer_to_the_solute_than_a_cutoff_is_said(building):
-    """At 0.85 nm the solute may see its periodic image under a 1.0 nm cutoff."""
-    assert [f.id for f in _build(building).findings] == ["BOX_CLEARANCE_TIGHT"]
-
-
-def test_a_box_that_already_holds_its_water_is_not_solvated_again(building, engine):
-    stage = building.workspace.stage("input")
-    (stage / "solvated.gro").write_text((ACETONE / "acetone_equilibrated.gro").read_text())
-    built = _build(building, structure="01_input/solvated.gro", box_type=None, distance_nm=None)
-    assert ([f.id for f in built.findings], engine.calls) == (["SOLVATE_ALREADY_SOLVATED"], [])
 
 
 def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(building):

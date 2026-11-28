@@ -151,3 +151,50 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
     assert sorted(f.details["species"] for f in result.findings
                   if f.id == "QM_PP_SPECIES_UNCHOSEN") == [
         "C_MT_BLYP.psp", "H_MT_BLYP.psp", "O_MT_BLYP.psp"]
+
+
+# (the case prepqm answered, None when it does not run; its commands; the refusal). A command
+# prepqm does not have it reads as invalid and carries on, so it is refused before prepqm
+# runs; a command prepqm skipped, or a region it did not write, leaves another region's files
+SELECTIONS = [
+    (None, ["add resname is ACT", "rm name is H1"], "QM_SELECTION_COMMAND_UNKNOWN"),
+    (None, ["add resname is ACT", "view"], "QM_SELECTION_COMMAND_UNKNOWN"),
+    (None, ["clear resname is ACT"], "QM_SELECTION_COMMAND_UNKNOWN"),
+    (None, ["add"], "QM_SELECTION_COMMAND_UNKNOWN"),
+    ("act_and_lig", ["add resname is ACT", "add resname is LIG"], "QM_SELECTION_REJECTED"),
+    ("no_is", ["add resname ACT"], "QM_SELECTION_REJECTED"),
+    ("foo_then_act", ["add foo is 3", "add resname is ACT"], "QM_SELECTION_REJECTED"),
+    ("within", ["add within 0.3 of resname ACT"], "QM_SELECTION_REJECTED"),
+    ("lig", ["add resname is LIG"], "QM_SELECTION_REJECTED"),
+    ("bad_comparison", ["add id => 3"], "QM_SELECTION_REJECTED"),
+    ("open_bracket", ["add (id >= 1 and id <= 10"], "QM_SELECTION_REJECTED"),
+]
+
+
+@pytest.mark.parametrize("case,selections,code", SELECTIONS)
+def test_a_selection_prepqm_would_not_apply_as_written_is_not_a_qm_region(
+        ws_ctx, engine, case, selections, code):
+    from dataclasses import replace
+    from pathlib import Path
+
+    from tests.conftest import prepqm_answers
+
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.mimic.partition import partition_qm
+    from myrmidon.engines.qm import PartitionRequest
+
+    acetone = Path(__file__).parents[3] / "fixtures" / "acetone"
+    root = ws_ctx.workspace.root
+    (root / "topol.top").write_text((acetone / "acetone_stageA_entry.top").read_text())
+    (root / "acetone.itp").write_text((acetone / "acetone.itp").read_text())
+    (root / "conf.gro").write_text((acetone / "acetone_stageA_entry.gro").read_text())
+    if case is not None:  # prepqm runs only on commands it has
+        prepqm_answers(engine, case)
+    request = PartitionRequest(topology="topol.top", coords="conf.gro", padding_nm=0.4,
+                               selections=selections)
+    try:
+        found = partition_qm(replace(ws_ctx, process=engine), request).findings
+    except Refused as caught:
+        found = caught.findings
+    assert ([f.id for f in found if f.severity == "block"],
+            bool(engine.argv("mimicpy", "prepqm"))) == ([code], case is not None)

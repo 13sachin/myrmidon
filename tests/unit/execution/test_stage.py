@@ -659,3 +659,25 @@ def test_a_protocol_change_leaves_a_stages_preparation_stale(ws_ctx, nvt_system)
     write_protocol(ws, SimulationSpec.model_validate(data))
     assert (prepared.result.protocol_digest == held,
             prepared.result.protocol_digest == protocol_digest(ws)) == (True, False)
+
+
+def test_a_system_whose_manifest_blocks_is_not_prepared(ws_ctx, complex_system, monkeypatch):
+    """A blocking finding on the system's manifest (a moleculetype its bonds leave in pieces,
+    engines/gromacs/manifest.py holds that rule) refuses every stage on that system."""
+    from myrmidon.analysis import selection
+    from myrmidon.core.validation import Precondition
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    _approved(ws_ctx, complex_system)
+    held = selection.protocol_manifest
+
+    def fragmented(ctx, spec):
+        made = held(ctx, spec)
+        apart = Precondition(id="TOPOLOGY_MOLECULE_FRAGMENTED", message="LIG: 2 pieces")
+        return made.model_copy(update={"findings": [*made.findings, apart]})
+
+    monkeypatch.setattr(selection, "protocol_manifest", fragmented)
+    prepared = prepare_stage(ws_ctx, StagePrepareRequest(
+        stage="nvt", structure=complex_system["structure"],
+        topology=complex_system["topology"]))
+    assert (prepared.ok, prepared.error.code) == (False, "TOPOLOGY_MOLECULE_FRAGMENTED")

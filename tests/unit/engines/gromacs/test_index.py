@@ -43,3 +43,17 @@ def test_a_name_default_groups_repeat_for_one_set_of_atoms_is_sent_as_the_first_
 @pytest.mark.parametrize(("commands", "sent"), QUOTED)
 def test_a_name_resolved_to_a_number_is_said(commands, sent):
     assert bool(resolve_repeated_names(commands, DEFAULT_GROUPS)[1]) is (sent != commands)
+
+
+def test_a_name_two_groups_of_other_atoms_share_is_a_finding(ws_ctx, engine):
+    """GROMACS matches the name whatever its case: water and Water are one name
+    (make_ndx_renamed_water.ndx), and a run parameter naming it takes the first."""
+    from myrmidon.engines.gromacs.index import MakeNdxRequest, make_ndx
+
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "conf.gro").write_text((GMX / "acetate_water.gro").read_text())
+    engine.answer("gromacs", "make_ndx", stdout=(GMX / "make_ndx_renamed_water.out").read_text(),
+                  writes={"-o": GMX / "make_ndx_renamed_water.ndx"})
+    made = make_ndx(ws_ctx, MakeNdxRequest(structure=ws_ctx.workspace.relpath(stage / "conf.gro"),
+                                           commands=["name 1 water"]))
+    assert (made.ok, [f.id for f in made.findings]) == (True, ["NDX_GROUP_NAME_REPEATED"])

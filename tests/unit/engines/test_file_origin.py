@@ -188,3 +188,27 @@ def test_a_keys_rationale_is_its_template_or_input_sets(ws_ctx, protocol_id, key
     from myrmidon.engines.file_origin import _spec_of
 
     assert (_spec_of(ws_ctx, protocol_id, key) is not None) is held
+
+
+# (the file, its text; the finding said of it, whether the check refuses it): what the engine
+# would reject is refused for its first blocking finding, what it only flags is said
+@pytest.mark.parametrize("name, text, finding, refused", [
+    ("run.mdp", "integrator = md\nnsteps = 10\ngen_vel = yes\n", "MDP_RANDOM_SEED", False),
+    ("run.inp", "tight_cell", "QM_CELL_NO_VACUUM", True),
+], ids=["advisory", "blocking"])
+def test_a_checked_file_is_refused_only_for_a_blocking_finding(ws_ctx, monkeypatch, name, text,
+                                                               finding, refused):
+    from tests.conftest import FIXTURES
+    from tests.unit.engines.mimic.test_cpmd_input import TIGHT_CELL_INPUT
+
+    from myrmidon.engines.file_origin import FileCheckRequest, check_file
+
+    monkeypatch.setenv("PP_LIBRARY_PATH", str(FIXTURES / "cpmd" / "pp_library"))
+    stage = ws_ctx.workspace.stage("qmmm")
+    (stage / name).write_text(TIGHT_CELL_INPUT if text == "tight_cell" else text)
+    if name.endswith(".inp"):  # the spin a CPMD input is checked under
+        (stage / f"{name}.myrmidon.json").write_text('{"multiplicity": 1}')
+    report = check_file(ws_ctx, FileCheckRequest(path=f"{stage.name}/{name}"))
+    assert (finding in {f.id for f in report.findings}, report.ok,
+            report.error.code if report.error else None) == (
+        True, not refused, finding if refused else None)

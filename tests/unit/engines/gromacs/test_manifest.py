@@ -539,13 +539,14 @@ def test_uninstantiated_pseudo_ion_does_not_unresolve_restraint_switches(
 _JQ1 = (Path(__file__).parents[3] / "fixtures" / "ligand" / "jq1_fragmented_GMX.itp")
 
 
-@pytest.mark.parametrize("copies, stopping", [(1, [("JQ1", [49, 4, 4])]), (0, [])])
+@pytest.mark.parametrize("copies, stopping", [
+    (1, [("TOPOLOGY_MOLECULE_FRAGMENTED", "JQ1", [49, 4, 4])]), (0, [])])
 def test_a_placed_moleculetype_of_several_pieces_stops_a_run(copies, stopping):
     from myrmidon.engines.gromacs.manifest import molecule_pieces
 
     text = _JQ1.read_text() + f"[ system ]\nx\n[ molecules ]\nJQ1 {copies}\n"
     found = molecule_pieces(text, read_templates(text).value)
-    assert [(f.details["molecule"], f.details["pieces"]) for f in found
+    assert [(f.id, f.details["molecule"], f.details["pieces"]) for f in found
             if f.severity == "block"] == stopping
 
 

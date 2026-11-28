@@ -442,3 +442,29 @@ def test_a_failed_genion_says_whether_it_already_edited_the_topology(ws_ctx, sol
                                         topology=solvated["topology"]))
     assert (made.ok, made.error.code, [f.id for f in made.findings]) == (
         False, "GMX_GENION_FAILED", said)
+
+
+# (what the call states beyond the acetone build without salt, the structure it starts from,
+# what is said, whether an engine ran): a box under 1.0 nm clear of the solute lets it see
+# its periodic image under the usual cutoffs; a box already as dense in water as a liquid is
+# not solvated a second time
+BOX_AND_SOLVENT = [
+    ({"distance_nm": 0.85}, "acetone_alone.gro", ["BOX_CLEARANCE_TIGHT"], True),
+    ({"box_type": None, "distance_nm": None}, "acetone_equilibrated.gro",
+     ["SOLVATE_ALREADY_SOLVATED"], False),
+]
+BOX_AND_SOLVENT_CODES = {"BOX_CLEARANCE_TIGHT", "SOLVATE_ALREADY_SOLVATED"}
+
+
+@pytest.mark.parametrize("overrides,gro,said,ran", BOX_AND_SOLVENT)
+def test_a_box_that_changes_the_physics_is_said(ws_ctx, engine, build_inputs, overrides, gro,
+                                                said, ran):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.structure import BuildParams
+
+    structure = ws_ctx.workspace.resolve(build_inputs["structure"])
+    structure.write_text((ACETONE / gro).read_text())
+    result = build_system(ws_ctx, BuildParams(**{**build_inputs, "concentration_mol_l": 0,
+                                                 **overrides}))
+    assert ([f.id for f in result.findings if f.id in BOX_AND_SOLVENT_CODES],
+            bool(engine.calls)) == (said, ran)

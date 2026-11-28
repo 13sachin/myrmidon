@@ -28,5 +28,6 @@ acpype as a bonded mol2: Open Babel 3.2.1, acpype 2023.10.27 (AmberTools).
 |---|---|
 | `jz4_deposit.pdb` | the `JZ4` HETATM records of `3htb_excerpt.pdb`, then `END` |
 | `jz4_dictionary_obabel.mol2` | `obabel JZ4_h.sdf -O JZ4_h.obabel.mol2`, where `JZ4_h.sdf` is what `engines.structure.protonation.write_bonded` writes for `with_hydrogens(state_mol(ccd_rdkit_mol(JZ4.cif), jz4_deposit.pdb, entry))` (22 atoms) |
+| `jz4_radical_obabel.mol2` | `obabel JZ4_h.sdf -O JZ4_h.obabel.mol2`, where `JZ4_h.sdf` is what `write_bonded` writes for `with_hydrogens(state_mol(Chem.MolFromSmiles("CC[CH]c1ccccc1O"), jz4_deposit.pdb, entry))`: the phenol with a radical on its benzylic carbon, 21 atoms |
 | `jz4_dictionary_acpype.out` | `acpype -i JZ4_h.mol2 -b JZ4 -c bcc -a gaff2 -n 0 -o gmx` (stdout and stderr), on the `JZ4_h.mol2` that `write_bonded` wrote |
 | `jz4_dictionary_GMX.itp`, `jz4_dictionary_GMX.gro`, `jz4_dictionary_GMX.top`, `posre_jz4_dictionary.itp`, `jz4_dictionary_sqm.out` | what `acpype -i JZ4_h.pdb -b JZ4 -c bcc -a gaff2 -n 0 -o gmx` wrote in `JZ4.acpype/` (`JZ4_GMX.itp`, `JZ4_GMX.gro`, `JZ4_GMX.top`, `posre_JZ4.itp`, `sqm.out`) |

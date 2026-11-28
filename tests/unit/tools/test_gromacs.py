@@ -148,14 +148,6 @@ def test_a_name_the_default_groups_repeat_for_one_set_of_atoms_is_not_a_finding(
     assert (made.ok, made.findings) == (True, [])
 
 
-def test_a_name_two_groups_of_other_atoms_share_is_a_finding(restraining, engine):
-    """GROMACS matches the name whatever its case: water and Water are one name."""
-    engine.answer("gromacs", "make_ndx", stdout=(GMX / "make_ndx_renamed_water.out").read_text(),
-                  writes={"-o": GMX / "make_ndx_renamed_water.ndx"})
-    made = _make_ndx(restraining, ["name 1 water"])
-    assert [f.id for f in made.findings] == ["NDX_GROUP_NAME_REPEATED"]
-
-
 GMX = Path(__file__).parents[2] / "fixtures" / "gromacs"
 
 

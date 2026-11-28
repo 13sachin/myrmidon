@@ -22,6 +22,7 @@ from myrmidon.analysis.selection import SelectionFinding, protocol_manifest, pro
 from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
+from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH
 
 QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                               "coupling": {"scheme": "mimic"}},
@@ -409,7 +410,7 @@ READ = [
     ("*", {"pull-coord2-k": 1000}),  # an indexed mdp key of the catalogued family
     ("*", {"rot-k1": 500, "density-guided-simulation-group": "Protein"}),
     # a finding a decision accepts, its keys the evidence it is bound to
-    ("QM_PP_XC_MISMATCH", {"functional": "GGA_XC_PBE", "C_MT_BLYP": "a" * 64}),
+    (XC_MISMATCH.id, {"functional": "GGA_XC_PBE", "C_MT_BLYP": "a" * 64}),
 ]
 UNREAD = [
     ("script_run", {"max_segments": 5}),
@@ -636,14 +637,6 @@ def test_a_parametrised_ligands_prepared_form_is_among_the_choices_the_approval_
     shown = mandates.view(ws, mandates.read_mandate(ws))["choices"]
     assert [line.split(":")[0] for line in shown] == ["modeling, JZ4"]
 
-def test_a_coupled_mandate_refuses_a_skewed_system_before_approval(ws_ctx):
-    planted_complex(ws_ctx)
-    structure = "\n".join([*COMPLEX_GRO.splitlines()[:-1], "3 3 3 0 0 0 0 1 1"]) + "\n"
-    files = planted_system(ws_ctx, manifest=complex_manifest(), topology=COMPLEX_TOP,
-                           structure=structure)
-    obs = _write((ws_ctx, files), decisions_yours=[], **QMMM_WRITE)
-    assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR", obs.summary
-
 
 def test_an_unknown_qm_method_refuses_the_mandate_naming_the_known_ones(study):
     obs = _write(study, **{**QMMM_WRITE, "hamiltonian": {
@@ -653,19 +646,6 @@ def test_an_unknown_qm_method_refuses_the_mandate_naming_the_known_ones(study):
     assert obs.error.code == "MANDATE_METHOD_UNKNOWN"
     assert "blyp_mt" in obs.error.message
     assert _held(study) is None
-
-
-def test_an_element_the_method_lacks_refuses_the_mandate_naming_it(ws_ctx):
-    planted_complex(ws_ctx)
-    manifest = complex_manifest()
-    for atom in manifest.templates[manifest.components[1].molecule]:
-        atom.element = "Cl"
-    system = planted_system(ws_ctx, manifest, topology=COMPLEX_TOP, structure=COMPLEX_GRO)
-    obs = _write((ws_ctx, system), **QMMM_WRITE, decisions_yours=[])
-    assert not obs.ok
-    assert obs.error.code == "QM_PP_SPECIES_UNCHOSEN"
-    assert "Cl" in obs.error.message
-    assert mandates.read_mandate(ws_ctx.workspace) is None
 
 
 def test_unknown_region_elements_allow_a_protocol_with_a_finding(study):
