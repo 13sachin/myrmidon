@@ -98,9 +98,9 @@ def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
 def protocol_findings(ws, spec: SimulationSpec | None, held: mandates.Mandate) -> list:
     """What of the protocol as it stands now the approved mandate does not hold: a stage
     whose value breaks a lock of the researcher's (``MANDATE_DECISION``), a system file or a
-    seed's supplied file whose bytes it does not pin (``MANDATE_SYSTEM``)."""
-    if spec is None:
-        return []
+    seed's supplied file whose bytes it does not pin (``MANDATE_SYSTEM``). With no protocol
+    to read, every lock on a named stage stops the job: nothing holds it."""
+    spec = spec or SimulationSpec()
     return [*(Precondition(id="MANDATE_DECISION", message=why,
                            suggestion="protocol_write the stage as the researcher locked it; "
                            "to change the lock, mandate_write with revise=true and the reason")
@@ -114,10 +114,13 @@ def protocol_findings(ws, spec: SimulationSpec | None, held: mandates.Mandate) -
 def lock_expectations(ctx: ToolContext, spec: SimulationSpec | None, held: mandates.Mandate):
     """``expect(kind, stage)`` for the submission check: the keys a parameter file of that
     kind must hold for the researcher's locks on that stage, compiled from the protocol over
-    the facts its system files hold (execution/stage.py). None when nothing is locked."""
+    the facts its system files hold (execution/stage.py); with no protocol to read, every
+    stage's locks as any template of the engine compiles them. None when nothing is
+    locked."""
     rules = list(held.locks)
-    if spec is None or not any(d.locks for d in rules):
+    if not any(d.locks for d in rules):
         return None
+    spec = spec or SimulationSpec()
     from myrmidon.engines.registry import rendered_files
     from myrmidon.execution.stage import expected_keys
     from myrmidon.knowledge.inputsets import rendering_engine

@@ -156,7 +156,7 @@ class ToolContext:
         """The researcher's locks the study's mandate states (core/mandate.py::LockRule),
         each with their words in ``said``, the protocol fields it holds in ``locks`` and the
         engine keys in ``keys`` on ``target``: what a stage's chemistry, an engine's check or
-        a compile defers to as theirs. None without a study or a mandate."""
+        a compile defers to as theirs; empty without a study or a mandate."""
         from myrmidon.core.mandate import read_mandate
 
         mandate = read_mandate(self.workspace)

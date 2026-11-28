@@ -19,7 +19,8 @@ def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, nvt_ran
 
 
 @pytest.mark.parametrize("case,code", [("allowed", None), ("budget", "MANDATE_CEILING"),
-    ("violated_key", "MANDATE_DECISION"), ("unread_lock", "MANDATE_DECISION")])
+    ("violated_key", "MANDATE_DECISION"), ("unread_lock", "MANDATE_DECISION"),
+    ("no_protocol", "MANDATE_DECISION")])
 def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
     from myrmidon.core import mandate as mandates
     from myrmidon.core.tool import CALL_MANDATE
@@ -33,12 +34,17 @@ def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
     if case == "violated_key":
         mandate.locks.append(mandates.LockRule(said="one step", target="supplied",
                                                keys={"&CPMD/MAXSTEP": 1}))
+    if case == "no_protocol":  # a lock on a stage no protocol on disk states binds the job
+        mandate.locks.append(mandates.LockRule(said="one step", target="supplied",
+                                               locks={"supplied.steps": 1}))
     if case == "unread_lock":
         mandate.locks.append(mandates.LockRule(said="chosen temperature",
                                                locks={"supplied.temperature_k": 300}))
     mandate = mandates.write_mandate(ws, mandate)
     mandates.record_approval(ws, mandate, approver="researcher", via="terminal")
     params = StageRunParams(stage="supplied", walltime_min=1, cores=2).sized(ctx)
+    if case == "no_protocol":
+        (ws.root / "protocol.yaml").unlink()
     token = CALL_MANDATE.set(mandate.digest)
     try:
         found, checked = submission_gate(ctx, params, "stage_run")

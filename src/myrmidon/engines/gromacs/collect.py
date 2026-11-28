@@ -194,8 +194,8 @@ def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
             f"{job_id} took no minimisation step and did not converge: its run input's "
             f"step limit is nsteps = {parse_nsteps(engine_log)}, the largest force "
             f"{ran.get('final_max_force_kj_mol_nm')} kJ/mol/nm",
-            "the step limit is the stage's steps: state them (mandate_write with "
-            "revise=true), or stage_prepare the stage with an nsteps override",
+            "the step limit is the stage's steps: state them (protocol_write), or "
+            "stage_prepare the stage with an nsteps override",
             summary=f"{job_id} completed without minimising: 0 steps, not converged",
             job_id=job_id, state=state.value, exit_code=exit_code, artifacts=artifacts,
             log_tail=tail(engine_log, ERROR_TAIL_LINES))

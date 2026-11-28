@@ -30,7 +30,7 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None) -> li
         return [Precondition(
             id="QM_REGION_OPEN",
             message=f"stage {stage.name}'s QM region states no charge",
-            suggestion="mandate_write again: it reads the charge from the topology")]
+            suggestion="protocol_write again: it reads the charge from the topology")]
     ws = ctx.workspace
     locks = ctx.locks()
     chemistry = open_chemistry(ws, [stage], locks, stage.name)
@@ -59,7 +59,7 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None) -> li
             f"the topology it was partitioned from, and the stage states "
             f"{stage.qm_region.charge}: CPMD would run the region at a charge its atoms do not "
             "carry",
-            suggestion="mandate_write again, or a researcher's decision locking "
+            suggestion="protocol_write again, or a researcher's lock on "
             f"{stage.name}.qm_region.charge"))
     approved = [f.path for f in spec.system.files if f.kind == "qm_selection"
                 and ws.resolve(f.path).is_file()]

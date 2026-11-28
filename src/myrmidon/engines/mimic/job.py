@@ -173,7 +173,7 @@ def scan_job(ctx, stage, inputs: dict[str, Path], layout, request):
     from myrmidon.engines.mimic.view import system_view
 
     ws = ctx.workspace
-    try:  # made at mandate_write for the system the stage runs on, so reused here
+    try:  # made at protocol_write for the system the stage runs on, so reused here
         view = system_view(ctx, {"topology": inputs["topology"],
                                  "structure": inputs["structure"]})
     except ViewFailed as exc:  # No data lost: its cause is the refusal's message

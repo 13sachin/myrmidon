@@ -276,8 +276,8 @@ class QMRegion(_Strict):
 
     components: Annotated[list[str | SelectionDefinition], BeforeValidator(_as_list)] = Field(
         min_length=1, validation_alias=AliasChoices("components", "subsystems"))
-    #: unset, the sum of its atoms' topology charges, which mandate_write proposes with the
-    #: topology as its source; a sum that is no integer is the researcher's to state
+    #: unset, the sum of its atoms' topology charges, which protocol_write reads and records
+    #: as a default; a sum that is no integer is the researcher's to state
     charge: int | None = None
     #: unset, what the region's electrons decide, as the QM selection read them
     multiplicity: int | None = Field(default=None, ge=1)
