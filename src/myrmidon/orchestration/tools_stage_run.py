@@ -203,17 +203,16 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
         return [Precondition(id="MANDATE_STAGE_TEMPLATE",
                              message=f"no engine here runs stage {stage.name} ({stage.kind}, "
                              f"{stage.regime})",
-                             suggestion="doctor says which engines this machine has; name "
-                             "the missing one to the researcher")]
+                             suggestion="the engine's binary in the machine config "
+                             "(myrmidon doctor)")]
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
     if (stage.seed is not None and stage.seed.compiled
             and (params.continue_run or params.extend_ps or params.snapshot or params.frames
                  or params.fit_mode != "both")):
         return [Precondition(id="SEED_TRANSFORMATION_UNAVAILABLE",
-            suggestion="leave continuation, extension, snapshot and frame overrides unset; "
-                       "revise and approve the seed instead",
-            message="a compiled seed carries its own initialization; approve a revised seed "
-                    "for restart, extension or snapshot instructions")]
+            suggestion="no continuation, extension, snapshot or frame overrides; a revised "
+                       "seed instead",
+            message="a compiled seed carries its own initialization")]
     unknown = sorted(k for k in set(files) - run_kinds() if not k.startswith(COMPANION))
     prepared = stage_files(ctx.workspace, stage.name)  # a companion other than these is given
     seeded = companion_findings(ctx.workspace, stage, files, {
@@ -257,7 +256,7 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
             id="STAGE_FIT_MODE",
             message=f"stage {stage.name} fits {stage.fit_mode}, as the mandate states; this "
             f"call asks for {params.fit_mode}", needs=["fit_mode"],
-            suggestion="leave fit_mode out, or revise the mandate with the researcher's reason")]
+            suggestion="leave fit_mode out")]
     if params.extend_ps and not params.continue_run:
         return [Precondition(
             id="STAGE_EXTEND_WITHOUT_CONTINUE",

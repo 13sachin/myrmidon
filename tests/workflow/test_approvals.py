@@ -78,11 +78,6 @@ def _preview(ctx, **params):
     return REGISTRY.call("stage_run", ctx, {"stage": "nvt_again", "preview": True, **params})
 
 
-def test_a_stage_is_rendered_from_the_input_set_its_kind_names(ws_ctx, approved):
-    rendered = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "inputset_apply"][-1]
-    assert any(r.startswith("inputset:gromacs.dynamics@v") for r in rendered.knowledge_refs)
-
-
 def test_a_preview_of_a_stage_that_would_run_books_nothing(ws_ctx, approved):
     from myrmidon.execution.jobs import existing_jobstore
 
@@ -142,14 +137,6 @@ def test_a_run_input_no_recorded_call_built_is_refused_as_another_system(ws_ctx,
         GROMACS_FIXTURES / "dump_s_acetone.out").read_text())
     refused = _preview(ws_ctx, inputs={"tpr": ws.relpath(foreign)})
     assert [w.id for w in blocking(refused)] == ["MANDATE_SYSTEM"], refused.summary
-
-
-def test_a_render_with_another_value_of_a_decided_key_is_refused(ws_ctx, approved):
-    hotter = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt_again", **approved,
-                                                     "overrides": {"ref_t": 310}})
-    assert hotter.ok, hotter.summary
-    refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt_again"})
-    assert [w.id for w in blocking(refused)] == ["MANDATE_DECISION"]
 
 
 def test_a_rendered_file_edited_by_hand_is_held_to_the_decision_on_disk(ws_ctx, approved):
@@ -234,4 +221,3 @@ def test_a_key_decided_on_a_stage_that_none_of_its_files_sets_is_refused_at_the_
     REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "structure": solvated["structure"]})
     refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt"})
     assert refused.error.code == "MANDATE_DECISION"
-

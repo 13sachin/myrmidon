@@ -94,8 +94,7 @@ class ScriptRunParams(BaseModel):
         "number (declare `outputs`). 'analysis': computes numbers and writes them to "
         "`results`, a JSON object of name → value the harness reads back as the script's "
         "values, never as an engine's measurement. 'physics': computes what an engine "
-        "computes, so its numbers are the script's author's and the report says so — "
-        "catalog_lookup kind=tool first",
+        "computes, so its numbers are the script's author's and the report says so",
     )
     results: str | None = Field(
         default=None,
@@ -117,10 +116,8 @@ class ScriptRunParams(BaseModel):
     outputs: list[str] = Field(
         default_factory=list,
         description="files or globs the script must produce, relative to cwd (by default "
-        "the call's own run directory), where the script is granted to write them and where "
-        "they are collected; hashed at collection, missing ones fail the job and the refusal "
-        "names where it looked; a name outside what the script may write is refused before "
-        "it runs",
+        "the call's own run directory), where the script may write and they are collected; "
+        "hashed at collection, a missing one fails the job",
     )
     cwd: str | None = Field(
         default=None,
@@ -293,8 +290,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
         warnings.append(Precondition(
             id="SCRIPT_GLUE_NO_OUTPUT",
             message="a glue script turns files into files, and this one declares none",
-            suggestion="declare what it writes in `outputs`; a script that computes numbers "
-            "is `analysis` with a `results` file",
+            suggestion="what it writes, in `outputs`",
             needs=["outputs"],
         ))
     if not params.script and not params.code:
@@ -312,8 +308,7 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
             id="SCRIPT_ANALYSIS_NO_RESULTS",
             message="an analysis script's numbers exist only in its `results` file, and "
             "this one names none: whatever it prints is not read",
-            suggestion="have the script write a JSON object of name → value and name that "
-            "file in `results`",
+            suggestion="a JSON file of name → value, named in `results`",
             needs=["results"],
         ))
     if params.kind == "physics":
@@ -321,8 +316,6 @@ def script_gate(ctx: ToolContext, params: ScriptRunParams):
             id="SCRIPT_IS_PHYSICS",
             message="this script computes what an engine computes: its numbers are its "
             "author's, not an engine's, and the report will say so",
-            suggestion="catalog_lookup kind=tool for the engine that computes this, and say in the "
-            "report why the script is the source",
         ))
     if "\n" in params.script or len(params.script) > 4096 or \
             any(len(part) > 255 for part in Path(params.script).parts):

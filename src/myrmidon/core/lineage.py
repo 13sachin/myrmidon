@@ -24,7 +24,7 @@ JOINS = "joins:"
 #: a collection whose node read other inputs than were submitted: its files are no one's
 RECEIPT_CHANGED = "RECEIPT_INPUT_CHANGED"
 #: the call that changes what the researcher approved, as a stop at the gate names it
-REVISION = "mandate_write with revise=true and the reason, for the researcher to approve again"
+REVISION = "a revised mandate (mandate_write revise=true)"
 
 
 @dataclass(frozen=True)
@@ -636,8 +636,7 @@ def _supplied_identity(ws, stage, params: dict) -> list:
            for key, file in keys.items()):
         return []
     return [Precondition(id="SEED_INPUT_IDENTITY",
-        suggestion=f"stage_prepare stage={stage.name}; revise and approve the seed to change "
-                   "its files",
+        suggestion=f"stage_prepare stage={stage.name}",
         message="a compiled seed's submission holds every supplied file at its approved bytes "
                 "or the splices its preparation recorded")]
 
@@ -664,8 +663,6 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
     system = {f.sha256 for f in mandate.system.files} | {f.pin.sha256 for f in seeded}
     names = ", ".join([*(f.path for f in mandate.system.files),
                        *(f.pin.path for f in seeded)]) or "none"
-    revise = ("If that is intended: mandate_write with revise=true and the reason, and the "
-              "researcher approves the revision.")
     inputs = consumed_inputs(params, ws.root, ws.origin)
     findings: list[Finding] = []
     stage = mandate.method.stage(params.get("stage"))
@@ -683,20 +680,19 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
             chain = " ← ".join(f"{p} [{k}]" if k else p for p, k in verdict.chain)
             findings.append(Precondition(
                 id="MANDATE_SYSTEM",
-                message=f"{chain}: not built from the approved system ({names}). {revise}",
+                message=f"{chain}: not built from the approved system ({names})",
                 suggestion="build it from the approved system's files with the harness's "
                 "tools; for another system, " + REVISION))
     if followed and not reached and not findings:
         findings.append(Precondition(
             id="MANDATE_SYSTEM",
             message=f"{', '.join(followed)}: no recorded call built it from the approved "
-            f"system ({names}); build it with the harness's tools from the system files. "
-            + revise, suggestion="build it from the approved system's files with the "
+            f"system ({names})", suggestion="build it from the approved system's files with the "
             "harness's tools; for another system, " + REVISION))
 
     files = lin.parameter_files(tool, inputs)
     if expect is not None:
-        findings += _locked(lin, ws, files, expect, revise)
+        findings += _locked(lin, ws, files, expect)
     findings += _unattributed(lin, ws, mandate, tool, backend, files)
     for decision in mandate.decisions.yours:
         of_stage = mandate.method.stage(decision.target) is not None
@@ -738,13 +734,12 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
                 findings.append(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{message}; the researcher decided {_said(constraint)} "
-                    f"(\"{decision.said}\"). Set it back, or: {revise}",
+                    f"(\"{decision.said}\")",
                     suggestion=f"set {key} back; to change the decision, " + REVISION))
     return findings
 
 
-def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect, revise: str
-            ) -> list:
+def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect) -> list:
     """Each parameter file held to the keys the researcher's locks compile to for the stage
     it was written for."""
     from myrmidon.core import contracts
@@ -769,8 +764,7 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect, revise:
             if sha256_cached(file) != sha:
                 findings.append(Precondition(
                     id="MANDATE_DECISION",
-                    message=f"{path} changed since the run input was built from it: build "
-                    "the run input again from the file as it is",
+                    message=f"{path} changed since the run input was built from it",
                     suggestion="stage_prepare the stage again"))
                 continue
             for key, (constraint, said, must_set) in keys.items():
@@ -791,8 +785,7 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect, revise:
                 findings.append(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{message}; the researcher's \"{said}\" compiles to "
-                    f"{_said(constraint)} there. Render it again from the mandate "
-                    f"(stage_prepare stage={stage or '<name>'}), or: {revise}",
+                    f"{_said(constraint)} there",
                     suggestion=f"stage_prepare stage={stage or '<name>'}; to change the "
                     "decision, " + REVISION))
         except (OSError, ValueError):

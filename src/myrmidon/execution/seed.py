@@ -66,8 +66,7 @@ def seeded(resolution: Resolution, deck: dict[str, object], origin: str,
     return [Finding(
         id="SEED_VALUE_SUPERSEDED",
         message="the seed's " + "; ".join(superseded) + ": what the stage, the system and "
-        "the mandate decide, and the caller's overrides, hold over a seed",
-        suggestion="state the value in the stage or as an override, or revise the seed")
+        "the mandate decide, and the caller's overrides, hold over a seed")
         ] if superseded else []
 
 
@@ -83,8 +82,8 @@ def deck_findings(ws: Workspace, stage: Stage, kind: str, read_values, catalog: 
     path = ws.resolve(deck.pin.path)
     if not path.is_file() or sha256_file(path) != deck.pin.sha256:
         return [Precondition(id="SEED_CHANGED", message=f"the seed {deck.destination} is not "
-                             "the approved bytes", suggestion="revise the mandate with the deck "
-                             "as it is, and approve it")]
+                             "the approved bytes", suggestion="a revised mandate holding the "
+                             "deck as it is")]
     return seeded(resolution, read_values(path), seed_origin(deck.destination, deck.pin.sha256),
                   catalog, kept)
 

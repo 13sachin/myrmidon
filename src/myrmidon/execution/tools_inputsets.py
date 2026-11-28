@@ -50,24 +50,21 @@ class InputSetApplyParams(BaseModel):
                                   "from: whether it continues a run (carries velocities)")
     output: str | None = Field(
         default=None,
-        description="workspace-relative path to write, e.g. '02_run/nvt.mdp'. Omit it to "
-        "resolve the values only: you get every value with its origin and its sources, and "
-        "nothing is written. That is how to read an input set that renders no file.",
+        description="workspace-relative path to write, e.g. '02_run/nvt.mdp'; omitted, every "
+        "value is resolved with its origin and sources and nothing is written",
     )
     stage: str | None = Field(
         default=None,
         description="a stage the study's mandate names (method.stages): its file is "
         "compiled from the stage's physical terms, the force field's method and the "
-        "system's facts, whatever inputset the call names, and the ledger records it as "
-        "that stage's. The output's suffix names the engine (.mdp, .inp); topology and "
-        "index default to the mandate's",
+        "system's facts, whatever inputset the call names. The output's suffix names the "
+        "engine (.mdp, .inp); topology and index default to the mandate's",
     )
     overrides: dict = Field(
         default_factory=dict,
-        description="parameters to set yourself. Each is recorded as origin 'user'. "
-        "Changing a value the input set states is recorded (INPUTSET_VALUE_OVERRIDDEN) "
-        "and shown in the report; adding a key the input set does not mention is free. "
-        "This is also how you supply what the input set lists as required_from_user.",
+        description="parameters to set yourself, each recorded as origin 'user' (a changed "
+        "value as INPUTSET_VALUE_OVERRIDDEN), and what the input set lists as "
+        "required_from_user",
     )
     materialize: bool = Field(
         default=False,
@@ -140,8 +137,7 @@ def _method_for(ctx: ToolContext, params: InputSetApplyParams, inputset, store
                 id="INPUTSET_METHOD_MISMATCH",
                 message=f"the topology includes {ff.value}; {method.id} is for "
                 f"{', '.join(method.forcefields)}*",
-                suggestion="name the method set for the topology's force field, or the "
-                "topology the method is for", needs=["method"])]
+                suggestion="the method set for the topology's force field", needs=["method"])]
         return method, []
     if ff is not None:
         matches = [m for m in store.all() if m.axis == "method"
@@ -155,8 +151,7 @@ def _method_for(ctx: ToolContext, params: InputSetApplyParams, inputset, store
             id="INPUTSET_METHOD_MISSING",
             message=f"no method set covers {ff.value}, the force field the topology includes; "
             "known: " + (", ".join(candidates) or "none"),
-            suggestion="a method set for it (cutoffs, electrostatics, constraints, each with "
-            "its source) goes in the site layer, ~/.config/myrmidon/inputsets/",
+            suggestion="a method set for it in the site layer, ~/.config/myrmidon/inputsets/",
             needs=["method"])]
     return None, [Precondition(
         id="INPUTSET_METHOD_MISSING",
@@ -260,8 +255,8 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
             id="MANDATE_STAGE_UNKNOWN",
             message=f"the mandate names no stage {params.stage!r}"
             + (f"; its stages: {names}" if names else "; write the mandate's stages first"),
-            suggestion="render a stage the mandate names, or name the input set for a run "
-            "outside them", needs=["stage"])]
+            suggestion="a stage the mandate names, or inputset for a run outside them",
+            needs=["stage"])]
     renders = _renderers().get(Path(params.output).suffix) if params.output else None
     store = TemplateStore.default()
     view = stage.model_dump(mode="json")
@@ -321,7 +316,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
                 id="MANDATE_LOCK_OVERRIDDEN",
                 message=f"stage {stage.name}: {', '.join(broken)} breaks what the researcher "
                 "locked; a job on this file is refused at submission",
-                suggestion="drop the override, or revise the mandate with the reason"))
+                suggestion="drop the override"))
     return template, None, resolution, findings
 
 
@@ -555,7 +550,6 @@ def inputset_apply_gate(ctx: ToolContext, params: InputSetApplyParams):
                 message=f"{len(deviations)} validated value(s) of {inputset.id} replaced: "
                 + detail,
                 assumption="the inputset's validated value would be silently replaced",
-                suggestion="state the reason in the journal",
             )
         )
     return warnings, checked

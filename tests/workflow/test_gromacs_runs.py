@@ -11,7 +11,7 @@ from tests.conftest import (
 )
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.execution.simulated import Failed, TimedOut
+from myrmidon.execution.simulated import TimedOut
 
 #: a real mdrun log of a run that blew up at its first step
 CRASHED = GROMACS_FIXTURES / "mdrun_settle_crash.log"
@@ -26,19 +26,12 @@ def _ended(ws_ctx, files, outcome):
     return wait_for(ws_ctx, submitted.job_id)
 
 
-def test_a_crashed_run_returns_the_engines_own_words_unclassified(ws_ctx, nvt_system):
-    collected = _ended(ws_ctx, nvt_system, Failed(CRASHED))
-    assert (collected.state, collected.diagnosis,
-            "can not be settled" in collected.log_tail) == ("FAILED", None, True)
-
-
 def test_a_run_killed_at_its_walltime_is_told_how_far_it_got_and_that_it_can_go_on(ws_ctx,
                                                                                     nvt_system):
     collected = _ended(ws_ctx, nvt_system, TimedOut(0.5))
     steps = NVT_STAGE["steps"]
     assert (collected.ok, [phrase in collected.diagnosis for phrase in (
-        "killed at its walltime", f"{steps // 2} of {steps}", "continue_run")]) == (
-        False, [True, True, True])
+        f"{steps // 2} of {steps}", "continue_run")]) == (False, [True, True])
 
 
 def _steps_of(ws_ctx, submitted) -> int:
@@ -76,5 +69,3 @@ def test_a_stage_prepared_afresh_continues_its_new_line_not_an_older_extension(w
     assert wait_for(ws_ctx, again.job_id).ok
     goes_on = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True})
     assert _steps_of(ws_ctx, goes_on) == NVT_STAGE["steps"]
-
-

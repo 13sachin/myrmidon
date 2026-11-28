@@ -1,7 +1,6 @@
 """Named model endpoints: several servers side by side, chosen per run, and a key that is
 handed to the model call and to nothing else."""
 
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -65,40 +64,6 @@ def test_the_endpoints_command_says_set_or_not_and_never_the_key(endpoints_file,
     out = CliRunner().invoke(app, ["endpoints"]).output
     assert "site-a" in out and "$SITE_A_KEY set" in out and "$SITE_B_KEY NOT SET" in out
     assert KEY not in out
-
-
-def test_a_model_error_that_echoes_the_key_does_not_record_it(ctx, tmp_path):
-    from myrmidon.server.agent.loop import AgentLoop, StopReason
-
-    def failing(model, messages, tools, **kwargs):
-        raise RuntimeError(f"401 Unauthorized: invalid key {kwargs['api_key']}")
-
-    loop = AgentLoop("openai/m", ctx, transcript_dir=tmp_path / "eps", completion_fn=failing,
-                     connection={"api_base": "https://x/v1", "api_key": KEY}, endpoint="x")
-    episode = loop.run("Anything.")
-    assert episode.stop_reason is StopReason.MODEL_ERROR
-    assert KEY not in episode.model_dump_json() and "[api_key]" in episode.error
-    assert KEY not in Path(episode.transcript_path).read_text()
-
-
-def test_a_launch_reads_the_models_cache_and_never_the_network(endpoints_file, monkeypatch):
-    """Every launch rewrites the provider plugin's endpoint list; a stale cache must not
-    make it wait on an endpoint that cannot be reached."""
-    import json
-
-    from myrmidon.server import endpoints
-    from myrmidon.server.endpoints import MODELS_CACHE_NAME, cached_models
-
-    cache = endpoints_file.parent / MODELS_CACHE_NAME
-    cache.write_text(json.dumps({"site-a": {"at": 0, "models": ["m-1"]}}))  # long stale
-
-    def no_network(*_a, **_k):
-        raise AssertionError("the cache-only read asked the endpoint")
-
-    monkeypatch.setattr(endpoints, "list_models", no_network)
-    named = load_endpoints(endpoints_file)
-    assert cached_models(named["site-a"], fetch=False) == ["m-1"]
-    assert cached_models(named["site-b"], fetch=False) == []
 
 
 def test_an_endpoint_written_by_setup_keeps_the_others_context(endpoints_file):

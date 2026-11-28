@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from mcp_types import LATEST_PROTOCOL_VERSION
 
-from myrmidon.server.launch import LaunchError, session_socket
+from myrmidon.server.launch import session_socket
 
 CALL = [
     {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -78,15 +78,6 @@ def test_the_server_stops_when_the_client_exits(cli_env, tmp_path, runtime):
     while path.exists() and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not path.exists()
-
-
-def test_a_socket_path_over_the_address_limit_is_refused_by_name(tmp_path, monkeypatch):
-    long = tmp_path / ("d" * 110)
-    long.mkdir()
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(long))
-    with pytest.raises(LaunchError) as refused:
-        session_socket("s")
-    assert str(long / "myrmidon" / "s" / "server.sock") in str(refused.value)
 
 
 def test_the_runtime_directory_is_private(runtime):

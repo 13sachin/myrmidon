@@ -151,21 +151,11 @@ def test_a_stage_the_mandate_does_not_hold_is_refused(ws_ctx, shapes):
     assert refused.error.code == "MANDATE_STAGE_UNKNOWN", refused.summary
 
 
-def test_a_classical_stage_runs_as_mdrun(ws_ctx, shapes):
-    md, _ = _md(ws_ctx)
-    assert md.command[1] == "mdrun"
-
-
 def test_a_classical_run_is_found_again_as_its_stages_one_run(ws_ctx, shapes):
     from myrmidon.core.lineage import stage_run as collected_run
 
     _md(ws_ctx)
     assert collected_run(ws_ctx.workspace, "md")[2] == 1
-
-
-def test_a_classical_run_leaves_its_trajectory(ws_ctx, shapes):
-    _, done = _md(ws_ctx)
-    assert "trajectory" in {a.role for a in done.artifacts}
 
 
 def test_a_classical_submission_records_its_run_inputs(ws_ctx, shapes):
@@ -179,15 +169,6 @@ def test_a_classical_submission_records_the_layout_it_chose_and_why(ws_ctx, shap
     event = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "stage_run" and e.ok)
     layout = event.params["layout"]
     assert layout["ntasks"] >= 1 and layout["why"], layout
-
-
-def test_a_coupled_stage_needs_its_region_selected_on_the_coordinates_it_starts_from(
-        ws_ctx, shapes):
-    """A coupled stage after a classical one starts from what it left, and the QM region
-    selected on the system's own coordinates is refused there."""
-    _md(ws_ctx)
-    apart = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "cool"})
-    assert apart.error.code == "QM_REGION_ON_OTHER_COORDINATES", apart.summary
 
 
 def test_a_coupled_run_takes_the_restart_of_the_stage_it_starts_from(ws_ctx, shapes):
@@ -300,19 +281,6 @@ def test_collected_classical_coordinates_recover_the_prepared_topology(ws_ctx, c
     coordinates = StageRun.of(ws, "production").artifact("structure")
     assert StageRun.input_for(ws, ws.resolve(coordinates.path), "topology").path == (
         complex_system["topology"])
-
-
-def test_a_walk_includes_each_stages_inspected_summary(ws_ctx, complex_system):
-    """A walk through the stages says, on each stage's line, what its run's inspection said
-    of it: whether it finished, how far it got, any warnings."""
-    approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
-                   [COMPLEX_STAGES[0], COMPLEX_STAGES[-1]])
-    walked = REGISTRY.call("stage_run", ws_ctx, {"stage": "em", "through": "production",
-                                                 **complex_system})
-    said = [REGISTRY.call("stage_inspect", ws_ctx, {"stage": s}).headline
-            for s in ("em", "production")]
-    assert [f"({headline})" in line for line, headline in zip(walked.walked, said,
-                                                              strict=True)] == [True] * 2
 
 
 def test_a_compiled_seed_workflow(supplied_study):

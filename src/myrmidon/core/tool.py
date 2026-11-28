@@ -780,14 +780,11 @@ def _waits(name: str, kind: str, choice, choice_id: str, value: str, params: Bas
              + " with by='researcher' and said (their words)")
     if choice is not None and choice.candidates:
         question = choice.question()
-        suggestion = ("put this question to the researcher, then make this call with state "
-                      "(the key of the state they name), by='researcher' and said (their "
-                      "words); " + (
-                          "words that only say to go on ('continue', 'ok', an approval) "
-                          "choose nothing: ask again" + (f"; or {plain}" if plain else "")
-                          if delegable
-                          else "where they leave it to you: by='model', said (their words), "
-                          "state and basis (why this state)"))
+        suggestion = ("state (the key of the state the researcher names), by='researcher' "
+                      "and said (their words)" + (
+                          (f"; or {plain}" if plain else "") if delegable
+                          else "; where they leave it to you: by='model', said, state and "
+                          "basis (why this state)"))
         found = {"id": "CHOICE_OPEN", "needs": ["state", "by", "said"],
                  "details": {"choice": choice_id, "kind": kind, "states": [
                      {"key": c.key, "label": c.label} for c in choice.candidates]}}

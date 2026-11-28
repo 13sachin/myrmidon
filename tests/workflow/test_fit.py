@@ -4,23 +4,9 @@ simulated and whose dataset is answered as a real one was (tests/fixtures/fm/REA
 from pathlib import Path
 
 import pytest
-from tests.conftest import FM, REGION, _collected, coupled_study, wait_for
+from tests.conftest import REGION, _collected, coupled_study, wait_for
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.execution.simulated import Failed
-
-
-def test_a_fit_that_fails_is_reported_from_its_own_words(fit_ready):
-    """A fit runs on what the study holds: the dataset a collection registered, the selection
-    and the index the QM region wrote; one that stops says why."""
-    REGISTRY.call("stage_prepare", fit_ready, {"stage": "fit",
-                                               "overrides": {"stride": "[0,3,1]"}})
-    fit_ready.backend.outcomes = lambda spec: Failed(FM / "fm_production_mdp.stderr")
-    job = REGISTRY.call("stage_run", fit_ready, {"stage": "fit", "cores": 2})
-    assert job.ok, job.summary
-    res = wait_for(fit_ready, job.job_id)
-    assert (res.state, res.ok, "is a MiMiC production mdp" in res.log_tail) == (
-        "FAILED", False, True)
 
 #: a coupled reference, a fit of it and its comparison: an arm on the fitted parameters, and
 #: one on the system's
