@@ -1121,10 +1121,10 @@ def holding(ws) -> Mandate | None:
 
 def why_not_holding(ws) -> str:
     """Why no mandate holds, in one sentence; "" when one does."""
+    if (old := schema_refusal(ws)) is not None:
+        return old.message
     mandate = read_mandate(ws)
     if mandate is None:
-        if (old := schema_refusal(ws)) is not None:
-            return old.message
         if ws is not None and (ws.root / MANDATE_FILE).is_file():
             return f"{MANDATE_FILE} does not parse: write it again with mandate_write"
         return "this study has no mandate: mandate_write, then the researcher approves it"
@@ -1480,7 +1480,9 @@ def view(ws, mandate: Mandate | None, spent: Spend | None = None,
         why = why_not_holding(ws)
         return {"kind": "mandate", "study": str(ws.root), "text": why, "digest": "",
                 "blocked": why}
-    if mandate.status != "ready":
+    if (old := schema_refusal(ws)) is not None:
+        blocked = old.message
+    elif mandate.status != "ready":
         blocked = "it waits on the researcher's answers: " + " ".join(mandate.questions)
     elif compute_digest(ws, mandate) != mandate.digest:
         blocked = why_not_holding(ws)

@@ -874,3 +874,13 @@ def test_a_mandate_older_than_schema_3_is_never_written_over(box, schema, code):
     before = held.read_bytes()
     written = _box(box, ceiling_core_h=20.0, revise=True, reason="more")
     assert (written.ok, written.error.code, held.read_bytes()) == (False, code, before)
+
+
+def test_a_schema_2_mandate_cannot_be_approved(box):
+    """A schema 2 file written with its own digest is ready, and still not the researcher's to
+    approve: nothing would book under it."""
+    _box(box)
+    ws = box.workspace
+    old = mandates.write_mandate(ws, mandates.read_mandate(ws).model_copy(
+        update={"schema_version": 2}))
+    assert (old.status, bool(mandates.view(ws, old)["blocked"])) == ("ready", True)
