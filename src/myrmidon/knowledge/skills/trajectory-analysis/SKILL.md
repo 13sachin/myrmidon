@@ -11,7 +11,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Compare the ligand's geometry in the classical and the QM/MM runs."
-  myrmidon-tools: "study_open mandate_show stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup mandate_write"
+  myrmidon-tools: "study_open mandate_show stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup mandate_write decision_record study_report"
   myrmidon-protocols: "qmmm_ligand_in_protein qmmm_solvated_solute protein_ligand_complex_in_water"
 ---
 
@@ -26,7 +26,7 @@ metadata:
 | Whose | What |
 |---|---|
 | researcher | the question; which atoms and frames answer it; the fit and reference of every geometric measurement; which classical stage is the baseline; what a difference means |
-| yours | the procedure below that fits, adapted, with every departure from it recorded |
+| yours | the procedure below that fits, adapted; the discard window, fit and atom subset, and every departure from the procedure, in `decision_record` (category `analysis`) |
 
 ## Workflow
 

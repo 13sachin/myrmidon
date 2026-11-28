@@ -1,12 +1,7 @@
-"""The study's journal and inbox. Both live in the study, appended and never rewritten,
-so no process holds memory the study lacks.
-
-- ``journal.jsonl`` — decisions, ruled-out causes, suspicions and intentions, each citing
-  ledger events, written by machinery, a model or a person; open entries are what a wake
-  and the report read. Numbers stay in the ledger; the journal holds *why*.
-- ``inbox.jsonl`` — questions parked for the researcher with the evidence and the options,
-  and the answers, by option id (``myrmidon answer``); the next tick carries an answer out.
-"""
+"""The study's inbox, ``inbox.jsonl``: questions parked for the researcher with the evidence
+and the options, and the answers, by option id (``myrmidon answer``); the next tick carries
+an answer out. It lives in the study, appended and never rewritten, so no process holds
+memory the study lacks; the study's decisions are on its ledger."""
 
 from __future__ import annotations
 
@@ -18,27 +13,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.workspace import INBOX_FILENAME, JOURNAL_FILENAME
-
-JournalKind = Literal["decision", "ruled_out", "suspicion", "intention"]
-Author = Literal["machinery", "model", "human"]
+from myrmidon.core.workspace import INBOX_FILENAME
 
 
 def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-class JournalEntry(BaseModel):
-    entry_id: str = Field(default_factory=lambda: "jn-" + uuid.uuid4().hex[:12])
-    ts: str = Field(default_factory=now_iso)
-    kind: JournalKind
-    by: Author
-    text: str
-    cites: list[str] = Field(default_factory=list)  # ledger event ids
-    status: Literal["open", "closed"] = "open"
-    subject: str = ""  # the stage it is about, when it is about one
-    # a line that closes an earlier entry names it; the entry itself is never rewritten
-    closes: str | None = None
 
 
 class Option(BaseModel):
@@ -83,29 +62,6 @@ class _Jsonl:
                 if line:
                     out.append(self.model.model_validate_json(line))
         return out
-
-
-class Journal(_Jsonl):
-    def __init__(self, root: Path):
-        super().__init__(Path(root) / JOURNAL_FILENAME, JournalEntry)
-
-    def write(self, kind: JournalKind, by: Author, text: str, cites: list[str] | None = None,
-              subject: str = "", status: str = "open") -> JournalEntry:
-        entry = JournalEntry(kind=kind, by=by, text=text, cites=list(cites or []),
-                             subject=subject, status=status)
-        self.append(entry)
-        return entry
-
-    def close(self, entry_id: str, by: Author, text: str = "") -> JournalEntry:
-        entry = JournalEntry(kind="decision", by=by, text=text or f"closes {entry_id}",
-                             status="closed", closes=entry_id)
-        self.append(entry)
-        return entry
-
-    def open_entries(self) -> list[JournalEntry]:
-        closed = {e.closes for e in self.all() if e.closes}
-        return [e for e in self.all()
-                if e.status == "open" and e.closes is None and e.entry_id not in closed]
 
 
 class Inbox(_Jsonl):

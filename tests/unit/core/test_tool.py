@@ -122,7 +122,7 @@ def test_a_call_reading_what_a_synthetic_call_wrote_is_synthetic(ws_ctx):
 
 #: the most characters a tool's result adds to a conversation, on the study the walk
 #: below makes: a result that outgrows its row is a slower session, said here first
-RESULT_CEILINGS = {"file_write": 600, "journal_write": 450, "mandate_show": 2800,
+RESULT_CEILINGS = {"file_write": 600, "decision_record": 450, "mandate_show": 2800,
                    "stage_prepare": 3200, "stage_run": 2200, "job_status": 2100,
                    "stage_inspect": 2000, "file_read": 900, "study_open": 3200,
                    "observable_measure": 1800}
@@ -142,7 +142,9 @@ def test_each_tools_result_on_the_repositorys_fixtures_stays_within_its_size(ws_
         return obs
 
     call("file_write", {"path": "workspace/notes.txt", "content": "n"})
-    call("journal_write", {"kind": "decision", "text": "keep the thermostat"})
+    call("decision_record", {"category": "protocol", "subject": "nvt",
+                             "choice": "keep the thermostat",
+                             "basis": {"says": "the template's coupling suits the system"}})
     call("mandate_show", {})
     call("stage_prepare", {"stage": "nvt", "structure": nvt_system["structure"]})
     job = call("stage_run", {"stage": "nvt"}).job_id

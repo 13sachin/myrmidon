@@ -208,7 +208,6 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
                  session: Session | None = None) -> MCPServer:
     ctx = ctx or build_context(config)
     session = session or Session()
-    ctx.model_driven = True  # the server's calls are the client's model's
     if workspace is not None:
         from myrmidon.core.workspace import Workspace
 

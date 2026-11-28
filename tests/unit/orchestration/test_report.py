@@ -121,6 +121,48 @@ def test_a_report_written_outside_the_study_is_refused(ws_ctx, nvt_system):
     obs = REGISTRY.call("study_report", ws_ctx, {"narrative": {}, "output": "../report.md"})
     assert [w.id for w in blocking(obs)] == ["REPORT_OUTPUT_NOT_IN_STUDY"]
 
+DECISION = {"category": "modeling", "subject": "A:HIS57", "choice": "HIE",
+            "basis": {"says": "its NE2 donates to the ligand's carbonyl"}}
+
+# (what a decision states beyond DECISION, the refusal; None: recorded): a researcher's is
+# in their words; a basis cites only what the study holds
+DECISIONS = [
+    ({"by": "researcher"}, "INVALID_PARAMS"),
+    ({"basis": {"says": "as logged", "references": [
+        {"kind": "event", "ref": "ev-none", "claim": "the run"}]}}, "BASIS_REFERENCE_UNRESOLVED"),
+    ({"by": "researcher", "said": "keep it HIE, as in our earlier runs"}, None),
+]
+
+
+@pytest.mark.parametrize("stated,code", DECISIONS)
+def test_a_decision_is_recorded_on_the_ledger_only_as_stated(ws_ctx, stated, code):
+    from myrmidon.core.evidence import study_decisions
+
+    obs = REGISTRY.call("decision_record", ws_ctx, {**DECISION, **stated})
+    recorded = study_decisions(ws_ctx.workspace.ledger.events())
+    assert (obs.error.code if obs.error else None,
+            [d.subject for _, d in recorded]) == (code, [] if code else ["A:HIS57"])
+
+
+def test_a_study_without_a_mandate_reports_its_measurements_and_decisions(ws_ctx):
+    """A trajectory analysed with no mandate: the report states each measurement as its
+    event does and each decision recorded."""
+    from myrmidon.core.observable import Measurement, Observable, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    measurement = Measurement.of(
+        Observable(property="rmsd", over="production"), file="workspace/rmsd.xvg",
+        quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})])
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(
+        tool="observable_measure", measured=measurement.measured(), result=measurement))
+    assert REGISTRY.call("decision_record", ws_ctx, DECISION).ok
+    obs = REGISTRY.call("study_report", ws_ctx, {})
+    record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
+    assert (obs.ok, [(v.quantity, v.label, v.value) for v in obs.values],
+            [d["subject"] for d in record["decisions"]], record["mandate_digest"]) == (
+        True, [("rmsd", "mean", 1.5)], ["A:HIS57"], "")
+
+
 # (the property, the quantity its measurement states: name, unit, statistics)
 MEASURED = [
     ("rmsd", ("rmsd", "Å", {"mean": 1.5, "max": 2.0})),

@@ -47,7 +47,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
-from myrmidon.core.evidence import PreparedForm, Reference
+from myrmidon.core.evidence import PreparedForm, Reference, study_decisions
 from myrmidon.core.manifest import (
     Manifest,
     NamedAtom,
@@ -1363,9 +1363,10 @@ def render(mandate: Mandate, spent: Spend | None = None,
            priced: dict[str, str] | None = None,
            measured: dict[str, str] | None = None, detail: bool = False,
            core_h: dict[str, float | None] | None = None,
-           sampled: dict[str, str] | None = None) -> str:
+           sampled: dict[str, str] | None = None, decided: list | None = None) -> str:
     """The mandate as the researcher reads it: the question, the system, the stages in
-    physical words with their prices (``core_h``), the decisions in the researcher's words, the
+    physical words with their prices (``core_h``), the decisions in the researcher's words and
+    those the study's ledger records (``decided``, each a ``StudyDecision``), the
     deliverables with what their stages write for them (``sampled``), the cost against the
     ceiling with what the study's jobs used and hold in flight (``spent``), and the revision
     and short digest the approval binds to. ``detail`` adds what the model and an auditor
@@ -1430,6 +1431,11 @@ def render(mandate: Mandate, spent: Spend | None = None,
     else:
         lines += [pad + line for line in choices(mandate.decisions)] or [
             pad + "no choices made for you"]
+    if decided:
+        lines.append(pad + "recorded in the study")
+    for d in decided or []:
+        who = f'you: "{d.said}"' if d.by == "researcher" else d.by
+        lines.append(f"{pad}  {d.category}, {d.subject}: {d.choice} ({who})")
     lines.append("")
     lines.append("DELIVERABLES  " + ("" if mandate.deliverables else "(none named)"))
     for d in mandate.deliverables:
@@ -1491,7 +1497,9 @@ def view(ws, mandate: Mandate | None, spent: Spend | None = None,
         "study": str(ws.root),
         "question": mandate.question,
         "text": render(mandate, spent, compiled, priced, measured, detail=detail,
-                       core_h=core_h, sampled=sampled),
+                       core_h=core_h, sampled=sampled,
+                       decided=[d for _, d in study_decisions(ws.ledger.events(),
+                                                              forms=False)]),
         "digest": mandate.digest,
         "revision": mandate.revision,
         "status": mandate.status,

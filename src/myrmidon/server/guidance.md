@@ -87,8 +87,9 @@
 9. **Findings, errors and the `HARNESS_` stop rule.**
    - A finding is what a careful researcher would notice: what it sees, what it means and its
      sources. Read it, decide, and record the reason where it belongs (the mandate's
-     decisions, `journal_write`). `facts` are what the harness derived for you; an `error`
-     carries a `code`, a `message` and a `hint`, how to make the call that works.
+     decisions, `decision_record` with its category and basis). `facts` are what the
+     harness derived for you; an `error` carries a `code`, a `message` and a `hint`, how to
+     make the call that works.
    - A refusal whose code begins `HARNESS_` is Myrmidon's to fix, not yours: a tool could
      not take the system as built. Report it with its cause, carry on with what does not
      depend on it, or stop that branch; never rewrite the system's files to get past it.

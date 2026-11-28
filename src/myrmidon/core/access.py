@@ -92,7 +92,7 @@ class SessionPolicy:
 
 def records(study: Path) -> tuple[Path, ...]:
     """What the harness alone writes in a study: its records (manifest, ledger, mandate,
-    journal, inbox, state directory) and the views it derives from them."""
+    inbox, state directory) and the views it derives from them."""
     return tuple(study / name for name in (*STUDY_RECORDS, *STUDY_VIEWS))
 
 

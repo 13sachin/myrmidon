@@ -296,8 +296,8 @@ def findings_for(origin: FileOrigin) -> list[Finding]:
             ),
             assumption="the inputset states these values; the edit replaces one that "
             "something validated",
-            suggestion="keep the edit and say why in the journal, or render the file again "
-            "from the input set",
+            suggestion="keep the edit and record why with decision_record, or render the file "
+            "again from the input set",
         ))
     removed = origin.by_status(REMOVED)
     if removed:
@@ -305,7 +305,7 @@ def findings_for(origin: FileOrigin) -> list[Finding]:
             id="INPUTSET_VALUE_REMOVED",
             message=f"{origin.path} has lost " + "; ".join(k.line for k in removed),
             assumption="the engine would default what the inputset stated",
-            suggestion="put the key back, or say why in the journal",
+            suggestion="put the key back, or record why with decision_record",
         ))
     added = origin.by_status(ADDED)
     if added:

@@ -160,14 +160,14 @@ def tick(ctx: ToolContext, *, wake: Wake | None = None,
     if lock is None:
         report.blocked = "another tick holds this study"
         return report
-    was = ctx.unattended, ctx.person, ctx.model_driven
+    was = ctx.unattended, ctx.person
     ctx.unattended, ctx.person = True, None
     state = State(ws.state_dir / RECOVERY_FILE, mandate.digest)
     try:
         _pass(ctx, mandate, state, report, wake, registry)
     finally:
         state.save()
-        ctx.unattended, ctx.person, ctx.model_driven = was
+        ctx.unattended, ctx.person = was
         lock.close()
     return report
 

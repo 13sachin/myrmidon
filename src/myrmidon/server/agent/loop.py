@@ -182,7 +182,6 @@ class AgentLoop:
         self.sampling = dict(sampling or {})
         self.ctx = ctx
         # the model makes these calls; nobody sees them as they happen
-        ctx.model_driven = True
         ctx.unattended = unattended
         self.registry = registry
         self.max_turns = max_turns

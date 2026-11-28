@@ -296,11 +296,12 @@ def status_cmd(
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
 ) -> None:
     """Where the study stands, from its own files and no model: the mandate and what it has
-    booked, the continuation, the jobs, what waits on a person, the open journal."""
+    booked, the continuation, the jobs, what waits on a person, the study's decisions."""
+    from myrmidon.core.evidence import study_decisions
     from myrmidon.core.tool import REGISTRY
     from myrmidon.execution.collect import pending_lines
     from myrmidon.orchestration.continuation import progress
-    from myrmidon.orchestration.spool import Inbox, Journal
+    from myrmidon.orchestration.spool import Inbox
 
     ctx = loop_context(study, config, mock=False)
     ws = ctx.workspace
@@ -319,8 +320,8 @@ def status_cmd(
         typer.echo("waiting on you:")
         for q in questions:
             typer.echo(f"  {q.entry_id}  {q.subject}: {q.question[:120]}")
-    entries = Journal(ws.root).open_entries()
-    if entries:
-        typer.echo("open in the journal:")
-        for e in entries:
-            typer.echo(f"  [{e.kind}, {e.by}] {e.text[:140]}")
+    decisions = study_decisions(ws.ledger.events())
+    if decisions:
+        typer.echo("decisions:")
+        for _, d in decisions:
+            typer.echo(f"  [{d.category}, {d.by}] {d.subject}: {d.choice[:140]}")

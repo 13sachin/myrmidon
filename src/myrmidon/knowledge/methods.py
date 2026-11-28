@@ -858,3 +858,13 @@ def knowledge_exists(reference: str, *, methods: MethodStore | None = None,
         return False
     return (str(item.version) == version
             and (parameter is None or parameter in getattr(item, "parameters", {})))
+
+
+def knowledge_resolver(protocols: ProtocolStore | None = None):
+    """``knowledge_exists`` over the loaded stores, the given protocols in place of the
+    published ones: what a basis's knowledge references are checked against."""
+    from functools import partial
+
+    return partial(knowledge_exists, methods=MethodStore.default(),
+                   protocols=protocols or ProtocolStore.default(),
+                   templates=TemplateStore.default())

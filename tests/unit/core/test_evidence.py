@@ -55,6 +55,24 @@ def test_a_knowledge_reference_without_a_resolver_is_unresolved(study):
     assert [f.id for f in unresolved(basis, study)] == ["BASIS_REFERENCE_UNRESOLVED"]
 
 
+def test_the_studys_decisions_are_read_from_its_ledger_in_order():
+    """A recorded decision and a prepared molecular form, the modeling decision it is; a
+    failed call decided nothing."""
+    from myrmidon.core.evidence import PreparedForm, StudyDecision, study_decisions
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    window = StudyDecision(category="analysis", subject="production window",
+                           choice="discard the first 2 ns", by="model",
+                           basis=Basis(says="the backbone RMSD plateaus after 2 ns"))
+    form = PreparedForm(molecule="LIG", hydrogens=12, net_charge=-1, mode="smiles")
+    events = [ProvenanceEvent(tool="decision_record", result=window),
+              ProvenanceEvent(tool="decision_record", ok=False, result=window),
+              ProvenanceEvent(tool="ligand_parametrize", result=form)]
+    assert ([(d.category, d.subject) for _, d in study_decisions(events)],
+            [d.subject for _, d in study_decisions(events, category="modeling")]) == (
+        [("analysis", "production window"), ("modeling", "LIG")], ["LIG"])
+
+
 def _valid(**fields) -> bool:
     from pydantic import ValidationError
 

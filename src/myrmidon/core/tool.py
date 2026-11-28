@@ -153,9 +153,6 @@ class ToolContext:
     # (`myrmidon approve`), never by a server or a loop. The one thing a gate can ask for
     # that an agent cannot supply: a warn-level finding is theirs to accept
     person: str | None = None
-    # True when a model makes the calls (the MCP server, the native loop); a person's call
-    # from the shell leaves it False, so a journal entry knows whose it is
-    model_driven: bool = False
     # answers a quick engine call in place of running it (engines/process.py); None runs
     # the engine
     process: object = None

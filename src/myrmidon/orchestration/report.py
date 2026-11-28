@@ -110,10 +110,11 @@ def render_report(ws: Workspace, compute=None, backend=None) -> str:
 # --- the report: question → results → stages → methods → deviations → record -----------
 
 #: the fixed sections of a study's report, in order; prose under any other key follows them
-SECTIONS = ("question", "results", "stages", "methods", "deviations", "record")
+SECTIONS = ("question", "results", "stages", "methods", "decisions", "deviations", "record")
 _TITLES = {
     "question": "Question", "results": "Results", "stages": "Stages and checks",
-    "methods": "System and methods", "deviations": "Deviations", "record": "Record",
+    "methods": "System and methods", "decisions": "Decisions", "deviations": "Deviations",
+    "record": "Record",
 }
 #: other names a narrative key may give a fixed section
 _ALIASES = {"ran": "stages", "what ran": "stages", "checks": "stages"}
@@ -221,6 +222,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     values += found
     s["stages"], stages = stage_rows(mandate, staged, segments)
     s["methods"] = ["```", *method_lines(mandate), "```"]
+    s["decisions"], decided = decision_rows(events)
 
     deviations, raw = departures(mandate, events, staged, signed, since, held,
                                  ran={name for ev in events if ev.event_id in lin.completed
@@ -252,9 +254,93 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "core_h_in_flight": spent.in_flight,
               "core_h_ceiling": mandate.cost.ceiling_core_h,
               "synthetic": any(rec.backend == SIMULATED for rec in runs),
-              "deliverables": delivered, "stages": stages,
+              "deliverables": delivered, "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations}
     return s, values, record
+
+
+def ledger_report(ctx, data_file: str = "report.json"
+                  ) -> tuple[dict[str, list[str]], list, dict]:
+    """(section -> the harness's lines, the parsed values, the record ``data_file`` states)
+    for a study no mandate bounds — a structure curated, a trajectory analysed, a crash
+    diagnosed, studies compared: its question, what each measuring call stated and each
+    figure made, its decisions, and the calls it made, all read from the ledger."""
+    ws = ctx.workspace
+    view = LedgerView.read(ws)
+    s: dict[str, list[str]] = {key: [] for key in SECTIONS}
+    question = ws.meta.get("description", "")
+    s["question"] = [question or "(the study states no question)"]
+    s["results"], values = measurement_rows(view.calls)
+    figures = [a.path for ev in view.calls if ev.ok for a in ev.outputs if a.role == "figure"]
+    s["results"] += [f"- figure `{path}`" for path in figures]
+    s["decisions"], decided = decision_rows(view.events)
+    steps = [e for e in view.calls if e.ok and not bookkeeping(e.tool)]
+    s["record"] = [*trace_lines(steps),
+                   f"- every call, its command, inputs and outputs by hash: "
+                   f"`{ws.root}/myrmidon.ledger.jsonl`",
+                   f"- this report's data: `{data_file}`"]
+    record = {"question": question, "mandate_digest": "", "decisions": decided,
+              "figures": figures, "steps": [e.event_id for e in steps],
+              "synthetic": any(e.synthetic for e in steps)}
+    return s, values, record
+
+
+def decision_rows(events) -> tuple[list[str], list[dict]]:
+    """(the study's decisions as the report states them, each as report.json does): every
+    decision the ledger records and each molecular form a call prepared, in order, with who
+    made it, in the researcher's own words where theirs, and the basis it rests on."""
+    from myrmidon.core.evidence import study_decisions
+
+    lines, rows = [], []
+    for event, d in study_decisions(events):
+        who = f'researcher: "{d.said}"' if d.by == "researcher" else d.by
+        cites = ", ".join(f"{r.kind} {r.ref}" for r in d.basis.references)
+        lines.append(f"- {d.category}, {d.subject}: {d.choice} ({who})"
+                     + (f" — {d.basis.says}" if d.basis.says else " — no basis stated")
+                     + (f" [{cites}]" if cites else ""))
+        rows.append({"event": event, **d.model_dump(mode="json", exclude={"result_type"})})
+    return lines, rows
+
+
+def quantity_rows(name: str, over: str, stated: dict, event: str, step: str
+                  ) -> tuple[list[str], list]:
+    """The table rows and report values of each quantity a measurement ``stated`` (as ledger
+    event ``event`` records it), under ``name`` (the quantity's own beside it where there are
+    several)."""
+    from myrmidon.core.observation import ReportValue
+
+    quantities = stated.get("quantities", [])
+    lines, values = [], []
+    for q in quantities:
+        label = name if len(quantities) == 1 else f"{name}: {q['name']}"
+        units = q.get("units") or {}
+        said = ", ".join(f"{k} {_fmt(v)}" + (f" {units[k]}" if k in units else "")
+                         for k, v in q["statistics"].items())
+        lines.append(f"| {label} | {over} | {said} | {q['unit']} |")
+        values += [ReportValue(step=step, label=k, value=v, unit=units.get(k, q["unit"]),
+                               quantity=q["name"], event=event,
+                               file=stated.get("file", ""))
+                   for k, v in q["statistics"].items()]
+    return lines, values
+
+
+def measurement_rows(calls) -> tuple[list[str], list]:
+    """(the Measurements Table, its values): each quantity a successful measuring call stated,
+    as its ledger event states it, in order; nothing is recomputed."""
+    from myrmidon.core.observable import measurement_records
+
+    lines = ["| Measurement | Stage | Result | Unit |", "|---|---|---|---|"]
+    values: list = []
+    for ev in calls:
+        if not ev.ok:
+            continue
+        for m in measurement_records(measured_of(ev)):
+            name = m.get("property") or ev.tool
+            found = quantity_rows(name, m.get("stage") or "—", m, ev.event_id,
+                                  f"measurement:{name}")
+            lines += found[0]
+            values += found[1]
+    return (lines if values else ["(nothing was measured)"]), values
 
 
 def method_lines(mandate) -> list[str]:
@@ -461,22 +547,13 @@ def deliverable_rows(mandate, events, digests, since) -> tuple[list[str], list, 
         source = parameter_source(mandate, d)
         record[d.name] = deliverable_record(d, ev, source)
         over = (d.over or "—") + (f", parameters from {source}" if source else "")
-        stated = measured_of(ev) if ev is not None else {}
-        quantities = stated.get("quantities", [])
-        if ev is None or not quantities:
+        rows = (quantity_rows(d.name, over, measured_of(ev), ev.event_id,
+                              f"deliverable:{d.name}") if ev is not None else ([], []))
+        if not rows[0]:
             lines.append(f"| {d.name} | {over} | "
                          f"{'NOT measured' if ev is None else 'made by its own call'} | |")
-            continue
-        for q in quantities:
-            name = d.name if len(quantities) == 1 else f"{d.name}: {q['name']}"
-            units = q.get("units") or {}
-            said = ", ".join(f"{k} {_fmt(v)}" + (f" {units[k]}" if k in units else "")
-                             for k, v in q["statistics"].items())
-            lines.append(f"| {name} | {over} | {said} | {q['unit']} |")
-            values += [ReportValue(step=f"deliverable:{d.name}", label=k, value=v,
-                                   unit=units.get(k, q["unit"]), quantity=q["name"],
-                                   event=ev.event_id, file=stated.get("file", ""))
-                       for k, v in q["statistics"].items()]
+        lines += rows[0]
+        values += rows[1]
     return lines, values, record
 
 

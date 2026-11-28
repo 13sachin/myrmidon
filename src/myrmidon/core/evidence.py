@@ -1,4 +1,5 @@
-"""What a consequential choice rests on: its basis, a sentence and the references it cites.
+"""What a consequential choice rests on: its basis, a sentence and the references it cites,
+and the study's decisions that state one.
 
 A basis is a claim the model makes, not a permission: it never changes whether a call runs or
 what it costs. A reference to the study (an event of its ledger, a file of it) must resolve,
@@ -151,6 +152,61 @@ class PreparedForm(Result):
         form = self.model_dump(mode="json", exclude={"result_type", "basis"}, exclude_none=True)
         return {"prepared_form": form,
                 "basis": self.basis.model_dump() if self.basis else "no basis stated"}
+
+    def decision(self) -> StudyDecision:
+        """The modeling decision this form is: the molecule's protonation and charge."""
+        state = f"{self.hydrogens} hydrogens, net charge {self.net_charge:+d}"
+        return StudyDecision(category="modeling", subject=self.molecule,
+                             choice=state + (f" at pH {self.ph:g}" if self.ph is not None
+                                             else ""),
+                             by="model", basis=self.basis or Basis(says=""))
+
+
+#: what a decision is about, as a computational biochemist sorts a setup: the chemical and
+#: structural model (and the QM/MM partition), the Hamiltonian and its approximations, how
+#: the state is relaxed and sampled, how frames are reduced, why a run failed
+DecisionCategory = Literal["modeling", "method", "protocol", "analysis", "diagnosis"]
+
+
+class StudyDecision(Result):
+    """One scientific choice of the study, or a cause ruled out: what it is about, what was
+    chosen, who made it (the researcher in their own words, the model, or a named default)
+    and the basis it rests on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    result_type: Literal["study_decision"] = "study_decision"
+    category: DecisionCategory
+    subject: str = Field(min_length=1)
+    choice: str = Field(min_length=1)
+    by: Literal["researcher", "model", "default"]
+    said: str = ""
+    basis: Basis
+
+    @model_validator(mode="after")
+    def _theirs_in_their_words(self) -> StudyDecision:
+        if self.by == "researcher" and not self.said.strip():
+            raise ValueError("a researcher's decision states what they said, verbatim, in "
+                             "'said'")
+        return self
+
+
+def study_decisions(events, *, category: str | None = None, forms: bool = True
+                    ) -> list[tuple[str, StudyDecision]]:
+    """(event id, decision) for each decision the study's ledger records, in order: each
+    recorded decision, and (with ``forms``) each prepared molecular form as the modeling
+    decision it is."""
+    found = []
+    for ev in events:
+        if not (ev.kind == "call" and ev.ok):
+            continue
+        result = ev.result
+        decision = (result if isinstance(result, StudyDecision)
+                    else result.decision() if forms and isinstance(result, PreparedForm)
+                    else None)
+        if decision is not None and category in (None, decision.category):
+            found.append((ev.event_id, decision))
+    return found
 
 
 def resolves(reference: Reference, workspace: Workspace, *,

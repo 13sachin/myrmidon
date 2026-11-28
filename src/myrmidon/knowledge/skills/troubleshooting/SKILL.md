@@ -11,7 +11,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Is this input right — and my run stopped: what went wrong, and what do I change?"
-  myrmidon-tools: "study_open study_create file_check file_read knowledge_search catalog_lookup job_status stage_inspect stage_run journal_write mandate_write mandate_show"
+  myrmidon-tools: "study_open study_create file_check file_read knowledge_search catalog_lookup job_status stage_inspect stage_run decision_record mandate_write mandate_show"
 ---
 
 ## Scope
@@ -27,7 +27,7 @@ metadata:
 |---|---|
 | researcher | which alternative to use; any change to a file; whether a template's or input set's applicability fits their system |
 | researcher | whether to resubmit, and the budget; a change to the chemistry or method the cause points at; whether a run cut short counts |
-| yours | the template or set compared against; the passages cited; the cause with the line that shows it; a resource change sized from the log and the scheduler; a method change with its citation; the diagnosis, or a cause ruled out, in `journal_write` |
+| yours | the template or set compared against; the passages cited; the cause with the line that shows it; a resource change sized from the log and the scheduler; a method change with its citation; the diagnosis, or a cause ruled out, in `decision_record` |
 
 ## Workflow
 

@@ -8,7 +8,7 @@ study:
   - study_create
   - study_open
   - study_report
-  - journal_write
+  - decision_record
   # the system: system_build carries the single build steps
   - fetch_pdb
   - structure_select
@@ -47,7 +47,7 @@ qmmm:
   - study_create
   - study_open
   - study_report
-  - journal_write
+  - decision_record
   - fetch_pdb
   - structure_select
   - ligand_parametrize

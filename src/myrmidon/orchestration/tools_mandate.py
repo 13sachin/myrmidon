@@ -24,6 +24,7 @@ from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.jobs import spent_under_mandates
+from myrmidon.knowledge.methods import knowledge_resolver
 from myrmidon.orchestration.qm_chemistry import region_charges
 
 #: what the turn does after a ready mandate, in every client
@@ -311,22 +312,6 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
 
 
 
-def _knowledge_resolver(ctx: ToolContext):
-    """The loaded stores' exact versions, supplied to the kernel's reference check."""
-    from functools import partial
-
-    from myrmidon.knowledge.methods import (
-        MethodStore,
-        ProtocolStore,
-        TemplateStore,
-        knowledge_exists,
-    )
-
-    return partial(knowledge_exists, methods=MethodStore.default(),
-                   protocols=ctx.protocols or ProtocolStore.default(),
-                   templates=TemplateStore.default())
-
-
 def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
     """One choice per molecule a recorded call prepared for the system, derived from that
     call and the choice it settled (``core/lineage.py::prepared_forms`` and
@@ -350,7 +335,7 @@ def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
         origins = {p.event, *(r.ref for r in p.references if r.kind == "event")} & derived.keys()
         if len(origins) == 1:
             precheck(ctx, unresolved(Basis(says=p.what, references=p.references), ctx.workspace,
-                                    knowledge_exists=_knowledge_resolver(ctx)))
+                                    knowledge_exists=knowledge_resolver(ctx.protocols)))
             choice = derived[next(iter(origins))]
             # Recorded facts stay authoritative; supplied words are labelled commentary.
             comments = [*p.comments, *([p.what] if p.what != choice.what else []),
@@ -518,7 +503,7 @@ def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
             what=f"Compute {role} with {method.id}", target=target, derived=True,
             source="the published protocol or the topology's force field",
             references=references))
-    resolver = _knowledge_resolver(ctx)
+    resolver = knowledge_resolver(ctx.protocols)
     for proposal in mandate.decisions.proposed:
         precheck(ctx, unresolved(Basis(says=proposal.what, references=proposal.references),
                                 ctx.workspace, knowledge_exists=resolver))

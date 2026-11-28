@@ -51,7 +51,7 @@ def file_write(ctx: ToolContext, params: FileWriteParams) -> Observation:
                       "whose digest the researcher's approval is bound to", "mandate_write")
     if is_record(root, target):
         return failed("FILE_IS_RECORD", f"'{params.path}' is one of the study's records or "
-                      "views (manifest, ledger, journal, inbox, job store, status page, "
+                      "views (manifest, ledger, inbox, job store, status page, "
                       "result details), which the harness alone writes",
                       "path: a file in a stage or in workspace/")
     link = symlink_component(root, params.path)
