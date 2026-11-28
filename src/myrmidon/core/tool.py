@@ -848,51 +848,39 @@ REGISTRY = ToolRegistry()
 
 
 def tool(
-    step: str | Callable,
+    step: Callable | None = None,
     *,
     description: str,
     tags: frozenset[str] | set[str] = frozenset(),
     session_opener: bool = False,
     report_params: tuple[str, ...] = (),
-    requires: frozenset[str] | set[str] = frozenset(),
-    expensive: bool = False,
-    needs_workspace: bool = True,
-    reads: tuple[FileReader, ...] = (),
-    navigation: bool = False,
-    counts_as_work: bool = True,
-    contract: Contract | None = None,
-    gate: Callable[..., tuple[list[Finding], list[str]]] | None = None,
     registry: ToolRegistry = REGISTRY,
 ):
-    """Name a step to the model: ``step``, a ``@recorded`` function, gives the tool its name
-    and everything the runner holds its calls to; the decorated function's second argument
-    is annotated with its params model, a subclass of the step's request, and the function
-    calls the step with the call's params. A tool named by a string is its own step,
-    declared here (``requires`` .. ``gate``)."""
-    held: Step | None = getattr(step, "step", None)
-    if held is not None and (requires or expensive or not needs_workspace or reads
-                             or navigation or not counts_as_work or contract or gate):
-        raise MyrmidonError(f"tool '{held.name}': its step declares what it is held to")
-    name = held.name if held is not None else step
+    """Name a recorded step to the model. ``step``, a ``@recorded`` function, gives the tool
+    its name and everything the runner holds its calls to; the decorated function's second
+    argument is annotated with its params model, a subclass of the step's request, and it
+    calls the step with the call's params. Stacked on a ``@recorded`` function with no
+    ``step``, the step is the tool and its request the params model."""
 
     def decorate(fn: ToolFn) -> ToolFn:
         import inspect
 
+        own: Step | None = getattr(step if step is not None else fn, "step", None)
+        if own is None:
+            raise MyrmidonError(f"tool {getattr(fn, '__name__', fn)!r}: name a @recorded step; "
+                                "the step declares what its calls are held to")
         sig = inspect.signature(fn)
         param_names = list(sig.parameters)
-        if len(param_names) != 2:
-            raise MyrmidonError(f"tool '{name}' must take (ctx, params)")
+        if len(param_names) < 2:
+            raise MyrmidonError(f"tool '{own.name}' must take (ctx, params)")
         annotation = sig.parameters[param_names[1]].annotation
         if isinstance(annotation, str):  # from __future__ annotations
-            annotation = inspect.get_annotations(fn, eval_str=True)[param_names[1]]
+            annotation = inspect.get_annotations(inspect.unwrap(fn), eval_str=True)[
+                param_names[1]]
         if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
-            raise MyrmidonError(f"tool '{name}': params must be a pydantic model")
-        own = held or Step(name=name, fn=fn, request_model=annotation, contract=contract,
-                           reads=tuple(reads), needs_workspace=needs_workspace,
-                           expensive=expensive, requires=frozenset(requires),
-                           navigation=navigation, counts_as_work=counts_as_work, gate=gate)
+            raise MyrmidonError(f"tool '{own.name}': params must be a pydantic model")
         spec = ToolSpec(
-            name=name,
+            name=own.name,
             description=description,
             params_model=annotation,
             tags=frozenset(tags),

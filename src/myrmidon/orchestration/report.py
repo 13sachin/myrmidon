@@ -4,10 +4,14 @@ from a transcript or a model — every line is a ledger event or a job record.""
 
 from __future__ import annotations
 
-from myrmidon.core.observation import JobState
+from pydantic import BaseModel, Field
+
+from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import SimulationSpec, read_protocol
-from myrmidon.core.tool import REGISTRY
+from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
+from myrmidon.core.validation import Precondition
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run_values
 from myrmidon.engines.reading import Reading
@@ -594,3 +598,97 @@ def render_sections(sections: dict[str, list[str]], narrative: dict[str, str]) -
     for title, text in own.items():
         lines += [f"## {title}", "", text, ""]
     return "\n".join(lines)
+
+
+# --- the report written: the product of a study ---------------------------------------
+
+
+class StudyReportRequest(BaseModel):
+    narrative: dict[str, str] = Field(
+        default_factory=dict,
+        description="prose for each section, keyed results, stages, methods, decisions, "
+        "deviations, question, record — placed after what the harness writes there; prose "
+        "under another name is a section of its own after them")
+    output: str = Field(default="report.md",
+                        description="a file name in the study's directory")
+    max_rows: int = Field(default=40, ge=1, description="table rows per section of a fit's "
+                          "tables")
+
+
+def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
+    from pathlib import PurePosixPath
+
+    checked = ["inside_the_study"]
+    if PurePosixPath(params.output).name != params.output or not params.output.endswith(".md"):
+        return [Precondition(
+            id="REPORT_OUTPUT_NOT_IN_STUDY",
+            message=f"{params.output!r}: the report is a .md file in the study's own directory",
+            suggestion="give a file name such as report.md")], checked
+    return [], checked
+
+
+@recorded("study_report", contract=Contract(produces=(Produces("report"),)))
+def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observation:
+    """The study's report written from its trace, with its data as report.json beside it:
+    every value the harness's, read from the ledger, the caller's prose per section after
+    it; a fit's tables where the study holds a fit's collection."""
+    precheck(ctx, study_report_gate(ctx, params)[0])
+    import json
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.mandate import read_mandate
+    mandate = read_mandate(ctx.workspace)
+    path = ctx.workspace.root / params.output
+    sidecar = path.with_suffix(".json")
+    sections, values, record = (mandate_report(ctx, mandate, sidecar.name)
+                                if mandate is not None else ledger_report(ctx, sidecar.name))
+    text = render_sections(sections, params.narrative)
+    fit = _fit_tables(ctx, params)
+    path.write_text(text + fit["text"])
+    sidecar.write_text(json.dumps(
+        {"rounds": [], **fit["data"], **record, "values": [v.model_dump() for v in values]},
+        indent=1, sort_keys=True, default=str) + "\n")
+    own = list(narrative_sections(params.narrative)[1])
+    report, data = ctx.workspace.relpath(path), ctx.workspace.relpath(sidecar)
+    return Observation(
+        ok=True,
+        summary=f"report written to {report}, its data to {data}: {len(values)} parsed "
+        "value(s)" + (f"; your section(s) {', '.join(own)} follow the report's" if own else "")
+        + fit["said"],
+        path=report, data_path=data,
+        artifacts=[ArtifactRef.from_path(path, "report", ctx.workspace.root),
+                   ArtifactRef.from_path(sidecar, "report", ctx.workspace.root)],
+        values=values,
+        rounds=fit["rounds"],
+        quiet={"values"},  # every value is in the report written
+    )
+
+
+def _fit_tables(ctx: ToolContext, params: StudyReportRequest) -> dict:
+    """A study with a fit's collection reports it too: per round the dataset, settings, outcome,
+    charge and bonded-term changes, candidate topology and validation, every number re-parsed
+    from the files the ledger names, its data for report.json beside them."""
+    from myrmidon.orchestration.fit_report import (
+        build_fit_report,
+        find_rounds,
+        fmt_num,
+        render_fit_report,
+    )
+
+    ws = ctx.workspace
+    if not find_rounds(LedgerView.read(ws)):
+        return {"text": "", "said": "", "data": {}, "rounds": []}
+    data = build_fit_report(ws, compute=ctx.config.compute, backend=ctx.backend)
+    digest, bits = [], []
+    for r in data["rounds"]:
+        terms = sum(len(p.get("unphysical", [])) for p in r["parameters"])
+        digest.append({"stage": r["stage"], "clean": r["clean"],
+                       "n_snapshots": r["fit"].get("n_snapshots"),
+                       "validation_sdf": r["fit"].get("validation_sdf"),
+                       "n_unphysical": terms})
+        said = (f"{r['stage']}: {r['fit'].get('n_snapshots')} snapshots, SDF "
+                f"{fmt_num(r['fit'].get('validation_sdf'))}")
+        bits.append(said + (f", {terms} UNPHYSICAL terms" if terms else ""))
+    return {"text": "\n\n" + render_fit_report(data, max_rows=params.max_rows),
+            "said": f"; {len(digest)} fit round(s) ({'; '.join(bits)})", "rounds": digest,
+            "data": data}

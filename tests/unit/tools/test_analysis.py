@@ -646,10 +646,10 @@ def test_native_snapshot_dispatch_records_exact_source_inputs(ws_ctx, engine, mo
     import shutil
     from dataclasses import replace
 
+    from myrmidon.analysis import snapshots
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.engines.registry import adapter, adapters
-    from myrmidon.tools import analysis as analysis_tools
 
     fixtures = Path(__file__).parents[2] / "fixtures"
     ws = ws_ctx.workspace
@@ -667,7 +667,7 @@ def test_native_snapshot_dispatch_records_exact_source_inputs(ws_ctx, engine, mo
         knowledge_refs=[f"collects:{submission}"]))
     engine.answer("gromacs", "dump", stdout=(fixtures / "gromacs/dump_s_solvated.out").read_text())
     extra = replace(adapter("cpmd"), name="another_engine")
-    monkeypatch.setattr(analysis_tools, "adapters", lambda: (*adapters(), extra))
+    monkeypatch.setattr(snapshots, "adapters", lambda: (*adapters(), extra))
     obs = REGISTRY.call("snapshot_select", ws_ctx, {"run": f"stored@{submission}", "frames": [1]})
     assert obs.ok, obs.summary
     assert obs.frames[0]["source"]["engine"] == "cpmd"

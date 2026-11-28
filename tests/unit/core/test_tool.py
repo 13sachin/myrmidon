@@ -26,7 +26,8 @@ def _registry(gate, check=lambda ctx, params: []) -> ToolRegistry:
     """A registry of one booking tool, ``spend``, behind ``gate``, checking ``check``."""
     reg = ToolRegistry()
 
-    @tool("spend", description="x", registry=reg, expensive=True, gate=gate)
+    @tool(description="x", registry=reg)
+    @recorded("spend", expensive=True, gate=gate)
     def spend(ctx, params: Booking) -> Observation:
         precheck(ctx, check(ctx, params))
         return Observation(ok=True, summary="submitted")
@@ -158,8 +159,8 @@ def _copier() -> ToolRegistry:
 
     registry = ToolRegistry()
 
-    @tool("copy_file", description="c", registry=registry,
-          contract=Contract(consumes={"source": "data"}))
+    @tool(description="c", registry=registry)
+    @recorded("copy_file", contract=Contract(consumes={"source": "data"}))
     def copy_file(ctx, params: _Copy) -> Observation:
         root = ctx.workspace.root
         (root / params.target).write_text((root / params.source).read_text())
@@ -441,8 +442,8 @@ def test_a_real_file_a_synthetic_call_copied_stays_real(ws_ctx):
 
     registry = _copier()
 
-    @tool("stage_beside", description="s", registry=registry,
-          contract=Contract(consumes={"simulated": "data", "real": "data"}))
+    @tool(description="s", registry=registry)
+    @recorded("stage_beside", contract=Contract(consumes={"simulated": "data", "real": "data"}))
     def stage_beside(ctx, params: _Staged) -> Observation:
         root = ctx.workspace.root
         (root / params.target).write_text((root / params.real).read_text())
@@ -467,9 +468,9 @@ def test_output_contract_preserves_unread_input_properties(ws_ctx):
 
     registry = ToolRegistry()
 
-    @tool("inspect_outputs", description="inspect", registry=registry,
-          contract=Contract(consumes={"source": "mdp"},
-                            produces=(Produces("energy", when="source.energies"),)))
+    @tool(description="inspect", registry=registry)
+    @recorded("inspect_outputs", contract=Contract(
+        consumes={"source": "mdp"}, produces=(Produces("energy", when="source.energies"),)))
     def inspect_outputs(ctx, params: _Copy) -> Observation:
         return Observation(ok=True, summary="inspected")
 
@@ -542,7 +543,8 @@ def test_result_finalizer_sees_workspace_opened_during_call(ws_ctx):
     class OpenParams(BaseModel):
         pass
 
-    @tool('open_workspace', description='Open a workspace', registry=reg, needs_workspace=False)
+    @tool(description='Open a workspace', registry=reg)
+    @recorded('open_workspace', needs_workspace=False)
     def open_workspace(ctx, params: OpenParams):
         ctx.workspace = ws_ctx.workspace
         return Observation(ok=True, summary='opened')
@@ -570,7 +572,8 @@ def test_result_finalizer_covers_tool_exception_and_unrecorded_returns(ws_ctx, o
     reg = ToolRegistry()
     seen = []
 
-    @tool('look', description='Look at a running task', registry=reg)
+    @tool(description='Look at a running task', registry=reg)
+    @recorded('look')
     def look(ctx, params: LookParams):
         if outcome == 'exception':
             raise OSError('result unavailable')
@@ -611,14 +614,16 @@ def stopping(ws_ctx):
     registry = ToolRegistry()
     registry.result_finalizer = finalize_result
 
-    @tool("check", description="c", registry=registry)
+    @tool(description="c", registry=registry)
+    @recorded("check")
     def check(ctx, params: _Target) -> Observation:
         precheck(ctx, [] if (ctx.workspace.root / params.target).is_file() else [
             Precondition(id="TARGET_ABSENT", message=f"no {params.target}",
                          needs=["target"])])
         return Observation(ok=True, summary="checked")
 
-    @tool("touch", description="t", registry=registry)
+    @tool(description="t", registry=registry)
+    @recorded("touch")
     def touch(ctx, params: _Target) -> Observation:
         (ctx.workspace.root / params.target).write_text("x")
         return Observation(ok=True, summary="touched")

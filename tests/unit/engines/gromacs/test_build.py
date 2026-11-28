@@ -367,11 +367,12 @@ def test_solvation_without_a_water_definition_or_force_field_is_refused(
 
 def test_a_solute_alone_is_built_in_the_force_field(ws_ctx, engine, build_inputs, monkeypatch):
     from myrmidon.engines.gromacs import build
-    from myrmidon.tools.structure import BuildParams, ComponentIn
+    from myrmidon.engines.structure.prepare import ComponentFiles
+    from myrmidon.tools.structure import BuildParams
 
     # Manifest compilation has its own reader tests; this claim is component-only assembly.
     monkeypatch.setattr(build, 'system_manifest', lambda *a, **kw: None)
-    component = ComponentIn(structure=build_inputs['structure'], itp='01_input/acetone.itp')
+    component = ComponentFiles(structure=build_inputs['structure'], itp='01_input/acetone.itp')
     result = build.build_system(ws_ctx, BuildParams(
         ligands=[component], forcefield='amber03', water=None, solvate=False, neutralize=False))
     assert result.ok and result.n_atoms == 10
@@ -383,10 +384,11 @@ def test_a_solute_alone_is_built_in_the_force_field(ws_ctx, engine, build_inputs
 
 def test_component_build_reports_generated_includes(ws_ctx, engine, build_inputs, monkeypatch):
     from myrmidon.engines.gromacs import build
-    from myrmidon.tools.structure import BuildParams, ComponentIn
+    from myrmidon.engines.structure.prepare import ComponentFiles
+    from myrmidon.tools.structure import BuildParams
 
     monkeypatch.setattr(build, 'system_manifest', lambda *a, **kw: None)
-    component = ComponentIn(structure=build_inputs['structure'], itp='01_input/acetone.itp')
+    component = ComponentFiles(structure=build_inputs['structure'], itp='01_input/acetone.itp')
     result = build.build_system(ws_ctx, BuildParams(
         ligands=[component], forcefield='amber03', water=None, solvate=False, neutralize=False))
     assert {Path(a.path).name for a in result.artifacts if a.role == "itp"} == {"ACT.itp"}

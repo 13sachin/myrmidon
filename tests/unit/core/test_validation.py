@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel
 
 from myrmidon.core.observation import Observation
-from myrmidon.core.tool import ToolRegistry, precheck, tool
+from myrmidon.core.tool import ToolRegistry, precheck, recorded, tool
 from myrmidon.core.validation import Finding, Precondition, Theirs
 
 
@@ -19,7 +19,8 @@ def _checked(finding: Finding) -> ToolRegistry:
     class P(BaseModel):
         hours: int = 24
 
-    @tool("spend", description="submit", registry=reg)
+    @tool(description="submit", registry=reg)
+    @recorded("checked_spend")
     def spend(ctx, params: P) -> Observation:
         precheck(ctx, [finding])
         return Observation(ok=True, summary="ran")
@@ -45,7 +46,7 @@ CHECKS = [
 def test_a_tools_own_check_stops_or_informs(ws_ctx, severity, person, runs):
     ws_ctx.person = "researcher" if person else None
     kind = {"block": Precondition, "warn": Theirs, "info": Finding}[severity]
-    obs = _checked(kind(**_FIELDS)).call("spend", ws_ctx, {})
+    obs = _checked(kind(**_FIELDS)).call("checked_spend", ws_ctx, {})
     assert obs.ok is runs
     assert [f.id for f in obs.findings] == ["SOMETHING"]
     event = list(ws_ctx.workspace.ledger.events())[-1]

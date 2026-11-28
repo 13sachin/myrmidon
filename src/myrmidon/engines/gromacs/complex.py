@@ -19,9 +19,12 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pydantic import BaseModel, Field, model_validator
+
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation, refused
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import read_gro_info, stage_topology
 from myrmidon.engines.gromacs.itp import (
@@ -33,7 +36,11 @@ from myrmidon.engines.gromacs.itp import (
 from myrmidon.engines.gromacs.system import coupling_groups, forcefield, restraint_defines
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.structure import gro
-from myrmidon.engines.structure.prepare import SystemProfile
+from myrmidon.engines.structure.prepare import (
+    COMPONENT_FILE_KINDS,
+    ComponentFiles,
+    SystemProfile,
+)
 
 _SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
 _FORCEFIELD_INCLUDE = re.compile(r'^\s*#include\s+"[^"]*forcefield\.itp"')
@@ -343,7 +350,41 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     return Assembly(out, top, placed, host_atoms, made.n_atoms, net, unresolved, includes)
 
 
-def assemble_complex(ctx: ToolContext, p) -> Observation:
+class ComplexRequest(BaseModel):
+    """A polymer assembled with its components into one system."""
+
+    structure: str = Field(description="the polymer's coordinates (.gro), gmx_pdb2gmx's")
+    topology: str = Field(description="the polymer's topology (.top), gmx_pdb2gmx's")
+    ligands: list[ComponentFiles] = Field(
+        default_factory=list, description="the components, in order; or one through the "
+        "ligand_* parameters")
+    ligand_structure: str | None = Field(default=None, description="one ligand's coordinates "
+                                         "(.gro), ligand_parametrize's, in the polymer's frame")
+    ligand_itp: str | None = Field(default=None, description="its .itp, ligand_parametrize's")
+    ligand_restraints: str | None = Field(
+        default=None, description="its [ position_restraints ] (.itp), numbered within it: "
+        "ligand_parametrize's position_restraints. null leaves it unrestrained")
+    restraints_define: str = Field(
+        default="POSRES_LIG", description="the define that switches its restraints on; the "
+        "run's mdp names it in define (-DPOSRES_LIG)")
+    output_prefix: str = Field(default="complex", description="bare name of the .gro/.top")
+
+    @model_validator(mode="after")
+    def _one_form(self) -> ComplexRequest:
+        single = self.ligand_structure is not None or self.ligand_itp is not None
+        if single == bool(self.ligands) or (single and None in (self.ligand_structure,
+                                                                self.ligand_itp)):
+            raise ValueError("give ligands, or one ligand as ligand_structure and ligand_itp")
+        return self
+
+
+@recorded("complex_assemble", contract=Contract(
+    consumes={"structure": "structure", "topology": "topology",
+              "ligands": COMPONENT_FILE_KINDS, "ligand_structure": "structure",
+              "ligand_itp": "itp", "ligand_restraints": "position_restraints"},
+    produces=(Produces("structure", layout_of=new_atoms), Produces("topology"),
+              Produces("itp"))))
+def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
     """``p.structure`` and ``p.topology`` (a polymer's, pdb2gmx's) assembled in the stage with
     each of ``p.ligands`` in order, or the one ligand ``p.ligand_structure`` and
     ``p.ligand_itp`` name: the counts and the net charge read back from what was written."""

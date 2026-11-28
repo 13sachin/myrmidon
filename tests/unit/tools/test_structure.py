@@ -72,8 +72,8 @@ def test_gap_splitting_reaches_both_modelling_steps_with_default_atom_building(w
         observed.append(('missing_atoms', end_after))
         return polymer, {}
 
-    monkeypatch.setattr('myrmidon.tools.structure.apply_mutations', mutate)
-    monkeypatch.setattr('myrmidon.tools.structure.build_missing_atoms', build)
+    monkeypatch.setattr('myrmidon.engines.structure.prepare.apply_mutations', mutate)
+    monkeypatch.setattr('myrmidon.engines.structure.prepare.build_missing_atoms', build)
     sel = _select(ws_ctx, structure=_deposit(ws_ctx, 'REMARK 465     SER A   3\n' + EXCERPT),
                   chains=['A'], split_at_gaps=True, mutations=['A:THR21->ALA'])
     assert sel.ok
@@ -177,7 +177,7 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
     entry = {**ccd_table((FIXTURES / 'ccd' / 'IBP.cif').read_text()),
              'formula': 'C13 H18 O2', 'reference_charge': 0,
              'source': {'url': 'https://example.test/component.cif', 'sha256': 'abc'}}
-    monkeypatch.setattr('myrmidon.tools.structure.ccd_facts', lambda code: entry)
+    monkeypatch.setattr('myrmidon.engines.structure.prepare.ccd_facts', lambda code: entry)
     fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'ibp'})
     assert fetched.ok
     path = ws_ctx.workspace.resolve(fetched.artifacts[0].path)
@@ -194,7 +194,7 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
 
 
 def test_a_component_with_no_ideal_coordinates_is_refused(ws_ctx, monkeypatch):
-    monkeypatch.setattr('myrmidon.tools.structure.ccd_facts',
+    monkeypatch.setattr('myrmidon.engines.structure.prepare.ccd_facts',
                         lambda code: {'formula': 'C H4'})
     fetched = REGISTRY.call('fetch_pdb', ws_ctx, {'component': 'LIG'})
     assert not fetched.ok

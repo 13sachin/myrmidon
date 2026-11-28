@@ -33,10 +33,13 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.manifest import Manifest
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import run_gmx, tail
 from myrmidon.engines.gromacs.index import IndexGroup, listed_groups, resolve_repeated_names
@@ -379,7 +382,34 @@ def preprocessed_check(text: str, manifest: Manifest, restrained: set[int] | Non
     return record, refused
 
 
-def genrestr(ctx: ToolContext, p) -> Observation:
+class GenrestrRequest(BaseModel):
+    """Position restraints written for one group of a molecule."""
+
+    structure: str = Field(
+        description="coordinates the atoms are numbered from (.gro/.pdb). For a molecule "
+        "that is not the first in the system — a ligand in a complex — this is the "
+        "molecule's own structure, so that its numbering starts at 1"
+    )
+    group: str = Field(description="group to restrain: its name or its number")
+    force_constants: list[float] = Field(
+        min_length=3, max_length=3,
+        description="x, y, z force constants (kJ mol^-1 nm^-2); the researcher's choice. "
+        "genrestr's own default is 1000 1000 1000",
+    )
+    topology: str = Field(
+        description="the system's topology (.top): its [ molecules ] say which molecule "
+        "the atoms belong to, so the numbering can be checked against it"
+    )
+    index: str | None = Field(default=None, description=".ndx holding the group (-n)")
+    output: str = Field(default="posre_group.itp", description="bare file name")
+    stage: str = Field(default="prep")
+
+
+@recorded("gmx_genrestr", requires={"gromacs"},
+          contract=Contract(consumes={"structure": "structure", "topology": "topology",
+                                      "index": "index"},
+                            produces=(Produces("position_restraints"),)))
+def genrestr(ctx: ToolContext, p: GenrestrRequest) -> Observation:
     """gmx genrestr on ``p.group`` of ``p.structure`` at ``p.force_constants``, its numbering
     checked against the molecules of ``p.topology``; a group that spans molecules or is not
     numbered from its molecule's first atom is refused. The groups genrestr offers when it

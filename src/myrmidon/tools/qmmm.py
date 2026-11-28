@@ -8,17 +8,16 @@ The reference dataset a parameter fit trains against, collected from a stage's r
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import model_validator
 
-from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.lineage import stage_runs
-from myrmidon.core.observation import Observation, failed
-from myrmidon.core.simulation import read_protocol
+from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.engines.inputs import system_file
 from myrmidon.engines.qm import PartitionRequest
-from myrmidon.engines.registry import DatasetRequest, fit_adapter
-from myrmidon.execution.qm_region import partition_region
+from myrmidon.execution.qm_region import (
+    DatasetCollectRequest,
+    collect_dataset,
+    partition_region,
+)
 
 
 class QMRegionParams(PartitionRequest):
@@ -45,81 +44,17 @@ def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     return partition_region(ctx, params)
 
 
-class DatasetCollectParams(BaseModel):
-    stage: str = Field(default="", description="the reference stage: its collected runs' reference "
-                       "data and trajectories, merged when there are several")
-    fmdata: list[str] = Field(default_factory=list, description="reference force files in place "
-                              "of a stage's, in order")
-    trajectory: list[str] = Field(default_factory=list, description="the matching trajectories, "
-                                  "in the same order")
-    topology: str | None = Field(default=None, description="default: the system's")
-    coords: str | None = Field(default=None, description="default: the system's structure")
-    selection: str | None = Field(default=None, description="the QM selection file; default: "
-                                  "the one qm_region wrote")
-    check_frames: int = Field(default=20, ge=1, description="frames to spot-check for alignment")
-    align_if_desynced: bool = Field(default=True, description="when frames and forces have "
-                                    "drifted apart, register an index-aligned pair instead: the "
-                                    "fit refuses a pair that is not")
-    monitor_pairs: dict[str, list[int]] = Field(
-        default_factory=dict, description="named atom pairs to track per frame, by global atom "
-        "id as the dataset stores them; distances in Å. A reprocessed or aligned dataset stores "
-        "its QM atoms in its own record order, so a first-shell pair reading 8-13 Å names the "
-        "wrong atoms")
-    cpmd_logs: list[str] = Field(default_factory=list, description="logs of the generating runs, "
-                                 "for temperature and SCF health per segment; default: the "
-                                 "stage's")
-    duplicate_rmsd_a: float = Field(default=0.05, gt=0, description="QM RMSD (Å) below which "
-                                    "consecutive frames count as near-duplicates")
-    output_stage: str = Field(default="fm", description="where the dataset is written")
-
-    def sized(self, ctx: ToolContext) -> DatasetCollectParams:
-        """The call with what it left to the ledger named: the stage's runs' files and the
-        system's, so each is recorded as what the dataset was collected from."""
-        spec = read_protocol(ctx.workspace)
-        runs = stage_runs(ctx.workspace, self.stage) if self.stage else []
-
-        def of_runs(role: str) -> list[str]:
-            return [a.path for outputs, _ in runs for a in outputs if a.role == role]
-
-        def system(kind: str, given: str | None) -> str | None:
-            return given or (system_file(ctx, spec, kind, self.stage or None)
-                             if spec is not None else None)
-
-        return self.model_copy(update={
-            "fmdata": self.fmdata or of_runs("fm_reference"),
-            "trajectory": self.trajectory or of_runs("trajectory"),
-            "cpmd_logs": self.cpmd_logs or of_runs("qm_log"),
-            "topology": system("topology", self.topology),
-            "coords": system("structure", self.coords),
-            "selection": system("qm_selection", self.selection)})
+class DatasetCollectParams(DatasetCollectRequest):
+    pass
 
 
 @tool(
-    "dataset_collect",
+    collect_dataset,
     report_params=('stage', 'fmdata', 'trajectory'),
     description="Collect the reference dataset a force_matching stage reads from a stage's "
     "runs: merged when several, aligned with their trajectories, frames counted, force "
     "outliers and near-duplicates summarised, both files hashed.",
     tags={"qmmm", "fm"},
-    contract=Contract(consumes={"fmdata": ("fm_reference", "reference_dataset"),
-                                "trajectory": "trajectory", "topology": "topology",
-                                "coords": "structure", "selection": "qm_selection"},
-                      produces=(Produces("reference_dataset"),)),
 )
 def dataset_collect(ctx: ToolContext, params: DatasetCollectParams) -> Observation:
-    if params.stage and not stage_runs(ctx.workspace, params.stage):
-        return failed("STAGE_RUN_NOT_COLLECTED", f"no run of stage {params.stage} has been "
-                      "collected", "fmdata and trajectory in place of the stage's runs")
-    missing = [name for name, value in (("fmdata", params.fmdata),
-                                        ("trajectory", params.trajectory),
-                                        ("topology", params.topology), ("coords", params.coords),
-                                        ("selection", params.selection)) if not value]
-    if missing:
-        return failed("DATASET_INPUT_MISSING", f"a dataset needs its {', '.join(missing)}",
-                      f"{', '.join(missing)}, or stage: the stage whose runs wrote them")
-    return fit_adapter().collect_dataset(ctx, DatasetRequest(
-        reference_files=params.fmdata, trajectory=params.trajectory, topology=params.topology,
-        coords=params.coords, selection=params.selection, stage=params.output_stage,
-        check_frames=params.check_frames, align_if_desynced=params.align_if_desynced,
-        monitor_pairs=params.monitor_pairs, run_logs=params.cpmd_logs,
-        duplicate_rmsd_a=params.duplicate_rmsd_a))
+    return collect_dataset(ctx, params)

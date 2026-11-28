@@ -15,12 +15,13 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import httpx
 from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.engines.reading import Reading
 
 if TYPE_CHECKING:
@@ -399,3 +400,45 @@ def search_literature(query: str, max_results: int = 5, source: str = "both") ->
         + (f" (partial: {'; '.join(errors)})" if errors else ""),
         papers=papers[: 2 * max_results],
     )
+
+
+# --- one look-up across the outside fact sources ---------------------------------------
+
+
+class LookupRequest(BaseModel):
+    source: Literal["pdb", "ligand", "pubchem", "literature"] = Field(
+        description="pdb: full-text search of the RCSB PDB (entry ids for fetch_pdb); "
+        "ligand: what a deposited residue code (LIG) is — name, formula, SMILES and "
+        "the charge of the dictionary's reference form, not its protonation at the study's "
+        "pH — from the PDB's chemical component dictionary; "
+        "pubchem: a compound's formula, weight, net charge, SMILES and IUPAC name; "
+        "literature: citable records from arXiv and Crossref"
+    )
+    query: str = Field(description="free text; for ligand a residue code; for pubchem a "
+                       "name, SMILES or CID")
+    max_results: int = Field(default=10, ge=1, le=50)
+    query_type: str = Field(default="name", pattern="^(name|smiles|cid)$",
+                            description="pubchem only: how to read the query")
+    literature_source: str = Field(default="both", pattern="^(arxiv|crossref|both)$",
+                                   description="literature only: which index")
+
+
+@recorded("lookup", navigation=True, needs_workspace=False)
+def lookup_external(ctx: ToolContext, params: LookupRequest) -> Observation:
+    """A fact looked up outside the study, citably: a PDB entry by full-text search, a
+    deposited residue code's chemical component, a PubChem compound, or literature."""
+    if params.source == "pdb":
+        found = search_pdb(params.query, params.max_results)
+        return Observation(ok=found.ok, summary=found.summary, error=found.error,
+                           source="rcsb-pdb", hits=found.hits)
+    if params.source == "ligand":
+        return chem_component(params.query)
+    if params.source == "pubchem":
+        found = lookup_pubchem(params.query, params.query_type)
+        fields = ("cid", "name", "formula", "molecular_weight", "charge", "smiles", "iupac_name")
+        return Observation(ok=found.ok, summary=found.summary, error=found.error,
+                           source="pubchem", **{k: getattr(found, k) for k in fields})
+    found = search_literature(params.query, min(params.max_results, 20),
+                              params.literature_source)
+    return Observation(ok=found.ok, summary=found.summary, error=found.error,
+                       source="literature", papers=found.papers)

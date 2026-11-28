@@ -6,8 +6,8 @@ segment's files in a directory of its own. :func:`joined` answers with one file 
 engine's joiner, an energy file as the series of its terms, a log by concatenation, each in
 segment order. A file several segments wrote to, as a run appended to leaves it, is read
 once; so are energy files that hold the same bytes.
-Nothing is recorded here: the tool that asked records the file and the segment files it came
-from in its own event.
+A measurement that joins records the file and the segment files it came from in its own
+event; ``trajectory_join`` is the step that joins a stage's run and records that alone.
 """
 
 from __future__ import annotations
@@ -18,13 +18,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from pydantic import BaseModel, Field
 
 from myrmidon.analysis.energy import write_series_table
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
+from myrmidon.core.contracts import Contract
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability
 from myrmidon.core.lineage import JOINS, STAGE
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import ToolContext, recorded
+from myrmidon.core.validation import Finding
 from myrmidon.engines.registry import EngineAdapter, adapter_of_file, adapter_owning
 from myrmidon.text import tail
 
@@ -286,3 +290,54 @@ def _text(ctx: ToolContext, run: StageRun, out: Joined) -> Joined:
         if beside:
             (where / name).write_text("".join(f.read_text(errors="replace") for f in beside))
     return _written(ctx, out, path, out.parts[-1].role)
+
+
+class TrajectoryJoinRequest(BaseModel):
+    """A stage's run as one trajectory."""
+
+    stage: str = Field(description="the stage whose latest run is joined, every segment of it "
+                       "from its fresh start through each continuation")
+    trajectories: list[str] = Field(default_factory=list, description="filled from the ledger: "
+                                    "each segment's trajectory, oldest first")
+    segments: list[str] = Field(default_factory=list, description="filled from the ledger: the "
+                                "submission of each segment")
+
+    def sized(self, ctx: ToolContext) -> TrajectoryJoinRequest:
+        """The call with the segments the ledger holds named, so it records each as an input."""
+        try:
+            run = StageRun.of(ctx.workspace, self.stage)
+        except StageRunError:
+            return self
+        found = [(s.submission, s.file("trajectory")) for s in run.segments]
+        found = [(sub, held.path) for sub, held in found if held is not None]
+        return self.model_copy(update={"segments": [s for s, _ in found],
+                                       "trajectories": [p for _, p in found]})
+
+
+@recorded("trajectory_join", contract=Contract(consumes={"trajectories": "trajectory"}))
+def join_trajectory(ctx: ToolContext, params: TrajectoryJoinRequest) -> Observation:
+    """A stage's latest run as one trajectory: a continued run's segments one after another,
+    every frame each wrote kept, each re-timed to start where the one before ended."""
+    try:
+        found = joined(ctx, StageRun.of(ctx.workspace, params.stage), "trajectory")
+    except StageRunError as exc:
+        return failed("STAGE_RUN_NOT_COLLECTED", str(exc),
+                      "stage: one whose run job_status has collected")
+    if found.error:  # the engine that joins them ran and failed, or the segments are unread
+        return failed("TRAJECTORY_JOIN_FAILED" if found.command else "TRAJECTORY_SEGMENTS_UNREAD",
+                      found.error, command=found.command, log_tail=found.log_tail or None)
+    if not found.joined:  # a run appended to one file holds every segment in it
+        return Observation(ok=True, summary=f"{found.path} holds every segment of stage "
+                           f"{params.stage}", trajectory=found.path,
+                           segments=len(params.segments))
+    count = len(found.parts)
+    said = [Finding(
+        id="TRAJECTORY_SEGMENTS_JOINED",
+        message=f"stage {params.stage}'s {count} segments are joined in order, each "
+        "re-timed to start where the one before ended; a segment stopped at its walltime wrote "
+        "frames past its last restart point, which the next one runs again, so those are in "
+        "the joined file twice")]
+    return Observation(
+        ok=True, summary=f"stage {params.stage}: {count} segments joined into {found.path}",
+        command=found.command, trajectory=found.path, segments=count, refs=found.refs,
+        findings=said, artifacts=[found.artifact])

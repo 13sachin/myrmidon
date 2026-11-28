@@ -16,11 +16,20 @@ import re
 import shutil
 from pathlib import Path
 
+from pydantic import BaseModel, Field, model_validator
+
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.contracts import AtomMapping, MappedAtoms
+from myrmidon.core.contracts import (
+    AtomMapping,
+    Contract,
+    MappedAtoms,
+    Produces,
+    new_atoms,
+    preserves,
+)
 from myrmidon.core.manifest import Context, FileRead, Manifest, SolventReplacement, write_atomically
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext, precheck
+from myrmidon.core.tool import ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import manifest_location, system_manifest
 from myrmidon.engines.gromacs import system
@@ -608,10 +617,27 @@ def _net_charge(top: Path, search: tuple[Path, ...]) -> Reading[float | None]:
     return Reading(value, read.unread)
 
 
-def pdb2gmx(ctx: ToolContext, structure: str, forcefield: str, water: str,
-            ignore_hydrogens: bool, output_prefix: str) -> Observation:
+class Pdb2gmxRequest(BaseModel):
+    """A GROMACS topology generated from a structure in a named force field."""
+
+    structure: str = Field(description="input structure (.pdb/.gro), study-relative")
+    forcefield: str = Field(
+        description="force field name, e.g. 'amber99sb-ildn' (required — never defaulted)"
+    )
+    water: str = Field(description="water model, e.g. 'tip3p' (required — never defaulted)")
+    ignore_hydrogens: bool = Field(default=False, description="pass -ignh")
+    output_prefix: str = Field(default="processed")
+
+
+@recorded("gmx_pdb2gmx", requires={"gromacs"},
+          contract=Contract(consumes={"structure": "structure"},
+                            produces=(Produces("structure", layout_of=new_atoms),
+                                      Produces("topology"))))
+def pdb2gmx(ctx: ToolContext, params: Pdb2gmxRequest) -> Observation:
     """pdb2gmx on ``structure`` in the named force field and water model: its coordinates and
     topology, with the atom count, and the net charge and choices read from its output."""
+    structure, forcefield, water = params.structure, params.forcefield, params.water
+    ignore_hydrogens, output_prefix = params.ignore_hydrogens, params.output_prefix
     stage = ctx.workspace.stage("prep")
     source = resolve_in_ws(ctx, structure)
     prefix = stage_output(stage, output_prefix).name  # into its own stage
@@ -677,10 +703,25 @@ def pdb2gmx(ctx: ToolContext, structure: str, forcefield: str, water: str,
     )
 
 
-def editconf(ctx: ToolContext, structure: str, box_type: str, distance_nm: float,
-             output: str) -> Observation:
+class EditconfRequest(BaseModel):
+    """The periodic box defined around a structure."""
+
+    structure: str
+    box_type: str = Field(description="cubic | triclinic | dodecahedron | octahedron")
+    distance_nm: float = Field(
+        description="minimum solute-box distance in nm (required — never defaulted)"
+    )
+    output: str = Field(default="boxed.gro")
+
+
+@recorded("gmx_editconf", requires={"gromacs"},
+          contract=Contract(consumes={"structure": "structure"},
+                            produces=(Produces("structure", layout_of=preserves("structure")),)))
+def editconf(ctx: ToolContext, params: EditconfRequest) -> Observation:
     """editconf centring ``structure`` in a ``box_type`` box at ``distance_nm`` from the
     solute; a clearance below 1.0 nm is said."""
+    structure, box_type = params.structure, params.box_type
+    distance_nm, output = params.distance_nm, params.output
     stage = ctx.workspace.stage("prep")
     source = resolve_in_ws(ctx, structure)
     out = stage_output(stage, output)
@@ -745,10 +786,25 @@ def solvation_findings(ctx: ToolContext, structure: str) -> tuple[list[Finding],
     return warnings, checked
 
 
-def solvate(ctx: ToolContext, structure: str, topology: str, solvent_coords: str,
-            output: str) -> Observation:
+class SolvateRequest(BaseModel):
+    """The boxed structure filled with solvent."""
+
+    structure: str
+    topology: str
+    solvent_coords: str = Field(default="spc216.gro", description="solvent template")
+    output: str = Field(default="solvated.gro")
+
+
+@recorded("gmx_solvate", requires={"gromacs"},
+          contract=Contract(consumes={"structure": "structure", "topology": "topology"},
+                            produces=(Produces("structure"), Produces("topology"))))
+def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
     """solvate filling the box of ``structure`` with ``solvent_coords``, on a copy of
-    ``topology`` in the stage; the solvent count is read from its output."""
+    ``topology`` in the stage, refused on a structure already solvated; the solvent count is
+    read from its output."""
+    precheck(ctx, solvation_findings(ctx, params.structure)[0])
+    structure, topology = params.structure, params.topology
+    solvent_coords, output = params.solvent_coords, params.output
     stage = ctx.workspace.stage("prep")
     source = resolve_in_ws(ctx, structure)
     given = resolve_in_ws(ctx, topology)
@@ -786,7 +842,41 @@ def solvate(ctx: ToolContext, structure: str, topology: str, solvent_coords: str
     )
 
 
-def genion(ctx: ToolContext, p) -> Observation:
+class GenionRequest(BaseModel):
+    """Solvent molecules replaced with ions to neutralise or reach a concentration."""
+
+    structure: str | None = Field(
+        default=None, description="the solvated structure (gmx_solvate's): genion's run "
+        "input is built from it with the gromacs.genion template. Give this or tpr")
+    tpr: str | None = Field(default=None, description="a run input already made for genion; "
+                            "leave unset to give structure instead")
+    topology: str = Field(description="the solvated topology gmx_solvate returned")
+    output: str = Field(default="ionized.gro")
+    neutralize: bool = Field(default=True)
+    concentration_mol_l: float | None = Field(
+        default=None, description="add ions to this concentration (mol/l)"
+    )
+    positive_ion: str = Field(default="NA")
+    negative_ion: str = Field(default="CL")
+    replace_group: str = Field(default="SOL", description="the group of solvent molecules "
+                               "replaced, named as the molecule [ molecules ] lists them")
+    index: str | None = Field(default=None, description="an index holding replace_group, "
+                              "when it is not a default group (the bulk water apart from "
+                              "crystal waters kept before a ligand)")
+
+    @model_validator(mode="after")
+    def _one_input(self) -> GenionRequest:
+        if (self.structure is None) == (self.tpr is None):
+            raise ValueError("give structure (the solvated .gro; genion's run input is built "
+                             "from it) or tpr (one already made), not both and not neither")
+        return self
+
+
+@recorded("gmx_genion", requires={"gromacs"},
+          contract=Contract(consumes={"tpr": "tpr", "structure": "structure",
+                                      "topology": "topology", "index": "index"},
+                            produces=(Produces("structure"), Produces("topology"))))
+def genion(ctx: ToolContext, p: GenionRequest) -> Observation:
     """genion replacing ``p.replace_group`` with ions, from ``p.tpr`` or a run input built
     from ``p.structure``, on a copy of ``p.topology`` in the stage; the ion counts are read
     from its output."""

@@ -12,11 +12,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import run_gmx, tail
 from myrmidon.engines.gromacs.run import gmx_error
@@ -101,12 +102,55 @@ def listed_groups(ctx: ToolContext, source: list[str], stage: Path, name: str
     return groups
 
 
-def make_ndx(ctx: ToolContext, structure: str, commands: list[str], index: str | None,
-             output: str, stage_name: str) -> Observation:
+class MakeNdxRequest(BaseModel):
+    """An index of atom groups built over a structure."""
+
+    structure: str = Field(description="structure the groups are built over (.gro/.pdb/.tpr)")
+    commands: list[str] = Field(
+        min_length=1,
+        description="make_ndx commands, applied in order; the tool ends the input itself. "
+        "'r LIG' (residue name), 'a CA' (atom name), groups joined by '&' or '|' — by "
+        "number bare ('1 | 13') or by name in double quotes ('\"Protein\" | \"Other\"'; a "
+        "bare name is a syntax error), 'r LYS & a NZ', 'name 20 Protein_LIG', 'del 20'. A new "
+        "group takes the next number after the existing ones, and the default groups depend on "
+        "what the system holds: read them from a first call rather than assuming them",
+    )
+    index: str | None = Field(default=None, description="existing .ndx to extend (-n)")
+    output: str = Field(default="index.ndx", description="bare file name, written in stage")
+    stage: str = Field(default="prep")
+
+    @field_validator("commands")
+    @classmethod
+    def _no_quit(cls, v: list[str]) -> list[str]:
+        commands = []
+        for given in v:
+            text = given.strip()
+            # the whole command quoted as a string ('r LIG', "r LIG\nname 1 X"): the quote
+            # is the writing's. make_ndx never reads ', and reads "X" as copying group X,
+            # whose name is one word: a " around words with a space between is the writing's
+            q = text[:1]
+            if len(text) > 1 and q in "'\"" and text.endswith(q) and q not in text[1:-1] \
+                    and (q == "'" or any(ch.isspace() for ch in text[1:-1])):
+                text = text[1:-1]
+            commands += [c.strip() for c in text.splitlines() if c.strip()]
+        while commands and commands[-1] == "q":  # the end the tool writes itself
+            commands.pop()
+        if "q" in commands:
+            raise ValueError("leave out 'q': the tool ends make_ndx's input itself, and a "
+                             "'q' before the last command drops the commands after it")
+        return commands
+
+
+@recorded("gmx_make_ndx", requires={"gromacs"},
+          contract=Contract(consumes={"structure": ("structure", "tpr"), "index": "index"},
+                            produces=(Produces("index"),)))
+def make_ndx(ctx: ToolContext, params: MakeNdxRequest) -> Observation:
     """The index make_ndx writes from ``commands`` over ``structure`` (and ``index``), with
     every group as written; a command it could not apply refuses the index. The groups that
     existed before the commands are counted from its printed listing, which no library
     reads."""
+    structure, commands, index = params.structure, params.commands, params.index
+    output, stage_name = params.output, params.stage
     stage = ctx.workspace.stage(stage_name)
     out = stage_output(stage, output)
     source = ["-f", str(resolve_in_ws(ctx, structure))]

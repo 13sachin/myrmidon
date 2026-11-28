@@ -1149,7 +1149,12 @@ def _system_views(ctx: ToolContext, params: ProtocolStatement
 
 
 
-def show_mandate(ctx: ToolContext) -> Observation:
+class MandateShowRequest(BaseModel):
+    pass
+
+
+@recorded("mandate_show", navigation=True)
+def show_mandate(ctx: ToolContext, params: MandateShowRequest) -> Observation:
     """The study's mandate as the researcher reads it, whether an approval of it holds, and
     what its jobs used and hold in flight against the ceiling."""
     mandate = mandates.read_mandate(ctx.workspace)
@@ -1168,10 +1173,23 @@ def show_mandate(ctx: ToolContext) -> Observation:
     return obs
 
 
-def preview_protocol(ctx: ToolContext, params) -> Observation:
+class ProtocolPreviewRequest(BaseModel):
+    protocol: str = Field(description="a published protocol, as <id> or <id>@v<N>")
+    structure: str | None = Field(default=None, description="the built system's structure: "
+                                  "with the topology, each stage is rendered and built on it")
+    topology: str | None = Field(default=None, description="the built system's topology")
+    index: str | None = Field(default=None, description="the built system's index, when the "
+                              "stages' groups need one")
+    overrides: dict[str, dict] = Field(default_factory=dict, description="step name (a "
+                                       "_prep step) -> the engine keys the study sets "
+                                       "differently from its stage, e.g. a length: priced "
+                                       "and built as set")
+
+
+@recorded("protocol_preview", navigation=True, needs_workspace=False)
+def preview_protocol(ctx: ToolContext, params: ProtocolPreviewRequest) -> Observation:
     """A published protocol's stages priced and, given the built system, each rendered and
-    built on it (``preview_stages``), with the method card the mandate would carry; ``params``
-    is a protocol_preview call."""
+    built on it (``preview_stages``), with the method card the mandate would carry."""
     store = ctx.protocols
     try:
         protocol, wanted = store.get_versioned(params.protocol)

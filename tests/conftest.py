@@ -761,7 +761,7 @@ def collected(fitting, engine):
 
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation
-    from myrmidon.core.tool import ToolRegistry, tool
+    from myrmidon.core.tool import ToolRegistry, recorded, tool
 
     ws = fitting.workspace
     stage = ws.stage("fm")
@@ -771,7 +771,8 @@ def collected(fitting, engine):
     class _Nothing(BaseModel):
         pass
 
-    @tool("collected_here", description="d", registry=registry)
+    @tool(description="d", registry=registry)
+    @recorded("collected_here")
     def collected_here(ctx, params: _Nothing) -> Observation:
         return Observation(ok=True, summary="a dataset", artifacts=[
             ArtifactRef.from_path(stage / "reference.h5", "fm_dataset", root=ws.root)])
