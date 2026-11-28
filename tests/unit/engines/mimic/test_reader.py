@@ -11,7 +11,7 @@ import pytest
 from MDAnalysis.lib.formats.libmdaxdr import TRRFile
 from tests.conftest import _qmmm, coupled_study
 
-from myrmidon.analysis.measure import MeasureParams, execute_measurement, resolve_measurement
+from myrmidon.analysis.measure import MeasurementSpec, execute_measurement, resolve_measurement
 from myrmidon.analysis.segments import engine_reading, joined
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.provenance import ProvenanceEvent
@@ -77,7 +77,7 @@ def test_a_coupled_stage_is_read_on_cpmds_clock(ws_ctx, tmp_path, segments, fram
     trajectory = joined(ws_ctx, run, "trajectory")
     with TRRFile(str(ws_ctx.workspace.resolve(trajectory.path))) as held:
         times = [round(frame.time / STEP_PS, 3) for frame in held]  # stored in single precision
-    params = resolve_measurement(ws_ctx, MeasureParams(stage="production",
+    params = resolve_measurement(ws_ctx, MeasurementSpec(stage="production",
                                                        property="qm_temperature"))
     measured = execute_measurement(ws_ctx, params)
     reader, _ = engine_reading(ws_ctx, "production", Path(run.files("energy")[-1].path),

@@ -2,8 +2,7 @@
 resolved by the one resolver (analysis/resolve.py) to atoms and to the files the stage's
 latest collected run wrote, over every segment of it; then measured by the extractor or the
 engine's reader that states the property, its quantities built from the declaration
-(analysis/observables.py). The tool that offers it is observable_measure; its call is
-:class:`MeasureParams`."""
+(analysis/observables.py). The tool that offers it is observable_measure."""
 
 from __future__ import annotations
 
@@ -18,12 +17,10 @@ from myrmidon.analysis.observables import (
     measured_property,
     offered,
     reads_of,
-    schema_words,
 )
 from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import protocol_manifest
-from myrmidon.analysis.series import DEFAULT_STATISTICS
 from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.evidence import CoverageSpan
@@ -47,71 +44,48 @@ from myrmidon.engines.inputs import resolve_in_ws, system_file
 from myrmidon.engines.registry import ObservableReader, observable_reader
 
 
-class MeasureParams(BaseModel):
+class MeasurementSpec(BaseModel):
     """One measurement in physical terms: a deliverable the protocol names, or a property of
-    the subsystems named over a stage's run or over the files named. A field the schema does
-    not have is refused, never measured without: a superposition or a second subsystem
+    the subsystems named over a stage's run or over the files named; once resolved
+    (:func:`resolve_measurement`), the Observable it is and the files it reads. A field it
+    does not have is refused, never measured without: a superposition or a second subsystem
     left out is another number."""
 
     model_config = ConfigDict(extra="forbid")
 
-    deliverable: str | None = Field(
-        default=None, description="a deliverable the protocol names: measured as approved — "
-        "its subsystems, superposition and statistics from the protocol, over the files its "
-        "stage's run wrote, found in the ledger")
-    stage: str = Field(default="", description="the stage whose run is measured (with property); "
-                       "a deliverable's is its own")
-    property: str = Field(default="", description="what to measure: " + schema_words())
-    target: str = Field(default="", description="the subsystem measured: a component, group or "
-                        "selection of the system's manifest, resolved as a deliverable's is")
-    reference_subsystem: str = Field(default="", description="the second subsystem of a "
-                                     "relation between two (min_distance, contacts, rdf)")
-    atoms: AtomFilter | None = Field(default=None, description="the atoms of every subsystem "
-                                     "measured: heavy (default), backbone, ca, all")
-    align_to: Align | None = Field(default=None, description="rmsd, rmsf: the subsystem and "
-                                   "atoms every frame is superposed on")
-    reference_state: str = Field(default="", description="rmsd, rmsf: the state superposed "
-                                 "to: stage_start, a stage's name, minimised, or a structure "
-                                 "file")
-    pairs: dict[str, tuple[int, int]] = Field(
-        default_factory=dict, description="pair_distance: label -> (atom, atom), 1-based "
-        "serials as in the structure file, e.g. {'C1-O1': [1, 2]}")
-    cutoff_angstrom: float = Field(default=4.0, gt=0.0, description="contacts: the heavy-atom "
-                                   "or atom-pair distance cutoff in Å")
-    statistics: list[Statistic] = Field(default_factory=list, description="how its series "
-                                        "is summarised, as a deliverable's are; unset: "
-                                        + ", ".join(DEFAULT_STATISTICS))
-    window: Window | None = Field(default=None, description="the part of the stage's run "
-                                  "summarised: {last_ps} or {from_ps}; unset: the whole run")
-    selection: str = Field(default="", description="a file with no manifest of its own: the "
-                           "MDAnalysis selection measured (e.g. 'resname LIG and not name "
-                           "H*'); a system's subsystems are named by target")
-    structure: str | None = Field(default=None, description="topology-bearing file "
-                                  "(.tpr/.gro/.pdb); a stage's is its run's .tpr")
-    trajectory: str | None = Field(default=None, description="trajectory file (.xtc/.trr); "
-                                   "a stage's is what its run wrote")
-    reference_structure: str | None = Field(
-        default=None, description="rmsd, rmsf over files named: a structure of the same atoms "
-        "the frames are superposed to and measured from")
-    reference: str | None = Field(
-        default=None, description="pair_distance: a second trajectory of the same atoms (a "
-        "reference ensemble); each pair's mean there, the difference, and the mean absolute "
-        "difference over the pairs are reported beside this trajectory's")
-    energy_file: str | None = Field(default=None, description="a quantity a run's energy "
-                                    "file states: that file; a stage's is what its run wrote")
-    topology: str | None = Field(default=None, description="force_rmse: the topology whose "
-                                 "forces are compared; a stage's is what it ran on")
-    forces: str | None = Field(default=None, description="force_rmse: the rerun trajectory "
-                               "carrying those forces; a stage's is what its run wrote")
-    fmdata: str | None = Field(default=None, description="force_rmse: the reference dataset; "
-                               "default: the latest collected")
-    qm_selection: str | None = Field(default=None, description="force_rmse: the QM selection "
-                                     "file; default: the system's")
-    frames: list[int] = Field(default_factory=list, description="force_rmse: the dataset "
-                              "configuration each rerun frame is; empty: frame k is k")
-    label: str = Field(default="", description="force_rmse: the topology's name in tables")
-    log_file: str | None = Field(default=None, description="a quantity a coupled run's QM "
-                                 "log states: that log; a stage's is what its run wrote")
+    #: a deliverable the protocol names: its subsystems, superposition and statistics the
+    #: protocol's, over the files its stage's run wrote
+    deliverable: str | None = None
+    stage: str = ""
+    property: str = ""
+    target: str = ""
+    #: the second subsystem of a relation between two
+    reference_subsystem: str = ""
+    atoms: AtomFilter | None = None
+    align_to: Align | None = None
+    #: stage_start, a stage's name, minimised, or a structure file
+    reference_state: str = ""
+    #: pair_distance: label -> (atom, atom), 1-based serials of the structure file
+    pairs: dict[str, tuple[int, int]] = Field(default_factory=dict)
+    cutoff_angstrom: float = Field(default=4.0, gt=0.0)
+    statistics: list[Statistic] = Field(default_factory=list)
+    window: Window | None = None
+    #: a file with no manifest of its own: the MDAnalysis selection measured
+    selection: str = ""
+    structure: str | None = None
+    trajectory: str | None = None
+    reference_structure: str | None = None
+    #: pair_distance: a second trajectory of the same atoms
+    reference: str | None = None
+    energy_file: str | None = None
+    topology: str | None = None
+    forces: str | None = None
+    fmdata: str | None = None
+    qm_selection: str | None = None
+    #: force_rmse: the dataset configuration each rerun frame is; empty: frame k is k
+    frames: list[int] = Field(default_factory=list)
+    label: str = ""
+    log_file: str | None = None
     #: what was set aside, the statistics asked for, the files found, or why it cannot be
     _said: list = PrivateAttr(default_factory=list)
     _statistics: list = PrivateAttr(default_factory=list)
@@ -138,9 +112,6 @@ class MeasureParams(BaseModel):
     #: to, the superposition, the reference frame (analysis/trajectory.py)
     _request: dict = PrivateAttr(default_factory=dict)
 
-    def sized(self, ctx: ToolContext) -> MeasureParams:
-        """The call as what it measures is measured (analysis/measure.py)."""
-        return resolve_measurement(ctx, self)
 
 
 #: an Observable's field -> the call's own parameters it would contradict
@@ -149,7 +120,7 @@ _STATED_TWICE = {"target": ("selection",), "reference_state": ("reference_struct
 _GOVERNED = tuple(own for owns in _STATED_TWICE.values() for own in owns)
 
 
-def resolve_measurement(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
+def resolve_measurement(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
     """The call as what it measures is measured, so the ledger records that: the property
     it means, the atoms its subsystems resolved to, and for a stage the files that
     stage's run wrote."""
@@ -160,13 +131,13 @@ def resolve_measurement(ctx: ToolContext, params: MeasureParams) -> MeasureParam
     return out
 
 
-def _refused(params: MeasureParams, code: str, why: str, hint: str = "") -> MeasureParams:
+def _refused(params: MeasurementSpec, code: str, why: str, hint: str = "") -> MeasurementSpec:
     out = params.model_copy()
     out._refusal = ToolError(code=code, message=why, hint=hint)
     return out
 
 
-def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
+def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
     """The call as its Observable resolves: a deliverable's as the protocol states it, with
     what the call set aside; the call's own otherwise, each field it states where it left
     the parameter unset. On what the stage's latest collected run wrote, when it names one."""
@@ -269,7 +240,7 @@ def _resolved(ctx: ToolContext, params: MeasureParams) -> MeasureParams:
     return out
 
 
-def _manifest(ctx: ToolContext, spec, params: MeasureParams):
+def _manifest(ctx: ToolContext, spec, params: MeasurementSpec):
     """The manifest an Observable's subsystems are read in: the protocol's; with no protocol,
     the one the system files the call names publish."""
     from myrmidon.engines.facts import system_manifest
@@ -311,8 +282,8 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, li
     return "", []
 
 
-def _on_run(ctx: ToolContext, params: MeasureParams, reads: str, over: str, what: str
-            ) -> MeasureParams:
+def _on_run(ctx: ToolContext, params: MeasurementSpec, reads: str, over: str, what: str
+            ) -> MeasurementSpec:
     """The call with what its property reads of the stage's latest collected run, over every
     segment of it: the trajectory and the .tpr it ran on, its energy file, its QM log, its
     forces. A trajectory it names stands, said when no run of that stage wrote it."""
@@ -575,7 +546,7 @@ _FAILED = {
 }
 
 
-def execute_measurement(ctx: ToolContext, params: MeasureParams) -> Observation:
+def execute_measurement(ctx: ToolContext, params: MeasurementSpec) -> Observation:
     """The measurement a resolved call states: its quantities on the files it was bound
     to, every file read an input; the refusal its resolution set, when it set one."""
     if params._refusal:
@@ -627,7 +598,7 @@ def execute_measurement(ctx: ToolContext, params: MeasureParams) -> Observation:
     return obs
 
 
-def measurement_context(ctx: ToolContext, params: MeasureParams,
+def measurement_context(ctx: ToolContext, params: MeasurementSpec,
                         request: TrajectoryRequest | None, found) -> MeasurementContext:
     """How the measurement ``found`` was taken: the run of the stage it is over, the
     manifest its sides resolved in, the reference the frames were superposed to (a
@@ -664,7 +635,7 @@ def measurement_context(ctx: ToolContext, params: MeasureParams,
                               frames=found.frames)).resolved()
 
 
-def _trajectory_request(params: MeasureParams, definition) -> TrajectoryRequest:
+def _trajectory_request(params: MeasurementSpec, definition) -> TrajectoryRequest:
     """What the extractor is asked of the call: its files, its pairs, the selection it
     names, and what its subsystems and superposition resolved to."""
     return TrajectoryRequest(**{

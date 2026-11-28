@@ -1,4 +1,4 @@
-"""Tool profiles: which tools the model is shown (tool_profiles.yaml)."""
+"""Tool profiles: which tools the model is shown (profiles.yaml)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import yaml
 from myrmidon.core.tool import ToolRegistry, ToolSpec
 from myrmidon.errors import MyrmidonError
 
-PROFILES_FILE = Path(__file__).parent / "tool_profiles.yaml"
+PROFILES_FILE = Path(__file__).parent / "profiles.yaml"
 #: shows every tool whose engines are present
 ALL = "all"
 

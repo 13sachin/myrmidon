@@ -34,8 +34,14 @@ from typing import Literal
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from myrmidon.analysis.inspection import inspect_run
-from myrmidon.analysis.measure import MeasureParams, execute_measurement
+from myrmidon.analysis.measure import (
+    MeasurementSpec,
+    execute_measurement,
+    resolve_measurement,
+)
+from myrmidon.analysis.observables import schema_words
 from myrmidon.analysis.segments import joined
+from myrmidon.analysis.series import DEFAULT_STATISTICS
 from myrmidon.analysis.snapshots import (
     PickedFrames,
     SnapshotSource,
@@ -49,6 +55,7 @@ from myrmidon.analysis.viz.commands import cxc_quote, next_draft, session_notes,
 from myrmidon.analysis.viz.session import CommandResult, VizSession
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
+from myrmidon.core.observable import Align, AtomFilter, Statistic, Window
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -82,6 +89,73 @@ class StageInspectParams(BaseModel):
 def stage_inspect(ctx: ToolContext, params: StageInspectParams) -> Observation:
     return inspect_run(ctx, stage=params.stage, run=params.run, log=params.log,
                        detail=params.detail)
+
+
+class MeasureParams(MeasurementSpec):
+    """The measurement as the model states it (analysis/measure.py::MeasurementSpec)."""
+
+    deliverable: str | None = Field(
+        default=None, description="a deliverable the protocol names: measured as approved — "
+        "its subsystems, superposition and statistics from the protocol, over the files its "
+        "stage's run wrote, found in the ledger")
+    stage: str = Field(default="", description="the stage whose run is measured (with property); "
+                       "a deliverable's is its own")
+    property: str = Field(default="", description="what to measure: " + schema_words())
+    target: str = Field(default="", description="the subsystem measured: a component, group or "
+                        "selection of the system's manifest, resolved as a deliverable's is")
+    reference_subsystem: str = Field(default="", description="the second subsystem of a "
+                                     "relation between two (min_distance, contacts, rdf)")
+    atoms: AtomFilter | None = Field(default=None, description="the atoms of every subsystem "
+                                     "measured: heavy (default), backbone, ca, all")
+    align_to: Align | None = Field(default=None, description="rmsd, rmsf: the subsystem and "
+                                   "atoms every frame is superposed on")
+    reference_state: str = Field(default="", description="rmsd, rmsf: the state superposed "
+                                 "to: stage_start, a stage's name, minimised, or a structure "
+                                 "file")
+    pairs: dict[str, tuple[int, int]] = Field(
+        default_factory=dict, description="pair_distance: label -> (atom, atom), 1-based "
+        "serials as in the structure file, e.g. {'C1-O1': [1, 2]}")
+    cutoff_angstrom: float = Field(default=4.0, gt=0.0, description="contacts: the heavy-atom "
+                                   "or atom-pair distance cutoff in Å")
+    statistics: list[Statistic] = Field(default_factory=list, description="how its series "
+                                        "is summarised, as a deliverable's are; unset: "
+                                        + ", ".join(DEFAULT_STATISTICS))
+    window: Window | None = Field(default=None, description="the part of the stage's run "
+                                  "summarised: {last_ps} or {from_ps}; unset: the whole run")
+    selection: str = Field(default="", description="a file with no manifest of its own: the "
+                           "MDAnalysis selection measured (e.g. 'resname LIG and not name "
+                           "H*'); a system's subsystems are named by target")
+    structure: str | None = Field(default=None, description="topology-bearing file "
+                                  "(.tpr/.gro/.pdb); a stage's is its run's .tpr")
+    trajectory: str | None = Field(default=None, description="trajectory file (.xtc/.trr); "
+                                   "a stage's is what its run wrote")
+    reference_structure: str | None = Field(
+        default=None, description="rmsd, rmsf over files named: a structure of the same atoms "
+        "the frames are superposed to and measured from")
+    reference: str | None = Field(
+        default=None, description="pair_distance: a second trajectory of the same atoms (a "
+        "reference ensemble); each pair's mean there, the difference, and the mean absolute "
+        "difference over the pairs are reported beside this trajectory's")
+    energy_file: str | None = Field(default=None, description="a quantity a run's energy "
+                                    "file states: that file; a stage's is what its run wrote")
+    topology: str | None = Field(default=None, description="force_rmse: the topology whose "
+                                 "forces are compared; a stage's is what it ran on")
+    forces: str | None = Field(default=None, description="force_rmse: the rerun trajectory "
+                               "carrying those forces; a stage's is what its run wrote")
+    fmdata: str | None = Field(default=None, description="force_rmse: the reference dataset; "
+                               "default: the latest collected")
+    qm_selection: str | None = Field(default=None, description="force_rmse: the QM selection "
+                                     "file; default: the system's")
+    frames: list[int] = Field(default_factory=list, description="force_rmse: the dataset "
+                              "configuration each rerun frame is; empty: frame k is k")
+    label: str = Field(default="", description="force_rmse: the topology's name in tables")
+    log_file: str | None = Field(default=None, description="a quantity a coupled run's QM "
+                                 "log states: that log; a stage's is what its run wrote")
+
+    def sized(self, ctx: ToolContext) -> MeasurementSpec:
+        """The call as what it measures is measured, so the ledger records that."""
+        return resolve_measurement(ctx, MeasurementSpec.model_validate(
+            self.model_dump(exclude_unset=True)))
 
 
 @tool(

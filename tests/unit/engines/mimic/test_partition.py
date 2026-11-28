@@ -24,9 +24,8 @@ def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monk
     (ws_ctx.workspace.root / "conf.gro").write_text("structure input")
     params = QMRegionParams(topology="topol.top", coords="conf.gro",
                             selections=["add id is 1"], padding_nm=0.4)
-    from myrmidon.engines.qm import QMSelection
 
-    result = partition.partition_qm(replace(ws_ctx, process=engine), params.request(QMSelection()))
+    result = partition.partition_qm(replace(ws_ctx, process=engine), params.request())
     assert "QM_ELEMENT_GUESS_DIFFERS" in {f.id for f in result.findings}
 
 
@@ -56,12 +55,11 @@ def test_recorded_output_refuses_unavailable_potentials(ws_ctx, unavailable_pote
     recorded, missing_count, command = unavailable_potentials
     _study_before_selecting(ws_ctx, [])
     prepqm_answers(ws_ctx.process, recorded)
-    from myrmidon.engines.qm import QMSelection
 
     result = partition_qm(ws_ctx, QMRegionParams(
         topology="01_input/acetone_equilibrated.top",
         coords="01_input/acetone_equilibrated.gro",
-        selections=[command], padding_nm=0.4).request(QMSelection()))
+        selections=[command], padding_nm=0.4).request())
     assert not result.ok
     missing = [f.message for f in result.findings if f.id == "QM_ELEMENT_NOT_COVERED"]
     assert "QM_PSEUDOPOTENTIAL_UNREAD" in {f.id for f in result.findings}
@@ -138,7 +136,6 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
     from myrmidon.core.simulation import spec_of_mandate
     from myrmidon.engines.mimic.partition import partition_qm
     from myrmidon.engines.mimic.pseudopotentials import pp_table, qm_values
-    from myrmidon.engines.qm import QMSelection
     from myrmidon.tools.qmmm import QMRegionParams
 
     _study_before_selecting(ws_ctx, [])
@@ -149,7 +146,7 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
     result = partition_qm(ws_ctx, QMRegionParams(
         topology="01_input/acetone_equilibrated.top", coords="01_input/acetone_equilibrated.gro",
         selections=["add resname is ACT"], padding_nm=0.4,
-        pp_info=ws_ctx.workspace.relpath(table)).request(QMSelection()))
+        pp_info=ws_ctx.workspace.relpath(table)).request())
     assert sorted(f.details["species"] for f in result.findings
                   if f.id == "QM_PP_SPECIES_UNCHOSEN") == [
         "C_MT_BLYP.psp", "H_MT_BLYP.psp", "O_MT_BLYP.psp"]

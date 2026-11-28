@@ -7,7 +7,8 @@ which declares what a GROMACS system is made of — its kinds that carry identit
 files a topology includes — before any call is judged by them.
 
 Each module holds its tools' parameters, contracts and dispatch into the packages that do
-the work; ``tools/gromacs.py`` is the one that imports an engine's package, GROMACS's."""
+the work; ``tools/gromacs.py`` is the one that imports an engine's package, GROMACS's.
+Which of them the model is shown is a profile's (``profiles.py``, ``profiles.yaml``)."""
 
 # ruff: noqa: F401 - importing a tool module is what registers its tools
 

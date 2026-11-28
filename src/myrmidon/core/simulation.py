@@ -31,7 +31,6 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationInfo,
-    WithJsonSchema,
     model_validator,
 )
 
@@ -49,52 +48,6 @@ from myrmidon.text import YAML_LOADER
 
 #: where a protocol's pinned manifest and resolved selections are kept, never overwritten
 PINNED_DIR = "system"
-
-
-def _as_list(value: Any) -> Any:
-    """A list as a model may write it: one item, null, or a JSON list as text."""
-    if value is None:
-        return []
-    if isinstance(value, str):
-        text = value.strip()
-        if text.startswith("["):
-            try:
-                parsed = json.loads(text)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, list):
-                return parsed
-        # one item, or several written in a line: names and numbers hold no space or comma
-        return [w for w in text.replace(",", " ").split() if w]
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return [value]
-    return value
-
-
-def _listed(items: dict) -> WithJsonSchema:
-    """A list's schema that also admits the spellings ``_as_list`` reads."""
-    return WithJsonSchema({"anyOf": [{"type": "array", "items": items}, items,
-                                     {"type": "null"}]})
-
-
-#: names: a list of words, or one word
-Words = Annotated[list[str], BeforeValidator(_as_list), _listed({"type": "string"})]
-
-
-def _as_residues(value: Any) -> Any:
-    """Residue numbers as a model may write them: a range as "first-last", or as a pair of
-    numbers inside the list ([[1, 163]]; a flat [1, 163] is two residues)."""
-    return [f"{item[0]}-{item[1]}" if isinstance(item, list) and len(item) == 2
-            and all(isinstance(i, int) and not isinstance(i, bool) for i in item) else item
-            for item in _as_list(value)]
-
-
-#: residue numbers: a list of numbers or ranges ("first-last", or [first, last]), or one
-Residues = Annotated[list[int | str], BeforeValidator(_as_residues), WithJsonSchema(
-    {"anyOf": [{"type": "array", "items": {"anyOf": [
-        {"type": "integer"}, {"type": "string"},
-        {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}]}},
-        {"type": "integer"}, {"type": "string"}, {"type": "null"}]})]
 
 
 class _Strict(BaseModel):
@@ -122,11 +75,11 @@ class Subsystem(_Strict):
     manifest (analysis/selection.py). ``kind`` is chemical only."""
 
     kind: SubsystemKind
-    molecules: Words = Field(default_factory=list)  # moleculetype names
-    resnames: Words = Field(default_factory=list)
-    chains: Words = Field(default_factory=list)
+    molecules: list[str] = Field(default_factory=list)  # moleculetype names
+    resnames: list[str] = Field(default_factory=list)
+    chains: list[str] = Field(default_factory=list)
     # residue numbers as the built structure numbers them; a range is "first-last"
-    resid: Residues = Field(default_factory=list)
+    resid: list[int | str] = Field(default_factory=list)
     charge: float | None = None
 
     def names(self) -> list[str]:
@@ -274,7 +227,7 @@ class QMRegion(_Strict):
     """The atoms a stage treats quantum mechanically — components, groups or selections
     (a schema 2 file's ``subsystems``) — with the region's chemistry."""
 
-    components: Annotated[list[str | SelectionDefinition], BeforeValidator(_as_list)] = Field(
+    components: list[str | SelectionDefinition] = Field(
         min_length=1, validation_alias=AliasChoices("components", "subsystems"))
     #: unset, the sum of its atoms' topology charges, which protocol_write reads and records
     #: as a default; a sum that is no integer is the researcher's to state
@@ -324,6 +277,12 @@ class Restraint(_Strict):
     #: unset, the one the system's own switches agree on
     k_kj_mol_nm2: float | None = Field(default=None, gt=0)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _target_alone(cls, data: Any) -> Any:
+        """A restraint written as its target's name alone (``- protein``)."""
+        return {"target": data} if isinstance(data, str) else data
+
 
 def restraint_key(restraints: list, default: str = DEFAULT_RESTRAINED) -> str:
     """One stage's restraints as one key, whatever their order or spelling: what the
@@ -335,20 +294,6 @@ def restraint_key(restraints: list, default: str = DEFAULT_RESTRAINED) -> str:
     return " + ".join(sorted(
         f"{r.target}:{r.atoms or default}"
         + (f":{r.k_kj_mol_nm2:g}" if r.k_kj_mol_nm2 else "") for r in items))
-
-
-def _as_restraints(value: Any) -> Any:
-    """Restraints as a model may write them: targets as words, or ``{target, atoms}``."""
-    return [{"target": item} if isinstance(item, str) else item for item in _as_list(value)]
-
-
-Restraints = Annotated[list[Restraint], BeforeValidator(_as_restraints), WithJsonSchema(
-    {"anyOf": [{"type": "array", "items": {"anyOf": [
-        {"type": "string"},
-        {"type": "object", "properties": {"target": {"type": "string"}, "atoms": {
-            "enum": ["all", "heavy", "backbone"]}, "k_kj_mol_nm2": {"type": "number"}},
-         "required": ["target"]}]}},
-        {"type": "string"}, {"type": "null"}]})]
 
 
 class SuppliedFile(_Strict):
@@ -438,7 +383,7 @@ class Stage(_Strict):
     pressure_bar: float | None = None
     duration_ps: float | None = Field(default=None, gt=0)
     steps: int | None = Field(default=None, ge=0)
-    restraints: Restraints = Field(default_factory=list)  # what is held in place
+    restraints: list[Restraint] = Field(default_factory=list)  # what is held in place
     sampling_ps: float | None = Field(default=None, gt=0)
     qm_region: QMRegion | None = None
     scan: Scan | None = None

@@ -24,7 +24,6 @@ from tests.conftest import (
     planted_complex,
 )
 
-from myrmidon.analysis.measure import MeasureParams
 from myrmidon.analysis.selection import index_selection
 from myrmidon.analysis.viz.session import CommandResult, VizSession
 from myrmidon.core.observable import Extracted
@@ -32,6 +31,7 @@ from myrmidon.core.simulation import pinned_selection
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.mimic.diagnostics import parse_cpmd_output
+from myrmidon.tools.analysis import MeasureParams
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 CPMD = FIXTURES / "cpmd"

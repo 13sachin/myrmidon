@@ -8,16 +8,64 @@ The reference dataset a parameter fit trains against, collected from a stage's r
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.lineage import stage_runs
+from myrmidon.core.manifest import SelectionDefinition
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.simulation import read_protocol
+from myrmidon.core.simulation import QMBoundary, read_protocol
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import system_file
+from myrmidon.engines.qm import PartitionRequest
 from myrmidon.engines.registry import DatasetRequest, fit_adapter, qm_partitioner
-from myrmidon.execution.qm_region import QMRegionParams, partition_region
+from myrmidon.execution.qm_region import partition_region
+
+
+class QMRegionParams(BaseModel):
+    components: list[str | SelectionDefinition] = Field(default_factory=list, description=(
+        "components, groups, named selections or inline definitions: "
+        "{of: protein, residues: ['A:42A'], atoms: sidechain}; residue labels use the "
+        "deposit's numbering. Each adds exactly its resolved atoms before raw selections"))
+    boundaries: list[QMBoundary] = Field(default_factory=list)
+    charge: int | None = None
+    multiplicity: int | None = Field(default=None, ge=1)
+    topology: str = Field(description="GROMACS topology (.top)")
+    coords: str = Field(description="coordinate file (.gro)")
+    selections: list[str] = Field(default_factory=list, description=(
+        "expert MiMiCPy commands: 'add SEL', 'add-bound SEL', 'delete SEL', 'clear'. "
+        "SEL uses 'KEYWORD is VALUE' (resname, resid, name, id) joined by and/or. "
+        "resid reads the topology's residue column and is refused where the system's "
+        "residue numbers are not plain integers (insertion codes): name residues by deposit "
+        "label in components"))
+    padding_nm: float = Field(gt=0, description=(
+        "vacuum between the QM atoms and the QM cell wall, per side (nm); prepqm's default of 0 "
+        "crashes CPMD; 0.3-0.5 nm is typical for an isolated-molecule Poisson solver"))
+    template: str | None = Field(default=None, description="CPMD template input — prepqm -inp")
+    pp_info: str | None = Field(default=None, description=(
+        "pseudopotential table (element, file, ..., LMAX) — prepqm -pp, its files in CPMD's "
+        "PP_LIBRARY_PATH; without it every species gets LMAX=S"))
+    atomtypes_map: dict[str, str] = Field(default_factory=dict, description=(
+        "atom type -> element, for a type guessed_elements shows misread — prepqm -nsa"))
+    qm_group: str = Field(default="QMatoms", description="index group name for the QM atoms")
+    stage: str = Field(default="qmmm", description="the coupled runs' stage (its &MIMIC PATHS)")
+
+    @model_validator(mode="after")
+    def _names_atoms(self) -> QMRegionParams:
+        if not (self.selections or self.components):
+            raise ValueError("name the region's atoms: selections, components or both")
+        if self.boundaries and self.selections:
+            raise ValueError("explicit boundaries require semantic core components "
+                             "without raw commands")
+        return self
+
+    def request(self) -> PartitionRequest:
+        """The call as the library's request, its components not yet resolved."""
+        return PartitionRequest(topology=self.topology, coords=self.coords,
+            padding_nm=self.padding_nm, components=self.components,
+            selections=list(self.selections), template=self.template, pp_info=self.pp_info,
+            atomtypes_map=self.atomtypes_map, boundaries=self.boundaries, charge=self.charge,
+            multiplicity=self.multiplicity, qm_group=self.qm_group, stage=self.stage)
 
 
 @tool(
@@ -35,7 +83,7 @@ from myrmidon.execution.qm_region import QMRegionParams, partition_region
                                 Produces("qm_selection"))),
 )
 def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
-    return partition_region(ctx, params)
+    return partition_region(ctx, params.request())
 
 
 class DatasetCollectParams(BaseModel):

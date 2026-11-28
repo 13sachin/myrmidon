@@ -743,27 +743,29 @@ def test_a_compiled_seed_is_written_without_a_manifest_and_kept_on_revision(ws_c
     ("first", {"path": "first", "sha256": "0" * 64}, "supplied pin"),
 ])
 def test_seed_source_resolution_refusals(ws_ctx, source, pin, refusal):
-    from myrmidon.orchestration.mandate_compile import ProtocolWriteParams, _seed_sources
+    from myrmidon.core.simulation import Stage
+    from myrmidon.orchestration.mandate_compile import ProtocolStatement, _seed_sources
 
     (ws_ctx.workspace.root / "first").write_bytes(b"first bytes")
-    params = ProtocolWriteParams(stages=[{
+    params = ProtocolStatement(stages=[Stage.model_validate({
         "name": "first", "kind": "task", "seed": {"files": [{
-            "source": source, "destination": "input", "role": "mdp", "pin": pin}]}}])
+            "source": source, "destination": "input", "role": "mdp", "pin": pin}]}})])
     with pytest.raises(ValueError, match=refusal):
         _seed_sources(ws_ctx, params, None)
 
 
 def test_seed_source_resolution_preserves_access_refusal(ws_ctx, tmp_path):
     from myrmidon.core.access import SessionPolicy
+    from myrmidon.core.simulation import Stage
     from myrmidon.core.tool import Refused
-    from myrmidon.orchestration.mandate_compile import ProtocolWriteParams, _seed_sources
+    from myrmidon.orchestration.mandate_compile import ProtocolStatement, _seed_sources
 
     source = tmp_path / "outside"
     source.write_bytes(b"not authorized")
     ws_ctx.policy = SessionPolicy(study=ws_ctx.workspace.root.resolve())
-    params = ProtocolWriteParams(stages=[{
+    params = ProtocolStatement(stages=[Stage.model_validate({
         "name": "first", "kind": "task", "seed": {"files": [{
-            "source": str(source), "destination": "input", "role": "mdp"}]}}])
+            "source": str(source), "destination": "input", "role": "mdp"}]}})])
     with pytest.raises(Refused) as refused:
         _seed_sources(ws_ctx, params, None)
     assert {f.id for f in refused.value.findings} == {"ACCESS_OUTSIDE_SESSION"}

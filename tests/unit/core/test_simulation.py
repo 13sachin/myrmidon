@@ -4,7 +4,7 @@ seed accept, and the protocol a study reads from its own file or an older mandat
 import pytest
 
 from myrmidon.core.manifest import SelectionDefinition
-from myrmidon.core.simulation import Hamiltonian, Subsystem
+from myrmidon.core.simulation import Hamiltonian
 
 # (a Hamiltonian as a call writes it, the MM method it names — "" left to the topology)
 HAMILTONIANS = [("mm", ""), (" MM ", ""), ("classical", ""), ("amber", "amber"),
@@ -21,16 +21,6 @@ def test_a_hamiltonian_named_in_a_word_is_read_as_its_method(given, mm):
 def test_a_selections_residues_are_read_as_written(given):
     assert SelectionDefinition.model_validate({"of": "protein", "residues": given}).residues \
         == given
-
-
-# (a schema 2 subsystem's residue numbers as a model writes them, as read): a range as
-# "first-last" or a pair of numbers inside the list; a flat pair is two residues
-RESID = [([[1, 163]], ["1-163"]), (7, [7]), ([1, 163], [1, 163]), ("5-9", ["5-9"])]
-
-
-@pytest.mark.parametrize("given,read", RESID)
-def test_a_subsystems_residue_numbers_are_read_as_numbers_or_ranges(given, read):
-    assert Subsystem.model_validate({"kind": "protein", "resid": given}).resid == read
 
 
 def test_qm_region_accepts_an_inline_residue_selection():

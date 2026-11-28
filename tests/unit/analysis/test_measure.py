@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from tests.conftest import _qmmm, coupled_study, planted_segments
 
 from myrmidon.analysis.measure import (
-    MeasureParams,
+    MeasurementSpec,
     _held_to,
     execute_measurement,
     resolve_measurement,
@@ -27,7 +27,7 @@ def _energy(ctx, rel, times, value):
 def test_a_stage_measurement_reads_every_segment(ws_ctx):
     planted_segments(ws_ctx, "md", [_energy(ws_ctx, "md/0/md.edr", [0.0, 1.0, 2.0], 1000.0),
                                     _energy(ws_ctx, "md/1/md.edr", [3.0, 4.0, 5.0], 1010.0)])
-    params = resolve_measurement(ws_ctx, MeasureParams(stage="md", property="density"))
+    params = resolve_measurement(ws_ctx, MeasurementSpec(stage="md", property="density"))
     obs = execute_measurement(ws_ctx, params)
     assert {"md/0/md.edr", "md/1/md.edr"} <= {i.path for i in obs.inputs}
 
@@ -58,7 +58,7 @@ def test_measurement_context_distinguishes_resolved_references_and_transforms(ws
                                time_window_ps=[0.0, 100.0]))
              for reference, time, applied in (("05_em/em.gro", None, fitted),
                                               (None, 0.0, fitted), (None, 0.0, fitted[1:]))]
-    contexts = [measurement_context(ws_ctx, MeasureParams(), request, found)
+    contexts = [measurement_context(ws_ctx, MeasurementSpec(), request, found)
                 for request, found in taken]
     assert [(c.reference_artifact.path, c.reference_frame) for c in contexts] == [
         ("05_em/em.gro", None), ("08_prod/prod.xtc", 0), ("08_prod/prod.xtc", 0)]
@@ -96,7 +96,7 @@ def _ran_on_the_recorded_files(ws_ctx, stage, preprocessed=PREPROCESSED, renamed
 def _pair_measured(ws_ctx, stage):
     """The distance of the QM region's first two atoms over ``stage``'s run, as resolved
     and as measured."""
-    params = resolve_measurement(ws_ctx, MeasureParams(stage=stage, property="pair_distance",
+    params = resolve_measurement(ws_ctx, MeasurementSpec(stage=stage, property="pair_distance",
                                                        pairs={"C1-C2": (1, 2)}))
     return params, execute_measurement(ws_ctx, params)
 

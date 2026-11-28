@@ -30,11 +30,11 @@ from myrmidon.config import MyrmidonConfig
 from myrmidon.core.observation import DeliveryBudget, delivered_text
 from myrmidon.core.provenance import new_event_id, session_end, session_start
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
-from myrmidon.core.tool_profiles import exposed
 from myrmidon.engines.discovery import discover
 from myrmidon.execution.local import LocalBackend
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.methods import ProtocolStore
+from myrmidon.tools.profiles import exposed
 
 
 def build_backend(config: MyrmidonConfig):

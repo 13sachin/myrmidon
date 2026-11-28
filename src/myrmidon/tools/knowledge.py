@@ -34,11 +34,7 @@ from myrmidon.core.observation import (
     failed,
 )
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.core.tool_profiles import shown as shown_by
 from myrmidon.knowledge.databases import (
-    LitSearchParams,
-    PdbSearchParams,
-    PubchemParams,
     chem_component,
     lookup_pubchem,
     search_literature,
@@ -56,6 +52,7 @@ from myrmidon.knowledge.docs import (
     study_skills,
     topics,
 )
+from myrmidon.tools.profiles import shown as shown_by
 
 
 class LookupParams(BaseModel):
@@ -88,21 +85,18 @@ class LookupParams(BaseModel):
 )
 def lookup(ctx: ToolContext, params: LookupParams) -> Observation:
     if params.source == "pdb":
-        found = search_pdb(ctx, PdbSearchParams(query=params.query,
-                                                max_results=params.max_results))
+        found = search_pdb(params.query, params.max_results)
         return Observation(ok=found.ok, summary=found.summary, error=found.error,
                            source="rcsb-pdb", hits=found.hits)
     if params.source == "ligand":
         return chem_component(params.query)
     if params.source == "pubchem":
-        found = lookup_pubchem(ctx, PubchemParams(query=params.query,
-                                                  query_type=params.query_type))
+        found = lookup_pubchem(params.query, params.query_type)
         fields = ("cid", "name", "formula", "molecular_weight", "charge", "smiles", "iupac_name")
         return Observation(ok=found.ok, summary=found.summary, error=found.error,
                            source="pubchem", **{k: getattr(found, k) for k in fields})
-    found = search_literature(ctx, LitSearchParams(
-        query=params.query, max_results=min(params.max_results, 20),
-        source=params.literature_source))
+    found = search_literature(params.query, min(params.max_results, 20),
+                              params.literature_source)
     return Observation(ok=found.ok, summary=found.summary, error=found.error,
                        source="literature", papers=found.papers)
 

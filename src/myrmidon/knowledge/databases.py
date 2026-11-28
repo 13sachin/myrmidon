@@ -21,7 +21,6 @@ import httpx
 from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.tool import ToolContext
 from myrmidon.engines.reading import Reading
 
 if TYPE_CHECKING:
@@ -42,20 +41,15 @@ class PdbHit(BaseModel):
     score: float | None = None
 
 
-class PdbSearchParams(BaseModel):
-    query: str = Field(description="free-text query, e.g. 'a miniprotein'")
-    max_results: int = Field(default=10, ge=1, le=50)
-
-
-def search_pdb(ctx: ToolContext, params: PdbSearchParams) -> Observation:
+def search_pdb(query: str, max_results: int = 10) -> Observation:
     payload = {
         "query": {
             "type": "terminal",
             "service": "full_text",
-            "parameters": {"value": params.query},
+            "parameters": {"value": query},
         },
         "return_type": "entry",
-        "request_options": {"paginate": {"start": 0, "rows": params.max_results}},
+        "request_options": {"paginate": {"start": 0, "rows": max_results}},
     }
     try:
         resp = httpx.post(_RCSB_SEARCH, json=payload, timeout=30)
@@ -73,7 +67,7 @@ def search_pdb(ctx: ToolContext, params: PdbSearchParams) -> Observation:
     return Observation(
         ok=True,
         summary=f"{len(hits)} PDB entr{'y' if len(hits) == 1 else 'ies'} matched "
-        f"'{params.query}'"
+        f"'{query}'"
         + (f"; top: {hits[0].pdb_id}" if hits else ""),
         hits=hits,
     )
@@ -266,31 +260,24 @@ def _pubchem_properties(query_type: str, query: str, props: str, timeout: float 
     return url, resp.json()["PropertyTable"]["Properties"]
 
 
-class PubchemParams(BaseModel):
-    query: str = Field(description="compound name, SMILES, or CID")
-    query_type: str = Field(
-        default="name", pattern="^(name|smiles|cid)$",
-        description="how to interpret the query",
-    )
-
-
-def lookup_pubchem(ctx: ToolContext, params: PubchemParams) -> Observation:
+def lookup_pubchem(query: str, query_type: str = "name") -> Observation:
+    """A compound's PubChem properties; ``query_type`` is name, smiles or cid."""
     try:
-        _, rows = _pubchem_properties(params.query_type, params.query, _PROPS)
+        _, rows = _pubchem_properties(query_type, query, _PROPS)
         props = rows[0]
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             return failed("PUBCHEM_NOT_FOUND", f"PubChem holds no compound "
-                          f"{params.query_type} '{params.query}'",
+                          f"{query_type} '{query}'",
                           "set query_type to how the query is written: name, smiles or cid")
         return failed("PUBCHEM_REQUEST_FAILED",
-                      f"PubChem lookup failed for '{params.query}': {exc}")
+                      f"PubChem lookup failed for '{query}': {exc}")
     except httpx.HTTPError as exc:
         return failed("PUBCHEM_REQUEST_FAILED",
-                      f"PubChem lookup failed for '{params.query}': {exc}")
+                      f"PubChem lookup failed for '{query}': {exc}")
     except (KeyError, IndexError, ValueError):
         return failed("PUBCHEM_RESPONSE_UNREADABLE",
-                      f"PubChem returned no properties for '{params.query}'")
+                      f"PubChem returned no properties for '{query}'")
     cid = props.get("CID")
     charge = props.get("Charge")
     formula = props.get("MolecularFormula")
@@ -300,7 +287,7 @@ def lookup_pubchem(ctx: ToolContext, params: PubchemParams) -> Observation:
         summary=f"PubChem CID {cid}: {formula}, MW {weight}, net charge {charge} "
         f"(cite as: PubChem CID {cid})",
         cid=cid,
-        name=params.query if params.query_type == "name" else None,
+        name=query if query_type == "name" else None,
         formula=formula,
         molecular_weight=weight,
         charge=charge,
@@ -323,14 +310,6 @@ class Paper(BaseModel):
     arxiv_id: str | None = None
     venue: str | None = None
     abstract_snippet: str | None = None
-
-
-class LitSearchParams(BaseModel):
-    query: str
-    max_results: int = Field(default=5, ge=1, le=20)
-    source: str = Field(
-        default="both", pattern="^(arxiv|crossref|both)$",
-    )
 
 
 def _search_arxiv(query: str, limit: int) -> list[Paper]:
@@ -395,27 +374,28 @@ def _search_crossref(query: str, limit: int) -> list[Paper]:
     return papers
 
 
-def search_literature(ctx: ToolContext, params: LitSearchParams) -> Observation:
+def search_literature(query: str, max_results: int = 5, source: str = "both") -> Observation:
+    """Citable records from arXiv, Crossref or both."""
     papers: list[Paper] = []
     errors: list[str] = []
-    if params.source in ("arxiv", "both"):
+    if source in ("arxiv", "both"):
         try:
-            papers += _search_arxiv(params.query, params.max_results)
+            papers += _search_arxiv(query, max_results)
         except (httpx.HTTPError, ET.ParseError) as exc:
             errors.append(f"arxiv: {exc}")
-    if params.source in ("crossref", "both"):
+    if source in ("crossref", "both"):
         try:
-            papers += _search_crossref(params.query, params.max_results)
+            papers += _search_crossref(query, max_results)
         except (httpx.HTTPError, ValueError) as exc:
             errors.append(f"crossref: {exc}")
     if not papers and errors:
-        other = {"arxiv": "crossref", "crossref": "arxiv"}.get(params.source)
+        other = {"arxiv": "crossref", "crossref": "arxiv"}.get(source)
         return failed("LITERATURE_SEARCH_FAILED",
                       "literature search failed: " + "; ".join(errors),
                       f"set literature_source={other}" if other else "")
     return Observation(
         ok=True,
-        summary=f"{len(papers)} paper(s) found for '{params.query}'"
+        summary=f"{len(papers)} paper(s) found for '{query}'"
         + (f" (partial: {'; '.join(errors)})" if errors else ""),
-        papers=papers[: 2 * params.max_results],
+        papers=papers[: 2 * max_results],
     )

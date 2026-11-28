@@ -23,21 +23,21 @@ def test_explicit_boundary_resolves_original_atoms_without_adding_cap_to_core(ws
 
     from myrmidon.core.manifest import SelectionDefinition
     from myrmidon.core.simulation import QMBoundary
-    from myrmidon.engines.qm import ResolvedBoundary
-    from myrmidon.execution.qm_region import QMRegionParams, region_selections
+    from myrmidon.engines.qm import PartitionRequest, ResolvedBoundary
+    from myrmidon.execution.qm_region import region_selections, resolved
 
     files = planted_complex(ws_ctx)
     pairs = [QMBoundary(core={"of": "protein", "name": "CB"},
                         cap={"of": "protein", "name": "CA"})]
     names = [SelectionDefinition(of="protein", names=["CB"])]
-    resolved = region_selections(ws_ctx, files["topology"], files["structure"], names, pairs)
-    assert not resolved.unresolved
-    assert resolved.atoms == (2,)
-    assert resolved.boundaries == (ResolvedBoundary(2, 1),)
-    assert len(resolved.evidence) == 2  # identical core selection shares its proof
-    request = QMRegionParams(topology=files["topology"], coords=files["structure"],
-        components=names, boundaries=pairs, charge=1, multiplicity=1,
-        padding_nm=.4).request(resolved)
+    selection = region_selections(ws_ctx, files["topology"], files["structure"], names, pairs)
+    assert not selection.unresolved
+    assert selection.atoms == (2,)
+    assert selection.boundaries == (ResolvedBoundary(2, 1),)
+    assert len(selection.evidence) == 2  # identical core selection shares its proof
+    request = resolved(PartitionRequest(files["topology"], files["structure"], .4,
+                                        components=names, boundaries=pairs, charge=1,
+                                        multiplicity=1), selection)
     assert request.boundaries == pairs
     assert (request.charge, request.multiplicity) == (1, 1)
     assert request.selections == ["add id is 2"]

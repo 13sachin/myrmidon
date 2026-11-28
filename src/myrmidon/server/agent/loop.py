@@ -16,9 +16,9 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import model_view
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
-from myrmidon.core.tool_profiles import exposed
 from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
+from myrmidon.tools.profiles import exposed
 
 _MAX_TOOL_RESULT_CHARS = 8000
 #: tool results this many model calls old are sent as their outcome and summary line: the
