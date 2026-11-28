@@ -152,7 +152,7 @@ def test_inputset_apply_lands_in_the_ledger_with_the_artifact_hash(ws_ctx):
 
 
 # (the overrides, a deviation is recorded, what the result records). Changing a value the
-# input set states is a deviation on record, with the why the journal holds; adding a key is
+# input set states is a deviation on record, with the why decision_record holds; adding a key is
 # free.
 OVERRIDES = [
     ({"rvdw": 1.4}, True, dict(overrides={"rvdw": {"inputset": 1.0, "user": 1.4}},

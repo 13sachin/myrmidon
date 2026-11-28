@@ -30,9 +30,10 @@ def _complete_pdb(text: str, source: str = "PDB structure"):
     return reading.value
 
 
-def hydrogen_count(path: Path) -> int | None:
+def hydrogen_count(path: Path) -> int:
+    """The hydrogens a file carries as atoms: a .pdb's, or a bonded .sdf/.mol2's."""
     if path.suffix.lower() != ".pdb":
-        return None
+        return sum(a.GetAtomicNum() == 1 for a in read_bonded(path).GetAtoms())
     atoms, _, _ = _complete_pdb(path.read_text(errors="replace"), str(path))
     return sum(a.element in ("H", "D") for a in atoms)
 

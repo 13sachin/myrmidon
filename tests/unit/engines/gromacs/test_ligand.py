@@ -272,6 +272,18 @@ def test_ligand_precheck_refuses_unread_atom_records(ws_ctx):
     assert findings[1].details["file"] == str(source)
 
 
+# (a structure, the hydrogens it carries as atoms): a deposit's heavy atoms, a bonded file
+# that states every hydrogen, so a parametrisation of it adds none
+CARRIED = [("jz4_deposit.pdb", 0), ("jz4_dictionary_obabel.mol2", 12)]
+
+
+@pytest.mark.parametrize("name,carried", CARRIED)
+def test_the_hydrogens_a_structure_carries_are_counted_whatever_its_format(name, carried):
+    from myrmidon.engines.structure.protonation import hydrogen_count
+
+    assert hydrogen_count(LIGAND / name) == carried
+
+
 def test_ligand_count_refuses_partial_molecule_with_source(tmp_path):
     from myrmidon.core.tool import Refused
     from myrmidon.engines.structure.protonation import hydrogen_count

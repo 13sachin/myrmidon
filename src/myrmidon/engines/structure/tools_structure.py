@@ -410,7 +410,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
 def _ligand_findings(ligands: list[dict]) -> list[Finding]:
     """What a ligand copy as deposited says before it is parametrised: fewer heavy atoms than
     the dictionary's molecule, and no hydrogens."""
-    out = [Finding.read(f) for lig in ligands for f in lig.get("findings", [])]
+    out = []
     partial = [f"{lig['label']} ({lig['heavy_atoms']} of {lig['ccd_heavy_atoms']})"
                for lig in ligands if lig["ccd_heavy_atoms"] > lig["heavy_atoms"]]
     if partial:

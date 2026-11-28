@@ -436,7 +436,7 @@ def parametrize_ligand(ctx: ToolContext, params):
                       summary=f"the bonded file acpype reads could not be written for {name}: "
                       f"{why}", molecule=name)
     h = sum(a.GetAtomicNum() == 1 for a in mol.GetAtoms())
-    added = h - (hydrogen_count(given) or 0)
+    added = h - hydrogen_count(given)
 
     differs = [f for f in [formula_finding(source, mol, params.net_charge)] if f]
     electrons = sum(a.GetAtomicNum() for a in mol.GetAtoms()) - params.net_charge

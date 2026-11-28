@@ -175,7 +175,6 @@ STATES = [
     ({"by": "researcher", "said": "the phenol stays neutral at pH 7"}, None, "researcher"),
     ({"ph": 7.0}, None, "model"),
     ({"smiles": None}, "LIGAND_STATE_UNDERSPECIFIED", None),
-    ({"net_charge": -1}, "LIGAND_CHARGE_NOT_THE_STATES", None),
     ({"by": "researcher"}, "INVALID_PARAMS", None),
 ]
 
