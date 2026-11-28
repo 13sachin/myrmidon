@@ -32,7 +32,7 @@ from myrmidon.engines.reading import Reading
 declare_role("trajectory", "outputs", ("trajectory",), ".xtc")
 declare_role("forces", "outputs", ("trajectory",), ".trr")
 declare_role("energy", "outputs", ("energy",))
-declare_role("log", "outputs", ("qm_log", "fm_log", "log"))
+declare_role("log", "outputs", ("qm_log", "log"))
 declare_role("structure", "outputs", ("structure",))
 declare_role("run_input", "inputs", ("tpr",))
 declare_role("topology", "inputs", ("topology",))
@@ -42,7 +42,6 @@ declare_role("topology", "inputs", ("topology",))
 _ADAPTERS = {
     "cpmd": "myrmidon.engines.mimic.adapter",
     "gromacs": "myrmidon.engines.gromacs.adapter",
-    "mimicpy": "myrmidon.engines.mimic.fit_adapter",
 }
 
 
@@ -76,46 +75,6 @@ class StageJob:
     findings: list[Finding] = field(default_factory=list)
 
 
-@dataclass
-class DatasetRequest:
-    """What a dataset is collected from, as the call and the ledger state it."""
-
-    reference_files: list[str]
-    trajectory: list[str]
-    topology: str
-    coords: str
-    selection: str
-    stage: str = "fm"
-    check_frames: int = 20
-    align_if_desynced: bool = True
-    output_prefix: str = "merged"
-    monitor_pairs: dict[str, list[int]] = field(default_factory=dict)
-    run_logs: list[str] = field(default_factory=list)
-    duplicate_rmsd_a: float = 0.05
-    overlaps_input: str | None = None
-    reference_file: str = ""
-    output: str = "frame_report.csv"
-
-
-@dataclass(frozen=True)
-class FitReaders:
-    """How a fitting engine's files read, for a report that names no engine: its log, its
-    alignment check, its optimisation and validation results, and the topology it fits."""
-
-    parse_fm_log: Callable[[str], dict]
-    parse_fmcheck_report: Callable[[str], dict]
-    parse_optimization_results: Callable[[str], dict]
-    parse_validation_force_residuals: Callable[..., dict]
-    #: the file of per-atom force residuals the fit writes beside its log
-    residuals_file: str
-    force_type_table: Callable[[dict], str]
-    unphysical_force_constants: Callable[[str], list]
-    parse_itp_atoms: Callable[[str], dict]
-    parse_itp_bonded: Callable[[str], dict]
-    #: a bonded section -> how many atoms a term of it names
-    bonded_n_atoms: Mapping[str, int]
-
-
 @dataclass(frozen=True)
 class ObservableReader:
     """How an engine states a physical quantity of a run of its own: what of the run it
@@ -124,7 +83,7 @@ class ObservableReader:
     the quantity's series over the run, or its one number (``core/observable.py::Extracted``).
     The observable registry's ``build_quantities`` names and summarises it."""
 
-    #: what of the run it reads: its energy file, its log, a fit's forces
+    #: what of the run it reads: its energy file, its log, its trajectory
     reads: str
     term: str
     unit: str
@@ -133,9 +92,6 @@ class ObservableReader:
     #: whether the files of a run's segments, one after another, state it as one file does:
     #: a slope over a step count each segment starts afresh does not
     over_segments: bool = True
-    #: whether it states the quantity of any engine's run from the files the run wrote (a
-    #: fit's force comparison of a rerun), not only of a run of its own engine
-    of_any_run: bool = False
     #: whether it states the quantity of the stage's quantum region alone (a target named
     #: is that region, or no target)
     of_region: bool = False
@@ -323,8 +279,6 @@ class EngineAdapter:
     #: (ctx, the rendered file, the system's files by kind, the stage's directory, the stage's
     #: name, warnings allowed) -> an observation holding the run input it compiled to
     compile_run_input: Callable[..., object] | None = None
-    #: (ctx, a file a stage reads) -> facts a render takes from it, by the key each decides
-    input_facts: Callable[..., dict] | None = None
     #: the fixed names its logs go by: a run that died before its banner says so nowhere else
     log_names: tuple[str, ...] = ()
     #: the files its log's reader takes from beside the log, by name
@@ -374,8 +328,6 @@ class EngineAdapter:
     size_walltime: Callable[..., tuple] | None = None
     #: (ctx, stage, inputs by kind, layout, run request) -> the job, single, coupled or batch
     build_job: Callable[..., StageJob] | None = None
-    #: (ctx, request) -> a validated reference dataset, merged from the runs named
-    collect_dataset: Callable[..., object] | None = None
     #: (ctx, a log it wrote) -> its log read into typed facts, with whether the run is clean
     diagnose: Callable[..., object] | None = None
     #: (ctx, trajectories in order, the joined file) -> the finished process that joined them
@@ -409,8 +361,6 @@ class EngineAdapter:
     input_findings: Callable[..., InputCheck | None] | None = None
     #: (a topology) -> the force field it includes, as a system fact; None when it names none
     forcefield: Callable[[Path], object] | None = None
-    #: how the files of a fit it ran read
-    fit_readers: FitReaders | None = None
     #: every finding its checks of an input as it is on disk can raise, with its sources
     checks: tuple = ()
     #: the file kinds a stage's run of this engine reads
@@ -526,11 +476,6 @@ def adapter_of_file(path: Path) -> EngineAdapter | None:
     return named or adapter_of_log(path.read_text(errors="replace"))
 
 
-def fit_adapter() -> EngineAdapter | None:
-    """The adapter that collects reference datasets for a fit; None where no engine does."""
-    return next((a for a in adapters() if a.collect_dataset), None)
-
-
 def adapter_with(capability: str) -> EngineAdapter | None:
     """The first adapter that has this capability (a field of :class:`EngineAdapter`); None
     where no engine here has it."""
@@ -539,15 +484,13 @@ def adapter_with(capability: str) -> EngineAdapter | None:
 
 def observable_reader(name: str, engine: EngineAdapter | None, reads: str
                       ) -> ObservableReader | None:
-    """How a run of ``engine`` states the property ``name``: its own reader, else a reader
-    that states it of any engine's run; with no engine named, how the first engine that
-    reads it from ``reads`` does. None where no engine states it of such a run."""
-    found = [r for a in adapters() if a.observable_reader
-             and (r := a.observable_reader(name)) is not None]
+    """How a run of ``engine`` states the property ``name``; with no engine named, how the
+    first engine that reads it from ``reads`` does. None where no engine states it of such a
+    run."""
     if engine is not None:
-        own = engine.observable_reader(name) if engine.observable_reader else None
-        return own or next((r for r in found if r.of_any_run), None)
-    return next((r for r in found if r.reads == reads), None)
+        return engine.observable_reader(name) if engine.observable_reader else None
+    return next((r for a in adapters() if a.observable_reader
+                 and (r := a.observable_reader(name)) is not None and r.reads == reads), None)
 
 
 def run_kinds() -> frozenset[str]:

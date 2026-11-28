@@ -325,7 +325,7 @@ def _resolve_stage(ctx: ToolContext, params, rules: Sequence):
     reading = read_facts(ctx, system("topology", params.topology), system("index", params.index),
                        params.structure)
     facts = reading.value
-    facts |= _starting_facts(ctx, spec, stage, template)
+    facts |= _starting_facts(ctx, spec, stage)
     facts |= manifest_facts(ctx, spec)
     ff = facts.get("forcefield")
     methods = methods_for(spec, MethodStore.default(), ff.value if ff else None)
@@ -393,11 +393,10 @@ def _from_run_keys(template, store) -> set[str]:
     return {key for key, form in forms.items() if form.from_stage in FROM_RUN}
 
 
-def _starting_facts(ctx: ToolContext, spec, stage, template) -> dict:
+def _starting_facts(ctx: ToolContext, spec, stage) -> dict:
     """What a render reads from the run its stage starts from: that its run left no state to
-    restart from, and what the engine takes from the file that run's stage collected."""
+    restart from."""
     from myrmidon.core.stage_run import StageRun, StageRunError
-    from myrmidon.engines.registry import adapter
     from myrmidon.knowledge.catalog import SystemFact
     from myrmidon.knowledge.methods import FRESH_START
 
@@ -410,13 +409,6 @@ def _starting_facts(ctx: ToolContext, spec, stage, template) -> dict:
     own_first = run is None and begins is not None and begins.name == stage.name
     if own_first or (run is not None and run.file("restart") is None):
         facts[FRESH_START] = SystemFact(key=FRESH_START, value="yes", rule="starting_run")
-    engine = adapter(template.engine)
-    if engine.input_facts is not None:
-        from myrmidon.core.lineage import latest_dataset
-
-        dataset = latest_dataset(ctx.workspace, begins.name if begins is not None else None)
-        if dataset is not None:
-            facts |= engine.input_facts(ctx, ctx.workspace.resolve(dataset))
     return facts
 
 
@@ -529,8 +521,8 @@ def inputset_apply_gate(ctx: ToolContext, params, rules: Sequence = ()):
             )
         else:
             message = (
-                ".mdp, CPMD input and fit input files are rendered; declare the "
-                "inputset's `renders` or give the output an .mdp/.inp/.dat suffix."
+                ".mdp and CPMD input files are rendered; declare the inputset's "
+                "`renders` or give the output an .mdp/.inp suffix."
             )
         warnings.append(
             Precondition(
@@ -790,17 +782,13 @@ def _starting_structure(ctx: ToolContext, spec, stage) -> tuple[str | None, str]
     one the run it starts from left; the first stage's, the system's. A stage extending itself
     starts from what the stage before it left. A coupled stage continuing a coupled one takes its
     coordinates from the restart, so it compiles against what the first of them did: the last
-    classical structure before the chain. A parameter fit moves no atom: a stage after one starts
-    on the structure the fit reads."""
+    classical structure before the chain."""
     seen: set[str] = {stage.name}
     names = [s.name for s in spec.stages]
     begins = spec.starts_from(stage)
     if begins is not None and begins.name == stage.name:
         at = names.index(stage.name)
         begins = spec.stages[at - 1] if at else None
-    if begins is not None and begins.kind == "force_matching":
-        reads = spec.starts_from(begins) or begins  # as the fit's run reads it
-        return system_file(ctx, spec, "structure", reads.name), ""
     while stage.regime != "mm" and begins is not None and begins.regime != "mm":
         if begins.name in seen:
             begins = None
@@ -1081,7 +1069,7 @@ def _with_run_input(ctx: ToolContext, params, stage, stage_dir: Path,
     command = None
     for template in templates:
         engine = adapter(template.engine)
-        if engine.compile_run_input is None or template.auxiliary:
+        if engine.compile_run_input is None:
             continue
         kind = rendered_files()[template.renders][0]
         files = {k: resolve_in_ws(ctx, v) for k, v in system.items() if v}

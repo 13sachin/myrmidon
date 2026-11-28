@@ -156,8 +156,8 @@ A kernel that cannot enforce the sandbox is a refusal to start that names what i
 
 ## Next
 
-- **QM/MM and force matching**: [TUTORIAL.md](TUTORIAL.md) walks acetone in water from the
-  classical box through MiMiC QM/MM to a force-matching fit. It needs CPMD with MiMiC, a
+- **QM/MM**: [TUTORIAL.md](TUTORIAL.md) walks acetone in water from the classical box
+  through MiMiC QM/MM dynamics to reference forces on its frames. It needs CPMD with MiMiC, a
   MiMiC-enabled GROMACS and `mimicpy` (`myrmidon doctor` lists them).
 - **What a study directory, its ledger and its mandate hold**: [FORMATS.md](FORMATS.md).
 

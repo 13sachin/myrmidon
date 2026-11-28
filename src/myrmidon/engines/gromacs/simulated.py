@@ -16,7 +16,7 @@ What GROMACS's readers take back from a run is this writer's whole contract:
     <name>.cpt     a placeholder; its sidecar holds the step and the output names
                    (run.checkpoint_output_names reads it)
     a rerun        the -o forces trajectory over the frames given, a force array (zeros) on
-                   every frame (fm.force_comparison reads it), -e and -g
+                   every frame, -e and -g
 
 A failed run leaves the recorded log its outcome names, and nothing else; a minimisation
 that completes on a recorded log leaves that log as its own beside the files it writes.

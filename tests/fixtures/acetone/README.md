@@ -12,7 +12,7 @@ equilibrated box given as stage A's input solvates an already-solvated system in
 | `acetone.itp` | both | the molecule's own include file (GAFF) |
 | `acetone_equilibrated.gro` | stage B | stage A's **output**: acetone in 506 SPC waters, 1528 atoms, 2.50363 nm box |
 | `acetone_equilibrated.top` | stage B | its topology, water included, `SOL 506` |
-| `mimic.mdp`, `mimic_fm.mdp`, `template.inp`, `fm_template.inp`, `fm_singlepoint_template.inp`, `sele.dat`, `pp_info.dat` | stages B–D | the QM/MM and force-matching inputs |
+| `mimic.mdp`, `mimic_fm.mdp`, `template.inp`, `fm_singlepoint_template.inp`, `sele.dat`, `pp_info.dat` | stages B–D | the QM/MM and force-matching inputs |
 | `ffnonbonded.itp` | stage D | the non-bonded parameters a fit rewrites |
 | `amber03.ff/` | stage B | `forcefield.itp` (without its `ffbonded.itp` include), `ffnonbonded.itp` and `spc.itp` from the GROMACS 2021 distribution: what `acetone_equilibrated.top` includes, so mimicpy reads the topology without a GROMACS installation |
 

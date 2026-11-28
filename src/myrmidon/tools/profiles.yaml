@@ -27,10 +27,9 @@ study:
   - stage_inspect
   # measuring
   - observable_measure
-  # fitting and QM/MM
+  # QM/MM
   - qm_region
   - snapshot_select
-  - dataset_collect
   # knowledge
   - skill_lookup
   - catalog_lookup

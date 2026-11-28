@@ -179,9 +179,6 @@ def test_every_shipped_method_value_an_engine_key_reads_states_a_source():
 # published pipeline entirely. "Classical equilibration before QM/MM" is one protocol, not a
 # law, and the harness has no standing to hold it as one.
 
-SHIPPED = ("mimic_qmmm_solvated_solute", "fm_reference_singlepoint")
-
-
 def _wf(tmp_path, **over):
     body = {
         "id": "toy",

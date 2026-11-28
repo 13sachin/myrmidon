@@ -51,12 +51,8 @@ def read_gro_info(path: Path) -> tuple[int, tuple[float, float, float] | None]:
 def stage_topology(stage: Path, top: Path) -> Path:
     """Copy a topology and its same-directory includes into a stage, and return the copy.
 
-    Two callers, one reason: a topology should be edited where the study can see it
-    happen, not where it was planted.
-
-    mimicpy fm writes rerun_<top>.top next to -top but generates the non-bonded .itp
-    into the working directory, so unless the topology lives in the run directory the
-    grompp rerun cannot resolve the include.
+    A topology should be edited where the study can see it happen, not where it was
+    planted.
 
     gmx_solvate and gmx_genion edit the topology in place. Doing that to a planted file
     destroys the study's own starting point, and the input hash the ledger recorded no

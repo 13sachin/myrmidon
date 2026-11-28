@@ -141,7 +141,7 @@ class ProtocolWriteParams(ProtocolStatement):
     stages: list[StageIn] | None = Field(
         default=None, description="what physically happens, stage by stage, in "
         "order: {name, kind: energy_minimization|molecular_dynamics|"
-        "single_point_calculation|force_matching, regime: mm|qmmm|qm, starts_from: <stage "
+        "single_point_calculation, regime: mm|qmmm|qm, starts_from: <stage "
         "it continues, default the one before>, ensemble: "
         "NVE|NVT|NPT, temperature_k, pressure_bar, duration_ps or "
         "steps, restraints: [what is held: a component, group or selection, or {target, "
@@ -149,10 +149,9 @@ class ProtocolWriteParams(ProtocolStatement):
         "(unset on a stage an observable reads frames of: a default the approval shows), "
         "qm_region {components: [names or {of: protein, residues: [A:42A], atoms: sidechain}], "
         "charge, "
-        "multiplicity, padding_nm}, scan {parameter, values}, converge, fit_mode: "
-        "both|charges|bonded (what a force_matching stage moves), parameters_from: <an "
-        "earlier force_matching stage, or a system topology's path: the parameter set it runs on, "
-        "default the system's>}. Each stage's "
+        "multiplicity, padding_nm}, scan {parameter, values}, converge, parameters_from: <a "
+        "system topology's path: the parameter set it runs on, default the system's>}. Each "
+        "stage's "
         "engine file is compiled from these; stage_prepare stage=<name> writes them")
     observables: dict[str, ObservableIn] | None = Field(
         default=None, description="what the report will contain, by name, in "

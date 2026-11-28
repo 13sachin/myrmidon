@@ -70,9 +70,6 @@ class StageRunRequest(BaseModel):
                                   "(default: the machine config's)")
     account: str | None = Field(default=None, description="scheduler account to bill for this "
                                 "run, instead of the machine config's")
-    fit_mode: Literal["both", "charges", "bonded"] = Field(
-        default="both", description="a force_matching stage: what it fits, charges (DRESP), "
-        "bonded parameters, or both; a stage that states its fit_mode runs that")
     continue_run: bool = Field(
         default=False, description="go on from what this stage's last run left: a run stopped at "
         "its walltime, or one a stage that starts from itself extends")
@@ -303,10 +300,6 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     frames, frame_findings = (engine.scan_frames(ctx, stage, params.frames)
                               if engine.scan_frames else (None, []))
     return params.model_copy(update={
-        # what the stage states the fit moves, unless the call says otherwise, which is
-        # refused
-        "fit_mode": (params.fit_mode if "fit_mode" in params.model_fields_set
-                     else stage.fit_mode or params.fit_mode),
         "frames": params.frames if frames is None else frames,
         "inputs": inputs, "cores": cores, "walltime_min": minutes,
         "continue_run": continuing, "snapshot": snapshot,
@@ -373,8 +366,7 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
                              "(myrmidon doctor)")]
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
     if (stage.seed is not None and stage.seed.compiled
-            and (params.continue_run or params.extend_ps or params.snapshot or params.frames
-                 or params.fit_mode != "both")):
+            and (params.continue_run or params.extend_ps or params.snapshot or params.frames)):
         return [Precondition(id="SEED_TRANSFORMATION_UNAVAILABLE",
             suggestion="no continuation, extension, snapshot or frame overrides; a revised "
                        "seed instead",
@@ -415,14 +407,8 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
             id="STAGE_NOTHING_TO_RUN",
             message=f"every frame of stage {stage.name}'s scan has been computed, or is in a "
             "job not yet collected", needs=["frames"],
-            suggestion=f"job_status on a running one; dataset_collect stage={stage.name}; or "
-            "name frames to compute again"), *frame_findings]
-    if stage.fit_mode and params.fit_mode != stage.fit_mode:
-        return [Precondition(
-            id="STAGE_FIT_MODE",
-            message=f"stage {stage.name} fits {stage.fit_mode}, as the protocol states; this "
-            f"call asks for {params.fit_mode}", needs=["fit_mode"],
-            suggestion="leave fit_mode out")]
+            suggestion="job_status on a running one; or name frames to compute again"),
+            *frame_findings]
     if params.extend_ps and not params.continue_run:
         return [Precondition(
             id="STAGE_EXTEND_WITHOUT_CONTINUE",

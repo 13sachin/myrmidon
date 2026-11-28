@@ -45,8 +45,7 @@ POLYMERS = {"protein", "nucleic"}
 #: the one tool every property is measured with
 MEASURE_TOOL = "observable_measure"
 #: what of a run a quantity is read from, as the researcher reads it
-READS_WORDS = {"energy": "energy file", "run_log": "run log", "forces": "rerun's forces",
-               "trajectory": "trajectory"}
+READS_WORDS = {"energy": "energy file", "run_log": "run log", "trajectory": "trajectory"}
 
 Sides = dict[str, ResolvedSelection | SelectionFinding]
 

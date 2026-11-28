@@ -60,7 +60,7 @@ Next: a protein–ligand study, cluster setup and troubleshooting are in
 | | |
 | --- | --- |
 | [Getting started](docs/GETTING_STARTED.md) | install, configure, two example studies, troubleshooting |
-| [Tutorial](docs/TUTORIAL.md) | acetone in water: a classical box, QM/MM and a force-matching fit |
+| [Tutorial](docs/TUTORIAL.md) | acetone in water: a classical box, QM/MM dynamics and reference forces |
 | [Formats](docs/FORMATS.md) | the study directory, the ledger and the mandate |
 | [Changelog](CHANGELOG.md) | what each version contains |
 

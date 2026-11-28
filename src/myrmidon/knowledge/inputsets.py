@@ -3,7 +3,7 @@ stages, and the resolver every engine input is compiled through.
 
 A protocol stage's values come from its stage template and the methods (execution/stage.py),
 which compile through this module's ``Resolution``; an input set is a recipe a machine or a
-project keeps for a run of its own (a force-matching input, say), resolved the same way.
+project keeps for a run of its own, resolved the same way.
 Input sets are human-merged: the harness never edits this store itself.
 
 Three layers. A recipe is true for anyone running that engine (``engine``: a pack shipped in

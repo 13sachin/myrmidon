@@ -37,7 +37,7 @@ A study is a directory:
 | `system/<sha256>.selection.json` | the atoms a reference of a mandate resolved to, kept by the SHA-256 of its bytes and never overwritten (below) |
 | `<run input>.myrmidon.json` | beside a stage's compiled run input: how the topology the engine preprocessed for it stands to the system's manifest (below) |
 | `report.md` | the study's report, written by `study_report` from the trace, and the mandate where the study has one: the harness's sections, the model's prose after each, and any section of the model's own after them |
-| `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `synthetic` (some run of the study was simulated), `deliverables` (name -> `{property, stage, parameters_from, measured, synthetic, event, file, quantities}`, with the `observable_digest` and `frames` its measurement states, and for one measured on atoms `of` — each side's reference -> the SHA-256 of its selection file — and the `manifest` digest they were resolved in), `stages` (each protocol stage's `{stage, kind, target, reached, checks, jobs, core_h_booked, synthetic}`), `decisions` (every decision the ledger records, each a `study_decision` with its `event`; a prepared molecular form as a `modeling` one), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), `values` (every value the report states, with its event and file) and a fit's `rounds` (`[]` without one, with the fit's tables' data beside them). A study with no mandate states `question`, an empty `mandate_digest`, `decisions`, `figures`, `steps` (the event ids of its calls), `synthetic`, `values` and `rounds` |
+| `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `synthetic` (some run of the study was simulated), `deliverables` (name -> `{property, stage, parameters_from, measured, synthetic, event, file, quantities}`, with the `observable_digest` and `frames` its measurement states, and for one measured on atoms `of` — each side's reference -> the SHA-256 of its selection file — and the `manifest` digest they were resolved in), `stages` (each protocol stage's `{stage, kind, target, reached, checks, jobs, core_h_booked, synthetic}`), `decisions` (every decision the ledger records, each a `study_decision` with its `event`; a prepared molecular form as a `modeling` one), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), and `values` (every value the report states, with its event and file). A study with no mandate states `question`, an empty `mandate_digest`, `decisions`, `figures`, `steps` (the event ids of its calls), `synthetic` and `values` |
 | `inbox.jsonl` | parked questions and notices, and the answers to them (below) |
 | `NN_name/.receipt-*/` | a job's node receipt (below) |
 | `.myrmidon/` | the harness's own state, not study artifacts: the job store, run scratch, `transcripts/` of `myrmidon run` sessions started in the study, `wakes/` (every wake's transcript and its index), `recovery.json` (the continuation under the mandate, below) and `mandates/` (every mandate revision written) |
@@ -79,10 +79,9 @@ molecular_dynamics stage whose trajectory or energy file an observable reads, it
 the method's `default_frames_per_deliverable_stage` intervals, in whole steps; an interval
 longer than the multiple its engine needs is a whole multiple of it; never coarser than the
 stage's own default), and optional `qm_region` (`components`, `charge`, `multiplicity`,
-`padding_nm`, `boundaries`), `seed`, `scan`, `converge`, `fit_mode` (what a `force_matching`
-stage moves: `both`, `charges` or `bonded`) and `parameters_from` (the parameter set the
-stage runs on: an earlier `force_matching` stage, whose collected run's candidate topology
-it is, or the path of a system file of kind `topology`; unset, the system's), compiled on
+`padding_nm`, `boundaries`), `seed`, `scan`, `converge` and `parameters_from` (the
+parameter set the stage runs on: the path of a system file of kind `topology`; unset, the
+system's), compiled on
 the fly by `execution/stage.py`), and `observables` (name → `property` — compiled by
 `analysis/resolve.py` into the measuring call —, `target`, `reference`, `atoms`, `align_to`,
 `reference_state` (`stage_start`, `stage_end` of a stage, or a `structure` file), `over`
@@ -236,7 +235,7 @@ same name plus `.myrmidon.json`, which `file_check` diffs the file against:
 | `inputset`, `protocol_version` | the stage template rendered (or, outside a mandate's stages, the input set) and its version |
 | `stage` | the mandate stage the file was rendered for; null for an input set rendered outside them |
 | `method` | the methods it was compiled with, `<id>@v<N>`; null for a set rendered alone |
-| `renders` | the file kind: `mdp`, `cpmd_inp`, `fminput` |
+| `renders` | the file kind: `mdp`, `cpmd_inp` |
 | `values` | key → the value written |
 | `origin` | key → `template:<id>@v<N>`, `stage:<name>.<field>` (the stage's physical terms), `method:<id>@v<N>`, `inputset:<id>@v<N>` (an input set), `system:<rule>` (read from the system's files), or `user` |
 | `owner` | key → whose decision it is, read from its origin: `purpose` (a template's or purpose set's value), `method`, `system`, `researcher` (a mandate stage's terms, an override) |

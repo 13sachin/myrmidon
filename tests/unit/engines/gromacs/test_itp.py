@@ -52,32 +52,12 @@ def test_atoms_are_placed_in_the_molecule_and_copy_that_holds_them(top, atoms, w
     assert molecule_of(molecule_layout(top), atoms) == where
 
 
-def test_an_itps_charges_are_read_by_atom_name():
-    from myrmidon.engines.gromacs.itp import atom_charges
+def test_unread_topology_rows_are_returned_with_the_retained_values():
+    from myrmidon.engines.gromacs.itp import parse_itp_atoms
 
-    text = ("[ moleculetype ]\nACT 3\n[ atoms ]\n; nr type resnr res atom cgnr charge mass\n"
-            " 1 c 1 ACT C1 1 0.81020 12.0\n 2 o 1 ACT O1 2 -0.58640 16.0\n[ bonds ]\n 1 2 1\n")
-    assert atom_charges(text).value == [("C1", 0.8102), ("O1", -0.5864)]
-
-
-@pytest.mark.parametrize("reader,section,row", [
-    ("parse_itp_atoms", "atoms", "1 N 1 GLY N 1 invalid 14"),
-    ("parse_itp_bonded", "bonds", "1 2 1 invalid 100"),
-    ("bond_angle_rows", "angles", "1 2 3 1 invalid 100"),
-])
-def test_unread_topology_rows_are_returned_with_the_retained_values(reader, section, row):
-    from myrmidon.engines.gromacs import itp
-
-    result = getattr(itp, reader)(f"[ moleculetype ]\nPeptide 3\n[ {section} ]\n{row}\n")
-    assert [(u.section, u.count, u.first_row) for u in result.unread] == [(section, 1, row)]
-
-
-def test_charge_extraction_keeps_unread_atom_evidence():
-    from myrmidon.engines.gromacs.itp import atom_charges
-
-    result = atom_charges("[ moleculetype ]\nPeptide 3\n[ atoms ]\n"
-                          "1 N 1 GLY N 1 invalid 14\n2 C 1 GLY CA 2 0.1 12\n")
-    assert (result.value, result.unread[0].count) == ([("CA", 0.1)], 1)
+    row = "1 N 1 GLY N 1 invalid 14"
+    result = parse_itp_atoms(f"[ moleculetype ]\nPeptide 3\n[ atoms ]\n{row}\n")
+    assert [(u.section, u.count, u.first_row) for u in result.unread] == [("atoms", 1, row)]
 
 
 def test_preprocessor_directives_are_not_topology_data_rows():

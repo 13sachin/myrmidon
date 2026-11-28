@@ -1,8 +1,5 @@
-"""Reading a GROMACS topology (.itp/.top): one walk over its data rows, and what the
-force-matching fit and its report read from it — charges, and bonded parameters.
-
-The fit and the report both read ``[ atoms ]`` and the bonded sections through this module,
-so there is one idea of where a section ends.
+"""Reading a GROMACS topology (.itp/.top): one walk over its data rows, so every reader of
+``[ atoms ]`` and the bonded sections shares one idea of where a section ends.
 """
 
 from __future__ import annotations
@@ -16,8 +13,6 @@ import networkx
 from myrmidon.engines.reading import Reading
 
 _SECTION_RE = re.compile(r"^\s*\[\s*(\w+)\s*\]")
-#: atoms per row of a bonded section
-BONDED_N_ATOMS = {"bonds": 2, "angles": 3, "dihedrals": 4}
 
 
 def itp_rows(text: str) -> Iterator[tuple[str | None, str | None, list[str]]]:
@@ -133,13 +128,6 @@ def parse_itp_atoms(text: str) -> Reading[dict[str, list[dict]]]:
     return read
 
 
-def atom_charges(text: str) -> Reading[list[tuple[str, float]]]:
-    """(atom name, charge) for every readable atom, with any unread rows retained."""
-    read = parse_itp_atoms(text)
-    return Reading([(a["name"], a["charge"]) for atoms in read.value.values() for a in atoms],
-                   read.unread)
-
-
 def bond_connectivity(text: str) -> Reading[dict[str, set[tuple[int, int]]]]:
     """Explicit bond endpoints by molecule, independent of parameter representation.
 
@@ -164,60 +152,6 @@ def bond_connectivity(text: str) -> Reading[dict[str, set[tuple[int, int]]]]:
             read.skip("bonds", " ".join(fields), "missing or invalid bond endpoints or function")
             continue
         read.value.setdefault(mol, set()).add(tuple(sorted((left, right))))
-    return read
-
-
-def parse_itp_bonded(text: str) -> Reading[dict[str, dict[str, dict[tuple, list[float]]]]]:
-    """moleculetype -> section -> (atom indices..., funct, occurrence) -> parameters.
-
-    Occurrence disambiguates repeated rows for the same atoms (funct 9 dihedrals
-    carry one row per multiplicity)."""
-    read = Reading({})
-    seen: dict[tuple, int] = {}
-    for mol, section, f in itp_rows(text):
-        n = BONDED_N_ATOMS.get(section or "")
-        if n is None:
-            continue
-        if len(f) <= n:
-            read.skip(section, " ".join(f), "missing bonded atom indices or function")
-            continue
-        try:
-            atoms = tuple(int(x) for x in f[:n])
-            funct = int(f[n])
-            params = [float(x) for x in f[n + 1:]]
-        except ValueError:
-            read.skip(section, " ".join(f), "invalid bonded index, function or parameter")
-            continue
-        if not params:
-            continue  # parameters come from the force field, nothing was fitted here
-        base = (mol, section, atoms, funct)
-        k = seen.get(base, 0)
-        seen[base] = k + 1
-        read.value.setdefault(mol or "?", {}).setdefault(section, {})[atoms + (funct, k)] = params
-    return read
-
-
-def bond_angle_rows(text: str) -> Reading[list[tuple[str, tuple[str, ...], float, float]]]:
-    """(section, indices, equilibrium, force constant) for every bond and angle row.
-
-    **Assumes GROMACS function type 1 column layout** — `b0 kb` for a bond, `th0 cth` for
-    an angle. CHARMM Urey-Bradley angles (funct 5) parse correctly because their first two
-    parameters are the same two; a Morse bond (funct 3) would have its `beta` read as a
-    force constant. Nucleic acids and lipids bring other conventions, and on those the
-    implausibility findings built on this would be reading the wrong column.
-    """
-    read = Reading([])
-    for _mol, section, fields in itp_rows(text):
-        if section not in ("bonds", "angles"):
-            continue
-        n_idx = BONDED_N_ATOMS[section]
-        if len(fields) == n_idx + 1:
-            continue  # no explicit parameters: the force field supplies them
-        try:
-            read.value.append((section, tuple(fields[:n_idx]), float(fields[n_idx + 1]),
-                               float(fields[n_idx + 2])))
-        except (IndexError, ValueError):
-            read.skip(section, " ".join(fields), "missing or invalid equilibrium or force constant")
     return read
 
 

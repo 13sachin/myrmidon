@@ -1,7 +1,7 @@
-# Tutorial: QM/MM and force matching
+# Tutorial: QM/MM dynamics and reference forces
 
 One system, acetone in water, from the MiMiC project's tutorial inputs: a classical box, a
-coupled QM/MM trajectory, reference forces, and a force-matching fit. Everything happens
+coupled QM/MM trajectory, and QM/MM reference forces on its frames. Everything happens
 in the chat: you ask, the agent shows you a mandate with its cost, you approve, and it
 reports back.
 
@@ -12,7 +12,6 @@ reports back.
 | 1. Classical box | GROMACS |
 | 2. QM/MM dynamics | GROMACS, MiMiC-enabled CPMD, `mimicpy` |
 | 3. Reference forces | GROMACS, MiMiC-enabled CPMD, `mimicpy` |
-| 4. Force-matching fit | GROMACS, `mimicpy` |
 
 Installation and model setup: [GETTING_STARTED.md](GETTING_STARTED.md).
 
@@ -62,21 +61,12 @@ to the tutorial's own solvated box, not the one you built, and CPMD stops on it.
 ## 3. Reference forces
 
 > Take 20 frames from the production trajectory and compute single-point QM/MM reference
-> forces for force matching. Budget: 60 core-h.
+> forces. Budget: 60 core-h.
 
 **You approve** 20 single points. The agent runs the first frame alone and checks that it
 converged before it runs the rest.
-**You get** a force-matching dataset of the 20 frames.
-
-## 4. The force-matching fit
-
-> Fit the force field to that dataset, charges first and then bonded terms, and compare
-> it with the original topology on the same held-out frames. Budget: 64 core-h.
-
-**You approve** the fit and the comparison runs.
-**You get** the fitted charges and bonded terms beside the original ones, the force error
-and geometry of both topologies on the held-out frames, and a warning for anything
-unphysical (a collapsed angle, a drifted net charge).
+**You get** the reference forces of each of the 20 frames, recorded with the run that
+computed them.
 
 ## Read it back
 

@@ -150,11 +150,6 @@ class Template(BaseModel):
     #: ramp ends at the stage's last step
     ramp_hold_au: float | None = None
     ramp_hold_basis: ValueBasis | None = None
-    #: a file another engine's command reads, rendered with the stage and never run or
-    #: compiled on its own: a fit's classical rerun input, which the fit runs itself
-    auxiliary: bool = False
-    #: the stage fields the engine's command line reads, beside the file it renders
-    command_follows: list[str] = Field(default_factory=list)
     #: the steps a stage's interval between frames, where a default sets it above them, is
     #: a whole multiple of, so the engine keeps the interval as compiled
     sampling_multiple: int | None = Field(default=None, gt=0)
@@ -344,7 +339,7 @@ def running_adapter(stage):
         return adapter_running([a.name for a in adapters() for f in stage.seed.files
                                 if f.role in a.run_input_kinds])
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
-    return adapter_running([t.engine for t in templates if not t.auxiliary])
+    return adapter_running([t.engine for t in templates])
 
 
 class Methods(BaseModel):

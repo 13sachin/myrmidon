@@ -1,6 +1,4 @@
-"""The QM/MM tools: select the QM region, and collect the reference dataset a force-matching
-fit trains against from a stage's runs; both steps in ``execution/qm_region.py``.
-"""
+"""The QM/MM tool: select the QM region, its step in ``execution/qm_region.py``."""
 
 from __future__ import annotations
 
@@ -9,11 +7,7 @@ from pydantic import model_validator
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.qm import PartitionRequest
-from myrmidon.execution.qm_region import (
-    DatasetCollectRequest,
-    collect_dataset,
-    partition_region,
-)
+from myrmidon.execution.qm_region import partition_region
 
 
 class QMRegionParams(PartitionRequest):
@@ -39,18 +33,3 @@ class QMRegionParams(PartitionRequest):
 def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     return partition_region(ctx, params)
 
-
-class DatasetCollectParams(DatasetCollectRequest):
-    pass
-
-
-@tool(
-    collect_dataset,
-    report_params=('stage', 'fmdata', 'trajectory'),
-    description="Collect the reference dataset a force_matching stage reads from a stage's "
-    "runs: merged when several, aligned with their trajectories, frames counted, force "
-    "outliers and near-duplicates summarised, both files hashed.",
-    tags={"qmmm", "fm"},
-)
-def dataset_collect(ctx: ToolContext, params: DatasetCollectParams) -> Observation:
-    return collect_dataset(ctx, params)

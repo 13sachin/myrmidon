@@ -72,7 +72,7 @@ def test_the_ends_of_two_stages_are_two_reference_states_in_a_digest():
 def test_a_measurement_recorded_with_another_digest_of_one_definition_compares():
     from myrmidon.core.observable import Measurement, incomparable
 
-    observable = Observable(property="force_rmse", over="a")
+    observable = Observable(property="radius_of_gyration", over="a")
     recorded = Measurement(observable=observable, observable_digest="recorded otherwise")
     assert incomparable(recorded, Measurement.of(observable)) == ""
 
@@ -82,12 +82,12 @@ def test_observables_of_two_questions_differ_in_digest():
         property="rmsf", target="ligand").digest()
 
 
-# (the second measurement's Observable, whether it compares with a force error over stage a):
+# (the second measurement's Observable, whether it compares with a radius of gyration over stage a):
 # one question over another stage compares; another property or other atoms does not
 COMPARED = [
-    ({"property": "force_rmse", "over": "b"}, True),
+    ({"property": "radius_of_gyration", "over": "b"}, True),
     ({"property": "rmsd", "over": "a"}, False),
-    ({"property": "force_rmse", "over": "a", "target": "ligand"}, False),
+    ({"property": "radius_of_gyration", "over": "a", "target": "ligand"}, False),
 ]
 
 
@@ -95,7 +95,7 @@ COMPARED = [
 def test_two_measurements_compare_when_they_are_of_one_question(other, compares):
     from myrmidon.core.observable import Measurement, incomparable
 
-    first = Measurement.of(Observable(property="force_rmse", over="a"))
+    first = Measurement.of(Observable(property="radius_of_gyration", over="a"))
     assert (incomparable(first, Measurement.of(Observable(**other))) == "") is compares
 
 

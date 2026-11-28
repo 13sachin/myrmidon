@@ -611,8 +611,6 @@ class StudyReportRequest(BaseModel):
         "under another name is a section of its own after them")
     output: str = Field(default="report.md",
                         description="a file name in the study's directory")
-    max_rows: int = Field(default=40, ge=1, description="table rows per section of a fit's "
-                          "tables")
 
 
 def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
@@ -631,7 +629,7 @@ def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
 def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observation:
     """The study's report written from its trace, with its data as report.json beside it:
     every value the harness's, read from the ledger, the caller's prose per section after
-    it; a fit's tables where the study holds a fit's collection."""
+    it."""
     precheck(ctx, study_report_gate(ctx, params)[0])
     import json
 
@@ -643,52 +641,20 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observat
     sections, values, record = (mandate_report(ctx, mandate, sidecar.name)
                                 if mandate is not None else ledger_report(ctx, sidecar.name))
     text = render_sections(sections, params.narrative)
-    fit = _fit_tables(ctx, params)
-    path.write_text(text + fit["text"])
+    path.write_text(text)
     sidecar.write_text(json.dumps(
-        {"rounds": [], **fit["data"], **record, "values": [v.model_dump() for v in values]},
+        {**record, "values": [v.model_dump() for v in values]},
         indent=1, sort_keys=True, default=str) + "\n")
     own = list(narrative_sections(params.narrative)[1])
     report, data = ctx.workspace.relpath(path), ctx.workspace.relpath(sidecar)
     return Observation(
         ok=True,
         summary=f"report written to {report}, its data to {data}: {len(values)} parsed "
-        "value(s)" + (f"; your section(s) {', '.join(own)} follow the report's" if own else "")
-        + fit["said"],
+        "value(s)" + (f"; your section(s) {', '.join(own)} follow the report's" if own else ""),
         path=report, data_path=data,
         artifacts=[ArtifactRef.from_path(path, "report", ctx.workspace.root),
                    ArtifactRef.from_path(sidecar, "report", ctx.workspace.root)],
         values=values,
-        rounds=fit["rounds"],
         quiet={"values"},  # every value is in the report written
     )
 
-
-def _fit_tables(ctx: ToolContext, params: StudyReportRequest) -> dict:
-    """A study with a fit's collection reports it too: per round the dataset, settings, outcome,
-    charge and bonded-term changes, candidate topology and validation, every number re-parsed
-    from the files the ledger names, its data for report.json beside them."""
-    from myrmidon.orchestration.fit_report import (
-        build_fit_report,
-        find_rounds,
-        fmt_num,
-        render_fit_report,
-    )
-
-    ws = ctx.workspace
-    if not find_rounds(LedgerView.read(ws)):
-        return {"text": "", "said": "", "data": {}, "rounds": []}
-    data = build_fit_report(ws, compute=ctx.config.compute, backend=ctx.backend)
-    digest, bits = [], []
-    for r in data["rounds"]:
-        terms = sum(len(p.get("unphysical", [])) for p in r["parameters"])
-        digest.append({"stage": r["stage"], "clean": r["clean"],
-                       "n_snapshots": r["fit"].get("n_snapshots"),
-                       "validation_sdf": r["fit"].get("validation_sdf"),
-                       "n_unphysical": terms})
-        said = (f"{r['stage']}: {r['fit'].get('n_snapshots')} snapshots, SDF "
-                f"{fmt_num(r['fit'].get('validation_sdf'))}")
-        bits.append(said + (f", {terms} UNPHYSICAL terms" if terms else ""))
-    return {"text": "\n\n" + render_fit_report(data, max_rows=params.max_rows),
-            "said": f"; {len(digest)} fit round(s) ({'; '.join(bits)})", "rounds": digest,
-            "data": data}

@@ -5,8 +5,8 @@ description: >-
   equilibrated system with GROMACS, run or extend classical production MD, and report what
   the engine measured. Use to set up, prepare, solvate, minimise, equilibrate, run or extend
   MD of a protein, a protein–ligand complex, a nucleic acid, a bilayer or a small molecule.
-  Not for a QM region (qmmm-simulation), forces or a fit (force-matching), analysis of runs
-  already held (trajectory-analysis), an input audit or a failed run (troubleshooting).
+  Not for a QM region (qmmm-simulation), analysis of runs already held
+  (trajectory-analysis), an input audit or a failed run (troubleshooting).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:

@@ -12,7 +12,7 @@ from tests.unit.findings_catalog import blocking
 from myrmidon.core.invariants import evaluate_invariants
 from myrmidon.core.simulation import SimulationSpec, spec_of_mandate
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.gromacs.mdp import parse_mdp, parse_mdp_file, render_mdp, validate_mdp
+from myrmidon.engines.gromacs.mdp import parse_mdp, render_mdp, validate_mdp
 from myrmidon.engines.gromacs.system import coupling_groups, restraint_defines
 from myrmidon.engines.mimic.cpmd_deck import blocks
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd_from_values
@@ -213,25 +213,6 @@ def test_a_cpmd_parameter_key_must_name_its_section(tmp_path, ws_ctx):
     obs = REGISTRY.call("inputset_apply", ctx, {"inputset": "qm", "output": "a.inp"})
     assert not obs.ok
     assert not (ws_ctx.workspace.root / "a.inp").exists()
-
-
-def test_changing_a_fit_setting_is_recorded_as_yours(ws_ctx, tmp_path):
-    project = tmp_path / "inputsets"
-    _write(project, "fm_bonded_only", parameters={
-        "stride": {"value": [0, 1000, 5], "source": 0},
-        "regularization_relative_fraction": {"value": 0.10,
-                                             "rationale": "a starting point", "source": 0},
-    })
-    ws_ctx.inputsets = InputSetStore(path=project, site_path=tmp_path / "none",
-                                     builtin_path=tmp_path / "absent")
-    obs = REGISTRY.call("inputset_apply", ws_ctx, {
-        "inputset": "fm_bonded_only", "output": "01_input/p02.dat",
-        "overrides": {"regularization_relative_fraction": 0.02},
-    })
-    assert obs.ok, obs.summary
-    text = (ws_ctx.workspace.root / "01_input" / "p02.dat").read_text()
-    assert "regularization_relative_fraction: 0.02  # user" in text
-    assert "INPUTSET_VALUE_OVERRIDDEN" in {w.id for w in obs.findings}
 
 
 TUTORIAL = Path(__file__).parents[2] / "fixtures" / "mimic_tutorial"
@@ -519,48 +500,6 @@ def test_rendering_a_cpmd_stage_writes_its_input_and_sidecar(ws_ctx):
     assert obs.origin["&CPMD/TIMESTEP"].startswith("method:")
 
 
-FM_FIXTURES = Path(__file__).parents[2] / "fixtures" / "acetone"
-
-
-def test_the_force_matching_stage_reproduces_the_harness_fixtures():
-    """A QM/MM single point is the harness's acetone reference pair: the two files that pair
-    was run with, up to the method's cutoffs, which the classical rerun the fit subtracts
-    takes as well."""
-    _, cpmd = compiled("reference", "cpmd", protocol="fm_reference_singlepoint")
-    rendered = _method_sections(render_cpmd_from_values(cpmd.values))
-    expected = _method_sections((FM_FIXTURES / "fm_singlepoint_template.inp").read_text())
-    rendered["SYSTEM"] -= {CHARGE}  # the fixture leaves it to prepqm
-    assert rendered == expected
-
-    _, mdp = compiled("reference", "gromacs", protocol="fm_reference_singlepoint")
-    got = parse_mdp(render_mdp(mdp.values, mdp.origin))
-    ref = parse_mdp_file(FM_FIXTURES / "mimic_fm.mdp")
-    departures = {k: (ref.get(k), got.get(k)) for k in set(got) | set(ref)
-                  if not _same_value(got.get(k), ref.get(k))}
-    assert departures == {
-        "rcoulomb": ("1.2", "1"), "rvdw": ("1.2", "1"),  # the Amber method's
-        "nstvout": ("0", "1"),  # both engines write at the stage's one stride, velocities too
-        "fourierspacing": ("0.16", None), "pme_order": ("4", None), "nstlist": ("10", None),
-        "nstlog": ("100", None),  # the engine's defaults
-        "constraint_algorithm": (None, "lincs"),  # inert under constraints = none
-    }
-
-
-def test_the_force_matching_pace_invariant_catches_a_mismatch(ws_ctx):
-    """The rule the fixture states in a comment, enforced across the stage's two files: it
-    relates values two templates render, so it is the protocol's and the compiler checks it
-    as the stage is prepared, every file of it at once."""
-    files = _qm_study(ws_ctx, "fm_reference_singlepoint")
-    refused = REGISTRY.call("stage_prepare", ws_ctx, {
-        "stage": "reference", **files, "overrides": {"nstxout": 10, "nstfout": 10}})
-    assert not refused.ok and refused.error.code == "FM_PACE_MATCHES_NSTXOUT"
-
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "reference", **files})
-    assert obs.ok, obs.summary
-    assert "FM_PACE_MATCHES_NSTXOUT" in {
-        i["id"] for i in obs.invariants if i["status"] == "satisfied"}
-
-
 def test_a_classical_single_point_refuses_the_mimic_integrator(ws_ctx):
     """A known trap as a check rather than a paragraph."""
     files = _qm_study(ws_ctx, "mimic_qmmm_solvated_solute",
@@ -575,18 +514,6 @@ def test_a_classical_single_point_refuses_the_mimic_integrator(ws_ctx):
         "stage": "rerun", **files, "output": "01_input/rerun.mdp"})
     assert obs.ok, obs.summary
     assert parse_mdp((ws_ctx.workspace.root / "01_input/rerun.mdp").read_text())["nstfout"] == "1"
-
-
-def test_the_surfaced_traps_land_in_the_ledger(ws_ctx):
-    files = _qm_study(ws_ctx, "fm_reference_singlepoint")
-    obs = REGISTRY.call("inputset_apply", ws_ctx, {
-        "stage": "reference", **files, "output": "01_input/sp.inp"})
-    assert obs.ok, obs.summary
-    # the single point's own trap and the one every coupled stage inherits
-    assert set(obs.pitfalls) == {"QM_ELEMENT_NOT_COVERED", "FM_RERUN_MDP_IS_MIMIC"}
-    event = list(ws_ctx.workspace.ledger.events())[-1]
-    assert event.tool == "inputset_apply"
-    assert set(obs.pitfalls) <= set(event.knowledge_refs)
 
 
 # (an override as a model gives it, the value the file, its sidecar and the ledger hold): a

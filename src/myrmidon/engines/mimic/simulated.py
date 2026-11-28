@@ -1,6 +1,6 @@
-"""MiMiC runs written for a simulated job (execution/simulated.py): a coupled CPMD/GROMACS run,
-a scan of coupled single points over frames, and a force-matching fit, each leaving the files
-its collectors read, marked synthetic. Nothing is computed: the numbers are invented.
+"""MiMiC runs written for a simulated job (execution/simulated.py): a coupled CPMD/GROMACS run
+and a scan of coupled single points over frames, each leaving the files its collectors read,
+marked synthetic. Nothing is computed: the numbers are invented.
 
 What MiMiC's readers take back from a run is this writer's whole contract:
 
@@ -15,12 +15,8 @@ What MiMiC's readers take back from a run is this writer's whole contract:
       the partner's files   as engines/gromacs/simulated.py writes an mdrun's
     scan (its points' directories)
       prepared.json, and per point cpmd.out, FMTRAJECTORY.json, <deffnm>.trr
-    fit (mimicpy fm)
-      fm.log, optimization_results.txt, validation_force_residuals.csv, and the fitted .itp
-      of the molecule holding the QM atoms, named after the file it was read from
 
-A failed run leaves the recorded log its outcome names as its own: CPMD's log, or what the
-fit wrote on stderr beside the log it had begun.
+A failed run leaves the recorded log its outcome names as its own: CPMD's log.
 """
 
 from __future__ import annotations
@@ -36,12 +32,10 @@ from myrmidon.engines.synthetic import mark as _mark
 
 def simulate(spec, outcome) -> int | None:
     """The files of the MiMiC job ``spec`` launches, as ``outcome`` leaves them; its exit
-    code. None for a job that is not a coupled run, a scan or a fit."""
+    code. None for a job that is not a coupled run or a scan."""
     argv = [str(a) for a in spec.argv]
     if not argv:
         return None
-    if "mimicpy" in Path(argv[0]).name and "fm" in argv[1:2]:
-        return _fit(Path(spec.cwd), argv, spec, outcome)
     if "cpmd" not in Path(argv[0]).name:
         return None
     cwd = Path(spec.cwd)
@@ -276,82 +270,3 @@ def _run_input_on(tpr: Path, structure: Path) -> None:
         "integrator": "md", "natoms": str(len(mda.Universe(str(structure)).atoms)),
         "structure": str(structure)})
 
-
-#: what the fit leaves beside its fitted molecule
-FIT_LOG = """Running Force matching in MiMiCPy (simulated)
-Number of snapshots used for fitting: 10
-QM total charge: 0.0
-Running DRESP optimization
-DRESP optimization completed.
-Split 10 configurations into 8 training and 2 validation
-Validation SDB: 0.412345
-Validation cost: 0.098765
-Output from optimization:
-        status: 2
-        message: `ftol` termination condition is satisfied.
-        success: True
-Force field parameter optimization completed.
-Successfully wrote .itp files for molecules containing QM atoms: {fitted}
-MiMiCPy Force matching workflow completed (simulated).
-"""
-
-
-def _fit(cwd: Path, argv: list[str], spec, outcome) -> int:
-    from myrmidon.execution.simulated import Failed
-
-    if isinstance(outcome, Failed):  # MiMiCPy starts its log, and says on stderr why it stopped
-        (cwd / "fm.log").write_text("Running Force matching in MiMiCPy (simulated)\n")
-        shutil.copy(outcome.log, cwd / spec.stderr)
-        _mark(cwd / "fm.log", outcome="failed")
-        return 1
-    source, molecule = _molecule(Path(argv[argv.index("-top") + 1]) if "-top" in argv else None)
-    fitted = ("resp_" if "-dresp" in argv else "opt_") + (source or "fitted.itp")
-    (cwd / fitted).write_text("; written by a simulated fit: charges as given\n" + (molecule or (
-        "[ moleculetype ]\n ACT 3\n\n[ atoms ]\n 1 c  1 ACT C1 1  0.75000 12.0\n"
-        " 2 o  1 ACT O1 2 -0.60000 16.0\n 3 hc 1 ACT H1 3  0.12500  1.0\n")))
-    first, second = _residual_atoms(molecule)
-    (cwd / "validation_force_residuals.csv").write_text(
-        "frame_index,gmx_id,name,type,resname,resid,element,is_bound,"
-        "res_x,res_y,res_z,ref_x,ref_y,ref_z\n"
-        f"3,{first},0,3.000000,4.000000,0.000000,2.000000,2.000000,2.000000\n"
-        f"3,{second},0,0.000000,0.000000,1.000000,2.000000,2.000000,2.000000\n")
-    (cwd / "optimization_results.txt").write_text(
-        "1.0 0.5\n0.9 0.4\n\n# VALIDATION RESULTS\n# Validation SDB: 0.412345\n"
-        "# Validation cost: 0.098765\n# Validation configurations: 2\n")
-    (cwd / "fm.log").write_text(FIT_LOG.format(fitted=fitted))
-    for name in (fitted, "validation_force_residuals.csv", "optimization_results.txt",
-                 "fm.log"):
-        _mark(cwd / name)
-    return 0
-
-
-#: the residual rows' atoms of a fit whose topology names no molecule file
-_DEFAULT_ATOMS = ("1,C1,c,ACT,1,C", "2,O1,o,ACT,1,O")
-
-
-def _residual_atoms(molecule: str | None) -> tuple[str, str]:
-    """The first two atoms of the fitted molecule as residual rows name them: (number, name,
-    type, residue name, residue number, element), the element left unstated since the
-    topology does not state it."""
-    from myrmidon.engines.gromacs.itp import itp_rows
-
-    rows = [f for _, section, f in itp_rows(molecule or "")
-            if section == "atoms" and len(f) >= 5 and f[0].isdigit()]
-    if len(rows) < 2:
-        return _DEFAULT_ATOMS
-    first, second = (f"{f[0]},{f[4]},{f[1]},{f[3]},{f[2]}," for f in rows[:2])
-    return first, second
-
-
-def _molecule(top: Path | None) -> tuple[str | None, str | None]:
-    """(the name, the text) of the first file the topology includes that defines a molecule:
-    the file a fit of its QM atoms writes again."""
-    if top is None or not top.is_file():
-        return None, None
-    for line in top.read_text(errors="replace").splitlines():
-        m = re.match(r'\s*#include\s+"([^"/]+\.itp)"', line)
-        if m and (top.parent / m.group(1)).is_file():
-            text = (top.parent / m.group(1)).read_text(errors="replace")
-            if "moleculetype" in text:
-                return m.group(1), text
-    return None, None

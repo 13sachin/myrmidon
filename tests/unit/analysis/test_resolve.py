@@ -252,8 +252,6 @@ TWO = {"target": "ligand", "reference": "receptor"}
 # (a single number's deliverable, whether it is a problem): with statistics or a window, or
 # with neither
 @pytest.mark.parametrize("observable,refused", [
-    ({"property": "force_rmse", "statistics": ["mean"]}, True),
-    ({"property": "force_rmse"}, False),
     ({"property": "contacts", **TWO, "window": {"last_ps": 0.5}}, True),
     ({"property": "contacts", **TWO}, False)])
 def test_statistics_or_a_window_asked_of_a_single_number_are_a_problem(observable, refused):

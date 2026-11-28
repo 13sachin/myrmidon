@@ -16,6 +16,7 @@ import pytest
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.config import MyrmidonConfig
+from myrmidon.core.lineage import stage_runs
 from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.engines.discovery import discover
 from myrmidon.server.mcp_server import build_backend
@@ -186,7 +187,7 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
     """Reference forces over a classical run's frames, with no QM region selected by hand:
     the mandate's charge is the topology's, stage_prepare partitions the region from the
     stage's components, the first frame runs as a probe and the rest as one job, each frame
-    partitioned by prepqm inside it, and the dataset is collected from every frame."""
+    partitioned by prepqm inside it, and every frame's reference forces are recorded."""
     call(ctx, "study_create", name="acetone-reference", description="real MiMiC scan")
     ws = ctx.workspace
     inputs = ws.stage("inputs")
@@ -219,9 +220,9 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
         job = call(ctx, "stage_run", stage="reference", cores=CPMD_RANKS + 1, frames=frames)
         done = wait_job(ctx, job.job_id)
         assert done.state == "COMPLETED", f"{done.summary}\n{done.log_tail or ''}"
-    collected = call(ctx, "dataset_collect", stage="reference")
-    event = [e for e in ws.ledger.events() if e.tool == "dataset_collect"][-1]
-    assert len([i for i in event.inputs if i.role.startswith("fmdata")]) == 3, collected.summary
+    forces = [a for outputs, _ in stage_runs(ws, "reference")
+              for a in outputs if a.role == "fm_reference"]
+    assert len(forces) == 3
     partitions = [e for e in ws.ledger.events() if e.tool == "qm_region"]
     assert len(partitions) == 1 and partitions[0].params["components"] == ["solute"]
     # the region by its atoms' ids, which the real prepqm read in every frame's job

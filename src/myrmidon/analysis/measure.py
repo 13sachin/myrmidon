@@ -14,8 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from myrmidon.analysis.observables import (
     OBSERVABLES,
     build_quantities,
-    measured_property,
     offered,
+    property_named,
     reads_of,
     schema_words,
 )
@@ -27,7 +27,7 @@ from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
 from myrmidon.core.evidence import CoverageSpan
-from myrmidon.core.lineage import latest_dataset, lineage
+from myrmidon.core.lineage import lineage
 from myrmidon.core.observable import (
     Align,
     AtomFilter,
@@ -43,7 +43,7 @@ from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding
-from myrmidon.engines.inputs import resolve_in_ws, system_file
+from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import ObservableReader, observable_reader
 
 
@@ -100,17 +100,8 @@ class MeasurementSpec(BaseModel):
         "difference over the pairs are reported beside this trajectory's")
     energy_file: str | None = Field(default=None, description="a quantity a run's energy "
                                     "file states: that file; a stage's is what its run wrote")
-    topology: str | None = Field(default=None, description="force_rmse: the topology whose "
-                                 "forces are compared; a stage's is what it ran on")
-    forces: str | None = Field(default=None, description="force_rmse: the rerun trajectory "
-                               "carrying those forces; a stage's is what its run wrote")
-    fmdata: str | None = Field(default=None, description="force_rmse: the reference dataset; "
-                               "default: the latest collected")
-    qm_selection: str | None = Field(default=None, description="force_rmse: the QM selection "
-                                     "file; default: the system's")
-    frames: list[int] = Field(default_factory=list, description="force_rmse: the dataset "
-                              "configuration each rerun frame is; empty: frame k is k")
-    label: str = Field(default="", description="force_rmse: the topology's name in tables")
+    topology: str | None = Field(default=None, description="with no protocol: the topology "
+                                 "whose manifest a target is read in")
     log_file: str | None = Field(default=None, description="a quantity a coupled run's QM "
                                  "log states: that log; a stage's is what its run wrote")
 
@@ -159,7 +150,7 @@ def resolve_measurement(ctx: ToolContext, params: MeasurementSpec) -> Measuremen
     """The call as what it measures is measured, so the ledger records that: the property
     it means, the atoms its subsystems resolved to, and for a stage the files that
     stage's run wrote."""
-    named = measured_property(params.model_dump())
+    named = property_named(params.property)
     out = params.model_copy(update={"property": named}) if named != params.property else params
     if out.deliverable or out.property in offered():
         out = _resolved(ctx, out)
@@ -322,8 +313,8 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, li
 def _on_run(ctx: ToolContext, params: MeasurementSpec, reads: str, over: str, what: str
             ) -> MeasurementSpec:
     """The call with what its property reads of the stage's latest collected run, over every
-    segment of it: the trajectory and the .tpr it ran on, its energy file, its QM log, its
-    forces. A trajectory it names stands, said when no run of that stage wrote it."""
+    segment of it: the trajectory and the .tpr it ran on, its energy file, its QM log. A
+    trajectory it names stands, said when no run of that stage wrote it."""
     if not over:
         return params
     if reads == "trajectory" and params.trajectory:
@@ -418,22 +409,6 @@ def _on_run(ctx: ToolContext, params: MeasurementSpec, reads: str, over: str, wh
                     f"{what} is read from the log of the last of stage {over}'s "
                     f"{len(run.files('qm_log'))} segments: each segment's log counts its "
                     "steps afresh, so it is not stated over them joined")))
-    elif reads == "forces":
-        try:
-            forces = run.artifact("forces")
-        except StageRunError as exc:
-            return _refused(params, "MEASURE_RUN_FILE_MISSING",
-                            f"{what} is measured over stage {over}: {exc}")
-        out._read = [forces]
-        spec = read_protocol(ctx.workspace)
-        ran_on = run.file("topology")
-        update["forces"] = forces.path
-        update["topology"] = (params.topology or (ran_on.path if ran_on else None)
-                              or system_file(ctx, spec, "topology", over))
-        update["structure"] = params.structure or system_file(ctx, spec, "structure", over)
-        update["fmdata"] = params.fmdata or latest_dataset(ctx.workspace)
-        update["qm_selection"] = (params.qm_selection
-                                  or system_file(ctx, spec, "qm_selection", over))
     if out._refusal:
         return out
     held = out.model_copy(update=update)
@@ -561,16 +536,13 @@ def _prepared_on(ctx: ToolContext, stage: str) -> str | None:
 
 
 #: the file a call names for what of a run it reads, where no stage names it
-_NAMED_FILE = {"energy": "energy_file", "run_log": "log_file", "forces": "forces"}
+_NAMED_FILE = {"energy": "energy_file", "run_log": "log_file"}
 #: what a property read from each part of a run needs named, where no stage names it
 _NEEDS = {
     "trajectory": (("structure", "trajectory"), "name the deliverable, or the structure and "
                    "the trajectory, or the stage whose run wrote them"),
     "energy": (("energy_file",), "name the energy file, or the stage whose run wrote it"),
     "run_log": (("log_file",), "name the run's log, or the stage whose run wrote it"),
-    "forces": (("topology", "structure", "forces", "fmdata", "qm_selection"),
-               "a force comparison needs the topology, structure, forces, reference dataset "
-               "and QM selection: name them, or the stage whose rerun wrote the forces"),
 }
 #: an extractor or a reader that could read nothing, by the part of a run it reads: the
 #: code, and the one move that changes the outcome where there is one
@@ -579,15 +551,13 @@ _FAILED = {
     "energy": ("MEASURE_ENERGY_FAILED", "measure over a stage whose engine states the "
                "quantity in its energy file"),
     "run_log": ("MEASURE_RUN_LOG_FAILED", ""),
-    "forces": ("MEASURE_FORCES_FAILED", ""),
 }
 
 
 @recorded("observable_measure", contract=Contract(consumes={
     "structure": ("structure", "tpr"), "trajectory": "trajectory",
     "reference_structure": "structure", "reference": "trajectory", "energy_file": "energy",
-    "topology": "topology", "forces": "trajectory", "fmdata": "reference_dataset",
-    "qm_selection": "qm_selection", "log_file": "qm_log"}))
+    "topology": "topology", "log_file": "qm_log"}))
 def execute_measurement(ctx: ToolContext, params: MeasurementSpec) -> Observation:
     """The measurement a resolved call states: its quantities on the files it was bound
     to, every file read an input; the refusal its resolution set, when it set one."""

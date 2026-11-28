@@ -199,9 +199,10 @@ def test_a_continued_stages_drift_is_read_from_its_last_segments_log_and_said_so
 def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
     """A coupled single point whose scan names frames: the probe computes the first frame
     alone, one job then computes every frame no run has, each partitioned by prepqm inside the
-    job, and the dataset is collected from all of them."""
+    job, and every frame's reference forces are recorded."""
     from tests.conftest import REGION, coupled_study, wait_for
 
+    from myrmidon.core.lineage import stage_runs
     from myrmidon.engines.mimic.batch import frames_done
 
     reference = {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
@@ -221,26 +222,12 @@ def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
         assert done.ok, f"{done.summary}\n{done.log_tail or ''}"
     assert frames_done(ws_ctx, read_protocol(ws_ctx.workspace).stage("reference")) == (
         {0, 1, 2}, [])
-    _dataset_answers(ws_ctx.process)
     for frames, code in (([], "STAGE_NOTHING_TO_RUN"), ([7], "STAGE_FRAMES_NOT_SCANNED")):
         again = REGISTRY.call("stage_run", ws_ctx, {"stage": "reference", "frames": frames})
         assert again.error.code == code
-    collected = REGISTRY.call("dataset_collect", ws_ctx, {"stage": "reference"})
-    assert collected.ok, collected.summary
-    event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "dataset_collect"][-1]
-    assert len([i for i in event.inputs if i.role.startswith("fmdata")]) == 3
-
-
-def _dataset_answers(engine):
-    """mimicpy answering a dataset's collection as it did for three frames of acetone
-    (tests/fixtures/fm/README.md): the conversion written, its frames counted, the trajectory
-    aligned with them."""
-    engine.answer("mimicpy", "json2h5", writes={"-o": "converted dataset\n"})
-    engine.answer("gromacs", "trjcat", writes={"-o": "joined trajectory\n"})
-    engine.answer("mimicpy", "h5info",
-                  stdout=(FIXTURES / "fm" / "h5info_three_frames.txt").read_text())
-    engine.answer("mimicpy", "fmcheck",
-                  stdout=(FIXTURES / "fm" / "fmcheck_aligned.txt").read_text())
+    forces = [a for outputs, _ in stage_runs(ws_ctx.workspace, "reference")
+              for a in outputs if a.role == "fm_reference"]
+    assert len(forces) == 3
 
 
 def _harness_lines_unedited(ctx, run_input: Path) -> bool:

@@ -1,5 +1,5 @@
 """One read of a study's ledger, shared by every view built from it (the report, the summary,
-the position, the fit report): the events in order and what is derived from them once —
+the position): the events in order and what is derived from them once —
 each by id, the calls, the gate refusals, the engine versions, the call that collected each
 submission; and what a measuring event states, and the latest that measured a deliverable.
 It holds no judgment of its own and never writes."""

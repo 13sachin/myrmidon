@@ -101,8 +101,8 @@ class StudyReportParams(StudyReportRequest):
     write_study_report,
     description="Write the study's report from its trace, with its data as report.json: "
                 "question, results (each deliverable, or with no mandate each measurement), "
-                "stages and their checks, system and methods, decisions, deviations, record, "
-                "a fit's tables. The harness writes every value; you add prose per section.",
+                "stages and their checks, system and methods, decisions, deviations, record. "
+                "The harness writes every value; you add prose per section.",
     tags={"report"},
 )
 def study_report(ctx: ToolContext, params: StudyReportParams) -> Observation:

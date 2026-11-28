@@ -741,48 +741,6 @@ def _restrained(ws_ctx, nvt_system, restraints, switches):
     return _prepared(ws_ctx, nvt_system, switches, stage="nvt")
 
 
-#: a fit over a reference stage's dataset, for the anion the researcher locked
-FIT = [{"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
-        "qm_region": REGION},
-       {"name": "fit", "kind": "force_matching", "qm_region": {**REGION, "charge": -1}}]
-
-
-@pytest.fixture
-def fitting(ws_ctx):
-    coupled_study(ws_ctx, FIT,
-                  decisions_yours=[{"said": "the anion", "locks": {"fit.qm_region.charge": -1}}])
-    return ws_ctx
-
-
-@pytest.fixture
-def collected(fitting, engine):
-    """A dataset of three frames registered for the fit, as h5info counts it."""
-    from pydantic import BaseModel
-
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.observation import Observation
-    from myrmidon.core.tool import ToolRegistry, recorded, tool
-
-    ws = fitting.workspace
-    stage = ws.stage("fm")
-    (stage / "reference.h5").write_text("dataset\n")
-    registry = ToolRegistry()
-
-    class _Nothing(BaseModel):
-        pass
-
-    @tool(description="d", registry=registry)
-    @recorded("collected_here")
-    def collected_here(ctx, params: _Nothing) -> Observation:
-        return Observation(ok=True, summary="a dataset", artifacts=[
-            ArtifactRef.from_path(stage / "reference.h5", "fm_dataset", root=ws.root)])
-
-    registry.call("collected_here", fitting, {})
-    engine.answer("mimicpy", "h5info",
-                  stdout=(FIXTURES / "fm" / "h5info_three_frames.txt").read_text())
-    return fitting
-
-
 def _qmmm(name, **over):
     from tests.conftest import REGION
 
@@ -830,39 +788,6 @@ def _study_before_selecting(ws_ctx, stages, **extra):
             "system_files": [{"path": "01_input/acetone_equilibrated.gro", "kind": "structure"},
                              {"path": "01_input/acetone_equilibrated.top", "kind": "topology"}],
             "selections": {"solute": {"of": "ligand"}}, "stages": stages, **extra}, mandates
-
-
-FM = FIXTURES / "fm"
-
-
-def _dataset_files(ws, stage="prep"):
-    s = ws.stage(stage)
-    for name in ("ref.h5", "traj.trr", "topol.top", "conf.gro", "sele.dat", "index.ndx"):
-        (s / name).write_text(f"planted {name}\n")
-    return {k: ws.relpath(s / v) for k, v in {
-        "fmdata": "ref.h5", "trajectory": "traj.trr", "topology": "topol.top",
-        "coords": "conf.gro", "selection": "sele.dat", "index": "index.ndx"}.items()}
-
-
-@pytest.fixture
-def fit_ready(ws_ctx):
-    """A coupled study of one fit, the dataset a collection registered for it: three frames
-    as h5info counted them, aligned with their trajectory as fmcheck found them."""
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "force_matching", "qm_region": REGION}])
-    _collected(ws_ctx)
-    return ws_ctx
-
-
-def _collected(ws_ctx):
-    engine = ws_ctx.process
-    engine.answer("mimicpy", "h5info", stdout=(FM / "h5info_three_frames.txt").read_text())
-    engine.answer("mimicpy", "fmcheck", stdout=(FM / "fmcheck_aligned.txt").read_text())
-    files = _dataset_files(ws_ctx.workspace)
-    collected = REGISTRY.call("dataset_collect", ws_ctx, {
-        "fmdata": files["fmdata"], "trajectory": files["trajectory"],
-        "topology": files["topology"], "coords": files["coords"],
-        "selection": files["selection"]})
-    assert collected.ok, collected.summary
 
 
 # the stages the compiler and the method tests price and compile

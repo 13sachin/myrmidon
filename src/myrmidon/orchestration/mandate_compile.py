@@ -318,8 +318,7 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
     known |= set(sets)
     # a stage of the method stands for the templates it is told with
     told = {stage.name: [t.id for t in templates_for(stage.model_dump(mode="json"),
-                                                     TemplateStore.default())
-                         if not t.auxiliary]
+                                                     TemplateStore.default())]
             for stage in stages or [] if stage.name not in known}
     known |= set(told)
     # a compiled seed's decks are read by the engines whose run inputs they are

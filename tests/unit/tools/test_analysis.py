@@ -314,85 +314,6 @@ def test_a_quantitys_own_term_is_what_gmx_energy_is_given(energies, engine):
     assert [stdin for _, a, stdin in engine.calls if a[1] == "energy"] == ["Potential\n\n"]
 
 
-ACETONE = GMX.parent / "acetone"
-
-
-def _acetone_case(tmp_path):
-    """Real mimicpy QM region on the acetone fixture; synthetic h5 reference forces in
-    CPMD order (reversed, to exercise the mapping); a rerun trajectory whose forces are the
-    reference plus a known residual on the carbonyl carbon only."""
-    import shutil
-
-
-    h5py = pytest.importorskip("h5py")
-    mda = pytest.importorskip("MDAnalysis")
-    pytest.importorskip("mimicpy")
-    from mimicpy.force_matching.qm_region import QMRegion
-    from mimicpy.utils.constants import kjmolnm_to_au
-
-    work = tmp_path / "case"
-    shutil.copytree(ACETONE, work)
-    top, gro, sele = (work / "acetone_equilibrated.top", work / "acetone_equilibrated.gro",
-                      work / "sele.dat")
-    q = QMRegion(str(top), str(gro))
-    q.setup_qm_region(sele)
-    qm_ids = [int(g) for g in q.qm_atoms.index]  # GROMACS ids, topology order
-    n_qm = len(qm_ids)
-    ref = np.array([[0.01 * (i + 1), -0.005 * (i + 1), 0.002] for i in range(n_qm)])
-    residual = np.zeros((n_qm, 3))
-    carbonyl = [i for i, g in enumerate(qm_ids) if q.qm_atoms.loc[g, "type"] == "c"]
-    residual[carbonyl[0]] = [0.003, 0.004, 0.0]  # |res| = 0.005 a.u. on the C=O carbon
-    dtype = [("id", "i4"), ("region", "i4"), ("coordinate", "f8", (3,)),
-             ("electric_potential", "f8"), ("electric_field", "f8", (3,)),
-             ("hirshfeld_charge", "f8"), ("force", "f8", (3,))]
-    cpmd_of = q.gmx_to_cpmd_map
-    order = list(range(n_qm))[::-1]
-    h5 = work / "ref.h5"
-    with h5py.File(h5, "w") as f:
-        for i in range(5):
-            data = np.zeros(n_qm + 2, dtype=dtype)
-            for row, a in enumerate(order):
-                data[row] = (cpmd_of[qm_ids[a]], 1, [0, 0, 0], 0.0, [0, 0, 0], 0.0, ref[a])
-            data[n_qm] = (9001, 2, [1, 1, 1], 0.0, [0, 0, 0], 0.0, [0, 0, 0])
-            data[n_qm + 1] = (9002, 2, [2, 2, 2], 0.0, [0, 0, 0], 0.0, [0, 0, 0])
-            f.create_group(f"config_{i}").create_dataset("atoms", data=data)
-    u = mda.Universe(str(gro))
-    forces = np.zeros((len(u.atoms), 3))
-    for a, g in enumerate(qm_ids):
-        forces[g - 1] = (ref[a] + residual[a]) / kjmolnm_to_au / 10.0  # kJ/mol/Å
-    rerun = work / "rerun.trr"
-    u.trajectory.ts.has_forces = True
-    with mda.Writer(str(rerun), n_atoms=len(u.atoms)) as w:
-        for k in range(3):
-            u.trajectory.ts.forces = forces
-            u.trajectory.ts.time = float(k)
-            w.write(u.atoms)
-    return top, gro, sele, h5, rerun, q
-
-
-def test_a_topologys_forces_are_compared_with_the_reference_per_atom_type(ws_ctx, tmp_path):
-    """The rerun's forces against the dataset's, through the CPMD-order mapping, in atomic
-    units: only the atom type carrying the planted residual is off."""
-    top, gro, sele, h5, rerun, q = _acetone_case(ws_ctx.workspace.root)
-    obs = REGISTRY.call("observable_measure", ws_ctx, {
-        "topology": str(top), "structure": str(gro), "forces": str(rerun), "fmdata": str(h5),
-        "qm_selection": str(sele), "frames": [0, 2, 4], "label": "cand"})
-    assert obs.ok, obs.summary
-    n_qm = len(q.qm_atoms)
-    data = obs.result.data
-    assert (data["n_frames"], data["n_atoms"], data["units"]) == (3, n_qm, "Hartree/Bohr")
-    by = {t["type"]: t for t in data["by_type"]}
-    assert by["c"]["rmse"] == pytest.approx(0.005, abs=1e-5)
-    for t in ("o", "c3", "hc"):
-        assert by[t]["rmse"] == pytest.approx(0.0, abs=1e-6)
-    assert data["rmse"] == pytest.approx((0.005 ** 2 / n_qm) ** 0.5, abs=1e-5)
-    assert [a["type"] for a in data["outliers"]] == ["c"]
-    roles = {a.role: a.path for a in obs.artifacts}
-    rows = (ws_ctx.workspace.root / roles["force_residuals"]).read_text().splitlines()
-    assert rows[0].startswith("frame_index,gmx_id,name,type,resname")
-    assert len(rows) == 1 + 3 * n_qm
-
-
 @pytest.fixture
 def complex_system(ws_ctx):
     system = planted_complex(ws_ctx)
@@ -607,7 +528,6 @@ def test_a_rigid_group_without_the_mobile_atom_or_with_the_anchor_is_refused(ws_
 
 def _write_trr(path, structure, n_frames=5):
     mda = pytest.importorskip("MDAnalysis")
-    import numpy as np
 
     u = mda.Universe(str(structure))
     with mda.Writer(str(path), n_atoms=len(u.atoms)) as w:

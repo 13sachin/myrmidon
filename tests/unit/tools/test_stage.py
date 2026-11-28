@@ -213,40 +213,6 @@ def test_a_coupled_mandate_holds_the_selections_files_as_its_system(ws_ctx):
         "cpmd_input", "index", "qm_selection"}
 
 
-def test_a_fit_stage_with_no_dataset_waits_for_its_stride(fitting):
-    assert REGISTRY.call("stage_prepare", fitting, {"stage": "fit"}).error.code \
-        == "INPUTSET_REQUIRED_PARAM_MISSING"
-
-
-def test_a_fit_stage_compiles_the_stride_it_is_given(fitting):
-    from myrmidon.engines.mimic.fm import parse_fminput
-
-    given = REGISTRY.call("stage_prepare", fitting, {
-        "stage": "fit", "overrides": {"stride": "[0,10,1]"}})
-    assert parse_fminput(fitting.workspace.resolve(given.files["fm_input"]))["stride"] \
-        == "[0,10,1]"
-
-
-def test_a_fit_stage_compiles_over_every_frame_of_the_collected_dataset(collected):
-    from myrmidon.engines.mimic.fm import parse_fminput
-
-    fit = REGISTRY.call("stage_prepare", collected, {"stage": "fit"})
-    written = parse_fminput(collected.workspace.resolve(fit.files["fm_input"]))
-    assert (written["stride"], written["qm_total_charge"]) == ("[0,3,1]", "-1")
-
-
-def test_a_fit_stage_says_where_its_stride_was_read(collected):
-    fit = REGISTRY.call("stage_prepare", collected, {"stage": "fit"})
-    sidecar = json.loads(collected.workspace.resolve(fit.files["fm_input"] + ".myrmidon.json")
-                         .read_text())
-    assert (sidecar["stage"], sidecar["origin"]["stride"]) == ("fit", "system:reference_dataset")
-
-
-def test_a_fit_over_few_snapshots_is_said(collected):
-    fit = REGISTRY.call("stage_prepare", collected, {"stage": "fit"})
-    assert "FM_FEW_SNAPSHOTS" in {f.id for f in fit.findings}
-
-
 def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
     """A coupled run input is compiled from its stage's template onto what the QM selection
     wrote: the decision for that stage reads it, and no other stage's."""
@@ -329,7 +295,6 @@ def _method_table(ctx, spec):
 def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
     """Two selections a mandate holds, each read by the stage it was made for."""
     from myrmidon.engines.inputs import system_file
-    from myrmidon.tools.qmmm import DatasetCollectParams
 
     call, mandates = _study_before_selecting(ws_ctx, [_qmmm("one"), _qmmm("two", starts_from="")])
     from myrmidon.core.simulation import SimulationSpec
@@ -364,8 +329,8 @@ def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
         assert prepared.ok, prepared.summary
         assert system_file(ws_ctx, read_protocol(ws_ctx.workspace), "cpmd_input",
                            name) == picks[name]["cpmd_input"]
-        collecting = DatasetCollectParams(stage=name).sized(ws_ctx)
-        assert collecting.selection == picks[name]["qm_selection"]
+        assert system_file(ws_ctx, read_protocol(ws_ctx.workspace), "qm_selection",
+                           name) == picks[name]["qm_selection"]
 
 
 def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
@@ -434,12 +399,6 @@ def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_set
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert prepared.ok is (code is None), prepared.summary
     assert (prepared.error.code if prepared.error else None) == code
-
-
-def test_a_fit_stage_renders_the_fits_input_and_its_classical_reruns(fit_ready):
-    prepared = REGISTRY.call("stage_prepare", fit_ready, {"stage": "fit",
-                                                          "overrides": {"stride": "[0,3,1]"}})
-    assert set(prepared.files) == {"fm_input", "mdp"}
 
 
 def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
@@ -932,18 +891,12 @@ def test_a_stage_that_starts_from_itself_runs_afresh_until_it_has_a_run(ws_ctx, 
 
 
 def test_a_mandates_own_input_is_not_replaced_by_a_selection(ws_ctx):
-    """A file the researcher named stands, whatever a selection wrote; a classical stage's
-    compile takes the same index; and a fit reads no coupled input, so its region is on no
-    coordinates of its own."""
-    from tests.conftest import REGION, coupled_study
+    """A file the researcher named stands, whatever a selection wrote."""
+    from tests.conftest import coupled_study
 
     from myrmidon.engines.inputs import system_file
 
-    coupled_study(ws_ctx, [MD, {"name": "fit", "kind": "force_matching", "qm_region": REGION}])
-    _ran(ws_ctx, "md")
-    fit = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit",
-                                                  "overrides": {"stride": "[0,10,1]"}})
-    assert fit.ok, fit.summary
+    coupled_study(ws_ctx, [MD])
     held = read_protocol(ws_ctx.workspace)
     mine = ws_ctx.workspace.stage("mine") / "mine.ndx"
     mine.write_text("[ System ]\n1\n")
@@ -1038,13 +991,6 @@ def test_a_classical_snapshot_starts_a_stage_of_the_same_system(ws_ctx):
     frames = REGISTRY.call("snapshot_select", ws_ctx, {"stage": "md", "n_frames": 1})
     assert frames.ok, frames.summary
     _ran(ws_ctx, "next", {"structure": frames.frames[0]["path"]})
-
-
-def test_a_stride_past_the_dataset_refuses_before_it_books(fit_ready):
-    REGISTRY.call("stage_prepare", fit_ready, {"stage": "fit",
-                                               "overrides": {"stride": "[0,50,1]"}})
-    refused = REGISTRY.call("stage_run", fit_ready, {"stage": "fit"})
-    assert refused.error.code == "FM_STRIDE_BEYOND_DATASET"
 
 
 @pytest.fixture
@@ -1389,24 +1335,6 @@ def test_a_coupled_stage_runs_at_the_step_settled_on_it_by_name(ws_ctx):
                                     "keys": {"&CPMD/TIMESTEP": 4}}])
     _, submitted = prepare_and_run(ws_ctx, "md")
     assert submitted.ok
-
-
-def test_a_prepared_stage_that_compiles_no_run_input_is_not_prepared_again(fitting):
-    """A fit stage prepared with its stride: the walk keeps that preparation."""
-    REGISTRY.call("stage_prepare", fitting, {"stage": "fit",
-                                             "overrides": {"stride": "[0,10,1]"}})
-    REGISTRY.call("stage_run", fitting, {"stage": "fit", "wait_seconds": 1})
-    assert _calls(fitting, "stage_prepare") == [("stage_prepare", "fit")]
-
-
-def test_a_stage_prepared_again_over_its_own_files_is_its_preparation(fitting):
-    """A preparation that failed for want of a parameter, then made with it: the walk keeps
-    the second and prepares no third."""
-    REGISTRY.call("stage_prepare", fitting, {"stage": "fit"})
-    REGISTRY.call("stage_prepare", fitting, {"stage": "fit",
-                                             "overrides": {"stride": "[0,10,1]"}})
-    REGISTRY.call("stage_run", fitting, {"stage": "fit", "wait_seconds": 1})
-    assert len(_calls(fitting, "stage_prepare")) == 2
 
 
 #: a minimisation, and the dynamics that starts from what it leaves

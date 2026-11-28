@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 Side = Literal["target", "reference", "align_to", "reference_state"]
 #: what of a run a property is measured from
-Reads = Literal["trajectory", "energy", "run_log", "forces"]
+Reads = Literal["trajectory", "energy", "run_log"]
 #: a value at each time, one number, or a summary over atoms or distance
 Kind = Literal["series", "scalar", "profile"]
 
@@ -108,10 +108,6 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
                profile=(("peak_position_a", "Å"), ("peak_height", ""))),
     # its atom pairs are the call's own: no subsystem names them
     _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å"),
-    _engine("force_rmse", "RMS error of the classical forces against the QM/MM reference "
-            "forces, over held-out frames", kind="scalar"),
-    _engine("reference_force_rms", "RMS magnitude of those reference forces, the scale "
-            "force_rmse is read against", kind="scalar"),
 )}
 
 #: the groups a caller reads the properties in, by what each takes
@@ -123,7 +119,6 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
     "between a target and a reference": ("min_distance", "contacts", "rdf"),
     "on named atom pairs": ("pair_distance",),
-    "of a fit": ("force_rmse", "reference_force_rms"),
 }
 
 
@@ -152,13 +147,6 @@ def property_named(name: str) -> str:
     if name in OBSERVABLES:
         return name
     return next((d.name for d in OBSERVABLES.values() if name in d.aliases), name)
-
-
-def measured_property(params: dict) -> str:
-    """The property a measuring call is of, by what it names: its property, or the rerun
-    forces only a force comparison reads."""
-    return property_named(params.get("property")
-                          or ("force_rmse" if params.get("forces") else ""))
 
 
 def reads_of(name: str) -> Reads:

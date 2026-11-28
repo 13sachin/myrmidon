@@ -5,8 +5,7 @@ description: >-
   and effective sample size, pose and pocket RMSD, contacts and hydrogen bonds, radial
   distributions, electronic series, a classical against a coupled description. Also use to
   choose which measurements and outputs a question needs before its stages run. Not for
-  running new stages (classical-md, qmmm-simulation), fitting (force-matching) or a failed
-  run (troubleshooting).
+  running new stages (classical-md, qmmm-simulation) or a failed run (troubleshooting).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
@@ -52,7 +51,6 @@ metadata:
 | hydrogen bonds | a distance is a contact, not a bond: donor, hydrogen, acceptor and an angular criterion, by a recorded script with an established library (MDAnalysis HydrogenBondAnalysis) |
 | solvation | a site-resolved `rdf` or a recorded solvent analysis, its normalisation and shell stated; a peak height is not a coordination number |
 | electronic response | first which electronic output the run wrote, for which region; a charged region's dipole depends on its stated coordinate reference; geometry measures neither charge transfer nor bond order |
-| forces or a fit | `force-matching`: the same held-out frames on both sides |
 | a reaction, boundary, barrier, spectrum or affinity | a method of its own; a fixed classical topology tracks atom identity, not whether QM bonds held |
 
 Stop when:

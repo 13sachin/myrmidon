@@ -6,8 +6,8 @@ description: >-
   vacuum from the partition, then wavefunction optimisation, an NVE check, heating and
   coupled production, or another QM stage. Use for a solvated solute, a ligand in a protein
   or a prepared covalent region, or to ask whether a QM/MM input is right. Not for the
-  classical box (classical-md), reference forces or a fit (force-matching), analysis of runs
-  held (trajectory-analysis), a failed run (troubleshooting).
+  classical box (classical-md), analysis of runs held (trajectory-analysis), a failed run
+  (troubleshooting).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:

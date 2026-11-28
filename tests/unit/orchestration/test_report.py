@@ -13,8 +13,6 @@ from tests.conftest import (
     COMPLEX_STAGES,
     GROMACS_FIXTURES,
     REGION,
-    _collected,
-    _dataset_files,
     approved_study,
     compiles,
     coupled_study,
@@ -111,10 +109,9 @@ def test_every_value_a_report_states_is_read_from_a_run(ran):
 def test_the_reports_record_states_its_stages_and_values(ran):
     obs = _reported(ran, {})
     record = json.loads((ran.workspace.root / "report.json").read_text())
-    assert (bool(record["mandate_digest"]), record["rounds"],
-            [row["stage"] for row in record["stages"]],
+    assert (bool(record["mandate_digest"]), [row["stage"] for row in record["stages"]],
             record["stages"][0]["reached"] != "not run", record["deviations"],
-            len(record["values"])) == (True, [], ["production"], True, [], len(obs.values))
+            len(record["values"])) == (True, ["production"], True, [], len(obs.values))
 
 
 def test_a_report_written_outside_the_study_is_refused(ws_ctx, nvt_system):
@@ -168,7 +165,6 @@ MEASURED = [
     ("rmsd", ("rmsd", "Å", {"mean": 1.5, "max": 2.0})),
     ("temperature", ("temperature", "K", {"mean": 300.2})),
     ("conserved_energy", ("conserved_energy", "Ha", {"drift": -3.0e-4})),
-    ("force_rmse", ("force_rmse", "Ha/bohr", {"value": 0.012})),
 ]
 
 
@@ -225,45 +221,6 @@ def test_a_reported_deliverable_carries_its_observables_digest_and_frames():
     _, record, _, measurement = _measured_once(*MEASURED[0], frames=101)
     assert (record["it"]["observable_digest"], record["it"]["frames"]) == (
         measurement.observable_digest, 101)
-
-
-def _fit_reported(ws_ctx, prop, over):
-    """A fit study with one deliverable, its fit run and its report written; the rerun on the
-    fitted parameters prepared and never run."""
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "force_matching", "qm_region": REGION},
-                           {"name": "rerun", "kind": "single_point_calculation", "regime": "mm",
-                            "parameters_from": "fit"}],
-                  deliverables=[{"name": "it", "property": prop, "over": over}])
-    _collected(ws_ctx)
-    coords = _dataset_files(ws_ctx.workspace)["coords"]
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "rerun", "structure": coords}).ok
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit",
-                                                   "overrides": {"stride": "[0,3,1]"}}).ok
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "fit", "cores": 2,
-                                              "fit_mode": "charges"})
-    assert wait_for(ws_ctx, job.job_id).ok
-    assert REGISTRY.call("study_report", ws_ctx, {}).ok
-    return json.loads((ws_ctx.workspace.root / "report.json").read_text())
-
-
-# a fit study's deliverables, one row per property it states: (property, the stage it is
-# measured over, the parameter set that stage runs on, whether it can be measured here: the
-# rerun never runs)
-FIT_DELIVERABLES = [("force_rmse", "rerun", "fit", False),
-                    ("reference_force_rms", "rerun", "fit", False)]
-
-
-@pytest.mark.parametrize("prop,over,parameters,measurable", FIT_DELIVERABLES)
-def test_a_fit_studys_report_states_its_rounds_stages_and_deliverables(
-        ws_ctx, prop, over, parameters, measurable):
-    """Whatever its property, a deliverable is stated beside the fit's rounds and the stages,
-    unmeasured until something measures it."""
-    record = _fit_reported(ws_ctx, prop, over)
-    it = record["deliverables"]["it"]
-    assert ([r["stage"] for r in record["rounds"]],
-            {row["stage"]: row["reached"] != "not run" for row in record["stages"]},
-            it["property"], it["parameters_from"], it["measured"]) == (
-        ["fit"], {"rerun": False, "fit": True}, prop, parameters, False)
 
 
 def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, nvt_ran_once):

@@ -1,5 +1,5 @@
-"""Reading back what went through the harness: summary, report, the
-force-matching report, the live feed, the status line, the tool list, and one tool call.
+"""Reading back what went through the harness: summary, report, the live feed, the status
+line, the tool list, and one tool call.
 
 The live feed (``myrmidon watch``) is the ledger, every tool call and gate refusal the
 registry records, plus the state of the jobs and, while one is running, the engine's own

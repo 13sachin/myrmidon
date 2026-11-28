@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import re
 
-from myrmidon.core.contracts import declare_alias, declare_identity, define_kind
+from myrmidon.core.contracts import Property, declare_alias, declare_identity, define_kind
 from myrmidon.core.validation import Check, Finding
 from myrmidon.engines.mimic.cpmd_deck import (
     Block,
@@ -29,7 +29,6 @@ from myrmidon.engines.mimic.cpmd_deck import (
     split_atoms,
     value_line,
 )
-from myrmidon.engines.mimic.fm import REFERENCE_OUTPUT
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import Catalog, catalog_findings
 
@@ -87,6 +86,14 @@ def cpmd_values(text: str) -> dict[str, str]:
     (``cpmd_deck.deck_values``)."""
     return deck_values(parse_cpmd(text))
 
+
+def reference_output(sections: dict) -> tuple[bool, list[Finding]]:
+    """Whether the CPMD input asks for QM/MM reference forces (&CPMD FORCE_MATCHING)."""
+    return has_keyword(sections, "CPMD", "FORCE_MATCHING"), []
+
+
+#: a CPMD input that writes reference forces for each frame it computes
+REFERENCE_OUTPUT = Property("fm_reference", reference_output)
 
 # An input set's flat values are read as the sections they render. Consumers declare
 # the properties of those sections they require.

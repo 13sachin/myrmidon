@@ -189,7 +189,7 @@ def price_stage(spec: SimulationSpec, stage: Stage, *, templates: TemplateStore,
     own. A step the researcher's ``rules`` settle is the step priced. A walltime is capped at
     what the partition grants."""
     view = stage.model_dump(mode="json")
-    chosen = [t for t in templates_for(view, templates) if not t.auxiliary]
+    chosen = templates_for(view, templates)
     priced_by = next((t for t in chosen if t.pricing.get("throughput")),
                      next((t for t in chosen if t.pricing), None))
     pricing = priced_by.pricing if priced_by is not None else {}

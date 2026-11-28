@@ -165,7 +165,7 @@ def unstated_sampling(spec: SimulationSpec, view: dict, methods: Methods, steps:
     if count is None or int(count[0]) <= 0 \
             or not measured_reads(spec, view.get("name")) & set(SAMPLED):
         return otherwise
-    stage_templates = [t for t in templates_for(view, templates) if not t.auxiliary]
+    stage_templates = templates_for(view, templates)
     multiple = math.lcm(*(next((x.sampling_multiple for x in extends_chain(t, templates)
                                 if x.sampling_multiple), 1) for t in stage_templates))
     exact = steps / int(count[0])
@@ -522,7 +522,7 @@ def unread_locks(spec: SimulationSpec, rules: list, templates: TemplateStore
             items = ([f"{field}.{k}" for k in constraint] if isinstance(constraint, dict)
                      and not set(constraint) <= {"min", "max"} else [field])
             for item in items:
-                if stages and not any(_bound(t, templates, item) or item in t.command_follows
+                if stages and not any(_bound(t, templates, item)
                                       for s in stages
                                       for t in templates_for(s.model_dump(mode="json"),
                                                              templates)):
@@ -660,7 +660,7 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
             res = compile_stage(spec, stage, template, templates=templates,
                                 methods=methods, facts=facts if at == 0 else later_facts,
                                 rules=rules)
-            if res.frames is not None and not template.auxiliary:
+            if res.frames is not None:
                 framed.setdefault(stage.name, res)
             compiled_values.setdefault(stage.name, {}).update(res.values)
             forms, _ = flattened(template, templates)

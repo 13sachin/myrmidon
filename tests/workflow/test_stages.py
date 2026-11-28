@@ -116,7 +116,7 @@ def _run_stage(ws_ctx, name, **call):
 @pytest.fixture
 def shapes(ws_ctx):
     """A study approved for every shape of stage: a classical run, a coupled minimisation and
-    run, a rerun over frames, a batch minimising frames, and a fit."""
+    run, a rerun over frames, and a batch minimising frames."""
     return coupled_study(ws_ctx, [
         {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
@@ -128,8 +128,7 @@ def shapes(ws_ctx):
          "qm_region": REGION},
         {"name": "again", "kind": "single_point_calculation", "starts_from": "md"},
         {"name": "frames", "kind": "energy_minimization", "starts_from": "md", "steps": 10,
-         "scan": {"parameter": "frames", "values": [0]}},
-        {"name": "fit", "kind": "force_matching", "qm_region": REGION}])
+         "scan": {"parameter": "frames", "values": [0]}}])
 
 
 def _md(ws_ctx):
@@ -214,13 +213,6 @@ def test_a_scan_minimising_frames_runs_as_one_batch(ws_ctx, shapes):
     frames = REGISTRY.call("stage_run", ws_ctx, {"stage": "frames"})
     assert frames.ok, frames.summary
     assert frames.command[1:3] == ["-m", "myrmidon.engines.gromacs.batch"]
-
-
-def test_a_fit_runs_nothing_before_its_dataset_is_collected(ws_ctx, shapes):
-    assert REGISTRY.call("stage_prepare", ws_ctx, {
-        "stage": "fit", "overrides": {"stride": "[0,10,1]"}}).ok
-    refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "fit"})
-    assert refused.error.code == "STAGE_NOT_PREPARED"
 
 
 def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx):
