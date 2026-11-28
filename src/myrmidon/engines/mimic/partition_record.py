@@ -266,7 +266,7 @@ def region_findings(electrons: int | None, multiplicity: int | None,
             means="prepqm gives every species LMAX=S when no pseudopotential table names its "
             "channels, and CPMD then computes a heavy atom's nonlocal term with too few "
             "projectors and says nothing",
-            suggestion="pp_info naming each element's file and LMAX"))
+            suggestion="qm_region with pp_info naming each element's file and LMAX"))
     if (electrons is not None and multiplicity is not None
             and electrons % 2 != (multiplicity - 1) % 2):
         out.append(MULTIPLICITY_PARITY.finding(

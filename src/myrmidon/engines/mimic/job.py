@@ -359,7 +359,8 @@ def _scan_findings(ctx: ToolContext, stage, inputs: dict[str, Path]) -> list[Fin
             id="STAGE_NO_FRAMES" if "trajectory" in absent else "STAGE_NOT_PREPARED",
             message=f"stage {stage.name} computes single points over frames, and has no "
             + ", ".join(absent),
-            suggestion=f"stage_prepare stage={stage.name}, inputs {{trajectory: <path>}}")]
+            suggestion="inputs {trajectory: <path>}" if absent == ["trajectory"]
+            else f"stage_prepare stage={stage.name}")]
     reading = (frames_in(inputs["structure"], inputs["trajectory"])
                if "structure" in inputs else Reading(None))
     total = reading.value
