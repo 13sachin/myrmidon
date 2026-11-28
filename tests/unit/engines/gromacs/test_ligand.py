@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 
 from myrmidon.engines.gromacs.ligand import parametrize_ligand
-from myrmidon.execution.tools_ligand import LigandParams
 from myrmidon.knowledge.databases import ccd_table
+from myrmidon.tools.structure import LigandParams
 
 LIGAND = Path(__file__).parents[3] / "fixtures" / "ligand"
 CCD = Path(__file__).parents[3] / "fixtures" / "ccd"

@@ -69,7 +69,7 @@ def test_a_ligand_passes_the_topology_gate_against_the_bonded_file_acpype_read(
         ligand_ctx, code, deposit, state, net_charge, method, atoms, bonds):
     from myrmidon.engines.gromacs.itp import connectivity, itp_rows
     from myrmidon.engines.gromacs.ligand import parametrize_ligand
-    from myrmidon.execution.tools_ligand import LigandParams
+    from myrmidon.tools.structure import LigandParams
 
     ws = ligand_ctx.workspace
     source = ws.stage("select") / f"{code}_A1.pdb"

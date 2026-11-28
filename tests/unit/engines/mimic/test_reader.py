@@ -11,9 +11,8 @@ import pytest
 from MDAnalysis.lib.formats.libmdaxdr import TRRFile
 from tests.conftest import _qmmm, coupled_study
 
-from myrmidon.analysis.measure import execute_measurement, resolve_measurement
+from myrmidon.analysis.measure import MeasureParams, execute_measurement, resolve_measurement
 from myrmidon.analysis.segments import engine_reading, joined
-from myrmidon.analysis.tools_measure import MeasureParams
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.stage_run import StageRun

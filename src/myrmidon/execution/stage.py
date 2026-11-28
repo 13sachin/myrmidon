@@ -29,8 +29,10 @@ engine's own reader (engines/) and passed in.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, get_origin
 
 from pydantic import BaseModel, Field
@@ -683,3 +685,23 @@ def compile_mandate(mandate: Mandate, *, templates: TemplateStore, methods: Meth
     out.problems = list(dict.fromkeys(out.problems))
     out.estimate_core_h = round(out.estimate_core_h, 3)
     return out
+
+
+def rendered_by_stage(ctx) -> dict[str, dict]:
+    """Stage name -> the values rendered for it in this workspace, every file of it at once,
+    read back from the sidecars: how a rule about two stages, or two files of one stage, sees
+    what is already written. Two renders of one file: the later one stands."""
+    known: dict[str, dict] = {}
+    root = getattr(ctx.workspace, "root", None)
+    if root is None:
+        return known
+    # oldest first, so the latest render of a stage's file is what stands
+    # a stage's own renders, directly in its directory: a run's copy holds what one run read
+    for path in sorted(Path(root).glob("*/*.myrmidon.json"), key=lambda f: f.stat().st_mtime):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if data.get("stage") and "values" in data:  # a stage's render
+            known.setdefault(data["stage"], {}).update(data["values"])
+    return known

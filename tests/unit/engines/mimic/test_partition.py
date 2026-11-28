@@ -10,7 +10,7 @@ def test_partition_surfaces_the_manifest_element_comparison(ws_ctx, engine, monk
 
     from myrmidon.core.manifest import Component, Manifest, TemplateAtom
     from myrmidon.engines.mimic import partition
-    from myrmidon.execution.tools_qm_region import QMRegionParams
+    from myrmidon.tools.qmmm import QMRegionParams
 
     manifest = Manifest(templates={"M": [
         TemplateAtom(name="A", resname="M", resnr=1, atom_type="c", element="N")]},
@@ -51,7 +51,7 @@ def test_recorded_output_refuses_unavailable_potentials(ws_ctx, unavailable_pote
     from tests.conftest import _study_before_selecting, prepqm_answers
 
     from myrmidon.engines.mimic.partition import partition_qm
-    from myrmidon.execution.tools_qm_region import QMRegionParams
+    from myrmidon.tools.qmmm import QMRegionParams
 
     recorded, missing_count, command = unavailable_potentials
     _study_before_selecting(ws_ctx, [])
@@ -139,7 +139,7 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
     from myrmidon.engines.mimic.partition import partition_qm
     from myrmidon.engines.mimic.pseudopotentials import pp_table, qm_values
     from myrmidon.engines.qm import QMSelection
-    from myrmidon.execution.tools_qm_region import QMRegionParams
+    from myrmidon.tools.qmmm import QMRegionParams
 
     _study_before_selecting(ws_ctx, [])
     table = ws_ctx.workspace.root / "pp_info.dat"

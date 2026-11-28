@@ -11,9 +11,9 @@ TOOL_PLACES = {}
 #: where a file name of an engine's suffix still stands in engine-blind code: structure and
 #: coordinate files the shared readers and tools write or read by their format
 GRAMMAR_PLACES = {'analysis/trajectory.py': 1, 'analysis/selection.py': 2,
-                  'analysis/snapshots.py': 3, 'execution/tools_files.py': 2,
-                  'analysis/measure.py': 1, 'execution/tools_stage.py': 1,
-                  'engines/structure/tools_structure.py': 1, 'analysis/tools_viz.py': 1}
+                  'analysis/snapshots.py': 3, 'tools/workspace.py': 2,
+                  'analysis/measure.py': 1, 'tools/stage.py': 1,
+                  'tools/structure.py': 1, 'tools/analysis.py': 1}
 
 
 def _strings(text, *, registry_calls=False):
@@ -44,7 +44,7 @@ def _engine_names():
 
 def _tool_names():
     names = set()
-    for path in SRC.rglob('tools_*.py'):
+    for path in (SRC / 'tools').glob('*.py'):
         for node in ast.walk(ast.parse(path.read_text())):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                     and node.func.id == 'tool' and node.args
@@ -54,9 +54,8 @@ def _tool_names():
 
 
 def _blind_tool(relative, names):
-    """A tool module outside an engine's own package."""
-    return relative.name.startswith('tools_') and not (
-        relative.parts[0] == 'engines' and relative.parts[1] in names)
+    """A tool module that is no engine's own (tools/gromacs.py is GROMACS's)."""
+    return relative.parts[0] == 'tools' and relative.stem not in names
 
 
 def _engine_places():
@@ -64,7 +63,8 @@ def _engine_places():
     found = {}
     for path in sorted(SRC.rglob('*.py')):
         relative = path.relative_to(SRC)
-        if relative.parts[0] == 'engines' and not _blind_tool(relative, names):
+        if relative.parts[0] == 'engines' or (relative.parts[0] == 'tools'
+                                              and not _blind_tool(relative, names)):
             continue
         count = sum(value in names for value in _strings(path.read_text()))
         if count:
@@ -76,8 +76,7 @@ def _tool_places():
     names = _tool_names()
     return {str(path.relative_to(SRC)): count
             for path in sorted((SRC / 'orchestration').rglob('*.py'))
-            if not path.name.startswith('tools_')
-            and (count := sum(value in names for value in
+            if (count := sum(value in names for value in
                              _strings(path.read_text(), registry_calls=True)))}
 
 

@@ -798,6 +798,18 @@ class MethodContext(BaseModel):
         return lines
 
 
+def protocol_of(ctx, mandate: Mandate | None) -> Protocol | None:
+    """The protocol a mandate names as its method; None when it names none this machine
+    has (unknown, or a layer's file that does not load)."""
+    if mandate is None or not mandate.method.protocol:
+        return None
+    store = ctx.protocols or ProtocolStore.default()
+    try:
+        return store.get_versioned(mandate.method.protocol)[0]
+    except (KeyError, ValueError):
+        return None
+
+
 def region_elements(manifest: Manifest | None,
                     selections: Iterable[ResolvedSelection] | None) -> dict[str, int] | None:
     """The selected atoms' elements from the manifest; any unknown atom leaves the fit unknown."""

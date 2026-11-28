@@ -262,7 +262,7 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     from myrmidon.engines.mimic.view import system_view
     from myrmidon.engines.registry import Layout
     from myrmidon.knowledge.methods import running_adapter
-    from myrmidon.orchestration.tools_stage_run import StageRunParams
+    from myrmidon.tools.stage import StageRunParams
 
     call(ctx, "study_create", name="awkward-system", description="integration test")
     ws = ctx.workspace

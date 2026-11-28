@@ -1,24 +1,47 @@
-"""Structure tools: fetch a deposited structure, and select what it contributes to a system.
+"""The structure tools: fetch a deposited structure, select what it contributes to a system,
+parametrise a ligand, and build the simulation system.
+
+Structure tools: fetch a deposited structure, and select what it contributes to a system.
 
 A deposited structure carries more than the system a study simulates: crystal waters,
 buffer and cryo-protectant molecules, alternate locations, other copies of the chain.
 GROMACS reads what it is given: pdb2gmx keeps the first alternate location of every atom
 without saying so, and solvate refuses a box that already holds waters. The selection is
 made here, once, on the deposit read whole (an mmCIF entry of any size, with chain ids of
-any length), every count it drops reported, and the residues it changes listed."""
+any length), every count it drops reported, and the residues it changes listed.
+
+A small molecule parametrised as the engine that builds the system reads it: atom types,
+charges, coordinates, a topology and its heavy atoms' position restraints.
+
+The state (protonation, tautomer, net charge) is given, as a bonded file or a SMILES laid on
+the deposited atoms, and the force-field family chosen; the engine's adapter runs the
+parametrisation and checks what it wrote.
+
+A simulation system built in one call from a structure and its components: topology,
+box, water, ions and index.
+
+The force field, the water model, the box and the ions are the researcher's; the engine's
+adapter runs each step on files of its own and returns every completed step's files when a
+later one fails, so system_build can continue from those files.
+"""
 
 from __future__ import annotations
 
+from typing import ClassVar, Literal
+
 import httpx
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.evidence import SelectedLigand, StructurePreparation
+from myrmidon.core.evidence import Basis, SelectedLigand, StructurePreparation, unresolved
+from myrmidon.core.lineage import written_with
 from myrmidon.core.observation import Observation, failed, refused
-from myrmidon.core.tool import ToolContext, tool
+from myrmidon.core.stage_run import StageRun, StageRunError
+from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
+from myrmidon.engines.registry import StageJob, adapter_with
 from myrmidon.engines.structure.prepare import (
     apply_mutations,
     beyond_pdb_format,
@@ -39,6 +62,8 @@ from myrmidon.engines.structure.prepare import (
     write_component,
     write_instances,
 )
+from myrmidon.execution.backend import Resources
+from myrmidon.execution.jobs import submit_job
 from myrmidon.knowledge.chemistry import water_names
 from myrmidon.knowledge.databases import ccd_facts
 
@@ -437,3 +462,280 @@ def _state_finding(lig: dict) -> Finding:
     return Finding(
         id="LIGAND_STATE_FACTS", message=" ".join(lig["facts"]),
         details={"label": lig["label"], "pocket_contacts": (pocket or {}).get("contacts")})
+
+
+class LigandParams(BaseModel):
+    #: the fields this call's cost is computed from
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("walltime_min",)
+    #: a charge calculation that fits the session envelope runs there, not as a job
+    SESSION_OK: ClassVar[bool] = True
+
+    preview: bool = Field(default=False, description=PREVIEW_HELP)
+    structure: str = Field(description="the ligand's coordinates, one molecule: one of "
+                           "structure_select's ligand files (.pdb, heavy atoms) for a deposited "
+                           "one, or a bonded .sdf or .mol2 that states its bonds, charges and "
+                           "hydrogens")
+    smiles: str | None = Field(
+        default=None, min_length=1,
+        description="chemical state, required with a .pdb: the protonation, tautomer and "
+        "bond orders as a SMILES of this molecule, laid on the deposited heavy atoms; "
+        "atom-map numbers in it are read as the dictionary's heavy-atom positions (index + 1)")
+    ph: float | None = Field(default=None, description="chemical state, with smiles: the "
+                             "pH at which Dimorphite-DL protonates the SMILES, only when that "
+                             "is asked for")
+    net_charge: int = Field(description="chemical state: the net charge of the state "
+                            "parametrised")
+    multiplicity: int = Field(default=1, ge=1, description="chemical state: spin "
+                              "multiplicity (2S+1), passed to the charge calculation; 1 is a "
+                              "singlet")
+    atom_types: Literal["gaff2", "gaff"] = Field(description="force field: the atom-type "
+                                                 "family")
+    charge_method: Literal["bcc", "gas"] = Field(
+        description="force field and charges: 'bcc': AM1-BCC, from an AM1 calculation with "
+        "sqm; 'gas': Gasteiger")
+    charge_keywords: str | None = Field(default=None, min_length=1,
+        description="force field and charges: sqm charge-program keywords as one string, "
+        "passed through ACPYPE -k; replaces its default keyword string, so include the "
+        "settings the calculation needs")
+    name: str | None = Field(
+        default=None, max_length=5,
+        description="the molecule and residue name in the topology (default: the "
+        "structure's residue name)")
+    restraint_fc: float = Field(
+        default=1000.0, gt=0,
+        description="force field: force constant of the heavy atoms' position restraints, "
+        "kJ/mol/nm²")
+    by: Literal["researcher", "model"] = Field(
+        default="model", description="who chose the state: 'researcher' only for one they "
+        "named, with their words in said")
+    said: str = Field(default="", description="with by='researcher': their words, verbatim")
+    basis: Basis | None = Field(
+        default=None,
+        description="what the state rests on: one sentence and its references (events or "
+        "files of this study, sources as cited), recorded with the result and shown at "
+        "approval")
+
+    walltime_min: int | None = Field(
+        default=None, ge=1,
+        description="minutes the charge calculation may run: within the session's envelope "
+        "it runs here, above it it is a job; unset: estimated from the atom count and the "
+        "pace measured on this machine")
+
+    def resources(self) -> Resources:
+        """What the charge calculation books: one core, a serial program, for its minutes."""
+        return Resources(ntasks=1, cpus_per_task=1, walltime_min=self.walltime_min or 1)
+
+    def sized(self, ctx: ToolContext) -> LigandParams:
+        """The walltime a call states none of, estimated by the engine that charges it."""
+        engine = adapter_with("charge_walltime")
+        if self.walltime_min is not None or engine is None:
+            return self
+        minutes, _ = engine.charge_walltime(ctx, self)
+        return self.model_copy(update={"walltime_min": minutes})
+
+    @model_validator(mode="after")
+    def _state_given(self) -> LigandParams:
+        if self.ph is not None and self.smiles is None:
+            raise ValueError("ph protonates the SMILES given: give smiles with it")
+        if self.by == "researcher" and not self.said.strip():
+            raise ValueError("give said, the researcher's words, with by='researcher'")
+        if self.charge_keywords is not None:
+            # ACPYPE puts these inside double quotes in its Antechamber shell command.
+            if any(c in self.charge_keywords for c in ('"', '$', '`', '\\')) or any(
+                    ord(c) < 32 or ord(c) == 127 for c in self.charge_keywords):
+                raise ValueError("charge_keywords cannot contain double quotes, shell "
+                                 "substitutions, backslashes or control characters")
+            if self.charge_method != "bcc":
+                raise ValueError("charge_keywords apply to the sqm calculation (charge_method=bcc)")
+        return self
+
+
+@tool(
+    "ligand_parametrize",
+    report_params=('structure', 'smiles', 'ph', 'net_charge', 'atom_types', 'charge_method',
+                   'restraint_fc'),
+    description="Parametrise a small organic molecule (acpype: GAFF2/GAFF types, AM1-BCC/"
+                "Gasteiger charges) in the state given: coordinates, .itp, topology and "
+                "heavy-atom restraints, the topology held to the molecule and its net charge.",
+    tags={"prep", "ligand"},
+    requires={"acpype"},
+    expensive=True,
+    contract=Contract(consumes={"structure": "structure"},
+                      produces=(Produces("structure", layout_of=new_atoms), Produces("itp"),
+                                Produces("topology"), Produces("position_restraints"))),
+)
+def ligand_parametrize(ctx: ToolContext, params: LigandParams) -> Observation:
+    precheck(ctx, _checks(ctx, params))
+    engine = adapter_with("parametrize_ligand")
+    if engine is None:
+        return failed("LIGAND_ENGINE_UNAVAILABLE", "no engine here parametrises a small "
+                      "molecule")
+    made = engine.parametrize_ligand(ctx, params)
+    if not isinstance(made, StageJob):
+        return made
+    job_id, est = submit_job(ctx, made.spec, kind=made.kind, label=made.label, meta=made.meta)
+    return Observation(ok=True, summary=f"submitted as {job_id}, est. {est} core-h: "
+                       f"{made.summary}", job_id=job_id, core_h_estimate=est, placement="job",
+                       molecule=made.meta.get("molecule"), command=made.spec.argv)
+
+
+def _checks(ctx: ToolContext, params: LigandParams) -> list:
+    """What stops the call before anything runs: a basis citing what the study does not
+    hold, and what the engine that parametrises states."""
+    engine = adapter_with("ligand_findings")
+    return [*unresolved(params.basis, ctx.workspace),
+            *(engine.ligand_findings(ctx, params) if engine is not None else [])]
+
+
+class ComponentIn(BaseModel):
+    structure: str = Field(description="its coordinates (.gro) in the system's frame: "
+                           "ligand_parametrize's structure")
+    itp: str = Field(validation_alias=AliasChoices("itp", "parameters"),
+                     description="its molecule (.itp), also spelled parameters: "
+                     "ligand_parametrize's, or one built outside (a metal centre, a cofactor)")
+    restraints: str | None = Field(
+        default=None, description="its heavy atoms' [ position_restraints ], numbered within "
+        "it; null takes those the call that wrote its .itp recorded beside it "
+        "(ligand_parametrize's), and leaves it unrestrained when none did")
+    restraints_define: str | None = Field(
+        default=None, description="the define that switches them on (default "
+        "POSRES_<MOLECULE>, as ligand_parametrize reports it)")
+
+
+#: what a component's files are read as
+COMPONENT_KINDS = {"structure": "structure", "itp": "itp", "restraints": "position_restraints"}
+
+
+class BuildParams(BaseModel):
+    rebox_from: str | None = Field(default=None, description="replace solvent around this "
+                                   "run structure, keeping its solute geometry and ion counts")
+    structure: str | None = Field(
+        default=None, description="the polymer's structure (.pdb: structure_select's), or "
+        "with topology an already parametrised system (.gro); null builds the components "
+        "alone in the force field")
+    topology: str | None = Field(
+        default=None, description="the structure's topology when it is already parametrised "
+        "(a membrane system built outside); null runs pdb2gmx on the structure")
+    ligands: list[ComponentIn] = Field(default_factory=list,
+                                       description="the components placed beside it, in order")
+    forcefield: str | None = Field(default=None, description="force field, e.g. "
+                                   "'amber99sb-ildn'; required without topology")
+    water: str | None = Field(default=None, description="water model, e.g. 'tip3p'; required "
+                              "to solvate, null in vacuum")
+    ignore_hydrogens: bool = Field(default=False, description="pdb2gmx -ignh")
+    termini: dict[str, dict[Literal['start', 'end'], str]] = Field(
+        default_factory=dict, description="per input chain, start and end terminus names "
+        "from the force field's terminus database, e.g. {'A': {'start': 'NH3+', 'end': 'COO-'}}; "
+        "when set, give every terminus the engine asks for; unavailable choices stop preparation")
+    disulfides: Literal['as_found', 'none'] | list[tuple[str, str]] = Field(
+        default='as_found', description="as_found keeps the engine's automatic selection; "
+        "none rejects disulfide links; otherwise pairs of deposited residue labels, "
+        "e.g. [['A:CYS6', 'B:CYS12']]. Pairs the engine does not offer are reported")
+    merge_chains: Literal['no', 'all'] | list[tuple[str, str]] = Field(
+        default='no', description="merge chemical chains into molecule types while retaining "
+        "termini: no, all, or pairs of adjacent input chain ids to merge")
+    box_type: str | None = Field(default=None, description="cubic | triclinic | dodecahedron "
+                                 "| octahedron; null keeps the structure's box")
+    distance_nm: float | None = Field(default=None, description="solute-box distance, nm")
+    solvate: bool = Field(default=True, description="fill the box with the water model")
+    neutralize: bool = Field(default=True, description="add counter-ions to a net charge")
+    concentration_mol_l: float | None = Field(default=None, description="salt, mol/l")
+    positive_ion: str | None = Field(default=None, description="cation molecule name "
+                                     "(default: sodium as the force field's ions.itp names it)")
+    negative_ion: str | None = Field(default=None, description="anion molecule name "
+                                     "(default: chloride as the force field's ions.itp names it)")
+    output_prefix: str = Field(default="system", description="bare name of the .gro/.top")
+
+    @field_validator("water")
+    @classmethod
+    def _no_water(cls, water: str | None) -> str | None:
+        return None if water is None or water.lower() == "none" else water
+
+    @model_validator(mode="after")
+    def _complete(self) -> BuildParams:
+        if (self.termini or self.disulfides != 'as_found' or self.merge_chains != 'no') and (
+                self.topology is not None or self.rebox_from or self.structure is None):
+            raise ValueError("termini, disulfides and merge_chains apply when parametrising "
+                             "a structure; leave them unset with an existing topology")
+        if self.rebox_from:
+            if self.structure and self.structure != self.rebox_from:
+                raise ValueError("rebox_from is the structure; give only one source")
+            self.structure = self.rebox_from
+            if self.ligands or self.forcefield or not self.box_type or not self.solvate:
+                raise ValueError("reboxing needs a new box and solvent on the existing topology")
+            if self.concentration_mol_l or self.positive_ion or self.negative_ion:
+                raise ValueError("reboxing preserves the source ion populations")
+        if self.structure is None and not self.ligands:
+            raise ValueError("give a structure, ligands, or both")
+        if self.topology is None and self.forcefield is None and not self.rebox_from:
+            raise ValueError("give forcefield: without a topology the system is parametrised "
+                             "in it")
+        if self.topology is not None:
+            if self.structure is None:
+                raise ValueError("a topology describes a structure: give that structure")
+            if self.forcefield is not None:
+                raise ValueError("the topology names its force field; leave forcefield unset")
+        if (self.box_type is None) != (self.distance_nm is None):
+            raise ValueError("give box_type and distance_nm together")
+        if self.solvate and self.box_type is None and self.topology is None:
+            raise ValueError("a box to solvate: give box_type and distance_nm")
+        if self.solvate and self.water is None:
+            raise ValueError("name the water model to solvate with")
+        return self
+
+    def sized(self, ctx: ToolContext) -> BuildParams:
+        """Each component without restraints given those the call that wrote its molecule's
+        bytes recorded with them, so the ledger records the file the build reads."""
+        if self.rebox_from and self.topology is None:
+            try:
+                top = StageRun.input_for(ctx.workspace, resolve_in_ws(ctx, self.rebox_from),
+                                         "topology")
+            except StageRunError:
+                return self
+            return self.model_copy(update={"topology": top.path})
+        ligands = []
+        for c in self.ligands:
+            itp = ctx.workspace.resolve(c.itp)
+            found = (written_with(ctx.workspace, itp, "position_restraints")
+                     if c.restraints is None and itp.is_file() else None)
+            ligands.append(c.model_copy(update={"restraints": found}) if found else c)
+        return self.model_copy(update={"ligands": ligands})
+
+
+@tool(
+    "system_build",
+    report_params=('structure',
+     'topology',
+     'ligands',
+     'forcefield',
+     'water',
+     'box_type',
+     'distance_nm',
+     'solvate',
+     'neutralize',
+     'concentration_mol_l',
+     'positive_ion',
+     'negative_ion'),
+    description="Build a simulation system in one call: topology (pdb2gmx, or the one given), "
+                "components placed, box, water, ions, index. Returns the final files, net charge "
+                "and manifest; on a failure, every completed step's files and the failing log.",
+    tags={"prep"},
+    contract=Contract(consumes={"structure": "structure", "topology": "topology",
+                                "rebox_from": "structure",
+                                "ligands": COMPONENT_KINDS},
+                      reads={"atom_mapping": "data"},
+                      produces=(Produces("structure", layout_of=lambda p: (
+                          ("mapped", "atom_mapping") if p.get("rebox_from") else "new")),
+                                Produces("topology"), Produces("index"),
+                                Produces(kind_of=lambda ctx, p: "itp" if p.get("ligands")
+                                         else None))),
+)
+def system_build(ctx: ToolContext, params: BuildParams) -> Observation:
+    if params.rebox_from and params.topology is None:
+        return failed("REBOX_TOPOLOGY_UNRESOLVED",
+                      "no unambiguous unchanged topology is recorded for the source run",
+                      "give topology: the parameters the source coordinates were run with")
+    engine = adapter_with("build_system")
+    if engine is None:
+        return failed("BUILD_ENGINE_UNAVAILABLE", "no engine here builds a simulation system")
+    return engine.build_system(ctx, params)

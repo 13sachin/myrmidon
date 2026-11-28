@@ -1,7 +1,7 @@
 """The outside databases a value is grounded in.
 
 RCSB PDB text search and the chemical component dictionary (fetch_pdb lives in
-engines/structure/tools_structure.py; this finds entries, and says what a deposited ligand's
+tools/structure.py; this finds entries, and says what a deposited ligand's
 code is).
 
 PubChem lookup: ground molecular facts (formula, charge, SMILES) in a

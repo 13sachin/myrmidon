@@ -1,4 +1,10 @@
-"""The reference dataset a parameter fit trains against, collected from a stage's runs."""
+"""The QM/MM tools: select the QM region, and collect the reference dataset a force-matching
+fit trains against.
+
+Bind the public QM-region tool to trusted library resolution and engine partitioning.
+
+The reference dataset a parameter fit trains against, collected from a stage's runs.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +16,26 @@ from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import system_file
-from myrmidon.engines.registry import DatasetRequest, fit_adapter
+from myrmidon.engines.registry import DatasetRequest, fit_adapter, qm_partitioner
+from myrmidon.execution.qm_region import QMRegionParams, partition_region
+
+
+@tool(
+    "qm_region",
+    report_params=('coords', 'components', 'boundaries', 'charge', 'multiplicity',
+                   'selections', 'padding_nm', 'template'),
+    description="Select the QM region; writes the system's CPMD input, the QM index group and "
+    "the selection file, and says the charge, multiplicity and electrons the selection leaves "
+    "and the elements guessed for atom types the topology gives no atomic number for.",
+    tags={"qmmm"}, requires=(qm_partitioner().requires if qm_partitioner() else frozenset()),
+    contract=Contract(consumes={"topology": "topology", "coords": "structure",
+                                "template": "cpmd_input", "pp_info": "pp_info"},
+                      upstream="template",
+                      produces=(Produces("cpmd_input"), Produces("index"),
+                                Produces("qm_selection"))),
+)
+def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
+    return partition_region(ctx, params)
 
 
 class DatasetCollectParams(BaseModel):

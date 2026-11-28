@@ -24,7 +24,7 @@ def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
     from myrmidon.core import mandate as mandates
     from myrmidon.core.tool import CALL_MANDATE
     from myrmidon.execution.gate import submission_gate
-    from myrmidon.orchestration.tools_stage_run import StageRunParams
+    from myrmidon.tools.stage import StageRunParams
 
     ctx, ws = supplied_study, supplied_study.workspace
     mandate = mandates.read_mandate(ws)
@@ -54,7 +54,7 @@ def test_no_job_is_booked_under_a_schema_2_mandate(supplied_study):
     from myrmidon.core import mandate as mandates
     from myrmidon.core.tool import CALL_MANDATE
     from myrmidon.execution.gate import submission_gate
-    from myrmidon.orchestration.tools_stage_run import StageRunParams
+    from myrmidon.tools.stage import StageRunParams
 
     ctx, ws = supplied_study, supplied_study.workspace
     mandate = mandates.read_mandate(ws)

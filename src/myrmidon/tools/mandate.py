@@ -1,5 +1,6 @@
 """The mandate tools: write the study's mandate for the researcher, show it, and preview a
-published protocol's stages (orchestration/mandate_compile.py does each)."""
+published protocol's stages (orchestration/mandate_compile.py does each).
+"""
 
 from __future__ import annotations
 

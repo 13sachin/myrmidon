@@ -519,7 +519,7 @@ def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
 
 
 def _protocol_invariants(ctx: ToolContext, mandate: mandates.Mandate) -> list:
-    from myrmidon.execution.tools_inputsets import protocol_of
+    from myrmidon.knowledge.methods import protocol_of
 
     protocol = protocol_of(ctx, mandate)
     return list(protocol.invariants) if protocol is not None else []
@@ -594,8 +594,7 @@ def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, previe
     resolution (None without a QM part)."""
     from myrmidon.analysis.selection import mandate_manifest
     from myrmidon.engines.registry import adapter_with
-    from myrmidon.execution.tools_inputsets import protocol_of
-    from myrmidon.knowledge.methods import MethodFit, method_context
+    from myrmidon.knowledge.methods import MethodFit, method_context, protocol_of
 
     if preview:
         from myrmidon.engines.facts import system_manifest

@@ -5,8 +5,12 @@ from types import SimpleNamespace
 
 from tests.conftest import _qmmm, coupled_study, planted_segments
 
-from myrmidon.analysis.measure import _held_to, execute_measurement, resolve_measurement
-from myrmidon.analysis.tools_measure import MeasureParams
+from myrmidon.analysis.measure import (
+    MeasureParams,
+    _held_to,
+    execute_measurement,
+    resolve_measurement,
+)
 
 
 def _energy(ctx, rel, times, value):

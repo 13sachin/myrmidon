@@ -72,7 +72,7 @@ def test_a_compiled_seed_job_stages_its_bundle_as_approved(ws_ctx):
     from myrmidon.engines.mimic.job import build_job
     from myrmidon.engines.registry import Layout
     from myrmidon.execution.seed import prepare_compiled, stage_companions
-    from myrmidon.orchestration.tools_stage_run import StageRunParams
+    from myrmidon.tools.stage import StageRunParams
 
     content = b"! keep\r\n&MIMIC\r\nPATHS\r\n1\r\n/old\r\n&END\r\n&CPMD\r\nRESTART ALL\r\n&END\r\n"
     stage = supplied_stage(ws_ctx, content)

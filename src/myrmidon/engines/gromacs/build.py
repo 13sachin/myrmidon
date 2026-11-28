@@ -49,6 +49,18 @@ _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
 _SOLVENT = re.compile(r"Number of solvent molecules:\s*(\d+)")
 
 
+def solvent_added(text: str) -> int | None:
+    """The solvent molecules solvate says it added; None when it says none."""
+    m = _SOLVENT.search(text)
+    return int(m.group(1)) if m else None
+
+
+def ions_added(text: str) -> tuple[int | None, int | None]:
+    """(positive, negative) ions genion says it added; (None, None) when it says none."""
+    m = _IONS.search(text)
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
 def ion_charges(itp: Path) -> Reading[dict[str, int]]:
     """Complete ion charges, with unread atoms preventing partial charge totals."""
     read = parse_itp_atoms(itp.read_text(errors="replace"))
@@ -425,8 +437,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
                              "-o", str(solvated), "-p", str(top_s)], cwd=run)
         if proc.returncode != 0 or not solvated.exists():
             return stop("solvate", gmx_error(proc), proc, code="GMX_SOLVATE_FAILED")
-        m = _SOLVENT.search(proc.stdout + proc.stderr)
-        facts["n_solvent"] = int(m.group(1)) if m else None
+        facts["n_solvent"] = solvent_added(proc.stdout + proc.stderr)
         gro, top = solvated, top_s
         written += [(gro, "structure"), (top, "topology")]
         done.append("solvate")
@@ -496,8 +507,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         proc = run_gmx(ctx, args, cwd=run, stdin=f"{group}\n")
         if proc.returncode != 0 or not ionized.exists():
             return stop("genion", gmx_error(proc), proc, code="GMX_GENION_FAILED")
-        m = _IONS.search(proc.stdout + proc.stderr)
-        n_pos, n_neg = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+        n_pos, n_neg = ions_added(proc.stdout + proc.stderr)
         facts.update(n_ions_positive=n_pos, n_ions_negative=n_neg)
         gro, top = ionized, top_i
         written += [(gro, "structure"), (top, "topology")]
