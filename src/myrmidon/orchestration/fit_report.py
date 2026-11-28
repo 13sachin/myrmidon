@@ -386,15 +386,15 @@ def _current(root: Path, a: ArtifactRef | None) -> Path | None:
     return path if path.is_file() and sha256_file(path) == a.sha256 else None
 
 
-def _scan_of(stage: str | None, mandate) -> list | None:
-    """The frames a minimising stage of the mandate works over; None for any other stage."""
-    found = mandate.method.stage(stage) if mandate is not None and stage else None
+def _scan_of(stage: str | None, spec) -> list | None:
+    """The frames a minimising stage of the protocol works over; None for any other stage."""
+    found = spec.stage(stage) if spec is not None and stage else None
     if found is None or found.kind != "energy_minimization" or found.scan is None:
         return None
     return found.scan.values if found.scan.parameter == "frames" else None
 
 
-def _comparison_block(root: Path, calls: list[ProvenanceEvent], mandate=None) -> dict:
+def _comparison_block(root: Path, calls: list[ProvenanceEvent], spec=None) -> dict:
     """Every topology compared with the reference: its forces (the latest per topology) and the
     pair geometries measured against the reference ensemble, each re-read from the file the call
     wrote."""
@@ -449,7 +449,7 @@ def _comparison_block(root: Path, calls: list[ProvenanceEvent], mandate=None) ->
     for ev in calls:
         if not ev.ok or not _booked_stage(ev):
             continue
-        frames = _scan_of(named_stage(ev), mandate)
+        frames = _scan_of(named_stage(ev), spec)
         if not frames:
             continue
         inputs = {kind_read(ev.tool, a.role): a.path for a in ev.inputs}
@@ -461,7 +461,7 @@ def _comparison_block(root: Path, calls: list[ProvenanceEvent], mandate=None) ->
 
 
 def _booked_stage(event) -> bool:
-    """Whether a booking explicitly records execution of a mandate stage."""
+    """Whether a booking explicitly records execution of a protocol stage."""
     return bool(named_stage(event)) and any(
         spec.name == event.tool and books(spec) for spec in REGISTRY.specs())
 
@@ -471,12 +471,12 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
     view = LedgerView.read(ws)
     calls = view.calls
     root = ws.root
-    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
 
-    mandate = read_mandate(ws)
+    spec = read_protocol(ws)
 
     def of_kind(ev, kind: str) -> bool:
-        found = (mandate.method.stage(named_stage(ev)) if mandate is not None
+        found = (spec.stage(named_stage(ev)) if spec is not None
                  and _booked_stage(ev) else None)
         return found is not None and found.kind == kind and found.regime != "mm"
 
@@ -513,7 +513,7 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
                 for e in frames],
         },
         "rounds": rounds,
-        "comparison": _comparison_block(root, calls, mandate),
+        "comparison": _comparison_block(root, calls, spec),
         "gate_refusals": [
             {"tool": e.tool, "timestamp": e.timestamp.isoformat(timespec="seconds"),
              "findings": e.knowledge_refs} for e in refusals],

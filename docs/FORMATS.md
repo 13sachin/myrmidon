@@ -25,6 +25,7 @@ A study is a directory:
 | `myrmidon.ledger.jsonl` | the provenance ledger (below) |
 | `NN_name/` | stages, numbered in the order they were made (`01_input`, `02_em`, ...) |
 | `NN_name/NN_deffnm/` | one coupled run each: `stage_run` allocates a numbered directory under its stage per submission and never reuses one, since CPMD's output names are fixed |
+| `protocol.yaml` | what the study simulates, written by `protocol_write` (below) |
 | `mandate.yaml` | the study's mandate, written by `mandate_write` (below) |
 | `STATUS.md` | derived view of the recorded study position, accounting, engine environment, files, jobs, deliverables and unread source evidence; replaced atomically after calls and observed job changes, never read as authority; generation time is separate from each job's observation time |
 | `observations/observation-<delivery id>.json` | immutable unabridged model-visible observation retained for findings/errors or before transport shortening; contains extras absent from the ledger, excludes private fields, and has a SHA-256 in the result's `detail` reference; `omitted_fields: []` means the inline result is complete; a delivery ID is not a ledger event ID |
@@ -36,7 +37,7 @@ A study is a directory:
 | `system/<sha256>.selection.json` | the atoms a reference of a mandate resolved to, kept by the SHA-256 of its bytes and never overwritten (below) |
 | `<run input>.myrmidon.json` | beside a stage's compiled run input: how the topology the engine preprocessed for it stands to the system's manifest (below) |
 | `report.md` | the study's report, written by `study_report` from the trace, and the mandate where the study has one: the harness's sections, the model's prose after each, and any section of the model's own after them |
-| `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `synthetic` (some run of the study was simulated), `deliverables` (name -> `{property, stage, parameters_from, measured, synthetic, event, file, quantities}`, with the `observable_digest` and `frames` its measurement states, and for one measured on atoms `of` — each side's reference -> the SHA-256 of its selection file — and the `manifest` digest they were resolved in), `stages` (each mandate stage's `{stage, kind, target, reached, checks, jobs, core_h_booked, synthetic}`), `decisions` (every decision the ledger records, each a `study_decision` with its `event`; a prepared molecular form as a `modeling` one), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), `values` (every value the report states, with its event and file) and a fit's `rounds` (`[]` without one, with the fit's tables' data beside them). A study with no mandate states `question`, an empty `mandate_digest`, `decisions`, `figures`, `steps` (the event ids of its calls), `synthetic`, `values` and `rounds` |
+| `report.json` | the report's data beside it, written with every `report.md`: `question`, `mandate_digest`, `revision`, `approval_event`, `core_h_booked`, `core_h_ceiling`, `synthetic` (some run of the study was simulated), `deliverables` (name -> `{property, stage, parameters_from, measured, synthetic, event, file, quantities}`, with the `observable_digest` and `frames` its measurement states, and for one measured on atoms `of` — each side's reference -> the SHA-256 of its selection file — and the `manifest` digest they were resolved in), `stages` (each protocol stage's `{stage, kind, target, reached, checks, jobs, core_h_booked, synthetic}`), `decisions` (every decision the ledger records, each a `study_decision` with its `event`; a prepared molecular form as a `modeling` one), `refused_or_failed_calls` (how many since the first approval), `deviations` (those not made good, each `{kind, ...}`: `unapproved` with its `revision`; `never_ran` with `stage`, `locked_by`; `failed_job` with `stage`, `job`, `state`, `exit_code`; `refused` or `failed_call` with `tool`, `stage`, `event`, `finding`; `revision` with `approver`, `event`), `values` (every value the report states, with its event and file) and a fit's `rounds` (`[]` without one, with the fit's tables' data beside them). A study with no mandate states `question`, an empty `mandate_digest`, `decisions`, `figures`, `steps` (the event ids of its calls), `synthetic`, `values` and `rounds` |
 | `inbox.jsonl` | parked questions and notices, and the answers to them (below) |
 | `NN_name/.receipt-*/` | a job's node receipt (below) |
 | `.myrmidon/` | the harness's own state, not study artifacts: the job store, run scratch, `transcripts/` of `myrmidon run` sessions started in the study, `wakes/` (every wake's transcript and its index), `recovery.json` (the continuation under the mandate, below) and `mandates/` (every mandate revision written) |
@@ -53,59 +54,73 @@ A successful poll clears that error. Rendering a view never updates an observati
 - `created`: ISO 8601, UTC, to the second.
 - `origin`: the project directory that made the study; absent when none did.
 
-## Mandate: `mandate.yaml`
+## Protocol: `protocol.yaml`
 
-Written by `mandate_write` only (`file_write` refuses it); its fields are `core/mandate.py`'s
-`Mandate`, in a research proposal's order: `schema` (3; a v2 file keeps its `subsystems` and
-its restraints and QM regions as words, a v1 file its stage strings, decisions and
-deliverables, each hashed as written), `question` (verbatim), `system` (`description`,
-`files`: each `path`, `kind` — an artifact kind of the contracts, with a topology's local
-`#include` `.itp` files added automatically — and `sha256` when written; `hamiltonian`: `mm`
-method id read from the topology's force field, plus optional `qm` and `coupling`;
+Written by `protocol_write` only (`file_write` refuses it); its fields are
+`core/simulation.py`'s `SimulationSpec`: `protocol` (the published sequence followed, as
+`<id>@v<N>`), `system` (`description`, `files`: each `path`, `kind` — an artifact kind of the
+contracts, with a topology's local `#include` `.itp` files added automatically —, `sha256`
+when written and `source` (`<study>/<path>`) for a file another study of the project wrote;
 `selections`: name → a definition, `{of, residues, numbering, within}` — `of` a component,
 group or selection; `residues` as the `structure` numbers them (`57`, `50-60`) or as the
 `deposit` labels them (`A:HIS57`); `within` `{of, distance_nm, coordinates, frame, periodic,
 include: atoms | residues}`, measured once on that file; `manifest`: the pinned manifest,
-`{path, sha256, digest}`; `resolved`: every reference the mandate makes — each stage's
-restraint targets and QM components, each deliverable's sides, each named selection — →
-`{path, sha256, atoms, charge}`, the selection file it resolved to; a v2 file's `subsystems`:
-name → `kind`, `molecules`, `resnames`, `chains`, `resid`, `charge`), `method` (`protocol` as `<id>@v<N>`, `stages`: each a `StageSpec` with
-`name`, `kind` — `energy_minimization`, `molecular_dynamics`, `single_point_calculation`,
-`force_matching` or `task`; an older file's `minimize`, `dynamics`, `single_point` and
-`parameter_fit` are read as these and hashed as written — `regime`,
-`starts_from` (the stage whose collected run it continues: by default the one before it, an
-earlier one when stages branch, itself to extend a finished run), `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps`, `steps`, `restraints` (each
-`{target, atoms: all | heavy | backbone, k_kj_mol_nm2}`, a target written alone holding its
-heavy atoms), `sampling_ps` (unset on a molecular_dynamics stage whose trajectory or energy file a
-deliverable reads, its length in the method's `default_frames_per_deliverable_stage` intervals,
-in whole steps; an interval longer than the multiple its engine needs is a whole multiple of it;
-never coarser than the stage's own default), and
-optional `qm_region` (`components`, `charge`,
-`multiplicity`, `padding_nm`), `scan`, `converge`, `fit_mode` (what a
-`force_matching` stage moves: `both`, `charges` or `bonded`) and `parameters_from` (the
-parameter set the stage runs on: an earlier `force_matching` stage, whose collected run's candidate topology it
-is, or the path of a system file of kind `topology`; unset, the system's), compiled on the fly by
-`execution/stage.py`), `decisions` (`yours`: each `said`, the researcher's words, and
-`locks`, a mapping of `<stage>.<field>` or `*.<field>` paths — or a `target` and `keys` —
-to a scalar, a list of allowed values or `{min, max}`; `proposed`: each `what`, `locks` or
-`target`/`keys`, and `source`), `deliverables` (each `name`, `property` — compiled by
-`analysis/resolve.py` into `tool` and `params` — `target`, `reference`, `atoms`,
-`align_to`, `reference_frame`, `over` naming the stage whose run is measured, and
-`statistics`), `cost` (`estimate_core_h`, `ceiling_core_h`), `recovery` (`reruns`,
-`model_fixes`, `deadline_h`), `status` (`ready` or `needs_input`), `questions` (at most
-three, while `needs_input`), `revision`, `reason` (why a revision was written) and
-`digest`.
+`{path, sha256, digest}`; `resolved`: every reference the protocol makes — each stage's
+restraint targets and QM components, each observable's sides, each named selection — →
+`{path, sha256, atoms, charge}`, the selection file it resolved to), `hamiltonian` (`mm`
+method id read from the topology's force field, plus optional `qm` and `coupling`), `stages`
+(each with `name`, `kind` — `energy_minimization`, `molecular_dynamics`,
+`single_point_calculation`, `force_matching` or `task` —, `regime`, `starts_from` (the stage
+whose collected run it continues: by default the one before it, an earlier one when stages
+branch, itself to extend a finished run), `ensemble`, `temperature_k`, `pressure_bar`,
+`duration_ps`, `steps`, `restraints` (each `{target, atoms: all | heavy | backbone,
+k_kj_mol_nm2}`, a target written alone holding its heavy atoms), `sampling_ps` (unset on a
+molecular_dynamics stage whose trajectory or energy file an observable reads, its length in
+the method's `default_frames_per_deliverable_stage` intervals, in whole steps; an interval
+longer than the multiple its engine needs is a whole multiple of it; never coarser than the
+stage's own default), and optional `qm_region` (`components`, `charge`, `multiplicity`,
+`padding_nm`, `boundaries`), `seed`, `scan`, `converge`, `fit_mode` (what a `force_matching`
+stage moves: `both`, `charges` or `bonded`) and `parameters_from` (the parameter set the
+stage runs on: an earlier `force_matching` stage, whose collected run's candidate topology
+it is, or the path of a system file of kind `topology`; unset, the system's), compiled on
+the fly by `execution/stage.py`), and `observables` (name → `property` — compiled by
+`analysis/resolve.py` into the measuring call —, `target`, `reference`, `atoms`, `align_to`,
+`reference_state` (`stage_start`, `stage_end` of a stage, or a `structure` file), `over`
+naming the stage whose run is measured, `statistics`, `window`, `pairs`; or `tool` and
+`params` for a number a tool of its own measures). A QM charge `protocol_write` read from
+the region's atoms is recorded on the ledger as a `default` decision, and read again from
+the system the next time the protocol is written unless the researcher locks one. A study
+whose protocol has no file of its own (one written before it had one) has it read from its
+schema 2 or 3 `mandate.yaml`.
 
-The digest is the sha256 of the file's other fields (as sorted JSON) followed by each system
-file's path and current sha256, then each pinned file's (the manifest, then the resolved
-selections), in the order listed: a mandate edited, a system file replaced, or a pinned file
-whose bytes changed or that is gone, has another digest. An approval is a ledger event with `tool` `mandate_approve`,
-written by the researcher's act (`myrmidon approve`, a client's dialog, Hermes's `/approve`),
-with `params` `digest`, `approver`, `via`, `origin`, `revision` and `ceiling_core_h`, the
-mandate file, the system files and the pinned files as `inputs`, and `mandate` set to the
-digest. A mandate
-holds while its digest, computed now, is one an approval names. Every revision written is
-kept as `.myrmidon/mandates/r<revision>-<first 12 digest characters>.yaml`.
+## Mandate: `mandate.yaml`
+
+Written by `mandate_write` only (`file_write` refuses it); its fields are `core/mandate.py`'s
+`Mandate`, the researcher's bounds on the protocol: `schema` (4), `question` (verbatim),
+`system_pins` (each `{path, sha256}`: the protocol's system files and each file a stage's
+seed supplies), `locks` (each `said`, the researcher's words, and `locks`, a mapping of
+`<stage>.<field>` or `*.<field>` paths — or a `target` and `keys` — to a scalar, a list of
+allowed values or `{min, max}`), `ceiling_core_h`, `recovery` (`reruns`, `model_fixes`,
+`deadline_h`), `status` (`ready` or `needs_input`), `questions` (at most three, while
+`needs_input`), `revision`, `reason` (why a revision was written) and `digest`.
+
+The digest is the sha256 of the file's other fields (as sorted JSON) followed by each pinned
+file's path and current sha256, in the order listed: a mandate edited, or a pinned file whose
+bytes changed or that is gone, has another digest. The protocol is not in it: a protocol
+written again within the locks and the pinned system leaves the approval standing, and the
+submission gate holds every job to the locks on the protocol as it stands. An approval is a
+ledger event with `tool` `mandate_approve`, written by the researcher's act (`myrmidon
+approve`, a client's dialog, Hermes's `/approve`), with `params` `digest`, `approver`, `via`,
+`origin`, `revision` and `ceiling_core_h`, the mandate file and the pinned files as `inputs`,
+and `mandate` set to the digest. A mandate holds while its digest, computed now, is one an
+approval names. Every revision written is kept as
+`.myrmidon/mandates/r<revision>-<first 12 digest characters>.yaml`.
+
+A schema 2 or 3 mandate stated the protocol inside it (`system`, `method`, `decisions`,
+`deliverables`, `cost`): it is read as history — its protocol read from it, its decisions'
+`yours` as its locks, its digest computed over the file as written followed by its system
+files and pinned files — and never written over, revised or booked under; a schema 1 file is
+not read.
 
 ## Ledger
 

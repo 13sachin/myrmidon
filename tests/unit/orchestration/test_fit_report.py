@@ -158,7 +158,7 @@ def test_a_script_output_directory_is_not_a_minimisation(tmp_path):
 
     stage = SimpleNamespace(kind="energy_minimization", scan=SimpleNamespace(parameter="frames",
                                                                              values=[0]))
-    mandate = SimpleNamespace(method=SimpleNamespace(stage=lambda name: stage))
+    mandate = SimpleNamespace(stage=lambda name: stage)
     event = ProvenanceEvent(tool="script_run", params={"stage": "scan", "inputs": ["coords.gro"]})
     assert _comparison_block(tmp_path, [event], mandate)["minimisations"] == []
 
@@ -193,7 +193,7 @@ def test_a_minimisation_reads_inputs_from_recorded_artifact_kinds(tmp_path):
 
     stage = SimpleNamespace(kind="energy_minimization",
                             scan=SimpleNamespace(parameter="frames", values=[0, 2]))
-    mandate = SimpleNamespace(method=SimpleNamespace(stage=lambda name: stage))
+    mandate = SimpleNamespace(stage=lambda name: stage)
     event = ProvenanceEvent(tool="stage_run", knowledge_refs=["stage:scan"], inputs=[
         ArtifactRef(path="system.top", role="inputs.topology", sha256="top", size_bytes=0),
         ArtifactRef(path="frames.xtc", role="inputs.trajectory", sha256="frames", size_bytes=0)])

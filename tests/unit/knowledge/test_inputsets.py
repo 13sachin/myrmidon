@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.conftest import GROMACS_FIXTURES, compiles, fixture_sets, prepqm_answers
+from tests.conftest import GROMACS_FIXTURES, compiles, fixture_sets, prepqm_answers, write_study
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.invariants import evaluate_invariants
@@ -484,7 +484,7 @@ def _qm_study(ws_ctx, protocol: str, stages: list[dict] | None = None) -> dict:
              "topology": rel(stage / "acetone_equilibrated.top"),
              "index": rel(stage / "index.ndx")}
     mandate = protocol_mandate(protocol)
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": protocol, "protocol": protocol, "ceiling_core_h": 500.0,
         "system_files": [{"path": p, "kind": k} for k, p in files.items()],
         "hamiltonian": mandate.hamiltonian.model_dump(exclude_none=True),

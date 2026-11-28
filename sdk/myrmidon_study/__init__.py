@@ -126,7 +126,7 @@ class StudyView:
 
     # --- stages and their files ---------------------------------------------------------
     def stages(self) -> list[str]:
-        """The stages whose runs the study collected, in the mandate's order."""
+        """The stages whose runs the study collected, in the protocol's order."""
         return list(self.context.get("stages", {}))
 
     def stage(self, name: str) -> dict[str, Path]:
@@ -326,8 +326,8 @@ class StudyView:
     # --- what the study rests on ----------------------------------------------------------
     def decisions(self) -> dict:
         """The study's decisions as its ledger records them (``recorded``: each with its
-        category, subject, choice, who made it and its basis), and the mandate's decisions:
-        the researcher's own (``yours``) and the ones proposed for them (``proposed``)."""
+        category, subject, choice, who made it and its basis), and the researcher's locks
+        the mandate states (``locks``: each with their words and what it holds)."""
         return dict(self.context.get("decisions", {}))
 
     def stage_settings(self, stage: str) -> dict[str, dict]:

@@ -7,6 +7,7 @@ from tests.conftest import REGION, coupled_study
 from tests.unit.engines.mimic.test_pp_runtime import record_potentials
 from tests.unit.engines.mimic.test_supplied import supplied_stage
 
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.mimic.job import job_findings, scan_job
 from myrmidon.engines.mimic.preparation import stage_inputs
@@ -100,13 +101,14 @@ def test_a_compiled_seed_job_stages_its_bundle_as_approved(ws_ctx):
 
 
 def test_frame_scan_launch_uses_the_checked_library_for_every_point(ws_ctx, pp_potentials):
-    held = coupled_study(ws_ctx, [{
+    coupled_study(ws_ctx, [{
         "name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
         "qm_region": REGION, "scan": {"parameter": "frames", "values": [0, 1]}}])
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "reference"})
     assert prepared.ok, prepared.error
-    stage = held.method.stage("reference")
-    additions, _ = stage_inputs(ws_ctx, held.spec(), stage, prepared.files, False)
+    spec = read_protocol(ws_ctx.workspace)
+    stage = spec.stage("reference")
+    additions, _ = stage_inputs(ws_ctx, spec, stage, prepared.files, False)
     inputs = {kind: ws_ctx.workspace.resolve(path)
               for kind, path in (prepared.files | additions).items()}
     inputs["trajectory"] = ws_ctx.workspace.root / "trajectory.trr"

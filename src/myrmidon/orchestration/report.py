@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from myrmidon.core.observation import JobState
 from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.simulation import SimulationSpec, read_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run_values
@@ -187,6 +188,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     digests = {a.digest for a in signed}
     since = min((a.timestamp for a in signed if a.timestamp), default=None)
     held = next((a for a in reversed(signed) if a.digest == mandate.digest), None)
+    spec = read_protocol(ws) or SimulationSpec()
     s: dict[str, list[str]] = {key: [] for key in SECTIONS}
 
     s["question"] = [mandate.question]
@@ -194,7 +196,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     runs = [rec for rec in (store.list() if store else []) if rec.meta.get("mandate") in digests]
     by_id = view.by_id
     lin = lineage(ws)
-    order = [stage.name for stage in mandate.method.stages]
+    order = [stage.name for stage in spec.stages]
 
     def submission(rec):
         return by_id.get(rec.meta.get("event_id", ""))
@@ -209,21 +211,21 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     # a segment stopped at its walltime included
     segments = {stage.name: [by_event[sub.event_id] for sub, _, _ in
                              stage_segments(ws, stage.name) if sub.event_id in by_event]
-                for stage in mandate.method.stages}
+                for stage in spec.stages}
     run_readings = [run_values_of(ws, rec.label or rec.job_id, rec,
                                   rec.meta.get("event_id", ""))
                     for _, rec in staged if rec.state is JobState.COMPLETED]
     values = [v for reading in run_readings for v in reading.value]
     reader_findings = [f for reading in run_readings for f in reading.findings("run log")]
 
-    table, found, delivered = deliverable_rows(mandate.spec(), events, digests, since)
-    s["results"] = table if mandate.deliverables else ["(the mandate names no deliverables)"]
+    table, found, delivered = deliverable_rows(spec, events, digests, since)
+    s["results"] = table if spec.observables else ["(the protocol names no deliverables)"]
     values += found
-    s["stages"], stages = stage_rows(mandate, staged, segments)
-    s["methods"] = ["```", *method_lines(mandate), "```"]
+    s["stages"], stages = stage_rows(spec, staged, segments)
+    s["methods"] = ["```", *method_lines(mandate, spec), "```"]
     s["decisions"], decided = decision_rows(events)
 
-    deviations, raw = departures(mandate, events, staged, signed, since, held,
+    deviations, raw = departures(mandate, spec, events, staged, signed, since, held,
                                  ran={name for ev in events if ev.event_id in lin.completed
                                       for name in lin.stages_of(ev)})
     deviations += other_envelopes(events, ctx.config.session)
@@ -238,7 +240,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
         + (f"approved by {held.approver} (event {held.event_id})" if held else "NOT approved"),
         f"- core-hours: {_fmt(booked)} booked; {_fmt(spent.used)} used, "
         f"{_fmt(spent.in_flight)} in flight, of the ceiling's "
-        f"{_fmt(mandate.cost.ceiling_core_h)}",
+        f"{_fmt(mandate.ceiling_core_h)}",
         *(f"- {stage} wrote: " + ", ".join(f"{role} `{path}`" for role, path in files.items())
           for stage, files in key_outputs(events, staged).items()),
         f"- every call, its command, inputs and outputs by hash: "
@@ -251,7 +253,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "approval_event": held.event_id if held is not None else "",
               "core_h_booked": booked, "core_h_used": spent.used,
               "core_h_in_flight": spent.in_flight,
-              "core_h_ceiling": mandate.cost.ceiling_core_h,
+              "core_h_ceiling": mandate.ceiling_core_h,
               "synthetic": any(rec.backend == SIMULATED for rec in runs),
               "deliverables": delivered, "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations}
@@ -342,20 +344,20 @@ def measurement_rows(calls) -> tuple[list[str], list]:
     return (lines if values else ["(nothing was measured)"]), values
 
 
-def method_lines(mandate) -> list[str]:
-    """The system, the method and the decisions as the approval rendered them: the
-    researcher's in their words, and each choice made for them with its basis and what it
-    rests on, as the mandate holds it."""
+def method_lines(mandate, spec) -> list[str]:
+    """What the approval signed and what was simulated, as the approval renders them: the
+    pinned system and the researcher's locks in their words, and the protocol's system,
+    Hamiltonian and stages."""
     from myrmidon.core import mandate as mandates
 
-    rendered = mandates.render(mandate).split("\n")
-    start = next(i for i, line in enumerate(rendered) if line.startswith("SYSTEM"))
-    end = next(i for i, line in enumerate(rendered) if line.startswith("DELIVERABLES"))
-    return rendered[start:end - 1]
+    rendered = mandates.render(mandate, spec).split("\n")
+    start = next(i for i, line in enumerate(rendered) if line.startswith("GUARDRAILS"))
+    end = next(i for i, line in enumerate(rendered) if line.strip().startswith("deliverables:"))
+    return [line for line in rendered[start:end] if not line.startswith("GUARDRAILS")]
 
 
-def stage_rows(mandate, staged, segments: dict[str, list]) -> tuple[list[str], list[dict]]:
-    """(the Stage Table, its rows as report.json states them): each mandate stage's kind,
+def stage_rows(spec, staged, segments: dict[str, list]) -> tuple[list[str], list[dict]]:
+    """(the Stage Table, its rows as report.json states them): each protocol stage's kind,
     its target against how far its latest run got over the jobs of its ``segments``, the
     facts its engine states first of such a run, and the core-hours its jobs booked."""
     from myrmidon.engines.facts import headline_values, run_reached
@@ -363,7 +365,7 @@ def stage_rows(mandate, staged, segments: dict[str, list]) -> tuple[list[str], l
     lines = ["| Stage | Kind / ensemble | Target → reached | Key check | core-h |",
              "|---|---|---|---|---|"]
     rows: list[dict] = []
-    for stage in mandate.method.stages:
+    for stage in spec.stages:
         jobs = [rec for name, rec in staged if name == stage.name]
         done = [rec for rec in jobs if rec.state is JobState.COMPLETED]
         kind = " ".join(x for x in (stage.kind, stage.ensemble or "",
@@ -403,13 +405,13 @@ def stage_rows(mandate, staged, segments: dict[str, list]) -> tuple[list[str], l
 
 
 def _stage_ref(ev) -> str:
-    """The mandate stage a call was made for: the one its refs name, else its parameter."""
+    """The protocol stage a call was made for: the one its refs name, else its parameter."""
     from myrmidon.core.lineage import named_stage
 
     return named_stage(ev) or str(ev.params.get("stage") or "")
 
 
-def departures(mandate, events, staged, signed, since, held, ran: set[str]
+def departures(mandate, spec, events, staged, signed, since, held, ran: set[str]
                ) -> tuple[list[dict], int]:
     """(what departed from the approved mandate, each as a record of its kind; how many calls
     were refused or failed under it): the revision on disk not approved (``unapproved``); a
@@ -419,12 +421,11 @@ def departures(mandate, events, staged, signed, since, held, ran: set[str]
     (``refused``, ``failed_call``); each revision approved after the first (``revision``)."""
     from myrmidon.core.simulation import field_value, locks_on
 
-    spec = mandate.spec()
     out: list[dict] = []
     if held is None:
         out.append({"kind": "unapproved", "revision": mandate.revision})
-    for stage in mandate.method.stages:
-        locked = [said for field, _, said in locks_on(spec, mandate.decisions.yours,
+    for stage in spec.stages:
+        locked = [said for field, _, said in locks_on(spec, mandate.locks,
                                                        stage.name)
                   if stage.name not in ran and field_value(stage, field) is not None]
         if locked:

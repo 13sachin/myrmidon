@@ -721,15 +721,15 @@ def _run_in_session(ctx: ToolContext, params: ScriptRunParams, spec: JobSpec, ar
 
 
 def _governed(ws) -> dict:
-    """What the study's mandate states that a script reads: its question, its digest and its
-    decisions, the researcher's and the proposed."""
+    """What the study's mandate states that a script reads: its question, its digest and the
+    researcher's locks on the protocol (``locks``)."""
     from myrmidon.core.mandate import read_mandate
 
     mandate = read_mandate(ws)
     if mandate is None:
         return {}
     return {"question": mandate.question, "mandate": mandate.digest,
-            "decisions": mandate.decisions.model_dump(mode="json")}
+            "decisions": {"locks": [rule.model_dump(mode="json") for rule in mandate.locks]}}
 
 
 @tool(

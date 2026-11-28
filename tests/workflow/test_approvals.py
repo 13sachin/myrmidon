@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from tests.conftest import GROMACS_FIXTURES, compiles, sign
+from tests.conftest import GROMACS_FIXTURES, compiles, sign, write_study
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.tool import REGISTRY
@@ -26,7 +26,7 @@ def approved(ws_ctx, solvated):
     ws_ctx.backend.outcomes = lambda spec: (
         Failed(CRASHED) if "nvt_again" in str(spec.cwd) else Completed())
     stage = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 5000}
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}],
@@ -53,7 +53,7 @@ def test_an_approval_given_on_the_persons_channel_is_recorded_against_the_digest
 
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
     stage = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 5000}
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}],
@@ -105,7 +105,7 @@ def test_a_run_on_the_approved_system_descends_from_it_through_the_ledger(ws_ctx
     done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
     assert done.ok, done.summary
     confout = next(a for a in done.artifacts if a.role == "structure")
-    held = {f.sha256 for f in mandates.holding(ws).system.files}
+    held = {p.sha256 for p in mandates.holding(ws).system_pins}
     verdict = lineage(ws).fits(confout.path, confout.sha256, "structure", held)
     assert (verdict.ok, verdict.reached) == (True, True)
 
@@ -190,7 +190,7 @@ def test_a_stage_is_submitted_at_the_step_the_researcher_settled_for_it(ws_ctx, 
     """A step decided on the stage by name is held at the gate on the file written for that
     stage, and the run input compiled with it passes."""
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}],
@@ -208,7 +208,7 @@ def test_a_stage_is_submitted_at_the_step_the_researcher_settled_for_it(ws_ctx, 
 def test_a_key_decided_on_a_stage_that_none_of_its_files_sets_is_refused_at_the_gate(
         ws_ctx, solvated):
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}],

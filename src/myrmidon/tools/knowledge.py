@@ -620,20 +620,20 @@ def _methods(q: str) -> Observation:
 
 def _observables(ctx: ToolContext, named: str) -> Observation:
     """What each property offered reports (``observable_contracts``), or the one named;
-    with a study's mandate, which of them each stage's engine states."""
+    with a study's protocol, which of them each stage's engine states."""
     from myrmidon.analysis.observables import OBSERVABLES, observable_contracts
     from myrmidon.analysis.resolve import reader_of
-    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
 
     contracts = observable_contracts([named] if named else None)
     if not contracts:
         return failed("OBSERVABLE_UNKNOWN", f"no property {named!r} is offered here",
                       "an empty query lists every property")
-    mandate = read_mandate(ctx.workspace) if ctx.workspace is not None else None
+    spec = read_protocol(ctx.workspace) if ctx.workspace is not None else None
     stages = {s.name: [c["name"] for c in contracts
                        if OBSERVABLES[c["name"]].stated_by == "extractor"
                        or reader_of(c["name"], s) is not None]
-              for s in (mandate.method.stages if mandate else [])}
+              for s in (spec.stages if spec else [])}
     return Observation(ok=True, summary="; ".join(
         f"{c['name']}: {c['meaning']} ("
         + ", ".join(f"{e['engine']}: {e['term']}, {e['unit']}" for e in c["stated_by"]) + ")"

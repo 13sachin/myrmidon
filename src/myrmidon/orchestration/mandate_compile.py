@@ -1,15 +1,20 @@
-"""A mandate written, compiled and bound for the researcher to approve, and a protocol's
-stages tried on the built system at no cost: the library behind mandate_write, mandate_show
-and protocol_preview, which the terminal's study and loop commands read too.
+"""A study's protocol written, bound and compiled; its mandate written for the researcher
+to approve; and a published protocol's stages tried on the built system at no cost: the
+library behind protocol_write, mandate_write, mandate_show and protocol_preview, which the
+terminal's study and loop commands read too.
 
-There is no approve tool: a `ready` return is the signal. The model tells the researcher the
+The protocol (core/simulation.py) is what is simulated; the mandate (core/mandate.py) is
+what the researcher bounds it by — the question, the pinned system, their locks and the
+ceiling. A protocol written again within those bounds leaves the approval standing; one that
+breaks a lock or the pinned system is refused, its change the researcher's revision. There
+is no approve tool: a `ready` return is the signal. The model tells the researcher the
 stages and their cost in core-hours and ends its turn; the researcher approves with
 `/approve` in Hermes, the dialog in Pi, or `myrmidon approve` at a terminal
 (core/mandate.py records it).
 
-A protocol's stages are tried in a throwaway study under ``.myrmidon/preview/``, removed
-afterwards so the study's ledger records none of it: a mandate is written from the protocol
-— its stages, deliverables and Hamiltonian — over the study's own structure, topology and
+A published protocol's stages are tried in a throwaway study under ``.myrmidon/preview/``,
+removed afterwards so the study's ledger records none of it: a protocol is written from it
+— its stages, observables and Hamiltonian — over the study's own structure, topology and
 index, the compiler prices each stage for this system on this machine and checks the
 protocol's rules across its stages on what it compiles. Each stage is then prepared on the
 built system as ``stage_prepare`` compiles it (for a run input, the engine's own
@@ -38,16 +43,17 @@ from myrmidon.core import simulation
 from myrmidon.core.access import SessionPolicy
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import run_length
+from myrmidon.core.evidence import study_decisions
 from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observable import Align, AtomFilter, AtomPair, Statistic, Window
 from myrmidon.core.observation import Observation, ToolError, failed, refused
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck
 from myrmidon.core.validation import Finding
-from myrmidon.core.workspace import Workspace
+from myrmidon.core.workspace import PROTOCOL_FILE, Workspace
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.jobs import Spend, spent_under_mandates
 from myrmidon.execution.qm_region import open_chemistry, region_charges
-from myrmidon.knowledge.methods import knowledge_resolver
 
 PREVIEW_DIR = "preview"
 #: the system's files a stage is prepared on
@@ -101,7 +107,7 @@ def _stages(ctx, trial, protocol, system, overrides) -> list[PreviewStage]:
     files = {k: str(ctx.workspace.resolve(v)) for k, v in system.items() if v} if trial else {}
     prices = {name: price.model_dump() for name, price in price_protocol(
         protocol, ctx.config.compute, read_paces(ctx.config.studies_root)).items()}
-    unwritten = _mandate(trial, protocol, files, prices) if trial else {}
+    unwritten = _written(trial, protocol, files, prices) if trial else {}
     common = {k: files[k] for k in SYSTEM_KINDS if k in files}
     out: list[PreviewStage] = []
     for physical in protocol.stages:
@@ -133,19 +139,18 @@ def _scaled(stage: PreviewStage, made) -> None:
         stage.basis += f"; × {steps / own:.3g} for the length set here"
 
 
-def _mandate(trial, protocol, files: dict[str, str], prices: dict[str, dict]
+def _written(trial, protocol, files: dict[str, str], prices: dict[str, dict]
              ) -> dict[str, str]:
-    """Write the protocol as the trial study's mandate over the study's files, its price of
+    """Write the protocol as the trial study's own over the study's files, its price of
     each stage taking the place of ``prices``'; stage name -> why it is not in it. Stages a
     QM/MM Hamiltonian or a QM region cannot be written for on this system are left out, so
     the classical ones are still tried."""
     stages = [s.model_dump(mode="json", exclude_none=True) for s in protocol.stages]
-    call = {"question": f"preview of {protocol.id}", "ceiling_core_h": 1e9,
-            "protocol": protocol.ref,
+    call = {"protocol": protocol.ref,
             "system_files": [{"path": files[k], "kind": k} for k in SYSTEM_KINDS if k in files],
             **({"hamiltonian": protocol.hamiltonian.model_dump(mode="json", exclude_none=True)}
                if protocol.hamiltonian is not None else {})}
-    written = REGISTRY.call("mandate_write", trial, {**call, "stages": stages})
+    written = REGISTRY.call("protocol_write", trial, {**call, "stages": stages})
     if written.ok:
         prices.update(getattr(written, "stage_prices", None) or {})
         return {}
@@ -153,7 +158,7 @@ def _mandate(trial, protocol, files: dict[str, str], prices: dict[str, dict]
     classical = [s for s in stages if s.get("regime", "mm") == "mm"]
     if classical and len(classical) < len(stages):
         call.pop("hamiltonian", None)
-        written = REGISTRY.call("mandate_write", trial, {**call, "stages": classical})
+        written = REGISTRY.call("protocol_write", trial, {**call, "stages": classical})
         if written.ok:
             prices.update(getattr(written, "stage_prices", None) or {})
             return {s["name"]: why for s in stages if s not in classical}
@@ -204,7 +209,7 @@ class SystemFileIn(BaseModel):
                       "qm_selection, cpmd_restart, ...")
 
 
-class DeliverableIn(BaseModel):
+class ObservableIn(BaseModel):
     """A number the report will contain: in physical terms, an observable (``property``)
     of a ``target`` subsystem — against a ``reference`` subsystem for a relation between
     two —, its atoms filtered alike on every side, superposed on ``align_to`` from
@@ -213,7 +218,6 @@ class DeliverableIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str
     property: str = ""
     target: str = ""
     reference: str = ""
@@ -230,9 +234,7 @@ class DeliverableIn(BaseModel):
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
-class MandateWriteParams(BaseModel):
-    question: str = Field(default="", description="the researcher's question, verbatim; a "
-                          "revision keeps the revised mandate's")
+class ProtocolWriteParams(BaseModel):
     system_description: str = Field(default="", description="what will be simulated, in "
                                     "words: molecules, force field, solvent, box, size")
     system_files: list[SystemFileIn] = Field(default_factory=list, description="the files "
@@ -242,7 +244,7 @@ class MandateWriteParams(BaseModel):
         "for: name -> {of: <component, group or selection>, residues: [\"57\", \"50-60\"] "
         "(numbering: structure) or [\"A:HIS57\"] (numbering: deposit), within: {of, "
         "distance_nm, coordinates: <a structure file>, frame, periodic, include: "
-        "atoms|residues}}. Stages and deliverables name these, or the manifest's "
+        "atoms|residues}}. Stages and observables name these, or the manifest's "
         "component and group ids (protein, ligand, Protein_chain_A#1, ...), which "
         "system_build and this tool's manifest show")
     hamiltonian: simulation.Hamiltonian | None = Field(
@@ -262,7 +264,7 @@ class MandateWriteParams(BaseModel):
         "NVE|NVT|NPT, temperature_k, pressure_bar, duration_ps or "
         "steps, restraints: [what is held: a component, group or selection, or {target, "
         "atoms: all|heavy|backbone, k_kj_mol_nm2}; heavy atoms unless stated], sampling_ps "
-        "(unset on a stage a deliverable reads frames of: a default the approval shows), "
+        "(unset on a stage an observable reads frames of: a default the approval shows), "
         "qm_region {components: [names or {of: protein, residues: [A:42A], atoms: sidechain}], "
         "charge, "
         "multiplicity, padding_nm}, scan {parameter, values}, converge, fit_mode: "
@@ -270,20 +272,9 @@ class MandateWriteParams(BaseModel):
         "earlier force_matching stage, or a system topology's path: the parameter set it runs on, "
         "default the system's>}. Each stage's "
         "engine file is compiled from these; stage_prepare stage=<name> writes them")
-    decisions_yours: list[mandates.Decision] = Field(
-        default_factory=list, description="what the researcher decided in this "
-        "conversation: their words in `said`, and in `locks` the stage fields it fixes by "
-        "path: {\"production.duration_ps\": 1000, \"nvt.restraints\": [protein, ligand], "
-        "\"*.temperature_k\": 300}; a value, a list (one of) or {min, max}. A choice the "
-        "system files, the ceiling or the approval already hold (force field, budget, 'ask "
-        "me first') keeps its `said` with no locks. `keys` on `target` locks a booking "
-        "tool's parameter or the backend's")
-    decisions_proposed: list[mandates.Proposal] = Field(
-        default_factory=list, description="what you propose on their behalf, each with its "
-        "source")
-    deliverables: list[DeliverableIn] = Field(
-        default_factory=list, description="what the report will contain, in physical "
-        "terms: {name, property, target: <component, group or selection>, reference: "
+    observables: dict[str, ObservableIn] = Field(
+        default_factory=dict, description="what the report will contain, by name, in "
+        "physical terms: {property, target: <component, group or selection>, reference: "
         "<another> for a relation, atoms: heavy|backbone|ca|all (on every side alike), "
         "align_to: {subsystem: <component, group or selection>, atoms}, reference_frame: "
         "stage_start|<an earlier stage, where it ended>|minimised|<structure file>, over: "
@@ -292,12 +283,28 @@ class MandateWriteParams(BaseModel):
         "{label: [{of: ligand, name: N1}, {of: protein, residue: A:42A, name: OG}]}; "
         "endpoints may also be "
         "1-based atom ordinals. Each endpoint is resolved and pinned before approval")
+
+
+class MandateWriteParams(BaseModel):
+    question: str = Field(default="", description="the researcher's question, verbatim; a "
+                          "revision keeps the revised mandate's")
     ceiling_core_h: float | None = Field(default=None, description="the most the researcher "
                                          "lets the study book: theirs to state")
+    locks: list[mandates.LockRule] = Field(
+        default_factory=list, description="what the researcher decided in this "
+        "conversation that the protocol must keep: their words in `said`, and in `locks` "
+        "the protocol fields it fixes by path: {\"production.duration_ps\": 1000, "
+        "\"nvt.restraints\": [protein, ligand], \"*.temperature_k\": 300}; a value, a list "
+        "(one of) or {min, max}. `keys` on `target` locks a booking tool's parameter, the "
+        "backend's, or an engine key of a stage's files. A choice the system files, the "
+        "ceiling or the approval already hold is recorded with decision_record instead")
+    system_files: list[SystemFileIn] = Field(
+        default_factory=list, description="files the approval pins besides the protocol's "
+        "system files; unset, the protocol's alone")
     reruns: int = Field(default=1, ge=0, description="identical reruns of a failed job the "
                         "harness may make on its own")
     model_fixes: int = Field(default=2, ge=0, description="changes outside the researcher's "
-                             "decisions the model may make on its own after a failure")
+                             "locks the model may make on its own after a failure")
     deadline_h: float | None = Field(default=None, description="hours after which the "
                                      "harness stops and asks")
     questions: list[str] = Field(default_factory=list, max_length=mandates.MAX_QUESTIONS,
@@ -305,26 +312,25 @@ class MandateWriteParams(BaseModel):
                                  "(at most 3); the mandate waits on them")
     revise: bool = Field(default=False, description="replace an approved mandate with a new "
                          "revision, which the researcher approves again; every field the "
-                         "call leaves out but questions and reason is the revised mandate's "
-                         "(new system files: the manifest and Hamiltonian are read again)")
+                         "call leaves out but questions and reason is the revised mandate's")
     reason: str = Field(default="", description="why the approved mandate is revised")
 
 
-def _unknown_params(deliverables: list[DeliverableIn]) -> list[str]:
-    """Each deliverable param its tool does not take, as "name: tool takes no key"."""
+def _unknown_params(observables: dict[str, ObservableIn]) -> list[str]:
+    """Each observable param its tool does not take, as "name: tool takes no key"."""
     out = []
-    for d in deliverables:
+    for name, d in observables.items():
         tool = (d.tool.split() or [""])[0]
         if not d.params or tool not in {s.name for s in REGISTRY.specs()}:
             continue
         fields = REGISTRY.get(tool).params_model.model_fields
-        out += [f"{d.name}: {tool} takes no {key!r}" for key in d.params if key not in fields]
+        out += [f"{name}: {tool} takes no {key!r}" for key in d.params if key not in fields]
     return out
 
 
-def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
+def _unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
                     stages: list[simulation.Stage] | None = None) -> list[Finding]:
-    """A decision whose target names no input set, no stage of the method (read as the
+    """A lock whose target names no input set, no stage of the protocol (read as the
     templates the stage is told with), no tool that books, no backend and is
     not ``*``, or a key nothing on its target reads — the tool's or the booking's
     parameters, the engine keys of the set's engine, any of these for ``*`` — is checked
@@ -414,8 +420,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
     for d in decisions:
         target = simulation.canonical_template(d.target.split("@")[0])
         if target not in known:
-            out.append(f"the decision \"{d.said}\" targets {d.target!r}, which no submission "
-                       "reads: name a stage of the method, a template a stage is told with "
+            out.append(f"the lock \"{d.said}\" targets {d.target!r}, which no submission "
+                       "reads: name a stage of the protocol, a template a stage is told with "
                        "(not one only extended) or an input set id, a tool that books a job, "
                        "the backend, "
                        "or *. A choice the system files, the ceiling or the approval already "
@@ -436,7 +442,7 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
                                                                        n=3, cutoff=0.6)})
             why = f"{target} reads no such key" + (
                 f" (nearest it reads: {', '.join(near)})" if near else "")
-        out.append(f"the decision \"{d.said}\" locks {', '.join(unread)} on {target}: "
+        out.append(f"the lock \"{d.said}\" locks {', '.join(unread)} on {target}: "
                    f"{why}. A choice the system files, the ceiling or the approval already "
                    "hold keeps its words with no keys")
     return [Finding(id="MANDATE_TARGET_UNREAD", message=m)
@@ -461,24 +467,25 @@ def _spent(ctx: ToolContext) -> Spend:
                                 ctx.config.compute)
 
 
-def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = None):
-    """The mandate's stages compiled and priced (execution/stage.py) over the facts its
-    system files hold (read here unless given) and the paces measured on this machine."""
+def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: list = (),
+             facts: dict | None = None):
+    """The protocol's stages compiled and priced (execution/stage.py) under the researcher's
+    ``locks``, over the facts its system files hold (read here unless given) and the paces
+    measured on this machine."""
     from myrmidon.engines.registry import adapter_with
     from myrmidon.engines.structure.prepare import atom_count
-    from myrmidon.execution.gate import mandate_facts
+    from myrmidon.execution.gate import protocol_facts
     from myrmidon.execution.pace import read_paces, study_paces
     from myrmidon.execution.stage import ProtocolCompiled, compile_protocol
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
 
-    if not mandate.method.stages and not mandate.deliverables:
+    if spec is None or (not spec.stages and not spec.observables):
         return ProtocolCompiled()
     owner = adapter_with("qm_method")
     from myrmidon.analysis.selection import protocol_manifest, protocol_selection, references
 
     ws = ctx.workspace
-    spec = mandate.spec()
-    reading = mandate_facts(ctx, spec) if facts is None else Reading(facts)
+    reading = protocol_facts(ctx, spec) if facts is None else Reading(facts)
     facts = reading.value
     ff = facts.get("forcefield")
     structure = next((f for f in spec.system.files if f.kind == "structure"), None)
@@ -496,73 +503,11 @@ def compiled(ctx: ToolContext, mandate: mandates.Mandate, facts: dict | None = N
         sides=sides, manifest=manifest, ws=ws,
         qm=owner.qm_method.pricer(ctx, spec, manifest)
         if owner is not None and owner.qm_method is not None else None,
-        rules=mandate.rules())
+        rules=list(locks))
     result.notes.extend(f.message for f in [*pace_findings, *reading.findings("system"),
                                           *count_read.findings(structure.path if structure
                                                                else "structure")])
     return result
-
-
-
-
-def _derived_choices(ctx: ToolContext, mandate: mandates.Mandate) -> None:
-    """One choice per molecule a recorded call prepared for the system, derived from that
-    call's prepared form (``core/lineage.py::prepared_forms``,
-    ``core/mandate.py::derived_choice``) in place of any the mandate held or the call
-    states: written again, the mandate holds the same single choice, and a proposal cannot
-    replace the form the call prepared."""
-    from myrmidon.core.evidence import Basis, unresolved
-    from myrmidon.core.lineage import prepared_forms
-
-    forms = prepared_forms(ctx.workspace, [f.path for f in mandate.system.files])
-    derived = {ev.event_id: mandates.derived_choice(ev, form) for ev, form in forms}
-    kept = []
-    comments_from = [*mandate.decisions.proposed,
-                     *(p for d in mandate.decisions.yours for p in d.preparations)]
-    for p in comments_from:
-        origins = {p.event, *(r.ref for r in p.references if r.kind == "event")} & derived.keys()
-        if len(origins) == 1:
-            precheck(ctx, unresolved(Basis(says=p.what, references=p.references), ctx.workspace,
-                                    knowledge_exists=knowledge_resolver(ctx.protocols)))
-            choice = derived[next(iter(origins))]
-            # Recorded facts stay authoritative; supplied words are labelled commentary.
-            comments = [*p.comments, *([p.what] if p.what != choice.what else []),
-                        *([p.source] if p.source and p.source != choice.source else [])]
-            choice.comments = list(dict.fromkeys([*choice.comments, *comments]))
-            for reference in p.references:
-                if reference not in choice.references:
-                    choice.references.append(reference)
-        elif not p.event:
-            kept.append(p)
-    for d in mandate.decisions.yours:
-        d.preparations = []
-    proposed = []
-    for ev, form in forms:
-        choice = derived[ev.event_id]
-        owner = next((d for d in mandate.decisions.yours
-                      if d.target in (ev.tool, "*")
-                      and d.keys.get("net_charge") == form.net_charge), None)
-        if owner is None:
-            proposed.append(choice)
-        else:
-            owner.preparations.append(choice)
-    mandate.decisions.proposed = [*proposed, *kept]
-
-
-def _region_charges(ctx: ToolContext, mandate: mandates.Mandate) -> list[str]:
-    """Each coupled stage's QM charge derived from its atoms' topology charges
-    (execution/qm_region.py::region_charges), proposed with the manifest as its source in
-    place of any charge an earlier derivation proposed; the questions for the rest."""
-    derived = {path: value for p in mandate.decisions.proposed
-               for path, value in p.locks.items() if path.endswith(".qm_region.charge")}
-    asked, made = region_charges(ctx, mandate.spec(), mandate.decisions.yours, derived)
-    source = mandate.system.manifest.path if mandate.system.manifest else next(
-        (f.path for f in mandate.system.files if f.kind == "topology"), "")
-    mandate.decisions.proposed = [
-        *(p for p in mandate.decisions.proposed if not set(p.locks) & set(derived)),
-        *(mandates.Proposal(what=what, locks={path: value}, source=source)
-          for path, (value, what) in made.items())]
-    return asked
 
 
 def _protocol_invariants(ctx: ToolContext, spec: simulation.SimulationSpec) -> list:
@@ -572,10 +517,10 @@ def _protocol_invariants(ctx: ToolContext, spec: simulation.SimulationSpec) -> l
     return list(protocol.invariants) if protocol is not None else []
 
 
-def _from_protocol(ctx: ToolContext, params: MandateWriteParams) -> MandateWriteParams | None:
-    """The call with what its protocol states as its defaults: its stages and their
-    deliverables, and its Hamiltonian, where the call states none of its own; the
-    researcher's edits are the mandate's. None when this machine has no protocol of that
+def _from_protocol(ctx: ToolContext, params: ProtocolWriteParams) -> ProtocolWriteParams | None:
+    """The call with what its published protocol states as its defaults: its stages and their
+    observables, and its Hamiltonian, where the call states none of its own; the
+    researcher's edits are the protocol's. None when this machine has no protocol of that
     name."""
     from myrmidon.knowledge.methods import ProtocolStore
 
@@ -587,204 +532,50 @@ def _from_protocol(ctx: ToolContext, params: MandateWriteParams) -> MandateWrite
     except (KeyError, ValueError):
         return None
     update: dict = {"protocol": protocol.ref}
-    if not params.stages:  # its deliverables are measured over its own stages
+    if not params.stages:  # its observables are measured over its own stages
         update["stages"] = [s.model_copy(deep=True) for s in protocol.stages]
-        if not params.deliverables and "deliverables" not in params.model_fields_set:
-            update["deliverables"] = [DeliverableIn.model_validate(d)
-                                      for d in protocol.deliverables]
+        if not params.observables and "observables" not in params.model_fields_set:
+            update["observables"] = {
+                d["name"]: ObservableIn.model_validate({k: v for k, v in d.items()
+                                                        if k != "name"})
+                for d in protocol.deliverables}
     if params.hamiltonian is None and protocol.hamiltonian is not None:
         update["hamiltonian"] = protocol.hamiltonian.model_copy(deep=True)
     return params.model_copy(update=update)
 
 
-def _bind(ctx: ToolContext, mandate: mandates.Mandate) -> tuple[list[str], dict | None]:
-    """(what keeps a reference from binding, the manifest as an observation shows it): the
-    manifest of the mandate's system files, published by the engine that reads them and kept
-    under the study's ``system/``, and every reference the mandate makes — a stage's
-    restraints and QM region, a deliverable's sides, a named selection — resolved against it
-    (analysis/selection.py) and kept beside it, each file pinned by its SHA-256."""
-    from myrmidon.analysis.selection import SelectionFinding, references, resolve
-    from myrmidon.engines.facts import system_manifest
-
-    ws = ctx.workspace
-    files = {}
-    for f in mandate.system.files:
-        path = ws.resolve(f.path)
-        if path.is_file():
-            files.setdefault(f.kind, path)
-    made = system_manifest(ctx, files)
-    refs = references(mandate.spec())
-    mandate.system.manifest, mandate.system.resolved = None, {}
-    if made is None:
-        return ([f"{', '.join(selection_key(r) for r in refs)}: "
-                 "no engine here publishes a manifest of the system's "
-                 "files to resolve them against"] if refs else []), None
-    mandate.system.manifest = simulation.pin_manifest(ws, made)
-    problems = []
-    for ref in refs:
-        found = resolve(made, ref, mandate.system.selections, ws)
-        if isinstance(found, SelectionFinding):
-            problems.append(f"{ref} resolves to no atoms of the system: {found.message}"
-                            + (f" (it has: {', '.join(found.candidates[:12])})"
-                               if found.candidates else ""))
-            continue
-        mandate.system.resolved[selection_key(ref)] = simulation.pin_selection(ws, found)
-    view = made.view()
-    spec = mandate.spec()
-    view["selection_findings"] = [f.model_dump(mode="json")
-        for ref in refs
-        if (selection := simulation.pinned_selection(ws, spec, selection_key(ref))) is not None
-        for f in selection.findings]
-    return problems, view
-
-
-def _method_card(ctx: ToolContext, mandate: mandates.Mandate, methods, *, preview=False):
-    """The knowledge card with the region's potentials resolved by the engine, and that
-    resolution (None without a QM part)."""
-    from myrmidon.analysis.selection import protocol_manifest
-    from myrmidon.engines.registry import adapter_with
-    from myrmidon.knowledge.methods import MethodFit, method_context, protocol_of
-
-    if preview:
-        from myrmidon.engines.facts import system_manifest
-
-        files = {f.kind: ctx.workspace.resolve(f.path) for f in mandate.system.files}
-        manifest = system_manifest(ctx, files, cached_only=True) if files else None
-    else:
-        manifest = protocol_manifest(ctx, mandate.spec())
-    owner = adapter_with("qm_method")
-    evidence = (owner.qm_method.evidence(ctx, mandate.spec(), manifest)
-                if owner is not None and owner.qm_method is not None and "qm" in methods.values
-                else None)
-    qm = methods.specs.get("qm")
-    fit = (MethodFit(verdict=evidence.verdict, elements=list(evidence.elements),
-                     reason=evidence.reason) if evidence else None)
-    card = method_context(
-        methods.layered(), protocol_of(ctx, mandate.spec()),
-        fits={qm.id: fit} if qm and fit else None,
-        choices={m.id: methods.values[role] for role, m in methods.specs.items()})
-    return card, evidence
-
-
-def _method_evidence(ctx: ToolContext, mandate: mandates.Mandate,
-                     stated: MandateWriteParams, facts: dict):
-    """Bind method evidence and defaulted choices before the researcher approves them."""
-    from myrmidon.core.evidence import Basis, Reference, unresolved
-    from myrmidon.core.validation import Precondition
-    from myrmidon.knowledge.methods import MethodStore, methods_for
-
-    store = MethodStore.default()
-    ff = facts.get("forcefield")
-    methods = methods_for(mandate.spec(), store, ff.value if ff else None)
-    precheck(ctx, [Precondition(id="MANDATE_METHOD_UNKNOWN", message=message,
-                               suggestion="name a loaded method for this role",
-                               needs=["hamiltonian"]) for message in methods.missing])
-    card, evidence = _method_card(ctx, mandate, methods)
-    findings = []
-    if evidence is not None:
-        precheck(ctx, list(evidence.refusals))
-        if evidence.verdict == "unknown":
-            findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN", message=f"{evidence.reason}: "
-                                    + ", ".join(evidence.elements)))
-    mandate.system.hamiltonian.evidence = card.approval_lines()
-    derived = {p.target: p for p in mandate.decisions.proposed if p.derived}
-    mandate.decisions.proposed = [p for p in mandate.decisions.proposed if not p.derived]
-    explicit = stated.hamiltonian
-    for role, method in methods.specs.items():
-        target = f"hamiltonian.{role}"
-        previous = derived.get(target)
-        same = previous is not None and any(
-            r.ref == f"method:{method.ref}" for r in previous.references if r.kind == "knowledge")
-        if explicit is not None and getattr(explicit, role) and not same:
-            continue
-        if any(p.target == target for p in mandate.decisions.proposed):
-            continue
-        references = [Reference(kind="knowledge", ref=f"method:{method.ref}",
-                                claim=f"the {role} method and its stated values")]
-        if card.protocol:
-            references.append(Reference(kind="knowledge", ref=card.protocol.reference,
-                                        claim="the protocol selecting this method"))
-        mandate.decisions.proposed.append(mandates.Proposal(
-            what=f"Compute {role} with {method.id}", target=target, derived=True,
-            source="the published protocol or the topology's force field",
-            references=references))
-    resolver = knowledge_resolver(ctx.protocols)
-    for proposal in mandate.decisions.proposed:
-        precheck(ctx, unresolved(Basis(says=proposal.what, references=proposal.references),
-                                ctx.workspace, knowledge_exists=resolver))
-    return card, findings
-
-
-def _read_system(mandate: mandates.Mandate, facts: dict) -> str:
-    """What the mandate leaves unstated of the system, read from its files into it: the
-    force field's method from the topology's include. Returns the sentence that asks the
-    model to confirm it; "" when nothing was read."""
-    from myrmidon.knowledge.methods import MethodStore, methods_for
-
-    said = []
-    system = mandate.system
-    ff = facts.get("forcefield")
-    found = methods_for(mandate.spec(), MethodStore.default(), ff.value if ff else None)
-    if "mm" in found.specs and system.hamiltonian.mm != found.specs["mm"].id:
-        # left out, or named by the force field rather than the method that computes it
-        named = system.hamiltonian.mm or (ff.value if ff else "")
-        system.hamiltonian.mm = found.specs["mm"].id
-        said.append(f"force field {named}, computed as {system.hamiltonian.mm}")
-    return ("Read from the topology: " + "; ".join(said) + ". Confirm them, or write them "
-            "as they are.") if said else ""
-
-
-def _unbound(said: list[str], findings: Sequence[Finding] = ()) -> Observation:
-    """The refusal of a mandate whose parts do not hold together: each reason a finding."""
-    return Observation(
-        ok=False, summary="the mandate does not hold together as written: " + " ".join(said),
-        findings=[Finding(id="MANDATE_STAGE", message=m) for m in said] + list(findings),
-        error=ToolError(code="MANDATE_STAGE", message=said[0],
-                        hint="make the stages, the references and the locks agree: name "
-                        "the components, groups or selections the manifest shows"))
-
-
-def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Observation:
-    ws = ctx.workspace
-    held = mandates.holding(ws)
-    spent = _spent(ctx)
-    comp = compiled(ctx, mandate)
-    return Observation(
-        ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
-        digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
-        estimate_core_h=mandate.cost.estimate_core_h,
-        stage_prices={name: p.model_dump() for name, p in comp.prices.items()},
-        ceiling_core_h=mandate.cost.ceiling_core_h, spent_core_h=spent.total,
-        used_core_h=spent.used, in_flight_core_h=spent.in_flight,
-        approved=held is not None and held.digest == mandate.digest,
-        why_not=mandates.why_not_holding(ws),
-        text=mandates.render(mandate, spent, compiled=comp.lines, priced=comp.priced,
-                             measured=comp.measured, detail=True,
-                             sampled=comp.sampled_words()))
-
-
-def _carried(params: MandateWriteParams, held: mandates.Mandate) -> MandateWriteParams:
-    """A revision: the fields the call states, and the held mandate's for the rest; the
-    parts read from the system files only while the files stay."""
+def _carried(params: ProtocolWriteParams, held: simulation.SimulationSpec
+             ) -> ProtocolWriteParams:
+    """The call over the protocol the study holds: the fields it states, the held protocol's
+    for the rest; the parts read from the system files only while the files stay, and the
+    stages only while the call names no other published protocol to take them from."""
     s = held.system
-    stated = {k for k in params.model_fields_set if k != "question" or params.question.strip()}
+    stated = params.model_fields_set
+    observables = {name: ObservableIn.model_validate({
+        **o.model_dump(mode="json", exclude={"reference_state"}),
+        "reference_frame": _frame_words(o)}) for name, o in held.observables.items()}
+    other = "protocol" in stated and params.protocol != held.protocol
     held_fields = {
-        "question": held.question, "system_description": s.description,
+        "system_description": s.description,
         "system_files": [SystemFileIn(path=f.path, kind=f.kind) for f in s.files],
         "selections": {**_selections_of(s.subsystems), **s.selections},
-        **({} if "system_files" in stated else {"hamiltonian": s.hamiltonian}),
-        "protocol": held.method.protocol, "stages": held.method.stages,
-        "decisions_yours": held.decisions.yours, "decisions_proposed": held.decisions.proposed,
-        "deliverables": [DeliverableIn.model_validate(d) for d in held.deliverables],
-        "ceiling_core_h": held.cost.ceiling_core_h or None,
-        "reruns": held.recovery.reruns, "model_fixes": held.recovery.model_fixes,
-        "deadline_h": held.recovery.deadline_h,
-    }
+        **({} if "system_files" in stated or other else {"hamiltonian": held.hamiltonian}),
+        **({} if other else {"protocol": held.protocol, "stages": held.stages,
+                             "observables": observables})}
     return params.model_copy(update={k: v for k, v in held_fields.items() if k not in stated})
 
 
+def _frame_words(o) -> str | None:
+    """An observable's reference state as a call states it: unset for the stage's own first
+    frame, a stage's name for where it ended, a structure's path."""
+    state = o.reference_state
+    if state is None or state.kind == "stage_start":
+        return None
+    return state.stage if state.kind == "stage_end" else state.path
+
+
 def _selections_of(subsystems: dict) -> dict[str, SelectionDefinition]:
-    """A schema 2 mandate's subsystems, as a revision carries them: each the selection of the
+    """A schema 2 mandate's subsystems, as a protocol carries them: each the selection of the
     one molecule or residue name it names, narrowed to its residue numbers. One that names
     several, or a chain, the manifest's resolution judges by its name: a component or group
     of that name, else a finding naming the ids it has."""
@@ -796,75 +587,477 @@ def _selections_of(subsystems: dict) -> dict[str, SelectionDefinition]:
     return out
 
 
+def _bind(ctx: ToolContext, spec: simulation.SimulationSpec) -> tuple[list[str], dict | None]:
+    """(what keeps a reference from binding, the manifest as an observation shows it): the
+    manifest of the protocol's system files, published by the engine that reads them and kept
+    under the study's ``system/``, and every reference the protocol makes — a stage's
+    restraints and QM region, an observable's sides, a named selection — resolved against it
+    (analysis/selection.py) and kept beside it, each file pinned by its SHA-256."""
+    from myrmidon.analysis.selection import SelectionFinding, references, resolve
+    from myrmidon.engines.facts import system_manifest
+
+    ws = ctx.workspace
+    files = {}
+    for f in spec.system.files:
+        path = ws.resolve(f.path)
+        if path.is_file():
+            files.setdefault(f.kind, path)
+    made = system_manifest(ctx, files)
+    refs = references(spec)
+    spec.system.manifest, spec.system.resolved = None, {}
+    if made is None:
+        return ([f"{', '.join(selection_key(r) for r in refs)}: "
+                 "no engine here publishes a manifest of the system's "
+                 "files to resolve them against"] if refs else []), None
+    spec.system.manifest = simulation.pin_manifest(ws, made)
+    problems = []
+    for ref in refs:
+        found = resolve(made, ref, spec.system.selections, ws)
+        if isinstance(found, SelectionFinding):
+            problems.append(f"{ref} resolves to no atoms of the system: {found.message}"
+                            + (f" (it has: {', '.join(found.candidates[:12])})"
+                               if found.candidates else ""))
+            continue
+        spec.system.resolved[selection_key(ref)] = simulation.pin_selection(ws, found)
+    view = made.view()
+    view["selection_findings"] = [f.model_dump(mode="json")
+        for ref in refs
+        if (selection := simulation.pinned_selection(ws, spec, selection_key(ref))) is not None
+        for f in selection.findings]
+    return problems, view
+
+
+def _method_card(ctx: ToolContext, spec: simulation.SimulationSpec, methods, *,
+                 preview=False):
+    """The knowledge card with the region's potentials resolved by the engine, and that
+    resolution (None without a QM part)."""
+    from myrmidon.analysis.selection import protocol_manifest
+    from myrmidon.engines.registry import adapter_with
+    from myrmidon.knowledge.methods import MethodFit, method_context, protocol_of
+
+    if preview:
+        from myrmidon.engines.facts import system_manifest
+
+        files = {f.kind: ctx.workspace.resolve(f.path) for f in spec.system.files}
+        manifest = system_manifest(ctx, files, cached_only=True) if files else None
+    else:
+        manifest = protocol_manifest(ctx, spec)
+    owner = adapter_with("qm_method")
+    evidence = (owner.qm_method.evidence(ctx, spec, manifest)
+                if owner is not None and owner.qm_method is not None and "qm" in methods.values
+                else None)
+    qm = methods.specs.get("qm")
+    fit = (MethodFit(verdict=evidence.verdict, elements=list(evidence.elements),
+                     reason=evidence.reason) if evidence else None)
+    card = method_context(
+        methods.layered(), protocol_of(ctx, spec),
+        fits={qm.id: fit} if qm and fit else None,
+        choices={m.id: methods.values[role] for role, m in methods.specs.items()})
+    return card, evidence
+
+
+def _method_evidence(ctx: ToolContext, spec: simulation.SimulationSpec, facts: dict):
+    """The method card the protocol's Hamiltonian is computed with, its evidence shown beside
+    the energy, refused before anything binds where its methods or potentials are unknown."""
+    from myrmidon.core.validation import Precondition
+    from myrmidon.knowledge.methods import MethodStore, methods_for
+
+    ff = facts.get("forcefield")
+    methods = methods_for(spec, MethodStore.default(), ff.value if ff else None)
+    precheck(ctx, [Precondition(id="MANDATE_METHOD_UNKNOWN", message=message,
+                               suggestion="name a loaded method for this role",
+                               needs=["hamiltonian"]) for message in methods.missing])
+    card, evidence = _method_card(ctx, spec, methods)
+    findings = []
+    if evidence is not None:
+        precheck(ctx, list(evidence.refusals))
+        if evidence.verdict == "unknown":
+            findings.append(Finding(id="QM_METHOD_FIT_UNKNOWN", message=f"{evidence.reason}: "
+                                    + ", ".join(evidence.elements)))
+    spec.hamiltonian.evidence = card.approval_lines()
+    return card, findings
+
+
+def _read_system(spec: simulation.SimulationSpec, facts: dict) -> str:
+    """What the protocol leaves unstated of the system, read from its files into it: the
+    force field's method from the topology's include. Returns the sentence that asks the
+    model to confirm it; "" when nothing was read."""
+    from myrmidon.knowledge.methods import MethodStore, methods_for
+
+    said = []
+    ff = facts.get("forcefield")
+    found = methods_for(spec, MethodStore.default(), ff.value if ff else None)
+    if "mm" in found.specs and spec.hamiltonian.mm != found.specs["mm"].id:
+        # left out, or named by the force field rather than the method that computes it
+        named = spec.hamiltonian.mm or (ff.value if ff else "")
+        spec.hamiltonian.mm = found.specs["mm"].id
+        said.append(f"force field {named}, computed as {spec.hamiltonian.mm}")
+    return ("Read from the topology: " + "; ".join(said) + ". Confirm them, or write them "
+            "as they are.") if said else ""
+
+
+def _unbound(said: list[str], findings: Sequence[Finding] = (),
+             code: str = "MANDATE_STAGE") -> Observation:
+    """The refusal of a protocol or mandate whose parts do not hold together: each reason a
+    finding."""
+    return Observation(
+        ok=False, summary="it does not hold together as written: " + " ".join(said),
+        findings=[Finding(id=code, message=m) for m in said] + list(findings),
+        error=ToolError(code=code, message=said[0],
+                        hint="make the stages, the references and the locks agree: name "
+                        "the components, groups or selections the manifest shows"))
+
+
 #: what a lock may name that no stage holds, and what holds it instead
 HELD_ELSEWHERE = {"ceiling_core_h": "ceiling_core_h, which the researcher approves,",
                   "cost": "ceiling_core_h, which the researcher approves,",
                   "subsystems": "the system's manifest", "selections": "the system's "
                   "selections", "system": "the system",
                   "hamiltonian": "the system's Hamiltonian",
-                  "deliverables": "the deliverables"}
+                  "deliverables": "the observables", "observables": "the observables"}
 
 
-def _held_elsewhere_dropped(mandate: mandates.Mandate) -> list[str]:
-    """Drops each lock on a field of the mandate outside its stages (a path whose head is
-    no stage's name), keeping the decision's words, and says so: the approval or the
-    system already holds what it names."""
-    stages = {s.name for s in mandate.method.stages}
+def _held_elsewhere_dropped(spec: simulation.SimulationSpec, locks: list) -> list[str]:
+    """Drops each lock on a field outside the protocol's stages (a path whose head is no
+    stage's name), keeping the researcher's words, and says so: the approval or the system
+    already holds what it names."""
+    stages = {s.name for s in spec.stages}
     said = []
-    for decision in mandate.decisions.yours:
-        for path in list(decision.locks):
+    for rule in locks:
+        for path in list(rule.locks):
             head = path.split(".")[0]
             held = HELD_ELSEWHERE.get(head) if head not in stages else None
             if held:
-                del decision.locks[path]
-                said.append(f"\"{decision.said}\": its lock on {path} is dropped, since "
-                            f"{held} holds it; the decision stands as its words")
+                del rule.locks[path]
+                said.append(f"\"{rule.said}\": its lock on {path} is dropped, since "
+                            f"{held} holds it; the lock stands as its words")
     return said
 
 
-def _unread_dropped(mandate: mandates.Mandate) -> list[str]:
+def _unread_dropped(spec: simulation.SimulationSpec, locks: list) -> list[str]:
     """Drops each lock, or item of a locked mapping, that nothing the stages compile to
-    reads, keeping the decision's words, and says so. Run once the locks are known to agree
+    reads, keeping the researcher's words, and says so. Run once the locks are known to agree
     with the stages: a lock that contradicts its stage is refused, never dropped."""
     from myrmidon.execution.stage import unread_locks
     from myrmidon.knowledge.methods import TemplateStore
 
     said = []
-    for at, path, item, _ in unread_locks(mandate.spec(), mandate.decisions.yours,
-                                          TemplateStore.default()):
+    for at, path, item, _ in unread_locks(spec, locks, TemplateStore.default()):
         on, _ = simulation.lock_path(path)
         if any(s.seed and s.seed.compiled and (on == "*" or s.name == on)
-               for s in mandate.method.stages):
+               for s in spec.stages):
             continue
-        decision = mandate.decisions.yours[at]
-        held = decision.locks.get(path)
+        rule = locks[at]
+        held = rule.locks.get(path)
         if item is not None and isinstance(held, dict):
             held.pop(item, None)
             if held:
-                said.append(f"\"{decision.said}\": its lock on {path}.{item} is dropped, "
+                said.append(f"\"{rule.said}\": its lock on {path}.{item} is dropped, "
                             "since nothing the stages compile to reads it; the rest binds")
                 continue
-        decision.locks.pop(path, None)
-        said.append(f"\"{decision.said}\": its lock on {path} is dropped, since nothing the "
-                    "stages compile to reads it; the decision stands as its words")
+        rule.locks.pop(path, None)
+        said.append(f"\"{rule.said}\": its lock on {path} is dropped, since nothing the "
+                    "stages compile to reads it; the lock stands as its words")
     return said
 
 
-def _built(params: MandateWriteParams, files: list, questions: list[str],
-           existing: mandates.Mandate | None, approved: bool) -> mandates.Mandate:
-    """The mandate the call states, with the revision it is."""
-    return mandates.Mandate(
-        question=params.question,
-        # each file by its path in the study, which a later file of the same name elsewhere
-        # cannot take over
-        system=mandates.System(description=params.system_description, files=files,
-                               selections=params.selections,
-            hamiltonian=params.hamiltonian or simulation.Hamiltonian()),
-        method=mandates.Method(protocol=params.protocol, stages=params.stages),
-        decisions=mandates.Decisions(yours=params.decisions_yours,
-                                     proposed=params.decisions_proposed),
-        deliverables=[d.model_dump(mode="json") for d in params.deliverables],
-        cost=mandates.Cost(ceiling_core_h=params.ceiling_core_h or 0.0),
+def _questions(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: list
+               ) -> tuple[list[str], list[Finding]]:
+    """What only the researcher can answer of the protocol, and what its region's chemistry
+    left unread: a QM region's chemistry its selection leaves open and no lock settles, and a
+    coupled stage's charge its atoms do not decide (execution/qm_region.py)."""
+    if spec is None:
+        return [], []
+    chemistry = open_chemistry(ctx.workspace, spec.stages, locks)
+    asked, _ = region_charges(ctx, spec.model_copy(deep=True), locks, {})
+    return [*chemistry.questions, *asked], list(chemistry.findings)
+
+
+def _pins_of(ws, spec: simulation.SimulationSpec | None, files: list[SystemFileIn]
+             ) -> list[simulation.Pin]:
+    """What an approval binds by its bytes: the protocol's system files, each file a stage's
+    seed supplies, and the files the call names besides, each once."""
+    paths = [*(f.path for f in (spec.system.files if spec else [])),
+             *(file.pin.path for stage in (spec.stages if spec else []) if stage.seed
+               for file in stage.seed.files if file.pin is not None),
+             *(ws.relpath(ws.resolve(f.path)) for f in files)]
+    return [simulation.Pin(path=p, sha256=simulation.file_hash(ws, p) or "")
+            for p in dict.fromkeys(paths)]
+
+
+def _observe_protocol(ctx: ToolContext, spec: simulation.SimulationSpec, comp,
+                      summary: str) -> Observation:
+    return Observation(
+        ok=True, summary=summary, path=PROTOCOL_FILE,
+        estimate_core_h=comp.estimate_core_h, unpriced=list(comp.unpriced),
+        stage_prices={name: p.model_dump() for name, p in comp.prices.items()},
+        text="\n".join(mandates.protocol_lines(spec, comp, detail=True)))
+
+
+def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Observation:
+    ws = ctx.workspace
+    held = mandates.holding(ws)
+    spent = _spent(ctx)
+    spec = read_protocol(ws)
+    comp = compiled(ctx, spec, mandate.locks)
+    decided = [d for _, d in study_decisions(ws.ledger.events())]
+    return Observation(
+        ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
+        digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
+        estimate_core_h=comp.estimate_core_h, unpriced=list(comp.unpriced),
+        stage_prices={name: p.model_dump() for name, p in comp.prices.items()},
+        ceiling_core_h=mandate.ceiling_core_h, spent_core_h=spent.total,
+        used_core_h=spent.used, in_flight_core_h=spent.in_flight,
+        approved=held is not None and held.digest == mandate.digest,
+        why_not=mandates.why_not_holding(ws),
+        text=mandates.render(mandate, spec, comp=comp, spent=spent, detail=True,
+                             decided=decided))
+
+
+def _derived_charges(ws) -> dict[str, int]:
+    """Each coupled stage's QM charge the study's ledger last records as taken from its
+    atoms' topology charges (a ``default``), by its path: what a protocol written again
+    derives anew from the system as it is then, unless the researcher has since said
+    another."""
+    out: dict[str, int] = {}
+    for _, d in study_decisions(ws.ledger.events(), forms=False):
+        if d.subject.endswith(".qm_region.charge"):
+            if d.by == "default" and d.choice.lstrip("+-").isdigit():
+                out[d.subject] = int(d.choice)
+            else:
+                out.pop(d.subject, None)
+    return out
+
+
+def _record_charges(ctx: ToolContext, spec: simulation.SimulationSpec,
+                    derived: dict[str, tuple[int, str]], recorded: dict[str, int]) -> None:
+    """Each QM charge the protocol took from its atoms' topology charges, recorded on the
+    ledger as the default it is (decision_record), with the manifest it was read from; one
+    the ledger records already at that value is not recorded twice."""
+    source = spec.system.manifest.path if spec.system.manifest else None
+    for path, (value, words) in derived.items():
+        if recorded.get(path) == value:
+            continue
+        REGISTRY.call("decision_record", ctx, {
+            "category": "modeling", "subject": path, "choice": str(value), "by": "default",
+            "basis": {"says": words, "references": [
+                {"kind": "file", "ref": source, "claim": "the topology charges of the "
+                 "region's atoms, as the system's manifest holds them"}] if source else []}})
+
+
+def write_study_protocol(ctx: ToolContext, params: ProtocolWriteParams) -> Observation:
+    """The study's protocol written from a protocol_write call: the call's fields over the
+    protocol the study holds and its published protocol's, bound to the system's manifest,
+    each coupled stage's QM charge read from its atoms, compiled and priced stage by stage
+    under the researcher's locks; refused where it does not hold together, or where it breaks
+    what a mandate pins or locks (a revision of the mandate is the researcher's)."""
+    ws = ctx.workspace
+    if (old := mandates.schema_refusal(ws)) is not None:
+        return refused([old])
+    existing = read_protocol(ws)
+    named_protocol = "protocol" in params.model_fields_set
+    if existing is not None:
+        params = _carried(params, existing)
+    stated = params
+    params = _from_protocol(ctx, params)
+    if params is None and not named_protocol:
+        params = stated  # a held protocol's published sequence this machine lacks
+    if params is None:
+        from myrmidon.knowledge.methods import ProtocolStore
+
+        known = ", ".join(sorted(p.id for p in (ctx.protocols or ProtocolStore.default()).all()))
+        why = f"no protocol {stated.protocol!r} on this machine; published: {known}"
+        return Observation(ok=False, summary=why, error=ToolError(
+            code="PROTOCOL_UNKNOWN", message=why, hint="name one of them, or none"))
+    params = params.model_copy(update={"observables": {
+        name: d.model_copy(update={"property": property_named(d.property)}) if d.property else d
+        for name, d in params.observables.items()}})
+    try:
+        params = _seed_sources(ctx, params, existing)
+    except (ValueError, OSError, KeyError) as exc:
+        return failed("SEED_INPUT_UNRESOLVED", str(exc))
+    missing = [f.path for f in params.system_files if not ws.resolve(f.path).is_file()]
+    if missing:
+        return failed("MANDATE_SYSTEM_FILE_MISSING", "no such system file(s): "
+                      + ", ".join(missing), "system_files: files the study holds")
+    unknown = _unknown_params(params.observables)
+    if unknown:
+        return failed("MANDATE_DELIVERABLE_PARAM_UNKNOWN", "an observable's params are its "
+                      "tool's parameters: " + "; ".join(unknown),
+                      "observables: each one's params, only keys its tool takes")
+    viewed, refusal = _system_views(ctx, params)
+    if refusal is not None:
+        return refusal
+    from myrmidon.core.contracts import includes_of
+
+    files = [simulation.SystemFile(path=ws.relpath(at), kind=f.kind, source=ws.sibling_path(at))
+             for f in params.system_files for at in [ws.resolve(f.path)]]
+    if any(s.qm_region is not None for s in params.stages):
+        files += _selection_files(ws, {f.kind for f in files})
+    for f in list(files):  # generated/shared roots own their discovered includes
+        for path in includes_of(f.kind, ws.resolve(f.path)):
+            if ws.relpath(path) not in {x.path for x in files}:
+                files.append(simulation.SystemFile(path=ws.relpath(path), kind="itp",
+                                                   source=ws.sibling_path(path)))
+    # a topology a stage runs on, by the path its system file is held at
+    names = {s.name for s in params.stages}
+    stages = [s.model_copy(update={"parameters_from": ws.relpath(ws.resolve(s.parameters_from))})
+              if s.parameters_from and s.parameters_from not in names else s
+              for s in params.stages]
+    try:
+        spec = simulation.SimulationSpec(
+            protocol=params.protocol, hamiltonian=params.hamiltonian or simulation.Hamiltonian(),
+            system=simulation.SystemSpec(description=params.system_description, files=files,
+                                         selections=params.selections),
+            stages=stages)
+        spec.observables = {name: simulation.observable_of(d.model_dump(mode="json"), spec)
+                            for name, d in params.observables.items()}
+    except (ValidationError, ValueError) as exc:  # the parts do not hold together
+        said = ([e["msg"].removeprefix("Value error, ") for e in exc.errors()
+                 if e["type"] == "value_error"] if isinstance(exc, ValidationError)
+                else [str(exc)])
+        if not said:
+            raise
+        return _unbound(said)
+    from myrmidon.execution.gate import protocol_facts
+
+    held = mandates.read_mandate(ws)
+    locks = list(held.locks) if held is not None else []
+    approved = mandates.holding(ws)
+    moved = mandates.unpinned(ws, spec, approved) if approved is not None else []
+    if moved:  # the system the researcher approved is theirs to change, by a revision
+        why = (f"{', '.join(moved)}: not the files the approved mandate pins; the system is "
+               "the researcher's to change")
+        return _unbound([why], code="MANDATE_SYSTEM").model_copy(update={
+            "error": ToolError(code="MANDATE_SYSTEM", message=why,
+                               hint="protocol_write over the pinned system, or ask the "
+                               "researcher: mandate_write with revise=true and the reason")})
+    unresolved, manifest_view = _bind(ctx, spec)
+    if unresolved:  # every stage and measurement reads these atoms: nothing binds without them
+        return _unbound([*mandates.lock_findings(spec, locks), *unresolved])
+    reading = protocol_facts(ctx, spec)
+    facts = reading.value
+    findings = [*reading.findings("system"), *(Finding.model_validate(f) for f in
+                (manifest_view or {}).get("selection_findings", []))]
+    read = _read_system(spec, facts)
+    card, method_findings = _method_evidence(ctx, spec, facts)
+    defaults = _derived_charges(ws)
+    asked, derived = region_charges(ctx, spec, locks, defaults)
+    chemistry = open_chemistry(ws, spec.stages, locks)
+    findings += chemistry.findings
+    from myrmidon.knowledge.methods import TemplateStore, step_problems
+
+    unbound = step_problems(spec, locks, TemplateStore.default())
+    if approved is not None:
+        # what the researcher locked is theirs to change, by a revision
+        broken = mandates.lock_findings(spec, approved.locks)
+        if broken:
+            return _unbound(broken, findings, code="MANDATE_DECISION").model_copy(update={
+                "error": ToolError(code="MANDATE_DECISION", message=broken[0],
+                                   hint="keep the stage as the researcher locked it, or ask "
+                                   "them: mandate_write with revise=true and the reason")})
+    comp = compiled(ctx, spec, locks, facts)
+    precheck(ctx, comp.requirements)
+    if unbound or comp.problems:  # what would be run cannot be compiled as written
+        return _unbound([*unbound, *comp.problems], findings)
+    findings += method_findings
+    spec = simulation.write_protocol(ws, spec)
+    _record_charges(ctx, spec, derived, defaults)
+    questions = [*chemistry.questions, *asked]
+    summary = ("protocol written: stages " + ", ".join(s.name for s in spec.stages)
+               + (", measuring " + ", ".join(spec.observables) if spec.observables else "")
+               + f"; estimated {comp.estimate_core_h:g} core-h"
+               + (f" ({', '.join(comp.unpriced)} unpriced)" if comp.unpriced else "")
+               + (". Ask the researcher: " + " ".join(questions) if questions else "")
+               + (". The approved mandate holds it: stage_prepare its stages" if approved
+                  else ". mandate_write states the question, the ceiling and the "
+                  "researcher's locks for their approval"))
+    if read:
+        summary += " " + read
+    if comp.notes:
+        summary += " Note: " + " ".join(comp.notes)
+    obs = _observe_protocol(ctx, spec, comp, summary)
+    obs.questions = questions
+    obs.findings = findings + [Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
+    obs.facts = [read, *(what for _, what in derived.values())] if read or derived else []
+    obs.manifest = manifest_view
+    obs.method_context = card.compact()
+    obs.method_evidence = card.model_dump(mode="json")
+    obs.quiet = {"text"}
+    obs.artifacts = [ArtifactRef.from_path(ws.root / PROTOCOL_FILE, "protocol", ws.root),
+                     *(ArtifactRef.from_path(ws.resolve(pin.path), "data", ws.root)
+                       for pin in spec.pins()), *viewed]
+    return obs
+
+
+def write_mandate(ctx: ToolContext, params: MandateWriteParams) -> Observation:
+    """The study's mandate written from a mandate_write call: the question, the ceiling, the
+    researcher's locks held to the protocol as it stands, the recovery terms, and the system
+    pinned by its bytes; ``ready`` with its digest, or ``needs_input`` with the researcher's
+    questions, or the refusal of a lock that holds nothing or breaks the protocol."""
+    ws = ctx.workspace
+    if (old := mandates.schema_refusal(ws)) is not None:
+        return refused([old])
+    existing = mandates.read_mandate(ws)
+    spec = read_protocol(ws)
+    if params.revise and existing is not None:
+        stated = {k for k in params.model_fields_set if k != "question" or params.question.strip()}
+        params = params.model_copy(update={k: v for k, v in {
+            "question": existing.question, "ceiling_core_h": existing.ceiling_core_h or None,
+            "locks": [rule.model_copy(deep=True) for rule in existing.locks],
+            "reruns": existing.recovery.reruns, "model_fixes": existing.recovery.model_fixes,
+            "deadline_h": existing.recovery.deadline_h}.items() if k not in stated})
+    if not params.question.strip():
+        return failed("MANDATE_QUESTION_MISSING", "a mandate states the researcher's "
+                      "question, verbatim", "question: the researcher's words")
+    missing = [f.path for f in params.system_files if not ws.resolve(f.path).is_file()]
+    if missing:
+        return failed("MANDATE_SYSTEM_FILE_MISSING", "no such system file(s): "
+                      + ", ".join(missing), "system_files: files the study holds")
+    approved = existing is not None and existing.digest in mandates.approved_digests(ws)
+    if approved and not params.revise:
+        return failed("MANDATE_CHANGE_NOT_A_REVISION", f"mandate revision {existing.revision} is "
+                      "approved; a change to it is a revision, which the researcher approves",
+                      "revise=true with the reason")
+    if params.revise and approved and not params.reason.strip():
+        return failed("MANDATE_REVISION_REASON_MISSING", "a revision says why",
+                      "reason: why the approved mandate changes")
+    locks = [rule.model_copy(deep=True) for rule in params.locks]
+    unread = _unread_targets(ctx, locks, spec.stages if spec else [])
+    if unread:  # a lock that holds nothing is not put to the researcher as one
+        return Observation(ok=False, summary="a lock binds nothing as written: "
+                           + " ".join(f.message for f in unread), findings=unread,
+                           error=ToolError(code="MANDATE_TARGET_UNREAD",
+                                           message=unread[0].message,
+                                           hint="lock the researcher's words on keys the "
+                                           "target reads; a choice the system files, the "
+                                           "ceiling or the approval hold is a decision_record; "
+                                           "how a number is measured goes in its "
+                                           "observable's params"))
+    view = spec or simulation.SimulationSpec()
+    dropped = _held_elsewhere_dropped(view, locks)
+    from myrmidon.knowledge.methods import TemplateStore, step_problems
+
+    unbound = [*mandates.lock_findings(view, locks),
+               *step_problems(view, locks, TemplateStore.default())]
+    if unbound:  # the researcher would approve locks the protocol does not keep
+        return _unbound(unbound)
+    dropped += _unread_dropped(view, locks)
+    comp = compiled(ctx, spec, locks)
+    if comp.problems:
+        return _unbound(list(comp.problems))
+    # the harness's own questions first: the model's cannot crowd them out
+    questions = []
+    if params.ceiling_core_h is None:
+        questions.append("How many core-hours may this study book at most?")
+    seeded = spec is not None and any(s.seed and s.seed.compiled for s in spec.stages)
+    if not params.system_files and not (spec and spec.system.files) and not seeded:
+        questions.append("Which files are the system to simulate?")
+    asked, chemistry_findings = _questions(ctx, spec, locks)
+    questions += [*asked, *params.questions]
+    mandate = mandates.Mandate(
+        question=params.question, system_pins=_pins_of(ws, spec, params.system_files),
+        locks=locks, ceiling_core_h=params.ceiling_core_h or 0.0,
         recovery=mandates.Recovery(reruns=params.reruns, model_fixes=params.model_fixes,
                                    deadline_h=params.deadline_h),
         status="needs_input" if questions else "ready",
@@ -873,9 +1066,31 @@ def _built(params: MandateWriteParams, files: list, questions: list[str],
         (existing.revision if existing is not None else 1),
         # a draft revision written again keeps why it exists
         reason=params.reason or (existing.reason if existing is not None and not approved
-                                 else ""),
-    )
-
+                                 else ""))
+    mandate = mandates.write_mandate(ws, mandate)
+    if mandate.status == "needs_input":
+        summary = (f"mandate revision {mandate.revision} waits on the researcher: ask them "
+                   + " ".join(mandate.questions) + " Then write it again with the answers.")
+    else:
+        summary = ("ready for the researcher: stages "
+                   + ", ".join(s.name for s in (spec.stages if spec else []))
+                   + (", measuring " + ", ".join(spec.observables)
+                      if spec is not None and spec.observables else "")
+                   + f"; estimated {comp.estimate_core_h:g} of "
+                   f"the ceiling's {mandate.ceiling_core_h:g} core-h"
+                   + (f" ({', '.join(comp.unpriced)} unpriced)" if comp.unpriced else "")
+                   + ": " + APPROVAL_FORMS + ".")
+    if dropped:
+        summary += " Note: " + " ".join(dropped)
+    obs = _observe(ctx, mandate, summary)
+    obs.findings = [*chemistry_findings, *(Finding(id="MANDATE_NOTE", message=m)
+                                           for m in dropped)]
+    # the model wrote it; the researcher reads it rendered, and the approval's receipt, the
+    # digest, is theirs: it stays on the record, not in what the model is shown to say
+    obs.quiet = {"text", "digest"}
+    obs.artifacts = [ArtifactRef.from_path(ws.root / mandates.MANDATE_FILE,
+                                           mandates.MANDATE_ROLE, ws.root)]
+    return obs
 
 
 def _pinned(ctx: ToolContext, files: list, prior: list) -> list:
@@ -908,7 +1123,7 @@ def _pinned(ctx: ToolContext, files: list, prior: list) -> list:
 
 def _seed_sources(ctx, params, existing):
     """Pin each stage's seed files once; only a previously held pin replaces its source."""
-    held = {s.name: s for s in existing.method.stages} if existing else {}
+    held = {s.name: s for s in existing.stages} if existing else {}
     stages = []
     for stage in params.stages:
         prior = held.get(stage.name)
@@ -920,7 +1135,7 @@ def _seed_sources(ctx, params, existing):
     return params.model_copy(update={"stages": stages})
 
 
-def _system_views(ctx: ToolContext, params: MandateWriteParams
+def _system_views(ctx: ToolContext, params: ProtocolWriteParams
                   ) -> tuple[list[ArtifactRef], Observation | None]:
     """Each engine's view of the system, for the stages it runs, made before anything is
     priced: a system an engine's programs cannot take is refused here, as the harness's
@@ -946,176 +1161,11 @@ def _system_views(ctx: ToolContext, params: MandateWriteParams
                 HARNESS_CONVERSION_FAILED, f"{engine.name} cannot take the system as built: "
                 f"{exc}", "Myrmidon could not derive the form of the system this engine "
                 "reads: a harness limitation to report with its cause, not a file to repair",
-                summary=f"the mandate is not written: Myrmidon could not give {engine.name} "
+                summary=f"the protocol is not written: Myrmidon could not give {engine.name} "
                 "the system in the form it reads")
         wrote += [ArtifactRef.from_path(path, "system_view", ws.root) for path in view.written]
     return wrote, None
 
-
-def write_mandate(ctx: ToolContext, params: MandateWriteParams) -> Observation:
-    """The study's mandate written from a mandate_write call: the call's fields, carried from
-    the held mandate on a revision and filled from its protocol, bound to the system's
-    manifest, compiled and priced stage by stage; ``ready`` with its digest, or
-    ``needs_input`` with the researcher's questions, or the refusal of what cannot bind."""
-    ws = ctx.workspace
-    if (old := mandates.schema_refusal(ws)) is not None:
-        return refused([old])
-    existing = mandates.read_mandate(ws)
-    named_protocol = "protocol" in params.model_fields_set
-    if params.revise and existing is not None:
-        params = _carried(params, existing)
-    stated = params
-    params = _from_protocol(ctx, params)
-    if params is None and not named_protocol:
-        params = stated  # a held mandate's protocol this machine lacks: its stages stand
-    if params is None:
-        from myrmidon.knowledge.methods import ProtocolStore
-
-        known = ", ".join(sorted(p.id for p in (ctx.protocols or ProtocolStore.default()).all()))
-        why = f"no protocol {stated.protocol!r} on this machine; published: {known}"
-        return Observation(ok=False, summary=why, error=ToolError(
-            code="PROTOCOL_UNKNOWN", message=why, hint="name one of them, or none"))
-    if not params.question.strip():
-        return failed("MANDATE_QUESTION_MISSING", "a mandate states the researcher's "
-                      "question, verbatim", "question: the researcher's words")
-    params = params.model_copy(update={"deliverables": [
-        d.model_copy(update={"property": property_named(d.property)}) if d.property else d
-        for d in params.deliverables]})
-    try:
-        params = _seed_sources(ctx, params, existing)
-    except (ValueError, OSError, KeyError) as exc:
-        return failed("SEED_INPUT_UNRESOLVED", str(exc))
-    missing = [f.path for f in params.system_files if not ws.resolve(f.path).is_file()]
-    if missing:
-        return failed("MANDATE_SYSTEM_FILE_MISSING", "no such system file(s): "
-                      + ", ".join(missing), "system_files: files the study holds")
-    approved = existing is not None and existing.digest in mandates.approved_digests(ws)
-    if approved and not params.revise:
-        return failed("MANDATE_CHANGE_NOT_A_REVISION", f"mandate revision {existing.revision} is "
-                      "approved; a change to it is a revision, which the researcher approves",
-                      "revise=true with the reason")
-    if params.revise and approved and not params.reason.strip():
-        return failed("MANDATE_REVISION_REASON_MISSING", "a revision says why",
-                      "reason: why the approved mandate changes")
-    unread = _unread_targets(ctx, params.decisions_yours, params.stages)
-    if unread:  # a lock that holds nothing is not put to the researcher as one
-        return Observation(ok=False, summary="a decision binds nothing as written: "
-                           + " ".join(f.message for f in unread), findings=unread,
-                           error=ToolError(code="MANDATE_TARGET_UNREAD",
-                                           message=unread[0].message,
-                                           hint="lock the researcher's words on keys the "
-                                           "target reads; a choice the system files, the "
-                                           "ceiling or the approval hold keeps `said` with no "
-                                           "keys; how a number is measured goes in its "
-                                           "deliverable's params"))
-    unknown = _unknown_params(params.deliverables)
-    if unknown:
-        return failed("MANDATE_DELIVERABLE_PARAM_UNKNOWN", "a deliverable's params are its "
-                      "tool's parameters: " + "; ".join(unknown),
-                      "deliverables: each one's params, only keys its tool takes")
-    viewed, refusal = _system_views(ctx, params)
-    if refusal is not None:
-        return refusal
-
-    # the harness's own questions first: the model's cannot crowd them out
-    questions = []
-    if params.ceiling_core_h is None:
-        questions.append("How many core-hours may this study book at most?")
-    if not params.system_files and not any(s.seed and s.seed.compiled for s in params.stages):
-        questions.append("Which files are the system to simulate?")
-    chemistry = open_chemistry(ws, params.stages, params.decisions_yours)
-    chemistry_findings = chemistry.findings
-    questions += chemistry.questions
-    questions += params.questions
-    from myrmidon.core.contracts import includes_of
-
-    files = [simulation.SystemFile(path=ws.relpath(at), kind=f.kind, source=ws.sibling_path(at))
-             for f in params.system_files for at in [ws.resolve(f.path)]]
-    if any(s.qm_region is not None for s in params.stages):
-        files += _selection_files(ws, {f.kind for f in files})
-    for f in list(files):  # generated/shared roots own their discovered includes
-        for path in includes_of(f.kind, ws.resolve(f.path)):
-            if ws.relpath(path) not in {x.path for x in files}:
-                files.append(simulation.SystemFile(path=ws.relpath(path), kind="itp",
-                                                 source=ws.sibling_path(path)))
-    # a topology a stage runs on, by the path its system file is held at
-    names = {s.name for s in params.stages}
-    params = params.model_copy(update={"stages": [
-        s.model_copy(update={"parameters_from": ws.relpath(ws.resolve(s.parameters_from))})
-        if s.parameters_from and s.parameters_from not in names else s
-        for s in params.stages]})
-    try:
-        mandate = _built(params, files, questions, existing, approved)
-    except ValidationError as exc:  # the parts do not hold together: a stage order, say
-        said = [e["msg"].removeprefix("Value error, ") for e in exc.errors()
-                if e["type"] == "value_error"]
-        if not said:
-            raise
-        return _unbound(said, chemistry_findings)
-    from myrmidon.execution.gate import mandate_facts
-
-    unresolved, manifest_view = _bind(ctx, mandate)
-    if unresolved:  # every stage and measurement reads these atoms: nothing binds without them
-        return _unbound([*mandates.lock_findings(mandate), *unresolved], chemistry_findings)
-    reading = mandate_facts(ctx, mandate.spec())
-    facts = reading.value
-    chemistry_findings.extend(reading.findings("system"))
-    chemistry_findings.extend(Finding.model_validate(f) for f in
-        (manifest_view or {}).get("selection_findings", []))
-    read = _read_system(mandate, facts)
-    _derived_choices(ctx, mandate)
-    card, method_findings = _method_evidence(ctx, mandate, stated, facts)
-    asked = _region_charges(ctx, mandate)
-    if asked:
-        mandate.questions = [*mandate.questions, *asked][:mandates.MAX_QUESTIONS]
-        mandate.status = "needs_input"
-    dropped = _held_elsewhere_dropped(mandate)
-    from myrmidon.knowledge.methods import TemplateStore, step_problems
-
-    unbound = [*mandates.lock_findings(mandate),
-               *step_problems(mandate.spec(), mandate.rules(), TemplateStore.default())]
-    if not unbound:
-        dropped += _unread_dropped(mandate)
-    comp = compiled(ctx, mandate, facts)
-    precheck(ctx, comp.requirements)
-    if unbound or comp.problems:  # what the researcher would approve cannot bind as written
-        return _unbound([*unbound, *comp.problems], chemistry_findings)
-    chemistry_findings.extend(method_findings)
-    comp.notes += dropped
-    mandate.cost.estimate_core_h = comp.estimate_core_h
-    mandate.cost.unpriced = list(comp.unpriced)
-    mandate = mandates.write_mandate(ws, mandate)
-    if mandate.status == "needs_input":
-        summary = (f"mandate revision {mandate.revision} waits on the researcher: ask them "
-                   + " ".join(mandate.questions) + " Then write it again with the answers.")
-    else:
-        summary = ("ready for the researcher: stages "
-                   + ", ".join(s.name for s in mandate.method.stages)
-                   + (", measuring " + ", ".join(d["name"] for d in mandate.deliverables)
-                      if mandate.deliverables else "")
-                   + f"; estimated {mandate.cost.estimate_core_h:g} of "
-                   f"the ceiling's {mandate.cost.ceiling_core_h:g} core-h"
-                   + (f" ({', '.join(comp.unpriced)} unpriced)" if comp.unpriced else "")
-                   + ": " + APPROVAL_FORMS + ".")
-    if read:
-        summary += " " + read
-    if comp.notes:
-        summary += " Note: " + " ".join(comp.notes)
-    obs = _observe(ctx, mandate, summary)
-    obs.findings = chemistry_findings + [
-        Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
-    obs.facts = [read] if read else []  # what was read from the system, to confirm
-    obs.manifest = manifest_view
-    obs.method_context = card.compact()
-    obs.method_evidence = card.model_dump(mode="json")
-    # the model wrote it; the researcher reads it rendered, and the approval's receipt, the
-    # digest, is theirs: it stays on the record, not in what the model is shown to say
-    obs.quiet = {"text", "digest"}
-    obs.artifacts = [ArtifactRef.from_path(ws.root / mandates.MANDATE_FILE,
-                                           mandates.MANDATE_ROLE, ws.root),
-                     *(ArtifactRef.from_path(ws.resolve(pin.path), "data", ws.root)
-                       for pin in mandate.pins()), *viewed]
-    return obs
 
 
 def show_mandate(ctx: ToolContext) -> Observation:
@@ -1157,13 +1207,12 @@ def preview_protocol(ctx: ToolContext, params) -> Observation:
     tried = preview_stages(ctx, protocol, system, params.overrides)
     from myrmidon.knowledge.methods import MethodStore, methods_for
 
-    proposed = mandates.Mandate(
-        question="Protocol preview", system=mandates.System(
-            hamiltonian=protocol.hamiltonian or simulation.Hamiltonian(),
-            files=[simulation.SystemFile(path=path, kind=kind)
-                   for kind, path in system.items() if path]),
-        method=mandates.Method(protocol=protocol.ref, stages=protocol.stages))
-    card, _ = _method_card(ctx, proposed, methods_for(proposed.spec(), MethodStore.default()),
+    proposed = simulation.SimulationSpec(
+        protocol=protocol.ref, hamiltonian=protocol.hamiltonian or simulation.Hamiltonian(),
+        system=simulation.SystemSpec(files=[simulation.SystemFile(path=path, kind=kind)
+                                            for kind, path in system.items() if path]),
+        stages=protocol.stages)
+    card, _ = _method_card(ctx, proposed, methods_for(proposed, MethodStore.default()),
                            preview=True)
     priced = [s for s in tried if s.core_h]
     unpriced = [s.name for s in tried if s.core_h is None and s.basis.startswith("unpriced")]
@@ -1188,6 +1237,6 @@ def preview_protocol(ctx: ToolContext, params) -> Observation:
            if unpriced else "")
         + (f"; {len(built)} stage(s) render and build on this system" if built else "")
         + (f"; {', '.join(broken)} do NOT: read `text`" if broken else "")
-        + f". mandate_write with protocol={protocol.id}@v{protocol.version} prices them "
+        + f". protocol_write with protocol={protocol.id}@v{protocol.version} prices them "
         "for the study's own system.",
         text="\n".join(s.line() for s in tried if s.core_h or s.rendered is not None or s.said))

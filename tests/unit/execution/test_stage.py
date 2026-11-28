@@ -5,7 +5,7 @@ from tests.conftest import FIXTURES, NVT_100PS, QMMM, _qmmm_stage
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
-from myrmidon.core.mandate import Decision
+from myrmidon.core.mandate import LockRule
 from myrmidon.core.manifest import ResolvedSelection
 from myrmidon.core.simulation import Ramp, SimulationSpec, Stage, spec_of_mandate
 from myrmidon.engines.facts import system_facts
@@ -84,9 +84,9 @@ STAGES = [
 LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
          {"said": "300 K", "locks": {"*.temperature_k": 300}}]
 
-def _protocol(data: dict) -> tuple[SimulationSpec, list[Decision]]:
+def _protocol(data: dict) -> tuple[SimulationSpec, list[LockRule]]:
     """(the protocol, the researcher's lock rules) a mandate-shaped mapping states."""
-    return spec_of_mandate(data), [Decision.model_validate(d)
+    return spec_of_mandate(data), [LockRule.model_validate(d)
                                    for d in data.get("decisions", {}).get("yours", [])]
 
 

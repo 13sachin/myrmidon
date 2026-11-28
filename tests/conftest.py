@@ -465,6 +465,33 @@ def _registry():
     return REGISTRY
 
 
+#: what a call states of the protocol, as protocol_write takes it
+PROTOCOL_FIELDS = ("system_description", "system_files", "selections", "hamiltonian",
+                   "protocol", "stages", "observables")
+
+
+def write_study(ctx, call: dict):
+    """One call stating a study's protocol and its mandate, as protocol_write and then
+    mandate_write: the system, the Hamiltonian, the stages and the observables (a
+    ``deliverables`` list, by each one's name) to the protocol; the question, the ceiling,
+    the researcher's locks (``decisions_yours``) and the rest to the mandate. The protocol's
+    result where it is refused or the call states nothing of the mandate, else the
+    mandate's."""
+    protocol = {k: v for k, v in call.items() if k in PROTOCOL_FIELDS}
+    if "deliverables" in call:
+        protocol["observables"] = {d["name"]: {k: v for k, v in d.items() if k != "name"}
+                                   for d in call["deliverables"]}
+    mandate = {k: v for k, v in call.items()
+               if k not in (*PROTOCOL_FIELDS, "deliverables", "decisions_yours")}
+    if "decisions_yours" in call:
+        mandate["locks"] = call["decisions_yours"]
+    if protocol or "deliverables" in call:
+        written = _registry().call("protocol_write", ctx, protocol)
+        if not written.ok or not mandate:
+            return written
+    return _registry().call("mandate_write", ctx, mandate)
+
+
 #: a classical stage any test can run
 NVT_STAGE = {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
              "steps": 500}
@@ -474,7 +501,7 @@ def approved_study(ctx, structure, topology, stages, **extra):
     """A mandate of these stages over this system, written and approved by the researcher."""
     from myrmidon.core import mandate as mandates
 
-    written = _registry().call("mandate_write", ctx, {
+    written = write_study(ctx, {
         "question": "Run the stages", "ceiling_core_h": 5000.0,
         "system_files": [{"path": structure, "kind": "structure"},
                          {"path": topology, "kind": "topology"}],
@@ -526,7 +553,7 @@ def coupled_study(ws_ctx, stages, project: Path | None = None, **extra):
     selected = _registry().call("qm_region", ws_ctx, {
         "topology": top, "coords": gro, "selections": ["add resname is ACT"], "padding_nm": 0.4})
     assert selected.ok, selected.summary
-    written = _registry().call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "Run acetone in water under QM/MM", "ceiling_core_h": 5000.0,
         "system_files": [{"path": gro, "kind": "structure"}, {"path": top, "kind": "topology"}],
         "selections": {"solute": {"of": "ligand"}},
@@ -585,7 +612,7 @@ def structure_mandate(ws_ctx, **params):
     call = {"question": "Equilibrate the box", "ceiling_core_h": 10.0,
             "system_files": [{"path": f"{stage.name}/conf.gro", "kind": "structure"}],
             **params}
-    return _registry().call("mandate_write", ws_ctx, call), stage / "conf.gro"
+    return write_study(ws_ctx, call), stage / "conf.gro"
 
 
 def sign(ws_ctx) -> str:
@@ -652,7 +679,7 @@ def complex_system(ws_ctx):
 
 
 def _approved(ws_ctx, nvt_system, stages=COMPLEX_STAGES, locks=COMPLEX_LOCKS):
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "Equilibrate the complex and run 1 ns of production at 300 K",
         "ceiling_core_h": 500.0,
         "system_files": [{"path": nvt_system["structure"], "kind": "structure"},
@@ -866,7 +893,7 @@ def supplied_study(ws_ctx):
         (ws.root / f"supplied.{suffix}").write_bytes((recorded / f"native_state.{suffix}")
                                                     .read_bytes())
     (ws.root / "companion").write_bytes(b"declared companion bytes\n")
-    obs = REGISTRY.call("mandate_write", ws_ctx, {
+    obs = write_study(ws_ctx, {
         "question": "execute supplied inputs", "ceiling_core_h": 10, "stages": [{
             "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
                 {"source": "supplied.inp", "destination": "input.inp", "role": "cpmd_input"},

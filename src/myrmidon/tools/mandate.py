@@ -1,5 +1,6 @@
-"""The mandate tools: write the study's mandate for the researcher, show it, and preview a
-published protocol's stages (orchestration/mandate_compile.py does each).
+"""The protocol and mandate tools: write what the study simulates, write the researcher's
+bounds on it for their approval, show them, and preview a published protocol's stages
+(orchestration/mandate_compile.py does each).
 """
 
 from __future__ import annotations
@@ -10,18 +11,32 @@ from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.orchestration.mandate_compile import (
     MandateWriteParams,
+    ProtocolWriteParams,
     preview_protocol,
     show_mandate,
     write_mandate,
+    write_study_protocol,
 )
 
 
 @tool(
+    "protocol_write",
+    description="Write or update the study's protocol: system and named selections, "
+                "Hamiltonian, stages in physical terms, observables; a field left out stays "
+                "as written. Compiles and prices each stage. Within the mandate's locks and "
+                "pinned system the approval stands; a change breaking them is refused.",
+    tags={"mandate"},
+)
+def protocol_write(ctx: ToolContext, params: ProtocolWriteParams) -> Observation:
+    return write_study_protocol(ctx, params)
+
+
+@tool(
     "mandate_write",
-    description="Write the mandate for the researcher to approve: question, system and "
-                "its named selections, stages in physical terms, their decisions with the "
-                "stage fields they lock, deliverables, their ceiling. Compiles and prices "
-                "each stage. Returns `ready` with a digest, or `needs_input` with their questions.",
+    description="Write the mandate for the researcher to approve over the protocol as it "
+                "stands: their question, their locks on the protocol in their own words, the "
+                "ceiling, the recovery terms; the system is pinned by its bytes. Returns "
+                "`ready` with a digest, or `needs_input` with their questions.",
     tags={"mandate"},
 )
 def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
@@ -58,9 +73,9 @@ class ProtocolPreviewParams(BaseModel):
 
 @tool(
     "protocol_preview",
-    description="Price a published protocol's stages for the mandate and, given the built "
-    "system, render and build each on it (grompp, nothing run, nothing recorded): what "
-    "mandate_write takes as the stages and the estimate.",
+    description="Price a published protocol's stages and, given the built system, render and "
+    "build each on it (grompp, nothing run, nothing recorded): what protocol_write takes as "
+    "the stages and the estimate.",
     tags={"mandate"},
     navigation=True,
     needs_workspace=False,

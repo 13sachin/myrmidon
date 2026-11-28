@@ -12,8 +12,8 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.lineage import stage_runs
-from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.inputs import system_file
 from myrmidon.engines.registry import DatasetRequest, fit_adapter, qm_partitioner
@@ -68,15 +68,15 @@ class DatasetCollectParams(BaseModel):
     def sized(self, ctx: ToolContext) -> DatasetCollectParams:
         """The call with what it left to the ledger named: the stage's runs' files and the
         system's, so each is recorded as what the dataset was collected from."""
-        mandate = read_mandate(ctx.workspace)
+        spec = read_protocol(ctx.workspace)
         runs = stage_runs(ctx.workspace, self.stage) if self.stage else []
 
         def of_runs(role: str) -> list[str]:
             return [a.path for outputs, _ in runs for a in outputs if a.role == role]
 
         def system(kind: str, given: str | None) -> str | None:
-            return given or (system_file(ctx, mandate, kind, self.stage or None)
-                             if mandate is not None else None)
+            return given or (system_file(ctx, spec, kind, self.stage or None)
+                             if spec is not None else None)
 
         return self.model_copy(update={
             "fmdata": self.fmdata or of_runs("fm_reference"),

@@ -43,7 +43,7 @@ from myrmidon.core.simulation import (
     Stage,
     canonical_kind,
     canonical_template,
-    legacy_observable,
+    observable_of,
     stage_graph_problems,
 )
 from myrmidon.engines.registry import adapter_running
@@ -655,7 +655,7 @@ class Protocol(BaseModel):
     stages: list[Stage] = Field(min_length=1)
     stage_basis: dict[str, ValueBasis] = Field(default_factory=dict)
     #: each in a deliverable's words: its name, the observable's fields, and the
-    #: ``reference_frame`` it is measured from (core/simulation.py::legacy_observable)
+    #: ``reference_frame`` it is measured from (core/simulation.py::observable_of)
     deliverables: list[dict[str, Any]] = Field(default_factory=list)
     # rules across its stages, each value as ``$<stage>.<key>`` of what the stage renders
     invariants: list[Invariant] = Field(default_factory=list)
@@ -698,7 +698,7 @@ class Protocol(BaseModel):
                 raise ValueError(f"{self.id}: deliverable {d.get('name')} is measured over "
                                  f"{over!r}, no stage of the protocol")
             try:
-                legacy_observable(d, spec)
+                observable_of(d, spec)
             except ValueError as exc:
                 raise ValueError(f"{self.id}: deliverable {d.get('name')}: {exc}") from exc
         for invariant in self.invariants:

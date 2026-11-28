@@ -35,4 +35,4 @@ custom sqm keywords (`charge_keywords`) ──► they replace the default strin
 - Each species' net charge and hydrogens go into the report with whose decision it was.
 - The .itp, structure and restraints of each species are `system_build`'s `ligands` entries.
 - A ligand that will be quantum in QM/MM keeps the same state there: its topology charges sum
-  to the QM charge `mandate_write` proposes.
+  to the QM charge `protocol_write` reads for its region.

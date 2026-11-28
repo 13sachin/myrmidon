@@ -11,7 +11,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
-  myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup fetch_pdb structure_select ligand_parametrize system_build mandate_write mandate_show stage_prepare stage_run job_status stage_inspect observable_measure decision_record study_report"
+  myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup fetch_pdb structure_select ligand_parametrize system_build protocol_write mandate_write mandate_show stage_prepare stage_run job_status stage_inspect observable_measure decision_record study_report"
   myrmidon-protocols: "protein_ligand_complex_in_water qmmm_solvated_solute"
   myrmidon-stages: "gromacs.energy_minimization gromacs.molecular_dynamics"
 ---
@@ -32,9 +32,9 @@ metadata:
 | researcher | what equilibration holds, by component or group and atoms (heavy unless they say all or backbone) | `nvt.restraints`, `npt.restraints` |
 | researcher | force field and water when no topology answers; a stated box; salt beyond neutrality | words with no lock |
 | researcher | chains, ligand copies, each ligand's state, charge and charge method; a residue's protonation; every mutation | the topics below |
-| researcher | the criterion for "equilibrated" when a verdict is asked | `decisions_yours` |
-| researcher | how each number is measured when the question leaves it open: atoms (alike on every side), the superposition and its reference frame | ask, or propose it in the deliverable |
-| proposed | what a protocol or the literature supports and the conversation left open | `decisions_proposed` with the source |
+| researcher | the criterion for "equilibrated" when a verdict is asked | `decision_record` with their words |
+| researcher | how each number is measured when left open: atoms (alike on every side), the superposition and its reference frame | ask, or state it in the observable |
+| yours | what a protocol or the literature supports and the conversation left open | `decision_record` with the source |
 | yours | stages the locks leave open, box, solvent and ions, file names, sampling intervals, ranks | recorded |
 
 ## Workflow
@@ -58,11 +58,11 @@ Each build call takes the files the one before returned; read its findings befor
   topology (`solvate: false` once it holds its water).
 
 ```text
-mandate_write  system files with kinds · parts with no manifest id as `selections`
+protocol_write system files with kinds · parts with no manifest id as `selections`
                · stages in order: minimisation, restrained equilibration, production
                  (ensemble, temperature, pressure, length, restraints)
-               · deliverables as observables (`rmsd` of the ligand on the protein backbone,
-                 `min_distance` ligand to protein, `over` production, `statistics`) · ceiling
+               · observables (`rmsd` of the ligand on the backbone, `over` production)
+mandate_write  question · their words as `locks` (column above) · ceiling
   ──► approved ──► stage_run stage=<first> through=<last>
   ──► per stage: stage_inspect (step, thermostat, barostat, warnings, files, energy terms)
                  observable_measure deliverable=<name>

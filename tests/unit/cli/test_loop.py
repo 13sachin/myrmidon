@@ -3,12 +3,12 @@
 import json
 
 import pytest
+from tests.conftest import write_study
 from typer.testing import CliRunner
 
 from myrmidon.cli import app
 from myrmidon.client_registry import REGISTRY as CLIENTS
 from myrmidon.core import mandate as mandates
-from myrmidon.core.tool import REGISTRY
 
 
 def _approve(*args):
@@ -22,7 +22,7 @@ def written(ws_ctx, cli_env, monkeypatch):
         if desc.nested_env:
             monkeypatch.delenv(desc.nested_env, raising=False)
     (ws_ctx.workspace.stage("input") / "conf.gro").write_text("acetone in water\n")
-    obs = REGISTRY.call("mandate_write", ws_ctx, {
+    obs = write_study(ws_ctx, {
         "question": "Equilibrate the box", "ceiling_core_h": 10.0,
         "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}]})
     return obs, ws_ctx.workspace

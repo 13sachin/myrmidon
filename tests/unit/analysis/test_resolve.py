@@ -9,7 +9,7 @@ from myrmidon.core.simulation import (
     Stage,
     Subsystem,
     SystemSpec,
-    legacy_observable,
+    observable_of,
 )
 
 
@@ -36,7 +36,7 @@ BACKBONE = "name N CA C O P O5' C5' C3' O3'"
 
 def _compiled(deliverable):
     spec = SimulationSpec()
-    return resolve_deliverable(spec, "d", legacy_observable(deliverable, spec), SIDES, MANIFEST)
+    return resolve_deliverable(spec, "d", observable_of(deliverable, spec), SIDES, MANIFEST)
 
 
 def test_named_atom_pair_resolves_to_its_pinned_ordinals(ws_ctx):
@@ -167,7 +167,7 @@ def _stages() -> SimulationSpec:
 @pytest.mark.parametrize("reference_frame", ["minimised", "em", "inputs/crystal.gro"])
 def test_a_mandate_states_a_reference_state_before_any_stage_has_run(reference_frame):
     spec = _stages()
-    d = legacy_observable(dict(property="rmsd", target="ligand", over="production",
+    d = observable_of(dict(property="rmsd", target="ligand", over="production",
                     reference_frame=reference_frame), spec)
     assert resolve_deliverable(spec, "d", d, SIDES, MANIFEST).problems == []
 
@@ -212,7 +212,7 @@ def test_an_older_mandates_subsystem_is_read_through_the_manifest(ws_ctx):
 def test_a_structure_to_measure_from_is_held_to_the_study_as_the_mandate_is_written(
         ws_ctx, reference_frame):
     spec = _stages()
-    d = legacy_observable(dict(property="rmsd", target="ligand", over="production",
+    d = observable_of(dict(property="rmsd", target="ligand", over="production",
                     reference_frame=reference_frame), spec)
     out = resolve_deliverable(spec, "d", d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
     assert len(out.problems) == 1
@@ -220,7 +220,7 @@ def test_a_structure_to_measure_from_is_held_to_the_study_as_the_mandate_is_writ
 
 def test_a_stages_end_is_read_not_sought_as_the_mandate_is_written(ws_ctx):
     spec = _stages()
-    d = legacy_observable(dict(property="rmsd", target="ligand", over="production",
+    d = observable_of(dict(property="rmsd", target="ligand", over="production",
                     reference_frame="minimised"), spec)
     out = resolve_deliverable(spec, "d", d, SIDES, MANIFEST, ws=ws_ctx.workspace, ran=False)
     assert out.problems == []

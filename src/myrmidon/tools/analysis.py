@@ -4,7 +4,7 @@ run's segments, and drive the viewer.
 stage_inspect: what a stage's run left, read as a researcher reads it after the run
 (analysis/inspection.py).
 
-Every observable through one verb: a deliverable as the mandate states it, or an
+Every observable through one verb: a deliverable as the protocol states it, or an
 Observable the call states (a property, its subsystems, the stage), resolved and measured on
 the files that stage's run wrote (analysis/measure.py).
 
@@ -49,8 +49,8 @@ from myrmidon.analysis.viz.commands import cxc_quote, next_draft, session_notes,
 from myrmidon.analysis.viz.session import CommandResult, VizSession
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
-from myrmidon.core.mandate import read_mandate
 from myrmidon.core.observation import Observation, ToolError, failed
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import FileReader, ToolContext, tool
 from myrmidon.core.validation import Finding
@@ -92,7 +92,7 @@ def stage_inspect(ctx: ToolContext, params: StageInspectParams) -> Observation:
      'selection',
      'pairs',
      'topology'),
-    description="Measure any observable: deliverable=<name> as the mandate states it, or "
+    description="Measure any observable: deliverable=<name> as the protocol states it, or "
     "stage=<name> property=<name> on that stage's latest run, its subsystems named as a "
     "deliverable's (target, ...), or over files you name. Harness-computed statistics, kept on "
     "the ledger with the file read: the report states them.",
@@ -235,9 +235,9 @@ class SnapshotSelectParams(BaseModel):
         reader = made.reader()
         if reader and reader.cut_snapshots:
             return made
-        mandate = read_mandate(ctx.workspace)
+        spec = read_protocol(ctx.workspace)
         return made.model_copy(update={"structure": self.structure or (
-            system_file(ctx, mandate, "structure") if mandate is not None else None)})
+            system_file(ctx, spec, "structure") if spec is not None else None)})
 
 
 @tool(

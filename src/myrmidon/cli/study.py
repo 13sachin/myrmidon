@@ -72,9 +72,12 @@ def plan_show(
                                 "stage, the locks, the measuring calls, the recovery terms "
                                 "and the full digest"),
 ) -> None:
-    """The study's mandate as the researcher approved it, with what its jobs booked, then
-    the trace: every call the ledger records, with its outcome, its files and its job."""
+    """The study's mandate as the researcher approved it, beside its protocol as it stands and
+    what its jobs booked, then the trace: every call the ledger records, with its outcome,
+    its files and its job."""
     from myrmidon.core import mandate as mandates
+    from myrmidon.core.evidence import study_decisions
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobs import spent_under_mandates
     from myrmidon.orchestration.report import trace_lines
 
@@ -86,13 +89,12 @@ def plan_show(
     else:
         from myrmidon.orchestration.mandate_compile import compiled
 
-        comp = compiled(ctx, mandate)
+        spec = read_protocol(ws)
+        comp = compiled(ctx, spec, mandate.locks)
         spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                      ctx.config.compute)
-        typer.echo(mandates.render(mandate, spent, comp.lines, comp.priced, comp.measured,
-                                   detail=detail,
-                                   core_h={n: p.core_h for n, p in comp.prices.items()},
-                                   sampled=comp.sampled_words()))
+        typer.echo(mandates.render(mandate, spec, comp=comp, spent=spent, detail=detail,
+                                   decided=[d for _, d in study_decisions(ws.ledger.events())]))
     typer.echo("")
     typer.echo("TRACE")
     for line in trace_lines(ws.ledger.events()) or ["(nothing has run)"]:

@@ -1,7 +1,7 @@
 """InputSetStore: versioned, source-bearing parameter recipes for runs outside a mandate's
 stages, and the resolver every engine input is compiled through.
 
-A mandate stage's values come from its stage template and the methods (execution/stage.py),
+A protocol stage's values come from its stage template and the methods (execution/stage.py),
 which compile through this module's ``Resolution``; an input set is a recipe a machine or a
 project keeps for a run of its own (a force-matching input, say), resolved the same way.
 Input sets are human-merged: the harness never edits this store itself.
@@ -61,7 +61,7 @@ _OWNER_OF_ORIGIN: dict[str, Owner] = {
 
 def owner_of(origin: str, axes: dict[str, str] | None = None) -> Owner:
     """Whose decision a value is, by where it came from: an input set's by its axis, a
-    stage template's the purpose's, a mandate stage's terms and the caller's the
+    stage template's the purpose's, a protocol stage's terms and the caller's the
     researcher's, a method's the method's, a fact the system's."""
     kind, _, ref = origin.partition(":")
     if kind == "inputset":

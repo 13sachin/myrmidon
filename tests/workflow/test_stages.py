@@ -82,8 +82,8 @@ def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, compl
     # the ledger records what was measured, not what the call left unset
     assert event.params["selection"] == "index 2:3 and not name H*"
     assert event.params["trajectory"] == xtc
-    # each side by the atoms the mandate pinned for it, in the manifest it pins
-    held = read_mandate(ws).system
+    # each side by the atoms the protocol pinned for it, in the manifest it pins
+    held = read_protocol(ws).system
     assert event.measured["selections"]["ligand"] == {
         "sha256": held.resolved["ligand"].sha256, "manifest": held.manifest.digest}
 
@@ -140,8 +140,9 @@ def _md(ws_ctx):
     return md, done
 
 
-def _system(held) -> dict:
-    return {"structure": next(f.path for f in held.system.files if f.kind == "structure")}
+def _system(ws_ctx) -> dict:
+    return {"structure": next(f.path for f in read_protocol(ws_ctx.workspace).system.files
+                              if f.kind == "structure")}
 
 
 def test_a_stage_not_prepared_is_refused_by_its_code(ws_ctx, shapes):
@@ -176,7 +177,7 @@ def test_a_classical_submission_records_the_layout_it_chose_and_why(ws_ctx, shap
 
 def test_a_coupled_run_takes_the_restart_of_the_stage_it_starts_from(ws_ctx, shapes):
     _md(ws_ctx)
-    system = _system(shapes)
+    system = _system(ws_ctx)
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "cool", **system}).ok
     cool, done = _run_stage(ws_ctx, "cool")
     assert done.ok, done.summary
@@ -235,7 +236,7 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
          "statistics": ["drift"]},
         {"name": "dipole prod", "property": "dipole_moment", "over": "prod"},
     ]
-    held = coupled_study(ws_ctx, [
+    coupled_study(ws_ctx, [
         {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
         {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
@@ -245,11 +246,12 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
          "steps": 10,
          "temperature_k": 300, "qm_region": REGION}], deliverables=deliverable)
     assert [d.tool for d in read_protocol(ws_ctx.workspace).observables.values()] == [""] * 5
-    assert held.deliverables
+    assert read_protocol(ws_ctx.workspace).observables
     # nothing has run: measured as approved or not at all
     early = REGISTRY.call("observable_measure", ws_ctx, {"deliverable": "T md"})
     assert early.ok is False
-    system = next(f.path for f in held.system.files if f.kind == "structure")
+    system = next(f.path for f in read_protocol(ws_ctx.workspace).system.files
+                  if f.kind == "structure")
     for stage in ("md", "hot", "prod"):
         assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, "structure": system}).ok
         assert _run_stage(ws_ctx, stage)[1].ok

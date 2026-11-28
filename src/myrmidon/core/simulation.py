@@ -887,8 +887,9 @@ def pruned(value, key: str = "", kept: frozenset | set = frozenset(_KEPT)):
     return value
 
 
-def legacy_observable(stated: dict, spec: SimulationSpec) -> Observable:
-    """A schema 2 or 3 mandate's deliverable as the Observable it names, its reference frame
+def observable_of(stated: dict, spec: SimulationSpec) -> Observable:
+    """An observable as a deliverable states it — its name, the Observable's fields, and the
+    ``reference_frame`` it is measured from — as the Observable it names, its reference frame
     read against the protocol's stages (StateRef.parse); ValueError when that state is none
     of them."""
     fields = {k: v for k, v in stated.items() if k not in ("name", "reference_frame")}
@@ -907,7 +908,7 @@ def spec_of_mandate(data: dict) -> SimulationSpec:
         {"protocol": method.get("protocol", ""), "system": system,
          "hamiltonian": hamiltonian, "stages": method.get("stages") or []},
         context={"schema": data.get("schema", 3)})
-    spec.observables = {str(d.get("name", "")): legacy_observable(d, spec)
+    spec.observables = {str(d.get("name", "")): observable_of(d, spec)
                         for d in data.get("deliverables") or [] if isinstance(d, dict)}
     return spec
 

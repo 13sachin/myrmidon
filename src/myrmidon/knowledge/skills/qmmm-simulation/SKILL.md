@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Study this system with QM/MM — and is the input right before I spend the allocation?"
-  myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search file_read system_build qm_region mandate_write mandate_show stage_prepare stage_run job_status stage_inspect snapshot_select observable_measure study_report"
+  myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search file_read system_build qm_region protocol_write mandate_write mandate_show stage_prepare stage_run job_status stage_inspect snapshot_select observable_measure study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
   myrmidon-stages: "cpmd.energy_minimization cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.mimic"
 ---
@@ -29,10 +29,10 @@ metadata:
 
 | Whose | What | Where it goes |
 |---|---|---|
-| researcher | which atoms are quantum | the stage's `qm_region.components`: manifest ids, mandate `selections`, inline `{of, residues, atoms}` |
-| researcher | a cut covalent bond and its treatment; charge and multiplicity they state | `qm_region.boundaries`, `decisions_yours` |
-| researcher | the QM method when named; the ceiling | `hamiltonian.qm`, `decisions_yours` |
-| proposed | the charge `mandate_write` read from the topology (the QM atoms' charges summed); the partition's `derived_multiplicity`; the protocol's `hamiltonian`; padding (`qm_region.padding_nm`, else the method's) | `decisions_proposed` with the source |
+| researcher | which atoms are quantum | the stage's `qm_region.components`: manifest ids, protocol `selections`, inline `{of, residues, atoms}` |
+| researcher | a cut covalent bond and its treatment; charge and multiplicity they state | `qm_region.boundaries`; a lock on `qm_region.charge`, `.multiplicity` |
+| researcher | the QM method when named; the ceiling | `hamiltonian.qm`, a lock; the ceiling |
+| defaults | the charge read from the topology (its atoms' charges summed); the partition's `derived_multiplicity`; the protocol's `hamiltonian`; padding (`qm_region.padding_nm`, else the method's) | on the ledger; yours by `decision_record` |
 | yours | the order the protocol states | recorded |
 
 Evidence comes from `catalog_lookup` (`kind=method`, `kind=protocol`) and `protocol_preview`:
@@ -45,10 +45,10 @@ unknown; a short tutorial sequence does not establish convergence for another sy
    `skill_lookup skill=trajectory-analysis` names the outputs the stages must write.
 2. Read the manifest. A cell the coupled engine cannot take: `system_build` with `rebox_from`
    and a rectangular box; the new solvent is equilibrated classically before any coupled stage.
-3. `mandate_write`: the Hamiltonian (`hamiltonian.qm`, `hamiltonian.coupling`); the coupled
+3. `protocol_write`: the Hamiltonian (`hamiltonian.qm`, `hamiltonian.coupling`); the coupled
    stages with `regime: qmmm`, `starts_from` when one branches, a `qm_region` each; a scan as a
-   stage with `scan`; named atom `pairs` for a particular distance; decisions; ceiling. Review
-   stage sources, validation limits and the estimate against the ceiling.
+   stage with `scan`; named atom `pairs` for a particular distance. Review stage sources,
+   validation limits, the estimate; then `mandate_write`.
 4. Preflight, nothing spent: `stage_prepare stage=<first coupled>` partitions the region
    (prepqm by atom id, the method's pseudopotentials) and compiles the run input and its MM
    half. Read its `partition`:
@@ -67,12 +67,13 @@ unknown; a short tutorial sequence does not establish convergence for another sy
 6. The NVE drift against its fluctuation, and then the heating measurements, decide whether
    the next stage is supported: the walk does not judge them, so walk on from the next stage
    only after you have. `observable_measure` measures the deliverables; they are the promise,
-   not a ceiling on further supported analysis. A changed length or method is a revision.
+   not a ceiling on further analysis. An unlocked length or cutoff is `protocol_write`
+   under the approval; a locked one is a revision.
 
 Stop when:
 
-- the partition leaves charge or multiplicity open: ask; the answer goes into
-  `decisions_yours` and the stage's `qm_region`;
+- the partition leaves charge or multiplicity open: ask; the answer goes into the stage's
+  `qm_region` and a lock in their words;
 - boundary or electronic-state evidence is missing: state what is unresolved;
 - prepqm refuses a selection: report the commands it names; never shrink the region;
 - a run failed or did not converge: `troubleshooting` before spending again;

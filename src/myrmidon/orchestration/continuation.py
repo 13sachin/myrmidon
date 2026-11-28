@@ -31,6 +31,7 @@ from pathlib import Path
 from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.observation import JobState, Observation
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, contract_of
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.jobstore import open_jobstore
@@ -310,7 +311,7 @@ def compose(ctx, mandate, waking: list[Failure], unseen: list[str],
         "present: what its approved mandate does not grant — a bigger ceiling, a different "
         "system, a decision of the researcher's — is not yours. Say it and end the turn; "
         "it is put to them.",
-        "", mandates.render(mandate, spent, detail=True), "",
+        "", mandates.render(mandate, read_protocol(ws), spent=spent, detail=True), "",
         "The study's last calls:"]
     lines += [*trace_lines(events, RECENT_CALLS), ""]
     lines.append("What ended since the last turn:" if unseen or waking

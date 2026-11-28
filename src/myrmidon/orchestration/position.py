@@ -1,7 +1,7 @@
 """Pure study-position projections from recorded events and last-known job states.
 
 Execution refreshes and collects; these views only describe evidence already recorded.
-Run identities stay distinct even when several submissions name the same mandate stage.
+Run identities stay distinct even when several submissions name the same protocol stage.
 """
 
 from __future__ import annotations
@@ -441,7 +441,14 @@ class StudyPosition:
 
 def position(ws, view: LedgerView | None = None) -> StudyPosition:
     """One read-only study position, shared by tool results and derived status views."""
-    from myrmidon.core.mandate import MANDATE_FILE, approvals, compute_digest, read_mandate
+    from myrmidon.core.mandate import (
+        MANDATE_FILE,
+        approvals,
+        compute_digest,
+        prepared_under,
+        read_mandate,
+    )
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobs import existing_jobstore
 
     view = view or LedgerView.read(ws)
@@ -454,7 +461,8 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     digests = {a.digest for a in signed}
     since = min((a.timestamp for a in signed if a.timestamp), default=None)
     current = compute_digest(ws, mandate) if mandate is not None else None
-    observables = mandate.spec().observables if mandate is not None else {}
+    spec = read_protocol(ws)
+    observables = spec.observables if spec is not None else {}
     measurements = measurement_positions(events, observables, digests, since, mandate, ws)
     matched = {}
     for measurement in measurements:
@@ -465,9 +473,10 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     subjects = []
     stages = []
     order = view.order
-    if mandate is not None:
-        for stage in mandate.method.stages:
-            prepared = preparation_position(ws, stage.name, view, jobs, current, runs)
+    if spec is not None:
+        under = prepared_under(ws) if mandate is not None else None
+        for stage in spec.stages:
+            prepared = preparation_position(ws, stage.name, view, jobs, under, runs)
             history = tuple(r for r in runs if r.stage == stage.name)
             state, source = prepared.state, prepared.source_event
             present, prior = None, False
@@ -565,7 +574,7 @@ def position_changes(before: StudyPosition | None, after: StudyPosition):
     for key, subject in previous.items():
         if key not in current and subject.category == 'stage':
             changes.append(PositionChange(subject=subject.subject, before=subject.state,
-                                          after='removed from mandate'))
+                                          after='removed from protocol'))
     return changes
 
 

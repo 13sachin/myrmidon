@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Make reference forces for these frames, fit this molecule's parameters, and tell me which candidate agrees best."
-  myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search mandate_write mandate_show snapshot_select stage_prepare stage_run job_status stage_inspect dataset_collect observable_measure file_write file_check study_report"
+  myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search protocol_write mandate_write mandate_show snapshot_select stage_prepare stage_run job_status stage_inspect dataset_collect observable_measure file_write file_check study_report"
   myrmidon-protocols: "fm_reference_singlepoint"
   myrmidon-stages: "cpmd.single_point_calculation gromacs.mimic gromacs.single_point_calculation gromacs.energy_minimization"
 ---
@@ -29,19 +29,20 @@ metadata:
 
 | Whose | What | Where it goes |
 |---|---|---|
-| researcher | frames as a count or stride; the QM selection and method; what happens to a failed frame; the ceiling | `decisions_yours` |
+| researcher | frames as a count or stride; the QM selection and method; what happens to a failed frame; the ceiling | mandate `locks` on the fields they fix; the ceiling |
 | researcher | which parameters the fit moves, `fit_mode` (`charges`, `bonded`, `both`), the strategy | locked as `<fit>.fit_mode` |
-| researcher | the candidates and what "better" means, as one constraint listing every value (a sweep is one mandate); whether a fitted term is defensible chemistry | `decisions_yours` |
-| proposed | reference: the QM charge read from the topology, the partition's `derived_multiplicity`; fit: the QM charge the reference stage states, the template's restraint weights with their rationale | `decisions_proposed` with the source |
+| researcher | the candidates and what "better" means, as one constraint listing every value (a sweep is one mandate); whether a fitted term is defensible chemistry | mandate `locks`; `decision_record` with their words |
+| defaults | reference: the QM charge read from the topology, the partition's `derived_multiplicity`; fit: the QM charge the reference stage states, the template's restraint weights with their rationale | on the ledger; yours by `decision_record` |
 | yours | frames spread over the trajectory; the probe; the held-out frames; the starting topology as an arm | recorded |
 
 ## Workflow
 
 Reference:
 
-1. `mandate_write protocol=fm_reference_singlepoint`: structure, topology and the trajectory;
+1. `protocol_write protocol=fm_reference_singlepoint`: structure, topology and the trajectory;
    the reference stage's `scan` holds the chosen frame indices, its `qm_region` the quantum
-   components. It prices every frame from the coupled steps measured here.
+   components. It prices every frame from the coupled steps measured here; then
+   `mandate_write`.
 2. `stage_prepare stage=<reference>` once; review its `partition`. Each frame is partitioned
    on its own coordinates inside the job.
 3. The probe: `stage_run frames=[<first>]`, then `stage_inspect`: `wavefunction_converged`,
@@ -54,13 +55,13 @@ Reference:
 Fit and validation:
 
 ```text
-mandate_write  system: the starting topology first, a brought topology as a further file
+protocol_write system: the starting topology first, a brought topology as a further file
                fit:   `force_matching` stage, `qm_region` (QM charge), `fit_mode`
                arms:  `single_point_calculation`, `regime: mm`, `starts_from: <fit>`,
                       `parameters_from`
                       <fit> | a brought topology's path | unset for the starting topology
                geometry, when asked: `energy_minimization`, `regime: mm`, `scan` of frames
-               deliverables: `force_rmse` over each arm
+               observables: `force_rmse` over each arm; the mandate's locks and ceiling
   ──► stage_prepare stage=<fit>: every frame unless `overrides` narrows `stride`;
       say which weights you accept; a topology edit is file_write then file_check
   ──► stage_run stage=<fit> (preview=true when the price is in doubt)

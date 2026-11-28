@@ -259,5 +259,5 @@ def schema_words() -> str:
     stats = "; ".join(f"{name} ({meaning})" for name, meaning in STATISTICS.items())
     return (f"property, one physical quantity — {groups}. statistics, how its series is "
             f"summarised — {stats}; unset: {', '.join(DEFAULT_STATISTICS)}. Which quantities a "
-            "stage can give depends on the engine that runs it: the mandate states it per "
+            "stage can give depends on the engine that runs it: the protocol states it per "
             "deliverable, and catalog_lookup kind=observable lists them")

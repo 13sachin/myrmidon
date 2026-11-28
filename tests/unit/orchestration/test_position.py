@@ -561,15 +561,11 @@ def test_preparation_identity_is_compared_without_erasing_its_artifacts(
 
 
 def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monkeypatch):
-    from myrmidon.core.mandate import Mandate, Method, write_mandate
-    from myrmidon.core.simulation import Stage
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.orchestration.position import position
 
     ws = ws_ctx.workspace
-    write_mandate(ws, Mandate(question='Study motion', method=Method(stages=[
-        Stage(name='equilibrate', kind='molecular_dynamics', ensemble='NVT',
-              temperature_k=300, steps=100)])))
+    _position_mandate(ws)
     ws.ledger.append(_submission())
     store = open_jobstore(ws)
     job_id = store.add('scheduler', '42', _job().spec, meta={'event_id': 'ev-submit'})
@@ -588,16 +584,13 @@ def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monke
 
 def test_whole_study_position_retains_preparation_after_mandate_change(ws_ctx):
     from myrmidon.core.evidence import StagePreparation
-    from myrmidon.core.mandate import Mandate, Method, write_mandate
-    from myrmidon.core.simulation import Stage
+    from myrmidon.core.mandate import prepared_under, write_mandate
     from myrmidon.orchestration.position import position
 
     ws = ws_ctx.workspace
-    mandate = write_mandate(ws, Mandate(question='Study motion', method=Method(stages=[
-        Stage(name='equilibrate', kind='molecular_dynamics', ensemble='NVT',
-              temperature_k=300, steps=100)])))
+    mandate = _position_mandate(ws)
     event = _prepared(ws)
-    event.result = StagePreparation(stage='equilibrate', mandate_digest=mandate.digest)
+    event.result = StagePreparation(stage='equilibrate', mandate_digest=prepared_under(ws))
     event.event_id = 'ev-bound-preparation'
     ws.ledger.append(event)
     assert position(ws).stages[0].state == 'prepared'
@@ -645,12 +638,14 @@ def test_position_changes_do_not_compare_different_workspaces(ws_ctx):
 
 
 def _position_mandate(ws):
-    from myrmidon.core.mandate import Mandate, Method, write_mandate
-    from myrmidon.core.simulation import Stage
+    """A protocol of one stage and a mandate awaiting its ceiling over it."""
+    from myrmidon.core.mandate import Mandate, write_mandate
+    from myrmidon.core.simulation import SimulationSpec, Stage, write_protocol
 
-    return write_mandate(ws, Mandate(question='Study motion', method=Method(stages=[
+    write_protocol(ws, SimulationSpec(stages=[
         Stage(name='equilibrate', kind='molecular_dynamics', ensemble='NVT',
-              temperature_k=300, steps=100)])))
+              temperature_k=300, steps=100)]))
+    return write_mandate(ws, Mandate(question='Study motion'))
 
 
 def test_blocked_stage_preserves_the_preparation_and_exact_refusal(ws_ctx):
@@ -701,18 +696,18 @@ def test_new_preparation_clears_earlier_blocked_call(ws_ctx):
 
 
 def test_switching_position_display_does_not_reintroduce_preparation_as_progress(ws_ctx):
-    from myrmidon.core.mandate import MANDATE_FILE
+    from myrmidon.core.workspace import PROTOCOL_FILE
     from myrmidon.orchestration.position import position, position_changes
 
     ws = ws_ctx.workspace
     _position_mandate(ws)
     before = position(ws)
-    (ws.root / MANDATE_FILE).unlink()
+    (ws.root / PROTOCOL_FILE).unlink()
     after = position(ws)
     changes = position_changes(before, after)
-    assert {c.subject for c in changes} == {'mandate', 'equilibrate'}
+    assert {c.subject for c in changes} == {'equilibrate'}
     removed = next(c for c in changes if c.subject == 'equilibrate')
-    assert removed.after == 'removed from mandate'
+    assert removed.after == 'removed from protocol'
 
 
 def test_a_changed_mandate_is_a_semantic_change_even_when_status_stays_needs_input(ws_ctx):
@@ -808,8 +803,7 @@ def test_measurement_from_another_approved_mandate_is_historical_not_current():
     from myrmidon.orchestration.position import measurement_positions, run_measurements
 
     events, d = _measured_run()
-    current = Mandate(question='Current study', digest='current', deliverables=[
-        {'name': 'motion', 'property': 'rmsd', 'target': 'solute', 'over': 'equilibrate'}])
+    current = Mandate(question='Current study', digest='current')
     view = measurement_positions(events, {'motion': d}, {'approved', 'current'}, None, current)[0]
     assert view.status == 'stale'
     assert 'mandate identity' in view.reason

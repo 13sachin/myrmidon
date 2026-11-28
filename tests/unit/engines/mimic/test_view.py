@@ -6,7 +6,7 @@ from itertools import groupby
 from pathlib import Path
 
 import pytest
-from tests.conftest import complex_manifest, planted_system
+from tests.conftest import complex_manifest, planted_system, write_study
 
 from myrmidon.analysis.trajectory import residue_numbers_refused, universe
 from myrmidon.core import mandate as mandates
@@ -59,15 +59,16 @@ def test_the_mimic_view_changes_only_the_residue_column_and_is_made_once(
                              structure.read_text())
     held = ws_ctx.workspace.resolve(planted["topology"])
     engine.answer("gromacs", "grompp", **(grompp or {}))
-    write = {"question": "Run QM/MM dynamics of the complex",
-             "ceiling_core_h": 500.0,
-             "system_files": [{"path": planted["structure"], "kind": "structure"},
+    write = {"system_files": [{"path": planted["structure"], "kind": "structure"},
                               {"path": planted["topology"], "kind": "topology"}],
              "hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                              "coupling": {"scheme": "mimic"}},
              "stages": [QMMM_STAGE]}
-    first = REGISTRY.call("mandate_write", ws_ctx, write)
-    again = REGISTRY.call("mandate_write", ws_ctx, write)
+    first = REGISTRY.call("protocol_write", ws_ctx, write)
+    again = REGISTRY.call("protocol_write", ws_ctx, write)
+    if again.ok:
+        write_study(ws_ctx, {"question": "Run QM/MM dynamics of the complex",
+                             "ceiling_core_h": 500.0})
     written = [ws_ctx.workspace.resolve(a.path) for a in first.artifacts
                if a.role == "system_view"]
     copies = [p for p in written if p.suffix == ".top"]

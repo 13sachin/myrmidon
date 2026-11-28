@@ -11,7 +11,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Compare the ligand's geometry in the classical and the QM/MM runs."
-  myrmidon-tools: "study_open mandate_show stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup mandate_write decision_record study_report"
+  myrmidon-tools: "study_open mandate_show stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup protocol_write decision_record study_report"
   myrmidon-protocols: "qmmm_ligand_in_protein qmmm_solvated_solute protein_ligand_complex_in_water"
 ---
 
@@ -33,7 +33,7 @@ metadata:
 1. `stage_inspect stage=<name> detail="full"` on each stage compared: its runs, segments,
    frames, time covered, analysis topology and engine findings. Its recorded time axis is
    the one to use.
-2. `observable_measure deliverable=<name>` for what the mandate promised. A further look uses
+2. `observable_measure deliverable=<name>` for what the protocol names. A further look uses
    its fields (`stage`, `property`, `target`, `reference_subsystem`, `atoms`, `align_to`,
    `reference_state`, `pairs`, `selection`, `window`, `statistics`); the property list is the
    tool's description, and `catalog_lookup kind=observable` says what each engine states.

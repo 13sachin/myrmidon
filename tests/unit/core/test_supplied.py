@@ -5,10 +5,12 @@ import json
 import shutil
 
 import pytest
+from tests.conftest import write_study
 
 from myrmidon.core.artifacts import Splice, sha256_file
 from myrmidon.core.lineage import stage_files
 from myrmidon.core.mandate import read_mandate, record_approval
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.supplied import supplied_identity
 from myrmidon.core.tool import REGISTRY
 
@@ -36,7 +38,7 @@ def _prepared(study):
     ws = study.workspace
     REGISTRY.call("stage_prepare", study, {"stage": "supplied",
                                            "overrides": {"&SYSTEM/CUTOFF": "90."}})
-    pin = read_mandate(ws).method.stage("supplied").seed.deck("cpmd_input").pin
+    pin = read_protocol(ws).stage("supplied").seed.deck("cpmd_input").pin
     return ws.resolve(stage_files(ws, "supplied")["cpmd_input"]), pin
 
 
@@ -54,7 +56,7 @@ def test_a_spliced_copy_stands_for_its_pin_only_as_its_preparation_wrote_it(supp
 def test_a_copy_prepared_under_an_earlier_revision_stands_for_nothing(supplied_study):
     ws = supplied_study.workspace
     prepared, pin = _prepared(supplied_study)
-    assert REGISTRY.call("mandate_write", supplied_study, {
+    assert write_study(supplied_study, {
         "revise": True, "reason": "a larger ceiling", "ceiling_core_h": 20}).ok
     record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
     assert supplied_identity(ws, "supplied", prepared, pin) is False

@@ -4,8 +4,9 @@ The registry applies it to any tool whose params state ``resources()``, judging 
 findings with the tool's own checks, so no submitting tool can leave the core-hour check
 out. A job runs under the
 researcher's approved mandate (core/mandate.py) and within its ceiling, less what the
-study's ended jobs under it were billed and its jobs in flight booked; outside one, only a
-person's own call submits it.
+study's ended jobs under it were billed and its jobs in flight booked, over the protocol as it
+stands (core/simulation.py) held to the researcher's locks and the pinned system; outside
+one, only a person's own call submits it.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import submission_findings
 from myrmidon.core.provenance import CALL_MANDATE
-from myrmidon.core.simulation import SimulationSpec, locks_on, restraint_key
+from myrmidon.core.simulation import SimulationSpec, locks_on, read_protocol, restraint_key
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.engines.reading import Reading
@@ -26,8 +27,9 @@ def submission_gate(ctx: ToolContext, params, tool: str
                     ) -> tuple[list[Finding], list[str]]:
     """A call whose params allow the session (``SESSION_OK``) and fit its envelope runs
     there and books nothing; any other is a job, priced, and held to the approved mandate:
-    its ceiling, its system (every input descends from it, by the ledger) and the values
-    the researcher decided (core/lineage.py); without a scheduler, also to the cores the
+    its ceiling, its pinned system (the protocol's system is it, and every input descends
+    from it, by the ledger) and the researcher's locks, on the protocol as it stands and on
+    the files written for it (core/lineage.py); without a scheduler, also to the cores the
     machine has."""
     resources = params.resources()
     checked = []
@@ -54,19 +56,21 @@ def submission_gate(ctx: ToolContext, params, tool: str
     held = mandates.read_mandate(ws) if CALL_MANDATE.get() else None
     if held is not None and held.digest == CALL_MANDATE.get():
         checked += ["mandate_ceiling", "mandate_system", "mandate_decisions"]
-        return [*_within(ctx, held, est, findings), *submission_findings(
-            ws, held, tool, params.model_dump(mode="json", exclude_none=True),
-            resources.model_dump(mode="json", exclude_none=True), ctx.config.backend,
-            expect=lock_expectations(ctx, held))
-        ], checked
+        spec = read_protocol(ws)
+        return [*_within(ctx, held, est, findings), *protocol_findings(ws, spec, held),
+                *submission_findings(
+                    ws, spec, held, tool, params.model_dump(mode="json", exclude_none=True),
+                    resources.model_dump(mode="json", exclude_none=True), ctx.config.backend,
+                    expect=lock_expectations(ctx, spec, held))], checked
     checked.append("mandate")
     return [*(w for w in findings if w.id != "COMPUTE_ESTIMATE"),
             Theirs(
                 id="MANDATE_ABSENT",
                 message=f"not submitted: the job needs {est:g} core-h, and "
                 f"{mandates.why_not_holding(ws)}",
-                suggestion="mandate_write with the question, the system and the ceiling; "
-                "say its cost and digest and end the turn: the researcher approves it")
+                suggestion="protocol_write the stages, then mandate_write with the question "
+                "and the ceiling; say its cost and digest and end the turn: the researcher "
+                "approves it")
             ], checked
 
 
@@ -91,20 +95,35 @@ def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
         "simulating with --mock")]
 
 
-def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
+def protocol_findings(ws, spec: SimulationSpec | None, held: mandates.Mandate) -> list:
+    """What of the protocol as it stands now the approved mandate does not hold: a stage
+    whose value breaks a lock of the researcher's (``MANDATE_DECISION``), a system file or a
+    seed's supplied file whose bytes it does not pin (``MANDATE_SYSTEM``)."""
+    if spec is None:
+        return []
+    return [*(Precondition(id="MANDATE_DECISION", message=why,
+                           suggestion="protocol_write the stage as the researcher locked it; "
+                           "to change the lock, mandate_write with revise=true and the reason")
+              for why in mandates.lock_findings(spec, held.locks)),
+            *(Precondition(id="MANDATE_SYSTEM", message=f"{path}: not a file the approved "
+                           "mandate pins", suggestion="protocol_write over the pinned system; "
+                           "for another, mandate_write with revise=true and the reason")
+              for path in mandates.unpinned(ws, spec, held))]
+
+
+def lock_expectations(ctx: ToolContext, spec: SimulationSpec | None, held: mandates.Mandate):
     """``expect(kind, stage)`` for the submission check: the keys a parameter file of that
-    kind must hold for the researcher's locks on that stage, compiled from the mandate over
+    kind must hold for the researcher's locks on that stage, compiled from the protocol over
     the facts its system files hold (execution/stage.py). None when nothing is locked."""
-    rules = held.rules()
-    if not any(d.locks for d in rules):
+    rules = list(held.locks)
+    if spec is None or not any(d.locks for d in rules):
         return None
     from myrmidon.engines.registry import rendered_files
     from myrmidon.execution.stage import expected_keys
     from myrmidon.knowledge.inputsets import rendering_engine
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
 
-    spec = held.spec()
-    reading = mandate_facts(ctx, spec)
+    reading = protocol_facts(ctx, spec)
     facts = reading.value
     ff = facts.get("forcefield")
     templates, methods = TemplateStore.default(), MethodStore.default()
@@ -127,7 +146,7 @@ def lock_expectations(ctx: ToolContext, held: mandates.Mandate):
     return expect
 
 
-def mandate_facts(ctx: ToolContext, spec: SimulationSpec) -> Reading[dict]:
+def protocol_facts(ctx: ToolContext, spec: SimulationSpec) -> Reading[dict]:
     """The facts the protocol's system files hold: its topology's force field, restraints
     and groups, its index's QM group, its structure's starting state."""
     from myrmidon.engines.facts import data_dir_of, system_facts
@@ -183,7 +202,7 @@ def _within(ctx: ToolContext, held: mandates.Mandate, est: float, findings: list
     ws = ctx.workspace
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
-    ceiling = held.cost.ceiling_core_h
+    ceiling = held.ceiling_core_h
     left = round(ceiling - spent.total, 3)
     yield from findings
     if est > left:

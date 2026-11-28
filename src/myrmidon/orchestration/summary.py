@@ -275,6 +275,7 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
                   compute=None) -> str:
     """Render the study's recorded evidence without polling jobs or reading this view."""
     from myrmidon.core.mandate import approvals, read_mandate
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobs import spent_under_mandates
     from myrmidon.orchestration.position import position, position_details
 
@@ -294,7 +295,7 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
              mandate.question if mandate else ws.meta.get('description', 'Request not recorded.')]
     if mandate is not None:
         spent = spent_under_mandates(ws, {a.digest for a in approvals(ws)}, None, compute)
-        ceiling = mandate.cost.ceiling_core_h
+        ceiling = mandate.ceiling_core_h
         lines += [f"Ceiling: {ceiling:g} core-h", f"Used: {spent.used:g} core-h",
                   f"In flight: {spent.in_flight:g} core-h",
                   f"Left: {ceiling - spent.total:g} core-h",
@@ -328,10 +329,11 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
         if job.refresh_error:
             lines.append(f"  Refresh error: {job.refresh_error}")
     lines += ['', '## Deliverables', '']
-    if mandate is None or not mandate.deliverables:
-        lines.append('No deliverables specified in a readable mandate.')
+    spec = read_protocol(ws)
+    if spec is None or not spec.observables:
+        lines.append('No deliverables specified in a readable protocol.')
     else:
-        for name in mandate.spec().observables:
+        for name in spec.observables:
             measured = any(m.deliverable == name and m.status == 'measured'
                            for m in view.measurements)
             lines.append(f"- {name}: {'measured' if measured else 'missing'}")

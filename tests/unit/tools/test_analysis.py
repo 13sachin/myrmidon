@@ -414,12 +414,14 @@ def test_a_pair_deliverable_reads_pinned_atoms_instead_of_call_overrides(ws_ctx,
     assert sized.pairs == {"contact": (3, 1)}
 
 
-def test_an_ad_hoc_target_is_the_atoms_the_mandate_pins_for_it(ws_ctx, complex_system):
-    held = approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
-                          COMPLEX_STAGES, deliverables=[
-                              {"name": "fold", "property": "rmsd", "target": "protein",
-                               "atoms": "backbone", "over": "production"}])
-    pinned = pinned_selection(ws_ctx.workspace, held, "protein")
+def test_an_ad_hoc_target_is_the_atoms_the_protocol_pins_for_it(ws_ctx, complex_system):
+    from myrmidon.core.simulation import read_protocol
+
+    approved_study(ws_ctx, complex_system["structure"], complex_system["topology"],
+                   COMPLEX_STAGES, deliverables=[
+                       {"name": "fold", "property": "rmsd", "target": "protein",
+                        "atoms": "backbone", "over": "production"}])
+    pinned = pinned_selection(ws_ctx.workspace, read_protocol(ws_ctx.workspace), "protein")
     sized = _ad_hoc(ws_ctx, complex_system, target="protein", atoms="backbone")
     assert sized.selection == index_selection(pinned.spans, "backbone")
 

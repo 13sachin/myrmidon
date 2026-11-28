@@ -1,12 +1,12 @@
-"""The stage tools: render an engine file from an input set, prepare a mandate stage, run it,
+"""The stage tools: render an engine file from an input set, prepare a protocol stage, run it,
 and look at, collect or cancel its job.
 
 Input-set tools: apply one to render an engine file.
 
-A mandate stage as one step: what its run reads, compiled in one call, whichever engine
+A protocol stage as one step: what its run reads, compiled in one call, whichever engine
 and job shape the stage comes to.
 
-A mandate stage's run as one step: submitted in one call, whichever engine and job shape
+A protocol stage's run as one step: submitted in one call, whichever engine and job shape
 the stage comes to; with ``through``, the approved stages walked in order.
 
 Job tools: look at a tracked job, collect it once it has ended, cancel it.
@@ -25,7 +25,7 @@ from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract, Produces, includes_of
 from myrmidon.core.evidence import StagePreparation
 from myrmidon.core.lineage import COLLECTS, latest_outputs, stage_files, stage_parameters
-from myrmidon.core.mandate import compute_digest, read_mandate
+from myrmidon.core.mandate import prepared_under
 from myrmidon.core.observation import (
     InputSetSource,
     Observation,
@@ -85,8 +85,8 @@ def get_protocol_store(ctx: ToolContext):
 
 class InputSetApplyParams(BaseModel):
     inputset: str = Field(default="", description="a site or project input set's id, from "
-                          "catalog_lookup, for a run outside the mandate's stages; omit it "
-                          "to render a mandate stage (stage=), which every shipped template "
+                          "catalog_lookup, for a run outside the protocol's stages; omit it "
+                          "to render a protocol stage (stage=), which every shipped template "
                           "serves")
     method: str | None = Field(
         default=None,
@@ -106,10 +106,10 @@ class InputSetApplyParams(BaseModel):
     )
     stage: str | None = Field(
         default=None,
-        description="a stage the study's mandate names (method.stages): its file is "
+        description="a stage the study's protocol names: its file is "
         "compiled from the stage's physical terms, the force field's method and the "
         "system's facts, whatever inputset the call names. The output's suffix names the "
-        "engine (.mdp, .inp); topology and index default to the mandate's",
+        "engine (.mdp, .inp); topology and index default to the protocol's",
     )
     overrides: dict = Field(
         default_factory=dict,
@@ -124,7 +124,7 @@ class InputSetApplyParams(BaseModel):
     )
 
     def sized(self, ctx: ToolContext) -> InputSetApplyParams:
-        """A stage the study's mandate names is rendered from the mandate, whatever input
+        """A stage the study's protocol names is rendered from the protocol, whatever input
         set the call also names: its physical terms, not a set's, are what is approved."""
         if not (self.stage and self.inputset):
             return self
@@ -244,7 +244,7 @@ def _resolve_protocol(ctx: ToolContext, params: InputSetApplyParams):
         return _resolve_stage(ctx, params)
     if not params.inputset:
         return None, None, None, [Precondition(
-            id="INPUTSET_NOT_FOUND", message="name the input set, or the mandate stage",
+            id="INPUTSET_NOT_FOUND", message="name the input set, or the protocol stage",
             needs=["inputset", "stage"])]
     store = get_protocol_store(ctx)
     try:
@@ -282,7 +282,7 @@ def _renderers() -> dict[str, str]:
 
 
 def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
-    """(template, None, resolution, findings) for a mandate stage: the template of the
+    """(template, None, resolution, findings) for a protocol stage: the template of the
     engine the output's suffix names, compiled over the spec and the system's facts."""
     from myrmidon.execution.gate import manifest_facts
     from myrmidon.execution.stage import compile_stage, expected_keys
@@ -301,9 +301,9 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
         names = ", ".join(s.name for s in spec.stages) if spec else ""
         return None, None, None, [Precondition(
             id="MANDATE_STAGE_UNKNOWN",
-            message=f"the mandate names no stage {params.stage!r}"
-            + (f"; its stages: {names}" if names else "; write the mandate's stages first"),
-            suggestion="a stage the mandate names, or inputset for a run outside them",
+            message=f"the protocol names no stage {params.stage!r}"
+            + (f"; its stages: {names}" if names else "; protocol_write its stages first"),
+            suggestion="a stage the protocol names, or inputset for a run outside them",
             needs=["stage"])]
     renders = _renderers().get(Path(params.output).suffix) if params.output else None
     store = TemplateStore.default()
@@ -316,7 +316,7 @@ def _resolve_stage(ctx: ToolContext, params: InputSetApplyParams):
             message=f"stage {stage.name} ({stage.kind}, {stage.regime}) is told to: {engines}"
             + ("; name the file it renders: its suffix (.mdp, .inp, .dat) says which" if found
                else "; no template tells an engine this stage — run it with its own tool")
-            + "; or omit stage to render a named input set outside the mandate",
+            + "; or omit stage to render a named input set outside the protocol",
             needs=["output"])]
     template = with_inherited(found[0], store)
 
@@ -618,7 +618,7 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
     from_user = sum(1 for v in origins if v == "user")
     # the rest is the knowledge's: an input set's, or a stage's template, method and terms
     from_protocol = len(origins) - from_system - from_user
-    source = ("the mandate's stage, its templates and method" if rendered_stage
+    source = ("the protocol's stage, its templates and method" if rendered_stage
               else "the input sets")
     if params.output is None:
         # Resolve only: the values with their origins are the answer, and nothing is
@@ -792,7 +792,7 @@ adapters()  # each engine registers what collects its jobs
 
 
 class StagePrepareParams(BaseModel):
-    stage: str = Field(description="a stage the study's mandate names (method.stages)")
+    stage: str = Field(description="a stage the study's protocol names")
     structure: str | None = Field(
         default=None, description="what the stage starts from; default: the structure the run "
         "it starts from left, or for a coupled stage and the first stage the system's")
@@ -872,7 +872,7 @@ def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) 
 @tool(
     "stage_prepare",
     report_params=('stage', 'structure', 'topology', 'max_warn'),
-    description="Prepare a mandate stage's engine inputs and checks, with value provenance, "
+    description="Prepare a protocol stage's engine inputs and checks, with value provenance, "
     "on its seed's decks where it has them; a compiled seed (a tpr, a complete CPMD input) "
     "is copied as approved, overrides set as recorded edits. overrides set any engine key, "
     "section or block.",
@@ -887,11 +887,10 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
     stage = spec.stage(params.stage) if spec is not None else None
     if stage is None:
         names = ", ".join(s.name for s in spec.stages) if spec else ""
-        return _refused(f"the mandate names no stage {params.stage!r}"
+        return _refused(f"the protocol names no stage {params.stage!r}"
                         + (f"; its stages: {names}" if names else ""),
                         "MANDATE_STAGE_UNKNOWN", [])
-    under = read_mandate(ctx.workspace)
-    prepared_under = compute_digest(ctx.workspace, under) if under is not None else ""
+    under = prepared_under(ctx.workspace)
     if stage.seed is not None and stage.seed.compiled:
         if any((params.structure, params.topology, params.index, params.restraint_reference,
                 params.max_warn)):
@@ -902,7 +901,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         obs = prepare_compiled(ctx, stage, params.overrides,
                                _prepare_findings(ctx, spec, stage, None))
         if obs.ok:
-            obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
+            obs.result = StagePreparation(stage=stage.name, mandate_digest=under)
         return obs
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
     if not templates:
@@ -986,7 +985,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
                         broken[0].id, [Precondition(
                             id=r.id, message=f"{r.message} ({r.detail})",
                             suggestion="state the stage so that the rule holds: "
-                            "mandate_write with revise=true and the reason")
+                            "protocol_write it again")
                             for r in broken], files=prepared,
                         artifacts=partition_artifacts)
     held, compiled_on, refusal = _held_system(ctx, spec, stage, params, stage_dir, topology)
@@ -1017,7 +1016,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
         obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
     if obs.ok:
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
-        obs.result = StagePreparation(stage=stage.name, mandate_digest=prepared_under)
+        obs.result = StagePreparation(stage=stage.name, mandate_digest=under)
     obs.values = values
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review
@@ -1029,7 +1028,7 @@ def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
 
 
 def _protocol_rules(ctx: ToolContext, spec, stage, values: dict[str, dict]) -> list:
-    """The rules of the mandate's protocol across its stages, over every file this stage
+    """The rules of the published protocol across its stages, over every file this stage
     just rendered and what the other stages already rendered."""
     from myrmidon.execution.stage import rendered_by_stage
     from myrmidon.knowledge.methods import protocol_of
@@ -1158,10 +1157,10 @@ class StageRunParams(BaseModel):
     RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cores", "walltime_min", "partition")
 
     preview: bool = Field(default=False, description=PREVIEW_HELP)
-    stage: str = Field(description="a stage the study's mandate names; stage_prepare it first, "
+    stage: str = Field(description="a stage the study's protocol names; stage_prepare it first, "
                        "or name through")
     through: str | None = Field(
-        default=None, description="run from `stage` through this stage in the mandate's "
+        default=None, description="run from `stage` through this stage in the protocol's "
         "order, preparing, submitting, collecting and measuring each stage's deliverables "
         "until a finding, refusal or a run that did not finish stops the walk")
     wait_seconds: int | None = Field(
@@ -1312,14 +1311,14 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
     unknown = [n for n in (params.stage, params.through) if n is not None and n not in order]
     if unknown:
         return [Precondition(id="MANDATE_STAGE_UNKNOWN",
-                             message=f"the mandate names no stage {unknown[0]!r}"
+                             message=f"the protocol names no stage {unknown[0]!r}"
                              + (f"; its stages: {', '.join(order)}" if order else ""),
                              needs=["stage", "through"])]
     if params.walks():
         if params.through and order.index(params.through) < order.index(params.stage):
             return [Precondition(
                 id="STAGE_WALK_ORDER", needs=["stage", "through"],
-                message=f"{params.through} comes before {params.stage} in the mandate's "
+                message=f"{params.through} comes before {params.stage} in the protocol's "
                 f"order ({', '.join(order)})")]
         return []
     engine = _engine_of(stage)
@@ -1364,7 +1363,7 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
         return [Precondition(id="STAGE_FRAMES_NOT_SCANNED",
                              message=f"frames {outside} are none of stage {stage.name}'s scan",
                              suggestion="name frames the stage's scan holds, or revise the "
-                             "mandate's scan", needs=["frames"])]
+                             "protocol's scan", needs=["frames"])]
     remaining, frame_findings = (engine.scan_frames(ctx, stage, [])
                                  if scanned and engine.scan_frames and not params.frames
                                  else (None, []))
@@ -1378,7 +1377,7 @@ def _run_checks(ctx: ToolContext, params: StageRunParams) -> list[Finding]:
     if stage.fit_mode and params.fit_mode != stage.fit_mode:
         return [Precondition(
             id="STAGE_FIT_MODE",
-            message=f"stage {stage.name} fits {stage.fit_mode}, as the mandate states; this "
+            message=f"stage {stage.name} fits {stage.fit_mode}, as the protocol states; this "
             f"call asks for {params.fit_mode}", needs=["fit_mode"],
             suggestion="leave fit_mode out")]
     if params.extend_ps and not params.continue_run:
@@ -1569,7 +1568,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float
 
 
 def _run_through(ctx: ToolContext, params: StageRunParams, spec) -> Observation:
-    """The stages from ``stage`` through ``through`` walked in the mandate's order under one
+    """The stages from ``stage`` through ``through`` walked in the protocol's order under one
     deadline, each from where it stands (``_walk_stage``). The walk returns at the first
     step that needs judgment, with that step's result; when its wait ends with a job still
     running, with the job; and, once it has waited its time out, before it starts another

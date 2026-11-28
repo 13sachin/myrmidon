@@ -176,15 +176,15 @@ def _measured_once(prop, quantity, frames=None, units=None):
     """(the report's values, its record of each deliverable, the measuring event, the
     measurement): a deliverable measured under an approved mandate and once outside any,
     and one never measured."""
-    from myrmidon.core.mandate import Mandate
     from myrmidon.core.observable import Measurement, Observable, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec
     from myrmidon.orchestration.report import deliverable_rows
 
     name, unit, statistics = quantity
-    mandate = Mandate.model_validate({"question": "q", "deliverables": [
-        {"name": "it", "property": prop, "over": "production"},
-        {"name": "never", "property": prop, "over": "production"}]})
+    spec = SimulationSpec(observables={
+        "it": Observable(property=prop, over="production"),
+        "never": Observable(property=prop, over="production")})
     measurement = Measurement.of(
         Observable(property=prop, over="production"), deliverable="it", file="07_analysis/x",
         quantities=[Quantity(name=name, unit=unit, statistics=statistics, units=units or {})],
@@ -192,7 +192,7 @@ def _measured_once(prop, quantity, frames=None, units=None):
     event = ProvenanceEvent(tool="observable_measure", mandate="d" * 64,
                             measured=measurement.measured(), result=measurement)
     stale = event.model_copy(update={"mandate": "", "event_id": "ev-unbound"})
-    _, values, record = deliverable_rows(mandate.spec(), [event, stale], {"d" * 64}, None)
+    _, values, record = deliverable_rows(spec, [event, stale], {"d" * 64}, None)
     return values, record, event, measurement
 
 

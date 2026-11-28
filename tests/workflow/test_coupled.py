@@ -3,6 +3,7 @@ starts from, how it continues, and what a run leaves."""
 
 from pathlib import Path
 
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 
@@ -206,7 +207,7 @@ def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
     reference = {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
                  "starts_from": "md", "scan": {"parameter": "frames", "values": [0, 1, 2]},
                  "qm_region": REGION}
-    held = coupled_study(ws_ctx, [{**MD, "sampling_ps": 0.025}, reference])
+    coupled_study(ws_ctx, [{**MD, "sampling_ps": 0.025}, reference])
     _ran(ws_ctx, "md")
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "reference"})
     assert prepared.ok, prepared.summary
@@ -218,7 +219,8 @@ def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
             assert beside.error.code == "STAGE_NOTHING_TO_RUN"
         done = wait_for(ws_ctx, submitted.job_id, seconds=60)
         assert done.ok, f"{done.summary}\n{done.log_tail or ''}"
-    assert frames_done(ws_ctx, held.method.stage("reference")) == ({0, 1, 2}, [])
+    assert frames_done(ws_ctx, read_protocol(ws_ctx.workspace).stage("reference")) == (
+        {0, 1, 2}, [])
     _dataset_answers(ws_ctx.process)
     for frames, code in (([], "STAGE_NOTHING_TO_RUN"), ([7], "STAGE_FRAMES_NOT_SCANNED")):
         again = REGISTRY.call("stage_run", ws_ctx, {"stage": "reference", "frames": frames})
@@ -253,19 +255,23 @@ def test_a_coupled_stage_derives_its_index_without_an_index_tool_call(ws_ctx):
     from tests.conftest import coupled_study
 
     from myrmidon.core.lineage import stage_files
-    from myrmidon.core.mandate import record_approval, write_mandate
+    from myrmidon.core.mandate import read_mandate, record_approval
     from myrmidon.engines.gromacs.index import ndx_groups
 
-    held = coupled_study(ws_ctx, [_qmmm("production")])
+    coupled_study(ws_ctx, [_qmmm("production")])
     ws = ws_ctx.workspace
     index = ws.stage("input") / "system.ndx"
     index.write_text("[ System ]\n1 2 3\n[ Custom ]\n2 3\n")
-    from myrmidon.core.simulation import SystemFile
+    from myrmidon.core.simulation import SystemFile, write_protocol
 
-    held.system.files = [f for f in held.system.files if f.kind != "index"]
-    held.system.files.append(SystemFile(path=ws.relpath(index), kind="index"))
-    write_mandate(ws, held)
-    record_approval(ws, held, approver="researcher", via="terminal")
+    spec = read_protocol(ws)
+    spec.system.files = [f for f in spec.system.files if f.kind != "index"]
+    spec.system.files.append(SystemFile(path=ws.relpath(index), kind="index"))
+    write_protocol(ws, spec)
+    revised = REGISTRY.call("mandate_write", ws_ctx, {"revise": True,
+                                                      "reason": "the researcher's own index"})
+    assert revised.ok, revised.summary
+    record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
     _ran(ws_ctx, "production")
     groups = dict(ndx_groups(ws.resolve(stage_files(ws, "production")["index"]).read_text()))
     assert groups["Custom"] == [2, 3]

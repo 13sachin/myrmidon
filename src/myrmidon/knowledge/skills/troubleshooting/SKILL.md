@@ -11,7 +11,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Is this input right — and my run stopped: what went wrong, and what do I change?"
-  myrmidon-tools: "study_open study_create file_check file_read knowledge_search catalog_lookup job_status stage_inspect stage_run decision_record mandate_write mandate_show"
+  myrmidon-tools: "study_open study_create file_check file_read knowledge_search catalog_lookup job_status stage_inspect stage_run decision_record protocol_write mandate_write mandate_show"
 ---
 
 ## Scope

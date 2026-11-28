@@ -16,6 +16,7 @@ study:
   - system_build
   # the mandate
   - protocol_preview
+  - protocol_write
   - mandate_write
   - mandate_show
   # a stage and its run
@@ -53,6 +54,7 @@ qmmm:
   - ligand_parametrize
   - system_build
   - protocol_preview
+  - protocol_write
   - mandate_write
   - mandate_show
   - stage_prepare

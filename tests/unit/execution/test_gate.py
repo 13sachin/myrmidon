@@ -29,13 +29,13 @@ def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
     ctx, ws = supplied_study, supplied_study.workspace
     mandate = mandates.read_mandate(ws)
     if case == "budget":
-        mandate.cost.ceiling_core_h = 0.0001
+        mandate.ceiling_core_h = 0.0001
     if case == "violated_key":
-        mandate.decisions.yours.append(mandates.Decision(said="one step", target="supplied",
-                                                         keys={"&CPMD/MAXSTEP": 1}))
+        mandate.locks.append(mandates.LockRule(said="one step", target="supplied",
+                                               keys={"&CPMD/MAXSTEP": 1}))
     if case == "unread_lock":
-        mandate.decisions.yours.append(mandates.Decision(said="chosen temperature",
-                                                         locks={"supplied.temperature_k": 300}))
+        mandate.locks.append(mandates.LockRule(said="chosen temperature",
+                                               locks={"supplied.temperature_k": 300}))
     mandate = mandates.write_mandate(ws, mandate)
     mandates.record_approval(ws, mandate, approver="researcher", via="terminal")
     params = StageRunParams(stage="supplied", walltime_min=1, cores=2).sized(ctx)
@@ -50,7 +50,7 @@ def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
     assert not any(event.tool == "stage_run" and event.ok for event in ws.ledger.events())
 
 
-def test_no_job_is_booked_under_a_schema_2_mandate(supplied_study):
+def test_no_job_is_booked_under_an_older_schemas_mandate(supplied_study):
     from myrmidon.core import mandate as mandates
     from myrmidon.core.tool import CALL_MANDATE
     from myrmidon.execution.gate import submission_gate
@@ -59,7 +59,7 @@ def test_no_job_is_booked_under_a_schema_2_mandate(supplied_study):
     ctx, ws = supplied_study, supplied_study.workspace
     mandate = mandates.read_mandate(ws)
     held = ws.root / mandates.MANDATE_FILE
-    held.write_text(held.read_text().replace("schema: 3", "schema: 2", 1))
+    held.write_text(held.read_text().replace("schema: 4", "schema: 3", 1))
     params = StageRunParams(stage="supplied", walltime_min=1, cores=2).sized(ctx)
     token = CALL_MANDATE.set(mandate.digest)
     try:

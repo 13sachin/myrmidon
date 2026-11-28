@@ -1,5 +1,6 @@
-"""mandate_write on a planted system: what it writes, what it refuses, and what an approval
-binds. No engine is called: the system's manifest is planted beside it."""
+"""protocol_write and mandate_write on a planted system: what each writes, what each refuses,
+what an approval binds, and what a protocol written again within it leaves standing. No
+engine is called: the system's manifest is planted beside it."""
 
 import shutil
 from dataclasses import replace
@@ -12,12 +13,14 @@ from tests.conftest import (
     complex_manifest,
     planted_complex,
     planted_system,
+    write_study,
 )
 from tests.conftest import COMPLEX_LOCKS as LOCKS
 from tests.conftest import COMPLEX_STAGES as STAGES
 
-from myrmidon.analysis.selection import SelectionFinding, protocol_selection
+from myrmidon.analysis.selection import SelectionFinding, protocol_manifest, protocol_selection
 from myrmidon.core import mandate as mandates
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
 
 QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
@@ -35,18 +38,32 @@ def study(ws_ctx, engine):
     return ctx, planted_complex(ctx)
 
 
-def _write(study, **params):
+def _call(study, **params) -> dict:
     ctx, system = study
-    return REGISTRY.call("mandate_write", ctx, {
-        "question": "Equilibrate the complex and run 1 ns of production at 300 K",
-        "ceiling_core_h": 500.0,
-        "system_files": [{"path": system["structure"], "kind": "structure"},
-                         {"path": system["topology"], "kind": "topology"}],
-        "stages": STAGES, "decisions_yours": LOCKS, **params})
+    return {"question": "Equilibrate the complex and run 1 ns of production at 300 K",
+            "ceiling_core_h": 500.0,
+            "system_files": [{"path": system["structure"], "kind": "structure"},
+                             {"path": system["topology"], "kind": "topology"}],
+            "stages": STAGES, "decisions_yours": LOCKS, **params}
+
+
+def _write(study, **params):
+    return write_study(study[0], _call(study, **params))
+
+
+def _protocol(study, **params):
+    """What protocol_write returns for the call, the mandate's fields left out."""
+    call = _call(study, **params)
+    return write_study(study[0], {k: v for k, v in call.items()
+                                  if k not in ("question", "ceiling_core_h", "decisions_yours")})
 
 
 def _held(study):
     return mandates.read_mandate(study[0].workspace)
+
+
+def _spec(study):
+    return read_protocol(study[0].workspace)
 
 
 def test_mandate_pins_inline_qm_atoms_for_later_stage_selection(study):
@@ -57,9 +74,8 @@ def test_mandate_pins_inline_qm_atoms_for_later_stage_selection(study):
         "components": [spec.model_dump(mode="json")], "charge": 0, "padding_nm": 0.4}}]}
     obs = _write(study, decisions_yours=[], **params)
     assert obs.ok, obs.error
-    found = protocol_selection(study[0], _held(study), spec)
+    found = protocol_selection(study[0], _spec(study), spec)
     assert found.definition == spec
-
 
 # (what the call adds to an honest mandate, the code it is refused with, the findings that
 # say why). A mandate whose stages, references and locks do not bind together is never put
@@ -84,7 +100,7 @@ UNWRITTEN = [
     # a lock that contradicts its stage is refused, whether or not anything compiled reads it
     ({"decisions_yours": [{"said": "the em as dynamics",
                            "locks": {"em.kind": "molecular_dynamics"}}]},
-     "MANDATE_STAGE", ["MANDATE_STAGE", "MANDATE_STAGE"]),
+     "MANDATE_STAGE", ["MANDATE_STAGE"]),
     # residues the selection's component does not have, by either numbering, select nothing
     ({"selections": {"site": {"of": "protein", "residues": ["500-510"]}},
       "deliverables": [{"name": "RMSD", "property": "rmsd", "target": "site",
@@ -121,11 +137,10 @@ UNWRITTEN = [
 
 
 @pytest.mark.parametrize("change,code,said", UNWRITTEN)
-def test_a_mandate_that_cannot_bind_is_refused_and_not_written(study, change, code, said):
+def test_a_study_that_cannot_bind_is_refused_and_no_mandate_written(study, change, code, said):
     obs = _write(study, **change)
     assert (obs.ok, obs.error.code, [f.id for f in obs.findings], _held(study)) == (
         False, code, said, None)
-
 
 # (what else the call says, a lock, what is kept of it): a lock that binds no compiled key is
 # dropped, its words kept: on a field of the mandate outside the stages, on one nothing
@@ -139,31 +154,33 @@ DROPPED = [
 ]
 
 
+
 @pytest.mark.parametrize("over,locks,kept", DROPPED)
 def test_a_lock_that_binds_nothing_compiled_is_dropped_and_said(study, over, locks, kept):
     written = _write(study, **over, decisions_yours=[{"said": "as stated", "locks": locks}])
-    assert (_held(study).decisions.yours[0].locks,
+    assert (_held(study).locks[0].locks,
             "MANDATE_NOTE" in [f.id for f in written.findings]) == (kept, True)
 
 
 def test_the_estimate_names_the_stages_it_cannot_price(study):
     """A coupled stage with no length."""
-    _write(study, stages=[*STAGES, {"name": "qmmm", "kind": "energy_minimization", "regime": "qmmm",
-                                    "qm_region": {"components": ["ligand"], "charge": 0}}])
-    assert (_held(study).cost.unpriced, _held(study).cost.estimate_core_h > 0) == (["qmmm"], True)
+    written = _write(study, stages=[*STAGES, {
+        "name": "qmmm", "kind": "energy_minimization", "regime": "qmmm",
+        "qm_region": {"components": ["ligand"], "charge": 0}}])
+    assert (written.unpriced, written.estimate_core_h > 0) == (["qmmm"], True)
 
 
 def test_every_reference_is_pinned_with_the_atoms_it_holds(study):
-    written = _write(study)
-    held = _held(study)
+    written = _protocol(study)
+    held = _spec(study)
     assert (held.system.manifest.digest, {k: p.atoms for k, p in held.system.resolved.items()},
             bool(written.facts)) == (written.manifest["digest"], {"protein": 2, "ligand": 2},
                                      True)
 
 
-def test_mandate_records_its_pinned_files_as_produced_artifacts(study):
-    written = _write(study)
-    held = _held(study)
+def test_the_protocol_records_its_pinned_files_as_produced_artifacts(study):
+    written = _protocol(study)
+    held = _spec(study)
     outputs = {a.path: a.sha256 for a in written.artifacts}
     assert {p.path: outputs.get(p.path) for p in held.system.pins()} == {
         p.path: p.sha256 for p in held.system.pins()}
@@ -171,16 +188,16 @@ def test_mandate_records_its_pinned_files_as_produced_artifacts(study):
 
 def test_a_restraint_named_by_its_target_alone_holds_its_heavy_atoms(study):
     _write(study)
-    assert [r.atoms for r in _held(study).method.stages[1].restraints] == ["heavy", "heavy"]
+    assert [r.atoms for r in _spec(study).stages[1].restraints] == ["heavy", "heavy"]
 
 
 def test_the_force_field_left_unstated_is_read_from_the_topology(study):
     _write(study, hamiltonian=None)
-    assert _held(study).system.hamiltonian.mm == "amber"
+    assert _spec(study).hamiltonian.mm == "amber"
 
 
 def test_the_systems_manifest_is_said_with_what_each_restraint_switch_holds(study):
-    shown = _write(study).manifest
+    shown = _protocol(study).manifest
     assert ([c["id"] for c in shown["components"]], shown["groups"]["ligand"],
             shown["coverage"]["gromacs:define:POSRES_LIG"]["atoms"],
             shown["correspondence"]["structure"]) == (
@@ -190,17 +207,51 @@ def test_the_systems_manifest_is_said_with_what_each_restraint_switch_holds(stud
 @pytest.mark.parametrize("residues", [["1"], ["1-163"]])
 def test_a_selections_residues_are_resolved_as_the_structure_numbers_them(study, residues):
     _write(study, selections={"site": {"of": "protein", "residues": residues}})
-    assert _held(study).system.resolved["site"].atoms == 2
+    assert _spec(study).system.resolved["site"].atoms == 2
 
 
 @pytest.fixture
 def approved(study):
-    """The mandate written and approved by the researcher."""
+    """The protocol and mandate written, and the mandate approved by the researcher."""
     _write(study)
     ws = study[0].workspace
     mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
                              via="terminal")
     return study
+
+
+# (what the protocol is written again with, the code it is refused with): within the
+# researcher's locks and the pinned system the approval stands; what breaks either is theirs
+REWRITTEN = [
+    ({"stages": [STAGES[0], {**STAGES[1], "duration_ps": 200}, *STAGES[2:]]}, None),
+    ({"observables": {"pose": {"property": "rmsd", "target": "ligand",
+                               "over": "production"}}}, None),
+    ({"stages": [*STAGES[:3], {**STAGES[3], "duration_ps": 500}]}, "MANDATE_DECISION"),
+    ({"stages": [STAGES[0], {**STAGES[1], "temperature_k": 310}, *STAGES[2:]]},
+     "MANDATE_DECISION"),
+]
+
+
+@pytest.mark.parametrize("change,code", REWRITTEN)
+def test_a_protocol_written_again_within_the_approval_leaves_it_standing(approved, change,
+                                                                        code):
+    ws = approved[0].workspace
+    before = (ws.root / "protocol.yaml").read_bytes()
+    written = REGISTRY.call("protocol_write", approved[0], change)
+    held = mandates.holding(ws)
+    assert ((written.error.code if written.error else None), held is not None,
+            (ws.root / "protocol.yaml").read_bytes() == before) == (code, True, code is not None)
+
+
+def test_a_protocol_over_another_system_is_refused_under_an_approval(approved):
+    ctx, system = approved
+    ws = ctx.workspace
+    other = ws.stage("input") / "other.gro"
+    other.write_text(ws.resolve(system["structure"]).read_text().replace("3", "4", 1))
+    written = REGISTRY.call("protocol_write", ctx, {"system_files": [
+        {"path": ws.relpath(other), "kind": "structure"},
+        {"path": system["topology"], "kind": "topology"}]})
+    assert (written.error.code if written.error else None) == "MANDATE_SYSTEM", written.log_tail
 
 
 def test_the_discovery_cache_beside_the_topology_is_not_what_an_approval_binds(approved):
@@ -211,24 +262,21 @@ def test_the_discovery_cache_beside_the_topology_is_not_what_an_approval_binds(a
         True, [])
 
 
-def test_an_edited_pinned_manifest_lapses_the_approval(approved):
+def test_an_edited_pinned_manifest_is_read_as_no_manifest(approved):
     ws = approved[0].workspace
-    pinned = _held(approved).system.manifest.path
+    pinned = _spec(approved).system.manifest.path
     ws.resolve(pinned).write_text(ws.resolve(pinned).read_text() + " ")
-    assert (mandates.holding(ws), mandates.pinned_changes(ws, _held(approved))) == (None,
-                                                                                   [pinned])
+    assert protocol_manifest(approved[0], _spec(approved)) is None
 
 
 @pytest.mark.parametrize("edit", ["changed", "deleted"])
-def test_a_pinned_selection_changed_or_gone_lapses_the_approval(approved, edit):
+def test_a_pinned_selection_changed_or_gone_resolves_to_no_atoms(approved, edit):
     ws = approved[0].workspace
-    pinned = ws.resolve(_held(approved).system.resolved["ligand"].path)
+    pinned = ws.resolve(_spec(approved).system.resolved["ligand"].path)
     pinned.write_text(pinned.read_text() + " ")
     pinned.unlink(missing_ok=edit != "deleted")
-    assert (mandates.holding(ws), mandates.pinned_changes(ws, _held(approved)),
-            isinstance(protocol_selection(approved[0], _held(approved), "ligand"),
-                       SelectionFinding)) == (None, [ws.relpath(pinned)], True)
-
+    assert isinstance(protocol_selection(approved[0], _spec(approved), "ligand"),
+                      SelectionFinding)
 
 @pytest.fixture
 def included(ws_ctx, engine):
@@ -254,6 +302,7 @@ def test_editing_a_file_the_topology_includes_lapses_the_approval(included):
     assert mandates.holding(ws) is None
 
 
+
 def test_a_system_adopted_from_an_earlier_study_records_where_it_came_from(ws_ctx, engine):
     """Named <study>/<path>: an earlier study of the same project."""
     from myrmidon.core.workspace import Workspace
@@ -268,7 +317,7 @@ def test_a_system_adopted_from_an_earlier_study_records_where_it_came_from(ws_ct
     kept.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(top.with_name(top.name + ".system.json"), kept)
     _write((replace(ws_ctx, process=engine), adopted))
-    assert {f.kind: f.source for f in _held((ws_ctx, adopted)).system.files
+    assert {f.kind: f.source for f in _spec((ws_ctx, adopted)).system.files
             if f.kind != "itp"} == adopted
 
 
@@ -282,7 +331,7 @@ def box(ws_ctx, engine):
 
 def _box(ctx, **params):
     """A mandate over the box, written through the tool."""
-    return REGISTRY.call("mandate_write", ctx, {
+    return write_study(ctx, {
         "question": "Equilibrate the box", "ceiling_core_h": 10.0,
         "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}], **params})
 
@@ -319,11 +368,12 @@ def test_a_system_file_changed_since_approval_lapses_it_until_restored(box):
     assert (lapsed, mandates.holding(box.workspace).digest) == (None, written.digest)
 
 
+
 def test_an_approved_mandate_is_changed_only_by_a_revision(box):
     _box(box)
     _sign(box)
     refused = _box(box, ceiling_core_h=20.0)
-    assert (refused.ok, mandates.read_mandate(box.workspace).cost.ceiling_core_h) == (False, 10.0)
+    assert (refused.ok, mandates.read_mandate(box.workspace).ceiling_core_h) == (False, 10.0)
 
 
 def test_a_revision_through_the_server_keeps_what_it_does_not_state_and_awaits_approval(box):
@@ -334,14 +384,13 @@ def test_a_revision_through_the_server_keeps_what_it_does_not_state_and_awaits_a
 
     _box(box)
     _sign(box)
-    files = mandates.read_mandate(box.workspace).system.files
+    pins = mandates.read_mandate(box.workspace).system_pins
     revised = json.loads(asyncio.run(build_server(ctx=box).call_tool("mandate_write", {
         "ceiling_core_h": 20.0, "revise": True, "reason": "a longer run"})).content[0].text)
     now = mandates.read_mandate(box.workspace)
     assert ((revised["ok"], revised["data"]["revision"], revised["data"]["approved"]),
-            (now.question, now.system.files), mandates.holding(box.workspace)) == (
-        (True, 2, False), ("Equilibrate the box", files), None)
-
+            (now.question, now.system_pins), mandates.holding(box.workspace)) == (
+        (True, 2, False), ("Equilibrate the box", pins), None)
 
 def test_a_revision_keeps_every_mandate_before_it(box):
     _box(box)
@@ -383,12 +432,12 @@ UNREAD = [
 
 
 @pytest.mark.parametrize("target,keys", READ)
-def test_a_decision_on_keys_its_target_reads_is_written(box, target, keys):
+def test_a_lock_on_keys_its_target_reads_is_written(box, target, keys):
     assert _box(box, decisions_yours=[{"said": "x", "target": target, "keys": keys}]).ok
 
 
 @pytest.mark.parametrize("target,keys", UNREAD)
-def test_a_decision_nothing_reads_is_refused(box, target, keys):
+def test_a_lock_nothing_reads_is_refused(box, target, keys):
     obs = _box(box, decisions_yours=[{"said": "x", "target": target, "keys": keys}])
     assert (obs.ok, obs.error.code) == (False, "MANDATE_TARGET_UNREAD")
 
@@ -410,7 +459,7 @@ def test_a_lock_on_an_mdp_key_of_another_version_is_left_to_grompp(box, version,
                                        "keys": {"qmmm-cp2k-active": "true"}}]).ok is written
 
 
-def test_a_decision_on_a_key_its_stage_renders_is_written(box):
+def test_a_lock_on_a_key_its_stage_renders_is_written(box):
     assert _box(box, hamiltonian={"mm": "amber"}, stages=NVT, decisions_yours=[
         {"said": "1 fs steps", "target": "nvt", "keys": {"dt": 0.001}}]).ok
 
@@ -440,8 +489,11 @@ def two_rmsds(box):
     return box.workspace
 
 
-def test_a_deliverable_written_without_parameters_keeps_its_digest(two_rmsds):
-    assert "params" not in mandates.read_mandate(two_rmsds).body()["deliverables"][2]
+def test_an_observable_written_without_parameters_states_none(two_rmsds):
+    import yaml
+
+    written = yaml.safe_load((two_rmsds.root / "protocol.yaml").read_text())
+    assert "params" not in written["observables"]["the count"]
 
 
 # a call that matches a deliverable wholly, or shares no first parameter with any, is told
@@ -485,7 +537,7 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
                                "spin_why": "the supplied chemistry record leaves spin open"}))
 
     def written(region):
-        return REGISTRY.call("mandate_write", ws_ctx, {
+        return write_study(ws_ctx, {
             "question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
             "system_files": [{"path": gro, "kind": "structure"},
                              {"path": top, "kind": "topology"}],
@@ -570,86 +622,27 @@ def test_a_lock_on_the_spin_does_not_settle_an_open_charge(ws_ctx):
                                          if a.role == "provenance"))
     side.write_text(json.dumps({**json.loads(side.read_text()), "charge": None}))
     spin = {"said": "a singlet", "locks": {"first.qm_region.multiplicity": 1}}
-    asked = REGISTRY.call("mandate_write", ws_ctx, {**call, "decisions_yours": [spin]})
+    asked = write_study(ws_ctx, {**call, "decisions_yours": [spin]})
     assert asked.status != "ready"
     charge = {"said": "neutral", "locks": {"first.qm_region.charge": 0}}
-    settled = REGISTRY.call("mandate_write", ws_ctx, {**call, "decisions_yours": [charge]})
+    settled = write_study(ws_ctx, {**call, "decisions_yours": [charge]})
     assert settled.status == "ready", settled.summary
 
 
-def _parametrised(ctx, path="01_input/jz4.itp", **form) -> str:
-    """The ledger event of a parametrisation that wrote the molecule file ``path`` and
-    states the form it prepared."""
+def test_a_parametrised_ligands_prepared_form_is_among_the_choices_the_approval_shows(included):
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.evidence import PreparedForm
     from myrmidon.core.provenance import ProvenanceEvent
 
+    ctx, _ = included
     ws = ctx.workspace
-    return ws.ledger.append(ProvenanceEvent(
-        tool="ligand_parametrize", outputs=[ArtifactRef.from_path(ws.resolve(path), "itp",
-                                                                  root=ws.root)],
-        result=PreparedForm(**{"molecule": "JZ4", "hydrogens": 12, "net_charge": 0,
-                               "mode": "bonded file", **form})))
-
-
-def _derived(study) -> list:
-    return [p for p in _held(study).decisions.proposed if p.event]
-
-
-def test_a_parametrised_ligand_yields_one_derived_choice(included):
-    made = _parametrised(included[0])
+    ws.ledger.append(ProvenanceEvent(
+        tool="ligand_parametrize", outputs=[ArtifactRef.from_path(
+            ws.resolve("01_input/jz4.itp"), "itp", root=ws.root)],
+        result=PreparedForm(molecule="JZ4", hydrogens=12, net_charge=0, mode="bonded file")))
     _write(included)
-    assert [p.event for p in _derived(included)] == [made]
-
-
-def test_writing_the_mandate_again_keeps_one_choice(included):
-    _parametrised(included[0])
-    _write(included)
-    _write(included, revise=True)
-    assert len(_derived(included)) == 1
-
-
-def test_a_model_proposal_cannot_replace_the_derived_form(included):
-    made = _parametrised(included[0])
-    _write(included, decisions_proposed=[{
-        "what": "JZ4 as the dictionary's +1 form", "event": made,
-        "target": "ligand_parametrize", "keys": {"net_charge": 1}}])
-    assert [p.keys["net_charge"] for p in _derived(included)] == [0]
-
-
-def test_a_charge_the_researcher_locked_is_shown_as_theirs(included):
-    _parametrised(included[0])
-    _write(included, decisions_yours=[*LOCKS, {"said": "JZ4 is neutral here",
-                                               "target": "ligand_parametrize",
-                                               "keys": {"net_charge": 0}}])
-    assert _derived(included) == []
-
-
-def test_a_molecule_no_call_wrote_has_no_derived_choice(included):
-    _write(included)
-    assert _derived(included) == []
-
-
-@pytest.mark.parametrize("link", ["event", "reference"])
-def test_a_linked_comment_is_part_of_one_prepared_choice(included, link):
-    made = _parametrised(included[0], molecule="LIG")
-    links = {"event": {"event": made}, "reference": {"references": [
-        {"kind": "event", "ref": made, "claim": "the preparation"}]}}
-    _write(included, decisions_proposed=[{"what": "a comment on this form", **links[link]}])
-    assert [(p.event, p.comments) for p in _derived(included)] == [
-        (made, ["a comment on this form"])]
-
-
-def test_a_locked_charge_retains_the_recorded_preparation(included):
-    made = _parametrised(included[0], molecule="LIG", basis={"says": "the supplied form",
-        "references": [{"kind": "source", "ref": "a supplied record", "claim": "identity"}]})
-    _write(included, decisions_yours=[*LOCKS, {"said": "use the neutral form",
-        "target": "ligand_parametrize", "keys": {"net_charge": 0}}])
-    held = _held(included).decisions.yours[-1].preparations
-    assert [(p.event, p.keys, p.source, [r.ref for r in p.references]) for p in held] == [
-        (made, {"net_charge": 0}, "the supplied form",
-         ["a supplied record"])]
-
+    shown = mandates.view(ws, mandates.read_mandate(ws))["choices"]
+    assert [line.split(":")[0] for line in shown] == ["modeling, JZ4"]
 
 def test_a_coupled_mandate_refuses_a_skewed_system_before_approval(ws_ctx):
     planted_complex(ws_ctx)
@@ -683,14 +676,14 @@ def test_an_element_the_method_lacks_refuses_the_mandate_naming_it(ws_ctx):
     assert mandates.read_mandate(ws_ctx.workspace) is None
 
 
-def test_unknown_region_elements_allow_a_mandate_with_a_finding(study):
-    obs = _write(study, **QMMM_WRITE, decisions_yours=[])
+def test_unknown_region_elements_allow_a_protocol_with_a_finding(study):
+    obs = _protocol(study, **QMMM_WRITE)
     assert obs.ok, obs.summary
     assert "QM_METHOD_FIT_UNKNOWN" in {f.id for f in obs.findings}
     assert "unknown" in obs.method_context
 
 
-def test_a_method_taken_from_the_protocol_is_recorded_as_a_proposal_with_references(study):
+def test_a_method_taken_from_a_protocol_is_shown_with_its_evidence(study):
     import yaml
 
     from myrmidon.knowledge.methods import Protocol, ProtocolStore
@@ -707,47 +700,8 @@ def test_a_method_taken_from_the_protocol_is_recorded_as_a_proposal_with_referen
     study = ctx, system
     obs = _write(study, protocol="local", stages=[], decisions_yours=[])
     assert obs.ok, obs.summary
-    proposals = _held(study).decisions.proposed
-    for role in ("mm", "qm", "coupling"):
-        matching = [p for p in proposals if p.target == f"hamiltonian.{role}"]
-        assert len(matching) == 1
-        assert any(r.kind == "knowledge" and r.ref.startswith("method:")
-                   for r in matching[0].references)
-    rendered = mandates.render(_held(study))
-    assert "blyp_mt@v5" in rendered
-    assert "cutoff 70 Ry" in rendered
-    assert "tutorial" in rendered
-
-
-def test_an_explicit_method_keeps_its_proposed_basis(study):
-    proposal = {"what": "The selected functional", "target": "hamiltonian.qm",
-                "source": "the researcher's comparison", "references": [
-                    {"kind": "source", "ref": "doi:10.example/comparison",
-                 "claim": "functional choice"}]}
-    obs = _write(study, **QMMM_WRITE, decisions_yours=[], decisions_proposed=[proposal])
-    assert obs.ok, obs.summary
-    assert [p.model_dump(exclude_defaults=True) for p in _held(study).decisions.proposed
-            if p.target == "hamiltonian.qm"] == [proposal]
-
-
-def test_a_method_proposal_cannot_cite_an_unloaded_version(study):
-    obs = _write(study, **QMMM_WRITE, decisions_yours=[], decisions_proposed=[{
-        "what": "functional", "references": [{"kind": "knowledge",
-        "ref": "method:blyp_mt@v999", "claim": "functional"}]}])
-    assert not obs.ok
-    assert obs.error.code == "BASIS_REFERENCE_UNRESOLVED"
-    assert _held(study) is None
-
-
-def test_a_preparation_comment_can_also_cite_loaded_knowledge(included):
-    made = _parametrised(included[0], molecule="LIG")
-    obs = _write(included, decisions_proposed=[{
-        "what": "preparation and method", "event": made, "references": [
-            {"kind": "knowledge", "ref": "method:amber@v1", "claim": "force field"}]}])
-    assert obs.ok, obs.summary
-    prepared = _derived(included)
-    assert len(prepared) == 1
-    assert any(r.ref == "method:amber@v1" for r in prepared[0].references)
+    evidence = "\n".join(_spec(study).hamiltonian.evidence)
+    assert ("blyp_mt@v5" in evidence, "cutoff 70 Ry" in evidence) == (True, True)
 
 
 def test_the_first_mandate_prices_the_selected_region_before_partitioning(study):
@@ -757,44 +711,8 @@ def test_the_first_mandate_prices_the_selected_region_before_partitioning(study)
     assert price["core_h"] is not None and not price["measured"]
 
 
-def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp_path, monkeypatch):
-    import yaml
-
-    from myrmidon.knowledge.methods import MethodStore
-    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _method_evidence
-
-    folder = tmp_path / "methods"
-    folder.mkdir()
-    alternative = MethodStore.builtin().get("blyp_mt").model_copy(update={"id": "alternative"})
-    (folder / "alternative.yaml").write_text(yaml.safe_dump(alternative.model_dump(mode="json")))
-    store = MethodStore(path=folder)
-    monkeypatch.setattr(MethodStore, "default", classmethod(lambda cls: store))
-    mandate = mandates.Mandate(question="q", system=mandates.System(
-        hamiltonian={"qm": {"method": "blyp_mt"}}))
-    _method_evidence(ws_ctx, mandate, MandateWriteParams(), {})
-    assert len(mandate.decisions.proposed) == 1
-    mandate.system.hamiltonian.qm.method = "alternative"
-    _method_evidence(ws_ctx, mandate, MandateWriteParams(
-        hamiltonian=mandate.system.hamiltonian), {})
-    assert not mandate.decisions.proposed
-
-
-def test_an_unchanged_automatic_method_proposal_survives_revision_once(ws_ctx):
-    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _method_evidence
-
-    mandate = mandates.Mandate(question="q", system=mandates.System(hamiltonian="amber"))
-    _method_evidence(ws_ctx, mandate, MandateWriteParams(), {})
-    _method_evidence(ws_ctx, mandate, MandateWriteParams(
-        hamiltonian=mandate.system.hamiltonian), {})
-    assert len(mandate.decisions.proposed) == 1
-    proposal = mandate.decisions.proposed[0]
-    assert proposal.target == "hamiltonian.mm"
-    assert [(r.kind, r.ref) for r in proposal.references] == [("knowledge", "method:amber@v1")]
-
-
 def test_a_compiled_seed_is_written_without_a_manifest_and_kept_on_revision(ws_ctx):
     from myrmidon.core.mandate import compute_digest, read_mandate, record_approval
-    from myrmidon.core.tool import REGISTRY
 
     ws = ws_ctx.workspace
     (ws.root / "source.inp").write_text("opaque scientific bytes\n")
@@ -804,20 +722,20 @@ def test_a_compiled_seed_is_written_without_a_manifest_and_kept_on_revision(ws_c
             "files": [
                 {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
                 {"source": "source.tpr", "destination": "run.tpr", "role": "tpr"}]}}]}
-    obs = REGISTRY.call("mandate_write", ws_ctx, params)
+    obs = write_study(ws_ctx, params)
     assert obs.ok, obs.summary
-    held = read_mandate(ws)
-    assert held.status == "ready" and held.system.manifest is None
-    assert (held.system.files, {file.role for file in held.method.stages[0].seed.files}) == (
-        [], {"cpmd_input", "tpr"})
+    held, spec = read_mandate(ws), read_protocol(ws)
+    seeded = spec.stages[0].seed.files
+    assert (held.status, spec.system.manifest, spec.system.files,
+            {file.role for file in seeded}, [p.path for p in held.system_pins]) == (
+        "ready", None, [], {"cpmd_input", "tpr"}, [f.pin.path for f in seeded])
     record_approval(ws, held, approver="researcher", via="terminal")
     (ws.root / "source.inp").write_text("external source changed")
     assert compute_digest(ws, held) == held.digest
-    revised = REGISTRY.call("mandate_write", ws_ctx, {"revise": True, "reason": "new ceiling",
-                                                      "ceiling_core_h": 3})
+    revised = write_study(ws_ctx, {"revise": True, "reason": "new ceiling",
+                                   "ceiling_core_h": 3})
     assert revised.ok, revised.summary
-    kept = read_mandate(ws)
-    assert kept.method.stages[0].seed.files == held.method.stages[0].seed.files
+    assert read_protocol(ws).stages[0].seed.files == seeded
 
 
 @pytest.mark.parametrize("source,pin,refusal", [
@@ -825,10 +743,10 @@ def test_a_compiled_seed_is_written_without_a_manifest_and_kept_on_revision(ws_c
     ("first", {"path": "first", "sha256": "0" * 64}, "supplied pin"),
 ])
 def test_seed_source_resolution_refusals(ws_ctx, source, pin, refusal):
-    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _seed_sources
+    from myrmidon.orchestration.mandate_compile import ProtocolWriteParams, _seed_sources
 
     (ws_ctx.workspace.root / "first").write_bytes(b"first bytes")
-    params = MandateWriteParams(question="q", ceiling_core_h=2, stages=[{
+    params = ProtocolWriteParams(stages=[{
         "name": "first", "kind": "task", "seed": {"files": [{
             "source": source, "destination": "input", "role": "mdp", "pin": pin}]}}])
     with pytest.raises(ValueError, match=refusal):
@@ -838,12 +756,12 @@ def test_seed_source_resolution_refusals(ws_ctx, source, pin, refusal):
 def test_seed_source_resolution_preserves_access_refusal(ws_ctx, tmp_path):
     from myrmidon.core.access import SessionPolicy
     from myrmidon.core.tool import Refused
-    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _seed_sources
+    from myrmidon.orchestration.mandate_compile import ProtocolWriteParams, _seed_sources
 
     source = tmp_path / "outside"
     source.write_bytes(b"not authorized")
     ws_ctx.policy = SessionPolicy(study=ws_ctx.workspace.root.resolve())
-    params = MandateWriteParams(question="q", ceiling_core_h=2, stages=[{
+    params = ProtocolWriteParams(stages=[{
         "name": "first", "kind": "task", "seed": {"files": [{
             "source": str(source), "destination": "input", "role": "mdp"}]}}])
     with pytest.raises(Refused) as refused:
@@ -852,37 +770,36 @@ def test_seed_source_resolution_preserves_access_refusal(ws_ctx, tmp_path):
 
 
 def test_seed_files_of_two_stages_remain_independent(ws_ctx):
-    from myrmidon.core.mandate import read_mandate
-
     ws = ws_ctx.workspace
     stages = []
     for name in ("first", "second"):
         (ws.root / name).write_bytes(name.encode())
         stages.append({"name": name, "kind": "task", "regime": "mm",
             "seed": {"files": [{"source": name, "destination": "same.mdp", "role": "mdp"}]}})
-    obs = REGISTRY.call("mandate_write", ws_ctx, {"question": "supplied stages",
-                        "ceiling_core_h": 2, "stages": stages})
+    obs = write_study(ws_ctx, {"question": "supplied stages",
+                               "ceiling_core_h": 2, "stages": stages})
     assert obs.ok, obs.summary
-    pins = [stage.seed.files[0].pin for stage in read_mandate(ws).method.stages]
+    pins = [stage.seed.files[0].pin for stage in read_protocol(ws).stages]
     assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [b"first", b"second"]
 
 
 @pytest.mark.parametrize("schema,code", [(1, "MANDATE_SCHEMA_UNSUPPORTED"),
-                                         (2, "MANDATE_SCHEMA_FROZEN")])
-def test_a_mandate_older_than_schema_3_is_never_written_over(box, schema, code):
+                                         (2, "MANDATE_SCHEMA_FROZEN"),
+                                         (3, "MANDATE_SCHEMA_FROZEN")])
+def test_a_mandate_older_than_schema_4_is_never_written_over(box, schema, code):
     _box(box)
     held = box.workspace.root / mandates.MANDATE_FILE
-    held.write_text(held.read_text().replace("schema: 3", f"schema: {schema}", 1))
+    held.write_text(held.read_text().replace("schema: 4", f"schema: {schema}", 1))
     before = held.read_bytes()
     written = _box(box, ceiling_core_h=20.0, revise=True, reason="more")
     assert (written.ok, written.error.code, held.read_bytes()) == (False, code, before)
 
 
-def test_a_schema_2_mandate_cannot_be_approved(box):
-    """A schema 2 file written with its own digest is ready, and still not the researcher's to
+def test_a_schema_3_mandate_cannot_be_approved(box):
+    """A schema 3 file written with its own digest is ready, and still not the researcher's to
     approve: nothing would book under it."""
     _box(box)
     ws = box.workspace
     old = mandates.write_mandate(ws, mandates.read_mandate(ws).model_copy(
-        update={"schema_version": 2}))
+        update={"schema_version": 3}))
     assert (old.status, bool(mandates.view(ws, old)["blocked"])) == ("ready", True)

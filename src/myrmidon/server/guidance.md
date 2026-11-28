@@ -35,30 +35,35 @@
    `net_charge`), with `by='researcher'` and `said` (their words) only for a state they
    named; never infer it from distances. Words that only say to go on ('continue', 'ok',
    an approval) choose nothing: ask again.
-6. **The mandate (`mandate_write`).** It states:
-   - the question; the files that are the system (what a topology includes joins them),
-     whose manifest names every component and group by id; a part it has no id for is a
-     named selection (`selections`);
-   - the stages in physical terms (`kind`, `ensemble`, `temperature_k`, `pressure_bar`,
-     `duration_ps` or `steps`, what `restraints` hold, a `qm_region` of `components` for
-     QM/MM);
-   - the researcher's decisions in their words (`decisions_yours`), each locking the stage
-     fields its words fix (`locks`: `production.duration_ps`, `nvt.restraints`,
-     `*.temperature_k`); what you propose with its source (`decisions_proposed`): propose
-     what a source supports, ask only what none does or what reads two ways;
-   - the deliverables as observables of components, groups or selections (`property`,
-     `target`, `reference`, `atoms`, `align_to`, `over` a stage, `statistics`, `window`; what
-     each property reports on each engine: `catalog_lookup kind=observable`); the ceiling.
+6. **The protocol (`protocol_write`).** What is simulated, in physical terms:
+   - the files that are the system (what a topology includes joins them), whose manifest
+     names every component and group by id; a part it has no id for is a named selection
+     (`selections`);
+   - the stages (`kind`, `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps` or
+     `steps`, what `restraints` hold, a `qm_region` of `components` for QM/MM);
+   - the observables, by name, of components, groups or selections (`property`, `target`,
+     `reference`, `atoms`, `align_to`, `over` a stage, `statistics`, `window`; what each
+     property reports on each engine: `catalog_lookup kind=observable`).
 
-   The harness compiles each stage into its engine's keys and each deliverable into its
-   measurement, prices the stages, and returns `needs_input` with questions to ask, or
-   `ready`.
-7. **Approval is the researcher's.** It takes one of three forms: `/approve` in Hermes, the
-   dialog in Pi, `myrmidon approve` at a terminal. When `mandate_write` is `ready`, say the
-   stages and the cost in core-hours and end the turn. That approval answers "ask me before
-   submitting": once it holds, carry the stages out without asking again.
-   - A different system, another value of a locked field or a bigger ceiling is a revision:
-     `mandate_write` with `revise=true` and the reason, which the researcher approves again.
+   The harness compiles each stage into its engine's keys and each observable into its
+   measurement, prices the stages, and says what only the researcher can answer. A call
+   names what it changes; the rest stays as written. A choice you make on the researcher's
+   behalf, and its source, is a `decision_record`: record what a source supports, ask only
+   what none does or what reads two ways.
+7. **The mandate (`mandate_write`) and its approval.** The mandate states the question, the
+   ceiling, and the researcher's decisions in their words (`locks`), each locking the
+   protocol fields its words fix (`production.duration_ps`, `nvt.restraints`,
+   `*.temperature_k`); the system is pinned by its bytes. It returns `needs_input` with
+   questions to ask, or `ready`. Approval is the researcher's, in one of three forms:
+   `/approve` in Hermes, the dialog in Pi, `myrmidon approve` at a terminal. When
+   `mandate_write` is `ready`, say the stages and the cost in core-hours and end the turn.
+   That approval answers "ask me before submitting": once it holds, carry the stages out
+   without asking again.
+   - Within it, `protocol_write` may change what the researcher did not lock (a length after
+     inspecting a run, a cutoff after its scan, an observable or a validation arm): the
+     approval stands. A different system, another value of a locked field or a bigger
+     ceiling is a revision: `mandate_write` with `revise=true` and the reason, which the
+     researcher approves again.
 8. **Running the stages.**
    - `stage_run` with `stage=<first>` and `through=<last>` walks the approved stages in
      order: each is prepared, submitted under the gate, waited for, collected, diagnosed and
@@ -69,10 +74,11 @@
      within minutes make the call again; for a longer one say the job and end the turn, and
      the same call, made later, goes on from where the study stands.
    - One stage by hand: `stage_prepare` with `stage=<name>` writes everything its run reads
-     from the mandate, and `stage_run` with `stage=<name>` submits it.
-   - Every submission is checked against the approved mandate: its ceiling, its system by
-     descent in the ledger, and the researcher's locks as they compile for the stage the
-     parameter file was written for, read from the file on disk. Ranks, threads and
+     from the protocol, and `stage_run` with `stage=<name>` submits it.
+   - Every submission is checked against the approved mandate: its ceiling, its pinned
+     system by descent in the ledger, and the researcher's locks on the protocol as it
+     stands and as they compile for the stage the parameter file was written for, read from
+     the file on disk. Ranks, threads and
      walltime left unset are sized from the system and its length at the pace measured on
      this machine. `preview=true` on a submitting tool says what it would cost and whether it
      would pass.
@@ -81,8 +87,8 @@
      session or `myrmidon tick` collects the rest.
 9. **Findings, errors and the `HARNESS_` stop rule.**
    - A finding is what a careful researcher would notice: what it sees, what it means and its
-     sources. Read it, decide, and record the reason where it belongs (the mandate's
-     decisions, `decision_record` with its category and basis). `facts` are what the
+     sources. Read it, decide, and record the reason where it belongs (`decision_record`
+     with its category and basis; a researcher's lock is the mandate's). `facts` are what the
      harness derived for you; an `error` carries a `code`, a `message` and a `hint`, how to
      make the call that works.
    - A refusal whose code begins `HARNESS_` is Myrmidon's to fix, not yours: a tool could
@@ -98,14 +104,14 @@
       parameters it ran with, its warnings, which run it is and what it covers, the settings
       that changed from the stage before, the files it left; `detail="full"` adds each
       trajectory's frames and span and every energy term; `run` names an earlier run.
-    - `observable_measure` with `deliverable=<name>` measures a deliverable as approved, over
-      the run of its stage, and the series a question names.
+    - `observable_measure` with `deliverable=<name>` measures an observable as the protocol
+      names it, over the run of its stage, and the series a question names.
     - `script_run` with `code` for any other look: `import myrmidon_study as study`,
       `s = study.open()`, then `s.universe`, `s.select`, `s.energy`, `s.qm_series`,
       `s.coverage`, `s.system`, `s.decisions`, `s.stage_settings`, `s.record` for the
       numbers it reports and `s.record_measurement` for a measurement with the run and files
       it rests on.
-12. **The record.** `mandate_show` shows the mandate and its spend. `study_report`, after
+12. **The record.** `mandate_show` shows the mandate beside the protocol, and its spend. `study_report`, after
     `mandate_show`, builds the report from the trace: the harness writes each deliverable as
     its measurement read it, the stage checks and the record; your `narrative` gives the
     `results` in physical terms and the `stages` and `methods` readings you have. Tell the

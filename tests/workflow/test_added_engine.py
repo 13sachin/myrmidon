@@ -7,6 +7,7 @@ import sys
 import yaml
 
 from myrmidon.core.mandate import Mandate, record_approval, write_mandate
+from myrmidon.core.simulation import SimulationSpec, write_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines import registry
 from myrmidon.execution.pace import price_stage
@@ -92,15 +93,12 @@ def test_an_engine_added_as_an_adapter_and_data_takes_a_stage_to_a_collected_run
     registry.adapters.cache_clear()
     try:
         importlib.import_module("temporary_adapter")
-        mandate = write_mandate(ws_ctx.workspace, Mandate.model_validate({
-            "question": "Run a stage through an added adapter",
-            "cost": {"ceiling_core_h": 10},
-            "method": {"stages": [{"name": "evaluate", "kind": "single_point_calculation",
-                                   "steps": 7}]},
-        }))
+        spec = write_protocol(ws_ctx.workspace, SimulationSpec.model_validate({
+            "stages": [{"name": "evaluate", "kind": "single_point_calculation", "steps": 7}]}))
+        mandate = write_mandate(ws_ctx.workspace, Mandate(
+            question="Run a stage through an added adapter", ceiling_core_h=10))
         record_approval(ws_ctx.workspace, mandate, approver="researcher", via="terminal")
-        priced = price_stage(mandate.spec(), mandate.method.stages[0],
-                             templates=TemplateStore.builtin(),
+        priced = price_stage(spec, spec.stages[0], templates=TemplateStore.builtin(),
                              methods=Methods(), atoms=None, paces=[], compute=ws_ctx.config.compute)
         assert priced.walltime_min == 5 and priced.core_h > 0
         prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "evaluate"})

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from tests.conftest import REGION, _collected, coupled_study, wait_for
 
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
 
 #: a coupled reference, a fit of it and its comparison: an arm on the fitted parameters, and
@@ -40,7 +41,7 @@ def test_a_fit_and_its_arms_run_on_the_parameter_sets_the_mandate_names(ws_ctx, 
                          decisions_yours=[{"said": "fit the charges only",
                                            "locks": {"fit.fit_mode": "charges"}}])
     # the lock binds the fit, whose command reads it
-    assert held.decisions.yours[0].locks == {"fit.fit_mode": "charges"}
+    assert held.locks[0].locks == {"fit.fit_mode": "charges"}
     ws = ws_ctx.workspace
     _collected(ws_ctx)
     early = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "eval_fitted"})
@@ -59,12 +60,13 @@ def test_a_fit_and_its_arms_run_on_the_parameter_sets_the_mandate_names(ws_ctx, 
     assert roles["resp_acetone.itp"].role == "fitted_topology"
     candidate = roles["candidate.top"]
     assert candidate.role == "topology"
-    system = {f.sha256 for f in held.system.files}
+    system = {p.sha256 for p in held.system_pins}
     traced = lineage(ws).fits(candidate.path, candidate.sha256, "topology", system)
     assert (traced.ok, traced.reached) == (True, True)
 
-    structure = next(f.path for f in held.system.files if f.kind == "structure")
-    topology = next(f.path for f in held.system.files if f.kind == "topology")
+    files = read_protocol(ws).system.files
+    structure = next(f.path for f in files if f.kind == "structure")
+    topology = next(f.path for f in files if f.kind == "topology")
     atoms = mda.Universe(str(ws.resolve(structure))).atoms
     frames = ws.stage("frames") / "heldout.trr"
     with mda.Writer(str(frames), n_atoms=atoms.n_atoms) as writer:

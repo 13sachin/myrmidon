@@ -71,14 +71,11 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
     mandate = mandates.read_mandate(ws)
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration.mandate_compile import compiled
 
-    comp = compiled(ctx, mandate) if mandate is not None else None
-    prices = {name: p.core_h for name, p in comp.prices.items()} if comp else None
-    view = mandates.view(ws, mandate, spent, comp.lines if comp else None,
-                         comp.priced if comp else None, comp.measured if comp else None,
-                         detail=detail, core_h=prices,
-                         sampled=comp.sampled_words() if comp else None)
+    comp = compiled(ctx, read_protocol(ws), mandate.locks) if mandate is not None else None
+    view = mandates.view(ws, mandate, comp, spent, detail=detail)
     if mandate is None:
         typer.echo(f"✗ {view['blocked']}")
         raise typer.Exit(1)
@@ -97,7 +94,7 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
         typer.echo(view["text"])
         typer.echo("")
         if not typer.confirm(f"Approve mandate revision {mandate.revision}, at most "
-                             f"{mandate.cost.ceiling_core_h:g} core-h?", default=False):
+                             f"{mandate.ceiling_core_h:g} core-h?", default=False):
             typer.echo("not approved; nothing recorded")
             raise typer.Exit(1)
     event = next((a.event_id for a in mandates.approvals(ws) if a.digest == mandate.digest),
@@ -105,7 +102,7 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
                                                  origin=_origin(),
                                                  myrmidon_version=myrmidon.__version__)
     summary = (f"mandate revision {mandate.revision} approved: its stages may book at most "
-               f"{mandate.cost.ceiling_core_h:g} core-h")
+               f"{mandate.ceiling_core_h:g} core-h")
     if as_json:
         typer.echo(json.dumps({"ok": True, "event": event, "approver": who, "via": via,
                                "digest": mandate.digest, "summary": summary}))
@@ -121,12 +118,12 @@ def approve(
                                  "user name)"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
     show: bool = typer.Option(False, "--show", help="print the mandate as the researcher "
-                              "approves it — the question, the system, the stages and their "
-                              "prices, the decisions, the deliverables, the cost and ceiling, "
-                              "the revision — and stop"),
+                              "approves it — the question, the ceiling, the pinned system, "
+                              "their locks, the protocol's stages and their prices, the "
+                              "decisions recorded, the revision — and stop"),
     detail: bool = typer.Option(False, "--detail", help="with the mandate, what the engines "
-                                "are told per stage, the locks, the measuring calls, the "
-                                "recovery terms and the full digest"),
+                                "are told per stage, what each lock holds, the measuring "
+                                "calls, the recovery terms and the full digest"),
     as_json: bool = typer.Option(False, "--json", help="machine-readable: with --show the "
                                  "mandate view, after a --yes the approval event"),
     digest: str = typer.Option("", "--digest", help="approve only while the mandate on disk "
@@ -139,10 +136,11 @@ def approve(
 ) -> None:
     """Approve this study's mandate, as the person responsible for it.
 
-    The mandate is shown as you sign it — the question, the system and its files, the
-    method, what you decided and what the agent proposes, the deliverables, the cost and
-    your ceiling — and one yes records the approval in your name, bound to its digest: edit
-    the mandate or a system file and it stops holding.
+    The mandate is shown as you sign it — the question, your ceiling against the protocol's
+    estimate, the system's files pinned by their bytes, your locks on the protocol in your
+    words, beside the protocol as it stands and the decisions the study records — and one
+    yes records the approval in your name, bound to its digest: edit the mandate or a system
+    file and it stops holding; a protocol changed within your locks keeps it.
     Refused from inside an agent's shell: approving is a person's act, at a terminal (in a
     Pi session, the approval dialog does this).
     """

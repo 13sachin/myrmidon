@@ -39,7 +39,7 @@ class Node:
 
 
 def named_stage(ev) -> str | None:
-    """The mandate stage a call names in its refs (``stage:<name>``); None when it names none."""
+    """The protocol stage a call names in its refs (``stage:<name>``); None when it names none."""
     return next((ref[len(STAGE):] for ref in ev.knowledge_refs if ref.startswith(STAGE)), None)
 
 
@@ -176,7 +176,7 @@ class Lineage:
         return [(path, sha, kind) for (path, sha), kind in out.items()]
 
     def stage_of(self, path: str, sha: str) -> str | None:
-        """The mandate stage a parameter file was compiled for: by the render that wrote
+        """The protocol stage a parameter file was compiled for: by the render that wrote
         these bytes, else — bytes no render wrote, the file edited since — by the latest
         render at this path, whose stage an edit does not leave; None when none names one."""
         prepared = self.prepared_at.get((path, sha))
@@ -561,7 +561,7 @@ def latest_dataset(ws, stage: str | None = None) -> str | None:
 
 
 def stages_run(ws) -> set[str]:
-    """The mandate stages some successfully collected job of this study ran."""
+    """The protocol stages some successfully collected job of this study ran."""
     lin = lineage(ws)
     out: set[str] = set()
     for ev in ws.ledger.events():
@@ -588,13 +588,14 @@ def _supplied_identity(ws, stage, params: dict) -> list:
                 "or the splices its preparation recorded")]
 
 
-def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
+def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: dict,
                         backend: str, expect=None) -> list:
-    """What stops a job under ``mandate``: an input that does not come from its system
-    (``MANDATE_SYSTEM``), or a value that is not what the researcher decided
-    (``MANDATE_DECISION``), read from the job's parameter files on disk now, the call's own
-    parameters and its booking. ``expect(kind, stage)`` says what a parameter file of a
-    kind, written for a stage (None: no stage the method names), must hold for the
+    """What stops a job under ``mandate`` over the protocol ``spec`` (None: the study states
+    none): an input that does not come from its pinned system (``MANDATE_SYSTEM``), or a
+    value that is not what the researcher locked (``MANDATE_DECISION``), read from the job's
+    parameter files on disk now, the call's own parameters and its booking.
+    ``expect(kind, stage)`` says what a parameter file of a kind, written for a stage
+    (None: no stage the protocol names), must hold for the
     researcher's locks: ``({key: (constraint, said, must_set)}, what cannot be
     compiled)``, ``must_set`` when leaving the key unset breaks the lock too. Every
     other value is the model's. Empty when it may run."""
@@ -604,15 +605,14 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
     lin = lineage(ws)
     # the approved system: its files, and the files of this stage's compiled seed, which is a
     # system of its own, by their pins
-    held = mandate.method.stage(params.get("stage"))
-    seeded = [f for f in held.seed.files if f.pin is not None] \
-        if held is not None and held.seed is not None and held.seed.compiled else []
-    system = {f.sha256 for f in mandate.system.files} | {f.pin.sha256 for f in seeded}
-    names = ", ".join([*(f.path for f in mandate.system.files),
-                       *(f.pin.path for f in seeded)]) or "none"
+    stage = spec.stage(params.get("stage")) if spec is not None else None
+    seeded = [f for f in stage.seed.files if f.pin is not None] \
+        if stage is not None and stage.seed is not None and stage.seed.compiled else []
+    system = {p.sha256 for p in mandate.system_pins} | {f.pin.sha256 for f in seeded}
+    names = ", ".join(dict.fromkeys([*(p.path for p in mandate.system_pins),
+                                     *(f.pin.path for f in seeded)])) or "none"
     inputs = consumed_inputs(params, ws.root, ws.origin)
     findings: list[Finding] = []
-    stage = mandate.method.stage(params.get("stage"))
     if stage is not None and stage.seed is not None and stage.seed.compiled:
         findings += _supplied_identity(ws, stage, params)
     followed, reached = [], False
@@ -640,9 +640,9 @@ def submission_findings(ws, mandate, tool: str, params: dict, resources: dict,
     files = lin.parameter_files(tool, inputs)
     if expect is not None:
         findings += _locked(lin, ws, files, expect)
-    findings += _unattributed(lin, ws, mandate, tool, backend, files)
-    for decision in mandate.decisions.yours:
-        of_stage = mandate.method.stage(decision.target) is not None
+    findings += _unattributed(lin, ws, spec, mandate, tool, backend, files)
+    for decision in mandate.locks:
+        of_stage = spec is not None and spec.stage(decision.target) is not None
         for key, constraint in decision.keys.items():
             read = list(_decided(lin, ws, decision.target, key, tool, params, resources,
                                  backend, files))
@@ -779,7 +779,7 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
         yield path, value, ""
 
 
-def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
+def _unattributed(lin: Lineage, ws, spec, mandate, tool: str, backend: str,
                   files: list[tuple[str, str, str]]) -> list:
     """A parameter file no input set is known for, held to the decisions aimed at sets: a
     key it sets must meet at least one of the constraints decided for that key, since the
@@ -790,10 +790,10 @@ def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.validation import Precondition
 
-    aimed = [d for d in mandate.decisions.yours if d.target not in ("*", tool, backend)]
+    aimed = [d for d in mandate.locks if d.target not in ("*", tool, backend)]
     findings = []
     for path, sha, kind in files:
-        stage = mandate.method.stage(lin.stage_of(path, sha))
+        stage = spec.stage(lin.stage_of(path, sha)) if spec is not None else None
         if not aimed or lin.rendered_from(path, sha) or (stage and stage.seed
                                                          and stage.seed.compiled):
             continue

@@ -757,10 +757,10 @@ def test_reboxing_without_a_recorded_topology_requires_one_explicitly(ws_ctx):
     assert obs.error.code == "REBOX_TOPOLOGY_UNRESOLVED"
 
 
-def test_reboxing_uses_the_source_runs_parameters_instead_of_the_mandates_system(ws_ctx):
+def test_reboxing_uses_the_source_runs_parameters_instead_of_the_protocols_system(ws_ctx):
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.mandate import Mandate, write_mandate
     from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
 
     ws = ws_ctx.workspace
     root = ws.stage("source")
@@ -768,7 +768,7 @@ def test_reboxing_uses_the_source_runs_parameters_instead_of_the_mandates_system
     original.write_text("system parameters\n")
     fitted.write_text("fitted parameters\n")
     coordinates.write_text("run output coordinates\n")
-    write_mandate(ws, Mandate.model_validate({"question": "run", "system": {
+    write_protocol(ws, SimulationSpec.model_validate({"system": {
         "files": [{"path": ws.relpath(original), "kind": "topology"}]}}))
     sub = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=[
         ArtifactRef.from_path(fitted, "extra_files.topology", root=ws.root)]))

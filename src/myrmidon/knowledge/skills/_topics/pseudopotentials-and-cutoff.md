@@ -14,7 +14,7 @@ it under `[sandbox] read`).
 | `&ATOM` | Z, the valence ZV, the XC code the file was generated with, its TYPE: norm-conserving numeric (Troullier-Martins) or Goedecker |
 | numeric `&POTENTIAL` row | `r`, then one column per channel, S first |
 
-`mandate_write` reads every chosen file and refuses what CPMD would not run, naming the
+`protocol_write` reads every chosen file and refuses what CPMD would not run, naming the
 file's channels and XC.
 
 ## Rules
@@ -22,7 +22,7 @@ file's channels and XC.
 | Field | Rule |
 |---|---|
 | `pseudopotential_species` | each element's file |
-| XC | the files' XC is the `functional`'s: BLYP potentials with BLYP. A deliberate mismatch (a benchmark) is the researcher's: `decisions_yours` targeting the code the refusal names, keys `functional` and each file with its sha256 |
+| XC | the files' XC is the `functional`'s: BLYP potentials with BLYP. A deliberate mismatch (a benchmark) is the researcher's: a mandate lock targeting the code the refusal names, keys `functional` and each file with its sha256 |
 | `pseudopotential_lmax` | S for hydrogen; P for first- and second-row main-group atoms and for a magnesium file with 2s2p semicore states (ZV=10); D for a 3d transition metal such as zinc |
 | channels | a numeric file cannot run past its columns; a Goedecker file's header fixes its own LMAX |
 | `pseudopotential_boundaries` | a cap's file at a cut bond: `skill_lookup(topic="covalent-qmmm-boundary")` |

@@ -42,6 +42,7 @@ from tests.conftest import (
     planted_complex,
     prepare_and_run,
     wait_for,
+    write_study,
 )
 from tests.unit.findings_catalog import blocking
 
@@ -208,8 +209,9 @@ def test_a_coupled_input_the_harness_wrote_is_no_edit_by_hand(ws_ctx):
 
 
 def test_a_coupled_mandate_holds_the_selections_files_as_its_system(ws_ctx):
-    held = coupled_study(ws_ctx, COUPLED)
-    assert {f.kind for f in held.system.files} >= {"cpmd_input", "index", "qm_selection"}
+    coupled_study(ws_ctx, COUPLED)
+    assert {f.kind for f in read_protocol(ws_ctx.workspace).system.files} >= {
+        "cpmd_input", "index", "qm_selection"}
 
 
 def test_a_fit_stage_with_no_dataset_waits_for_its_stride(fitting):
@@ -354,14 +356,15 @@ def test_a_stage_reads_the_region_selected_for_it(ws_ctx):
              for name, obs in (("one", one), ("two", two))}
     call["system_files"] += [{"path": picks[n]["qm_selection"], "kind": "qm_selection"}
                              for n in picks]
-    written = REGISTRY.call("mandate_write", ws_ctx, call)
+    written = write_study(ws_ctx, call)
     assert written.ok, written.summary
     held = read_mandate(ws_ctx.workspace)
     mandates.record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
     for name in picks:
         prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": name})
         assert prepared.ok, prepared.summary
-        assert system_file(ws_ctx, held, "cpmd_input", name) == picks[name]["cpmd_input"]
+        assert system_file(ws_ctx, read_protocol(ws_ctx.workspace), "cpmd_input",
+                           name) == picks[name]["cpmd_input"]
         collecting = DatasetCollectParams(stage=name).sized(ws_ctx)
         assert collecting.selection == picks[name]["qm_selection"]
 
@@ -376,12 +379,15 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
     call, mandates = _study_before_selecting(ws_ctx, [
         _qmmm("first", qm_region={"components": ["solute"]}),
         _qmmm("second", qm_region={"components": ["ligand"]})])  # the manifest's group
-    written = REGISTRY.call("mandate_write", ws_ctx, call)
+    written = write_study(ws_ctx, call)
     assert written.ok and written.status == "ready", written.summary
     held = mandates.read_mandate(ws_ctx.workspace)
-    assert held.method.stage("first").qm_region.charge == 0
+    from myrmidon.core.evidence import study_decisions
+
+    assert read_protocol(ws_ctx.workspace).stage("first").qm_region.charge == 0
     assert {"first.qm_region.charge", "second.qm_region.charge"} <= {
-        lock for p in held.decisions.proposed for lock in p.locks}
+        d.subject for _, d in study_decisions(ws_ctx.workspace.ledger.events())
+        if d.by == "default"}
     mandates.record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
     prepqm_answers(ws_ctx.process, "ids_table")
     for name in ("first", "second"):
@@ -408,7 +414,7 @@ def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_set
 
     region = {**REGION, **({"multiplicity": multiplicity} if multiplicity else {})}
     call, mandates = _study_before_selecting(ws_ctx, [_qmmm("first", qm_region=region)])
-    written = REGISTRY.call("mandate_write", ws_ctx, call)
+    written = write_study(ws_ctx, call)
     assert written.ok, written.summary
     mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
                              approver="researcher", via="terminal")
@@ -441,18 +447,21 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.lineage import latest_outputs
 
-    held = coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics",
-                                   "regime": "qmmm", "ensemble": "NVE", "steps": 10,
-                                   "qm_region": REGION}])
+    coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics",
+                            "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+                            "qm_region": REGION}])
     ws = ws_ctx.workspace
     _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
                pp_info=_method_table(ws_ctx, read_protocol(ws)))
     own = ws.stage("input") / "own.ndx"
     own.write_text("[ Custom ]\n1 2\n")
     region = ws.resolve(latest_outputs(ws, "qm_region")["index"])
-    held.system.files = [f for f in held.system.files if f.kind != "index"]
-    held.system.files.append(SystemFile(path=ws.relpath(own), kind="index"))
-    mandates.write_mandate(ws, held)
+    from myrmidon.core.simulation import write_protocol
+
+    spec = read_protocol(ws)
+    spec.system.files = [f for f in spec.system.files if f.kind != "index"]
+    spec.system.files.append(SystemFile(path=ws.relpath(own), kind="index"))
+    write_protocol(ws, spec)
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production"})
     assert prepared.ok, prepared.summary
     event = [ev for ev in ws.ledger.events() if ev.tool == "stage_prepare"][-1]
@@ -466,8 +475,8 @@ def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
     coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
     ws = ws_ctx.workspace
-    held = read_mandate(ws)
-    source = ws.resolve(next(f.path for f in held.system.files if f.kind == "structure"))
+    source = ws.resolve(next(f.path for f in read_protocol(ws).system.files
+                             if f.kind == "structure"))
     structure = source.with_name("skewed.gro")
     structure.write_text("\n".join([*source.read_text().splitlines()[:-1],
                                     "3 3 3 0 0 0 0 1 1"]) + "\n")
@@ -476,14 +485,16 @@ def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
     assert obs.error.code == "QMMM_BOX_NOT_RECTANGULAR"
 
 
-def test_stage_preparation_records_the_mandate_identity_it_compiled(ws_ctx, complex_system):
+def test_stage_preparation_records_the_mandate_and_protocol_it_compiled_under(
+        ws_ctx, complex_system):
     _approved(ws_ctx, complex_system)
     prepared = _prepared(ws_ctx, complex_system, 'none', stage='production')
     event = ws_ctx.workspace.ledger.get(prepared.provenance_id)
-    assert event.result is not None
-    assert event.result.stage == 'production'
-    assert event.result.mandate_digest == mandates.compute_digest(
-        ws_ctx.workspace, read_mandate(ws_ctx.workspace))
+    under = mandates.prepared_under(ws_ctx.workspace)
+    REGISTRY.call("protocol_write", ws_ctx, {"observables": {"energy": {
+        "property": "potential_energy", "over": "production"}}})
+    assert (event.result.stage, event.result.mandate_digest,
+            mandates.prepared_under(ws_ctx.workspace) != under) == ('production', under, True)
 
 
 def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
@@ -491,7 +502,7 @@ def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
 
     call, _ = _study_before_selecting(ws_ctx, [
         _qmmm("first", qm_region={"components": ["solute"]})])
-    REGISTRY.call("mandate_write", ws_ctx, call)
+    write_study(ws_ctx, call)
     prepqm_answers(ws_ctx.process, "ids_table")
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     partition = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "qm_region")
@@ -504,7 +515,7 @@ def test_unpartitioned_stage_waits_for_its_predecessors_coordinates(ws_ctx):
     call, _ = _study_before_selecting(ws_ctx, [
         {"name": "relax", "kind": "energy_minimization", "steps": 100},
         _qmmm("coupled", qm_region={"components": ["solute"]})])
-    written = REGISTRY.call("mandate_write", ws_ctx, call)
+    written = write_study(ws_ctx, call)
     assert written.ok
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "coupled"})
     assert not prepared.ok
@@ -541,7 +552,7 @@ def test_a_failed_partition_reaches_stage_prepare_with_its_cause(ws_ctx):
 
     call, _ = _study_before_selecting(ws_ctx, [
         _qmmm("first", qm_region={"components": ["solute"]})])
-    REGISTRY.call("mandate_write", ws_ctx, call)
+    write_study(ws_ctx, call)
     held = manifest_location(ws_ctx.workspace,
                              ws_ctx.workspace.resolve("01_input/acetone_equilibrated.top"))
     before = held.read_bytes()
@@ -568,7 +579,7 @@ def test_a_compiled_seed_is_prepared_without_rendering_or_compiling(ws_ctx):
     for suffix in ("inp", "tpr"):
         (ws.root / f"source.{suffix}").write_bytes((fixtures / f"native_state.{suffix}")
                                                   .read_bytes())
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "run supplied input", "ceiling_core_h": 2, "stages": [{
             "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
                 {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
@@ -605,7 +616,7 @@ def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
                             "ensemble": "NVE", "steps": 50, "qm_region": {
                                 "components": ["solute"], "charge": 0, "multiplicity": 1}}])
     system = parse_cpmd(ws_ctx.workspace.resolve(next(
-        f.path for f in read_mandate(ws_ctx.workspace).system.files
+        f.path for f in read_protocol(ws_ctx.workspace).system.files
         if f.kind == "cpmd_input")).read_text())
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "run",
                                                        "overrides": BEYOND_TEMPLATE})
@@ -647,13 +658,13 @@ def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
     ws = ws_ctx.workspace
     (ws.root / "optimise.inp").write_text(OPTIMISATION)
     (ws.root / "plumed.dat").write_text("DISTANCE ATOMS=1,2 LABEL=d\n")
-    held = coupled_study(ws_ctx, [{
+    coupled_study(ws_ctx, [{
         "name": "opt", "kind": "task", "regime": "qmmm",
         "qm_region": {"components": ["solute"], "charge": 0, "multiplicity": 1},
         "seed": {"files": [
             {"source": "optimise.inp", "destination": "optimise.inp", "role": "cpmd_input"},
             {"source": "plumed.dat", "destination": "plumed.dat", "role": "companion"}]}}])
-    system = parse_cpmd(ws.resolve(next(f.path for f in held.system.files
+    system = parse_cpmd(ws.resolve(next(f.path for f in read_protocol(ws).system.files
                                         if f.kind == "cpmd_input")).read_text())
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "opt", "overrides": {
         "&SYSTEM/CUTOFF": "80."}})
@@ -871,8 +882,7 @@ def test_a_coupled_stage_compiles_on_the_coordinates_its_region_was_selected_on(
     selected = _select_on(ws_ctx, left, pp_info=ws_ctx.workspace.relpath(table))
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
     assert prepared.ok, prepared.summary
-    held = read_mandate(ws_ctx.workspace)
-    assert system_file(ws_ctx, held, "cpmd_input") == next(
+    assert system_file(ws_ctx, read_protocol(ws_ctx.workspace), "cpmd_input") == next(
         a.path for a in selected.artifacts if a.role == "cpmd_input")
     run = REGISTRY.call("stage_run", ws_ctx, {"stage": "first", "preview": True})
     assert run.ok, run.summary
@@ -933,7 +943,7 @@ def test_a_mandates_own_input_is_not_replaced_by_a_selection(ws_ctx):
     fit = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit",
                                                   "overrides": {"stride": "[0,10,1]"}})
     assert fit.ok, fit.summary
-    held = read_mandate(ws_ctx.workspace)
+    held = read_protocol(ws_ctx.workspace)
     mine = ws_ctx.workspace.stage("mine") / "mine.ndx"
     mine.write_text("[ System ]\n1\n")
     named = held.model_copy(deep=True)
@@ -1136,7 +1146,7 @@ def test_stage_preview_exposes_unread_layout_facts(ws_ctx, nvt_system, monkeypat
 
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
     assert prepared.ok
-    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     from myrmidon.engines.reading import Reading
 
     unread_engine = replace(engine, layout_facts=lambda *args: Reading({"atoms": "invalid"}))
@@ -1155,7 +1165,7 @@ def test_stage_preview_exposes_unread_frame_history(ws_ctx, nvt_system, monkeypa
 
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
     assert prepared.ok
-    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     finding = Unread("completed frames", 1, "{", "invalid JSON").finding("frames.json")
     unread_engine = replace(engine, scan_frames=lambda *args: (None, [finding]))
     monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
@@ -1172,7 +1182,7 @@ def test_stage_preview_exposes_input_selection_findings(ws_ctx, nvt_system, monk
     from myrmidon.tools import stage as stage_tools
 
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
-    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     finding = Unread("trajectory frames", 1, "structure + trajectory", "unread").finding("bad.xtc")
     unread_engine = replace(engine, stage_inputs=lambda *args: (supplied, [finding]))
     monkeypatch.setattr(stage_tools, "_engine_of", lambda stage: unread_engine)
@@ -1188,7 +1198,7 @@ def test_stage_submission_preserves_job_construction_findings(ws_ctx, nvt_system
     from myrmidon.tools import stage as stage_tools
 
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"}).ok
-    engine = stage_tools._engine_of(read_mandate(ws_ctx.workspace).method.stage("nvt"))
+    engine = stage_tools._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
     finding = Unread("cached run input", 1, "{", "invalid JSON").finding("run.json")
 
     def build(*args):
@@ -1205,7 +1215,7 @@ def test_an_automatically_partitioned_stage_can_run_under_its_approved_system(ws
 
     call, mandates = _study_before_selecting(ws_ctx, [
         _qmmm("first", qm_region={"components": ["solute"]})])
-    REGISTRY.call("mandate_write", ws_ctx, call)
+    write_study(ws_ctx, call)
     held = mandates.read_mandate(ws_ctx.workspace)
     mandates.record_approval(ws_ctx.workspace, held, approver="researcher", via="terminal")
     prepqm_answers(ws_ctx.process, "ids_table")
@@ -1476,7 +1486,7 @@ def test_a_splice_record_no_preparation_wrote_is_refused_at_the_gate(supplied_st
     REGISTRY.call("stage_prepare", supplied_study, {"stage": "supplied",
                                                     "overrides": {"&SYSTEM/CUTOFF": "90."}})
     prepared = ws.resolve(stage_files(ws, "supplied")["cpmd_input"])
-    pin = read_mandate(ws).method.stage("supplied").seed.deck("cpmd_input").pin
+    pin = read_protocol(ws).stage("supplied").seed.deck("cpmd_input").pin
     forged = _forged(ws, prepared, pin, "beside")
     run = REGISTRY.call("stage_run", supplied_study, {
         "stage": "supplied", "walltime_min": 5, "cores": 2,

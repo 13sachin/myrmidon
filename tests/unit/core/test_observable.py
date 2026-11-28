@@ -3,7 +3,7 @@
 import pytest
 
 from myrmidon.core.observable import Observable, StateRef
-from myrmidon.core.simulation import SimulationSpec, Stage, legacy_observable
+from myrmidon.core.simulation import SimulationSpec, Stage, observable_of
 
 
 def _md(name: str) -> Stage:
@@ -45,7 +45,7 @@ def test_minimised_is_refused_when_no_minimisation_precedes_the_stage():
 def test_a_deliverables_observable_carries_its_parsed_reference_state(mandate):
     d = {"name": "lig", "property": "rmsd", "target": "ligand", "over": "production",
          "reference_frame": "minimised", "statistics": ["mean"]}
-    assert legacy_observable(d, mandate) == Observable(
+    assert observable_of(d, mandate) == Observable(
         property="rmsd", target="ligand", over="production", statistics=["mean"],
         reference_state=StateRef(kind="stage_end", stage="em"))
 

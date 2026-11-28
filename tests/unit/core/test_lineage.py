@@ -293,6 +293,7 @@ def test_a_compiled_seeds_files_are_held_at_the_gate(supplied_study, change):
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.lineage import lineage, stage_files, submission_findings
     from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
 
     ws = supplied_study.workspace
     mandate = read_mandate(ws)
@@ -303,7 +304,7 @@ def test_a_compiled_seeds_files_are_held_at_the_gate(supplied_study, change):
     if change:  # a companion edited after its preparation
         ws.resolve(prepared["companion:extra/data"]).chmod(0o644)
         ws.resolve(prepared["companion:extra/data"]).write_bytes(b"different")
-    found = submission_findings(ws, mandate, "stage_run",
+    found = submission_findings(ws, read_protocol(ws), mandate, "stage_run",
                                 {"stage": "supplied", "inputs": prepared}, {}, "simulated")
     assert ("SEED_INPUT_IDENTITY" in {f.id for f in found}) is change
     assert not [f for f in found if f.severity == "block"] if not change else found

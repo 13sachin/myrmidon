@@ -11,10 +11,11 @@ from tests.conftest import (
     compiles,
     fixture_sets,
     prepqm_answers,
+    write_study,
 )
 
-from myrmidon.core.mandate import Decision, read_mandate, record_approval
-from myrmidon.core.simulation import SimulationSpec
+from myrmidon.core.mandate import LockRule, read_mandate, record_approval
+from myrmidon.core.simulation import SimulationSpec, read_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.knowledge.methods import (
     PS_PER,
@@ -40,7 +41,7 @@ def test_a_step_that_is_not_one_positive_number_is_said_before_anything_is_rende
 
     spec = SimulationSpec.model_validate({"hamiltonian": {"mm": "amber"},
                                           "stages": [NVT_100PS]})
-    rules = [Decision.model_validate(d) for d in decisions]
+    rules = [LockRule.model_validate(d) for d in decisions]
     assert len(step_problems(spec, rules, TemplateStore.builtin())) == 1
 
 
@@ -61,7 +62,7 @@ def test_a_settled_timestep_of_a_coupled_stage_is_read_in_its_engines_unit():
 
     stage = {**_qmmm_stage(), "steps": None, "duration_ps": 2.0}
     spec = SimulationSpec.model_validate({**QMMM, "stages": [stage]})
-    rules = [Decision(said="their step", target=stage["name"], keys={"&CPMD/TIMESTEP": 4})]
+    rules = [LockRule(said="their step", target=stage["name"], keys={"&CPMD/TIMESTEP": 4})]
     templates = TemplateStore.builtin()
     (template,) = templates_for(spec.stages[0].model_dump(mode="json"), templates, "cpmd")
     step, origin = effective_step_ps(rules, spec.stages[0], template,
@@ -206,7 +207,7 @@ PROTOCOL = "mimic_qmmm_solvated_solute"
 @pytest.fixture
 def from_protocol(ws_ctx, solvated):
     """A mandate written from the protocol alone, over acetone in water."""
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "acetone under QM/MM", "ceiling_core_h": 5000.0, "protocol": PROTOCOL,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}]})
@@ -233,31 +234,34 @@ WRITTEN_FROM = [(PROTOCOL, "solvated"), ("qmmm_ligand_in_protein", "complex_in_w
 def test_a_mandate_written_from_a_protocol_holds_its_stages_deliverables_and_hamiltonian(
         ws_ctx, request, name, system):
     files = request.getfixturevalue(system)
-    written = REGISTRY.call("mandate_write", ws_ctx, {
+    written = write_study(ws_ctx, {
         "question": "the protocol as written", "ceiling_core_h": 5000.0, "protocol": name,
         "system_files": [{"path": files["structure"], "kind": "structure"},
                          {"path": files["topology"], "kind": "topology"}]})
     protocol = ProtocolStore.builtin().get(name)
-    held = read_mandate(ws_ctx.workspace)
-    assert (written.ok, held.method.protocol, [s.name for s in held.method.stages],
-            [d["name"] for d in held.deliverables], held.system.hamiltonian.qm.method) == (
+    held = read_protocol(ws_ctx.workspace)
+    assert (written.ok, held.protocol, [s.name for s in held.stages],
+            list(held.observables), held.hamiltonian.qm.method) == (
         True, protocol.ref, [s.name for s in protocol.stages],
         [d["name"] for d in protocol.deliverables], protocol.hamiltonian.qm.method), \
         written.summary
 
 
 def test_an_unknown_protocol_is_refused(ws_ctx):
-    unknown = REGISTRY.call("mandate_write", ws_ctx, {"question": "q", "protocol": "no_such"})
+    unknown = write_study(ws_ctx, {"question": "q", "protocol": "no_such"})
     assert unknown.error.code == "PROTOCOL_UNKNOWN"
 
 
-def test_a_protocols_region_charge_is_the_topologys_proposed_with_its_source(from_protocol):
-    """A protocol states no charge: the region's is the topology's, proposed for the
-    researcher to lock."""
-    held = from_protocol
-    assert (held.method.stage("production").qm_region.charge,
-            "production.qm_region.charge" in {k for p in held.decisions.proposed
-                                               for k in p.locks}) == (0, True)
+def test_a_protocols_region_charge_is_the_topologys_recorded_as_the_default_it_is(
+        ws_ctx, from_protocol):
+    """A protocol states no charge: the region's is the topology's, on the ledger as a
+    default for the researcher to lock otherwise."""
+    from myrmidon.core.evidence import study_decisions
+
+    recorded = {d.subject: (d.choice, d.by) for _, d in study_decisions(
+        ws_ctx.workspace.ledger.events())}
+    assert (read_protocol(ws_ctx.workspace).stage("production").qm_region.charge,
+            recorded["production.qm_region.charge"]) == (0, ("0", "default"))
 
 
 @pytest.fixture
@@ -278,21 +282,22 @@ def recharged(ws_ctx, solvated, from_protocol):
     return ws_ctx
 
 
-def test_a_revision_reads_a_recharged_ligands_charge_again(recharged):
-    """A proposal is no statement: revised, the mandate reads the charge anew."""
-    revised = REGISTRY.call("mandate_write", recharged, {
-        "question": "acetone under QM/MM", "revise": True, "reason": "the ligand reprotonated"})
-    assert (revised.ok, read_mandate(recharged.workspace).method.stage("production")
+def test_a_protocol_written_again_reads_a_recharged_ligands_charge_again(recharged):
+    """A default is no statement: written again over the recharged system, the protocol
+    reads the charge anew."""
+    written = REGISTRY.call("protocol_write", recharged, {})
+    assert (written.ok, read_protocol(recharged.workspace).stage("production")
             .qm_region.charge) == (True, -1)
 
 
 def test_a_charge_the_researcher_locks_stands_against_the_topologys(recharged):
     oxidised = {"said": "the radical cation", "locks": {"production.qm_region.charge": 0}}
-    locked = REGISTRY.call("mandate_write", recharged, {
+    locked = write_study(recharged, {
         "question": "acetone under QM/MM", "revise": True, "reason": "the oxidised state",
         "decisions_yours": [oxidised]})
-    assert (locked.ok, read_mandate(recharged.workspace).method.stage("production")
-            .qm_region.charge) == (True, 0)
+    written = REGISTRY.call("protocol_write", recharged, {})
+    assert (locked.ok, written.ok, read_protocol(recharged.workspace).stage("production")
+            .qm_region.charge) == (True, True, 0)
 
 # --- what the schema refuses -------------------------------------------------------
 
