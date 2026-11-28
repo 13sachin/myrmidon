@@ -404,8 +404,8 @@ def install_skills(directory: Path, into: str = ".claude/skills") -> list[tuple[
     if not source.is_dir():
         return out
     for skill in sorted(source.iterdir()):
-        if not skill.is_dir():
-            continue
+        if not (skill / "SKILL.md").is_file():
+            continue  # the shared topics are served by skill_lookup, not a client's directory
         for item in sorted(skill.rglob("*")):
             if not item.is_file():
                 continue

@@ -288,6 +288,19 @@ def skills_dir() -> Path:
     """The skills this install ships (packaged with the module, like the input sets)."""
     return Path(__file__).resolve().parent / "skills"
 
+
+def study_skills() -> list[Path]:
+    """Each shipped study skill's SKILL.md, in name order; a directory named with a leading
+    underscore (the shared topics) is not a skill."""
+    return [d / "SKILL.md" for d in sorted(skills_dir().iterdir())
+            if d.is_dir() and not d.name.startswith("_") and (d / "SKILL.md").is_file()]
+
+
+def topics() -> dict[str, Path]:
+    """Each shared craft topic by name: ``skills/_topics/<name>.md``."""
+    root = skills_dir() / "_topics"
+    return {p.stem: p for p in sorted(root.glob("*.md"))} if root.is_dir() else {}
+
 def read_skill_properties(skill_md: Path) -> dict[str, str]:
     """A SKILL.md's frontmatter, as the listing and the contract test both need it.
 
@@ -355,13 +368,8 @@ def skill_hit(name: str, props: dict[str, str]) -> SkillHit:
 def skill_catalogue() -> list[tuple[str, str]]:
     """(name, description) of every shipped skill, in name order: what a model chooses from."""
 
-    out = []
-    for directory in sorted(d for d in skills_dir().iterdir() if d.is_dir()):
-        path = directory / "SKILL.md"
-        if path.exists():
-            out.append((directory.name, " ".join(
-                read_skill_properties(path).get("description", "").split())))
-    return out
+    return [(path.parent.name, " ".join(read_skill_properties(path).get("description", "").split()))
+            for path in study_skills()]
 
 
 def skill_opening() -> dict | None:

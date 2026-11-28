@@ -37,6 +37,8 @@ from myrmidon.knowledge.docs import (
     read_skill_properties,
     release_series,
     skill_hit,
+    study_skills,
+    topics,
 )
 
 
@@ -95,6 +97,8 @@ class SkillLookupParams(BaseModel):
         description="the skill to read in full. Empty lists what there is, with what each "
         "one is for.",
     )
+    topic: str = Field(default="", description="a shared craft topic a skill names, read in "
+                       "full in place of the skill")
 
 
 @tool(
@@ -102,7 +106,7 @@ class SkillLookupParams(BaseModel):
     navigation=True,
     description="How the agent turns a class of request into a study and drives it: what to "
     "decide, the protocol to start from, the observation that justifies each step, when to "
-    "stop. Ids only. Empty lists them, a name returns one.",
+    "stop. Empty lists the skills, a name returns one, `topic` a craft topic they share.",
     tags={"knowledge"},
     needs_workspace=False,
 )
@@ -117,15 +121,19 @@ def skill_lookup(ctx: ToolContext, params: SkillLookupParams) -> Observation:
     A skill names ids and holds no science: the values are the input set's and
     the sequence the protocol's, which is why the description above promises neither.
     """
-    from myrmidon.knowledge.docs import skills_dir
-
-    root = skills_dir()
-    found = []
-    for directory in sorted(d for d in root.iterdir() if d.is_dir()):
-        path = directory / "SKILL.md"
-        if not path.exists():
-            continue
-        found.append((directory.name, read_skill_properties(path), path))
+    root = ctx.workspace.root if ctx.workspace else None
+    shared = topics()
+    if params.topic:
+        path = shared.get(params.topic)
+        if path is None:
+            return failed("SKILL_TOPIC_UNKNOWN",
+                          f"no topic {params.topic!r}; there is: {', '.join(shared) or 'none'}",
+                          "set topic to one of these")
+        ref = ArtifactRef.from_path(path, "skill", root)
+        # hashed into the event's inputs: the ledger says which topic text the study read
+        return Observation(ok=True, summary=f"topic {params.topic}", content=path.read_text(),
+                           topic=params.topic, sha256=ref.sha256, inputs=[ref])
+    found = [(path.parent.name, read_skill_properties(path), path) for path in study_skills()]
 
     if params.skill:
         hit = next((f for f in found if f[0] == params.skill), None)
@@ -134,15 +142,14 @@ def skill_lookup(ctx: ToolContext, params: SkillLookupParams) -> Observation:
             return failed("SKILL_UNKNOWN", f"no skill {params.skill!r}; there is: {known}",
                           "set skill to one of these, or leave it empty to list them")
         name, props, path = hit
-        ref = ArtifactRef.from_path(
-            path, "skill", ctx.workspace.root if ctx.workspace else None
-        )
+        ref = ArtifactRef.from_path(path, "skill", root)
         return Observation(
             ok=True,
             summary=f"{name}: {props['description'][:160]}",
             skills=[skill_hit(name, props)],
             content=path.read_text(),
             skill_id=name,
+            topics=list(shared),
             sha256=ref.sha256,
             # the SKILL.md is a file this call consumed: hashed into the event's inputs,
             # so the ledger says which skill *text* drove the study

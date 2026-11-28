@@ -1,0 +1,84 @@
+---
+name: troubleshooting
+description: >-
+  Audit a run-parameter file without running it (a GROMACS .mdp or a CPMD input: findings,
+  what the engine assumes for each key left unset, where each value came from, documented
+  alternatives), or say why a run died, stopped early, hung, drifted or produced impossible
+  numbers and what changes before it is resubmitted or continued. Use for "is this input
+  right?", "what does this option do?", "which thermostat?", "why did my job fail?". Not for
+  building and running a system (classical-md) or a QM/MM preflight (qmmm-simulation).
+license: Apache-2.0
+compatibility: myrmidon MCP server
+metadata:
+  myrmidon-question: "Is this input right — and my run stopped: what went wrong, and what do I change?"
+  myrmidon-tools: "study_open study_create file_check file_read knowledge_search catalog_lookup job_status stage_inspect stage_run journal_write mandate_write mandate_show"
+---
+
+## Scope
+
+- An input file in, an explained audit out: nothing runs, nothing is spent, a fix is a
+  separate request.
+- A run that ended badly in, a named cause and the change it calls for out. The tools return
+  the evidence and its findings; the reading is yours.
+
+## Decisions
+
+| Whose | What |
+|---|---|
+| researcher | which alternative to use; any change to a file; whether a template's or input set's applicability fits their system |
+| researcher | whether to resubmit, and the budget; a change to the chemistry or method the cause points at; whether a run cut short counts |
+| yours | the template or set compared against; the passages cited; the cause with the line that shows it; a resource change sized from the log and the scheduler; a method change with its citation; the diagnosis, or a cause ruled out, in `journal_write` |
+
+## Workflow
+
+Audit:
+
+1. `study_open` (or `study_create`; the file is readable from a new study), then `file_check`:
+   findings, `provenance` (a stage's template, an input set, a hand edit, unknown) and `keys`.
+2. Each key left unset: `knowledge_search` for the option; quote what the engine assumes,
+   cited for the installed version.
+3. A choice: `knowledge_search` for the decision and each alternative it names.
+4. A template or input set that fits: `catalog_lookup kind=inputset` with its id; a key that
+   differs is reported, not changed.
+
+Failed run:
+
+| Step | Call | Read |
+|---|---|---|
+| find it | `study_open` with no path; an untracked run is read from its directory inside a study | `file_read` lists what it left |
+| a tracked job | `job_status` with its id | `state`, `exit_code`, `diagnosis`, `log_tail` |
+| CPMD or MiMiC | `stage_inspect` on its `cpmd.out` | `log_tail`, `cpmd_error`, `finished_normally`, `md_steps_completed` against `md_steps_requested`; a wavefunction optimisation's `wavefunction_converged`, `scf_iterations` against `scf_max_iterations` |
+| NVE without ion temperature control | `stage_inspect` | `eclassic_drift_ha_per_ps` against `eclassic_fluctuation_ha`; how much is too much is the researcher's |
+| name the cause | `file_check` the input it lives in; `knowledge_search` its keyword | the line that shows it |
+| cut by the time limit | `stage_run` on its stage, `continue_run: true`, when asked | from what that run left |
+
+```text
+cause in the method   ──► an input changes
+cause in the machine  ──► the resources change
+cause in the harness  ──► report it; never repair the system's files
+```
+
+Stop when:
+
+- the audit is written; a choice is laid out with its alternatives and asked, none applied;
+- an option the installed documentation does not describe, or a file `file_check` cannot
+  classify: say so;
+- the lines do not settle the cause: quote them and name what would (a longer tail with
+  `file_read`, the scheduler's accounting, an identical rerun); do not guess;
+- no log at all: the run never computed; `job_status` shows the scheduler's side.
+
+## Topics on demand
+
+| When | Read |
+|---|---|
+| a CPMD input's pseudopotentials, LMAX or cutoff | `skill_lookup(topic="pseudopotentials-and-cutoff")` |
+| a structure pdb2gmx or the build refused | `skill_lookup(topic="structure-curation")` |
+
+## Reporting
+
+- Audit: a table of each finding with its key, the value or "unset", what the engine
+  assumes and the citation; for a choice the alternatives and the question; which values
+  came from an input set and which from a hand edit.
+- Diagnosis: the cause with its line, the input and key it lives in, the change with its
+  citation, and under a mandate what `mandate_show` says remains of the ceiling; then what
+  the researcher decides, what was not checked, and plainly when the cause is unknown.

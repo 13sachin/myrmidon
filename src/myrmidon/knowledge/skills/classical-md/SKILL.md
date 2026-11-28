@@ -1,0 +1,93 @@
+---
+name: classical-md
+description: >-
+  Take a structure or prepared coordinates to a solvated, neutralised, minimised and
+  equilibrated system with GROMACS, run or extend classical production MD, and report what
+  the engine measured. Use to set up, prepare, solvate, minimise, equilibrate, run or extend
+  MD of a protein, a protein–ligand complex, a nucleic acid, a bilayer or a small molecule.
+  Not for a QM region (qmmm-simulation), forces or a fit (force-matching), analysis of runs
+  already held (trajectory-analysis), an input audit or a failed run (troubleshooting).
+license: Apache-2.0
+compatibility: myrmidon MCP server
+metadata:
+  myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
+  myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup fetch_pdb structure_select ligand_parametrize system_build mandate_write mandate_show stage_prepare stage_run job_status stage_inspect observable_measure journal_write study_report"
+  myrmidon-protocols: "protein_ligand_complex_in_water qmmm_solvated_solute"
+  myrmidon-stages: "gromacs.minimize gromacs.dynamics"
+---
+
+## Scope
+
+- In: a deposit (`fetch_pdb`, a .pdb) or a system built outside. Out: an equilibrated system,
+  a production run and its measured properties.
+- Start from `catalog_lookup kind=protocol` by `system_class`: `protein_ligand_complex_in_water`
+  for a deposited complex, `qmmm_solvated_solute` for the classical half of a solute headed
+  for QM/MM.
+
+## Decisions
+
+| Whose | What | Where it goes |
+|---|---|---|
+| researcher | a stage's length; temperature; pressure | `production.duration_ps`, `*.temperature_k`, `npt.pressure_bar` |
+| researcher | what equilibration holds, by component or group and atoms (heavy unless they say all or backbone) | `nvt.restraints`, `npt.restraints` |
+| researcher | force field and water when no topology answers; a stated box; salt beyond neutrality | words with no lock |
+| researcher | chains, ligand copies, each ligand's state, charge and charge method; a residue's protonation; every mutation | the topics below |
+| researcher | the criterion for "equilibrated" when a verdict is asked | `decisions_yours` |
+| researcher | how each number is measured when the question leaves it open: atoms (alike on every side), the superposition and its reference frame | ask, or propose it in the deliverable |
+| proposed | what a protocol or the literature supports and the conversation left open | `decisions_proposed` with the source |
+| yours | stages the locks leave open, box, solvent and ions, file names, sampling intervals, ranks | recorded |
+
+## Workflow
+
+Each build call takes the files the one before returned; read its findings before the next.
+
+| System | Calls |
+|---|---|
+| apo protein or nucleic acid | `structure_select` ──► `system_build` |
+| complex; holo enzyme with cofactor and metal (metal in `keep`) | `structure_select` ──► `ligand_parametrize` per organic species ──► `system_build` |
+| small molecule in water or vacuum | `ligand_parametrize` ──► `system_build` with no structure, the molecule as the one ligand (`solvate: false`, no water, in vacuum) |
+| built outside (a bilayer) | `system_build` with its structure and topology, `solvate: false` |
+
+- `system_build` runs pdb2gmx, places the components, boxes, solvates, neutralises and writes
+  the index. It returns structure, topology, index, net charge, the manifest (component ids,
+  kinds, atoms, charges, groups, restraint coverage) and what pdb2gmx decided by itself.
+- A topology the user brings is used as it is; an index among the system files keeps its groups.
+- A solute that will carry a QM region: a cell whose clearance exceeds the run's cutoffs.
+- `system_build` failed at a step: it returns each completed step's files and the failing log.
+  Read the log, then call again with what it says changed, from the last good structure and
+  topology (`solvate: false` once it holds its water).
+
+```text
+mandate_write  system files with kinds · parts with no manifest id as `selections`
+               · stages in order: minimisation, restrained equilibration, production
+                 (ensemble, temperature, pressure, length, restraints)
+               · deliverables as observables (`rmsd` of the ligand on the protein backbone,
+                 `min_distance` ligand to protein, `over` production, `statistics`) · ceiling
+  ──► approved ──► stage_run stage=<first> through=<last>
+  ──► per stage: stage_inspect (step, thermostat, barostat, warnings, files, energy terms)
+                 observable_measure deliverable=<name>
+                 observable_measure stage=<equilibration> property=temperature|density|pressure,
+                   unasked; equilibration is read from each series' `progress`, block by block
+  ──► extend a finished run: stage_run continue_run=true, never a fresh run
+```
+
+Stop when:
+
+- a refusal no file of the study answers: the system is not what the sequence assumed; say
+  what the engine said;
+- another segment would pass the ceiling, or "equilibrated" has no criterion: the
+  researcher's.
+
+## Topics on demand
+
+| When | Read |
+|---|---|
+| a deposit: chains, gaps, altlocs, metals, waters, protonation, mutations | `skill_lookup(topic="structure-curation")` |
+| a ligand or cofactor | `skill_lookup(topic="ligand-parametrization")` |
+| frames to start other runs from | `skill_lookup(topic="snapshot-sampling")` |
+
+## Reporting
+
+- `results`: what the deliverables' numbers mean physically; a verdict only against the
+  researcher's criterion.
+- What `structure_select` and pdb2gmx built or changed; each decision and whose; what stays open.
