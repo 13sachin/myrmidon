@@ -1,5 +1,11 @@
 """Reading back what went through the harness: summary, report, the
-force-matching report, the live feed, the status line, the tool list, and one tool call."""
+force-matching report, the live feed, the status line, the tool list, and one tool call.
+
+The live feed (``myrmidon watch``) is the ledger, every tool call and gate refusal the
+registry records, plus the state of the jobs and, while one is running, the engine's own
+step counter: nothing in it comes from a model's output stream. Three questions a waiting
+person has earn a line, and nothing else: is it alive and what is it doing, what did it
+decide and why, and is anything waiting on me."""
 
 from __future__ import annotations
 
@@ -60,13 +66,11 @@ def watch(
     it again picks the feed back up — everything it shows is read from the ledger, so
     it works from any terminal, on any machine, at any time after the fact.
     """
-    from myrmidon.orchestration.watch import follow, header
-
     ws = resolve_workspace(workspace)
     if ws is None:
         typer.echo("no active study (open one through the tools, or pass a path)")
         raise typer.Exit(1)
-    for line in header(ws):
+    for line in _watch_header(ws):
         typer.echo(line)
     try:
         for line in follow(ws, poll_s=poll_s, once=once):
@@ -227,3 +231,87 @@ def call(
     else:
         typer.echo(render_observation(obs))
     raise typer.Exit(0 if obs.ok else 1)
+
+
+def _clock(when=None) -> str:
+    from datetime import datetime
+
+    return (when or datetime.now()).strftime("%H:%M:%S")
+
+
+def _jobs(store) -> list:
+    return store.list() if store is not None else []
+
+
+def _watch_header(ws) -> list[str]:
+    """What the run is, before the feed starts. Printed once."""
+    from myrmidon.execution.jobs import existing_jobstore
+
+    lines = [f"myrmidon · {ws.meta.get('name', ws.root.name)} · {ws.root}"]
+    jobs = _jobs(existing_jobstore(ws))
+    booked = round(sum(r.meta.get("core_h_estimate") or 0.0 for r in jobs), 3)
+    if jobs:
+        lines.append(f"{len(jobs)} job(s) · {booked} core-h booked")
+    lines.append("following the ledger — ctrl-c leaves the run alone")
+    lines.append("─" * 74)
+    return lines
+
+
+def _event_line(ev) -> str:
+    from myrmidon.core.mandate import APPROVE_EVENT
+
+    when = _clock(ev.timestamp.astimezone() if ev.timestamp else None)
+    if ev.kind == "gate_refused":
+        return f"{when}  refused   {ev.tool:<18} — a finding needs a decision"
+    if ev.tool == APPROVE_EVENT:
+        return f"{when}  approval  the mandate {ev.mandate[:12]}"
+    if ev.kind == "observe":
+        return ""  # a look is not a step; the job lines already say what is happening
+    # a ledger event carries what a call consumed and produced, not the observation's
+    # sentence — so the line says what changed on disk, which is the durable part
+    made = ", ".join(f"{a.role}" for a in ev.outputs[:3])
+    where = ev.outputs[0].path if ev.outputs else ""
+    mark = "call" if ev.ok else "failed"
+    tail = f"{'→ ' + where if where else ''}"
+    if made and len(ev.outputs) > 1:
+        tail += f" (+{len(ev.outputs) - 1} more: {made})"
+    return f"{when}  {mark:<9} {ev.tool:<18} {tail}".rstrip()
+
+
+def follow(ws, poll_s: float = 2.0, once: bool = False):
+    """The feed, forever, or once (what a script or a test wants): only what is new at each
+    look. The ledger is append-only, so following it is remembering how many events have
+    been seen; that count is all the state there is, which is why the view can be started,
+    killed and started again from any terminal."""
+    import time
+
+    from myrmidon.execution.backend import JobState
+    from myrmidon.execution.collect import run_progress
+    from myrmidon.execution.jobs import existing_jobstore
+
+    live = (JobState.QUEUED, JobState.RUNNING)  # a finished job is reported once
+    store, seen, states, progressed, first = None, 0, {}, {}, True
+    while True:
+        # opened once it exists: JobStore.__init__ runs its schema script, which takes a
+        # write lock, and a view polling every two seconds must not fight the tools for it
+        store = store or existing_jobstore(ws)
+        events = list(ws.ledger.events())
+        yield from (line for ev in events[seen:] if (line := _event_line(ev)))
+        seen = len(events)
+        for record in _jobs(store):
+            if states.get(record.job_id) != record.state.value:
+                states[record.job_id] = record.state.value
+                if not first or record.state in live:
+                    yield (f"{_clock()}  job       {record.job_id:<18} {record.state.value}"
+                           + (f"  {record.label}" if record.label else ""))
+            if record.state in live:
+                # the engine's own counter: without it a twenty-minute segment is a frozen
+                # screen, indistinguishable from a hang
+                _, progress = run_progress(record)
+                if progress and progressed.get(record.job_id) != progress:
+                    progressed[record.job_id] = progress
+                    yield f"{_clock()}  progress  {record.job_id:<18} {progress}"
+        first = False
+        if once:
+            return
+        time.sleep(poll_s)

@@ -214,7 +214,7 @@ def measurement_positions(events: list[ProvenanceEvent], deliverables, digests: 
     mandate asks a different question. Known stale evidence is distinct from absent
     evidence. A missing legacy definition or ambiguous run remains explicitly unresolved.
     """
-    from myrmidon.orchestration.measurement_evidence import deliverable_measurement, measured_of
+    from myrmidon.orchestration.ledger_view import deliverable_measurement, measured_of
 
     current_identity = mandate.digest if mandate is not None else None
     if mandate is not None and ws is not None:
@@ -583,7 +583,7 @@ def _event_identity(event: ProvenanceEvent | None) -> str:
 
 def position_details(view: StudyPosition) -> dict:
     """Retrievable evidence behind the concise line, with independent runs kept apart."""
-    from myrmidon.orchestration.measurement_evidence import measured_of
+    from myrmidon.orchestration.ledger_view import measured_of
 
     def files(value):
         data = asdict(value)

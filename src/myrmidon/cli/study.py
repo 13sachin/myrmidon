@@ -84,7 +84,7 @@ def plan_show(
     if mandate is None:
         typer.echo("this study has no mandate — the agent writes one with mandate_write")
     else:
-        from myrmidon.orchestration.tools_mandate import compiled
+        from myrmidon.orchestration.mandate_compile import compiled
 
         comp = compiled(ctx, mandate)
         spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,

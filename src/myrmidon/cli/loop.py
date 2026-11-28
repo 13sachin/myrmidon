@@ -71,7 +71,7 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
     mandate = mandates.read_mandate(ws)
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
-    from myrmidon.orchestration.tools_mandate import compiled
+    from myrmidon.orchestration.mandate_compile import compiled
 
     comp = compiled(ctx, mandate) if mandate is not None else None
     prices = {name: p.core_h for name, p in comp.prices.items()} if comp else None

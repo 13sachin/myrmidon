@@ -761,7 +761,7 @@ def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp
     import yaml
 
     from myrmidon.knowledge.methods import MethodStore
-    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _method_evidence
+    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _method_evidence
 
     folder = tmp_path / "methods"
     folder.mkdir()
@@ -780,7 +780,7 @@ def test_a_changed_hamiltonian_drops_the_previous_automatic_proposal(ws_ctx, tmp
 
 
 def test_an_unchanged_automatic_method_proposal_survives_revision_once(ws_ctx):
-    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _method_evidence
+    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _method_evidence
 
     mandate = mandates.Mandate(question="q", system=mandates.System(hamiltonian="amber"))
     _method_evidence(ws_ctx, mandate, MandateWriteParams(), {})
@@ -825,7 +825,7 @@ def test_a_compiled_seed_is_written_without_a_manifest_and_kept_on_revision(ws_c
     ("first", {"path": "first", "sha256": "0" * 64}, "supplied pin"),
 ])
 def test_seed_source_resolution_refusals(ws_ctx, source, pin, refusal):
-    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _seed_sources
+    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _seed_sources
 
     (ws_ctx.workspace.root / "first").write_bytes(b"first bytes")
     params = MandateWriteParams(question="q", ceiling_core_h=2, stages=[{
@@ -838,7 +838,7 @@ def test_seed_source_resolution_refusals(ws_ctx, source, pin, refusal):
 def test_seed_source_resolution_preserves_access_refusal(ws_ctx, tmp_path):
     from myrmidon.core.access import SessionPolicy
     from myrmidon.core.tool import Refused
-    from myrmidon.orchestration.tools_mandate import MandateWriteParams, _seed_sources
+    from myrmidon.orchestration.mandate_compile import MandateWriteParams, _seed_sources
 
     source = tmp_path / "outside"
     source.write_bytes(b"not authorized")
