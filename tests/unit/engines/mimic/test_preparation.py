@@ -37,7 +37,7 @@ def test_scan_input_selection_retains_failed_trajectory_reads(ws_ctx, monkeypatc
     mandate = SimpleNamespace(
         system=SimpleNamespace(files=[SimpleNamespace(path="system.gro", kind="structure")]),
         method=SimpleNamespace(starts_from=lambda stage: SimpleNamespace(name="prior")))
-    stage = SimpleNamespace(name="scan", kind="single_point",
+    stage = SimpleNamespace(name="scan", kind="single_point_calculation",
                             scan=SimpleNamespace(parameter="frames"))
     chosen, findings = stage_inputs(ws_ctx, mandate, stage, {}, False)
     assert chosen["trajectory"] == "valid.trr"

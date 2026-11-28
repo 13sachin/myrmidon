@@ -1,8 +1,9 @@
-id: gromacs.dynamics
+id: gromacs.molecular_dynamics
+aliases: [gromacs.dynamics]
 extends: gromacs.interactions
 engine: gromacs
 renders: mdp
-kinds: [dynamics]
+kinds: [molecular_dynamics]
 regimes: [mm]
 title: Classical dynamics in the stage's ensemble
 applicability: Any classical dynamics stage — restrained NVT or NPT equilibration, free

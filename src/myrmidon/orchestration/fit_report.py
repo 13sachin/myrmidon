@@ -389,7 +389,7 @@ def _current(root: Path, a: ArtifactRef | None) -> Path | None:
 def _scan_of(stage: str | None, mandate) -> list | None:
     """The frames a minimising stage of the mandate works over; None for any other stage."""
     found = mandate.method.stage(stage) if mandate is not None and stage else None
-    if found is None or found.kind != "minimize" or found.scan is None:
+    if found is None or found.kind != "energy_minimization" or found.scan is None:
         return None
     return found.scan.values if found.scan.parameter == "frames" else None
 
@@ -480,7 +480,7 @@ def build_fit_report(ws: Workspace, compute=None, backend=None) -> dict:
                  and _booked_stage(ev) else None)
         return found is not None and found.kind == kind and found.regime != "mm"
 
-    single_points = [e for e in calls if e.ok and of_kind(e, "single_point")]
+    single_points = [e for e in calls if e.ok and of_kind(e, "single_point_calculation")]
     frames = [e for e in calls if e.ok and any(a.role == "snapshot" for a in e.outputs)]
     refusals = view.refusals
     rounds = []

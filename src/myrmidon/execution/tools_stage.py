@@ -67,7 +67,7 @@ def _starting_structure(ctx: ToolContext, mandate, stage) -> tuple[str | None, s
     if begins is not None and begins.name == stage.name:
         at = names.index(stage.name)
         begins = mandate.method.stages[at - 1] if at else None
-    if begins is not None and begins.kind == "parameter_fit":
+    if begins is not None and begins.kind == "force_matching":
         reads = mandate.method.starts_from(begins) or begins  # as the fit's run reads it
         return system_file(ctx, mandate, "structure", reads.name), ""
     while stage.regime != "mm" and begins is not None and begins.regime != "mm":

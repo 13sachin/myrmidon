@@ -1,8 +1,9 @@
-id: gromacs.minimize
+id: gromacs.energy_minimization
+aliases: [gromacs.minimize]
 extends: gromacs.interactions
 engine: gromacs
 renders: mdp
-kinds: [minimize]
+kinds: [energy_minimization]
 regimes: [mm]
 title: Steepest-descent energy minimisation
 applicability: Relaxing the close contacts of a built system before dynamics, or a single frame.

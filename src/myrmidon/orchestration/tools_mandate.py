@@ -66,8 +66,9 @@ class MandateWriteParams(BaseModel):
                           "<id>@v<N>")
     stages: list[mandates.Stage] = Field(
         default_factory=list, description="what physically happens, stage by stage, in "
-        "order: {name, kind: minimize|dynamics|single_point|parameter_fit, regime: "
-        "mm|qmmm|qm, starts_from: <stage it continues, default the one before>, ensemble: "
+        "order: {name, kind: energy_minimization|molecular_dynamics|"
+        "single_point_calculation|force_matching, regime: mm|qmmm|qm, starts_from: <stage "
+        "it continues, default the one before>, ensemble: "
         "NVE|NVT|NPT, temperature_k, pressure_bar, duration_ps or "
         "steps, restraints: [what is held: a component, group or selection, or {target, "
         "atoms: all|heavy|backbone, k_kj_mol_nm2}; heavy atoms unless stated], sampling_ps "
@@ -75,8 +76,8 @@ class MandateWriteParams(BaseModel):
         "qm_region {components: [names or {of: protein, residues: [A:42A], atoms: sidechain}], "
         "charge, "
         "multiplicity, padding_nm}, scan {parameter, values}, converge, fit_mode: "
-        "both|charges|bonded (what a parameter_fit moves), parameters_from: <an earlier "
-        "parameter_fit stage, or a system topology's path: the parameter set it runs on, "
+        "both|charges|bonded (what a force_matching stage moves), parameters_from: <an "
+        "earlier force_matching stage, or a system topology's path: the parameter set it runs on, "
         "default the system's>}. Each stage's "
         "engine file is compiled from these; stage_prepare stage=<name> writes them")
     decisions_yours: list[mandates.Decision] = Field(
@@ -221,7 +222,8 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
 
     out = []
     for d in decisions:
-        if d.target.split("@")[0] not in known:
+        target = mandates.canonical_template(d.target.split("@")[0])
+        if target not in known:
             out.append(f"the decision \"{d.said}\" targets {d.target!r}, which no submission "
                        "reads: name a stage of the method, a template a stage is told with "
                        "(not one only extended) or an input set id, a tool that books a job, "
@@ -229,7 +231,6 @@ def _unread_targets(ctx: ToolContext, decisions: list[mandates.Decision],
                        "or *. A choice the system files, the ceiling or the approval already "
                        "hold keeps its words with no keys")
             continue
-        target = d.target.split("@")[0]
         unread = sorted(k for k in d.keys if not read_on(target, k))
         if not unread:
             continue

@@ -165,7 +165,7 @@ def test_a_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp
     from myrmidon.engines.registry import Layout
     from myrmidon.execution.backend import Resources
 
-    job = build_job(ws_ctx, NS(kind="dynamics", name="md"),
+    job = build_job(ws_ctx, NS(kind="molecular_dynamics", name="md"),
                     {"tpr": _outside(tmp_path, "md.tpr")}, Layout(ntasks=1),
                     NS(resources=Resources, extend_ps=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
@@ -179,7 +179,7 @@ def test_classical_job_sets_thread_environment_from_layout(ws_ctx, tmp_path, thr
     from myrmidon.engines.registry import Layout
     from myrmidon.execution.backend import Resources
 
-    job = build_job(ws_ctx, NS(kind="dynamics", name="md"),
+    job = build_job(ws_ctx, NS(kind="molecular_dynamics", name="md"),
                     {"tpr": _outside(tmp_path, "md.tpr")},
                     Layout(ntasks=2, cpus_per_task=threads),
                     NS(resources=Resources, extend_ps=None))
@@ -197,7 +197,7 @@ def test_unread_frame_count_reaches_classical_scan_findings(ws_ctx):
     reading = _frames_in(structure, trajectory)
     assert reading.value is None
     assert reading.unread[0].section == "trajectory frames"
-    stage = SimpleNamespace(name="scan", kind="minimize",
+    stage = SimpleNamespace(name="scan", kind="energy_minimization",
                             scan=SimpleNamespace(parameter="frames", values=[0]))
     findings = job_findings(ws_ctx, stage, {"structure": structure, "trajectory": trajectory}, 10)
     view = model_view(Observation(ok=True, summary="checked", findings=findings))
@@ -215,7 +215,7 @@ def test_unread_minimisation_size_is_not_a_zero_sized_run(ws_ctx, monkeypatch):
     assert reading.value is None
     assert reading.unread[0].first_row == "nsteps = bad"
     monkeypatch.setattr(run, "tpr_facts", lambda *args: Reading(fields))
-    stage = SimpleNamespace(name="min", kind="minimize", scan=None)
+    stage = SimpleNamespace(name="min", kind="energy_minimization", scan=None)
     found = run.job_findings(ws_ctx, stage, {"tpr": ws_ctx.workspace.root / "run.tpr"}, 10)
     assert found[0].details["section"] == "minimisation size"
     assert found[0].details["file"] == "run.tpr"
@@ -255,7 +255,7 @@ def test_unread_run_length_reaches_checks_and_price_explanation(ws_ctx, monkeypa
     assert reading.value is None
     assert reading.unread[0].section == "run length"
     assert f"{key} = {value}" in reading.unread[0].first_row
-    stage = SimpleNamespace(name="run", kind="dynamics", scan=None)
+    stage = SimpleNamespace(name="run", kind="molecular_dynamics", scan=None)
     findings = run.job_findings(ws_ctx, stage, {"tpr": tpr}, 10)
     assert any(f.details.get("section") == "run length" for f in findings)
     minutes, why = run.mdrun_walltime(ws_ctx, tpr, 1)
@@ -285,7 +285,7 @@ def test_unread_run_atoms_reach_price_and_job_findings(ws_ctx, monkeypatch):
     tpr = ws_ctx.workspace.root / "run.tpr"
     _, why = run.mdrun_walltime(ws_ctx, tpr, 1)
     assert "natoms = bad" in why
-    stage = SimpleNamespace(name="run", kind="dynamics", scan=None)
+    stage = SimpleNamespace(name="run", kind="molecular_dynamics", scan=None)
     findings = run.job_findings(ws_ctx, stage, {"tpr": tpr}, 10)
     assert any(f.details.get("section") == "run atoms" for f in findings)
 
@@ -333,7 +333,7 @@ def test_cache_failure_keeps_replacement_length_and_source_in_model_findings(ws_
     assert length.value == 0.001 and length.unread
     _, why = run.mdrun_walltime(ctx, tpr, 1)
     assert str(side) in why
-    stage = SimpleNamespace(name="run", kind="single_point", scan=None)
+    stage = SimpleNamespace(name="run", kind="single_point_calculation", scan=None)
     findings = run.job_findings(ctx, stage, {"tpr": tpr, "trajectory": tpr}, 10)
     view = model_view(Observation(ok=True, summary="checked", findings=findings))
     assert view["findings"][0]["details"]["file"] == str(side)

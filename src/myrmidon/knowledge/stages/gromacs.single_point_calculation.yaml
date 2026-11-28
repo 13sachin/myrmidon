@@ -1,8 +1,9 @@
-id: gromacs.single_point
+id: gromacs.single_point_calculation
+aliases: [gromacs.single_point]
 extends: gromacs.interactions
 engine: gromacs
 renders: mdp
-kinds: [single_point]
+kinds: [single_point_calculation]
 regimes: [mm]
 title: Classical energies and forces on given frames (mdrun -rerun)
 applicability: Recomputing energies and forces of a trajectory's frames under a topology —

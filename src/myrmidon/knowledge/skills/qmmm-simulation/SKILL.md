@@ -14,7 +14,7 @@ metadata:
   myrmidon-question: "Study this system with QM/MM — and is the input right before I spend the allocation?"
   myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search file_read system_build qm_region mandate_write mandate_show stage_prepare stage_run job_status stage_inspect snapshot_select observable_measure study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
-  myrmidon-stages: "cpmd.minimize cpmd.dynamics cpmd.single_point gromacs.mimic"
+  myrmidon-stages: "cpmd.energy_minimization cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.mimic"
 ---
 
 ## Scope

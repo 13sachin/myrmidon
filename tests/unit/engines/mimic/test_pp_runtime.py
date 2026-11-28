@@ -119,7 +119,8 @@ def _construction_refusal(ws_ctx, inp):
     token = CALL_CHECKS.set("judged")
     try:
         with pytest.raises(Refused) as error:
-            build_job(ws_ctx, SimpleNamespace(name="run", kind="single_point", scan=None),
+            build_job(ws_ctx, SimpleNamespace(name="run", kind="single_point_calculation",
+                                              scan=None),
                       {"cpmd_input": inp, "tpr": inp.parent / "run.tpr"}, Layout(1, 1, 1),
                       SimpleNamespace(continue_run=False, snapshot=None, resources=Resources))
     finally:

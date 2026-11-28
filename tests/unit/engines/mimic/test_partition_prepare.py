@@ -41,7 +41,8 @@ def recorded_partition(ws_ctx, request):
     if mutation == "target":
         target = ws.root / "next-frame.gro"
         target.write_text("a different requested frame")
-    mandate = Mandate(question="q", method={"stages": [{"name": "generated", "kind": "minimize",
+    mandate = Mandate(question="q", method={"stages": [{"name": "generated",
+                                                        "kind": "energy_minimization",
         "regime": "qmmm", "steps": 10, "qm_region": {
             "components": ["solute"], "charge": 0, "padding_nm": 0.4}}]})
     resolved = QMSelection(commands=["add id is 1"])
@@ -146,7 +147,8 @@ def test_boundary_reuse_checks_included_bonds_when_root_inputs_are_unchanged(ws_
     side.write_text(json.dumps({"boundary_source_sha256": sha256_file(view.record)}))
     event = ProvenanceEvent(tool="qm_region", outputs=[
         ArtifactRef.from_path(side, "provenance", root=ws.root)])
-    mandate = Mandate(question="q", method={"stages": [{"name": "qm", "kind": "single_point",
+    mandate = Mandate(question="q", method={"stages": [{"name": "qm",
+                                                        "kind": "single_point_calculation",
         "regime": "qmmm", "qm_region": {"components": ["solute"], "boundaries": [{
             "core": {"of": "solute", "name": "C1"},
             "cap": {"of": "solute", "name": "C2"}}]}}]})

@@ -14,7 +14,7 @@ metadata:
   myrmidon-question: "Make reference forces for these frames, fit this molecule's parameters, and tell me which candidate agrees best."
   myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search mandate_write mandate_show snapshot_select stage_prepare stage_run job_status stage_inspect dataset_collect observable_measure file_write file_check study_report"
   myrmidon-protocols: "fm_reference_singlepoint"
-  myrmidon-stages: "cpmd.single_point gromacs.mimic gromacs.single_point gromacs.minimize"
+  myrmidon-stages: "cpmd.single_point_calculation gromacs.mimic gromacs.single_point_calculation gromacs.energy_minimization"
 ---
 
 ## Scope
@@ -55,10 +55,11 @@ Fit and validation:
 
 ```text
 mandate_write  system: the starting topology first, a brought topology as a further file
-               fit:   `parameter_fit` stage, `qm_region` (QM charge), `fit_mode`
-               arms:  `single_point`, `regime: mm`, `starts_from: <fit>`, `parameters_from`
+               fit:   `force_matching` stage, `qm_region` (QM charge), `fit_mode`
+               arms:  `single_point_calculation`, `regime: mm`, `starts_from: <fit>`,
+                      `parameters_from`
                       <fit> | a brought topology's path | unset for the starting topology
-               geometry, when asked: `minimize`, `regime: mm`, `scan` of frames
+               geometry, when asked: `energy_minimization`, `regime: mm`, `scan` of frames
                deliverables: `force_rmse` over each arm
   ──► stage_prepare stage=<fit>: every frame unless `overrides` narrows `stride`;
       say which weights you accept; a topology edit is file_write then file_check
@@ -67,7 +68,8 @@ mandate_write  system: the starting topology first, a brought topology as a furt
   ──► snapshot_select output=trajectory: the held-out frames, once
   ──► per arm: stage_prepare stage=<arm> · stage_run inputs={trajectory} ·
       observable_measure deliverable=<force_rmse> on the same frames
-  ──► geometry: stage_run the minimize stage · observable_measure property=pair_distance
+  ──► geometry: stage_run the energy_minimization stage · observable_measure
+      property=pair_distance
       against the reference trajectory
 ```
 

@@ -1,9 +1,10 @@
-id: cpmd.dynamics
+id: cpmd.molecular_dynamics
+aliases: [cpmd.dynamics]
 extends: cpmd.mimic
 engine: cpmd
 renders: cpmd_inp
 reads: qm
-kinds: [dynamics]
+kinds: [molecular_dynamics]
 regimes: [qmmm]
 ensembles: [NVE, NVT]
 title: Born-Oppenheimer QM/MM dynamics in the stage's ensemble

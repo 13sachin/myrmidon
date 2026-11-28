@@ -47,7 +47,7 @@ def layout_facts(inputs: Mapping, stage=None) -> Reading[dict]:
     from myrmidon.engines.gromacs.run import frame_batch, run_input_held
     from myrmidon.engines.gromacs.system import atom_count
 
-    if stage is not None and stage.kind == "minimize" and frame_batch(stage):
+    if stage is not None and stage.kind == "energy_minimization" and frame_batch(stage):
         return Reading({"integrator": "l-bfgs"})
     facts: dict = {}
     reading = Reading(facts)

@@ -30,9 +30,9 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from functools import cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from myrmidon.core.invariants import Invariant, InvariantResult, evaluate_invariants
 from myrmidon.core.mandate import (
@@ -42,6 +42,8 @@ from myrmidon.core.mandate import (
     Mandate,
     Method,
     Stage,
+    canonical_kind,
+    canonical_template,
 )
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.engines.registry import adapter_running
@@ -134,7 +136,9 @@ class Template(BaseModel):
     engine: str
     renders: str
     file_name: str = ""  # the file a stage renders to, when not named after the stage
-    kinds: list[str] = Field(default_factory=list)  # none: only extended, never chosen
+    aliases: list[str] = Field(default_factory=list)  # ids it was published under before
+    # none: only extended, never chosen; an older template's kind read by its present name
+    kinds: list[Annotated[str, BeforeValidator(canonical_kind)]] = Field(default_factory=list)
     regimes: list[str] = Field(default_factory=list)
     ensembles: list[str] = Field(default_factory=list)  # none: any the stage has
     reads: Literal["mm", "qm"] = "mm"  # the Hamiltonian part ``from_method`` reads
@@ -525,7 +529,7 @@ def settled_steps(mandate: Mandate, stage: str | None, template: Template,
     return [(said, value)
             for said, held in [*((d.said, d) for d in mandate.decisions.yours),
                                *((p.what, p) for p in mandate.decisions.proposed)]
-            if held.target.split("@")[0] in ("*", stage, template.id)
+            if canonical_template(held.target.split("@")[0]) in ("*", stage, template.id)
             for given, value in held.keys.items() if _identity(catalog, given) == key]
 
 
@@ -570,7 +574,7 @@ def derived(stage: dict, mandate: Mandate, step_ps: float | None,
     out["steps"] = steps
     sampling = stage.get("sampling_ps")
     out["sampling_steps"] = round(sampling / step_ps) if sampling and step_ps else None
-    if stage.get("kind") != "dynamics" or stage.get("ensemble") in (None, "NVE"):
+    if stage.get("kind") != "molecular_dynamics" or stage.get("ensemble") in (None, "NVE"):
         out["thermostat"] = "none"
     else:
         out["thermostat"] = "ramp" if ramp is not None else "constant"
@@ -579,7 +583,7 @@ def derived(stage: dict, mandate: Mandate, step_ps: float | None,
     if facts and "gen-vel" in facts:  # the structure says it
         continues = str(facts["gen-vel"].value).lower() != "yes"
     else:
-        continues = source is not None and source.kind == "dynamics"
+        continues = source is not None and source.kind == "molecular_dynamics"
     out["barostat"] = ("none" if stage.get("ensemble") != "NPT"
                        else "NPT_restrained" if stage.get("restraints")
                        else "NPT_free" if continues else "NPT_from_rest")

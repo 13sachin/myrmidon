@@ -89,7 +89,7 @@ def test_a_measured_step_is_keyed_on_its_runs_electrons_cell_and_cutoff(timed_in
                                            "GGA_XC_BLYP\n&END\n&ATOMS", 1))
     if species is not None:
         (inp.parent / (inp.name + ".myrmidon.json")).write_text(
-            json.dumps({"written_by": "inputset_apply", "inputset": "cpmd.dynamics",
+            json.dumps({"written_by": "inputset_apply", "inputset": "cpmd.molecular_dynamics",
                         "pseudopotentials": species}))
     log.write_text("1 300.0 -10.0 -9.0 0.0 2.0\n")
     pace, _ = cpmd_pace(log, inp, Resources(ntasks=1), "here")
@@ -170,7 +170,8 @@ def test_a_step_costs_more_with_more_electrons_a_larger_cell_or_a_higher_cutoff(
     ("points.qm_region.padding_nm", [0.3, 0.6], [LIGHT, replace(LIGHT, volume_bohr3=_padded(0.6))]),
 ])
 def test_each_scan_point_is_priced_at_its_own_region(parameter, values, points):
-    stage = Stage.model_validate({"name": "points", "kind": "single_point", "regime": "qmmm",
+    stage = Stage.model_validate({"name": "points", "kind": "single_point_calculation",
+                                  "regime": "qmmm",
                                   "qm_region": {"components": ["solute"], "charge": 0},
                                   "scan": {"parameter": parameter, "values": values}})
     found = scan_points(stage, LIGHT)

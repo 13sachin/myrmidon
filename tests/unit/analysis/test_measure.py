@@ -115,7 +115,7 @@ def test_a_classical_topology_whose_atoms_are_not_the_run_inputs_is_refused(ws_c
 
 
 def test_a_classical_stage_is_measured_with_its_run_input_as_before(ws_ctx):
-    coupled_study(ws_ctx, [{"name": "md", "kind": "dynamics", "ensemble": "NVT",
+    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
                             "temperature_k": 300, "duration_ps": 10},
                            _qmmm("production")])
     _ran_on_the_recorded_files(ws_ctx, "md")

@@ -20,7 +20,7 @@ ACETONE_INCLUDES = [FIXTURES / "acetone" / name for name in ("acetone.itp", "amb
 #: the files of the GROMACS force field the awkward topology includes, which no unit test
 #: reads: the system's manifest is planted
 FORCE_FIELD = [f"amber99sb-ildn.ff/{name}.itp" for name in ("forcefield", "tip3p", "ions")]
-QMMM_STAGE = {"name": "hot", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
+QMMM_STAGE = {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
               "temperature_k": 300, "steps": 100,
               "qm_region": {"components": ["ligand"], "charge": 0, "padding_nm": 0.4}}
 

@@ -199,7 +199,7 @@ def price_stage(mandate: Mandate, stage: Stage, *, templates: TemplateStore,
     step_ps = (effective_step_ps(mandate, stage, priced_by, methods, templates)[0]
                if priced_by is not None else methods.step_ps(stage.regime))
     steps = derived(view, mandate, step_ps)["steps"]
-    if steps is None and stage.kind == "single_point":
+    if steps is None and stage.kind == "single_point_calculation":
         # from a cold start, several coupled steps' worth of wavefunction optimisation
         steps = (load(engine).decomposition.get("single_point_steps", 10)
                  if pricing.get("throughput") == "s_per_step" else 1)

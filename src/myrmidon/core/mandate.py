@@ -40,6 +40,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     WithJsonSchema,
     field_validator,
     model_validator,
@@ -263,7 +264,30 @@ class System(_Strict):
         return [*([self.manifest] if self.manifest else []), *self.resolved.values()]
 
 
-StageKind = Literal["minimize", "dynamics", "single_point", "parameter_fit", "task"]
+#: what a stage computes, by the community's name for it: a local minimum of the energy; a
+#: trajectory integrated in time; the energy and forces at fixed nuclei (an MM rerun
+#: included); force-field parameters fitted to reference forces; an engine operation a seed
+#: states
+StageKind = Literal["energy_minimization", "molecular_dynamics", "single_point_calculation",
+                    "force_matching", "task"]
+#: the kind names an older mandate, template, job or stage file states, by the name each
+#: now is
+LEGACY_KINDS = {"minimize": "energy_minimization", "dynamics": "molecular_dynamics",
+                "single_point": "single_point_calculation", "parameter_fit": "force_matching"}
+
+
+def canonical_kind(value):
+    """A stage kind by its present name, an older study's spelling read as the one it is."""
+    return LEGACY_KINDS.get(value, value) if isinstance(value, str) else value
+
+
+def canonical_template(name: str) -> str:
+    """A stage template's id by its present name: ``gromacs.dynamics``, as an older study
+    names it, is ``gromacs.molecular_dynamics``."""
+    engine, dot, kind = name.rpartition(".")
+    return f"{engine}.{LEGACY_KINDS[kind]}" if dot and kind in LEGACY_KINDS else name
+
+
 Regime = Literal["mm", "qmmm", "qm"]
 Ensemble = Literal["NVE", "NVT", "NPT"]
 
@@ -426,7 +450,10 @@ class Stage(_Strict):
     for it is compiled from these and the system (execution/stage.py)."""
 
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
-    kind: StageKind
+    kind: Annotated[StageKind, BeforeValidator(canonical_kind)]
+    #: the kind as the file spells it, where an older study spells it another way: what its
+    #: digest was approved over
+    _kind_as_written: str | None = PrivateAttr(default=None)
     #: the researcher's own decks and companion files the stage is compiled on
     seed: StageSeed | None = Field(default=None, exclude_if=lambda v: v is None)
     regime: Regime = "mm"
@@ -446,9 +473,18 @@ class Stage(_Strict):
     #: a parameter fit's parameters that move: the charges, the bonded terms, or both; unset,
     #: what its run is asked
     fit_mode: Literal["both", "charges", "bonded"] | None = None
-    #: the parameter set this stage runs on: an earlier parameter_fit stage, whose collected
+    #: the parameter set this stage runs on: an earlier force_matching stage, whose collected
     #: run's topology it is, or the path of a system file of kind topology; unset, the system's
     parameters_from: str = ""
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _as_written(cls, data, handler) -> Stage:
+        stage = handler(data)
+        written = data.get("kind") if isinstance(data, dict) else None
+        if written in LEGACY_KINDS:
+            stage._kind_as_written = written
+        return stage
 
     @model_validator(mode="after")
     def _physical(self) -> Stage:
@@ -472,11 +508,11 @@ class Stage(_Strict):
             if stated or self.restraints:
                 said.append("a compiled seed states its operation in its own files: "
                             f"{', '.join(stated or ['restraints'])} cannot be held to it")
-        if self.kind == "dynamics":
+        if self.kind == "molecular_dynamics":
             if self.ensemble is None:
-                said.append("dynamics runs in an ensemble: NVE, NVT or NPT")
+                said.append("molecular_dynamics runs in an ensemble: NVE, NVT or NPT")
             if self.duration_ps is None and self.steps is None:
-                said.append("dynamics has a length: duration_ps or steps")
+                said.append("molecular_dynamics has a length: duration_ps or steps")
         if self.duration_ps is not None and self.steps is not None:
             said.append("a length is duration_ps or steps, not both")
         if self.ensemble in ("NVT", "NPT") and self.temperature_k is None:
@@ -486,8 +522,8 @@ class Stage(_Strict):
         if (self.regime in ("qmmm", "qm") and self.qm_region is None
                 and not (self.seed and self.seed.compiled)):
             said.append(f"a {self.regime} stage names its QM region: qm_region")
-        if self.fit_mode is not None and self.kind != "parameter_fit":
-            said.append("fit_mode says what a parameter_fit moves")
+        if self.fit_mode is not None and self.kind != "force_matching":
+            said.append("fit_mode says what a force_matching stage moves")
         if said:
             raise ValueError(f"stage {self.name}: " + "; ".join(said))
         return self
@@ -766,9 +802,9 @@ class Mandate(_Strict):
             if named and named not in topologies and named not in fits:
                 raise ValueError(
                     f"stage {stage.name} runs on parameters from {named!r}, which is neither "
-                    f"an earlier parameter_fit stage ({', '.join(fits) or 'none'}) nor a system "
+                    f"an earlier force_matching stage ({', '.join(fits) or 'none'}) nor a system "
                     f"file of kind topology ({', '.join(sorted(topologies)) or 'none'})")
-            if stage.kind == "parameter_fit":
+            if stage.kind == "force_matching":
                 fits.append(stage.name)
         return self
 
@@ -782,6 +818,8 @@ class Mandate(_Strict):
         field leaves unset is left out, so the file says only what was stated, and a
         mandate written before a field existed holds the digest it was approved with."""
         body = self.model_dump(mode="json", by_alias=True, exclude={"digest"})
+        for stage, dumped in zip(self.method.stages, body["method"]["stages"], strict=True):
+            dumped["kind"] = stage._kind_as_written or dumped["kind"]
         if self.schema_version >= 3:
             return _pruned(body)
         for key in ("manifest", "selections", "resolved"):

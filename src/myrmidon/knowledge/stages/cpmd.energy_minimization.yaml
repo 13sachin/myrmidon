@@ -1,9 +1,10 @@
-id: cpmd.minimize
+id: cpmd.energy_minimization
+aliases: [cpmd.minimize]
 extends: cpmd.mimic
 engine: cpmd
 renders: cpmd_inp
 reads: qm
-kinds: [minimize]
+kinds: [energy_minimization]
 regimes: [qmmm]
 title: Annealing a coupled QM/MM system into a minimum
 applicability: The first coupled run on a classically equilibrated system — Born-Oppenheimer

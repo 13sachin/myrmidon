@@ -20,15 +20,15 @@ hamiltonian:
     scheme: mimic
 stages:
 - name: minimise
-  kind: minimize
+  kind: energy_minimization
 - name: equilibrate
-  kind: dynamics
+  kind: molecular_dynamics
   ensemble: NPT
   temperature_k: 300
   pressure_bar: 1
   duration_ps: 200
 - name: anneal
-  kind: minimize
+  kind: energy_minimization
   regime: qmmm
   steps: 300
   temperature_k: 300
@@ -37,7 +37,7 @@ stages:
     - ligand
     multiplicity: 1
 - name: nve_check
-  kind: dynamics
+  kind: molecular_dynamics
   regime: qmmm
   starts_from: anneal
   ensemble: NVE
@@ -47,7 +47,7 @@ stages:
     - ligand
     multiplicity: 1
 - name: heat
-  kind: dynamics
+  kind: molecular_dynamics
   regime: qmmm
   ensemble: NVT
   steps: 1500
@@ -59,7 +59,7 @@ stages:
     - ligand
     multiplicity: 1
 - name: production
-  kind: dynamics
+  kind: molecular_dynamics
   regime: qmmm
   ensemble: NVT
   steps: 1000

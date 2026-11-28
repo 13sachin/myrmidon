@@ -18,7 +18,7 @@ SEED = "seed:run.mdp@0123456789ab"
     ("dt", 0.002, "method:amber@v1", 0.001, 0.002, "method:amber@v1", True),
     ("dt", 0.002, "mandate:1 fs", 0.001, 0.002, "mandate:1 fs", True),
     ("nstxout-compressed", 5000, "default:sampling", 100, 100, SEED, False),
-    ("nstcalcenergy", 100, "template:gromacs.dynamics@v3", 10, 10, SEED, False),
+    ("nstcalcenergy", 100, "template:gromacs.molecular_dynamics@v3", 10, 10, SEED, False),
     ("rcoulomb", 1.0, "method:amber@v1", 1.2, 1.2, SEED, False),
     ("ref-t", 300, "stage:nvt.temperature_k", 310, 300, "stage:nvt.temperature_k", True),
     ("tc-grps", "Protein SOL", "system:coupling_groups", "System", "Protein SOL",
@@ -28,7 +28,7 @@ SEED = "seed:run.mdp@0123456789ab"
         "system_fact", "override"])
 def test_a_seed_sits_between_the_template_and_the_stage(key, value, origin, deck, written,
                                                         by, said):
-    resolution = Resolution(inputset="gromacs.dynamics", version=3,
+    resolution = Resolution(inputset="gromacs.molecular_dynamics", version=3,
                             values={key: value}, origin={key: origin})
     found = seeded(resolution, {key.replace("-", "_"): deck, "integrator": "nm"}, SEED,
                    load("gromacs"), frozenset({"dt"}))

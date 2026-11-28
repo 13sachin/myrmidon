@@ -16,7 +16,7 @@ hamiltonian:
     scheme: mimic
 stages:
 - name: reference
-  kind: single_point
+  kind: single_point_calculation
   regime: qmmm
   qm_region:
     components:
@@ -77,6 +77,6 @@ notes: >-
   The sequence is knowledge; a study's mandate names it as its method. Its one stage is a coupled
   single point over the frames its scan names, indices into the trajectory the researcher brings;
   how many frames is the researcher's (a fit on fewer than a hundred overfits them). The classical
-  rerun a fit subtracts is a classical mdp the parameter_fit stage renders itself (gromacs.fit_rerun).
+  rerun a fit subtracts is a classical mdp the force_matching stage renders itself (gromacs.fit_rerun).
   The reference dataset is collected from the stage's runs (dataset_collect).
 version: 6

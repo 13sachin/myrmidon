@@ -13,7 +13,7 @@ def test_boundary_physical_choices_are_not_inferred_from_topology(ws_ctx, charge
     mandate = Mandate(question="q", system={"files": [
         {"path": files["structure"], "kind": "structure"},
         {"path": files["topology"], "kind": "topology"}]}, method={"stages": [{
-        "name": "qm", "kind": "single_point", "regime": "qmmm", "qm_region": {
+        "name": "qm", "kind": "single_point_calculation", "regime": "qmmm", "qm_region": {
             "components": ["ligand"], "charge": charge, "multiplicity": spin,
             "boundaries": [{"core": {"of": "protein", "name": "CB"},
                             "cap": {"of": "protein", "name": "CA"}}]}}]})

@@ -13,7 +13,7 @@ metadata:
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
   myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup fetch_pdb structure_select ligand_parametrize system_build mandate_write mandate_show stage_prepare stage_run job_status stage_inspect observable_measure decision_record study_report"
   myrmidon-protocols: "protein_ligand_complex_in_water qmmm_solvated_solute"
-  myrmidon-stages: "gromacs.minimize gromacs.dynamics"
+  myrmidon-stages: "gromacs.energy_minimization gromacs.molecular_dynamics"
 ---
 
 ## Scope

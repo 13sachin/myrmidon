@@ -52,7 +52,7 @@ def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(
                                    .read_text())
     (where / "mimic.tpr").write_text("run input\n")
     prepared = record_potentials(ws_ctx, where / "run.inp")
-    job = build_job(ws_ctx, NS(kind="dynamics", name="nve"),
+    job = build_job(ws_ctx, NS(kind="molecular_dynamics", name="nve"),
                     {"cpmd_input": where / "run.inp", "tpr": where / "mimic.tpr"},
                     Layout(ntasks=1, partner_ntasks=1),
                     NS(resources=Resources, continue_run=False, snapshot=None))
@@ -101,8 +101,8 @@ def test_a_compiled_seed_job_stages_its_bundle_as_approved(ws_ctx):
 
 def test_frame_scan_launch_uses_the_checked_library_for_every_point(ws_ctx, pp_potentials):
     held = coupled_study(ws_ctx, [{
-        "name": "reference", "kind": "single_point", "regime": "qmmm", "qm_region": REGION,
-        "scan": {"parameter": "frames", "values": [0, 1]}}])
+        "name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
+        "qm_region": REGION, "scan": {"parameter": "frames", "values": [0, 1]}}])
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "reference"})
     assert prepared.ok, prepared.error
     stage = held.method.stage("reference")

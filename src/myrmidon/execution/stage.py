@@ -1,6 +1,6 @@
 """A mandate's stage compiled into what an engine reads, and priced.
 
-A stage says what physically happens (``minimize``; NPT dynamics at 300 K and 1 bar for
+A stage says what physically happens (``energy_minimization``; NPT dynamics at 300 K and 1 bar for
 100 ps with the protein and the ligand restrained). A **stage template**
 (``knowledge/stages/<engine>.<kind>.yaml``) says how one engine is told so, key by key, each
 key in one of five tabular forms — no expression language:
@@ -156,7 +156,7 @@ def unstated_sampling(mandate: Mandate, view: dict, methods: Methods, steps: int
     otherwise = None if regime == "mm" or by_kind is None or by_kind[0].get(kind) is None \
         else (by_kind[0][kind], f"default:{by_kind[1].removeprefix('method:')}"
               ".default_sampling_steps")
-    if kind != "dynamics" or not steps:
+    if kind != "molecular_dynamics" or not steps:
         return otherwise
     count = next((found for role in (("mm",) if regime == "mm" else ("coupling", "mm"))
                   if (found := methods.values.get(role, {}).get(DEFAULT_FRAMES))), None)
@@ -321,7 +321,8 @@ def compile_stage(mandate: Mandate, stage: Stage | dict | str, template: Templat
     _per_coupling_group(res)
     stride = next((k for k, f in params.items()
                    if f.from_stage == "sampling_steps" and k in res.values), None)
-    if stride is not None and quantities["steps"] and step and view.get("kind") == "dynamics":
+    if (stride is not None and quantities["steps"] and step
+            and view.get("kind") == "molecular_dynamics"):
         every = _numbers(res.values[stride])
         if every and int(every[0]) > 0:
             res.frames = Frames(count=quantities["steps"] // int(every[0]) + 1,
@@ -457,7 +458,7 @@ def expected_keys(mandate: Mandate, stage_name: str | None, engine: str, *,
             bases = [({"name": "*", "kind": kind, "regime": regime, "ensemble": ens}, t)
                      for t in templates.all() if t.engine == engine
                      for kind in t.kinds for regime in t.regimes
-                     for ens in ((None, "NVE", "NVT", "NPT") if kind == "dynamics"
+                     for ens in ((None, "NVE", "NVT", "NPT") if kind == "molecular_dynamics"
                                  else (None,))]
         per_key: dict[str, tuple[Form, list]] = {}
         how = "one"

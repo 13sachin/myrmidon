@@ -326,12 +326,12 @@ def complex_manifest():
 
 #: the complex's stages: minimised, equilibrated under its restraints, and run
 COMPLEX_STAGES = [
-    {"name": "em", "kind": "minimize"},
-    {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+    {"name": "em", "kind": "energy_minimization"},
+    {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
      "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "npt", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+    {"name": "npt", "kind": "molecular_dynamics", "ensemble": "NPT", "temperature_k": 300,
      "pressure_bar": 1, "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "production", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+    {"name": "production", "kind": "molecular_dynamics", "ensemble": "NPT", "temperature_k": 300,
      "pressure_bar": 1, "duration_ps": 1000, "sampling_ps": 2},
 ]
 #: what the researcher locked of them
@@ -466,7 +466,7 @@ def _registry():
 
 
 #: a classical stage any test can run
-NVT_STAGE = {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+NVT_STAGE = {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
              "steps": 500}
 
 
@@ -715,8 +715,9 @@ def _restrained(ws_ctx, nvt_system, restraints, switches):
 
 
 #: a fit over a reference stage's dataset, for the anion the researcher locked
-FIT = [{"name": "reference", "kind": "single_point", "regime": "qmmm", "qm_region": REGION},
-       {"name": "fit", "kind": "parameter_fit", "qm_region": {**REGION, "charge": -1}}]
+FIT = [{"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
+        "qm_region": REGION},
+       {"name": "fit", "kind": "force_matching", "qm_region": {**REGION, "charge": -1}}]
 
 
 @pytest.fixture
@@ -757,7 +758,8 @@ def collected(fitting, engine):
 def _qmmm(name, **over):
     from tests.conftest import REGION
 
-    return {"name": name, "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+    return {"name": name, "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+            "steps": 10,
             "qm_region": REGION, **over}
 
 
@@ -818,7 +820,7 @@ def _dataset_files(ws, stage="prep"):
 def fit_ready(ws_ctx):
     """A coupled study of one fit, the dataset a collection registered for it: three frames
     as h5info counted them, aligned with their trajectory as fmcheck found them."""
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION}])
+    coupled_study(ws_ctx, [{"name": "fit", "kind": "force_matching", "qm_region": REGION}])
     _collected(ws_ctx)
     return ws_ctx
 
@@ -836,7 +838,7 @@ def _collected(ws_ctx):
 
 
 # the stages the compiler and the method tests price and compile
-NVT_100PS = {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+NVT_100PS = {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
              "duration_ps": 100}
 
 
@@ -845,7 +847,7 @@ QMMM = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
 
 
 def _qmmm_stage(**over):
-    return {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
+    return {"name": "prod", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
             "temperature_k": 300, "steps": 1000,
             "qm_region": {"components": ["solute"], "charge": 0}, **over}
 

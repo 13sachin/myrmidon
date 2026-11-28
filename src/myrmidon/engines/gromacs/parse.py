@@ -85,10 +85,10 @@ GROMACS_FACTS = {
 #: what says a run of each stage kind did what it asks: a minimisation's last force and whether
 #: it reached its tolerance, a run's mean temperature, and an NPT run's pressure beside it
 HEADLINE = {
-    "minimize": ("final_max_force_kj_mol_nm", "minimisation_converged"),
-    "dynamics NVE": ("mean_conserved_energy_kj_mol",),
-    "dynamics NPT": ("mean_temperature_k", "mean_pressure_bar"),
-    "dynamics": ("mean_temperature_k",),
+    "energy_minimization": ("final_max_force_kj_mol_nm", "minimisation_converged"),
+    "molecular_dynamics NVE": ("mean_conserved_energy_kj_mol",),
+    "molecular_dynamics NPT": ("mean_temperature_k", "mean_pressure_bar"),
+    "molecular_dynamics": ("mean_temperature_k",),
 }
 #: how far a run got: its last time (one log holds a run and every continuation appended to
 #: it), else its steps

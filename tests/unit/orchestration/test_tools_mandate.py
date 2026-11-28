@@ -22,7 +22,7 @@ from myrmidon.core.tool import REGISTRY
 
 QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                               "coupling": {"scheme": "mimic"}},
-              "stages": [{"name": "hot", "kind": "dynamics", "regime": "qmmm",
+              "stages": [{"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm",
                           "ensemble": "NVT", "temperature_k": 300, "steps": 100,
                           "qm_region": {"components": ["ligand"], "charge": 0,
                                         "padding_nm": 0.4}}]}
@@ -82,7 +82,8 @@ UNWRITTEN = [
     ({"stages": [*STAGES[:3], {**STAGES[3], "parameters_from": "em"}]},
      "MANDATE_STAGE", ["MANDATE_STAGE"]),
     # a lock that contradicts its stage is refused, whether or not anything compiled reads it
-    ({"decisions_yours": [{"said": "the em as dynamics", "locks": {"em.kind": "dynamics"}}]},
+    ({"decisions_yours": [{"said": "the em as dynamics",
+                           "locks": {"em.kind": "molecular_dynamics"}}]},
      "MANDATE_STAGE", ["MANDATE_STAGE", "MANDATE_STAGE"]),
     # residues the selection's component does not have, by either numbering, select nothing
     ({"selections": {"site": {"of": "protein", "residues": ["500-510"]}},
@@ -110,7 +111,7 @@ UNWRITTEN = [
         {**QMMM_WRITE["stages"][0], "name": "cool"}]}, "MANDATE_STAGE", ["MANDATE_STAGE"]),
     ({"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                       "coupling": {"scheme": "mimic"}},
-      "stages": [{"name": "hot", "kind": "dynamics", "regime": "qmmm", "ensemble": "NPT",
+      "stages": [{"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NPT",
                   "temperature_k": 300, "pressure_bar": 1, "steps": 100,
                   "qm_region": {"components": ["ligand"], "charge": 0}}],
       "decisions_yours": []}, "MANDATE_STAGE", ["MANDATE_STAGE"]),
@@ -131,7 +132,7 @@ def test_a_mandate_that_cannot_bind_is_refused_and_not_written(study, change, co
 # compiled reads, on a mapping's item
 DROPPED = [
     ({}, {"ceiling_core_h": 500}, {}),
-    ({}, {"em.kind": "minimize"}, {}),
+    ({}, {"em.kind": "energy_minimization"}, {}),
     (QMMM_WRITE, {"hot.qm_region.padding_nm": 0.4}, {}),
     (QMMM_WRITE, {"*.qm_region": {"components": ["ligand"], "charge": 0}},
      {"*.qm_region": {"charge": 0}}),
@@ -147,7 +148,7 @@ def test_a_lock_that_binds_nothing_compiled_is_dropped_and_said(study, over, loc
 
 def test_the_estimate_names_the_stages_it_cannot_price(study):
     """A coupled stage with no length."""
-    _write(study, stages=[*STAGES, {"name": "qmmm", "kind": "minimize", "regime": "qmmm",
+    _write(study, stages=[*STAGES, {"name": "qmmm", "kind": "energy_minimization", "regime": "qmmm",
                                     "qm_region": {"components": ["ligand"], "charge": 0}}])
     assert (_held(study).cost.unpriced, _held(study).cost.estimate_core_h > 0) == (["qmmm"], True)
 
@@ -358,7 +359,7 @@ READ = [
     ("*", {"ref_t": 300}),
     ("*", {"&SYSTEM/CHARGE": 0}),
     ("*", {}),  # a choice the system files or the ceiling hold: words, no keys
-    ("gromacs.dynamics", {"nsteps": 500000}),  # a stage template, as a purpose set
+    ("gromacs.molecular_dynamics", {"nsteps": 500000}),  # a stage template, as a purpose set
     # every section the CPMD catalog indexes, and one it has not read: CPMD validates that
     ("*", {"&VDW/EMPIRICAL CORRECTION": "VDW PARAMETERS\nALL DFT-D2"}),
     ("*", {"&PROP/CHARGES": True, "&TDDFT/STATES": "SINGLET\n2"}),
@@ -393,7 +394,7 @@ def test_a_decision_nothing_reads_is_refused(box, target, keys):
 
 
 #: one classical stage a decision can name
-NVT = [{"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+NVT = [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
         "duration_ps": 100}]
 
 
@@ -489,7 +490,7 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
             "system_files": [{"path": gro, "kind": "structure"},
                              {"path": top, "kind": "topology"}],
             "selections": {"solute": {"of": "ligand"}},
-            "stages": [{"name": "run", "kind": "dynamics", "regime": "qmmm",
+            "stages": [{"name": "run", "kind": "molecular_dynamics", "regime": "qmmm",
                         "ensemble": "NVE", "steps": 5, "qm_region": region}]})
 
     assert (written(REGION).status, written({**REGION, "multiplicity": 1}).status) == (
@@ -514,7 +515,8 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, e
 def _qmmm(name, **over):
     from tests.conftest import REGION
 
-    return {"name": name, "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+    return {"name": name, "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+            "steps": 10,
             "qm_region": REGION, **over}
 
 

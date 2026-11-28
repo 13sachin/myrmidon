@@ -114,7 +114,7 @@ def prepare(p: dict) -> list[dict]:
 
 def is_scan(stage) -> bool:
     """Whether a coupled stage is single points over the frames its scan names."""
-    return (stage.kind == "single_point" and stage.scan is not None
+    return (stage.kind == "single_point_calculation" and stage.scan is not None
             and stage.scan.parameter == "frames")
 
 

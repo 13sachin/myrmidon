@@ -110,7 +110,8 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     # a wavefunction optimisation's MAXSTEP bounds its iterations; from a cold start it costs
     # several steps' worth of work
     length = (load("cpmd").decomposition.get("single_point_steps", 10)
-              if stage.kind == "single_point" else (int(float(steps)) if steps else None))
+              if stage.kind == "single_point_calculation"
+              else (int(float(steps)) if steps else None))
     if length is None:
         return None, "the input states no MAXSTEP"
     from myrmidon.engines.mimic.batch import frames_to_run, is_scan

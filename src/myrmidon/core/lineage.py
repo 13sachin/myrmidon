@@ -750,6 +750,7 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
     stage a file was written for, or ``*`` for all of them)."""
     from myrmidon.core import contracts
     from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.mandate import canonical_template
 
     # a key the call or its booking cannot hold is no reading of it (mandate_write says so)
     if key in params and target in (tool, "*"):
@@ -760,8 +761,9 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
         return
     for path, sha, kind in files:
         rendered = lin.rendered_from(path, sha)
-        named = target == "*" or target in (rendered, rendered.split("@")[0],
-                                             lin.stage_of(path, sha))
+        # a template an older study names by the id it had then is the one it is now
+        named = target == "*" or canonical_template(target) in (
+            rendered, canonical_template(rendered.split("@")[0]), lin.stage_of(path, sha))
         if not named:
             continue  # another set's; a file no set is known for is _unattributed's
         file = ws.resolve(path)

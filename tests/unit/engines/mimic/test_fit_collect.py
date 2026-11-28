@@ -52,6 +52,6 @@ def test_a_fits_inputs_outside_the_study_build_a_job_run_in_the_study(ws_ctx, tm
         ("fm_input", "fm.inp"), ("mdp", "rerun.mdp"))}
     for path in inputs.values():
         path.write_text("x\n")
-    job = build_job(ws_ctx, NS(kind="parameter_fit", name="fit"), inputs, Layout(ntasks=1),
+    job = build_job(ws_ctx, NS(kind="force_matching", name="fit"), inputs, Layout(ntasks=1),
                     NS(resources=Resources, fit_mode=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())

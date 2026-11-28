@@ -65,9 +65,9 @@ class DatasetCollectParams(BaseModel):
 @tool(
     "dataset_collect",
     report_params=('stage', 'fmdata', 'trajectory'),
-    description="Collect the reference dataset a parameter_fit stage reads from a stage's runs: "
-    "merged when several, aligned with their trajectories, frames counted, force outliers and "
-    "near-duplicates summarised, both files hashed.",
+    description="Collect the reference dataset a force_matching stage reads from a stage's "
+    "runs: merged when several, aligned with their trajectories, frames counted, force "
+    "outliers and near-duplicates summarised, both files hashed.",
     tags={"qmmm", "fm"},
     contract=Contract(consumes={"fmdata": ("fm_reference", "reference_dataset"),
                                 "trajectory": "trajectory", "topology": "topology",

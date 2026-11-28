@@ -58,7 +58,7 @@ def test_nonprefix_native_snapshots_and_reset_counter_continuation(
     assert component.span_of(number) == (11, 20)
     assert {manifest.atom(i)[0] for i in range(11, 21)} == {second}
     approve_mandate(ctx, "Verify native state extraction on the second acetone", 64.,
-        stages=[{"name": "dense", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
+        stages=[{"name": "dense", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
                  "steps": 20, "temperature_k": 300,
                  "qm_region": {"components": [second], "charge": 0, "multiplicity": 1,
                                "padding_nm": 0.4}}],

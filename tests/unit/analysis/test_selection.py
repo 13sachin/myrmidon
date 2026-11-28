@@ -282,7 +282,8 @@ def test_boundary_endpoints_are_pinned_with_other_mandate_references():
     from myrmidon.core.mandate import Mandate
     from myrmidon.core.manifest import SelectionDefinition
 
-    mandate = Mandate(question="q", method={"stages": [{"name": "qm", "kind": "single_point",
+    mandate = Mandate(question="q", method={"stages": [{"name": "qm",
+                                                        "kind": "single_point_calculation",
         "regime": "qmmm", "qm_region": {"components": ["solute"], "boundaries": [{
             "core": {"of": "protein", "residue": "A:42", "name": "CB"},
             "cap": {"of": "protein", "residue": "A:42", "name": "CA"}}]}}]})

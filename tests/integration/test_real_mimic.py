@@ -102,9 +102,9 @@ def test_acetone_qmmm_chain(ctx, approve_mandate):
 
     approve_mandate(
         ctx, "Run 20 coupled QM/MM steps of acetone in water", 128.0,
-        stages=[{"name": "cool", "kind": "minimize", "regime": "qmmm", "steps": MAXSTEPS,
+        stages=[{"name": "cool", "kind": "energy_minimization", "regime": "qmmm", "steps": MAXSTEPS,
                  "temperature_k": 300, "qm_region": {"components": ["solute"], "charge": 0}},
-                {"name": "hot", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
+                {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
                  "temperature_k": 300, "steps": 5000, "starts_from": "cool",
                  "qm_region": {"components": ["solute"], "charge": 0}}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
@@ -198,9 +198,10 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
     rel = lambda name: ws.relpath(inputs / name)  # noqa: E731
     held = approve_mandate(
         ctx, "QM/MM reference forces over three frames of acetone in water", 200.0,
-        stages=[{"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        stages=[{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
+                 "temperature_k": 300,
                  "steps": 200, "sampling_ps": 0.05},
-                {"name": "reference", "kind": "single_point", "regime": "qmmm",
+                {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
                  "starts_from": "md", "scan": {"parameter": "frames", "values": [0, 1, 2]},
                  "qm_region": {"components": ["solute"]}}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
@@ -282,10 +283,11 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
             if p.suffix in (".top", ".itp", ".gro")}
     approve_mandate(
         ctx, "Prepare the classical and the coupled stage of the built system", 16.0,
-        stages=[{"name": "em", "kind": "minimize", "steps": 10},
-                {"name": "qm", "kind": "minimize", "regime": "qmmm", "steps": 10,
+        stages=[{"name": "em", "kind": "energy_minimization", "steps": 10},
+                {"name": "qm", "kind": "energy_minimization", "regime": "qmmm", "steps": 10,
                  "temperature_k": 300, "qm_region": {"components": ["BEN#1"], "charge": 1}},
-                {"name": "reference", "kind": "single_point", "regime": "qmmm", "starts_from": "em",
+                {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
+                 "starts_from": "em",
                  "scan": {"parameter": "frames", "values": [0]},
                  "qm_region": {"components": ["BEN#1"], "charge": 1}}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
@@ -671,7 +673,8 @@ def test_covalent_boundary_single_point(ctx, approve_mandate):
         shutil.copyfile(config["inputs"][role]["path"], inputs[role])
     approve_mandate(ctx, "Verify a covalent QM boundary with one converged single point",
         resources["reservation_core_h"],
-        stages=[{"name": "proof", "kind": "single_point", "regime": "qmmm", "steps": 300,
+        stages=[{"name": "proof", "kind": "single_point_calculation", "regime": "qmmm",
+                 "steps": 300,
                  "qm_region": {"components": config["core"],
                     "boundaries": [config["boundary_atoms"]], "charge": expected["charge"],
                     "multiplicity": expected["multiplicity"]}}],

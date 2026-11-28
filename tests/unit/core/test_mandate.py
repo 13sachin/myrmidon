@@ -68,6 +68,24 @@ def test_the_approval_lists_each_proposed_choice_one_line_the_charge_first():
     assert shown_at[1] < shown_at[0]
 
 
+# (a stage as an older mandate states it, the kind it is now): read by its present name,
+# hashed as written, so the approval it was given still holds
+LEGACY_KINDS = [
+    ({"kind": "minimize"}, "energy_minimization"),
+    ({"kind": "dynamics", "ensemble": "NVE", "steps": 10}, "molecular_dynamics"),
+    ({"kind": "single_point"}, "single_point_calculation"),
+    ({"kind": "parameter_fit", "fit_mode": "charges"}, "force_matching"),
+]
+
+
+@pytest.mark.parametrize("stage,now", LEGACY_KINDS)
+def test_an_older_stage_kind_reads_as_its_present_name_and_is_hashed_as_written(stage, now):
+    mandate = Mandate.model_validate({"question": "q", "method": {"stages": [
+        {"name": "s", **stage}]}})
+    assert (mandate.method.stages[0].kind, mandate.body()["method"]["stages"][0]["kind"]) == (
+        now, stage["kind"])
+
+
 def test_a_mandate_approved_before_keeps_its_digest():
     """A mandate written before proposals could carry an event or references
     (fixtures/mandate/README.md)."""
@@ -98,7 +116,7 @@ def test_fresh_solvent_requires_a_classical_first_stage(regimes, blocked):
     from myrmidon.core.manifest import FileRead, Manifest, SolventReplacement
 
     mandate = Mandate.model_validate({"question": "equilibrate", "method": {"stages": [
-        {"name": f"stage{i}", "kind": "dynamics", "regime": regime, "ensemble": "NVE",
+        {"name": f"stage{i}", "kind": "molecular_dynamics", "regime": regime, "ensemble": "NVE",
          "steps": 10, "qm_region": {"components": ["solute"], "charge": 0}}
         for i, regime in enumerate(regimes)]}})
     manifest = Manifest(solvent_replacement=SolventReplacement(
@@ -181,7 +199,7 @@ def test_a_compiled_seed_does_not_silently_transform_its_bundle(fields):
         {"source": "a", "destination": "a", "role": "cpmd_input"},
         {"source": "b", "destination": "b", "role": "tpr"}]}}
     with pytest.raises(ValidationError):
-        Stage.model_validate({**stage, **fields, "kind": "dynamics" if "steps" in fields
+        Stage.model_validate({**stage, **fields, "kind": "molecular_dynamics" if "steps" in fields
                               or "ensemble" in fields else "task"})
 
 
@@ -217,16 +235,17 @@ TPR = {"source": "run.tpr", "destination": "run.tpr", "role": "tpr"}
 # (a stage's kind, its seed's files, what else it carries; whether a mandate can hold it)
 @pytest.mark.parametrize("kind, files, extra, valid", [
     ("task", [DECK], {}, True),
-    ("minimize", [DECK, {**DECK, "destination": "x.dat", "role": "companion"}], {}, True),
+    ("energy_minimization", [DECK, {**DECK, "destination": "x.dat", "role": "companion"}], {},
+     True),
     ("task", [{**DECK, "role": "companion"}], {}, False),
-    ("minimize", [DECK, {**DECK, "destination": "other.mdp"}], {}, False),
+    ("energy_minimization", [DECK, {**DECK, "destination": "other.mdp"}], {}, False),
     ("task", [DECK, TPR], {}, False),
     ("task", [TPR], {}, True),
     ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}],
      {"regime": "qmmm", "qm_region": {"components": ["ligand"]}}, False),
     ("task", [TPR], {"regime": "qmmm"}, False),
     ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}], {}, False),
-    ("single_point", [TPR], {"temperature_k": 300}, False),
+    ("single_point_calculation", [TPR], {"temperature_k": 300}, False),
 ], ids=["task_with_deck", "deck_and_companion", "task_without_deck", "two_decks_of_one_engine",
         "an_mdp_beside_its_tpr", "compiled_tpr", "a_qm_region_beside_a_compiled_seed",
         "coupled_regime_without_a_cpmd_input", "classical_regime_with_a_cpmd_input",

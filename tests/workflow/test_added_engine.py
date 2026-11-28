@@ -79,7 +79,7 @@ def test_an_engine_added_as_an_adapter_and_data_takes_a_stage_to_a_collected_run
     templates.mkdir()
     (templates / "new.yaml").write_text(yaml.safe_dump({
         "id": "new_stage", "title": "A new engine's stage", "engine": "new_engine",
-        "renders": "new_render", "kinds": ["single_point"], "regimes": ["mm"],
+        "renders": "new_render", "kinds": ["single_point_calculation"], "regimes": ["mm"],
         "parameters": {"steps": {"from_stage": "steps"}}, "pricing": {"walltime_min": 5},
         "sources": [{"kind": "in_house", "text": "adapter contract", "evidence": ["test"]}],
     }))
@@ -95,7 +95,8 @@ def test_an_engine_added_as_an_adapter_and_data_takes_a_stage_to_a_collected_run
         mandate = write_mandate(ws_ctx.workspace, Mandate.model_validate({
             "question": "Run a stage through an added adapter",
             "cost": {"ceiling_core_h": 10},
-            "method": {"stages": [{"name": "evaluate", "kind": "single_point", "steps": 7}]},
+            "method": {"stages": [{"name": "evaluate", "kind": "single_point_calculation",
+                                   "steps": 7}]},
         }))
         record_approval(ws_ctx.workspace, mandate, approver="researcher", via="terminal")
         priced = price_stage(mandate, mandate.method.stages[0], templates=TemplateStore.builtin(),

@@ -79,7 +79,7 @@ def test_a_drift_is_read_only_from_a_run_that_conserves_its_energy(log, expected
 @pytest.fixture
 def ran(ws_ctx):
     """A coupled production stage, thermostatted so it writes its dipole, run to its end."""
-    coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics", "regime": "qmmm",
+    coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics", "regime": "qmmm",
                             "ensemble": "NVT", "temperature_k": 300, "steps": 5,
                             "qm_region": REGION}])
     assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "production"}).ok
@@ -230,8 +230,8 @@ def test_a_reported_deliverable_carries_its_observables_digest_and_frames():
 def _fit_reported(ws_ctx, prop, over):
     """A fit study with one deliverable, its fit run and its report written; the rerun on the
     fitted parameters prepared and never run."""
-    coupled_study(ws_ctx, [{"name": "fit", "kind": "parameter_fit", "qm_region": REGION},
-                           {"name": "rerun", "kind": "single_point", "regime": "mm",
+    coupled_study(ws_ctx, [{"name": "fit", "kind": "force_matching", "qm_region": REGION},
+                           {"name": "rerun", "kind": "single_point_calculation", "regime": "mm",
                             "parameters_from": "fit"}],
                   deliverables=[{"name": "it", "property": prop, "over": over}])
     _collected(ws_ctx)

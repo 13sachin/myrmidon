@@ -94,7 +94,7 @@ class StateRef(_Strict):
             if mandate is None:
                 raise ValueError(f"{said!r} names the latest minimisation, and no mandate "
                                  "states the stages")
-            found = [s.name for s in stages[:until] if s.kind == "minimize"]
+            found = [s.name for s in stages[:until] if s.kind == "energy_minimization"]
             if not found:
                 raise ValueError(f"{said!r} names the latest minimisation before {over}, and "
                                  "the mandate has none")

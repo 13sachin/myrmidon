@@ -2,7 +2,7 @@ id: gromacs.mimic
 extends: gromacs.interactions
 engine: gromacs
 renders: mdp
-kinds: [minimize, dynamics, single_point, task]
+kinds: [energy_minimization, molecular_dynamics, single_point_calculation, task]
 regimes: [qmmm]
 ensembles: [NVE, NVT]
 title: The GROMACS half of a MiMiC QM/MM stage
@@ -35,7 +35,7 @@ parameters:
   QMMM-grps: {from_system: qm_group}
   nstxout: {from_stage: sampling_steps}
   nstvout: {from_stage: sampling_steps}
-  nstfout: {by_stage: kind, map: {single_point: 1}, source: 0}
+  nstfout: {by_stage: kind, map: {single_point_calculation: 1}, source: 0}
   nstenergy: {from_stage: sampling_steps}
 sources:
 - kind: url

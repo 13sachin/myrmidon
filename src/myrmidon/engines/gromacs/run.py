@@ -439,7 +439,7 @@ def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
     cache_why = "; ".join(f.message for f in facts.findings(str(tpr)))
     if fields.get("integrator") in EM_INTEGRATORS:
         fixed = next((t.pricing["walltime_min"] for t in TemplateStore.default().all()
-                      if t.engine == "gromacs" and "minimize" in t.kinds
+                      if t.engine == "gromacs" and "energy_minimization" in t.kinds
                       and "walltime_min" in t.pricing), None)
         return (booked_minutes(fixed, 0), f"{fixed:g} min, the walltime for a minimisation"
                 + ("; " + cache_why if cache_why else "")) if fixed else (None, cache_why)
@@ -516,8 +516,8 @@ def stage_inputs(ctx: ToolContext, mandate, stage, prepared: dict, continuing: b
 def frame_batch(stage) -> bool:
     """Whether a classical stage works over frames that exist: a single point recomputes each,
     a minimisation with a scan of frames minimises each."""
-    return stage.kind == "single_point" or (
-        stage.kind == "minimize" and stage.scan is not None
+    return stage.kind == "single_point_calculation" or (
+        stage.kind == "energy_minimization" and stage.scan is not None
         and stage.scan.parameter == "frames")
 
 
@@ -566,7 +566,7 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
             message=f"stage {stage.name} works over frames, and no collected run it starts from "
             "wrote a trajectory",
             suggestion="inputs {trajectory: <path>}, or run the stage it starts from first")]
-    if stage.kind == "minimize" and frame_batch(stage):
+    if stage.kind == "energy_minimization" and frame_batch(stage):
         if "structure" in inputs:
             reading = _frames_in(inputs["structure"], inputs["trajectory"])
             total = reading.value
@@ -589,13 +589,14 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     facts = tpr_facts(ctx, tpr)
     fields = facts.value
     findings.extend(facts.findings(ctx.workspace.relpath(tpr)))
-    if stage.kind == "single_point":
+    if stage.kind == "single_point_calculation":
         if fields.get("integrator") == "mimic":
             findings.append(Precondition(
                 id="RERUN_TPR_COUPLED",
                 message=f"{tpr.name} is a coupled run input: a classical rerun evaluates the MM "
                 "side alone and drops the QM region's electrostatics",
-                suggestion="a classical stage's run input (single_point, regime mm)"))
+                suggestion="a classical stage's run input (single_point_calculation, regime "
+                "mm)"))
         return findings
     if "checkpoint" in inputs:
         names = checkpoint_output_names(ctx, inputs["checkpoint"])
@@ -663,13 +664,13 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     from myrmidon.engines.registry import StageJob
     from myrmidon.execution.backend import JobSpec
 
-    if stage.kind == "minimize" and frame_batch(stage):
+    if stage.kind == "energy_minimization" and frame_batch(stage):
         return minimize_frames_job(ctx, stage, inputs, layout, request)
     tpr = inputs["tpr"]
     run_dir = beside(ctx, inputs.get("checkpoint", tpr))
     name = stage.name
     argv = [gmx_bin(ctx), "mdrun", "-s", str(tpr), "-deffnm", name]
-    if stage.kind == "single_point":
+    if stage.kind == "single_point_calculation":
         run_dir = ctx.workspace.run_dir(ctx.workspace.stage(name), name)
         argv = [gmx_bin(ctx), "mdrun", "-s", str(tpr), "-rerun", str(inputs["trajectory"]),
                 "-deffnm", name, "-o", f"{name}.trr", "-e", f"{name}.edr", "-g", f"{name}.log"]

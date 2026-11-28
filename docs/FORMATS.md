@@ -70,18 +70,20 @@ include: atoms | residues}`, measured once on that file; `manifest`: the pinned 
 restraint targets and QM components, each deliverable's sides, each named selection — →
 `{path, sha256, atoms, charge}`, the selection file it resolved to; a v2 file's `subsystems`:
 name → `kind`, `molecules`, `resnames`, `chains`, `resid`, `charge`), `method` (`protocol` as `<id>@v<N>`, `stages`: each a `StageSpec` with
-`name`, `kind` — `minimize`, `dynamics`, `single_point`, `parameter_fit` — `regime`,
+`name`, `kind` — `energy_minimization`, `molecular_dynamics`, `single_point_calculation`,
+`force_matching` or `task`; an older file's `minimize`, `dynamics`, `single_point` and
+`parameter_fit` are read as these and hashed as written — `regime`,
 `starts_from` (the stage whose collected run it continues: by default the one before it, an
 earlier one when stages branch, itself to extend a finished run), `ensemble`, `temperature_k`, `pressure_bar`, `duration_ps`, `steps`, `restraints` (each
 `{target, atoms: all | heavy | backbone, k_kj_mol_nm2}`, a target written alone holding its
-heavy atoms), `sampling_ps` (unset on a dynamics stage whose trajectory or energy file a
+heavy atoms), `sampling_ps` (unset on a molecular_dynamics stage whose trajectory or energy file a
 deliverable reads, its length in the method's `default_frames_per_deliverable_stage` intervals,
 in whole steps; an interval longer than the multiple its engine needs is a whole multiple of it;
 never coarser than the stage's own default), and
 optional `qm_region` (`components`, `charge`,
 `multiplicity`, `padding_nm`), `scan`, `converge`, `fit_mode` (what a
-`parameter_fit` moves: `both`, `charges` or `bonded`) and `parameters_from` (the parameter set
-the stage runs on: an earlier `parameter_fit` stage, whose collected run's candidate topology it
+`force_matching` stage moves: `both`, `charges` or `bonded`) and `parameters_from` (the
+parameter set the stage runs on: an earlier `force_matching` stage, whose collected run's candidate topology it
 is, or the path of a system file of kind `topology`; unset, the system's), compiled on the fly by
 `execution/stage.py`), `decisions` (`yours`: each `said`, the researcher's words, and
 `locks`, a mapping of `<stage>.<field>` or `*.<field>` paths — or a `target` and `keys` —

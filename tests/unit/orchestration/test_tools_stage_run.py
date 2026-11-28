@@ -107,7 +107,7 @@ def test_a_run_with_its_ranks_unset_fills_the_node(ws_ctx, complex_system):
 
 @pytest.fixture
 def md_prepared(ws_ctx):
-    coupled_study(ws_ctx, [{"name": "md", "kind": "dynamics", "ensemble": "NVT",
+    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
                             "temperature_k": 300, "steps": 100}])
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "md"})
     assert prepared.ok, prepared.summary
@@ -144,8 +144,8 @@ def test_a_restarted_segment_hashes_the_restart_it_stages(ws_ctx):
     from myrmidon.execution.jobs import existing_jobstore
 
     region = {"regime": "qmmm", "ensemble": "NVE", "steps": 5, "qm_region": REGION}
-    coupled_study(ws_ctx, [{"name": "first", "kind": "dynamics", **region},
-                           {"name": "second", "kind": "dynamics", **region}])
+    coupled_study(ws_ctx, [{"name": "first", "kind": "molecular_dynamics", **region},
+                           {"name": "second", "kind": "molecular_dynamics", **region}])
     for name in ("first", "second"):
         assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": name}).ok
     first = REGISTRY.call("stage_run", ws_ctx, {"stage": "first"})
@@ -157,7 +157,8 @@ def test_a_restarted_segment_hashes_the_restart_it_stages(ws_ctx):
     assert any(p.endswith("RESTART") for p in spec.receipt_inputs), spec.receipt_inputs
 
 
-MD = {"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 100}
+MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+      "steps": 100}
 
 
 def _ran(ctx, stage, prepare=None, **run):
@@ -254,7 +255,7 @@ def test_a_mandates_own_input_is_not_replaced_by_a_selection(ws_ctx):
 
     from myrmidon.engines.inputs import system_file
 
-    coupled_study(ws_ctx, [MD, {"name": "fit", "kind": "parameter_fit", "qm_region": REGION}])
+    coupled_study(ws_ctx, [MD, {"name": "fit", "kind": "force_matching", "qm_region": REGION}])
     _ran(ws_ctx, "md")
     fit = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "fit",
                                                   "overrides": {"stride": "[0,10,1]"}})
@@ -371,9 +372,9 @@ def frames(ws_ctx):
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
     approved_study(ws_ctx, files["structure"], files["topology"], [
-        {"name": "frames", "kind": "minimize", "steps": 10,
+        {"name": "frames", "kind": "energy_minimization", "steps": 10,
          "scan": {"parameter": "frames", "values": [0, 2, 3]}},
-        {"name": "again", "kind": "single_point", "starts_from": "frames"}])
+        {"name": "again", "kind": "single_point_calculation", "starts_from": "frames"}])
     ws = ws_ctx.workspace
     u = mda.Universe(str(ws.resolve(files["structure"])))
     with mda.Writer(str(ws.stage("input") / "ref.trr"), n_atoms=4) as w:
@@ -427,8 +428,8 @@ def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
     from myrmidon.engines.mimic.cpmd_input import parse_cpmd
 
     coupled_study(ws_ctx, [
-        {"name": "em", "kind": "minimize", "steps": 100},
-        {"name": "first", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
+        {"name": "em", "kind": "energy_minimization", "steps": 100},
+        {"name": "first", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
          "steps": 10, "qm_region": REGION}])
     restart = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
     ws = ws_ctx.workspace
@@ -543,7 +544,7 @@ def test_an_automatically_partitioned_stage_can_run_under_its_approved_system(ws
 # --- a run through several stages --------------------------------------------------------
 
 #: a second classical stage that continues the first, and a deliverable over each
-THEN = {"name": "longer", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+THEN = {"name": "longer", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
         "steps": 500, "starts_from": "nvt"}
 
 MEASURED = [{"name": "T nvt", "property": "temperature", "over": "nvt"},
@@ -697,7 +698,7 @@ def test_a_walk_takes_no_sizing_of_one_stages_run():
 
 def test_a_coupled_stage_runs_at_the_step_settled_on_it_by_name(ws_ctx):
     """The stage's other engine's input does not hold the key, and is not held to it."""
-    coupled_study(ws_ctx, [{"name": "md", "kind": "dynamics", "regime": "qmmm",
+    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "regime": "qmmm",
                             "qm_region": REGION, "ensemble": "NVT", "temperature_k": 300,
                             "steps": 100}],
                   decisions_yours=[{"said": "4 au", "target": "md",
@@ -725,7 +726,7 @@ def test_a_stage_prepared_again_over_its_own_files_is_its_preparation(fitting):
 
 
 #: a minimisation, and the dynamics that starts from what it leaves
-MINIMISED_FIRST = [{"name": "em", "kind": "minimize", "steps": 200},
+MINIMISED_FIRST = [{"name": "em", "kind": "energy_minimization", "steps": 200},
                    {**THEN, "name": "nvt", "starts_from": "em"}]
 WALK = ("stage_run", {"stage": "em", "through": "nvt"})
 JOB = "the job the call before submitted"

@@ -137,7 +137,7 @@ def restarting_input(ws_ctx, monkeypatch):
     ws.ledger.append(ProvenanceEvent(tool="job_status",
         knowledge_refs=[f"collects:{submitted.event_id}"],
         outputs=[ArtifactRef.from_path(restart, "restart", root=ws.root)]))
-    stage = SimpleNamespace(name="next", kind="dynamics", scan=None)
+    stage = SimpleNamespace(name="next", kind="molecular_dynamics", scan=None)
     mandate = SimpleNamespace(system=SimpleNamespace(files=[]), method=SimpleNamespace(
         stage=lambda name: stage, starts_from=lambda stage: SimpleNamespace(name="previous")))
     monkeypatch.setattr(mandates, "read_mandate", lambda ws: mandate)

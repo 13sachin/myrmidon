@@ -1,8 +1,9 @@
-id: mimicpy.parameter_fit
+id: mimicpy.force_matching
+aliases: [mimicpy.parameter_fit]
 engine: mimicpy
 renders: fminput
 file_name: fminput.dat
-kinds: [parameter_fit]
+kinds: [force_matching]
 regimes: [mm, qmmm, qm]
 title: A force-matching fit of a topology's parameters against QM/MM reference forces
 applicability: The fit's own input. It reads every frame of the reference dataset unless the

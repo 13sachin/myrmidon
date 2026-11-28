@@ -160,8 +160,9 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
 
     approve_mandate(
         ctx, "Minimize and run 10 ps of NVT on Trp-cage", 64.0,
-        stages=[{"name": "em", "kind": "minimize", "steps": 200},
-                {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        stages=[{"name": "em", "kind": "energy_minimization", "steps": 200},
+                {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT",
+                 "temperature_k": 300,
                  "duration_ps": 10, "sampling_ps": 1, "restraints": ["protein"]}],
         deliverables=[{"name": "backbone RMSD", "property": "rmsd", "target": "protein",
                        "atoms": "backbone", "over": "nvt", "statistics": ["mean", "max"]}],
@@ -288,10 +289,10 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
     # restrained: the solute's heavy atoms by the switches the build wrote, the protein's
     # backbone by rows generated for it; grompp's own preprocessing holds exactly those
     held = ["protein", *(["ligand"] if system in ("complex", "holo") else [])]
-    hold = {"kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
+    hold = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
     approve_mandate(
         ctx, f"Minimize the built {system}", 16.0,
-        stages=[{"name": "em", "kind": "minimize", "steps": 100},
+        stages=[{"name": "em", "kind": "energy_minimization", "steps": 100},
                 {"name": "heavy", **hold, "restraints": held},
                 {"name": "backbone", **hold, "starts_from": "em",
                  "restraints": [{"target": "protein", "atoms": "backbone"}]}],

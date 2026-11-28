@@ -511,7 +511,7 @@ def test_rendering_a_cpmd_stage_writes_its_input_and_sidecar(ws_ctx):
     sections = parse_cpmd((ws_ctx.workspace.root / "01_input/production.inp").read_text())
     assert set(sections) >= {"INFO", "CPMD", "SYSTEM", "DFT", "MIMIC"}
     # the provenance is echoed by CPMD itself, not hidden in a comment
-    assert any("cpmd.dynamics" in line for line in sections["INFO"])
+    assert any("cpmd.molecular_dynamics" in line for line in sections["INFO"])
     # the method's input, not a runnable one: the system is prepqm's job
     assert "ATOMS" not in sections
     assert obs.origin["&SYSTEM/CHARGE"].startswith("stage:")
@@ -563,7 +563,7 @@ def test_the_force_matching_pace_invariant_catches_a_mismatch(ws_ctx):
 def test_a_classical_single_point_refuses_the_mimic_integrator(ws_ctx):
     """A known trap as a check rather than a paragraph."""
     files = _qm_study(ws_ctx, "mimic_qmmm_solvated_solute",
-                      stages=[{"name": "rerun", "kind": "single_point"}])
+                      stages=[{"name": "rerun", "kind": "single_point_calculation"}])
     refused = REGISTRY.call("inputset_apply", ws_ctx, {
         "stage": "rerun", **files, "output": "01_input/rerun.mdp",
         "overrides": {"integrator": "mimic"}})

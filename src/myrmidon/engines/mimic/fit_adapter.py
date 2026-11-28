@@ -1,4 +1,4 @@
-"""MiMiCPy's force-matching fit, the engine of a parameter_fit stage, as engine-blind code
+"""MiMiCPy's force-matching fit, the engine of a force_matching stage, as engine-blind code
 sees it."""
 
 from __future__ import annotations

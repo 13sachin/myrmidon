@@ -25,14 +25,14 @@ def approved(ws_ctx, solvated):
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
     ws_ctx.backend.outcomes = lambda spec: (
         Failed(CRASHED) if "nvt_again" in str(spec.cwd) else Completed())
-    stage = {"kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 5000}
+    stage = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 5000}
     written = REGISTRY.call("mandate_write", ws_ctx, {
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}],
         "stages": [{"name": "nvt", **stage}, {"name": "nvt_again", **stage, "starts_from": "nvt"}],
         # an empty decision ("no restraint define") is met by a file that sets none
-        "decisions_yours": [{"said": "300 K", "target": "gromacs.dynamics",
+        "decisions_yours": [{"said": "300 K", "target": "gromacs.molecular_dynamics",
                              "keys": {"ref_t": 300, "define": ""}}]})
     assert written.status == "ready", written.summary
     sign(ws_ctx)
@@ -52,7 +52,7 @@ def test_an_approval_given_on_the_persons_channel_is_recorded_against_the_digest
     from myrmidon.server.mcp_server import PersonChannel
 
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
-    stage = {"kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 5000}
+    stage = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 5000}
     written = REGISTRY.call("mandate_write", ws_ctx, {
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
@@ -194,7 +194,7 @@ def test_a_stage_is_submitted_at_the_step_the_researcher_settled_for_it(ws_ctx, 
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}],
-        "stages": [{"name": "nvt", "kind": "dynamics", "ensemble": "NVT",
+        "stages": [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT",
                     "temperature_k": 300, "duration_ps": 10}],
         "decisions_yours": [{"said": "1 fs steps", "target": "nvt", "keys": {"dt": 0.001}}]})
     assert written.status == "ready", written.summary
@@ -212,7 +212,7 @@ def test_a_key_decided_on_a_stage_that_none_of_its_files_sets_is_refused_at_the_
         "question": "Equilibrate the box at 300 K", "ceiling_core_h": 10.0,
         "system_files": [{"path": solvated["structure"], "kind": "structure"},
                          {"path": solvated["topology"], "kind": "topology"}],
-        "stages": [{"name": "nvt", "kind": "dynamics", "ensemble": "NVT",
+        "stages": [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT",
                     "temperature_k": 300, "steps": 5000}],
         "decisions_yours": [{"said": "theirs", "target": "nvt",
                              "keys": {"nstcalcenergy": 50}}]})

@@ -22,8 +22,8 @@ LOOKUPS = [
     ("method", "", None, {"amber", "blyp_mt", "mimic"}),
     ("protocol", "qmmm_solvated_solute", None, {"qmmm_solvated_solute"}),
     ("protocol", "", None, {"qmmm_solvated_solute"}),
-    ("inputset", "cpmd.dynamics", None, {"cpmd.dynamics"}),
-    ("inputset", "", None, {"cpmd.dynamics", "box_qmmm_solute"}),
+    ("inputset", "cpmd.molecular_dynamics", None, {"cpmd.molecular_dynamics"}),
+    ("inputset", "", None, {"cpmd.molecular_dynamics", "box_qmmm_solute"}),
     ("observable", "density", None, {"density"}),
     ("observable", "", None, {"temperature", "density"}),
     ("observable", "absent", "OBSERVABLE_UNKNOWN", set()),
@@ -46,7 +46,7 @@ def test_a_tool_whose_engine_is_missing_is_named_with_it(ctx):
 
 def test_a_stage_templates_ramp_start_is_derivable_never_the_researchers(ctx):
     listing = REGISTRY.call("catalog_lookup", ctx, {"kind": "inputset", "query": ""})
-    dyn = next(h for h in listing.inputsets if h.id == "cpmd.dynamics")
+    dyn = next(h for h in listing.inputsets if h.id == "cpmd.molecular_dynamics")
     assert "&CPMD/MAXSTEP" in dyn.required_from_user
     assert {"&CPMD/TEMPERATURE RAMP", "&CPMD/BERENDSEN IONS"} <= set(dyn.derivable)
     assert not {"&CPMD/TEMPERATURE RAMP", "&CPMD/BERENDSEN IONS"} & set(dyn.required_from_user)

@@ -132,7 +132,7 @@ def test_an_ad_hoc_superposition_resolves_without_a_target():
 @pytest.mark.parametrize("regime,region,reads", [
     ("mm", None, "energy"), ("qmmm", {"components": ["ligand"]}, "run_log")])
 def test_a_stages_property_is_read_as_the_engine_that_runs_it_states_it(regime, region, reads):
-    stage = Stage(name="md", kind="dynamics", regime=regime, qm_region=region,
+    stage = Stage(name="md", kind="molecular_dynamics", regime=regime, qm_region=region,
                   ensemble="NVE", duration_ps=1)
     mandate = Mandate(question="q", method=Method(stages=[stage]))
     observable = Observable(property="temperature", over="md")
@@ -147,7 +147,7 @@ def test_a_stages_property_is_read_as_the_engine_that_runs_it_states_it(regime, 
     ("temperature", "mm", None, False)])
 def test_a_property_the_engine_running_the_stage_states_none_of_is_unmeasurable(
         prop, regime, region, refused):
-    stage = Stage(name="md", kind="dynamics", regime=regime, qm_region=region,
+    stage = Stage(name="md", kind="molecular_dynamics", regime=regime, qm_region=region,
                   ensemble="NVE", duration_ps=1)
     mandate = Mandate(question="q", method=Method(stages=[stage]))
     out = resolve(Observable(property=prop, over="md"), mandate, None, {})
@@ -155,8 +155,9 @@ def test_a_property_the_engine_running_the_stage_states_none_of_is_unmeasurable(
 
 
 def _stages() -> Mandate:
-    md = Stage(name="production", kind="dynamics", ensemble="NVE", duration_ps=1)
-    return Mandate(question="q", method=Method(stages=[Stage(name="em", kind="minimize"), md]))
+    md = Stage(name="production", kind="molecular_dynamics", ensemble="NVE", duration_ps=1)
+    return Mandate(question="q", method=Method(stages=[Stage(name="em",
+                                                             kind="energy_minimization"), md]))
 
 
 @pytest.mark.parametrize("reference_frame", ["minimised", "em", "inputs/crystal.gro"])
@@ -220,7 +221,7 @@ def test_a_stages_end_is_read_not_sought_as_the_mandate_is_written(ws_ctx):
 
 def _over(stage_fields: dict, **observable) -> list[str]:
     """The problems of ``observable`` resolved over one stage ``md`` of a mandate."""
-    stage = Stage(name="md", kind="dynamics", ensemble="NVE", **stage_fields)
+    stage = Stage(name="md", kind="molecular_dynamics", ensemble="NVE", **stage_fields)
     mandate = Mandate(question="q", method=Method(stages=[stage]))
     return resolve(Observable(over="md", **observable), mandate, MANIFEST, SIDES).problems
 

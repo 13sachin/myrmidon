@@ -29,8 +29,8 @@ RUN_FACTS = {
 #: what says a coupled run of each stage kind did what it asks: an NVE run's conserved-energy
 #: drift, any other run's mean ionic temperature
 HEADLINE = {
-    "dynamics NVE": ("eclassic_drift_ha_per_ps",),
-    "dynamics": ("mean_temperature_k",),
+    "molecular_dynamics NVE": ("eclassic_drift_ha_per_ps",),
+    "molecular_dynamics": ("mean_temperature_k",),
 }
 #: how far a coupled run got: the span its log covers, else its steps
 PROGRESS = {"ps": ("md_time_ps",), "steps": ("md_steps_completed",)}

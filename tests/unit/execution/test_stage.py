@@ -71,12 +71,12 @@ MOVING = "".join(line + ("  0.1000  0.1000  0.1000" if line.startswith("    ")
                  for line in AT_REST.splitlines())
 
 STAGES = [
-    {"name": "em", "kind": "minimize"},
-    {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+    {"name": "em", "kind": "energy_minimization"},
+    {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
      "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "npt", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+    {"name": "npt", "kind": "molecular_dynamics", "ensemble": "NPT", "temperature_k": 300,
      "pressure_bar": 1, "duration_ps": 100, "restraints": ["protein", "ligand"]},
-    {"name": "production", "kind": "dynamics", "ensemble": "NPT", "temperature_k": 300,
+    {"name": "production", "kind": "molecular_dynamics", "ensemble": "NPT", "temperature_k": 300,
      "pressure_bar": 1, "duration_ps": 1000, "sampling_ps": 2},
 ]
 
@@ -109,10 +109,10 @@ def test_a_duration_without_a_method_time_step_cannot_wait_for_rendering():
     from myrmidon.knowledge.methods import Methods
 
     mandate = Mandate.model_validate({"question": "q", "method": {"stages": [
-        {"name": "sample", "kind": "dynamics", "duration_ps": 10,
+        {"name": "sample", "kind": "molecular_dynamics", "duration_ps": 10,
          "ensemble": "NVE"}]}})
     templates = TemplateStore.builtin()
-    compiled = compile_stage(mandate, "sample", templates.get("gromacs.dynamics"),
+    compiled = compile_stage(mandate, "sample", templates.get("gromacs.molecular_dynamics"),
                              templates=templates, methods=Methods(), facts={})
     assert "nsteps" in compiled.unbuildable
 
@@ -170,7 +170,8 @@ def _stepped(target: str, keys: dict, stage: dict, system: dict, engine: str):
 
 
 # where the decision is held: on every parameter file, on the stage, on the stage's template
-@pytest.mark.parametrize("target", ["*", "nvt", "gromacs.dynamics"])
+# by its id or the one an older mandate names it by
+@pytest.mark.parametrize("target", ["*", "nvt", "gromacs.molecular_dynamics", "gromacs.dynamics"])
 def test_a_settled_timestep_renders_and_sets_the_steps_of_a_duration(target):
     res = _stepped(target, {"dt": 0.001}, NVT_100PS, {"hamiltonian": {"mm": "amber"}}, "gromacs")
     assert (res.values["dt"], res.values["nsteps"], res.origin["dt"]) == (
@@ -324,9 +325,9 @@ STRIDED = Mandate.model_validate({"question": "q", "system": QMMM, "deliverables
     {"name": name, "property": "rmsd", "target": "solute", "over": name}
     for name in ("measured", "cool", "single")],
                                   "method": {"stages": [
-    _qmmm_stage(name="cool", kind="minimize", ensemble=None),
+    _qmmm_stage(name="cool", kind="energy_minimization", ensemble=None),
     _qmmm_stage(name="stated", sampling_ps=0.0483776865),
-    {"name": "single", "kind": "single_point", "regime": "qmmm",
+    {"name": "single", "kind": "single_point_calculation", "regime": "qmmm",
      "qm_region": {"components": ["solute"], "charge": 0}},
     _qmmm_stage(), _qmmm_stage(name="measured")]}})
 
@@ -354,9 +355,9 @@ def test_both_engines_write_a_coupled_stage_at_one_stride(stage, stride):
 MEASURED = Mandate.model_validate({
     "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
     "method": {"stages": [
-        {"name": "em", "kind": "minimize"},
+        {"name": "em", "kind": "energy_minimization"},
         *(
-        {"name": name, "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        {"name": name, "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "duration_ps": 10, **({"sampling_ps": 2} if name == "stated" else {})}
         for name in ("nvt", "energy", "stated", "unread"))]},
     "deliverables": [
@@ -404,7 +405,7 @@ def test_a_deliverable_is_approved_with_the_frames_its_stage_writes_for_it(name,
 def _measured_over(duration_ps: float) -> Mandate:
     return Mandate.model_validate({
         "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-        "method": {"stages": [{"name": "md", "kind": "dynamics", "ensemble": "NVT",
+        "method": {"stages": [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
                                "temperature_k": 300, "duration_ps": duration_ps}]},
         "deliverables": [{"name": "pose", "property": "rmsd", "target": "protein",
                           "over": "md"}]})
@@ -457,7 +458,7 @@ def test_a_coupled_stage_is_priced_by_the_engine_its_template_runs(monkeypatch):
 
     mandate = Mandate.model_validate({"question": "q", "system": QMMM,
                                       "method": {"stages": [_qmmm_stage(steps=1000)]}})
-    template = TemplateStore.builtin().get("cpmd.dynamics").model_copy(update={
+    template = TemplateStore.builtin().get("cpmd.molecular_dynamics").model_copy(update={
         "engine": "another", "pricing": {"throughput": "s_per_step"}})
     monkeypatch.setattr(pricing, "templates_for", lambda *args: [template])
     asked = []
@@ -482,7 +483,7 @@ def test_the_poisson_solver_is_read_from_the_qm_method():
     methods = methods_for(mandate, MethodStore.builtin())
     _, origin = methods.values["qm"]["poisson_solver"]
     methods.values["qm"]["poisson_solver"] = ("HOCKNEY", origin)
-    compiled = compile_stage(mandate, "prod", templates.get("cpmd.dynamics"),
+    compiled = compile_stage(mandate, "prod", templates.get("cpmd.molecular_dynamics"),
                              templates=templates, methods=methods)
     assert compiled.values["&SYSTEM/POISSON SOLVER HOCKNEY"] is True
     assert "&SYSTEM/POISSON SOLVER TUCKERMAN" not in compiled.values
@@ -491,7 +492,7 @@ def test_the_poisson_solver_is_read_from_the_qm_method():
 @pytest.fixture
 def coupled_compilation():
     templates = TemplateStore.builtin()
-    return compile_stage(STRIDED, "prod", templates.get("cpmd.dynamics"),
+    return compile_stage(STRIDED, "prod", templates.get("cpmd.molecular_dynamics"),
                          templates=templates, methods=methods_for(STRIDED, MethodStore.builtin()))
 
 
@@ -516,7 +517,7 @@ def test_an_inherited_constant_keeps_its_templates_evidence(coupled_compilation)
 
 def test_an_engine_override_does_not_inherit_the_defaults_validation():
     templates = TemplateStore.builtin()
-    compiled = compile_stage(STRIDED, "prod", templates.get("cpmd.dynamics"),
+    compiled = compile_stage(STRIDED, "prod", templates.get("cpmd.molecular_dynamics"),
                              templates=templates,
                              methods=methods_for(STRIDED, MethodStore.builtin()),
                              overrides={"&SYSTEM/CUTOFF": 85})
@@ -528,7 +529,7 @@ def test_an_engine_override_does_not_inherit_the_defaults_validation():
 
 def test_a_template_constant_keeps_its_validation_statement():
     templates = TemplateStore.builtin()
-    template = templates.get("cpmd.dynamics")
+    template = templates.get("cpmd.molecular_dynamics")
     mandate = STRIDED.model_copy(deep=True)
     mandate.method.stage("prod").ensemble = "NVE"
     compiled = compile_stage(mandate, "prod", template, templates=templates,
@@ -548,7 +549,7 @@ def test_a_mandate_cutoff_keeps_no_validation_claim_from_the_default():
     mandate = STRIDED.model_copy(deep=True)
     mandate.system.hamiltonian.qm.cutoff_ry = 85
     templates = TemplateStore.builtin()
-    compiled = compile_stage(mandate, "prod", templates.get("cpmd.dynamics"),
+    compiled = compile_stage(mandate, "prod", templates.get("cpmd.molecular_dynamics"),
                              templates=templates,
                              methods=methods_for(mandate, MethodStore.builtin()))
     assert compiled.values["&SYSTEM/CUTOFF"] == 85

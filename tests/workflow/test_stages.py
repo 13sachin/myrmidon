@@ -117,16 +117,18 @@ def shapes(ws_ctx):
     """A study approved for every shape of stage: a classical run, a coupled minimisation and
     run, a rerun over frames, a batch minimising frames, and a fit."""
     return coupled_study(ws_ctx, [
-        {"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
-        {"name": "cool", "kind": "minimize", "regime": "qmmm", "steps": 10, "temperature_k": 300,
+        {"name": "cool", "kind": "energy_minimization", "regime": "qmmm", "steps": 10,
+         "temperature_k": 300,
          "qm_region": REGION},
-        {"name": "hot", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+        {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+         "steps": 10,
          "qm_region": REGION},
-        {"name": "again", "kind": "single_point", "starts_from": "md"},
-        {"name": "frames", "kind": "minimize", "starts_from": "md", "steps": 10,
+        {"name": "again", "kind": "single_point_calculation", "starts_from": "md"},
+        {"name": "frames", "kind": "energy_minimization", "starts_from": "md", "steps": 10,
          "scan": {"parameter": "frames", "values": [0]}},
-        {"name": "fit", "kind": "parameter_fit", "qm_region": REGION}])
+        {"name": "fit", "kind": "force_matching", "qm_region": REGION}])
 
 
 def _md(ws_ctx):
@@ -234,11 +236,13 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
         {"name": "dipole prod", "property": "dipole_moment", "over": "prod"},
     ]
     held = coupled_study(ws_ctx, [
-        {"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
-        {"name": "hot", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+        {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+         "steps": 10,
          "qm_region": REGION},
-        {"name": "prod", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT", "steps": 10,
+        {"name": "prod", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
+         "steps": 10,
          "temperature_k": 300, "qm_region": REGION}], deliverables=deliverable)
     assert [d.tool for d in mandates.read_mandate(ws_ctx.workspace).deliverables] == [""] * 5
     assert held.deliverables

@@ -566,7 +566,7 @@ def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monke
 
     ws = ws_ctx.workspace
     write_mandate(ws, Mandate(question='Study motion', method=Method(stages=[
-        Stage(name='equilibrate', kind='dynamics', ensemble='NVT',
+        Stage(name='equilibrate', kind='molecular_dynamics', ensemble='NVT',
               temperature_k=300, steps=100)])))
     ws.ledger.append(_submission())
     store = open_jobstore(ws)
@@ -591,7 +591,7 @@ def test_whole_study_position_retains_preparation_after_mandate_change(ws_ctx):
 
     ws = ws_ctx.workspace
     mandate = write_mandate(ws, Mandate(question='Study motion', method=Method(stages=[
-        Stage(name='equilibrate', kind='dynamics', ensemble='NVT',
+        Stage(name='equilibrate', kind='molecular_dynamics', ensemble='NVT',
               temperature_k=300, steps=100)])))
     event = _prepared(ws)
     event.result = StagePreparation(stage='equilibrate', mandate_digest=mandate.digest)
@@ -645,7 +645,7 @@ def _position_mandate(ws):
     from myrmidon.core.mandate import Mandate, Method, Stage, write_mandate
 
     return write_mandate(ws, Mandate(question='Study motion', method=Method(stages=[
-        Stage(name='equilibrate', kind='dynamics', ensemble='NVT',
+        Stage(name='equilibrate', kind='molecular_dynamics', ensemble='NVT',
               temperature_k=300, steps=100)])))
 
 

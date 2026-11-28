@@ -55,8 +55,8 @@ class StageRunParams(BaseModel):
     account: str | None = Field(default=None, description="scheduler account to bill for this "
                                 "run, instead of the machine config's")
     fit_mode: Literal["both", "charges", "bonded"] = Field(
-        default="both", description="a parameter_fit: what it fits, charges (DRESP), bonded "
-        "parameters, or both; a stage that states its fit_mode runs that")
+        default="both", description="a force_matching stage: what it fits, charges (DRESP), "
+        "bonded parameters, or both; a stage that states its fit_mode runs that")
     continue_run: bool = Field(
         default=False, description="go on from what this stage's last run left: a run stopped at "
         "its walltime, or one a stage that starts from itself extends")

@@ -325,7 +325,7 @@ def test_a_parameter_spelled_as_a_string_is_read_as_meant(given, read):
     ("stage_run", {"stage": "x", "walltime_min": "None"}),
     # nested lists written as one word or as nothing, a proposal with what it would lock
     ("mandate_write", {"question": "q", "stages": [
-        {"name": "nvt", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300,
+        {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 10, "restraints": "protein ligand"}],
         "decisions_proposed": [{"what": "x", "locks": {"npt.duration_ps": 200}}]}),
     # a revision states only what changes; make_ndx's own end written out

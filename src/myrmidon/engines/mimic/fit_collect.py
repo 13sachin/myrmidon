@@ -154,7 +154,7 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     return StageJob(
         spec=JobSpec(argv=argv, cwd=run_dir, stdout="fm.stdout", stderr="fm.stderr",
                      resources=request.resources()),
-        kind="parameter_fit", label=f"stage:{stage.name}",
+        kind="force_matching", label=f"stage:{stage.name}",
         meta={"topology": ctx.workspace.relpath(inputs["topology"])},
         summary=f"fit of {moves} by {layout.cpus_per_task} workers in "
         f"{ctx.workspace.relpath(run_dir)}")
@@ -401,7 +401,9 @@ def _failure_tail(log: Path, stderr: Path | None) -> str:
     return text
 
 
+# a fit an older study booked as "parameter_fit" is collected as one booked now
 @collector("parameter_fit")
+@collector("force_matching")
 def _collect_fit_job(ctx: ToolContext, record, state, exit_code) -> Observation:
     meta = record.meta
     return collect_fit(

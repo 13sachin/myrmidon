@@ -1,9 +1,10 @@
-id: cpmd.single_point
+id: cpmd.single_point_calculation
+aliases: [cpmd.single_point]
 extends: cpmd.mimic
 engine: cpmd
 renders: cpmd_inp
 reads: qm
-kinds: [single_point]
+kinds: [single_point_calculation]
 regimes: [qmmm]
 title: A converged QM/MM wavefunction and its forces on a given frame
 applicability: Energies and forces of single frames, written as the reference forces a

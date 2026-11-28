@@ -7,13 +7,13 @@ from myrmidon.core.observable import Observable, StateRef
 
 
 def _md(name: str) -> Stage:
-    return Stage(name=name, kind="dynamics", ensemble="NVE", duration_ps=10)
+    return Stage(name=name, kind="molecular_dynamics", ensemble="NVE", duration_ps=10)
 
 
 @pytest.fixture
 def mandate() -> Mandate:
     return Mandate(question="q", method=Method(stages=[
-        Stage(name="em", kind="minimize"), _md("nvt"), _md("production"), _md("cool")]))
+        Stage(name="em", kind="energy_minimization"), _md("nvt"), _md("production"), _md("cool")]))
 
 
 @pytest.mark.parametrize(("text", "expected"), [

@@ -1,8 +1,8 @@
 id: gromacs.fit_rerun
-extends: gromacs.single_point
+extends: gromacs.single_point_calculation
 engine: gromacs
 renders: mdp
-kinds: [parameter_fit]
+kinds: [force_matching]
 regimes: [mm, qmmm, qm]
 auxiliary: true
 title: The classical rerun a parameter fit's engine runs itself

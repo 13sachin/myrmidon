@@ -17,13 +17,15 @@ CRASHED = FIXTURES / "gromacs" / "mdrun_settle_crash.log"
 # -- what a stage starts from ---------------------------------------------------------------
 
 
-MD = {"name": "md", "kind": "dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 100}
+MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+      "steps": 100}
 
 
 def _qmmm(name, **over):
     from tests.conftest import REGION
 
-    return {"name": name, "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+    return {"name": name, "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+            "steps": 10,
             "qm_region": REGION, **over}
 
 
@@ -201,7 +203,7 @@ def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
 
     from myrmidon.engines.mimic.batch import frames_done
 
-    reference = {"name": "reference", "kind": "single_point", "regime": "qmmm",
+    reference = {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
                  "starts_from": "md", "scan": {"parameter": "frames", "values": [0, 1, 2]},
                  "qm_region": REGION}
     held = coupled_study(ws_ctx, [{**MD, "sampling_ps": 0.025}, reference])

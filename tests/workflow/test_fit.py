@@ -11,11 +11,14 @@ from myrmidon.core.tool import REGISTRY
 #: a coupled reference, a fit of it and its comparison: an arm on the fitted parameters, and
 #: one on the system's
 FIT_AND_ARMS = [
-    {"name": "reference", "kind": "single_point", "regime": "qmmm", "qm_region": REGION},
-    {"name": "fit", "kind": "parameter_fit", "qm_region": REGION, "fit_mode": "charges"},
-    {"name": "eval_fitted", "kind": "single_point", "regime": "mm", "starts_from": "fit",
+    {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
+     "qm_region": REGION},
+    {"name": "fit", "kind": "force_matching", "qm_region": REGION, "fit_mode": "charges"},
+    {"name": "eval_fitted", "kind": "single_point_calculation", "regime": "mm",
+     "starts_from": "fit",
      "parameters_from": "fit"},
-    {"name": "eval_start", "kind": "single_point", "regime": "mm", "starts_from": "fit"}]
+    {"name": "eval_start", "kind": "single_point_calculation", "regime": "mm",
+     "starts_from": "fit"}]
 
 
 @pytest.mark.parametrize("home", ["study", "project"])

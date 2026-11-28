@@ -44,9 +44,9 @@ def test_a_step_that_is_not_one_positive_number_is_said_before_anything_is_rende
 
 
 # (a template, the key and unit it writes the integration step in)
-@pytest.mark.parametrize("template,written", [("gromacs.dynamics", ("dt", "ps")),
-                                              ("cpmd.dynamics", ("&CPMD/TIMESTEP", "au")),
-                                              ("gromacs.minimize", None)])
+@pytest.mark.parametrize("template,written", [("gromacs.molecular_dynamics", ("dt", "ps")),
+                                              ("cpmd.molecular_dynamics", ("&CPMD/TIMESTEP", "au")),
+                                              ("gromacs.energy_minimization", None)])
 def test_a_template_writes_the_step_under_the_key_it_takes_from_the_method(template, written):
     from myrmidon.knowledge.methods import timestep_key
 
@@ -103,7 +103,7 @@ def test_the_force_field_resolves_to_the_method_that_computes_it(tmp_path, named
 def test_the_templates_interval_multiple_is_the_energy_interval_grompp_computes_at():
     said = (FIXTURES / "gromacs" / "grompp_nstenergy_37.err").read_text()
     computed = int(re.search(r"Setting nstcalcenergy \((\d+)\)", said).group(1))
-    assert TemplateStore.builtin().get("gromacs.dynamics").sampling_multiple == computed
+    assert TemplateStore.builtin().get("gromacs.molecular_dynamics").sampling_multiple == computed
 
 
 @pytest.mark.parametrize("stated,expected", [(None, 1), (1, 1), (3, 3)])
@@ -190,7 +190,7 @@ def _wf(tmp_path, **over):
         "title": "a toy pipeline",
         "applicability": "testing",
         "given": ["structure"],
-        "stages": [{"name": "a", "kind": "minimize"}],
+        "stages": [{"name": "a", "kind": "energy_minimization"}],
         "sources": [{"kind": "in_house", "text": "this test", "evidence": ["ev-1"]}],
         **over,
     }
@@ -306,7 +306,7 @@ def test_a_protocol_without_a_source_is_refused(tmp_path):
     directory.mkdir(parents=True)
     (directory / "bare.yaml").write_text(yaml.safe_dump({
         "id": "bare", "title": "t", "applicability": "a",
-        "stages": [{"name": "a", "kind": "minimize"}],
+        "stages": [{"name": "a", "kind": "energy_minimization"}],
     }))
     with pytest.raises(ValueError):
         ProtocolStore(path=directory, builtin_path=tmp_path / "absent").get("bare")
@@ -318,11 +318,12 @@ def test_a_protocol_without_a_source_is_refused(tmp_path):
 # (what a protocol states beside its stage `a`, whether it holds together): free to depart,
 # not free to be broken
 SEQUENCES = [
-    ({"stages": [{"name": "a", "kind": "minimize"},
-                 {"name": "b", "kind": "dynamics", "ensemble": "NVE", "steps": 10,
+    ({"stages": [{"name": "a", "kind": "energy_minimization"},
+                 {"name": "b", "kind": "molecular_dynamics", "ensemble": "NVE", "steps": 10,
                   "starts_from": "a"}]}, True),
-    ({"stages": [{"name": "a", "kind": "minimize", "starts_from": "b"},
-                 {"name": "b", "kind": "dynamics", "ensemble": "NVE", "steps": 10}]}, False),
+    ({"stages": [{"name": "a", "kind": "energy_minimization", "starts_from": "b"},
+                 {"name": "b", "kind": "molecular_dynamics", "ensemble": "NVE",
+                  "steps": 10}]}, False),
     ({"invariants": [{"id": "X", "equal": ["$a.dt", "$c.dt"], "message": "m"}]}, False),
     ({"deliverables": [{"name": "d", "property": "rmsd", "over": "c"}]}, False),
 ]

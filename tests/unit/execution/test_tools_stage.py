@@ -59,14 +59,15 @@ def test_a_topology_is_derived_for_restraints_no_switch_holds(ws_ctx, complex_sy
 
 #: a coupled study's stages: a minimisation, a check, a heating ramp and production
 COUPLED = [
-    {"name": "anneal", "kind": "minimize", "regime": "qmmm", "steps": 300,
+    {"name": "anneal", "kind": "energy_minimization", "regime": "qmmm", "steps": 300,
      "temperature_k": 300, "qm_region": REGION},
-    {"name": "nve_check", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
+    {"name": "nve_check", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
      "steps": 1000, "starts_from": "anneal", "qm_region": REGION},
-    {"name": "heat", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT", "steps": 1500,
+    {"name": "heat", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
+     "steps": 1500,
      "starts_from": "anneal", "temperature_k": {"to_k": 300, "start_k": 3.4},
      "qm_region": REGION},
-    {"name": "production", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVT",
+    {"name": "production", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
      "steps": 5000, "temperature_k": 300, "qm_region": REGION}]
 
 
@@ -159,7 +160,8 @@ def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.lineage import lineage
 
-    coupled_study(ws_ctx, [{"name": "reference", "kind": "single_point", "regime": "qmmm",
+    coupled_study(ws_ctx, [{"name": "reference", "kind": "single_point_calculation",
+                            "regime": "qmmm",
                             "qm_region": REGION}])
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "reference"})
     assert prepared.ok, prepared.summary
@@ -167,14 +169,14 @@ def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
     run_input = ArtifactRef.from_path(ws.resolve(prepared.files["cpmd_input"]), "cpmd_input",
                                       root=ws.root)
     assert lineage(ws).rendered_from(run_input.path, run_input.sha256).startswith(
-        "cpmd.single_point@v")
+        "cpmd.single_point_calculation@v")
 
 
 def _spin_study(ws_ctx, charge, multiplicity, locks):
     """A coupled stage of acetone stating this charge and spin, under the researcher's locks."""
     from tests.conftest import coupled_study
 
-    coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
+    coupled_study(ws_ctx, [{"name": "run", "kind": "molecular_dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 50, "qm_region": {
                                 "components": ["solute"], "charge": charge,
                                 "multiplicity": multiplicity}}],
@@ -343,7 +345,7 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.lineage import latest_outputs
 
-    held = coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics",
+    held = coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics",
                                    "regime": "qmmm", "ensemble": "NVE", "steps": 10,
                                    "qm_region": REGION}])
     ws = ws_ctx.workspace
@@ -364,7 +366,7 @@ def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
 
 
 def test_preparation_refuses_a_skewed_starting_structure(ws_ctx):
-    coupled_study(ws_ctx, [{"name": "production", "kind": "dynamics", "regime": "qmmm",
+    coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
     ws = ws_ctx.workspace
     held = read_mandate(ws)
@@ -403,7 +405,7 @@ def test_stage_preparation_records_generated_partition_inputs(ws_ctx):
 
 def test_unpartitioned_stage_waits_for_its_predecessors_coordinates(ws_ctx):
     call, _ = _study_before_selecting(ws_ctx, [
-        {"name": "relax", "kind": "minimize", "steps": 100},
+        {"name": "relax", "kind": "energy_minimization", "steps": 100},
         _qmmm("coupled", qm_region={"components": ["solute"]})])
     written = REGISTRY.call("mandate_write", ws_ctx, call)
     assert written.ok
@@ -502,7 +504,7 @@ BEYOND_TEMPLATE = {
 def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
     from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
 
-    coupled_study(ws_ctx, [{"name": "run", "kind": "dynamics", "regime": "qmmm",
+    coupled_study(ws_ctx, [{"name": "run", "kind": "molecular_dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 50, "qm_region": {
                                 "components": ["solute"], "charge": 0, "multiplicity": 1}}])
     system = parse_cpmd(ws_ctx.workspace.resolve(next(

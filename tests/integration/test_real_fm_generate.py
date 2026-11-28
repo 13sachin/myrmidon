@@ -98,10 +98,11 @@ def test_generate_reference_pair(ctx, approve_mandate):
     # a frame each step, so each reference record pairs with a GROMACS frame
     approve_mandate(
         ctx, "Generate a force-matching reference pair, and fit it", 320.0,
-        stages=[{"name": "reference", "kind": "dynamics", "regime": "qmmm", "ensemble": "NVE",
+        stages=[{"name": "reference", "kind": "molecular_dynamics", "regime": "qmmm",
+                 "ensemble": "NVE",
                  "steps": STEPS, "sampling_ps": 2.418884326585747e-4, "qm_region": region},
-                {"name": "rerun", "kind": "single_point", "regime": "mm"},
-                {"name": "fit", "kind": "parameter_fit", "qm_region": region}],
+                {"name": "rerun", "kind": "single_point_calculation", "regime": "mm"},
+                {"name": "fit", "kind": "force_matching", "qm_region": region}],
         hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
                      "coupling": {"scheme": "mimic"}},
         selections={"solute": {"of": "ligand"}},
