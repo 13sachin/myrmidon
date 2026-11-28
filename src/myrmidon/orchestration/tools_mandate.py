@@ -19,7 +19,7 @@ from myrmidon.analysis.qm_region import open_chemistry
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import SelectionDefinition, selection_key
-from myrmidon.core.observation import Observation, ToolError, failed
+from myrmidon.core.observation import Observation, ToolError, failed, refused
 from myrmidon.core.tool import REGISTRY, ToolContext, books, precheck, tool
 from myrmidon.core.validation import Finding
 from myrmidon.engines.reading import Reading
@@ -770,6 +770,8 @@ def _system_views(ctx: ToolContext, params: MandateWriteParams
 )
 def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
     ws = ctx.workspace
+    if (old := mandates.schema_refusal(ws)) is not None:
+        return refused([old])
     existing = mandates.read_mandate(ws)
     named_protocol = "protocol" in params.model_fields_set
     if params.revise and existing is not None:
@@ -941,10 +943,13 @@ class MandateShowParams(BaseModel):
 )
 def mandate_show(ctx: ToolContext, params: MandateShowParams) -> Observation:
     mandate = mandates.read_mandate(ctx.workspace)
+    old = mandates.schema_refusal(ctx.workspace)
     if mandate is None:
-        return failed("MANDATE_ABSENT", "this study has no mandate",
-                      "mandate_write once the system is built")
+        return refused([old]) if old is not None else failed(
+            "MANDATE_ABSENT", "this study has no mandate", "mandate_write once the system is built")
     obs = _observe(ctx, mandate, "")
+    if old is not None:  # shown as the history it is
+        obs.findings.append(Finding(**old.model_dump(exclude={"severity"})))
     obs.summary = (f"mandate revision {mandate.revision}, "
                    + ("approved" if obs.approved else f"not approved: {obs.why_not}")
                    + f"; {obs.used_core_h:g} core-h used, {obs.in_flight_core_h:g} in flight, "

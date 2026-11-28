@@ -13,7 +13,8 @@ changed is a different mandate, and an approval given for the old digest does no
 it. A schema 3 mandate names the system's parts by the ids its manifest gives them
 (components, groups) and by the selections it defines; a schema 2 file states its
 ``subsystems`` in the topology's vocabulary and keeps the digest it was approved with; a
-schema 1 file is refused (``MANDATE_SCHEMA_UNSUPPORTED``). An
+schema 1 file is refused (``MANDATE_SCHEMA_UNSUPPORTED``). A schema 2 study is history: read,
+its digest verified, never written over, revised or booked under (``MANDATE_SCHEMA_FROZEN``). An
 approval is a ledger event (``mandate_approve``) recorded by the researcher's own act —
 `myrmidon approve`, a client's dialog, Hermes's `/approve` — never by a tool the model is
 handed.
@@ -765,7 +766,7 @@ class Mandate(_Strict):
         if value < 2:  # the oldest schema read: 2
             raise PydanticCustomError(
                 "MANDATE_SCHEMA_UNSUPPORTED",
-                "a schema {schema} mandate is not read: write the study's mandate again",
+                "a schema {schema} mandate is not read: a new study writes its own",
                 {"schema": value})
         return value
 
@@ -1047,6 +1048,26 @@ def read_mandate(ws) -> Mandate | None:
         return None
 
 
+def schema_refusal(ws) -> Precondition | None:
+    """The study's mandate file, when its schema is older than 3, as the refusal that says
+    so: schema 1 is not read, schema 2 is read as history and never written over, revised
+    or booked under. None for schema 3, or no file. The file's own ``schema`` key decides,
+    so a file :func:`read_mandate` cannot validate is still named for what it is."""
+    path = ws.root / MANDATE_FILE if ws is not None else None
+    try:
+        schema = (yaml.load(path.read_text(), Loader=YAML_LOADER) or {}).get("schema")
+    except (AttributeError, OSError, yaml.YAMLError):
+        return None
+    if not isinstance(schema, int) or schema >= SCHEMA:
+        return None
+    return Precondition(
+        id="MANDATE_SCHEMA_UNSUPPORTED" if schema < 2 else "MANDATE_SCHEMA_FROZEN",
+        message=f"{MANDATE_FILE} is a schema {schema} mandate, "
+        + ("which is not read" if schema < 2 else
+           "read as history: never written over, revised or booked under"),
+        suggestion="study_create a new study, which writes its own mandate")
+
+
 def write_mandate(ws, mandate: Mandate) -> Mandate:
     """Hash the system files, compute the digest, write `mandate.yaml`, and keep a copy of
     the revision under the study's state directory."""
@@ -1102,6 +1123,8 @@ def why_not_holding(ws) -> str:
     """Why no mandate holds, in one sentence; "" when one does."""
     mandate = read_mandate(ws)
     if mandate is None:
+        if (old := schema_refusal(ws)) is not None:
+            return old.message
         if ws is not None and (ws.root / MANDATE_FILE).is_file():
             return f"{MANDATE_FILE} does not parse: write it again with mandate_write"
         return "this study has no mandate: mandate_write, then the researcher approves it"

@@ -48,3 +48,23 @@ def test_a_compiled_seeds_submission_authority(supplied_study, case, code):
     assert (code in {f.id for f in found}) if code else not [
         f for f in found if f.severity in {"block", "warn"}]
     assert not any(event.tool == "stage_run" and event.ok for event in ws.ledger.events())
+
+
+def test_no_job_is_booked_under_a_schema_2_mandate(supplied_study):
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.tool import CALL_MANDATE
+    from myrmidon.execution.gate import submission_gate
+    from myrmidon.orchestration.tools_stage_run import StageRunParams
+
+    ctx, ws = supplied_study, supplied_study.workspace
+    mandate = mandates.read_mandate(ws)
+    held = ws.root / mandates.MANDATE_FILE
+    held.write_text(held.read_text().replace("schema: 3", "schema: 2", 1))
+    params = StageRunParams(stage="supplied", walltime_min=1, cores=2).sized(ctx)
+    token = CALL_MANDATE.set(mandate.digest)
+    try:
+        found, checked = submission_gate(ctx, params, "stage_run")
+    finally:
+        CALL_MANDATE.reset(token)
+    assert ("mandate_schema" in checked, [f.id for f in found if f.severity == "block"]) == (
+        True, ["MANDATE_SCHEMA_FROZEN"])

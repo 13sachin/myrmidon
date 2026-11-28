@@ -863,3 +863,14 @@ def test_seed_files_of_two_stages_remain_independent(ws_ctx):
     assert obs.ok, obs.summary
     pins = [stage.seed.files[0].pin for stage in read_mandate(ws).method.stages]
     assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [b"first", b"second"]
+
+
+@pytest.mark.parametrize("schema,code", [(1, "MANDATE_SCHEMA_UNSUPPORTED"),
+                                         (2, "MANDATE_SCHEMA_FROZEN")])
+def test_a_mandate_older_than_schema_3_is_never_written_over(box, schema, code):
+    _box(box)
+    held = box.workspace.root / mandates.MANDATE_FILE
+    held.write_text(held.read_text().replace("schema: 3", f"schema: {schema}", 1))
+    before = held.read_bytes()
+    written = _box(box, ceiling_core_h=20.0, revise=True, reason="more")
+    assert (written.ok, written.error.code, held.read_bytes()) == (False, code, before)

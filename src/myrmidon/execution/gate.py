@@ -47,6 +47,8 @@ def submission_gate(ctx: ToolContext, params, tool: str
         checked.append("machine_fit")
     est, findings = budget_warnings(resources, ctx.config.compute, ctx.config.backend)
     ws = ctx.workspace
+    if (old := mandates.schema_refusal(ws)) is not None:
+        return [*findings, old], [*checked, "mandate_schema"]
     # the registry found the approved mandate this call is made under, if one holds
     held = mandates.read_mandate(ws) if CALL_MANDATE.get() else None
     if held is not None and held.digest == CALL_MANDATE.get():

@@ -262,3 +262,19 @@ def test_an_lmax_cpmd_reads_as_no_channel_is_refused(lmax):
 
     with pytest.raises(ValidationError):
         QM(method="blyp_mt", pseudopotential_lmax=lmax)
+
+
+# (the schema key of the mandate file on disk, the refusal it is): a schema 2 study is history
+@pytest.mark.parametrize("text,code", [
+    ("schema: 1\nquestion: q\n", "MANDATE_SCHEMA_UNSUPPORTED"),
+    ("schema: 2\nquestion: q\n", "MANDATE_SCHEMA_FROZEN"),
+    ("schema: 3\nquestion: q\n", None),
+    (None, None),
+])
+def test_a_mandate_file_older_than_schema_3_is_refused_for_what_it_is(ws_ctx, text, code):
+    from myrmidon.core.mandate import MANDATE_FILE, schema_refusal
+
+    if text is not None:
+        (ws_ctx.workspace.root / MANDATE_FILE).write_text(text)
+    refusal = schema_refusal(ws_ctx.workspace)
+    assert (refusal.id if refusal else None) == code
