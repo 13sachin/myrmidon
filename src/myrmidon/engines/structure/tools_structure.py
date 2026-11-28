@@ -293,8 +293,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
         advisory.append(Finding(
             id="STRUCTURE_RESIDUES_MUTATED",
             message="side chains built for " + ", ".join(m for m in mutated if "PDBFixer" in m)
-            + ": their positions are modelled, not observed",
-            suggestion="say so in the report"))
+            + ": their positions are modelled, not observed"))
 
     built: dict[str, list[str]] = {}
     unbuilt = "build_missing_atoms is false"
@@ -315,8 +314,7 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
             message=f"built the heavy atoms {len(built)} residue(s) lacked "
             f"({_listed(built)}) from their templates with PDBFixer: their positions are "
             "modelled, not observed",
-            suggestion="say so in the report; build_missing_atoms false keeps the residues "
-            "as deposited"))
+            suggestion="build_missing_atoms false keeps the residues as deposited"))
     if lacking_atoms:
         advisory.append(Finding(
             id="STRUCTURE_ATOMS_MISSING",
@@ -437,8 +435,7 @@ def _ligand_findings(ligands: list[dict]) -> list[Finding]:
         out.append(Finding(
             id="LIGAND_HAS_NO_HYDROGENS",
             message=f"{', '.join(bare)} as deposited carr{'ies' if len(bare) == 1 else 'y'} "
-            "no hydrogens: the protonation state is not in the file",
-            suggestion="name the state taken when each is parametrised"))
+            "no hydrogens: the protonation state is not in the file"))
     return out
 
 

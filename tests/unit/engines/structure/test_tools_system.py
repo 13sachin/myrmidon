@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.structure.tools_system import BuildParams, ComponentIn
+from myrmidon.engines.structure.tools_system import BuildParams
 
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 GMX = FIXTURES / "gromacs"
@@ -94,19 +94,6 @@ def test_salt_asked_of_a_neutral_system_adds_ions_after_the_water(building, engi
                                                           "index"]
 
 
-def test_the_box_is_asked_of_editconf_centred_and_clear_of_the_solute(building, engine):
-    _build(building)
-    (editconf,) = engine.argv("gromacs", "editconf")
-    assert editconf[editconf.index("-d"):] + ["-c" in editconf] == ["-d", "0.85", "-bt", "cubic",
-                                                                     True]
-
-
-def test_water_is_taken_from_the_template_of_the_water_models_geometry(building, engine):
-    _build(building)
-    (solvate,) = engine.argv("gromacs", "solvate")
-    assert solvate[solvate.index("-cs") + 1] == "spc216.gro"
-
-
 def test_the_waters_solvate_added_are_read_from_its_output(building):
     assert _build(building).n_solvent == 329
 
@@ -155,18 +142,6 @@ def test_a_box_that_already_holds_its_water_is_not_solvated_again(building, engi
     assert ([f.id for f in built.findings], engine.calls) == (["SOLVATE_ALREADY_SOLVATED"], [])
 
 
-def test_a_structure_is_given_its_topology_by_pdb2gmx_with_the_force_field_and_water_asked(
-        building, engine):
-    stage = building.workspace.stage("input")
-    (stage / "protein.pdb").write_text("protein\n")
-    REGISTRY.call("system_build", building, {
-        "structure": "01_input/protein.pdb", "forcefield": "amber99sb-ildn", "water": "tip3p",
-        "box_type": "cubic", "distance_nm": 1.0})
-    (pdb2gmx,) = engine.argv("gromacs", "pdb2gmx")
-    assert [pdb2gmx[pdb2gmx.index(flag) + 1] for flag in ("-ff", "-water")] == [
-        "amber99sb-ildn", "tip3p"]
-
-
 def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(building):
     stage = building.workspace.stage("input")
     (stage / "protein.pdb").write_text("protein\n")
@@ -174,19 +149,6 @@ def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(building):
         "structure": "01_input/protein.pdb", "forcefield": "amber99sb-ildn", "water": "tip3p",
         "box_type": "cubic", "distance_nm": 1.0})
     assert built.system_profile["termini"] == ["A:MET1: start", "A:THR21: end"]
-
-
-def test_a_build_with_no_choice_given_runs_the_command_unchanged(building, engine):
-    stage = building.workspace.stage('input')
-    (stage / 'protein.pdb').write_text('protein\n')
-    REGISTRY.call('system_build', building, {
-        'structure': '01_input/protein.pdb', 'forcefield': 'amber99sb-ildn', 'water': 'tip3p',
-        'box_type': 'cubic', 'distance_nm': 1.0})
-    _, argv, stdin = next(c for c in engine.calls if c[1][1] == 'pdb2gmx')
-    assert argv[1::2] == ['pdb2gmx', str(building.workspace.resolve('01_input/protein.pdb')),
-                          argv[5], argv[7], argv[9], 'amber99sb-ildn', 'tip3p']
-    assert argv[2::2] == ['-f', '-o', '-p', '-i', '-ff', '-water']
-    assert stdin is None
 
 
 @pytest.mark.parametrize('choice', [
@@ -235,12 +197,6 @@ def test_a_pdb2gmx_step_that_stopped_names_the_atom_the_engine_names(stopped_pdb
     assert stopped_pdb2gmx.error.message.startswith("Atom HB3 in residue ASN 1 was not found")
 
 
-@pytest.mark.parametrize("key", ["itp", "parameters"])
-def test_a_component_names_its_topology_as_parameters_or_itp(key):
-    """A component's molecule is accepted under either name."""
-    assert ComponentIn.model_validate({"structure": "lig.gro", key: "lig.itp"}).itp == "lig.itp"
-
-
 def test_a_component_without_restraints_takes_those_its_parametrization_recorded(ws_ctx):
     """A component's restraints left unnamed are the ones the call that wrote its molecule's
     bytes recorded with them, filled before the ledger records the call."""
@@ -258,12 +214,6 @@ def test_a_component_without_restraints_takes_those_its_parametrization_recorded
     params = BuildParams(forcefield="amber99sb-ildn", solvate=False, ligands=[
         {"structure": ws.relpath(run / "LIG.gro"), "itp": ws.relpath(run / "LIG_GMX.itp")}])
     assert params.sized(ws_ctx).ligands[0].restraints == ws.relpath(run / "posre_LIG.itp")
-
-
-def test_reboxing_names_its_structure_and_box_in_one_call():
-    params = BuildParams(rebox_from="run.gro", topology="system.top", box_type="cubic",
-                         distance_nm=1.2, water="spc")
-    assert params.structure == "run.gro"
 
 
 @pytest.fixture

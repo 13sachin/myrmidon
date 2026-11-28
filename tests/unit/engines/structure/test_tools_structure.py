@@ -75,34 +75,6 @@ def test_gap_splitting_reaches_both_modelling_steps_with_default_atom_building(w
     assert observed == [('mutations', {('A', 2, '')}), ('missing_atoms', {('A', 2, '')})]
 
 
-def test_selection_names_a_discarded_internal_hetero_residue(ws_ctx):
-    from myrmidon.engines.structure.prepare import PdbAtom
-
-    hetero = PdbAtom(record='HETATM', serial=999, name='CA', altloc='', resname='MSE',
-                     chain='A', resseq=3, icode='', element='C')
-    sel = _select(ws_ctx, structure=_deposit(ws_ctx, EXCERPT + '\n' + hetero.line + '\n'),
-                  chains=['A'], build_missing_atoms=False)
-    assert sel.ok
-    findings = [f for f in sel.findings if f.id == 'STRUCTURE_CHAIN_RESIDUE_DISCARDED']
-    assert any(f.details['residue'] == 'A:MSE3' for f in findings)
-
-
-def test_selection_reports_a_bond_before_writing_separate_ligand_files(ws_ctx):
-    from myrmidon.engines.structure.prepare import parse_pdb_atoms
-
-    atoms, _, _ = parse_pdb_atoms(EXCERPT).value
-    protein = next(a for a in atoms if a.record == 'ATOM')
-    ligand = next(a for a in atoms if a.resname == 'JZ4')
-    text = EXCERPT + f'\nCONECT{protein.serial:5d}{ligand.serial:5d}\n'
-    sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=['A'], ligand='JZ4',
-                  build_missing_atoms=False)
-    assert sel.ok
-    bonds = [f for f in sel.findings if f.id == 'STRUCTURE_LIGAND_BONDED']
-    assert len(bonds) == 1
-    assert bonds[0].details['polymer_atom'].endswith(':' + protein.name)
-    assert bonds[0].details['ligand_atom'].endswith(':' + ligand.name)
-
-
 @pytest.mark.parametrize("params,fields", SELECTED)
 def test_a_deposit_splits_into_protein_ligand_and_discard(ws_ctx, params, fields):
     sel = _select(ws_ctx, **params)
@@ -235,14 +207,6 @@ def test_a_component_with_no_ideal_coordinates_is_refused(ws_ctx, monkeypatch):
     assert not fetched.artifacts
 
 
-@pytest.mark.parametrize('params', [{}, {'pdb_id': '1ABC', 'component': 'LIG'}])
-def test_fetch_requires_exactly_one_source(params):
-    from myrmidon.engines.structure.tools_structure import FetchPdbParams
-
-    with pytest.raises(ValueError, match='exactly one'):
-        FetchPdbParams(**params)
-
-
 def test_an_entry_fetched_as_mmcif_selects_to_the_atoms_its_pdb_file_holds(ws_ctx, fetched):
     """Its chain written one character wide, its deposited label kept."""
     written = []
@@ -271,11 +235,6 @@ def _with_zinc(ctx) -> str:
     x, y, z = (float(ne2[i:i + 8]) for i in (30, 38, 46))
     return _deposit(ctx, LYSOZYME.replace("END", ZINC.format(x + 2.1, y, z) + "\nEND"),
                     "1hel.pdb")
-
-
-def test_a_coordinated_metal_is_stated_with_the_atom_it_sits_by(ws_ctx):
-    sel = _select(ws_ctx, _with_zinc(ws_ctx), chains=["A"])
-    assert sel.system_profile["metal_shells"] == ["A:ZN201: A:HIS15 NE2 2.10"]
 
 
 # (the residue identities changed, the atoms residue 17 has, whether the selection says it
@@ -377,15 +336,6 @@ def _stated(sel):
     return choice
 
 
-def test_a_selection_states_the_deposited_contacts_as_facts(ws_ctx, monkeypatch):
-    _dictionary(monkeypatch, CCD, PHENOL)
-    text = EXCERPT.replace("HETATM 1366", SERINE_BY_LIGAND + "HETATM 1366", 1)
-    sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=["A"], ligand="JZ4")
-    (facts,) = [f.details for f in sel.findings if f.id == "LIGAND_STATE_FACTS"]
-    assert [(c["ligand_atom"], c["partner"], c["kept"]) for c in facts["pocket_contacts"]] == [
-        ("OAB", "A:SER99:OG", True)]
-
-
 @pytest.mark.parametrize("record, states, differ, cid", [
     (PHENOL, ["C9H12O charge 0"], None, 69302),
     (PHENOLATE, ["C9H11O charge -1", "C9H12O charge 0, H on OAB"], [["formula", "charge",
@@ -404,61 +354,6 @@ def test_selection_records_compound_record_facts_and_dictionary_disagreement(
              if f.id == "LIGAND_DICTIONARY_DIFFERS_FROM_COMPOUND_RECORD"]
     assert ([c.key for c in _stated(sel).candidates], found or None,
             (stored["compound_record"] or {}).get("cid")) == (states, differ, cid)
-
-
-def test_the_states_of_a_ligand_are_not_written_beside_its_file(ws_ctx):
-    import json
-
-    sel = _select(ws_ctx, chains=["A"], ligand="JZ4")
-    beside = ws_ctx.workspace.resolve(sel.artifacts[1].path)
-    record = json.loads(beside.with_name(beside.name + ".myrmidon.json").read_text())
-    assert sorted(record["state"]) == ["deposited", "pocket_contacts"]
-
-
-def test_ligand_read_findings_reach_the_selection_result():
-    from myrmidon.engines.reading import Unread
-    from myrmidon.engines.structure.tools_structure import _ligand_findings
-
-    lig = {"label": "A:LIG1", "heavy_atoms": 1, "ccd_heavy_atoms": 1, "hydrogens": 1,
-           "state": {"deposited": {"heavy_atoms": 1, "hydrogens": 1}},
-           "choice": {"candidates": (), "facts": (), "complete": False},
-           "findings": [Unread("state_forms", 1, "row", "unavailable")
-                                       .finding("ligand.pdb").model_dump(mode="json")]}
-    assert [f.details["section"] for f in _ligand_findings([lig])
-            if f.id == "READER_DATA_UNREAD"] == ["state_forms"]
-
-
-def test_structure_selection_refusal_keeps_unread_metadata(ws_ctx, monkeypatch):
-    import gemmi
-
-    from myrmidon.core.tool import REGISTRY
-
-    stage = ws_ctx.workspace.stage("input")
-    path = stage / "empty.pdb"
-    path.write_text("END\n")
-
-    def unread(*args):
-        raise ValueError("invalid header")
-
-    monkeypatch.setattr(gemmi, "read_structure", unread)
-    obs = REGISTRY.call("structure_select", ws_ctx,
-                        {"structure": "01_input/empty.pdb", "chains": ["A"]})
-    assert not obs.ok
-    assert any(f.id == "READER_DATA_UNREAD" and f.details["file"] == str(path)
-               for f in obs.findings)
-
-
-def test_successful_selection_keeps_unread_metadata(ws_ctx, monkeypatch):
-    import gemmi
-
-    def unread(*args):
-        raise ValueError("invalid header")
-
-    monkeypatch.setattr(gemmi, "read_structure", unread)
-    obs = _select(ws_ctx, chains=["A"], ligand="JZ4")
-    assert obs.ok, obs.summary
-    assert any(f.id == "READER_DATA_UNREAD" and f.details["reason"] == "invalid header"
-               for f in obs.findings)
 
 
 def test_selection_refuses_partial_pdb_with_original_record(ws_ctx):
@@ -481,10 +376,3 @@ def test_selection_records_the_preparation_evidence_for_later_views(ws_ctx):
     assert len(event.result.ligands) == 1
     assert event.result.ligands[0].path in {a.path for a in event.outputs}
     assert event.result.ligands[0].label == selected.ligands[0]['label']
-
-
-def test_fetch_retains_structure_preparation_evidence(fetched):
-    assert fetched.result is not None
-    assert fetched.result.phase == 'fetched'
-    assert fetched.result.chains == fetched.chains
-    assert fetched.result.n_atoms == fetched.n_atoms

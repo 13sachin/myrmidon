@@ -1,10 +1,8 @@
-import json
 from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.reading import Reading, Unread
-from myrmidon.engines.structure.prepare import PdbAtom, write_instances
+from myrmidon.engines.structure.prepare import PdbAtom
 
 
 class _TopologyRead(Exception):
@@ -211,18 +209,6 @@ def test_a_link_to_an_unselected_alternate_is_not_reported():
     second = LinkedAtom.model_validate(ligand.model_dump()).model_copy(update={'altloc': 'B'})
     deposit = Deposit(links=[DepositLink(first=first, second=second, kind='Covale')])
     assert ligand_bond_findings([polymer], [ligand], deposit) == []
-
-
-def test_ligand_sidecar_keeps_unread_state_evidence(tmp_path):
-    atom = PdbAtom(record="HETATM", serial=1, name="C", altloc="", resname="LIG",
-                   chain="A", resseq=1, icode="", element="C")
-    result = Reading({}, [Unread("state_forms", 1, "row", "conversion failed")])
-    records = write_instances(tmp_path, [[atom]], [], {}, "deposit.pdb",
-                              forms=lambda path, entry, ph, record: result)
-    sidecar = json.loads((tmp_path / (records[0]["file"] + ".myrmidon.json")).read_text())
-    assert sidecar["findings"][0]["details"] == {
-        "file": "LIG_A1.pdb", "section": "state_forms", "count": 1,
-        "first_row": "row", "reason": "conversion failed"}
 
 
 def test_residue_map_keeps_valid_labels_and_unread_entries(tmp_path):

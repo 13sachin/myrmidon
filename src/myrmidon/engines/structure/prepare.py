@@ -703,7 +703,6 @@ def ligand_bond_findings(polymer: list[PdbAtom], ligands: list[PdbAtom],
                 message=f"deposit records a {link.kind} connection between polymer atom "
                         f"{labels[0]} and ligand atom {labels[1]}",
                 means="separate ligand parameters do not describe this connection",
-                suggestion="supply parameters that respect the deposited connection",
                 details={"polymer_atom": labels[0], "ligand_atom": labels[1],
                          "connection_type": link.kind}))
     return findings
@@ -774,7 +773,6 @@ def discarded_chain_findings(atoms: list[PdbAtom], kept: list[PdbAtom]) -> list[
             id="STRUCTURE_CHAIN_RESIDUE_DISCARDED",
             message=f"discarded {residue} between {left} and {right}; the chain loses "
                     "this residue and is broken there",
-            suggestion="keep the residue and supply its parameters, or accept the break",
             details={"residue": residue, "before": left, "after": right,
                      "atoms": len(group)}))
     return findings
