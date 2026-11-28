@@ -193,8 +193,8 @@ class DecisionRequest(BaseModel):
     choice: str = Field(min_length=1, description="what was chosen, or ruled out; numbers "
                         "stay in the ledger")
     by: Literal["researcher", "model", "default"] = Field(
-        default="model", description="researcher (with their words in said), model, or "
-        "default (a named default taken as it stands)")
+        description="researcher (with their words in said), model, or default (a named "
+        "default taken as it stands)")
     said: str = Field(default="", description="the researcher's words, verbatim")
     basis: Basis
 

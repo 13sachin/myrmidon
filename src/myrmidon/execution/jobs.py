@@ -463,7 +463,11 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
     researcher's lock ``rules``; omitted, the locks are checked at submission), held to the
     submission gate, built by the engine that runs it and submitted as one job, its
     companions placed beside it."""
-    precheck(ctx, run_findings(ctx, params, rules))
+    precheck(ctx, [*run_findings(ctx, params, rules), *([Precondition(
+        id="STAGE_RUN_WALKS", message="a walk of stages (through, or a wait) is the stages' "
+        "own steps one after another, not one submission",
+        suggestion="orchestration/walk.py::run_through walks them; or leave out through "
+        "and wait_seconds")] if params.walks() else [])])
     stage = read_protocol(ctx.workspace).stage(params.stage)
     engine = _engine_of(stage)
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
@@ -705,8 +709,8 @@ class LigandRequest(BaseModel):
         description="force field: force constant of the heavy atoms' position restraints, "
         "kJ/mol/nm²")
     by: Literal["researcher", "model"] = Field(
-        default="model", description="who chose the state: 'researcher' only for one they "
-        "named, with their words in said")
+        description="who chose the state: 'researcher' only for one they named, with their "
+        "words in said")
     said: str = Field(default="", description="with by='researcher': their words, verbatim")
     basis: Basis | None = Field(
         default=None,
@@ -879,7 +883,7 @@ class BuildRequest(BaseModel):
         return self.model_copy(update={"ligands": ligands})
 
 
-@recorded("system_build", expensive=True, gate=submission_gate,
+@recorded("system_build", expensive=True,
           contract=Contract(consumes={"structure": "structure", "topology": "topology",
                                     "rebox_from": "structure",
                                     "ligands": COMPONENT_FILE_KINDS},

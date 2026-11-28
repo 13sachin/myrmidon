@@ -334,7 +334,7 @@ def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> 
             _park(inbox, state, report, f"The rerun of {failure.submission.tool} was refused: "
                   f"{again.error.message}", [again.summary], [CONTINUE, STOP, REVISE])
             return
-        failure.rerun = rerun
+        failure.rerun = again
         waking.append(failure)
         state.pending.append(failure.collection.event_id)
     unseen = [e.event_id for e in _collections(ws) if e.event_id not in state.shown

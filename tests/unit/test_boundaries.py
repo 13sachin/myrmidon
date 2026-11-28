@@ -3,6 +3,8 @@
 import ast
 from pathlib import Path
 
+import pytest
+
 SRC = Path(__file__).parents[2] / 'src' / 'myrmidon'
 
 # Each count is exact: a removed violation must remove its exception as well.
@@ -139,3 +141,17 @@ def test_no_package_below_the_tools_calls_up_into_them():
     below = ('core', 'knowledge', 'engines', 'analysis', 'execution', 'orchestration')
     assert {str(path.relative_to(SRC)) for package in below
             for path in (SRC / package).rglob('*.py') if _registry_calls(path)} == set()
+
+
+@pytest.mark.parametrize('module', [
+    'myrmidon.execution.prepare', 'myrmidon.execution.jobs', 'myrmidon.analysis.measure',
+    'myrmidon.orchestration.walk', 'myrmidon.orchestration.mandate_compile',
+    'myrmidon.engines.gromacs.adapter', 'myrmidon.engines.mimic.adapter'])
+def test_a_step_imports_from_python_without_the_tools(module):
+    """The deterministic packages are the SDK: each imports in a fresh interpreter on its
+    own, and none of them loads the tools."""
+    import subprocess
+    import sys
+
+    code = f'import {module}, sys; assert "myrmidon.tools" not in sys.modules'
+    assert subprocess.run([sys.executable, '-c', code], capture_output=True).returncode == 0

@@ -35,6 +35,19 @@ def progress(kind: str):
     return wrap
 
 
+_MISSING = object()
+
+
+def _collector(table: dict, kind: str, default=_MISSING):
+    """The reader ``kind`` registered; every engine's adapter loaded first when none has, so
+    a Python caller that never loaded the tools collects its jobs as a tool does."""
+    if kind not in table:
+        from myrmidon.engines.registry import adapters
+
+        adapters()  # each engine registers what collects its jobs as it loads
+    return table[kind] if default is _MISSING else table.get(kind, default)
+
+
 def kind_of(record: JobRecord) -> str:
     kind = record.meta.get("kind")
     if not isinstance(kind, str) or not kind:
@@ -46,12 +59,12 @@ def collect_job(ctx: ToolContext, record: JobRecord, state: JobState,
                 exit_code: int | None) -> Observation:
     """The outcome of a job that has ended: artifacts hashed, results parsed, or a
     diagnosis with the log tail, by the collector its kind registered."""
-    return _COLLECTORS[kind_of(record)](ctx, record, state, exit_code)
+    return _collector(_COLLECTORS, kind_of(record))(ctx, record, state, exit_code)
 
 
 def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:
     """How far a running job has got, by its kind's reader; (None, "") when it has none."""
-    reader = _PROGRESS.get(kind_of(record))
+    reader = _collector(_PROGRESS, kind_of(record), None)
     return reader(record) if reader else (None, "")
 
 

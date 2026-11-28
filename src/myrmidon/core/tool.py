@@ -739,7 +739,7 @@ def _included(tool: str, inputs: list[ArtifactRef], ctx: ToolContext) -> list[Ar
     from myrmidon.core.contracts import includes_of
     from myrmidon.core.lineage import kind_read
 
-    if ctx.workspace is None:
+    if getattr(ctx, "workspace", None) is None:
         return []
     root = ctx.workspace.root.resolve()
     origin = Path(ctx.workspace.origin).resolve() if ctx.workspace.origin else None

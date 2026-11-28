@@ -1,4 +1,7 @@
-"""Session summary: make the harness visible.
+"""The study as a session meets it: a study created or opened, the machine's doctor, the
+catalog of what this machine offers, and the session summary.
+
+The summary makes the harness visible.
 
 Counted from the workspace ledger and job store over a time window — what
 went through the tools, what was refused, what it cost, what it produced.

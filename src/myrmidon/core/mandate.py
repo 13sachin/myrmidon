@@ -195,13 +195,13 @@ def read_mandate(ws) -> Mandate | None:
         return None
 
 
-
 def researcher_locks(ws) -> list[LockRule]:
     """The researcher's locks the study's mandate states: what a stage's chemistry, an
     engine's check or a compile defers to as theirs, passed down to it as its rules; empty
     without a mandate."""
     mandate = read_mandate(ws)
     return list(mandate.locks) if mandate is not None else []
+
 
 def schema_refusal(ws) -> Precondition | None:
     """The study's mandate file, when its schema is older than 4, as the refusal that says

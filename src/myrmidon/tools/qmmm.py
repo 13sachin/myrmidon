@@ -1,9 +1,5 @@
 """The QM/MM tools: select the QM region, and collect the reference dataset a force-matching
-fit trains against.
-
-Bind the public QM-region tool to trusted library resolution and engine partitioning.
-
-The reference dataset a parameter fit trains against, collected from a stage's runs.
+fit trains against from a stage's runs; both steps in ``execution/qm_region.py``.
 """
 
 from __future__ import annotations

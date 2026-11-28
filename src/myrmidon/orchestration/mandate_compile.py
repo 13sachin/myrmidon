@@ -1049,6 +1049,9 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
             and spec.question != mandate.question:
         # the question the study answers, carried where a script and a report read it
         simulation.write_protocol(ws, spec.model_copy(update={"question": mandate.question}))
+        synced = True
+    else:
+        synced = False
     if mandate.status == "needs_input":
         summary = (f"mandate revision {mandate.revision} waits on the researcher: ask them "
                    + " ".join(mandate.questions) + " Then write it again with the answers.")
@@ -1070,7 +1073,9 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
     # digest, is theirs: it stays on the record, not in what the model is shown to say
     obs.quiet = {"text", "digest"}
     obs.artifacts = [ArtifactRef.from_path(ws.root / mandates.MANDATE_FILE,
-                                           mandates.MANDATE_ROLE, ws.root)]
+                                           mandates.MANDATE_ROLE, ws.root),
+                     *([ArtifactRef.from_path(ws.root / PROTOCOL_FILE, "protocol", ws.root)]
+                       if synced else [])]
     return obs
 
 

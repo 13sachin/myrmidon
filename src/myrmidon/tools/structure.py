@@ -1,31 +1,15 @@
 """The structure tools: fetch a deposited structure, select what it contributes to a system,
-parametrise a ligand, and build the simulation system.
-
-Structure tools: fetch a deposited structure, and select what it contributes to a system.
-
-A deposited structure carries more than the system a study simulates: crystal waters,
-buffer and cryo-protectant molecules, alternate locations, other copies of the chain.
-GROMACS reads what it is given: pdb2gmx keeps the first alternate location of every atom
-without saying so, and solvate refuses a box that already holds waters. The selection is
-made here, once, on the deposit read whole (an mmCIF entry of any size, with chain ids of
-any length), every count it drops reported, and the residues it changes listed.
-
-A small molecule parametrised as the engine that builds the system reads it: atom types,
-charges, coordinates, a topology and its heavy atoms' position restraints.
-
-The state (protonation, tautomer, net charge) is given, as a bonded file or a SMILES laid on
-the deposited atoms, and the force-field family chosen; the engine's adapter runs the
-parametrisation and checks what it wrote.
-
-A simulation system built in one call from a structure and its components: topology,
-box, water, ions and index.
-
-The force field, the water model, the box and the ions are the researcher's; the engine's
-adapter runs each step on files of its own and returns every completed step's files when a
-later one fails, so system_build can continue from those files.
+parametrise a ligand, and build the simulation system. Each names its step to the model:
+the fetch and the selection in ``engines/structure/prepare.py``, the parametrisation and the
+build in ``execution/jobs.py``. The force field, the water model, the box and the ions are
+the researcher's.
 """
 
 from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field
 
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
@@ -72,7 +56,9 @@ def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observa
 
 
 class LigandParams(LigandRequest):
-    pass
+    by: Literal["researcher", "model"] = Field(
+        default="model", description="who chose the state: 'researcher' only for one they "
+        "named, with their words in said")
 
 
 @tool(

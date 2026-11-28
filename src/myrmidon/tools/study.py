@@ -5,6 +5,8 @@ orchestration/report.py, core/studies.py)."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from myrmidon.core.evidence import DecisionRequest
@@ -63,7 +65,9 @@ def study_open(ctx: ToolContext, params: WorkspaceOpenParams) -> Observation:
 
 
 class DecisionRecordParams(DecisionRequest):
-    pass
+    by: Literal["researcher", "model", "default"] = Field(
+        default="model", description="researcher (with their words in said), model, or "
+        "default (a named default taken as it stands)")
 
 
 @tool(

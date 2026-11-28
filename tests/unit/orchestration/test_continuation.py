@@ -8,15 +8,26 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.execution.simulated import SimulatedBackend
 
 
-def _ticks_until(ws_ctx, wake, limit=60):
+def _rerun(ctx, tool, params):
+    """An identical rerun, made as the tool's call is."""
+    return REGISTRY.call(tool, ctx, params)
+
+
+def _refused(ctx, tool, params):
+    """A rerun the backend refused for a cause of its own, not the researcher's."""
+    from myrmidon.core.observation import failed
+
+    return failed("BACKEND_SUBMIT_FAILED", "the scheduler refused the submission")
+
+
+def _ticks_until(ws_ctx, wake, limit=60, rerun=_rerun):
     """Tick until the study is done, parked or blocked; the last report."""
     import time
 
     from myrmidon.orchestration.continuation import tick
 
     for _ in range(limit):
-        report = tick(ws_ctx, wake=wake, rerun=lambda ctx, tool, params: REGISTRY.call(
-            tool, ctx, params))
+        report = tick(ws_ctx, wake=wake, rerun=rerun)
         if report.done or report.parked or report.blocked:
             return report
         time.sleep(0.2)
@@ -69,9 +80,9 @@ def _woken(ws_ctx):
     return wake
 
 
-def _settled(ws_ctx):
+def _settled(ws_ctx, rerun=_rerun):
     """(the reruns made, the fix wakes, whether a question is parked) once ticks settle."""
-    report = _ticks_until(ws_ctx, _woken(ws_ctx))
+    report = _ticks_until(ws_ctx, _woken(ws_ctx), rerun=rerun)
     state, wakes = _recorded(ws_ctx.workspace)
     return sum(state["reruns"].values()), sum(w["fix"] for w in wakes), bool(report.parked)
 
@@ -82,18 +93,19 @@ def test_a_mandate_with_nothing_submitted_is_done_without_a_rerun(ws_ctx):
     assert _settled(ws_ctx) == (0, 0, False)
 
 
-# (failures before a success, the model fixes the mandate allows) -> the reruns made, the fix
-# wakes, whether a question is parked. A failure is rerun once; what still fails wakes the
-# model when the mandate allows a fix, and a wake that leaves nothing running and no report is
-# a question.
-TICKED = [(1, 0, 1, 0, False), (5, 1, 1, 1, True), (5, 0, 1, 0, True)]
+# (failures before a success, the model fixes the mandate allows, how a rerun is made) -> the
+# reruns made, the fix wakes, whether a question is parked. A failure is rerun once; what still
+# fails, or whose rerun did not go through, wakes the model when the mandate allows a fix, and
+# a wake that leaves nothing running and no report is a question.
+TICKED = [(1, 0, _rerun, 1, 0, False), (5, 1, _rerun, 1, 1, True), (5, 0, _rerun, 1, 0, True),
+          (5, 1, _refused, 0, 1, True)]
 
 
-@pytest.mark.parametrize("fails,fixes,made,fix_wakes,parked", TICKED)
+@pytest.mark.parametrize("fails,fixes,rerun,made,fix_wakes,parked", TICKED)
 def test_a_tick_collects_reruns_and_wakes_the_agent_under_the_mandate(
-        ws_ctx, fails, fixes, made, fix_wakes, parked):
+        ws_ctx, fails, fixes, rerun, made, fix_wakes, parked):
     _unattended(ws_ctx, fails, fixes=fixes)
-    assert _settled(ws_ctx) == (made, fix_wakes, parked)
+    assert _settled(ws_ctx, rerun) == (made, fix_wakes, parked)
 
 
 def test_a_failure_the_agent_collected_is_handled_once(ws_ctx):
