@@ -32,26 +32,33 @@ def _select(ctx, selections):
         "selections": selections, "padding_nm": 0.4})
 
 
-# (the case recorded, its commands, the charge prepqm wrote, the MM charge sum it rounded): a
-# whole neutral solute sums to an integer, however its atoms are named; with one atom deleted
-# it does not
-ROUNDED = [
-    ("act", ["add resname is ACT"], 0, None),
-    ("act_less_o1", ["add resname is ACT", "delete name is O1"], 1, 0.5864),
-    ("ids", ["add id >= 1 and id <= 10"], 0, None),
-    ("ids_less_4", ["add id >= 1 and id <= 3", "add id is 4", "add (id > 4 and id < 11)",
-                    "delete id is 4"], 1, 0.5864),
+#: a bond cut between a core atom and the atom capping it
+CUT = {"core": {"of": "protein", "name": "CB"}, "cap": {"of": "protein", "name": "CA"}}
+
+# (what a model's call names the region's atoms by, whether it is a region): selections,
+# components or both; a cut bond is placed on components, never on raw commands
+NAMED_BY = [
+    ({"selections": ["add resname is ACT"]}, True),
+    ({"components": ["ligand"]}, True),
+    ({"components": ["ligand"], "selections": ["add resid is 2"]}, True),
+    ({}, False),
+    ({"selections": [], "components": []}, False),
+    ({"components": ["protein"], "boundaries": [CUT]}, True),
+    ({"selections": ["add resname is ACT"], "boundaries": [CUT]}, False),
 ]
 
 
-@pytest.mark.parametrize("case,selections,charge,rounded_from", ROUNDED)
-def test_the_charge_prepqm_rounded_is_reported_with_its_sum(selecting, engine, case, selections,
-                                                            charge, rounded_from):
-    prepqm_answers(engine, case)
-    obs = _select(selecting, selections)
-    assert (obs.declared_charge, obs.rounded_from,
-            "QM_CHARGE_ROUNDED" in {w.id for w in obs.findings}) == (
-        charge, rounded_from, rounded_from is not None)
+@pytest.mark.parametrize("named,valid", NAMED_BY)
+def test_a_region_names_its_atoms_by_selections_components_or_both(named, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+    from myrmidon.tools.qmmm import QMRegionParams
+
+    call = {"topology": "topol.top", "coords": "conf.gro", "padding_nm": 0.4, **named}
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        QMRegionParams.model_validate(call)
 
 
 @pytest.fixture

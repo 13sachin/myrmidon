@@ -95,3 +95,38 @@ def test_a_mandate_file_older_than_schema_4_is_refused_for_what_it_is(ws_ctx, te
         (ws_ctx.workspace.root / MANDATE_FILE).write_text(text)
     refusal = schema_refusal(ws_ctx.workspace)
     assert (refusal.id if refusal else None) == code
+
+
+# (a measuring call, what it is told under an approved mandate measuring RMSD two ways and the
+# potential energy over stage production): an RMSD otherwise than both sharing its property; the
+# energy of a file that stage nvt's run wrote, not production's
+@pytest.mark.parametrize("params,said", [
+    ({"property": "rmsd", "selection": "protein"}, ["DELIVERABLE_MEASURED_OTHERWISE"] * 2),
+    ({"property": "potential_energy", "energy_file": "nvt/0/nvt.edr"},
+     ["DELIVERABLE_STAGE_MISMATCH"]),
+])
+def test_a_measurement_otherwise_than_the_protocols_deliverables_is_said(ws_ctx, params, said):
+    from tests.conftest import planted_segments, write_study
+
+    from myrmidon.core import mandate as mandates
+
+    (ws_ctx.workspace.stage("input") / "conf.gro").write_text("acetone in water\n")
+    stage = {"kind": "molecular_dynamics", "temperature_k": 300, "duration_ps": 100}
+    assert write_study(ws_ctx, {
+        "question": "Equilibrate the box", "ceiling_core_h": 10.0,
+        "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}],
+        "hamiltonian": {"mm": "amber"},
+        "stages": [{"name": "nvt", "ensemble": "NVT", **stage},
+                   {"name": "production", "ensemble": "NVT", **stage}],
+        "deliverables": [
+            {"name": "ligand RMSD", "tool": "observable_measure",
+             "params": {"property": "rmsd", "selection": "backbone"}},
+            {"name": "backbone RMSD", "tool": "observable_measure",
+             "params": {"property": "rmsd", "selection": "name CA"}},
+            {"name": "potential energy", "tool": "observable_measure", "over": "production",
+             "params": {"property": "potential_energy"}}]}).ok
+    ws = ws_ctx.workspace
+    mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
+                             via="terminal")
+    planted_segments(ws_ctx, "nvt", [{"energy": ("nvt/0/nvt.edr", "energy")}])
+    assert [f.id for f in mandates.deliverable_findings(ws, "observable_measure", params)] == said

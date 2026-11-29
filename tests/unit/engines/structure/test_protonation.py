@@ -86,6 +86,8 @@ def test_a_terminal_imine_state_lies_on_a_deposit_without_hydrogens(graph, charg
      "LIGAND_ATOMS_NOT_THE_STATES"),
     (JQ1, "jq1_3mxf_A1.pdb", NEUTRAL_JQ1.replace("[C@H]", "[C@@H]"), "LIGAND_STEREO_DIFFERS"),
     (IMD, "imd_model.pdb", "c1c[nH]cn1", "LIGAND_MAPPING_AMBIGUOUS"),
+    # the deposit holds another molecule than the dictionary's entry names
+    (BEN, "imd_model.pdb", "NC(=N)c1ccccc1", "LIGAND_ATOMS_DIFFER_FROM_CCD"),
 ])
 def test_state_mol_refuses_mismatched_ambiguous_or_inverted_graph(entry, deposit, smiles,
                                                                   refused):

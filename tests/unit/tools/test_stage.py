@@ -75,46 +75,6 @@ def test_what_the_researcher_must_supply_is_still_refused(ws_ctx):
     assert supplied.origin["selections"] == supplied.origin["padding_nm"] == "user"
 
 
-def test_inputset_apply_accepts_versioned_id_and_refuses_wrong_version(ws_ctx):
-    """A plan step cites an input set as `id@v1` or `inputset:id@v1`; `inputset_apply`
-    accepts both and refuses only when the version does not match the installed set."""
-    ok = REGISTRY.call("inputset_apply", ws_ctx, {"inputset": "box_qmmm_solute@v2",
-                                                  "overrides": {"distance_nm": 1.2}})
-    assert ok.ok, ok.summary
-    assert ok.inputset == "box_qmmm_solute"
-
-    prefixed = REGISTRY.call("inputset_apply", ws_ctx,
-                             {"inputset": "inputset:box_qmmm_solute@v2",
-                              "overrides": {"distance_nm": 1.2}})
-    assert prefixed.ok, prefixed.summary
-
-    wrong = REGISTRY.call("inputset_apply", ws_ctx, {"inputset": "box_qmmm_solute@v99",
-                                                     "overrides": {"distance_nm": 1.2}})
-    assert not wrong.ok
-    assert [w.id for w in blocking(wrong)] == ["INPUTSET_OTHER_VERSION"]
-
-
-def test_reused_partition_unread_potential_refuses_render_with_files_retained(
-        ws_ctx, pp_potentials, tmp_path, monkeypatch):
-    import shutil
-
-    from tests.conftest import REGION, coupled_study
-
-    from myrmidon.tools.stage import InputSetApplyParams, inputset_apply
-
-    library = tmp_path / "potentials"
-    shutil.copytree(pp_potentials, library)
-    monkeypatch.setenv("PP_LIBRARY_PATH", str(library))
-    coupled_study(ws_ctx, [{"name": "prod", "kind": "molecular_dynamics", "regime": "qmmm",
-                           "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
-    (library / "C_MT_BLYP").write_text("unsupported header")
-    result = inputset_apply(ws_ctx, InputSetApplyParams(stage="prod", output="render/prod.inp"))
-    assert not result.ok
-    assert "READER_DATA_UNREAD" in {f.id for f in result.findings}
-    assert {a.role for a in result.artifacts} == {"cpmd_input", "provenance"}
-    assert all(ws_ctx.workspace.resolve(a.path).is_file() for a in result.artifacts)
-
-
 def test_a_stages_compile_is_recorded_as_that_stages(ws_ctx, complex_system):
     _approved(ws_ctx, complex_system)
     _prepared(ws_ctx, complex_system, "none", stage="production")
@@ -261,13 +221,6 @@ def test_a_stage_writes_the_charge_and_the_spin_cpmd_will_accept(ws_ctx, charge,
         str(charge), written, lsd, (charge, multiplicity))
 
 
-# the researcher's locks that leave a charge the region does not carry unsettled: none, or a
-# lock on the region that states no charge
-@pytest.mark.parametrize("locks", [{}, {"run.qm_region": {"multiplicity": 1}}])
-def test_a_charge_the_region_does_not_carry_stops_the_stage_until_it_is_locked(ws_ctx, locks):
-    assert _spin_study(ws_ctx, -1, 1, locks).error.code == "QM_CHARGE_DISAGREES"
-
-
 def _method_table(ctx, spec):
     from myrmidon.engines.mimic.partition_prepare import region_settings
 
@@ -348,41 +301,6 @@ def test_the_harness_partitions_a_region_from_what_its_stage_states(ws_ctx):
     assert [ws_ctx.workspace.resolve(next(a.path for a in p.outputs
             if a.role == "qm_selection")).read_text().splitlines() for p in partitions] == [
                 ["add id >= 1 and id <= 10"]]
-
-
-# (the stage's stated multiplicity, what preparing it says)
-LEFT_OPEN = [(None, "QM_REGION_OPEN"), (1, None)]
-
-
-@pytest.mark.parametrize("multiplicity,code", LEFT_OPEN)
-def test_chemistry_a_later_selection_leaves_open_stops_the_stage_until_it_is_settled(
-        ws_ctx, multiplicity, code):
-    """An explicitly unresolved provenance record is consumed by stage preparation."""
-    from tests.conftest import REGION
-
-    region = {**REGION, **({"multiplicity": multiplicity} if multiplicity else {})}
-    call, mandates = _study_before_selecting(ws_ctx, [_qmmm("first", qm_region=region)])
-    written = write_study(ws_ctx, call)
-    assert written.ok, written.summary
-    mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
-                             approver="researcher", via="terminal")
-    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro",
-                          pp_info=_method_table(ws_ctx, read_protocol(ws_ctx.workspace)))
-    side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
-                                        if a.role == "provenance"))
-    # Decision input fixture: no claim that the engine derived an unresolved spin.
-    side.write_text(json.dumps({**json.loads(side.read_text()), "multiplicity": None,
-                               "spin_why": "the supplied chemistry record leaves spin open"}))
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.provenance import new_event_id
-
-    original = ws_ctx.workspace.ledger.get(selected.provenance_id)
-    ws_ctx.workspace.ledger.append(original.model_copy(update={"event_id": new_event_id(),
-        "outputs": [ArtifactRef.from_path(side, "provenance", root=ws_ctx.workspace.root)
-                    if ref.role == "provenance" else ref for ref in original.outputs]}))
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "first"})
-    assert prepared.ok is (code is None), prepared.summary
-    assert (prepared.error.code if prepared.error else None) == code
 
 
 def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
@@ -479,36 +397,6 @@ def test_a_failed_partition_reaches_stage_prepare_with_its_cause(ws_ctx):
     assert held.read_bytes() == before
 
 
-def test_a_compiled_seed_is_prepared_without_rendering_or_compiling(ws_ctx):
-    from pathlib import Path
-
-    from myrmidon.core.mandate import record_approval
-
-    ws = ws_ctx.workspace
-    fixtures = Path(__file__).parents[2] / "fixtures" / "cpmd"
-    for suffix in ("inp", "tpr"):
-        (ws.root / f"source.{suffix}").write_bytes((fixtures / f"native_state.{suffix}")
-                                                  .read_bytes())
-    written = write_study(ws_ctx, {
-        "question": "run supplied input", "ceiling_core_h": 2, "stages": [{
-            "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
-                {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
-                {"source": "source.tpr", "destination": "run.tpr", "role": "tpr"}]}}]})
-    assert written.ok, written.summary
-    record_approval(ws, read_mandate(ws), approver="researcher", via="terminal")
-    obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "supplied"})
-    assert obs.ok, obs.summary
-    coverage = next(f.details for f in obs.findings if f.id == "SEED_SCIENCE_UNVERIFIED")
-    assert (obs.result.stage, coverage["science"],
-            ws.resolve(obs.files["cpmd_input"]).read_bytes()) == (
-        "supplied", "unverified", (ws.root / "source.inp").read_bytes())
-    assert not any(event.tool in {"grompp", "qm_region", "inputset_apply"}
-                   for event in ws.ledger.events())
-    refused = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "supplied",
-                                                      "structure": "source.inp"})
-    assert refused.error.code == "SEED_SYSTEM_COMPILED"
-
-
 #: what a caller sets on a coupled stage beyond its template: a dispersion block, an &ATOMS
 #: constraint, local thermostats, and spin polarisation on a singlet (broken symmetry)
 BEYOND_TEMPLATE = {
@@ -535,62 +423,6 @@ def test_a_coupled_stage_writes_every_block_its_caller_sets(ws_ctx):
     assert ({key: keyword_value(sections, key) for key in BEYOND_TEMPLATE},
             keyword_value(sections, "&SYSTEM/MULTIPLICITY"), atoms_species(sections)) == (
         {**BEYOND_TEMPLATE, "&CPMD/LSD": "True"}, "1", atoms_species(system))
-
-
-#: a geometry optimisation no stage template states, as the researcher writes it: its own
-#: species, no &MIMIC (the partition writes both)
-OPTIMISATION = """&CPMD
- MIMIC
- OPTIMIZE GEOMETRY XYZ
- CONVERGENCE GEOMETRY
-  1.0E-4
- LSD
-&END
-&DFT
- FUNCTIONAL BLYP
-&END
-&SYSTEM
- CUTOFF
-  70.
-&END
-&ATOMS
-*C_SG_BLYP.psp
- LMAX=P
- 1
- 0. 0. 0.
-&END
-"""
-
-
-def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
-    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value, section_blocks
-
-    ws = ws_ctx.workspace
-    (ws.root / "optimise.inp").write_text(OPTIMISATION)
-    (ws.root / "plumed.dat").write_text("DISTANCE ATOMS=1,2 LABEL=d\n")
-    coupled_study(ws_ctx, [{
-        "name": "opt", "kind": "task", "regime": "qmmm",
-        "qm_region": {"components": ["solute"], "charge": 0, "multiplicity": 1},
-        "seed": {"files": [
-            {"source": "optimise.inp", "destination": "optimise.inp", "role": "cpmd_input"},
-            {"source": "plumed.dat", "destination": "plumed.dat", "role": "companion"}]}}])
-    system = parse_cpmd(ws.resolve(next(f.path for f in read_protocol(ws).system.files
-                                        if f.kind == "cpmd_input")).read_text())
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "opt", "overrides": {
-        "&SYSTEM/CUTOFF": "80."}})
-    assert prepared.ok, prepared.summary
-    sections = parse_cpmd(ws.resolve(prepared.files["cpmd_input"]).read_text())
-    companion = next(a for a in prepared.artifacts if a.role == "companion:plumed.dat")
-    assert ({key: keyword_value(sections, key) for key in (
-        "&CPMD/OPTIMIZE GEOMETRY XYZ", "&CPMD/LSD", "&SYSTEM/CUTOFF", "&MIMIC/PATHS")},
-        [b.lines for b in section_blocks(sections, "CPMD") if b.keyword in ("MIMIC", "LSD")],
-        atoms_species(sections), "SEED_SPECIES_FROM_PARTITION" in {f.id for f in
-                                                                   prepared.findings},
-        sorted(prepared.files), ws.resolve(companion.path).read_text(),
-    ) == ({"&CPMD/OPTIMIZE GEOMETRY XYZ": "True", "&CPMD/LSD": "True", "&SYSTEM/CUTOFF": "80.",
-           "&MIMIC/PATHS": keyword_value(system, "&MIMIC/PATHS")},
-          [(" LSD",), (" MIMIC",)], atoms_species(system), True,
-          ["cpmd_input", "mdp", "provenance", "tpr"], "DISTANCE ATOMS=1,2 LABEL=d\n")
 
 
 def test_a_classical_task_no_template_states_runs_its_seed_through_grompp(ws_ctx,
@@ -934,24 +766,6 @@ def test_a_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
     assert after.ok, after.summary
     sections = parse_cpmd(ws.resolve(after.files["cpmd_input"]).read_text())
     assert keyword_value(sections, restart) is None
-
-
-def test_stage_preview_exposes_unread_layout_facts(ws_ctx, nvt_system, monkeypatch):
-    from dataclasses import replace
-
-    from myrmidon.core.observation import model_view
-    from myrmidon.execution import jobs as stage_jobs
-
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt"})
-    assert prepared.ok
-    engine = stage_jobs._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
-    from myrmidon.engines.reading import Reading
-
-    unread_engine = replace(engine, layout_facts=lambda *args: Reading({"atoms": "invalid"}))
-    monkeypatch.setattr(stage_jobs, "_engine_of", lambda stage: unread_engine)
-    result = model_view(REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "preview": True}))
-    assert [f["details"]["section"] for f in result["findings"]
-            if f["id"] == "READER_DATA_UNREAD"] == ["atoms"]
 
 
 def test_stage_preview_exposes_unread_frame_history(ws_ctx, nvt_system, monkeypatch):

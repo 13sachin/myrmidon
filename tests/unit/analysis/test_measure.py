@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from tests.conftest import _qmmm, coupled_study, planted_segments
 
 from myrmidon.analysis.measure import (
@@ -30,6 +31,91 @@ def test_a_stage_measurement_reads_every_segment(ws_ctx):
     params = resolve_measurement(ws_ctx, MeasurementSpec(stage="md", property="density"))
     obs = execute_measurement(ws_ctx, params)
     assert {"md/0/md.edr", "md/1/md.edr"} <= {i.path for i in obs.inputs}
+
+
+FIXTURES = Path(__file__).parents[2] / "fixtures"
+
+
+def _two_runs(ctx):
+    planted_segments(ctx, "md", [_energy(ctx, "md/0/md.edr", [0.0, 1.0], 1000.0)])
+    planted_segments(ctx, "md", [_energy(ctx, "md/1/md.edr", [0.0, 1.0], 1010.0)])
+
+
+def _two_segments(ctx):
+    planted_segments(ctx, "md", [_energy(ctx, "md/0/md.edr", [0.0, 1.0], 1000.0),
+                                 _energy(ctx, "md/1/md.edr", [2.0, 3.0], 1010.0)])
+
+
+def _two_qm_logs(ctx):
+    log = (FIXTURES / "cpmd" / "mimic_nve_finished.out").read_text()
+    planted_segments(ctx, "md", [{"qm_log": ("md/0/md.out", log)},
+                                 {"qm_log": ("md/1/md.out", log)}])
+
+
+def _another_trajectory(ctx):
+    (ctx.workspace.root / "other.xtc").write_text("frames")
+
+
+def _unreadable_run_input(ctx):
+    """A run whose run input the reader cannot take (one newer than it knows), prepared on a
+    structure; trjconv refusing that input as it does."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ctx.workspace
+    (ws.root / "md").mkdir()
+    for rel, text in (("md/start.gro", "one atom\n1\n    1ACT     C1    1   0.000   0.000"
+                       "   0.000\n   1.0 1.0 1.0\n"), ("md/md.tpr", "newer"),
+                      ("md/md.xtc", "frames")):
+        (ws.root / rel).write_text(text)
+    ws.ledger.append(ProvenanceEvent(tool="stage_prepare", knowledge_refs=["stage:md"], inputs=[
+        ArtifactRef.from_path(ws.root / "md/start.gro", "structure", root=ws.root)]))
+    submitted = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "md"}, knowledge_refs=["stage:md"],
+        inputs=[ArtifactRef.from_path(ws.root / "md/md.tpr", "tpr", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{submitted}"],
+                                     outputs=[ArtifactRef.from_path(ws.root / "md/md.xtc",
+                                                                    "trajectory", root=ws.root)]))
+    ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
+        FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
+
+
+def _density_deliverable(ctx):
+    from tests.conftest import write_study
+
+    (ctx.workspace.stage("input") / "conf.gro").write_text("acetone in water\n")
+    assert write_study(ctx, {
+        "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}],
+        "hamiltonian": {"mm": "amber"},
+        "stages": [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
+                    "temperature_k": 300, "duration_ps": 100}],
+        "deliverables": [{"name": "density", "property": "density", "over": "md"}]}).ok
+    planted_segments(ctx, "md", [_energy(ctx, "md/0/md.edr", [0.0, 1.0], 1000.0)])
+
+
+PAIR = {"property": "pair_distance", "pairs": {"C1-C2": (1, 2)}}
+# (what the study holds, the measuring call, what the call is told it measures): the latest
+# of a stage's two runs; its two segments joined; a coupled run's drift from its last
+# segment's log alone; a trajectory no run of the stage wrote; the atoms of the structure the
+# stage was prepared on, its run input unreadable; a deliverable's own atoms, not the call's
+OVER = [
+    (_two_runs, {"stage": "md", "property": "density"}, "DELIVERABLE_LATEST_RUN"),
+    (_two_segments, {"stage": "md", "property": "density"}, "DELIVERABLE_OVER_SEGMENTS"),
+    (_two_qm_logs, {"stage": "md", "property": "conserved_energy"},
+     "DELIVERABLE_LAST_SEGMENT"),
+    (_another_trajectory, {"stage": "md", **PAIR, "structure": "other.xtc",
+                           "trajectory": "other.xtc"}, "DELIVERABLE_STAGE_MISMATCH"),
+    (_unreadable_run_input, {"stage": "md", **PAIR}, "DELIVERABLE_STRUCTURE_FOR_TPR"),
+    (_density_deliverable, {"deliverable": "density", "selection": "all"},
+     "DELIVERABLE_MEASURED_AS_APPROVED"),
+]
+
+
+@pytest.mark.parametrize("planted,call,said", OVER)
+def test_a_measurement_says_what_of_the_stages_run_it_measures(ws_ctx, planted, call, said):
+    planted(ws_ctx)
+    params = resolve_measurement(ws_ctx, MeasurementSpec.model_validate(call))
+    assert (params._refusal, said in {f.id for f in params._said}) == (None, True)
 
 
 def test_an_unread_structure_count_is_no_mismatch(ws_ctx):

@@ -46,6 +46,18 @@ def test_a_join_names_the_segments_files_it_came_from(three_joined):
     assert [a.path for a in three_joined.parts] == [f"md/{n}/md.xtc" for n in range(3)]
 
 
+# (how many segments the stage's run has, what the join says of them): one segment holds its
+# frames as written; joined, a segment stopped at its walltime may hold frames twice
+@pytest.mark.parametrize("count,said", [(1, []), (2, ["TRAJECTORY_SEGMENTS_JOINED"])])
+def test_a_joined_trajectory_says_its_segments_were_joined(ws_ctx, engine, count, said):
+    from myrmidon.analysis.segments import TrajectoryJoinRequest, join_trajectory
+
+    _run(ws_ctx, _trajectories(count))
+    engine.answer("gromacs", "trjcat", writes={"-o": "every frame"})
+    obs = join_trajectory(ws_ctx, TrajectoryJoinRequest(stage="md").sized(ws_ctx))
+    assert (obs.ok, [f.id for f in obs.findings]) == (True, said)
+
+
 def test_a_segment_changed_since_its_run_is_not_joined(ws_ctx):
     run = _run(ws_ctx, _trajectories(2))
     (ws_ctx.workspace.root / "md/0/md.xtc").write_text("other frames")

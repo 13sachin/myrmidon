@@ -232,6 +232,26 @@ def test_a_preview_of_a_stage_run_submits_nothing(ws_ctx, nvt_system):
     assert (previewed.ok, previewed.job_id, store.list() if store else []) == (True, None, [])
 
 
+def test_a_preview_says_a_layout_fact_its_engine_could_not_read(ws_ctx, nvt_system,
+                                                                monkeypatch):
+    """A layout sized on an atom count the run input does not state is said in the preview,
+    not sized as if it were read."""
+    from dataclasses import replace
+
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.engines.reading import Reading
+    from myrmidon.execution import jobs
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+
+    _prepared_nvt(ws_ctx, nvt_system["structure"])
+    engine = jobs._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
+    unread = replace(engine, layout_facts=lambda *args: Reading({"atoms": "invalid"}))
+    monkeypatch.setattr(jobs, "_engine_of", lambda stage: unread)
+    previewed = submit_stage(ws_ctx, StageRunRequest(stage="nvt", preview=True))
+    assert [f.details["section"] for f in previewed.findings
+            if f.id == "READER_DATA_UNREAD"] == ["atoms"]
+
+
 # (whether the run input is edited between the submission and the job's start on the node;
 # the refusal at collection): a run that read other bytes than were booked is not accepted
 @pytest.mark.parametrize("edited, code", [(False, None), (True, "RECEIPT_INPUT_CHANGED")])

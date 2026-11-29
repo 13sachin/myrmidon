@@ -90,8 +90,11 @@ def _protocol(data: dict) -> tuple[SimulationSpec, list[LockRule]]:
                                    for d in data.get("decisions", {}).get("yours", [])]
 
 
+#: a classical rerun of the production frames: forces and energies at each, no step taken
+RERUN = {"name": "rerun", "kind": "single_point_calculation", "starts_from": "production"}
+
 EQUILIBRATION, EQUILIBRATION_LOCKS = _protocol({
-    "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": STAGES},
+    "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": [*STAGES, RERUN]},
     "decisions": {"yours": LOCKS}})
 
 
@@ -123,22 +126,43 @@ def test_a_duration_without_a_method_time_step_cannot_wait_for_rendering():
     assert "nsteps" in compiled.unbuildable
 
 
-# (the structure the stage starts from, the stage, what its file holds): production continues
-# the moving box under Parrinello-Rahman; from rest it relaxes first; a temperature is set for
-# each coupling group
+#: what every classical stage's file holds of the interactions, and from where
+INTERACTIONS = {"cutoff-scheme": ("Verlet", "template:gromacs.interactions@v1"),
+                "coulombtype": ("PME", "method:amber@v1"),
+                "rcoulomb": (1, "method:amber@v1"), "rvdw": (1, "method:amber@v1"),
+                "DispCorr": ("EnerPres", "method:amber@v1"),
+                "constraint-algorithm": ("lincs", "template:gromacs.interactions@v1"),
+                "pbc": ("xyz", "template:gromacs.interactions@v1")}
+EM = "template:gromacs.energy_minimization@v1"
+SP = "template:gromacs.single_point_calculation@v1"
+
+# (the structure the stage starts from, the stage, what its file holds and the origin of each
+# value): production continues the moving box under Parrinello-Rahman; from rest it relaxes
+# first; a temperature is set for each coupling group; a minimisation and a rerun take their
+# integrator and counts from their kind's template and the interactions from the force field's
+# method, a rerun writing forces and energies at every frame without a step
 RENDERED = [
-    (MOVING, "production", {"nsteps": 500000, "dt": 0.002, "pcoupl": "Parrinello-Rahman",
-                            "continuation": "yes"}),
-    (AT_REST, "production", {"pcoupl": "C-rescale", "gen-vel": "yes"}),
-    (AT_REST, "nvt", {"nsteps": 50000, "ref-t": "300 300"}),
+    (MOVING, "production", {"nsteps": (500000, "stage:production.steps"),
+                            "dt": (0.002, "method:amber@v1"),
+                            "pcoupl": ("Parrinello-Rahman", "stage:production.barostat"),
+                            "continuation": ("yes", "system:starting_state:velocities")}),
+    (AT_REST, "production", {"pcoupl": ("C-rescale", "stage:production.barostat"),
+                             "gen-vel": ("yes", "system:starting_state:at_rest")}),
+    (AT_REST, "nvt", {"nsteps": (50000, "stage:nvt.steps"),
+                      "ref-t": ("300 300", "stage:nvt.temperature_k")}),
+    (AT_REST, "em", {**INTERACTIONS, "integrator": ("steep", EM), "nsteps": (50000, EM),
+                     "emtol": (1000, EM), "emstep": (0.01, EM), "constraints": ("none", EM)}),
+    (MOVING, "rerun", {**INTERACTIONS, "integrator": ("md", SP), "nsteps": (0, SP),
+                       "nstxout": (1, SP), "nstfout": (1, SP), "nstcalcenergy": (1, SP),
+                       "constraints": ("none", SP), "continuation": ("yes", SP)}),
 ]
 
 
-@pytest.mark.parametrize("gro,stage,holds", RENDERED)
+@pytest.mark.parametrize("gro,stage,holds", RENDERED, ids=[
+    "production_moving", "production_at_rest", "nvt", "energy_minimization", "rerun"])
 def test_a_stage_compiles_to_what_its_engine_reads(tmp_path, gro, stage, holds):
-    values = _compiled(EQUILIBRATION, stage, _system(tmp_path, gro),
-                       rules=EQUILIBRATION_LOCKS).values
-    assert {key: values[key] for key in holds} == holds
+    compiled = _compiled(EQUILIBRATION, stage, _system(tmp_path, gro), rules=EQUILIBRATION_LOCKS)
+    assert {key: (compiled.values[key], compiled.origin[key]) for key in holds} == holds
 
 
 # (the stage, what the call overrides, the value its file holds, whether it breaks what the
@@ -681,3 +705,183 @@ def test_a_system_whose_manifest_blocks_is_not_prepared(ws_ctx, complex_system, 
         stage="nvt", structure=complex_system["structure"],
         topology=complex_system["topology"]))
     assert (prepared.ok, prepared.error.code) == (False, "TOPOLOGY_MOLECULE_FRAGMENTED")
+
+
+def _bare(ctx):
+    """A study holding nothing the render reads."""
+
+
+def _including(forcefield):
+    def plant(ctx):
+        (ctx.workspace.stage("input") / "topol.top").write_text(
+            f'#include "{forcefield}.ff/forcefield.itp"\n')
+    return plant
+
+
+def _ramping(ctx):
+    """A coupled study whose heating ramps from where its minimisation ends, not yet run."""
+    from tests.conftest import REGION, coupled_study
+
+    coupled_study(ctx, [
+        {"name": "anneal", "kind": "energy_minimization", "regime": "qmmm", "steps": 300,
+         "temperature_k": 300, "qm_region": REGION},
+        {"name": "heat", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
+         "steps": 1500, "starts_from": "anneal", "temperature_k": {"to_k": 300},
+         "qm_region": REGION}])
+
+
+MINIMISE = {"inputset": "gromacs.minimise", "method": "forcefield.amber"}
+BOX = {"inputset": "box_qmmm_solute", "overrides": {"distance_nm": 1.2}}
+
+# (what the study holds, the call, what the render's gate says): an input set or its method
+# named at a version renders only at the version here, by its id with or without its kind; a
+# purpose set's method is the one covering the force field the topology includes, and one
+# for another force field is refused; a validated value the caller replaces is on record; a
+# ramp from a stage not yet run says why its keys are missing
+INPUTSET_GATE = [
+    (_bare, {**BOX, "inputset": "box_qmmm_solute@v2"}, []),
+    (_bare, {**BOX, "inputset": "inputset:box_qmmm_solute@v2"}, []),
+    (_bare, {**BOX, "inputset": "box_qmmm_solute@v99"}, ["INPUTSET_OTHER_VERSION"]),
+    (_bare, {**MINIMISE, "method": "forcefield.amber@v9"}, ["INPUTSET_OTHER_VERSION"]),
+    (_bare, MINIMISE, []),
+    (_bare, {**MINIMISE, "overrides": {"rvdw": 1.4}}, ["INPUTSET_VALUE_OVERRIDDEN"]),
+    (_including("amber03"), {"inputset": "gromacs.minimise", "topology": "01_input/topol.top"},
+     ["INPUTSET_METHOD_READ"]),
+    (_including("charmm36"), {**MINIMISE, "topology": "01_input/topol.top"},
+     ["INPUTSET_METHOD_MISMATCH"]),
+    (_ramping, {"stage": "heat", "output": "02_run/heat.inp"},
+     ["STAGE_RAMP_FROM_RUN", "INPUTSET_REQUIRED_PARAM_MISSING",
+      "INPUTSET_REQUIRED_PARAM_MISSING"]),
+    (_ramping, {"stage": "anneal", "output": "02_run/anneal.inp"}, []),
+]
+
+
+@pytest.mark.parametrize("study,call,said", INPUTSET_GATE)
+def test_an_input_set_renders_at_its_version_with_its_method_and_says_what_changed(
+        ws_ctx, study, call, said):
+    from myrmidon.execution.prepare import InputSetRequest, inputset_apply_gate
+
+    study(ws_ctx)
+    found, _ = inputset_apply_gate(ws_ctx, InputSetRequest.model_validate(call))
+    assert [f.id for f in found] == said
+
+
+def test_a_compiled_seed_is_prepared_as_approved_without_rendering_or_compiling(
+        supplied_study):
+    """A compiled seed is copied as approved, nothing rendered, partitioned or compiled for
+    it; it carries its own system, so a structure named beside it is refused."""
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    ws = supplied_study.workspace
+    prepared = prepare_stage(supplied_study, StagePrepareRequest(stage="supplied"))
+    refused = prepare_stage(supplied_study, StagePrepareRequest(stage="supplied",
+                                                                structure="supplied.inp"))
+    assert (prepared.result.stage, ws.resolve(prepared.files["cpmd_input"]).read_bytes(),
+            refused.error.code) == (
+        "supplied", (ws.root / "supplied.inp").read_bytes(), "SEED_SYSTEM_COMPILED")
+    assert not any(event.tool in {"grompp", "qm_region", "inputset_apply"}
+                   for event in ws.ledger.events())
+
+
+#: a geometry optimisation no stage template states, as the researcher writes it: its own
+#: species, no &MIMIC (the partition writes both)
+OPTIMISATION = """&CPMD
+ MIMIC
+ OPTIMIZE GEOMETRY XYZ
+ CONVERGENCE GEOMETRY
+  1.0E-4
+ LSD
+&END
+&DFT
+ FUNCTIONAL BLYP
+&END
+&SYSTEM
+ CUTOFF
+  70.
+&END
+&ATOMS
+*C_SG_BLYP.psp
+ LMAX=P
+ 1
+ 0. 0. 0.
+&END
+"""
+
+
+def test_a_seeded_coupled_task_is_partitioned_and_compiled(ws_ctx):
+    """The seed's science and the call's override, on the partition's &MIMIC and species,
+    its companion beside the run input."""
+    from tests.conftest import coupled_study
+
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value, section_blocks
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    ws = ws_ctx.workspace
+    (ws.root / "optimise.inp").write_text(OPTIMISATION)
+    (ws.root / "plumed.dat").write_text("DISTANCE ATOMS=1,2 LABEL=d\n")
+    coupled_study(ws_ctx, [{
+        "name": "opt", "kind": "task", "regime": "qmmm",
+        "qm_region": {"components": ["solute"], "charge": 0, "multiplicity": 1},
+        "seed": {"files": [
+            {"source": "optimise.inp", "destination": "optimise.inp", "role": "cpmd_input"},
+            {"source": "plumed.dat", "destination": "plumed.dat", "role": "companion"}]}}])
+    system = parse_cpmd(ws.resolve(next(f.path for f in read_protocol(ws).system.files
+                                        if f.kind == "cpmd_input")).read_text())
+    prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="opt", overrides={
+        "&SYSTEM/CUTOFF": "80."}))
+    assert prepared.ok, prepared.summary
+    sections = parse_cpmd(ws.resolve(prepared.files["cpmd_input"]).read_text())
+    companion = next(a for a in prepared.artifacts if a.role == "companion:plumed.dat")
+    assert ({key: keyword_value(sections, key) for key in (
+        "&CPMD/OPTIMIZE GEOMETRY XYZ", "&CPMD/LSD", "&SYSTEM/CUTOFF", "&MIMIC/PATHS")},
+        [b.lines for b in section_blocks(sections, "CPMD") if b.keyword in ("MIMIC", "LSD")],
+        atoms_species(sections), sorted(prepared.files), ws.resolve(companion.path).read_text(),
+    ) == ({"&CPMD/OPTIMIZE GEOMETRY XYZ": "True", "&CPMD/LSD": "True", "&SYSTEM/CUTOFF": "80.",
+           "&MIMIC/PATHS": keyword_value(system, "&MIMIC/PATHS")},
+          [(" LSD",), (" MIMIC",)], atoms_species(system),
+          ["cpmd_input", "mdp", "provenance", "tpr"], "DISTANCE ATOMS=1,2 LABEL=d\n")
+
+
+def test_a_render_on_a_potential_the_library_cannot_read_is_refused_with_its_files_kept(
+        ws_ctx, pp_potentials, tmp_path, monkeypatch):
+    """A stage rendered on the partition its region reused, after a potential in the library
+    became unreadable: refused, the file it wrote and its record kept for the reader."""
+    from tests.conftest import REGION, coupled_study
+
+    from myrmidon.core.mandate import researcher_locks
+    from myrmidon.execution.prepare import InputSetRequest, apply_inputset
+
+    library = tmp_path / "potentials"
+    shutil.copytree(pp_potentials, library)
+    monkeypatch.setenv("PP_LIBRARY_PATH", str(library))
+    coupled_study(ws_ctx, [{"name": "prod", "kind": "molecular_dynamics", "regime": "qmmm",
+                           "ensemble": "NVE", "steps": 10, "qm_region": REGION}])
+    (library / "C_MT_BLYP").write_text("unsupported header")
+    result = apply_inputset(ws_ctx, InputSetRequest(stage="prod", output="render/prod.inp"),
+                            rules=researcher_locks(ws_ctx.workspace))
+    assert (result.ok, "READER_DATA_UNREAD" in {f.id for f in result.findings},
+            {a.role for a in result.artifacts}) == (False, True, {"cpmd_input", "provenance"})
+    assert all(ws_ctx.workspace.resolve(a.path).is_file() for a in result.artifacts)
+
+
+# (the researcher's locks, what stops the preparation): what an engine says stops a stage's
+# render refuses its preparation by that code, here a charge acetone's atoms do not carry,
+# until the researcher locks it
+@pytest.mark.parametrize("decisions,code", [
+    ([], "QM_CHARGE_DISAGREES"),
+    ([{"said": "the anion", "locks": {"run.qm_region.charge": -1}}], None)])
+def test_a_stage_an_engine_says_cannot_render_is_not_prepared(ws_ctx, decisions, code):
+    from tests.conftest import coupled_study
+
+    from myrmidon.core.mandate import researcher_locks
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    coupled_study(ws_ctx, [{"name": "run", "kind": "molecular_dynamics", "regime": "qmmm",
+                            "ensemble": "NVE", "steps": 50, "qm_region": {
+                                "components": ["solute"], "charge": -1, "multiplicity": 1}}],
+                  decisions_yours=decisions)
+    prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="run"),
+                             rules=researcher_locks(ws_ctx.workspace))
+    assert (prepared.error.code if prepared.error else None) == code

@@ -62,28 +62,70 @@ def _moved(ws_ctx) -> str:
     return ws_ctx.workspace.relpath(other)
 
 
-# (the selection made last, the structure the stage starts from, what stops it): which atoms
-# are quantum is the approved mandate's selection, and CPMD takes them from the coordinates
-# that selection read while GROMACS takes the rest from the structure
+def _as_recorded(text: str) -> str:
+    """The region's chemistry as the partition recorded it: acetone, neutral, a singlet."""
+    return text
+
+
+def _spin_open(text: str) -> str:
+    """A chemistry record that leaves the spin open: a multiplicity its electrons do not
+    decide."""
+    import json
+
+    return json.dumps({**json.loads(text), "multiplicity": None,
+                       "spin_why": "the supplied chemistry record leaves spin open"})
+
+
+def _unreadable(text: str) -> str:
+    """A chemistry record cut short."""
+    return "{"
+
+
+ACT = ["add resname is ACT"]
+
+# (what the stage's region states over the conftest's, the chemistry record the selection
+# left, the researcher's locks, the selection made last, the structure the stage starts from,
+# what stops it): which atoms are quantum is the approved mandate's selection, and CPMD takes
+# them from the coordinates that selection read while GROMACS takes the rest from the
+# structure; a charge the atoms do not carry runs only on a lock that states it; a charge or
+# spin no stage or lock settles is the researcher's to answer; a record that cannot be read is
+# said, never read as clean
 REGIONS = [
-    (["add resname is ACT"], _selected_on, []),
-    (["add resname is ACT"], _moved, ["QM_REGION_ON_OTHER_COORDINATES"]),
-    (["add resname is ACT", "add resid is 2"], _selected_on, ["QM_SELECTION_NOT_APPROVED"]),
+    ({}, _as_recorded, {}, ACT, _selected_on, []),
+    ({}, _as_recorded, {}, ACT, _moved, ["QM_REGION_ON_OTHER_COORDINATES"]),
+    ({}, _as_recorded, {}, [*ACT, "add resid is 2"], _selected_on,
+     ["QM_SELECTION_NOT_APPROVED"]),
+    ({"charge": -1}, _as_recorded, {}, ACT, _selected_on, ["QM_CHARGE_DISAGREES"]),
+    ({"charge": -1}, _as_recorded, {"first.qm_region": {"multiplicity": 1}}, ACT, _selected_on,
+     ["QM_CHARGE_DISAGREES"]),
+    ({"charge": -1}, _as_recorded, {"first.qm_region.charge": -1}, ACT, _selected_on, []),
+    ({"charge": -1}, _as_recorded, {"*.qm_region.charge": -1}, ACT, _selected_on, []),
+    ({"charge": None}, _as_recorded, {}, ACT, _selected_on, ["QM_REGION_OPEN"]),
+    ({}, _spin_open, {}, ACT, _selected_on, ["QM_REGION_OPEN"]),
+    ({"multiplicity": 1}, _spin_open, {}, ACT, _selected_on, []),
+    ({"multiplicity": 1}, _unreadable, {}, ACT, _selected_on, ["READER_DATA_UNREAD"]),
 ]
 
 
-@pytest.mark.parametrize("selections,structure,said", REGIONS)
+@pytest.mark.parametrize("region,record,locks,selections,structure,said", REGIONS)
 def test_a_coupled_stage_starts_on_the_approved_region_and_its_coordinates(
-        ws_ctx, selections, structure, said):
+        ws_ctx, region, record, locks, selections, structure, said):
     from tests.conftest import _qmmm, _select_on, coupled_study
 
+    from myrmidon.core.mandate import LockRule
     from myrmidon.core.simulation import read_protocol
     from myrmidon.engines.mimic.preparation import prepare_findings
 
     coupled_study(ws_ctx, [_qmmm("first")])
-    _select_on(ws_ctx, GRO, selections=selections)
+    selected = _select_on(ws_ctx, GRO, selections=selections)
+    side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
+                                         if a.role == "provenance"))
+    side.write_text(record(side.read_text()))
     spec = read_protocol(ws_ctx.workspace)
-    found = prepare_findings(ws_ctx, spec, spec.stages[0], structure(ws_ctx))
+    stage = spec.stages[0]
+    stage.qm_region = stage.qm_region.model_copy(update=region)
+    found = prepare_findings(ws_ctx, spec, stage, structure(ws_ctx),
+                             [LockRule(said="the researcher's", locks=locks)])
     assert [f.id for f in found] == said
 
 

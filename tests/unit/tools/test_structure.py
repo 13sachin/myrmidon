@@ -46,20 +46,6 @@ SELECTED = [
 ]
 
 
-@pytest.mark.parametrize('split', [False, True])
-def test_selection_reports_recorded_gaps_and_splits_only_on_request(ws_ctx, split):
-    text = 'REMARK 465     SER A   3\n' + EXCERPT
-    sel = _select(ws_ctx, structure=_deposit(ws_ctx, text), chains=['A'],
-                  build_missing_atoms=False, split_at_gaps=split)
-    assert sel.ok
-    gaps = [f for f in sel.findings if f.id == 'STRUCTURE_CHAIN_GAP']
-    assert len(gaps) == 1
-    assert gaps[0].details['before'] == 'A:ASN2'
-    assert gaps[0].details['after'] == 'A:THR21'
-    lines = ws_ctx.workspace.resolve(sel.artifacts[0].path).read_text().splitlines()
-    assert lines.count('TER') == (2 if split else 1)
-
-
 def test_gap_splitting_reaches_both_modelling_steps_with_default_atom_building(ws_ctx, monkeypatch):
     observed = []
 
@@ -120,31 +106,6 @@ def test_a_selection_states_the_deposits_numbering_and_the_ligands_hydrogens(ws_
     assert (sel.residue_map, sel.system_profile["ligand_hydrogens"],
             sel.system_profile["has_residue_offset"]) == (
         {1: "A:MET1", 2: "A:ASN2", 3: "A:THR21"}, 0, True)
-
-
-def _incomplete(ctx) -> str:
-    """The excerpt with THR A 21's OG1 and CG2 gone, as its REMARK 470 says."""
-    lines = EXCERPT.splitlines()
-    return _deposit(ctx, "\n".join(["REMARK 470     THR A  21    OG1  CG2", *(
-        ln for ln in lines if not (ln[17:26] == "THR A  21" and ln[12:16].strip() in
-                                   ("OG1", "CG2")))]) + "\n")
-
-
-def test_a_residue_the_deposit_leaves_incomplete_is_named_from_its_remark(ws_ctx):
-    """pdb2gmx refuses a residue without its heavy atoms."""
-    sel = _select(ws_ctx, _incomplete(ws_ctx), chains=["A"], ligand="JZ4",
-                  build_missing_atoms=False)
-    assert (sel.missing_atoms, sel.protein_atoms, "STRUCTURE_ATOMS_MISSING" in {
-        f.id for f in sel.findings}) == ({"A:THR21": ["OG1", "CG2"]}, 21, True)
-
-
-def test_a_residue_the_deposit_leaves_incomplete_is_built_when_asked(ws_ctx):
-    pytest.importorskip("pdbfixer")
-    sel = _select(ws_ctx, _incomplete(ws_ctx), chains=["A"], ligand="JZ4",
-                  build_missing_atoms=True)
-    assert ({k: sorted(v) for k, v in sel.built_atoms.items()}, sel.protein_atoms,
-            "STRUCTURE_ATOMS_BUILT" in {f.id for f in sel.findings}) == (
-        {"A:THR21": ["CG2", "OG1"]}, 23, True)
 
 
 @pytest.fixture
@@ -231,27 +192,6 @@ def _with_zinc(ctx) -> str:
                     "1hel.pdb")
 
 
-# (the residue identities changed, the atoms residue 17 has, whether the selection says it
-# mutated a residue): a protonation state is a rename pdb2gmx keeps; another residue a side
-# chain built on the backbone
-MUTATIONS = [
-    ([], {"N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"}, False),
-    (["A:HIS15->HIP"], {"N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"}, False),
-    (["A:LEU17->ALA"], {"N", "CA", "C", "O", "CB"}, True),
-]
-
-
-@pytest.mark.parametrize("mutations,leu17,said", MUTATIONS)
-def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, mutations, leu17, said):
-    pytest.importorskip("pdbfixer")
-    sel = _select(ws_ctx, _with_zinc(ws_ctx), chains=["A"], mutations=mutations)
-    atoms = {ln[12:16].strip() for ln in _atoms(ws_ctx, sel.artifacts[0].path)
-             if ln.startswith("ATOM") and ln[22:26] == "  17"}
-    assert (atoms, len(sel.mutated), sel.system_profile.get("mutated_residues", []),
-            "STRUCTURE_RESIDUES_MUTATED" in {f.id for f in sel.findings}) == (
-        leu17, len(mutations), sel.mutated, said)
-
-
 def test_a_mutation_of_a_residue_the_deposit_does_not_have_is_refused(ws_ctx):
     pytest.importorskip("pdbfixer")
     sel = _select(ws_ctx, _with_zinc(ws_ctx), chains=["A"], mutations=["A:LEU16->ALA"])
@@ -298,15 +238,6 @@ def test_two_ligands_are_each_written_from_their_own_copy_with_the_dictionarys_f
     assert ([lig["file"] for lig in sel.ligands], [lig["ccd"]["formula"] for lig in sel.ligands],
             len(sel.system_profile["ligands"])) == (
         ["JZ4_A167.pdb", "BME_A168.pdb"], ["C9 H12 O", "C2 H6 O S"], 2)
-
-
-@pytest.mark.parametrize("jz4,missing", [(CCD["JZ4"], False), (("2-butylphenol", "C10 H14 O"),
-                                                                True)])
-def test_a_ligand_the_deposit_resolves_in_part_is_said(ws_ctx, monkeypatch, jz4, missing):
-    """The dictionary's molecule may have more atoms than the deposit resolves."""
-    _dictionary(monkeypatch, {**CCD, "JZ4": jz4})
-    sel = _select(ws_ctx, chains=["A"], ligands=["JZ4", "BME"])
-    assert ("STRUCTURE_LIGAND_ATOMS_MISSING" in {f.id for f in sel.findings}) is missing
 
 
 def test_selection_refuses_partial_pdb_with_original_record(ws_ctx):

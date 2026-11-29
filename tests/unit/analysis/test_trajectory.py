@@ -158,6 +158,55 @@ def test_an_rmsd_from_an_external_reference_measures_its_displacement(rigid):
                                           pytest.approx(0.5, abs=1e-3))
 
 
+def _gro(atoms, box_nm=3.0):
+    """A structure of named atoms at the positions given (Å), one residue, in a cubic box."""
+    rows = [f"{1:5d}{'MOL':<5s}{name:>5s}{n + 1:5d}" + "".join(f"{v / 10:8.3f}" for v in xyz)
+            for n, (name, xyz) in enumerate(atoms)]
+    return "\n".join(["built", f"{len(atoms):5d}", *rows, f"{box_nm:10.5f}" * 3]) + "\n"
+
+
+#: four equal masses 1 Å from their centre: a radius of gyration of 1 Å
+SQUARE = [("C", (15 + dx, 15 + dy, 15.0)) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+#: one atom, and six about it at 3.05 Å: every pair in the 3.0-3.2 Å bin of the 0.2 Å bins
+SHELL = [("O", (15.0, 15.0, 15.0)),
+         *[("C", tuple(15.0 + 3.05 * s * (axis == k) for k in range(3)))
+           for axis in range(3) for s in (1, -1)]]
+#: the rigid body's N, 0.5 Å either side of where it stands in alternate frames
+RIGID = [(10.0, 10.0, 10.0), (11.5, 10.0, 10.0), (10.0, 11.2, 10.0), (10.0, 10.0, 10.9)]
+SHAKEN = [np.array([*RIGID[:3], (10.0, 10.0, 10.9 + 0.5 * (-1) ** i)]) for i in range(10)]
+#: g(r) of six atoms in a bin's shell, over their density in the 30 Å box
+SHELL_HEIGHT = 27000.0 / (4.0 / 3.0 * np.pi * (3.2 ** 3 - 3.0 ** 3))
+
+# (the structure built, the frames it moves through, the metric asked, its known answer:
+# a series' extremes, a profile's summary):
+# the radius of gyration of a square; the per-atom fluctuation of one atom shaken against
+# three still ones it is superposed on; the peak of the rdf of a shell, where and how high
+KNOWN = [
+    (_gro(SQUARE), [], {"metric": "rg", "selection": "all"},
+     {"min": 1.0, "max": 1.0}),
+    (RIGID_GRO, SHAKEN, {"metric": "rmsf", "selection": "all", "fit_selection": "name C O H"},
+     {"min": 0.0, "max": 0.5}),
+    (_gro(SHELL), [], {"metric": "rdf", "selection": "name O", "selection2": "name C"},
+     {"peak_position_a": 3.1, "peak_height": SHELL_HEIGHT}),
+]
+
+
+@pytest.mark.parametrize("structure,frames,asked,known", KNOWN)
+def test_a_trajectory_metric_of_a_built_geometry_is_its_known_value(ws_ctx, structure, frames,
+                                                                    asked, known):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "built.gro").write_text(structure)
+    trajectory = "built.gro"
+    if frames:
+        _write_frames(stage / "built.trr", stage / "built.gro", frames)
+        trajectory = "built.trr"
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/built.gro", trajectory=f"01_input/{trajectory}", **asked))
+    held = obs.profile or {"min": min(_values(obs)), "max": max(_values(obs))}
+    found = {k: held[k] for k in known}
+    assert found == pytest.approx(known, abs=1e-3)
+
+
 def _periodic(ws_ctx, structure: str, **unwrap):
     """The radius of gyration of two atoms 2 Å apart, one of them pushed across the box in
     the second frame, measured on ``structure``."""

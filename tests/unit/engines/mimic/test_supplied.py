@@ -28,7 +28,7 @@ def supplied_stage(ws_ctx, content=SUPPLIED, files=None):
 @pytest.mark.parametrize("problem", [None, "missing", "changed", "output", "sidecar",
                                      "transport", "shadow"])
 def test_a_supplied_bundle_is_transported_only_as_approved(ws_ctx, monkeypatch, problem):
-    from myrmidon.engines.mimic.supplied import supplied_files
+    from myrmidon.engines.mimic.supplied import seed_findings, supplied_files
 
     ws = ws_ctx.workspace
     content = SUPPLIED.replace(b"PATHS", b"OTHER") if problem == "transport" else SUPPLIED
@@ -57,3 +57,7 @@ def test_a_supplied_bundle_is_transported_only_as_approved(ws_ctx, monkeypatch, 
     assert (bool(findings), coverage["science"]) == (problem is not None, "unverified")
     assert problem is not None or set(files) == {"cpmd_input", "tpr", "companion:aux/a.dat",
                                                  "companion:aux/b.dat"}
+    # what its preparation says: what stops the transport, and the science left unverified
+    said = seed_findings(ws_ctx, stage)
+    assert ([f.id for f in said[:-1]], said[-1].id, said[-1].details) == (
+        [f.id for f in findings], "SEED_SCIENCE_UNVERIFIED", coverage)

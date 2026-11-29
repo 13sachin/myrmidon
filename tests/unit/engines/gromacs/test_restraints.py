@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from myrmidon.core.manifest import Capability, Component, Coverage, Manifest, TemplateAtom
@@ -147,3 +149,64 @@ def test_unknown_mass_of_an_unused_type_does_not_refuse_restraint_identity(unuse
 
 def test_unknown_mass_of_an_unused_type_remains_in_preprocessing_evidence(unused_mass_check):
     assert [f["details"]["section"] for f in unused_mass_check[0]["unread"]] == ["atomic mass"]
+
+
+GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
+
+
+def _moltype(name, n):
+    rows = "".join(f"{i} X 1 {name} A{i} {i} 0.0 1.0\n" for i in range(1, n + 1))
+    return f"[ moleculetype ]\n{name} 3\n[ atoms ]\n{rows}\n"
+
+
+_MOLECULES = "[ system ]\nx\n[ molecules ]\nOAC 1\nSOL 20\nNA 1\n"
+#: acetate_water.gro's molecules: an anion, twenty waters, its sodium
+ANION_TOP = _moltype("OAC", 7) + _moltype("SOL", 3) + _moltype("NA", 1) + _MOLECULES
+#: the same system with the anion's molecule in a file not read
+ANION_ELSEWHERE = ('#include "elsewhere.itp"\n' + _moltype("SOL", 3) + _moltype("NA", 1)
+                   + _MOLECULES)
+#: genrestr writing its restraints (the recorded .itp), or stopping on a group it lacks
+WROTE = {"oac": {"writes": {"-o": GMX / "genrestr_oac.itp"}},
+         "na": {"writes": {"-o": GMX / "genrestr_na.itp"}},
+         "non_water": {"writes": {"-o": GMX / "genrestr_non_water.itp"}},
+         "absent": {"returncode": 1,
+                    "stdout": (GMX / "genrestr_absent_group.out").read_text(),
+                    "stderr": (GMX / "genrestr_absent_group.err").read_text()}}
+
+# (the group asked, the topology, what genrestr did; the error, the findings, the group sent
+# to genrestr, the groups it offered): a name the default groups repeat for one set of atoms
+# is sent as its first number and said (GROMACS refuses it as written,
+# genrestr_repeated_name.err); restraints numbered from the system and not from their
+# molecule's first atom, or over atoms of more than one molecule, are refused; a layout that
+# cannot be followed to the atoms leaves the numbering unchecked, said; a group genrestr does
+# not have comes back with the ones it has
+GENRESTR = [
+    ("OAC", ANION_TOP, "oac", None, ["NDX_NAME_RESOLVED"], "2\n", 0),
+    ("3", ANION_TOP, "na", "GENRESTR_NOT_MOLECULE_NUMBERING",
+     ["GENRESTR_NOT_MOLECULE_NUMBERING"], "3\n", 0),
+    ("6", ANION_TOP, "non_water", "GENRESTR_SPANS_MOLECULES", ["GENRESTR_SPANS_MOLECULES"],
+     "6\n", 0),
+    ("2", ANION_ELSEWHERE, "oac", None, ["GENRESTR_LAYOUT_UNKNOWN"], "2\n", 0),
+    ("LIG", ANION_TOP, "absent", "GENRESTR_GROUP_NOT_FOUND", [], "LIG\n", 11),
+]
+
+
+@pytest.mark.parametrize("group,topology,wrote,code,said,sent,offered", GENRESTR)
+def test_restraints_are_written_for_the_group_meant_in_its_molecules_numbering(
+        ws_ctx, engine, group, topology, wrote, code, said, sent, offered):
+    from dataclasses import replace
+
+    from myrmidon.engines.gromacs.restraints import GenrestrRequest, genrestr
+
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "conf.gro").write_text((GMX / "acetate_water.gro").read_text())
+    (stage / "topol.top").write_text(topology)
+    engine.answer("gromacs", "make_ndx", writes={"-o": GMX / "make_ndx_defaults_acetate_water.ndx"})
+    engine.answer("gromacs", "genrestr", **WROTE[wrote])
+    obs = genrestr(replace(ws_ctx, process=engine), GenrestrRequest(
+        structure=ws_ctx.workspace.relpath(stage / "conf.gro"),
+        topology=ws_ctx.workspace.relpath(stage / "topol.top"), group=group,
+        force_constants=[1000, 1000, 1000]))
+    assert (getattr(obs.error, "code", None), [f.id for f in obs.findings],
+            [stdin for _, argv, stdin in engine.calls if argv[1] == "genrestr"],
+            len(getattr(obs, "available_groups", None) or [])) == (code, said, [sent], offered)

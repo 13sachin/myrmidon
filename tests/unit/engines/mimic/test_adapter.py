@@ -28,11 +28,36 @@ def coupled_log(ws_ctx):
     return ws_ctx, ws_ctx.workspace.relpath(stage / "cpmd.out")
 
 
+def _debye(row: str, omega_bohr3: float = 14612.18759) -> float:
+    """A DIPOLE row's total dipole in debye: its density (e bohr / bohr^3, the first three
+    columns after the step) over the log's cell volume, at 2.541746 D per e bohr."""
+    x, y, z = (float(v) for v in row.split()[1:4])
+    return (x * x + y * y + z * z) ** 0.5 * omega_bohr3 * 2.541746
+
+
+# each quantity the adapter declares: its value at the excerpt's first and its 82nd step, as
+# cpmd.out's step table, its SUBSYSTEM TEMPERATURES block and DIPOLE state them
+OBSERVED = {
+    "temperature": (294.8, 297.8),
+    "potential_energy": (-248.396, -247.52644),
+    "conserved_energy": (-212.416, -212.41627),
+    "qm_temperature": (23.61, 34.4),
+    "mm_temperature": (295.01, 297.91),
+    "dipole_moment": (_debye("1 -7.329018E-05 -8.820418E-05 -1.719347E-04"),
+                      _debye("82 -7.051257E-05 -8.267346E-05 -1.696542E-04")),
+}
+
+
 @pytest.mark.parametrize("name", list(OBSERVABLE_READERS))
 def test_each_quantity_the_adapter_declares_is_read_from_the_recorded_log(coupled_log, name):
+    """A coupled run's series on CPMD's clock: TIMESTEP 10 a.u. between its steps."""
     ctx, log = coupled_log
     found = ADAPTER.observable_reader(name).series(ctx, SimpleNamespace(log_file=log))
-    assert (found.ok, len(found.series[""].values)) == (True, 82)
+    series, (first, last) = found.series[""], OBSERVED[name]
+    assert (found.ok, len(series.values), series.values[0], series.values[-1],
+            series.time_ps[1] - series.time_ps[0]) == (
+        True, 82, pytest.approx(first, rel=1e-6), pytest.approx(last, rel=1e-6),
+        pytest.approx(10 * 2.418884326505e-5))
 
 
 # (a property, whether segments' logs one after another state it as one log does)
@@ -186,3 +211,25 @@ def test_capped_species_parity_uses_actual_valence(tmp_path, pp_potentials):
     assert "QM_MULTIPLICITY_PARITY" not in {f.id for f in rendered.findings}
     assert [row["metadata"]["valence"] for row in
             rendered.sidecar["pseudopotentials"]] == [4, 1]
+
+
+# (the seed deck's own &ATOMS, what rendering it on the partition says): the partition's
+# species replace a seed's, and a pseudopotential and its channel are physics, so a seed that
+# stated its own is told they were replaced
+SEED_ATOMS = [
+    ("&ATOMS\n*C_SG_BLYP.psp\n LMAX=P\n 1\n 0. 0. 0.\n&END\n", ["SEED_SPECIES_FROM_PARTITION"]),
+    ("&CPMD\n MIMIC\n OPTIMIZE GEOMETRY XYZ\n&END\n", []),
+]
+
+
+@pytest.mark.parametrize("atoms,said", SEED_ATOMS)
+def test_a_seeds_own_species_replaced_by_the_partitions_are_said(tmp_path, atoms, said):
+    from myrmidon.core.simulation import Stage
+    from myrmidon.engines.mimic.adapter import _seed_species
+
+    deck = tmp_path / "optimise.inp"
+    deck.write_text(atoms)
+    stage = Stage(name="opt", kind="task", regime="qmmm", qm_region={
+        "components": ["solute"], "charge": 0, "multiplicity": 1}, seed={"files": [
+            {"source": "optimise.inp", "destination": "optimise.inp", "role": "cpmd_input"}]})
+    assert [f.id for f in _seed_species(stage, deck)] == said

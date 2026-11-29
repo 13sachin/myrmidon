@@ -22,7 +22,6 @@ from myrmidon.analysis.selection import SelectionFinding, protocol_manifest, pro
 from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH
 
 QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                               "coupling": {"scheme": "mimic"}},
@@ -392,77 +391,6 @@ def test_a_revision_keeps_every_mandate_before_it(box):
     assert len(list((box.workspace.state_dir / mandates.ARCHIVE_DIR).iterdir())) >= 2
 
 
-# (the decision's target and keys, whether the mandate is written). A lock on a key its
-# target reads is written; one nothing reads — on a tool, a set, or anywhere — would hold
-# nothing the researcher approved
-READ = [
-    ("gromacs.production", {"nsteps": 500000, "dt": 0.002}),
-    ("gromacs.nvt", {"define": "-DPOSRES -DPOSRES_LIG"}),
-    ("*", {"ref_t": 300}),
-    ("*", {"&SYSTEM/CHARGE": 0}),
-    ("*", {}),  # a choice the system files or the ceiling hold: words, no keys
-    ("gromacs.molecular_dynamics", {"nsteps": 500000}),  # a stage template, as a purpose set
-    # every section the CPMD catalog indexes, and one it has not read: CPMD validates that
-    ("*", {"&VDW/EMPIRICAL CORRECTION": "VDW PARAMETERS\nALL DFT-D2"}),
-    ("*", {"&PROP/CHARGES": True, "&TDDFT/STATES": "SINGLET\n2"}),
-    ("*", {"&LINRES/CONVERGENCE": "1.0E-5", "&RESP/POLAK": True}),
-    ("*", {"&PIMD/TROTTER DIMENSION": 8, "&EXTE/ANY KEYWORD": 1}),
-    ("*", {"pull-coord2-k": 1000}),  # an indexed mdp key of the catalogued family
-    ("*", {"rot-k1": 500, "density-guided-simulation-group": "Protein"}),
-    # a finding a decision accepts, its keys the evidence it is bound to
-    (XC_MISMATCH.id, {"functional": "GGA_XC_PBE", "C_MT_BLYP": "a" * 64}),
-]
-UNREAD = [
-    ("script_run", {"max_segments": 5}),
-    ("*", {"production_ns": 1}),
-    ("*", {"SYSTEM/CHARGE": 0}),  # the gate reads a CPMD keyword by its & spelling
-    ("gromacs.interactions", {"nsteps": 1}),  # only extended: no render cites it
-    ("gromacs.genion", {"nstxout": 0}),  # genion's own run input, no job's
-    ("forcefield.amber", {"rcoulomb": 1.0}),  # read through its purpose set
-    ("box_qmmm_solute", {"distance_nm": 1.2}),  # renders no file
-    ("*", {"&CPMD/TIMESTEPS IONS": 4}),  # a parsed section's parser reads no such keyword
-]
-
-
-@pytest.mark.parametrize("target,keys", READ)
-def test_a_lock_on_keys_its_target_reads_is_written(box, target, keys):
-    assert _box(box, decisions_yours=[{"said": "x", "target": target, "keys": keys}]).ok
-
-
-@pytest.mark.parametrize("target,keys", UNREAD)
-def test_a_lock_nothing_reads_is_refused(box, target, keys):
-    obs = _box(box, decisions_yours=[{"said": "x", "target": target, "keys": keys}])
-    assert (obs.ok, obs.error.code) == (False, "MANDATE_TARGET_UNREAD")
-
-
-#: one classical stage a decision can name
-NVT = [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
-        "duration_ps": 100}]
-
-
-# (the GROMACS version this machine runs; whether a lock on an mdp key the 2021.6 catalog
-# lacks is written): grompp of another version is the one to read it
-@pytest.mark.parametrize("version, written", [("2021.6", False), ("2023.3", True)])
-def test_a_lock_on_an_mdp_key_of_another_version_is_left_to_grompp(box, version, written):
-    from myrmidon.engines.discovery import EngineInfo
-
-    ctx = replace(box, engines={**box.engines, "gromacs": EngineInfo(
-        name="gromacs", path="gmx", version=version, available=True)})
-    assert _box(ctx, decisions_yours=[{"said": "x", "target": "*",
-                                       "keys": {"qmmm-cp2k-active": "true"}}]).ok is written
-
-
-def test_a_lock_on_a_key_its_stage_renders_is_written(box):
-    assert _box(box, hamiltonian={"mm": "amber"}, stages=NVT, decisions_yours=[
-        {"said": "1 fs steps", "target": "nvt", "keys": {"dt": 0.001}}]).ok
-
-
-def test_a_settlement_on_a_key_no_render_reads_is_refused(box):
-    obs = _box(box, hamiltonian={"mm": "amber"}, stages=NVT, decisions_yours=[
-        {"said": "x", "target": "nvt", "keys": {"&CPMD/TIMESTEP": 4}}])
-    assert (obs.ok, obs.error.code) == (False, "MANDATE_TARGET_UNREAD")
-
-
 def test_a_deliverables_parameter_its_tool_does_not_take_is_refused(box):
     refused = _box(box, deliverables=[{"name": "ligand RMSD", "tool": "observable_measure",
                                        "params": {"property": "rmsd", "fit": "x"}}])
@@ -496,65 +424,6 @@ def test_an_observable_written_without_parameters_states_none(two_rmsds):
                                     {"property": "min_distance"}])
 def test_a_measurement_as_a_deliverable_states_it_is_told_nothing(two_rmsds, params):
     assert mandates.deliverable_findings(two_rmsds, "observable_measure", params) == []
-
-
-def test_a_measurement_otherwise_than_the_deliverables_sharing_its_first_parameter_is_said(
-        two_rmsds):
-    said = mandates.deliverable_findings(two_rmsds, "observable_measure",
-                                         {"property": "rmsd", "selection": "protein"})
-    assert [f.id for f in said] == ["DELIVERABLE_MEASURED_OTHERWISE"] * 2
-
-
-def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(ws_ctx, engine):
-    """A multiplicity the selected electrons do not decide is not the default's: the mandate
-    waits until a stage states it."""
-    import json
-
-    from tests.conftest import GROMACS_FIXTURES, QM_HAMILTONIAN, REGION, compiles, prepqm_answers
-
-    stage = ws_ctx.workspace.stage("input")
-    for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
-        shutil.copy(ACETONE / name, stage / name)
-    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
-    top, gro = "01_input/acetone_equilibrated.top", "01_input/acetone_equilibrated.gro"
-    prepqm_answers(engine, "act")
-    compiles(engine, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
-    selected = REGISTRY.call("qm_region", ws_ctx, {
-        "topology": top, "coords": gro, "selections": ["add resname is ACT"],
-        "padding_nm": 0.4})
-    assert selected.ok, selected.summary
-    side = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
-                                        if a.role == "provenance"))
-    # Decision input fixture, not an engine-derived chemical conclusion.
-    side.write_text(json.dumps({**json.loads(side.read_text()), "multiplicity": None,
-                               "spin_why": "the supplied chemistry record leaves spin open"}))
-
-    def written(region):
-        return write_study(ws_ctx, {
-            "question": "q", "ceiling_core_h": 5000.0, "hamiltonian": QM_HAMILTONIAN,
-            "system_files": [{"path": gro, "kind": "structure"},
-                             {"path": top, "kind": "topology"}],
-            "selections": {"solute": {"of": "ligand"}},
-            "stages": [{"name": "run", "kind": "molecular_dynamics", "regime": "qmmm",
-                        "ensemble": "NVE", "steps": 5, "qm_region": region}]})
-
-    assert (written(REGION).status, written({**REGION, "multiplicity": 1}).status) == (
-        "needs_input", "ready")
-    from myrmidon.core.lineage import latest_outputs
-    from myrmidon.core.observation import model_view
-
-    side = latest_outputs(ws_ctx.workspace, "qm_region").get("provenance")
-    ws_ctx.workspace.resolve(side).write_text("{")
-    obs = written({**REGION, "multiplicity": 1})
-    unread = [f for f in model_view(obs)["findings"] if f["id"] == "READER_DATA_UNREAD"]
-    assert unread[0]["details"]["file"] == side
-    assert unread[0]["details"]["section"] == "region chemistry"
-    from myrmidon.core.simulation import read_protocol
-    from myrmidon.engines.mimic.preparation import prepare_findings
-
-    spec = read_protocol(ws_ctx.workspace)
-    findings = prepare_findings(ws_ctx, spec, spec.stages[0], gro)
-    assert any(f.id == "READER_DATA_UNREAD" and f.details["file"] == side for f in findings)
 
 
 def _qmmm(name, **over):

@@ -34,3 +34,11 @@ def test_a_drift_is_stated_per_its_readers_time_unit():
     found = Extracted(series={"": Series(time_ps=[0.0, 1.0, 2.0], values=[1.0, 2.0, 3.0])})
     (quantity,), _ = build_quantities(OBSERVABLES["conserved_energy"], reader, found, ["drift"])
     assert (quantity.unit, quantity.units) == ("Ha", {"drift": "Ha/ps"})
+
+
+def test_a_statistic_the_series_cannot_give_is_said_not_estimated():
+    """One value has a mean and no spread: the spread is a finding, never a number."""
+    found = Extracted(series={"": Series(time_ps=[0.0], values=[1.0])})
+    (quantity,), notes = build_quantities(OBSERVABLES["rmsd"], None, found, ["mean", "sd"])
+    assert (quantity.statistics, [n.id for n in notes]) == (
+        {"mean": 1.0}, ["STATISTIC_NOT_ESTIMATED"])

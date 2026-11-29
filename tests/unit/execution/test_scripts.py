@@ -100,10 +100,11 @@ def test_a_failed_script_states_its_exception_not_the_launchers_line(tmp_path, s
 GLUE = {"script": "workspace/run.py", "kind": "glue", "outputs": ["out.txt"]}
 # (the [sandbox] settings, a script_run call, the findings its gate holds before anything
 # runs): a missing script or input; a whole program passed as the path; a kind without what
-# it needs (glue's outputs, an analysis's results); a script or a declared output outside
-# the session; work of several tasks, or a job where nodes cannot confine it, never runs
-# unconfined (a call with no walltime_min is a job); a working directory outside the study,
-# in a directory the researcher listed to read, where the sandbox is off
+# it needs (glue's outputs, an analysis's results); a physics script, whose numbers are its
+# author's, not an engine's; a script or a declared output outside the session; work of
+# several tasks, or a job where nodes cannot confine it, never runs unconfined (a call with
+# no walltime_min is a job); a working directory outside the study, in a directory the
+# researcher listed to read, where the sandbox is off
 GATE = [
     ({}, {**GLUE, "script": "nope.py", "inputs": ["absent.dat"]},
      {"SCRIPT_MISSING", "INPUT_MISSING_0"}),
@@ -112,6 +113,7 @@ GATE = [
     ({}, {**GLUE, "script": "a" * 300 + ".py"}, {"SCRIPT_NOT_A_PATH"}),
     ({}, {**GLUE, "outputs": []}, {"SCRIPT_GLUE_NO_OUTPUT"}),
     ({}, {**GLUE, "kind": "analysis"}, {"SCRIPT_ANALYSIS_NO_RESULTS"}),
+    ({}, {**GLUE, "kind": "physics"}, {"SCRIPT_IS_PHYSICS"}),
     ({}, {**GLUE, "script": "/etc/hostname"}, {"ACCESS_OUTSIDE_SESSION"}),
     ({}, {**GLUE, "outputs": ["../../out.txt"]}, {"ACCESS_OUTSIDE_SESSION"}),
     ({}, {**GLUE, "ntasks": 2}, {"SCRIPT_TASKS_UNCONFINED"}),

@@ -147,9 +147,9 @@ def test_reboxing_removes_only_solvent_and_ion_molecule_rows(rebox_source):
     assert [(name, n) for name, n, _ in molecule_layout(top.read_text())] == [("LIG", 1)]
 
 
-@pytest.fixture
-def restored_ion_commands(ws_ctx, solvated, engine, monkeypatch):
-    """Recorded quick-call outputs exercise command construction, not engine chemistry."""
+def _rebox(ws_ctx, solvated, engine, monkeypatch, ionized=GMX / "build_genion.gro"):
+    """The solvated acetone reboxed, genion writing ``ionized``; recorded quick-call outputs
+    exercise command construction, not engine chemistry."""
     from myrmidon.core.manifest import Component, Manifest
     from myrmidon.engines.gromacs import build
     from myrmidon.tools.structure import BuildParams
@@ -172,14 +172,28 @@ def restored_ion_commands(ws_ctx, solvated, engine, monkeypatch):
     engine.answer("gromacs", "solvate", writes={
         "-o": GMX / "build_solvate.gro", "-p": GMX / "build_solvate.top"})
     engine.answer("gromacs", "grompp", writes={"-o": "compiled input\n"})
-    engine.answer("gromacs", "genion", writes={
-        "-o": GMX / "build_genion.gro", "-p": GMX / "build_genion.top"})
+    engine.answer("gromacs", "genion", writes={"-o": ionized, "-p": GMX / "build_genion.top"})
     engine.answer("gromacs", "make_ndx", writes={"-o": GMX / "build_make_ndx.ndx"})
-    result = build.build_system(ws_ctx, BuildParams(
+    return build.build_system(ws_ctx, BuildParams(
         rebox_from=solvated["structure"], topology=solvated["topology"],
         box_type="cubic", distance_nm=1.2, water="spc"))
+
+
+@pytest.fixture
+def restored_ion_commands(ws_ctx, solvated, engine, monkeypatch):
+    result = _rebox(ws_ctx, solvated, engine, monkeypatch)
     assert result.ok, result.summary
     return engine
+
+
+def test_a_rebox_whose_output_lost_solute_atoms_is_refused(ws_ctx, solvated, engine,
+                                                          monkeypatch):
+    """A structure written with fewer atoms than the solute retained (the first three of
+    the ionised system) cannot map the solute's atoms onto it."""
+    rows = (GMX / "build_genion.gro").read_text().splitlines(keepends=True)
+    ionized = "".join([rows[0], "    3\n", *rows[2:5], rows[-1]])
+    result = _rebox(ws_ctx, solvated, engine, monkeypatch, ionized=ionized)
+    assert (result.ok, result.error.code) == (False, "REBOX_SOLUTE_LOST")
 
 
 def test_restoration_names_each_species_with_its_signed_valence_and_exact_count(

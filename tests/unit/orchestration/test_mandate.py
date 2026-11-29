@@ -5,8 +5,10 @@ researcher's locks and the pinned system."""
 import pytest
 from tests.conftest import COMPLEX_STAGES as STAGES
 from tests.conftest import MOVING, _approved
+from tests.unit.engines.mimic.test_preparation import _spin_open, _unreadable
 
 from myrmidon.core import mandate as mandates
+from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH
 from myrmidon.orchestration.mandate import (
     MandateShowRequest,
     MandateStatement,
@@ -81,3 +83,97 @@ def test_a_protocol_written_again_within_the_approval_leaves_it_standing(approve
     written = write_study_protocol(approved, ProtocolStatement.model_validate(change))
     assert ((written.error.code if written.error else None), mandates.holding(ws) is not None,
             (ws.root / "protocol.yaml").read_bytes() == before) == (code, True, code is not None)
+
+
+#: one classical stage a lock can name
+NVT = [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+        "duration_ps": 100}]
+
+# (the lock's target and keys, the stages the protocol holds, the GROMACS version this machine
+# runs, whether the mandate is written). A lock on a key its target reads is written; one
+# nothing reads — on a tool, a set, a stage's render or anywhere — would hold nothing the
+# researcher approved and is refused as MANDATE_TARGET_UNREAD. An mdp key the installed
+# catalog lacks is left to grompp of the version that reads it
+LOCK_TARGETS = [
+    ("gromacs.production", {"nsteps": 500000, "dt": 0.002}, [], None, True),
+    ("gromacs.nvt", {"define": "-DPOSRES -DPOSRES_LIG"}, [], None, True),
+    ("*", {"ref_t": 300}, [], None, True),
+    ("*", {"&SYSTEM/CHARGE": 0}, [], None, True),
+    ("*", {}, [], None, True),  # a choice the system files or the ceiling hold: words, no keys
+    ("gromacs.molecular_dynamics", {"nsteps": 500000}, [], None, True),  # a stage template
+    # every section the CPMD catalog indexes, and one it has not read: CPMD validates that
+    ("*", {"&VDW/EMPIRICAL CORRECTION": "VDW PARAMETERS\nALL DFT-D2"}, [], None, True),
+    ("*", {"&PROP/CHARGES": True, "&TDDFT/STATES": "SINGLET\n2"}, [], None, True),
+    ("*", {"&LINRES/CONVERGENCE": "1.0E-5", "&RESP/POLAK": True}, [], None, True),
+    ("*", {"&PIMD/TROTTER DIMENSION": 8, "&EXTE/ANY KEYWORD": 1}, [], None, True),
+    ("*", {"pull-coord2-k": 1000}, [], None, True),  # an indexed mdp key of a catalogued family
+    ("*", {"rot-k1": 500, "density-guided-simulation-group": "Protein"}, [], None, True),
+    # a finding a decision accepts, its keys the evidence it is bound to
+    (XC_MISMATCH.id, {"functional": "GGA_XC_PBE", "C_MT_BLYP": "a" * 64}, [], None, True),
+    ("nvt", {"dt": 0.001}, NVT, None, True),  # a key its stage renders
+    ("*", {"qmmm-cp2k-active": "true"}, [], "2023.3", True),
+    ("*", {"qmmm-cp2k-active": "true"}, [], "2021.6", False),
+    ("nvt", {"&CPMD/TIMESTEP": 4}, NVT, None, False),  # no render of the stage reads it
+    ("script_run", {"max_segments": 5}, [], None, False),
+    ("*", {"production_ns": 1}, [], None, False),
+    ("*", {"SYSTEM/CHARGE": 0}, [], None, False),  # a CPMD keyword is read by its & spelling
+    ("gromacs.interactions", {"nsteps": 1}, [], None, False),  # only extended: no render cites it
+    ("gromacs.genion", {"nstxout": 0}, [], None, False),  # genion's own run input, no job's
+    ("forcefield.amber", {"rcoulomb": 1.0}, [], None, False),  # read through its purpose set
+    ("box_qmmm_solute", {"distance_nm": 1.2}, [], None, False),  # renders no file
+    ("*", {"&CPMD/TIMESTEPS IONS": 4}, [], None, False),  # its section's parser reads no such
+]
+
+
+@pytest.mark.parametrize("target,keys,stages,version,written", LOCK_TARGETS)
+def test_a_lock_is_written_only_on_keys_its_target_reads(ws_ctx, engine, target, keys, stages,
+                                                         version, written):
+    from dataclasses import replace
+
+    from myrmidon.engines.discovery import EngineInfo
+
+    ctx = replace(ws_ctx, process=engine)
+    if version is not None:
+        ctx = replace(ctx, engines={**ctx.engines, "gromacs": EngineInfo(
+            name="gromacs", path="gmx", version=version, available=True)})
+    (ctx.workspace.stage("input") / "conf.gro").write_text("acetone in water\n")
+    files = [{"path": "01_input/conf.gro", "kind": "structure"}]
+    protocol = {"system_files": files, **({"hamiltonian": {"mm": "amber"}, "stages": stages}
+                                          if stages else {})}
+    assert write_study_protocol(ctx, ProtocolStatement.model_validate(protocol)).ok
+    obs = write_mandate(ctx, MandateStatement.model_validate({
+        "question": "Equilibrate the box", "ceiling_core_h": 10.0,
+        "locks": [{"said": "x", "target": target, "keys": keys}]}))
+    assert (obs.ok, obs.error.code if obs.error else None) == (
+        written, None if written else "MANDATE_TARGET_UNREAD")
+
+
+# (the chemistry record the selection left, what the stage's region states over the
+# conftest's, the mandate's status, the record's sections said unread): a multiplicity the
+# selected electrons do not decide is not the default's, so the mandate waits until a stage
+# states it; a record that cannot be read is said with its file
+SPIN_LEFT = [
+    (_spin_open, {}, "needs_input", []),
+    (_spin_open, {"multiplicity": 1}, "ready", []),
+    (_unreadable, {"multiplicity": 1}, "ready", ["region chemistry"]),
+]
+
+
+@pytest.mark.parametrize("record,region,status,unread", SPIN_LEFT)
+def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(
+        ws_ctx, record, region, status, unread):
+    from tests.conftest import REGION, _select_on, _study_before_selecting
+
+    call, _ = _study_before_selecting(ws_ctx, [{
+        "name": "run", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+        "steps": 5, "qm_region": {**REGION, **region}}])
+    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro")
+    side = next(a.path for a in selected.artifacts if a.role == "provenance")
+    held = ws_ctx.workspace.resolve(side)
+    held.write_text(record(held.read_text()))
+    assert write_study_protocol(ws_ctx, ProtocolStatement.model_validate({
+        k: call[k] for k in ("system_files", "selections", "hamiltonian", "stages")})).ok
+    written = write_mandate(ws_ctx, MandateStatement(question="q", ceiling_core_h=5000.0))
+    assert (written.status, [(f.details["section"], f.details["file"]) for f in written.findings
+                             if f.id == "READER_DATA_UNREAD"]) == (
+        status, [(section, side) for section in unread])

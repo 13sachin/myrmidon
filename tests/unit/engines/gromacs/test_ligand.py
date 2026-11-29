@@ -99,6 +99,15 @@ def test_booked_charges_retain_spin_and_keywords_without_running_in_session(liga
     assert not any(name == 'acpype' for name, _, _ in engine.calls)
 
 
+def test_what_acpype_and_sqm_wrote_is_read_as_a_completed_calculation_and_its_charges(
+        ligand):
+    """sqm.out's completion marker, and the charges the .itp writes summed over its atoms."""
+    ctx, source = ligand
+    made = parametrize_ligand(ctx, _params(ctx, source))
+    assert (made.ok, made.sqm_completed, made.net_charge, made.n_atoms, made.restrained_atoms,
+            made.charge_method) == (True, True, 0.0, 22, 10, "AM1-BCC (sqm)")
+
+
 def test_an_incomplete_charge_calculation_names_the_moves_that_change_it(ligand, engine):
     ctx, source = ligand
     engine.answer('acpype', writes={**ACPYPE_WROTE, 'LIG.acpype/sqm.out': 'SCF failed\n'})

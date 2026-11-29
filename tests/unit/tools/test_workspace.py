@@ -243,17 +243,6 @@ def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):
         True, [f"{rel}/protein.pdb"], True)
 
 
-def test_a_physics_script_run_in_the_session_says_its_numbers_are_its_authors(ws_ctx):
-    """Within the envelope nothing is booked: a physics script's one finding says its
-    numbers are its author's, and the report carries it."""
-    script = _write(ws_ctx.workspace, "analysis/ok.py", "open('ok.txt', 'w').write('1')\n")
-    ws_ctx.process.answer("script", writes={"ok.txt": "1"})
-    physics = REGISTRY.call("script_run", ws_ctx, {"script": script, "kind": "physics",
-                                                   "outputs": ["ok.txt"], "walltime_min": 2})
-    assert physics.ok, physics.summary
-    assert "SCRIPT_IS_PHYSICS" in {w.id for w in physics.findings}
-
-
 @pytest.fixture
 def in_project(ws_ctx, tmp_path):
     """A study made from a project directory of its own."""

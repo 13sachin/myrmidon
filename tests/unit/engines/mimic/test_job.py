@@ -97,6 +97,8 @@ def test_a_compiled_seed_job_stages_its_bundle_as_approved(ws_ctx):
         assert record["source_sha256"] in (file.pin.sha256, sha256_file(files[
             file.role if file.role != "companion" else f"companion:{file.destination}"]))
     assert first.spec.coupled[0].argv[3] == str(first.spec.cwd / "run.tpr")
+    assert [(f.id, f.details["science"]) for f in first.findings] == [
+        ("SEED_SCIENCE_UNVERIFIED", "unverified")]
     assert files["cpmd_input"].read_bytes() == content
 
 

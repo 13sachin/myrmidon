@@ -386,3 +386,93 @@ def test_an_atom_at_exactly_the_cutoff_is_a_neighbour_and_an_atom_is_not_its_own
              _placed("O", "O", "HOH", 2, (3.0, 0, 0), "HETATM"),
              _placed("NE2", "N", "HIS", 3, (0, 3.01, 0))]
     assert metal_shells(atoms) == ["A:ZNX1: A:HOH2 O 3.00"]
+
+
+FIXTURES = Path(__file__).parents[3] / "fixtures"
+#: a deposited excerpt of 3HTB: three residues of chain A, nine atoms with a B location, the
+#: ligand JZ4, two phosphates, a buffer molecule, three crystal waters
+EXCERPT = (FIXTURES / "ligand" / "3htb_excerpt.pdb").read_text()
+#: 1HEL's first twenty residues
+LYSOZYME = (FIXTURES / "structure" / "1hel_excerpt.pdb").read_text()
+#: the excerpt with THR A 21's OG1 and CG2 gone, as its REMARK 470 says
+INCOMPLETE = "\n".join(["REMARK 470     THR A  21    OG1  CG2", *(
+    ln for ln in EXCERPT.splitlines()
+    if not (ln[17:26] == "THR A  21" and ln[12:16].strip() in ("OG1", "CG2")))]) + "\n"
+#: the excerpt with the residue between ASN 2 and THR 21 recorded as unobserved
+GAPPED = "REMARK 465     SER A   3\n" + EXCERPT
+_LYSOZYME_ATOMS = "".join(ln + "\n" for ln in LYSOZYME.splitlines() if ln.startswith("ATOM"))
+#: the lysozyme excerpt with a zinc two angstroms off His15's NE2, as a deposit would hold a
+#: coordinated metal
+_ZINC = "HETATM 1002 ZN    ZN A 201    {:8.3f}{:8.3f}{:8.3f}  1.00 20.00          ZN"
+_NE2 = next(ln for ln in LYSOZYME.splitlines() if ln[17:26] == "HIS A  15" and " NE2" in ln)
+LYSOZYME_ZINC = LYSOZYME.replace("END", _ZINC.format(
+    float(_NE2[30:38]) + 2.1, float(_NE2[38:46]), float(_NE2[46:54])) + "\nEND")
+#: the lysozyme excerpt as an ensemble of two models
+TWO_MODELS = (f"MODEL        1\n{_LYSOZYME_ATOMS}ENDMDL\n"
+              f"MODEL        2\n{_LYSOZYME_ATOMS}ENDMDL\nEND\n")
+
+
+def _select(ctx, monkeypatch, deposit, jz4_formula="C9 H12 O", **params):
+    """``deposit`` selected as ``params`` ask, the dictionary drawing JZ4 as
+    ``jz4_formula`` and holding no other code."""
+    from myrmidon.engines.structure.prepare import StructureSelectRequest, select_structure
+
+    monkeypatch.setattr("myrmidon.engines.structure.prepare.ccd_facts",
+                        lambda code: {"formula": jz4_formula} if code == "JZ4" else {})
+    path = ctx.workspace.stage("fetch") / "deposit.pdb"
+    path.write_text(deposit)
+    return select_structure(ctx, StructureSelectRequest(
+        structure=ctx.workspace.relpath(path), **params))
+
+
+# (the deposit, what is selected, the dictionary's formula of JZ4, what the selection says
+# of its curation, fields of the selection): an alternate location chosen, a ligand without
+# hydrogens or with fewer heavy atoms than the dictionary's molecule, heavy atoms a REMARK 470
+# lists left missing or built, a recorded gap, an ensemble's first model
+CURATED = [
+    (EXCERPT, {"chains": ["A"], "ligand": "JZ4"}, "C9 H12 O",
+     {"STRUCTURE_ALTLOC_CHOSEN", "LIGAND_HAS_NO_HYDROGENS"}, {"altloc_atoms": 9}),
+    (EXCERPT, {"chains": ["A"], "ligand": "JZ4"}, "C10 H14 O",
+     {"STRUCTURE_ALTLOC_CHOSEN", "LIGAND_HAS_NO_HYDROGENS", "STRUCTURE_LIGAND_ATOMS_MISSING"},
+     {"ligand_atoms": 10}),
+    (INCOMPLETE, {"chains": ["A"], "ligand": "JZ4", "build_missing_atoms": False}, "C9 H12 O",
+     {"STRUCTURE_ALTLOC_CHOSEN", "LIGAND_HAS_NO_HYDROGENS", "STRUCTURE_ATOMS_MISSING"},
+     {"missing_atoms": {"A:THR21": ["OG1", "CG2"]}, "built_atoms": {}, "protein_atoms": 21}),
+    (INCOMPLETE, {"chains": ["A"], "ligand": "JZ4"}, "C9 H12 O",
+     {"STRUCTURE_ALTLOC_CHOSEN", "LIGAND_HAS_NO_HYDROGENS", "STRUCTURE_ATOMS_BUILT"},
+     {"missing_atoms": {}, "built_atoms": {"A:THR21": ["CG2", "OG1"]}, "protein_atoms": 23}),
+    (GAPPED, {"chains": ["A"], "build_missing_atoms": False}, "C9 H12 O",
+     {"STRUCTURE_ALTLOC_CHOSEN", "STRUCTURE_CHAIN_GAP"}, {"protein_atoms": 23}),
+    (TWO_MODELS, {"chains": ["A"]}, "C9 H12 O", {"STRUCTURE_FIRST_MODEL"},
+     {"models": 2, "protein_atoms": 158}),
+]
+
+
+@pytest.mark.parametrize("deposit,params,jz4_formula,said,fields", CURATED)
+def test_a_selection_says_how_it_curated_the_deposit(ws_ctx, monkeypatch, deposit, params,
+                                                     jz4_formula, said, fields):
+    sel = _select(ws_ctx, monkeypatch, deposit, jz4_formula, **params)
+    assert (sel.ok, {f.id for f in sel.findings} - {"LIGAND_STATE_FACTS"},
+            {key: getattr(sel, key) for key in fields}) == (True, said, fields)
+
+
+# (the residue identities changed, the atoms residue 17 has, whether the selection says it
+# built a side chain): a protonation state is a rename pdb2gmx keeps; another residue a side
+# chain built on the backbone
+MUTATIONS = [
+    ([], {"N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"}, False),
+    (["A:HIS15->HIP"], {"N", "CA", "C", "O", "CB", "CG", "CD1", "CD2"}, False),
+    (["A:LEU17->ALA"], {"N", "CA", "C", "O", "CB"}, True),
+]
+
+
+@pytest.mark.parametrize("mutations,leu17,said", MUTATIONS)
+def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, monkeypatch, mutations, leu17,
+                                                        said):
+    sel = _select(ws_ctx, monkeypatch, LYSOZYME_ZINC, chains=["A"], mutations=mutations)
+    written = ws_ctx.workspace.resolve(sel.artifacts[0].path).read_text().splitlines()
+    atoms = {ln[12:16].strip() for ln in written
+             if ln.startswith("ATOM") and ln[22:26] == "  17"}
+    assert (atoms, len(sel.mutated), sel.system_profile.get("mutated_residues", []),
+            "STRUCTURE_RESIDUES_MUTATED" in {f.id for f in sel.findings}) == (
+        leu17, len(mutations), sel.mutated, said)

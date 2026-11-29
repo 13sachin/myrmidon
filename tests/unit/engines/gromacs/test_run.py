@@ -188,6 +188,45 @@ def test_classical_job_sets_thread_environment_from_layout(ws_ctx, tmp_path, thr
     assert job.spec.env["OMP_NUM_THREADS"] == str(threads)
 
 
+# (the frames a minimising stage's scan names): each is minimised once, by one batch job
+@pytest.mark.parametrize("frames", [[0], [0, 2, 5]])
+def test_a_scan_over_frames_minimises_each_frame_once_in_one_job(ws_ctx, tmp_path, frames):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.gromacs.run import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    stage = NS(kind="energy_minimization", name="frames",
+               scan=NS(parameter="frames", values=frames))
+    inputs = {name: _outside(tmp_path, name) for name in
+              ("topol.top", "em.mdp", "conf.gro", "traj.trr")}
+    job = build_job(ws_ctx, stage, {"topology": inputs["topol.top"], "mdp": inputs["em.mdp"],
+                                    "structure": inputs["conf.gro"],
+                                    "trajectory": inputs["traj.trr"]},
+                    Layout(ntasks=1, cpus_per_task=4), NS(resources=Resources, extend_ps=None))
+    driver = json.loads(Path(job.spec.argv[-1]).read_text())
+    assert (job.kind, job.spec.argv[1:3], driver["frames"], driver["trajectory"]) == (
+        "minimize_frames", ["-m", "myrmidon.engines.gromacs.batch"], frames,
+        str(inputs["traj.trr"]))
+
+
+def test_a_single_point_reruns_every_frame_of_its_trajectory(ws_ctx, tmp_path):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.gromacs.run import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    tpr, trajectory = _outside(tmp_path, "sp.tpr"), _outside(tmp_path, "traj.trr")
+    job = build_job(ws_ctx, NS(kind="single_point_calculation", name="sp", scan=None),
+                    {"tpr": tpr, "trajectory": trajectory}, Layout(ntasks=1),
+                    NS(resources=Resources, extend_ps=None))
+    argv = job.spec.argv
+    assert (job.kind, argv[1], argv[argv.index("-s") + 1], argv[argv.index("-rerun") + 1]) == (
+        "gromacs", "mdrun", str(tpr), str(trajectory))
+
+
 def test_unread_frame_count_reaches_classical_scan_findings(ws_ctx):
     from types import SimpleNamespace
 

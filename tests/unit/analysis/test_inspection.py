@@ -51,9 +51,15 @@ def test_brief_reports_coverage_warnings_predecessor_deltas_without_trajectory_s
         True, 1000, ["lincs_warnings: WARNING_STREAM_ABSENT"], ["gen_temp", "nsteps", "ref_t"])
 
 
-def test_the_brief_of_a_stage_whose_latest_run_failed_is_that_runs(ws_ctx):
-    """A rerun that crashed is inspected as itself: its log, its run, its files; the run
-    before it, collected whole, is not mixed in."""
+# (each run of the stage, its log and whether it ended ok): a rerun that crashed after a run
+# collected whole; a stage whose only run crashed, which no measurement can be of
+@pytest.mark.parametrize("runs", [
+    (("mdrun_npt_completed.log", True), ("mdrun_settle_crash.log", False)),
+    (("mdrun_settle_crash.log", False),),
+])
+def test_the_brief_of_a_stage_whose_latest_run_failed_is_that_runs(ws_ctx, runs):
+    """A run that crashed is inspected as itself: its log, its run, its files; a run before
+    it, collected whole, is not mixed in."""
     from tests.conftest import GROMACS_FIXTURES
 
     from myrmidon.core.artifacts import ArtifactRef
@@ -61,8 +67,7 @@ def test_the_brief_of_a_stage_whose_latest_run_failed_is_that_runs(ws_ctx):
 
     ws = ws_ctx.workspace
     roots = []
-    for n, (log, ok) in enumerate((("mdrun_npt_completed.log", True),
-                                   ("mdrun_settle_crash.log", False))):
+    for n, (log, ok) in enumerate(runs):
         path = ws.root / f"md/{n}/md.log"
         path.parent.mkdir(parents=True)
         path.write_text((GROMACS_FIXTURES / log).read_text())
@@ -72,7 +77,8 @@ def test_the_brief_of_a_stage_whose_latest_run_failed_is_that_runs(ws_ctx):
             tool="job_status", ok=ok, outputs=[ArtifactRef.from_path(path, "log", root=ws.root)],
             knowledge_refs=[f"collects:{roots[-1]}"]))
     brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="md"))
-    assert (brief.run_id, brief.stage_files) == (f"md@{roots[1]}", {"log": "md/1/md.log"})
+    assert (brief.run_id, brief.stage_files) == (f"md@{roots[-1]}",
+                                                 {"log": f"md/{len(runs) - 1}/md.log"})
 
 
 # (the log a run left, the time step its run input records, the requested time the brief
@@ -183,3 +189,29 @@ def test_run_provenance_binds_to_run_inputs_and_retains_historical_limitations(w
         True, [{"subject": "LIG", "chosen": "12 hydrogens, net charge 0", "by": "model"}])
     assert (view.availability["simulated"].state,
             view.availability["simulated"].reason_code) == ("unavailable", inspection.NOT_RECORDED)
+
+
+def test_a_crashed_stage_no_run_of_which_is_recorded_lists_its_files_as_uncollected(ws_ctx):
+    import shutil
+
+    from tests.conftest import GROMACS_FIXTURES
+
+    stage = ws_ctx.workspace.stage("md")
+    shutil.copy(GROMACS_FIXTURES / "mdrun_settle_crash.log", stage / "crash.log")
+    shutil.copy(GROMACS_FIXTURES / "mdrun_settle_crash.err", stage / "crash.stderr")
+    brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="md"))
+    assert ({f["collected"] for f in brief.stage_files}, brief.ok, brief.error.code) == (
+        {False}, False, "GMX_MDRUN_NOT_FINISHED")
+
+
+def test_an_energy_file_no_engine_here_reads_is_said_unread(ws_ctx):
+    """A run's energy file whose terms no engine reads is said, not listed as a file with no
+    terms."""
+    from tests.conftest import GROMACS_FIXTURES, planted_segments
+
+    planted_segments(ws_ctx, "md", [{
+        "log": ("md/0/md.log", (GROMACS_FIXTURES / "mdrun_npt_completed.log").read_text()),
+        "energy": ("md/0/md.ene", "energy file")}])
+    brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="md"))
+    assert [(f.id, f.details["file"]) for f in brief.findings
+            if f.id == "ENERGY_TERMS_UNREAD"] == [("ENERGY_TERMS_UNREAD", "md/0/md.ene")]

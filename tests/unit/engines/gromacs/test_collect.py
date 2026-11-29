@@ -131,3 +131,42 @@ def test_partner_collection_preserves_output_prefix_evidence(ws_ctx, recorded, a
     assert [(a.path, a.sha256) for a in obs.artifacts] == [
         (ws_ctx.workspace.relpath(log), sha256_file(log))]
     assert obs.error.code == "GMX_MDRUN_FAILED"
+
+
+def _frame(index, ok, converged):
+    return {"index": index, "ok": ok, "converged": converged, "findings": []}
+
+
+# (what the frame batch wrote of its frames, if anything; whether it is a minimised set, its
+# error, the frames minimised and converged): a batch that wrote no results, or minimised no
+# frame, is never read as one that did
+BATCHES = [
+    (None, False, "MINIMISATION_NO_RESULTS", None, None),
+    ({"frames": [_frame(0, False, None)], "n_requested": 1, "n_minimised": 0, "output": None},
+     False, "MINIMISATION_NO_FRAME_MINIMISED", 0, 0),
+    ({"frames": [_frame(0, True, True), _frame(3, True, False), _frame(5, False, None)],
+      "n_requested": 3, "n_minimised": 2, "output": "minimized.trr"}, True, None, 2, 1),
+]
+
+
+@pytest.mark.parametrize("results,ok,code,minimised,converged", BATCHES)
+def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, code,
+                                                          minimised, converged):
+    import json
+    from types import SimpleNamespace as NS
+
+    from myrmidon.engines.gromacs.batch import (
+        LOG_FILENAME,
+        RESULTS_FILENAME,
+        collect_minimized,
+    )
+
+    stage = ws_ctx.workspace.stage("frames")
+    (stage / LOG_FILENAME).write_text("Fatal error:\nNo such moleculetype SOL\n")
+    (stage / "minimized.trr").write_bytes(b"frames")
+    if results is not None:
+        (stage / RESULTS_FILENAME).write_text(json.dumps(results))
+    obs = collect_minimized(ws_ctx, NS(spec=NS(cwd=str(stage), stderr="minimize.stderr")),
+                            None, 1 - ok)
+    assert (obs.ok, getattr(obs.error, "code", None), getattr(obs, "n_minimised", None),
+            getattr(obs, "n_converged", None)) == (ok, code, minimised, converged)

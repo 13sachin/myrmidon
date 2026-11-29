@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from tests.conftest import prepqm_answers
 
-from myrmidon.core.sourcing import parameter_source
+from myrmidon.core.sourcing import parameter_source, sourced_finding, unsourced_finding
 from myrmidon.core.tool import REGISTRY
 
 MDP = (
@@ -95,24 +95,28 @@ def _derived(ws_ctx):
     return next(a.path for a in obs.artifacts if a.role == "cpmd_input")
 
 
-# (how the file came to be, provenance, sourced, the input set it names, via)
+# (how the file came to be, provenance, sourced, the input set it names, via, what the record
+# says of it): a file nobody can account for is PARAM_UNSOURCED, one an input set backs, there
+# or a hop upstream, PARAM_SOURCED; the user's own file is taken as theirs
 SOURCES = [
-    (_planted, "user_input", True, None, []),
-    (_written, "authored", False, None, []),
-    (_rendered, "inputset", True, "gromacs.minimise", []),
-    (_foreign_sidecar, "user_input", True, None, []),
-    (_derived, "derived", True, "cpmd.fm_singlepoint", ["01_input/template.inp"]),
+    (_planted, "user_input", True, None, [], []),
+    (_written, "authored", False, None, [], ["PARAM_UNSOURCED"]),
+    (_rendered, "inputset", True, "gromacs.minimise", [], ["PARAM_SOURCED"]),
+    (_foreign_sidecar, "user_input", True, None, [], []),
+    (_derived, "derived", True, "cpmd.fm_singlepoint", ["01_input/template.inp"],
+     ["PARAM_SOURCED"]),
 ]
 
 
-@pytest.mark.parametrize("make,provenance,sourced,inputset,via", SOURCES,
+@pytest.mark.parametrize("make,provenance,sourced,inputset,via,said", SOURCES,
                          ids=[s[0].__name__.strip("_") for s in SOURCES])
 def test_every_parameter_file_says_where_its_values_came_from(ws_ctx, make, provenance,
-                                                               sourced, inputset, via):
+                                                               sourced, inputset, via, said):
     origin = parameter_source(ws_ctx.workspace, make(ws_ctx))
-    assert (origin.provenance, origin.sourced, origin.inputset) == (provenance, sourced,
-                                                                    inputset)
-    assert list(origin.via or []) == via
+    findings = [unsourced_finding([origin]), sourced_finding([origin])]
+    assert (origin.provenance, origin.sourced, origin.inputset, list(origin.via or []),
+            [f.id for f in findings if f is not None]) == (provenance, sourced, inputset,
+                                                            via, said)
 
 
 @pytest.mark.parametrize("text", ["[]", '{"written_by":"inputset_apply"}',

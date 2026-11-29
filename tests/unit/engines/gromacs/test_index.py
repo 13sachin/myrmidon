@@ -45,15 +45,32 @@ def test_a_name_resolved_to_a_number_is_said(commands, sent):
     assert bool(resolve_repeated_names(commands, DEFAULT_GROUPS)[1]) is (sent != commands)
 
 
-def test_a_name_two_groups_of_other_atoms_share_is_a_finding(ws_ctx, engine):
-    """GROMACS matches the name whatever its case: water and Water are one name
-    (make_ndx_renamed_water.ndx), and a run parameter naming it takes the first."""
+# (the commands, what make_ndx printed and wrote, whether the index is the one asked and what
+# is said): GROMACS matches a name whatever its case, so water and Water are one name
+# (make_ndx_renamed_water.ndx) and a run parameter naming it takes the first; the defaults name
+# OAC and NA twice each for one set of atoms (make_ndx_renamed_solute.ndx), which any of them
+# means alike; a quoted name they repeat is sent as its number, said; a command make_ndx
+# skipped refuses the index
+MADE = [
+    (["name 1 water"], "make_ndx_renamed_water.out", "make_ndx_renamed_water.ndx",
+     True, ["NDX_GROUP_NAME_REPEATED"]),
+    (["name 1 Solute"], "make_ndx_renamed_solute.out", "make_ndx_renamed_solute.ndx",
+     True, []),
+    (['"OAC" | "NA"'], None, "make_ndx_defaults_acetate_water.ndx", True, ["NDX_NAME_RESOLVED"]),
+    ((GMX / "make_ndx_commands.in").read_text().splitlines()[:-1], "make_ndx_commands.out",
+     "make_ndx_defaults_acetate_water.ndx", False, ["NDX_COMMAND_REJECTED"]),
+]
+
+
+@pytest.mark.parametrize(("commands", "printed", "wrote", "ok", "said"), MADE)
+def test_the_index_make_ndx_wrote_is_the_one_asked(ws_ctx, engine, commands, printed, wrote,
+                                                    ok, said):
     from myrmidon.engines.gromacs.index import MakeNdxRequest, make_ndx
 
     stage = ws_ctx.workspace.stage("input")
     (stage / "conf.gro").write_text((GMX / "acetate_water.gro").read_text())
-    engine.answer("gromacs", "make_ndx", stdout=(GMX / "make_ndx_renamed_water.out").read_text(),
-                  writes={"-o": GMX / "make_ndx_renamed_water.ndx"})
-    made = make_ndx(ws_ctx, MakeNdxRequest(structure=ws_ctx.workspace.relpath(stage / "conf.gro"),
-                                           commands=["name 1 water"]))
-    assert (made.ok, [f.id for f in made.findings]) == (True, ["NDX_GROUP_NAME_REPEATED"])
+    engine.answer("gromacs", "make_ndx", stdout=(GMX / printed).read_text() if printed else "",
+                  writes={"-o": GMX / wrote})
+    obs = make_ndx(ws_ctx, MakeNdxRequest(structure=ws_ctx.workspace.relpath(stage / "conf.gro"),
+                                          commands=commands))
+    assert (obs.ok, [f.id for f in obs.findings]) == (ok, said)

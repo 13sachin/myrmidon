@@ -67,14 +67,17 @@ def test_a_seed_deck_no_template_renders_stops_the_stage(regime, role, codes):
 APPROVED = b"DISTANCE ATOMS=1,2 LABEL=d\n"
 
 
-# (what is beside the stage under the companion's role, the call's own inputs; the refusals)
-@pytest.mark.parametrize("held, given, codes", [
-    (APPROVED, {}, []),
-    (b"DISTANCE ATOMS=1,3 LABEL=d\n", {}, ["SEED_COMPANION_CHANGED"]),
-    (None, {}, ["SEED_COMPANION_CHANGED"]),
-    (APPROVED, {"companion:plumed.dat": "other.dat"}, ["SEED_COMPANION_GIVEN"]),
-], ids=["as_approved", "edited_after_preparation", "absent", "named_by_the_call"])
-def test_a_companion_runs_only_as_approved(ws_ctx, held, given, codes):
+# (what is beside the stage under the companion's role, the call's own inputs, the run's other
+# files by role; the refusals). A companion named as a file of the run would overwrite it
+@pytest.mark.parametrize("held, given, runs, codes", [
+    (APPROVED, {}, {}, []),
+    (b"DISTANCE ATOMS=1,3 LABEL=d\n", {}, {}, ["SEED_COMPANION_CHANGED"]),
+    (None, {}, {}, ["SEED_COMPANION_CHANGED"]),
+    (APPROVED, {"companion:plumed.dat": "other.dat"}, {}, ["SEED_COMPANION_GIVEN"]),
+    (APPROVED, {}, {"mdp": "run/plumed.dat"}, ["SEED_COMPANION_COLLIDES"]),
+], ids=["as_approved", "edited_after_preparation", "absent", "named_by_the_call",
+        "named_as_a_run_file"])
+def test_a_companion_runs_only_as_approved(ws_ctx, held, given, runs, codes):
     from myrmidon.core.simulation import pin_file
     from myrmidon.execution.seed import companion_findings
 
@@ -85,6 +88,7 @@ def test_a_companion_runs_only_as_approved(ws_ctx, held, given, codes):
                            "role": "companion", "pin": pin.model_dump()}])
     beside = ws.root / "plumed.dat"
     inputs = {"companion:plumed.dat": beside} if held is not None else {}
+    inputs |= {role: ws.root / path for role, path in runs.items()}
     beside.write_bytes(held or b"")
     assert [f.id for f in companion_findings(ws, stage, inputs, given)] == codes
 

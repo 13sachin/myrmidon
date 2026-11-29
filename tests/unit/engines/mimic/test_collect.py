@@ -117,6 +117,8 @@ DIAGNOSED = [
      "CPMD_ABORTED"),
     ("cpmd_singlepoint/unconverged.out", None, "CPMD_WAVEFUNCTION_NOT_CONVERGED"),
     ("cpmd/acetone_bomd_running.out", None, "CPMD_NOT_FINISHED"),
+    # an abort whose error file is gone leaves a log with no step in it
+    ("cpmd/multiplicity_without_lsd.out", None, "CPMD_LOG_UNREAD"),
 ]
 
 
@@ -127,6 +129,28 @@ def test_a_run_that_did_not_work_is_coded_by_what_stopped_it(ws_ctx, log, local_
     if local_error:
         (stage / "LocalError-0-0-0.log").write_text((FIXTURES / local_error).read_text())
     assert diagnose_log(ws_ctx, stage / "cpmd.out").error.code == code
+
+
+# (the MM outputs a completed coupled run left under its prefix, what collection says): the
+# QM half is collected either way, and a run whose MM half wrote nothing is said to have
+# left its trajectory and energies unrecorded
+@pytest.mark.parametrize("written,said", [([], ["MM_OUTPUTS_NOT_FOUND"]),
+                                          (["mimic.log", "mimic.edr"], [])])
+def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, written, said):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.execution.backend import JobSpec
+
+    stage = ws_ctx.workspace.stage("qmmm")
+    (stage / "cpmd.out").write_text((FIXTURES / "cpmd/mimic_nve_finished.out").read_text())
+    for name in written:
+        (stage / name).write_bytes(b"recorded")
+    record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"},
+                             spec=JobSpec(argv=["cpmd.x"], cwd=stage, stderr="mimic.stderr"))
+    obs = _collect_mimic_job(ws_ctx, record, JobState.COMPLETED, 0)
+    assert [f.id for f in obs.findings if f.id == "MM_OUTPUTS_NOT_FOUND"] == said
+    assert "qm_log" in {a.role for a in obs.artifacts}
 
 
 # (the restarts a run left, what its LATEST says, the one it ended in): restarts written in
