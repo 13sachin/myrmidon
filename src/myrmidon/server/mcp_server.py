@@ -10,7 +10,6 @@ callers and the native agent loop.
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import inspect
 import json
@@ -110,41 +109,16 @@ class Session:
                 session_end(self.event.params["session"], tokens))
 
 
-#: the largest image file a result carries inline; a larger one is named by its path alone
-INLINE_IMAGE_MAX_BYTES = 512_000
-#: the most images one result carries inline, whatever the budget
-INLINE_IMAGES = 4
-#: the artifacts a result carries inline as images: a viewer's snapshots, a script's figures
-IMAGE_ROLES = ("snapshot", "figure")
+def deliverable_images(obs, workspace, text_len: int, budget: DeliveryBudget | None
+                       ) -> tuple[list[ImageContent], dict | None]:
+    """(each PNG snapshot or figure of ``obs`` that goes inline as MCP image content, the
+    record of what was sent and what was left out): server/delivery.py ``inline_images``
+    chooses, by the file's size, the count and the client's budget beside the text."""
+    from myrmidon.server.delivery import inline_images
 
-
-def deliverable_images(obs, workspace, text_len: int,
-                       budget: DeliveryBudget | None) -> list[ImageContent]:
-    """Each PNG snapshot or figure of ``obs`` as MCP image content: the file the ledger
-    recorded, at most ``INLINE_IMAGE_MAX_BYTES`` and ``INLINE_IMAGES`` of them, and only
-    while the text (``text_len`` in the budget's unit) and every image's base64 data together
-    fit the client's budget. The text names every artifact by its path, so an image left out
-    is still reachable."""
-    if workspace is None:
-        return []
-    import hashlib
-
-    images, used = [], text_len
-    for artifact in obs.artifacts:
-        path = workspace.root / artifact.path
-        if (len(images) >= INLINE_IMAGES or artifact.role not in IMAGE_ROLES
-                or path.suffix.lower() != ".png" or not path.is_file()
-                or path.stat().st_size > INLINE_IMAGE_MAX_BYTES):
-            continue
-        raw = path.read_bytes()  # the bytes sent are the bytes checked against the ledger
-        if hashlib.sha256(raw).hexdigest() != artifact.sha256:
-            continue
-        data = base64.b64encode(raw).decode("ascii")
-        if budget is not None and used + len(data) > budget.limit:
-            continue  # base64 is ASCII: as many bytes as characters
-        used += len(data)
-        images.append(ImageContent(type="image", data=data, mime_type="image/png"))
-    return images
+    sent, record = inline_images(obs, workspace, text_len, budget)
+    return [ImageContent(type="image", data=data, mime_type="image/png")
+            for data in sent], record
 
 
 def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
@@ -166,10 +140,20 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
         from myrmidon.server.delivery import prepare_delivery
 
         # the text is the server's own: handed on as a mapping, the conversion indents it
-        text = delivered_text(prepare_delivery(obs, ctx.workspace, delivery_budget))
-        size = (len(text.encode("utf-8")) if delivery_budget is not None
-                and delivery_budget.unit == "bytes" else len(text))
-        images = deliverable_images(obs, ctx.workspace, size, delivery_budget)
+        payload = prepare_delivery(obs, ctx.workspace, delivery_budget)
+        text = delivered_text(payload)
+
+        def size(of: str) -> int:
+            return (len(of.encode("utf-8")) if delivery_budget is not None
+                    and delivery_budget.unit == "bytes" else len(of))
+
+        images, record = deliverable_images(obs, ctx.workspace, size(text), delivery_budget)
+        if record is not None:
+            # what was sent as an image and what was left out, said in the text itself
+            said = delivered_text({**payload, "images": record})
+            if delivery_budget is None or (size(said) + sum(len(i.data) for i in images)
+                                           <= delivery_budget.limit):
+                text = said
         return [TextContent(type="text", text=text), *images] if images else text
 
     parameters = []

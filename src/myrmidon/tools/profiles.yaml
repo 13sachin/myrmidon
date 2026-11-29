@@ -27,6 +27,9 @@ study:
   - stage_inspect
   # measuring
   - observable_measure
+  # looking: shown where the machine has a renderer
+  - viz_open
+  - viz_command
   # QM/MM
   - qm_region
   - snapshot_select
@@ -62,6 +65,8 @@ qmmm:
   - job_cancel
   - stage_inspect
   - observable_measure
+  - viz_open
+  - viz_command
   - qm_region
   - snapshot_select
   - skill_lookup

@@ -31,6 +31,7 @@ from myrmidon.analysis.selection import (
     protocol_selection,
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
+from myrmidon.analysis.viz.scene import read_atom_vectors
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files
@@ -41,7 +42,7 @@ from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
 from myrmidon.engines.registry import adapter_of_file, topology_format
-from myrmidon_study import READS
+from myrmidon_study import READS, VECTORS
 
 #: the files a script's directory is given, beside the script
 CONTEXT = "_myrmidon_study.json"
@@ -438,3 +439,24 @@ def opened(cwd: Path, root: Path) -> list[str]:
         except ValueError:
             out.append(str(path))
     return out
+
+
+def atom_vectors(cwd: Path, root: Path) -> tuple[list[ArtifactRef], dict[str, str]]:
+    """The atom-vector files the script saved through its study view (``save_atom_vectors``):
+    (each that reads as one and cites files still the bytes the script was handed, as an
+    artifact of the call; why each other is not kept, by its name)."""
+    try:
+        listed = json.loads((cwd / VECTORS).read_text())
+    except (OSError, ValueError):
+        return [], {}
+    kept, refused = [], {}
+    for path in map(Path, listed if isinstance(listed, list) else []):
+        if not path.resolve().is_relative_to(cwd.resolve()):
+            continue
+        try:
+            read_atom_vectors(root, path)
+        except ValueError as exc:
+            refused[path.name] = str(exc)
+            continue
+        kept.append(_ref(root, path, "atom_vectors"))
+    return kept, refused

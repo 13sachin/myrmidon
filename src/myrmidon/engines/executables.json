@@ -28,6 +28,18 @@
       "ChimeraX"
     ]
   },
+  "vmd_bin": {
+    "default": "vmd",
+    "candidates": [
+      "vmd"
+    ]
+  },
+  "povray_bin": {
+    "default": "povray",
+    "candidates": [
+      "povray"
+    ]
+  },
   "acpype_bin": {
     "default": "acpype",
     "candidates": [

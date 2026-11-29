@@ -195,6 +195,9 @@ class MyrmidonConfig(BaseModel):
     cpmd_bin: str = executable_defaults()["cpmd_bin"]["default"]
     mimicpy_bin: str = executable_defaults()["mimicpy_bin"]["default"]
     chimerax_bin: str = executable_defaults()["chimerax_bin"]["default"]
+    # the headless renderer: VMD compiles a scene, POV-Ray (or VMD's own Tachyon) draws it
+    vmd_bin: str = executable_defaults()["vmd_bin"]["default"]
+    povray_bin: str = executable_defaults()["povray_bin"]["default"]
     # ligand parameters (AmberTools: antechamber, sqm, parmchk2; Open Babel beside it)
     acpype_bin: str = executable_defaults()["acpype_bin"]["default"]
     mpirun_bin: str = "mpirun"
@@ -270,6 +273,8 @@ class MyrmidonConfig(BaseModel):
             "cpmd_bin": os.environ.get("MYRMIDON_CPMD_BIN"),
             "mimicpy_bin": os.environ.get("MYRMIDON_MIMICPY_BIN"),
             "chimerax_bin": os.environ.get("MYRMIDON_CHIMERAX_BIN"),
+            "vmd_bin": os.environ.get("MYRMIDON_VMD_BIN"),
+            "povray_bin": os.environ.get("MYRMIDON_POVRAY_BIN"),
             "acpype_bin": os.environ.get("MYRMIDON_ACPYPE_BIN"),
             "backend": os.environ.get("MYRMIDON_BACKEND"),
             "env_script": os.environ.get("MYRMIDON_ENV_SCRIPT"),

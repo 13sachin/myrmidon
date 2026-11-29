@@ -14,15 +14,11 @@ temperature in the second half of its run, evenly spaced, by index, or displaced
 A stage's run as one trajectory: the segments a continued run wrote into directories of
 their own, joined in order as a recorded call whose inputs are each segment's trajectory.
 
-Visualization tools: drive a live ChimeraX session, render grounded figures.
-
-The protocol is a feedback loop, not a one-shot script: ``viz_open`` loads a
-structure and reports what is actually in it (atoms, chains, ligands — parsed
-from ChimeraX, never assumed), ``viz_command`` iterates on the scene with a
-quick draft snapshot after every batch so the agent can look at what it did,
-and ``viz_command`` with an ``output`` renders the final high-resolution figure
-with a style preset. Every snapshot is an artifact in the ledger; the camera matrix is
-recorded so the exact view can be restored.
+The viewer: ``viz_open`` builds a scene from structures or a stage's frames — atoms named
+by the protocol's selections, never a viewer's residue numbers — and draws it with the
+renderer this machine has; ``viz_command`` takes the scene to its next revision and draws
+it again (analysis/viz/session.py). Every image is an artifact on the ledger beside the
+revision it was drawn from.
 """
 
 from __future__ import annotations
@@ -116,10 +112,10 @@ class VizOpenParams(VizOpenRequest):
 
 @tool(
     open_viz,
-    description="Open structures in the live ChimeraX session: a file, several, or frames of "
-    "a stage's trajectory, superposed on the first. Reports atom count, chains and "
-    "non-polymer residues parsed from the files, plus a draft snapshot; build all "
-    "selections from these reported identifiers.",
+    description="Build and draw a scene: structure files, or frames of a stage's run (and "
+    "of a run to compare). focus and align_on are selections the protocol names; with focus "
+    "the sheet shows overview, front and side. Returns the scene's revision, its atom spans "
+    "and one image.",
     tags={"viz"},
 )
 def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:
@@ -132,9 +128,9 @@ class VizCommandParams(VizCommandRequest):
 
 @tool(
     run_viz_command,
-    description="Drive the live ChimeraX session: run commands in order and return a draft "
-                "snapshot (stops at the first failing command); with output=, render a publication"
-                " figure with its camera recorded; close_session=true closes it.",
+    description="Change the scene last opened and draw it again: a preset, QM atoms, atom "
+    "vectors, a volume, then the renderer's own commands (stopping at the first that fails). "
+    "expected_revision refuses a change to a scene that moved on; output= draws a figure.",
     tags={"viz"},
 )
 def viz_command(ctx: ToolContext, params: VizCommandParams) -> Observation:

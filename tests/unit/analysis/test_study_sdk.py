@@ -69,6 +69,37 @@ def test_recorded_values_merge_into_the_results_file(view, tmp_path):
     assert json.loads((tmp_path / study_sdk.RESULTS).read_text()) == {"a": 1, "b": 2.5}
 
 
+def test_save_atom_vectors_records_hashed_artifact(tmp_path, monkeypatch):
+    """Vectors a script saved cite the file they were computed from by the hash it was
+    handed with: the harness keeps them as an artifact while that file stands, and not once
+    it has changed; a file the script was not handed cannot be cited."""
+    import hashlib
+
+    from myrmidon.execution.study_context import atom_vectors
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "three.pdb").write_text(PDB)
+    handed = {"three.pdb": hashlib.sha256(PDB.encode()).hexdigest()}
+    (tmp_path / "_myrmidon_study.json").write_text(json.dumps(
+        {"root": str(tmp_path), "study": "s", "handed": handed}))
+    view = study_sdk.open(tmp_path / "_myrmidon_study.json")
+
+    saved = view.save_atom_vectors("residual", [3, 4], [[0.1, 0.0, 0.0], [0.0, -0.2, 0.0]],
+                                   quantity="force residual", unit="kJ/mol/nm",
+                                   sources=[tmp_path / "three.pdb"])
+    kept, unkept = atom_vectors(tmp_path, tmp_path)
+    (tmp_path / "three.pdb").write_text(PDB + "REMARK changed\n")
+
+    assert (saved.name, json.loads(saved.read_text())["sources"],
+            [(a.role, a.path, a.sha256) for a in kept], unkept,
+            [a.path for a in atom_vectors(tmp_path, tmp_path)[0]],
+            _refusal(lambda: view.save_atom_vectors("other", [1], [[0, 0, 1]], quantity="d",
+                                                    unit="nm", sources=["absent.gro"]))) == (
+        "residual.vectors.json", handed,
+        [("atom_vectors", "residual.vectors.json",
+          hashlib.sha256(saved.read_bytes()).hexdigest())], {}, [], "SOURCE_NOT_HANDED")
+
+
 def _refusal(act) -> str:
     """The code a call of the study view is refused with; "" when it is not."""
     try:

@@ -197,3 +197,31 @@ def test_mcp_handler_omits_inline_image_when_budget_is_tight(figured):
     result = figured(DeliveryBudget(limit=1_500, unit="bytes"))(path="x")
     assert (isinstance(result, str), json.loads(result)["artifacts"][0]["role"]) == (
         True, "figure")
+
+
+def test_image_omission_records_retrieval_reference(ws_ctx, monkeypatch):
+    """A viewer's result with a sheet within the inline size and a figure over it: the sheet
+    is sent, and the text says what was rendered, what was sent, and how the figure left out
+    is drawn again within the size."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server import delivery, mcp_server
+
+    stage, root = ws_ctx.workspace.stage("viz"), ws_ctx.workspace.root
+    for name, size in (("front.png", 100), ("side.png", 100), ("sheet.png", 2000),
+                       ("figure.png", delivery.INLINE_IMAGE_MAX_BYTES + 1)):
+        (stage / name).write_bytes(b"\x89PNG" + b"0" * size)
+    obs = Observation(ok=True, summary="drew it", scene_id="scene_001", revision=3, artifacts=[
+        ArtifactRef.from_path(stage / name, role, root=root) for name, role in (
+            ("front.png", "panel"), ("side.png", "panel"), ("sheet.png", "snapshot"),
+            ("figure.png", "figure"))])
+    monkeypatch.setattr(REGISTRY, "call", lambda name, ctx, params: obs)
+
+    text, *images = mcp_server._make_handler(REGISTRY.get("file_check"), ws_ctx, None,
+                                             mcp_server.Session())(path="x")
+
+    assert ([part.type for part in images], json.loads(text.text)["images"]) == (["image"], {
+        "panels_rendered": 2, "images_sent": 1, "images_omitted": [{
+            "path": ws_ctx.workspace.relpath(stage / "figure.png"),
+            "size_bytes": delivery.INLINE_IMAGE_MAX_BYTES + 5, "why": "over_inline_size",
+            "retrieve": {"viz_command": {"expected_revision": 3}}}]})
