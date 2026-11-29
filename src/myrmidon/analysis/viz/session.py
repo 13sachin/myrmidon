@@ -89,7 +89,8 @@ def _drawn(ctx: ToolContext, backend, scene: SceneRevision, *, figure: Path | No
     shown = scene.model_copy(update={"poses": main}) if figure else scene
     held, images = backend.render_scene(ctx, shown, stem, width=width, height=height,
                                         supersample=supersample, transparent=transparent)
-    scene = scene.model_copy(update={"models": held.models, "alignment": held.alignment})
+    scene = scene.model_copy(update={"models": held.models, "alignment": held.alignment,
+                                     "vectors": held.vectors, "volume": held.volume})
     made = [ArtifactRef.from_path(scene.written(ws.stage("viz")), "scene", root=ws.root)]
     if figure is not None:
         images[0].replace(figure)
@@ -150,8 +151,7 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
     if not (named or params.stage or params.run):
         return failed("VIZ_NOTHING_TO_OPEN", "name a structure, structures, or a stage",
                       "set structure, structures or stage")
-    backend = select_backend(ctx)
-    if backend is None:
+    if select_backend(ctx) is None:  # said before any frame is written
         return _no_renderer(ctx)
     try:
         export = export_scene_frames(
@@ -161,6 +161,12 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
             selections={"align_on": params.align_on, "focus": params.focus})
     except SceneExportError as exc:
         return refused([exc.finding])
+    try:
+        backend = select_backend(ctx, n_atoms=export.n_atoms)
+    except VizRenderError as exc:
+        return failed("VIZ_RENDERER_UNAVAILABLE", str(exc), "observable_measure and "
+                      "script_run measure the same coordinates without a renderer",
+                      artifacts=export.written)
     models = [ModelEntry(id="", path=f.path, sha256=sha256_cached(ws.resolve(f.path)),
                          ensemble=f.ensemble, source=f.source, frame=f.frame,
                          time_ps=f.time_ps) for f in export.frames]

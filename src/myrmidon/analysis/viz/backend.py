@@ -14,6 +14,9 @@ from myrmidon.analysis.viz.scene import SceneRevision
 from myrmidon.core.tool import ToolContext
 from myrmidon.errors import MyrmidonError
 
+#: the largest serial a PDB atom record holds: ChimeraX names atoms by it
+MAX_SERIAL = 99_999
+
 
 class VizRenderError(MyrmidonError):
     """A renderer that could not draw: its message is the renderer's own."""
@@ -42,15 +45,27 @@ def _available(ctx: ToolContext, name: str) -> bool:
     return bool(getattr(ctx.engines.get(name), "available", False))
 
 
-def select_backend(ctx: ToolContext, held: SceneRevision | None = None) -> VizBackend | None:
-    """The renderer the study's scenes are drawn with here; None when this machine has none.
-    ``held`` is the revision a renderer that keeps a session holds from earlier calls."""
-    if _available(ctx, "chimerax"):
-        from myrmidon.analysis.viz.chimerax import ChimeraXBackend
+def select_backend(ctx: ToolContext, held: SceneRevision | None = None, *,
+                   n_atoms: int = 0) -> VizBackend | None:
+    """The renderer a scene is drawn with here; None when this machine has none.
 
-        return ChimeraXBackend(held)
-    if _available(ctx, "vmd"):
-        from myrmidon.analysis.viz.vmd import VmdBackend
+    A scene already opened (``held``, its latest revision) stays with the renderer that
+    drew it while that one is found. A scene being opened goes to ChimeraX where it is
+    found, unless its system of ``n_atoms`` is past the serials ChimeraX reads atoms by:
+    that one is VMD's, and VizRenderError where VMD is not found."""
+    from myrmidon.analysis.viz.chimerax import ChimeraXBackend
+    from myrmidon.analysis.viz.vmd import VmdBackend
 
-        return VmdBackend()
-    return None
+    found = [name for name in ("chimerax", "vmd") if _available(ctx, name)]
+    if held is not None and held.backend in found:
+        name = held.backend
+    elif n_atoms > MAX_SERIAL and "chimerax" in found:
+        if "vmd" not in found:
+            raise VizRenderError(
+                f"a system of {n_atoms} atoms is past the {MAX_SERIAL} ChimeraX reads by "
+                "serial, and VMD, which draws one of any size, was not discovered")
+        name = "vmd"
+    else:
+        name = found[0] if found else ""
+    return {"chimerax": lambda: ChimeraXBackend(held), "vmd": VmdBackend,
+            "": lambda: None}[name]()

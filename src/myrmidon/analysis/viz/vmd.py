@@ -220,7 +220,10 @@ class VmdBackend:
                 # directory wherever the study lives, and ends on a long absolute path
                 done = process.run(ctx, "povray", [
                     povray.path, f"+I{drawn.name}", f"+O{image.name}", f"+W{width}",
-                    f"+H{height}", "-D", "+FN", "+A0.3", *(["+UA"] if transparent else [])],
+                    f"+H{height}", "-D", "+FN",
+                    # antialiasing: a draft's threshold, or a finer one over more samples
+                    *(["+A0.1", f"+R{min(supersample, 9)}"] if supersample > 1 else ["+A0.3"]),
+                    *(["+UA"] if transparent else [])],
                     cwd=stem.parent, timeout=900)
                 why = f"POV-Ray exit {done.returncode}: {done.stderr.strip()[-300:]}"
             else:

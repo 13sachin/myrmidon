@@ -77,16 +77,20 @@ def read_atom_vectors(root: Path, path: Path, n_atoms: int | None = None) -> Ato
 
 
 class VectorOverlay(BaseModel):
-    """Atom vectors drawn as arrows: the file read, and the length an arrow of one unit has."""
+    """Atom vectors drawn as arrows: the file read, and the length an arrow of one unit
+    has. ``id`` is the model a renderer that keeps a session holds them as, "" for none."""
 
+    id: str = ""
     path: str
     sha256: str
     angstrom_per_unit: float = 1.0
 
 
 class VolumeOverlay(BaseModel):
-    """A volumetric grid drawn as transparent surfaces at ``isovalues``."""
+    """A volumetric grid drawn as transparent surfaces at ``isovalues``; ``id`` as an atom
+    vector overlay's."""
 
+    id: str = ""
     path: str
     sha256: str
     isovalues: list[float] = Field(default_factory=list)

@@ -40,7 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
-from myrmidon.analysis.viz.backend import VizRenderError
+from myrmidon.analysis.viz.backend import MAX_SERIAL, VizRenderError
 from myrmidon.analysis.viz.camera import CameraPose
 from myrmidon.analysis.viz.scene import AtomVectorManifest, SceneRevision
 from myrmidon.core.tool import ToolContext
@@ -249,8 +249,6 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-#: the largest serial a PDB atom record holds
-MAX_SERIAL = 99_999
 #: run by ChimeraX (``open`` of a Python file): the models named get the bond table's bonds
 BONDS_SCRIPT = """\
 import json
@@ -360,6 +358,17 @@ class ChimeraXBackend:
             raise VizRenderError(f"ChimeraX lists no model for {path.name}")
         return new[0]
 
+    def _arrows(self, session, scene: SceneRevision, root: Path, stem: Path) -> str:
+        arrows = stem.with_name(stem.name + ".vectors.bild")
+        arrows.write_text(vector_arrows(scene, root))
+        return self._opened(session, arrows)
+
+    def _grid(self, session, scene: SceneRevision, root: Path, stem: Path) -> str:
+        grid = self._opened(session, root / scene.volume.path)
+        levels = " ".join(f"level {v:g}" for v in scene.volume.isovalues)
+        self._do(session, f"volume {grid} style mesh {levels} transparency 0.5")
+        return grid
+
     def _synced(self, ctx, scene: SceneRevision) -> SceneRevision:
         """The session brought from the revision it holds (none of this scene: it is opened
         afresh) to ``scene``, which comes back with its models' ids."""
@@ -371,7 +380,7 @@ class ChimeraXBackend:
             if any(b > MAX_SERIAL for spans in scene.spans.values() for _, b in spans):
                 raise VizRenderError(
                     f"the scene names atoms past {MAX_SERIAL}, the last serial ChimeraX reads "
-                    "from the coordinate files: draw it with VMD")
+                    "from the coordinate files")
             self._do(session, "close session")
             scene = scene.model_copy(update={"models": [
                 m.model_copy(update={"id": self._opened(session, root / m.path)})
@@ -391,14 +400,18 @@ class ChimeraXBackend:
                 for m, h in zip(scene.models, held.models, strict=True)]})
         for command in scene_commands(scene, held):
             self._do(session, command)
-        if scene.vectors and scene.vectors != (held.vectors if held else None):
-            arrows = stem.with_name(stem.name + ".vectors.bild")
-            arrows.write_text(vector_arrows(scene, root))
-            self._opened(session, arrows)
-        if scene.volume and scene.volume != (held.volume if held else None):
-            grid = self._opened(session, root / scene.volume.path)
-            levels = " ".join(f"level {v:g}" for v in scene.volume.isovalues)
-            self._do(session, f"volume {grid} style mesh {levels} transparency 0.5")
+        for kind, opened in (("vectors", self._arrows), ("volume", self._grid)):
+            new, old = getattr(scene, kind), getattr(held, kind, None)
+            if new is None:
+                continue
+            if old is not None and new.model_copy(update={"id": old.id}) == old:
+                # still the one the session holds, under the id it gave it
+                scene = scene.model_copy(update={kind: old})
+                continue
+            if old is not None and old.id:  # the one it replaces leaves the session
+                self._do(session, f"close {old.id}")
+            scene = scene.model_copy(update={kind: new.model_copy(update={
+                "id": opened(session, scene, root, stem)})})
         self._held = scene
         return scene
 
