@@ -82,8 +82,54 @@ class TopologyGraph:
     source_sha256: str
 
 
+@dataclass(frozen=True)
+class RerunRequest:
+    """A classical rerun of recorded frames: forces recomputed under ``topology`` with the
+    interactions of the coupled run's own parameter file (``coupled_input``), nothing
+    integrated."""
+
+    topology: Path
+    structure: Path
+    trajectory: Path
+    coupled_input: Path
+    directory: Path
+    name: str
+
+
+@dataclass(frozen=True)
+class IsolationRequest:
+    """One copy of a molecule moved to a moleculetype of its own: the copy holding ``atoms``
+    (1-based over the system), named ``name``, with clones of the atom types of
+    ``clone_atoms``; held to forces equal to the parent topology's on ``structure`` within
+    ``tolerance`` (relative to the largest force) under ``coupled_input``'s interactions."""
+
+    topology: Path
+    structure: Path
+    coupled_input: Path
+    atoms: tuple[int, ...]
+    name: str
+    directory: Path
+    tolerance: float
+    clone_atoms: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class IsolatedTopology:
+    """A derived topology holding one copy of ``molecule`` as a moleculetype of its own, and
+    what it changed: the copy's number in its row, atom type -> clone, and the largest
+    force difference from the parent's, relative to the largest force."""
+
+    topology: Path
+    written: tuple[Path, ...]
+    molecule: str
+    copy: int
+    atomtypes: dict[str, str]
+    force_difference: float
+
+
 class PartnerEngine(Protocol):
-    """Launch, collection and compiled-input reading for a coupled partner."""
+    """Launch, collection and compiled-input reading for a coupled partner, and the classical
+    reruns and topology derivations a fit of its parameters takes."""
 
     def topology_graph(self, ctx: ToolContext, topology: Path, structure: Path,
                        context: Context) -> Reading[TopologyGraph | None]: ...
@@ -96,3 +142,8 @@ class PartnerEngine(Protocol):
                 request: PartnerCollectionRequest) -> PartnerCollection: ...
 
     def facts(self, ctx: ToolContext, run_input: Path) -> Reading[PartnerFacts]: ...
+
+    def rerun_forces(self, ctx: ToolContext, request: RerunRequest) -> Path: ...
+
+    def isolate_moleculetype(self, ctx: ToolContext,
+                             request: IsolationRequest) -> IsolatedTopology: ...

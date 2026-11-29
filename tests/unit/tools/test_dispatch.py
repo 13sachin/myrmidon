@@ -35,6 +35,7 @@ DISPATCH = {
     "file_check": ({"path": T}, OK),
     "file_read": ({"path": T}, OK),
     "file_write": ({"path": "notes.txt", "content": "x"}, OK),
+    "force_matching_dataset": ({"name": "reference", "sources": [{"stage": "nvt"}]}, REFUSED),
     "gmx_editconf": ({"structure": S, "box_type": "cubic", "distance_nm": 1.0}, REFUSED),
     "gmx_genion": ({"topology": T, "structure": S}, REFUSED),
     "gmx_genrestr": ({"structure": S, "group": "2", "force_constants": [1000, 1000, 1000],

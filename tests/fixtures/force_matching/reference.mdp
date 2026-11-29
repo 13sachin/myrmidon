@@ -1,0 +1,24 @@
+; written by myrmidon inputset_apply — do not edit by hand
+; inputset: gromacs.mimic v2 for stage reference
+; each value names its origin; the machine-readable map is in reference.mdp.myrmidon.json
+
+cutoff-scheme        = Verlet  ; template:gromacs.mimic@v2
+coulombtype          = PME  ; method:amber@v1
+rcoulomb             = 1  ; method:amber@v1
+rvdw                 = 1  ; method:amber@v1
+DispCorr             = EnerPres  ; method:amber@v1
+constraint-algorithm = lincs  ; template:gromacs.mimic@v2
+pbc                  = xyz  ; template:gromacs.mimic@v2
+integrator           = mimic  ; template:gromacs.mimic@v2
+nsteps               = 100000  ; template:gromacs.mimic@v2
+dt                   = 0.001  ; template:gromacs.mimic@v2
+continuation         = yes  ; template:gromacs.mimic@v2
+gen-vel              = no  ; template:gromacs.mimic@v2
+constraints          = none  ; template:gromacs.mimic@v2
+tcoupl               = no  ; template:gromacs.mimic@v2
+pcoupl               = no  ; template:gromacs.mimic@v2
+QMMM-grps            = QMatoms  ; system:qm_group
+nstxout              = 1  ; stage:reference.sampling_steps
+nstvout              = 1  ; stage:reference.sampling_steps
+nstfout              = 1  ; stage:reference.kind
+nstenergy            = 1  ; stage:reference.sampling_steps

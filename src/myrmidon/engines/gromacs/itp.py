@@ -217,3 +217,248 @@ def molecule_of(layout: list[tuple[str, int, int | None]], atoms: list[int]):
             return (name, first) if hi < first + size else "spans"
         start = end
     return "spans"
+
+
+class IsolationRefused(ValueError):
+    """Why one copy of a molecule cannot be given a moleculetype of its own: ``code`` names
+    the refusal, the message its cause."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+#: what ends one molecule's definition: the next one, the system, or an include at no
+#: conditional depth (an include under #ifdef POSRES is the molecule's own)
+_BLOCK_END = re.compile(r"^\s*\[\s*(moleculetype|system|molecules)\s*\]", re.I)
+_MOLECULETYPE = re.compile(r"^\s*\[\s*moleculetype\s*\]", re.I | re.M)
+
+
+def _include_target(line: str, base: Path, search_dirs: tuple[Path, ...]) -> Path | None:
+    m = _INCLUDE_RE.match(line)
+    if m is None:
+        return None
+    return next((b / m.group(1) for b in (base, *search_dirs) if (b / m.group(1)).is_file()),
+                None)
+
+
+def _definition(path: Path, search_dirs: tuple[Path, ...], molecule: str, depth: int = 0
+                ) -> tuple[Path, int, int] | None:
+    """(the file, first line, line after the last) of ``molecule``'s definition, found by
+    walking the includes as grompp reads them."""
+    lines = path.read_text(errors="replace").splitlines()
+    i = 0
+    while i < len(lines):
+        body = lines[i].split(";")[0].strip()
+        included = _include_target(lines[i], path.parent, search_dirs)
+        if included is not None and depth < 20:
+            found = _definition(included, search_dirs, molecule, depth + 1)
+            if found:
+                return found
+        if _MOLECULETYPE.match(body):
+            name_row = next((j for j in range(i + 1, len(lines))
+                             if lines[j].split(";")[0].strip()), None)
+            if name_row is not None and lines[name_row].split(";")[0].split()[0] == molecule:
+                return path, i, _block_end(lines, name_row + 1)
+        i += 1
+    return None
+
+
+def _block_end(lines: list[str], start: int) -> int:
+    depth = 0
+    for j in range(start, len(lines)):
+        body = lines[j].split(";")[0].strip()
+        if body.startswith("#"):
+            word = body[1:].strip().split()[:1]
+            if word and word[0] in ("if", "ifdef", "ifndef"):
+                depth += 1
+            elif word and word[0] == "endif":
+                depth = max(0, depth - 1)
+            elif word and word[0] == "include" and depth == 0:
+                return j
+        elif _BLOCK_END.match(body):
+            return j
+    return len(lines)
+
+
+def _relative_includes(lines: list[str], base: Path, search_dirs: tuple[Path, ...],
+                       out_dir: Path) -> list[str]:
+    """``lines`` with each include found beside ``base`` named from ``out_dir``, so a file
+    written there reads what the original read; a force-field include grompp finds on its
+    own search path stays as written."""
+    import os
+
+    out = []
+    for line in lines:
+        m = _INCLUDE_RE.match(line)
+        if m and (base / m.group(1)).is_file():
+            line = f'#include "{os.path.relpath(base / m.group(1), out_dir)}"'
+        out.append(line)
+    return out
+
+
+def _atomtype_rows(text: str) -> dict[str, list[str]]:
+    return {f[0]: f for mol, section, f in itp_rows(text)
+            if section == "atomtypes" and mol is None and f}
+
+
+def _cloned_row(fields: list[str], clone: str) -> str:
+    """An ``[ atomtypes ]`` row for ``clone`` with its parent's values, its bonded type the
+    parent's (written when the parent's row states none), so every bonded parameter grompp
+    looks up by bonded type still applies. A row without a bonded type is (name, [at.num,]
+    mass, charge, ptype, V, W): its second field is a number."""
+    name, rest = fields[0], fields[1:]
+    has_bonded_type = len(fields) >= 8 or (len(fields) == 7 and not _is_number(fields[1]))
+    return " ".join([clone, *(rest if has_bonded_type else [name, *rest])])
+
+
+def _is_number(word: str) -> bool:
+    try:
+        float(word)
+    except ValueError:  # No data lost: a word that is no number is the row's bonded type
+        return False
+    return True
+
+
+def isolate_copy(top: Path, search_dirs: tuple[Path, ...], atoms: list[int], name: str,
+                 out_dir: Path, clone_atoms: list[int] = (), suffix: str = "_FM"
+                 ) -> tuple[Path, list[Path], str, int, dict[str, str]]:
+    """One copy of a molecule given a ``[ moleculetype ]`` of its own: the copy holding
+    ``atoms`` (1-based over the system), its definition copied verbatim (``#define``
+    preamble, pairs, impropers and its own conditional includes kept) under ``name``, every
+    other copy left on the original. With ``clone_atoms``, those atoms of the copy take
+    clones of their atom types (``<type><suffix>``), so their Lennard-Jones parameters can
+    move without moving any other atom sharing the type. Atom order is unchanged: the
+    ``[ molecules ]`` row is split around the copy.
+
+    Returns (the derived topology, the files written, the parent moleculetype, the copy's
+    number among that row's copies, parent type -> clone); raises
+    :class:`IsolationRefused`."""
+    text, missing = expanded_topology(top, search_dirs)
+    if missing:
+        raise IsolationRefused("FM_ISOLATION_UNREAD", f"{top.name} includes "
+                               f"{', '.join(missing)}, which cannot be found")
+    layout = molecule_layout(text)
+    where = molecule_of(layout, list(atoms))
+    if not isinstance(where, tuple):
+        raise IsolationRefused("FM_ISOLATION_SPANS", "the target atoms do not lie in one copy "
+                               "of one molecule of the topology's layout")
+    molecule, first = where
+    start, row_index = 1, None
+    for i, (mol, copies, size) in enumerate(layout):
+        if mol == molecule and start <= first < start + copies * size:
+            row_index = i
+            break
+        start += copies * (size or 0)
+    copies, size = layout[row_index][1], layout[row_index][2]
+    copy = (first - start) // size  # 0-based within the row
+    if copies == 1 and not clone_atoms:
+        raise IsolationRefused("FM_ISOLATION_NEEDLESS", f"{molecule} has one copy: its "
+                               "moleculetype is already the target's alone")
+    found = _definition(top, search_dirs, molecule)
+    if found is None:
+        raise IsolationRefused("FM_ISOLATION_UNREAD", f"no [ moleculetype ] {molecule} is "
+                               f"defined in {top.name} or what it includes")
+    source, begin, end = found
+    block = source.read_text(errors="replace").splitlines()[begin:end]
+    if copies > 1 and any(re.match(r"^\s*\[\s*settles\s*\]", ln, re.I) for ln in block):
+        # mdrun stops on a second [ moleculetype ] with [ settles ] in [ molecules ]
+        raise IsolationRefused("FM_ISOLATION_SETTLES", f"{molecule} is held rigid by "
+                               "[ settles ], and GROMACS runs one such moleculetype only: a "
+                               "copy of it cannot be a moleculetype of its own")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    block = _relative_includes(block, source.parent, search_dirs, out_dir)
+    types: dict[str, str] = {}
+    local = {a - first + 1 for a in clone_atoms}
+    if any(n < 1 or n > size for n in local):
+        raise IsolationRefused("FM_ISOLATION_SPANS", "an atom whose type is to be cloned lies "
+                               f"outside the copy of {molecule}")
+    rows = _atomtype_rows(text)
+    section, named = None, False
+    for i, line in enumerate(block):
+        body, _, comment = line.partition(";")
+        m = _SECTION_RE.match(body.strip())
+        if m:
+            section = m.group(1).lower()
+            continue
+        fields = body.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        if section == "moleculetype" and not named:
+            block[i] = line.replace(fields[0], name, 1)
+            named = True
+        elif section == "atoms" and local and fields[0].isdigit() and int(fields[0]) in local:
+            parent = fields[1]
+            if parent not in rows:
+                raise IsolationRefused("FM_ISOLATION_UNREAD", f"atom type {parent} has no "
+                                       "[ atomtypes ] row to clone")
+            types[parent] = parent + suffix
+            fields[1] = types[parent]
+            block[i] = " ".join(fields) + (f" ;{comment}" if comment else "")
+    overridden = sorted({f[k] for mol, sec, f in itp_rows(text)
+                         if sec in ("pairtypes", "nonbond_params") for k in (0, 1)
+                         if len(f) > 1 and f[k] in types})
+    if overridden:  # the clone would silently lose the parent's pair overrides
+        raise IsolationRefused("FM_ATOMTYPE_OVERRIDDEN", f"[ pairtypes ] or "
+                               f"[ nonbond_params ] name {', '.join(overridden)}, which a "
+                               "clone would not inherit")
+    taken = set(rows) & set(types.values())
+    if taken:
+        raise IsolationRefused("FM_ISOLATION_NAME_TAKEN", f"atom type {', '.join(taken)} is "
+                               "already defined")
+    written = [out_dir / f"{name}.itp"]
+    written[0].write_text("\n".join(
+        [f"; [ moleculetype ] {molecule}, copy {copy + 1} of row {row_index + 1}, as its own",
+         *block]) + "\n")
+    lines = _relative_includes(top.read_text(errors="replace").splitlines(), top.parent,
+                               search_dirs, out_dir)
+    if types:
+        written.append(out_dir / f"{name}_atomtypes.itp")
+        written[1].write_text("[ atomtypes ]\n" + "".join(
+            f"{_cloned_row(rows[parent], clone)}\n" for parent, clone in types.items()))
+    lines = _place_includes(lines, out_dir, search_dirs, [w.name for w in written])
+    lines = _split_molecules_row(lines, row_index, molecule, name, copy, copies)
+    derived = out_dir / f"{name}.top"
+    derived.write_text("\n".join(lines) + "\n")
+    return derived, [derived, *written], molecule, copy + 1, types
+
+
+def _place_includes(lines: list[str], out_dir: Path, search_dirs: tuple[Path, ...],
+                    names: list[str]) -> list[str]:
+    """The molecule's file included before ``[ system ]``; cloned atom types (the second
+    name) before the first molecule is defined, where grompp still takes atom types."""
+    system = next((i for i, ln in enumerate(lines)
+                   if re.match(r"^\s*\[\s*system\s*\]", ln.split(";")[0], re.I)), None)
+    if system is None:
+        raise IsolationRefused("FM_ISOLATION_UNREAD", "the topology states no [ system ]")
+    lines = [*lines[:system], f'#include "{names[0]}"', "", *lines[system:]]
+    if len(names) == 1:
+        return lines
+    for i, line in enumerate(lines):
+        body = line.split(";")[0].strip()
+        target = _include_target(line, out_dir, search_dirs)
+        defines = _MOLECULETYPE.match(body) or (
+            target is not None and target.name != names[0]
+            and _MOLECULETYPE.search(expanded_topology(target, search_dirs)[0]))
+        if defines or i == len(lines) - 1:
+            return [*lines[:i], f'#include "{names[1]}"', *lines[i:]]
+    return lines
+
+
+def _split_molecules_row(lines: list[str], row_index: int, molecule: str, name: str,
+                         copy: int, copies: int) -> list[str]:
+    section, seen = None, -1
+    for i, line in enumerate(lines):
+        body = line.split(";")[0].strip()
+        m = _SECTION_RE.match(body)
+        if m:
+            section = m.group(1).lower()
+            continue
+        if section == "molecules" and body and not body.startswith("#"):
+            seen += 1
+            if seen == row_index:
+                rows = [(molecule, copy), (name, 1), (molecule, copies - copy - 1)]
+                return [*lines[:i], *(f"{mol:<16} {n}" for mol, n in rows if n),
+                        *lines[i + 1:]]
+    raise IsolationRefused("FM_ISOLATION_UNREAD", f"the topology's [ molecules ] holds no row "
+                           f"{row_index + 1}")

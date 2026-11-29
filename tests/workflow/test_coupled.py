@@ -120,6 +120,21 @@ def test_single_points_over_frames_run_as_a_probe_then_one_batch(ws_ctx):
     forces = [a for outputs, _ in stage_runs(ws_ctx.workspace, "reference")
               for a in outputs if a.role == "fm_reference"]
     assert len(forces) == 3
+    _feeds_a_dataset(ws_ctx, "reference")
+
+
+def _feeds_a_dataset(ctx, stage):
+    """A scan's references are a dataset source: each frame's reference paired with the
+    trajectory its own directory holds, in frame order, the system files the stage ran on
+    the dataset's."""
+    from myrmidon.execution.fitting import DatasetCall, resolved_dataset
+
+    request = resolved_dataset(ctx, DatasetCall(name="d", sources=[{"stage": stage}]))
+    (source,) = request.sources
+    pairs = [(Path(r).parent, Path(t).parent) for r, t in zip(source.references,
+                                                              source.trajectories, strict=True)]
+    assert len(pairs) == 3 and all(r == t for r, t in pairs) and pairs == sorted(pairs)
+    assert all((request.topology, request.coords, request.selection, request.parameters))
 
 
 def _harness_lines_unedited(ctx, run_input: Path) -> bool:

@@ -27,6 +27,12 @@ parameters:
     rationale: the least distance between a QM atom of a reference frame and the QM cell
       wall; closer, the isolated-cell density spills onto the wall and the forces are wrong
     validated_on: Not stated; a safety floor below the isolated cell's own padding.
+  isolation_force_tolerance:
+    value: 1.0e-5
+    rationale: the largest force difference, relative to the largest force, between a
+      topology and its derivation with one copy of a molecule as its own moleculetype; the
+      same interactions summed in another order differ by rounding alone
+    validated_on: Not stated; a rounding bound for single- and double-precision GROMACS.
   held_out_fraction:
     value: 0.2
     rationale: the trailing contiguous block of each source's frames held out, so held-out

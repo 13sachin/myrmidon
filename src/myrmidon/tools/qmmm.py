@@ -1,4 +1,5 @@
-"""The QM/MM tool: select the QM region, its step in ``execution/qm_region.py``."""
+"""The QM/MM tools: select the QM region (its step in ``execution/qm_region.py``), and fit a
+topology to QM/MM reference forces (``execution/fitting.py``)."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ from pydantic import Field, model_validator
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.qm import PartitionRequest
+from myrmidon.execution.fitting import DatasetCall, assemble_dataset
 from myrmidon.execution.qm_region import partition_region
 
 
@@ -49,3 +51,19 @@ class QMRegionParams(PartitionRequest):
 def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     return partition_region(ctx, params)
 
+
+
+class DatasetParams(DatasetCall):
+    pass
+
+
+@tool(
+    assemble_dataset,
+    report_params=("name", "sources", "held_out_fraction", "target"),
+    description="Assemble a force-matching reference dataset from coupled runs' reference "
+    "forces: pooled, checked for frame alignment, QM cell vacuum, SCF convergence and force "
+    "sign, split into training and held-out frames, with the parent force field's errors.",
+    tags={"qmmm"},
+)
+def force_matching_dataset(ctx: ToolContext, params: DatasetParams) -> Observation:
+    return assemble_dataset(ctx, params)

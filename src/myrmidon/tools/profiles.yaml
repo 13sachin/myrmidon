@@ -33,6 +33,7 @@ study:
   # QM/MM
   - qm_region
   - snapshot_select
+  - force_matching_dataset
   # knowledge
   - skill_lookup
   - catalog_lookup
@@ -69,6 +70,7 @@ qmmm:
   - viz_command
   - qm_region
   - snapshot_select
+  - force_matching_dataset
   - skill_lookup
   - catalog_lookup
   - knowledge_search

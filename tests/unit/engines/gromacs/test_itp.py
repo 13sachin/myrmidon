@@ -156,3 +156,82 @@ def test_an_unrecognised_directive_is_named_as_not_checked():
 def test_a_centre_of_weights_site_joins_its_atoms_not_its_weights():
     rows = [("virtual_sitesn", ["4", "3", "1", "2", "2", "1", "3", "1"])]
     assert connectivity(rows) == ({(1, 4), (2, 4), (3, 4)}, [])
+
+
+FM = Path(__file__).parents[3] / "fixtures" / "force_matching"
+
+
+def _three_acetones(tmp_path, extra: str = "") -> Path:
+    """The recorded acetone system with two more acetones laid out beside the first, so one
+    copy can be given a moleculetype of its own."""
+    for name in ("acetone.itp", "amber03.ff"):
+        (tmp_path / name).symlink_to(FM / name)
+    text = (FM / "acetone_equilibrated.top").read_text().replace("ACT 	           1",
+                                                                 "ACT 3")
+    top = tmp_path / "three.top"
+    top.write_text(text.replace("#include \"acetone.itp\"", extra + "#include \"acetone.itp\""))
+    return top
+
+
+# (the atoms named, the atoms whose types are cloned, extra topology text) -> (the derived
+# topology's molecules, the types cloned) or the refusal's code
+@pytest.mark.parametrize("atoms,clone,extra,found", [
+    (range(11, 21), (), "", ([("ACT", 1, 10), ("ACT_FM", 1, 10), ("ACT", 1, 10),
+                              ("SOL", 506, 3)], {})),
+    (range(1, 11), (1, 4), "", ([("ACT_FM", 1, 10), ("ACT", 2, 10), ("SOL", 506, 3)],
+                                {"c": "c_FM", "o": "o_FM"})),
+    (range(31, 34), (), "", "FM_ISOLATION_SETTLES"),
+    (range(10, 12), (), "", "FM_ISOLATION_SPANS"),
+    (range(1, 11), (1,), "[ pairtypes ]\nc hc 1 0.3 0.4\n", "FM_ATOMTYPE_OVERRIDDEN"),
+])
+def test_one_copy_of_a_molecule_becomes_a_moleculetype_of_its_own(tmp_path, atoms, clone,
+                                                                  extra, found):
+    from myrmidon.engines.gromacs.itp import IsolationRefused, expanded_topology, isolate_copy
+
+    top = _three_acetones(tmp_path, extra)
+    try:
+        derived, _, _, _, types = isolate_copy(top, (), list(atoms), "ACT_FM",
+                                               tmp_path / "isolated", list(clone))
+    except IsolationRefused as exc:
+        assert exc.code == found
+        return
+    text, missing = expanded_topology(derived)
+    cloned = {f[0]: f[1] for mol, section, f in itp_rows(text)
+              if section == "atomtypes" and f[0] in types.values()}
+    assert (molecule_layout(text), types, missing) == (*found, [])
+    # a clone keeps its parent's bonded type, so every bonded parameter still applies
+    assert cloned == {clone_name: parent for parent, clone_name in types.items()}
+
+
+# (the isolated topology's rerun, as GROMACS wrote it) -> its force difference or refusal
+@pytest.mark.parametrize("isolated,found", [
+    ("structure_rerun.trr", 0.0),
+    ("frame0_rerun.trr", "FM_ISOLATION_NOT_EQUIVALENT"),
+])
+def test_an_isolated_copy_is_held_to_the_parents_forces(ws_ctx, engine, isolated, found):
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.gromacs.partner import PARTNER
+    from myrmidon.engines.partner import IsolationRequest
+
+    root = ws_ctx.workspace.root
+    top = _three_acetones(root)
+    engine.answer("gromacs", "grompp", writes={"-o": "run input\n"})
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "structure_rerun.trr"})
+    engine.then("gromacs", "mdrun", writes={"-o": FM / isolated})
+    request = IsolationRequest(top, FM / "acetone_equilibrated.gro", FM / "reference.mdp",
+                               tuple(range(11, 21)), "ACT_FM", root / "isolated", 1e-5)
+    try:
+        assert PARTNER.isolate_moleculetype(ws_ctx, request).force_difference == found
+    except Refused as exc:
+        assert [f.id for f in exc.findings] == [found]
+
+
+def test_a_classical_rerun_keeps_the_coupled_runs_interactions_and_drops_its_coupling():
+    from myrmidon.engines.gromacs.partner import rerun_parameters
+
+    values, _ = rerun_parameters(FM / "reference.mdp")
+
+    assert {k: values.get(k) for k in ("integrator", "qmmm_grps", "constraints", "nstfout",
+                                       "coulombtype", "rcoulomb", "rvdw")} == {
+        "integrator": "md", "qmmm_grps": None, "constraints": "none", "nstfout": "1",
+        "coulombtype": "PME", "rcoulomb": "1", "rvdw": "1"}

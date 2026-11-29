@@ -1,0 +1,24 @@
+
+ 	                ***** MiMiCPy *****                  
+
+ 	                Running version 0.3.0
+	For more information type mimicpy [subcommand] --help 
+
+=====> Running fmcheck <=====
+
+
+----- trr/h5 compatibility report -----
+  trr frames        : 3
+  h5 configs        : 3
+  requested frames  : 3
+  status            : remapped
+  aligned (index)   : 0
+  remapped (coord)  : 3 (offset -2..+1)
+  dropped (no twin) : 0
+  matched total     : 3
+---------------------------------------
+
+trr and h5 are NOT index-aligned. Re-run with `-o PREFIX` to write an aligned pair (PREFIX.trr + PREFIX.h5).
+
+=====> Done <=====
+

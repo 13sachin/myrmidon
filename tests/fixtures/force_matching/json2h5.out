@@ -1,0 +1,19 @@
+
+ 	                ***** MiMiCPy *****                  
+
+ 	                Running version 0.3.0
+	For more information type mimicpy [subcommand] --help 
+
+=====> Running json2h5 <=====
+
+
+**Converting JSON to HDF5**  |**Converting JSON to HDF5**  /**Converting JSON to HDF5**  -Done
+
+Conversion completed successfully!
+Input file:  FMTRAJECTORY.json (0.84 MB)
+Output file: reference.h5 (0.13 MB)
+Compression: 85.0% reduction
+Configurations: 3
+
+=====> Done <=====
+

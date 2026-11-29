@@ -20,14 +20,19 @@ from myrmidon.core.tool import ToolContext
 
 class DatasetSource(BaseModel):
     """One coupled run's reference forces pooled into a dataset: a stage's collected run, or
-    the reference file and the trajectory it was written with."""
+    reference files with the trajectories written beside them, each pair one piece, the
+    pieces in frame order (a frame scan writes one piece per frame)."""
 
     stage: str = Field(default="", description="a coupled stage whose collected run wrote "
-                       "reference forces; its reference and trajectory are read from the run")
-    reference: str = Field(default="", description="the reference force file, where no "
-                           "stage names it")
-    trajectory: str = Field(default="", description="the trajectory written at the same steps "
-                            "as the reference, where no stage names it")
+                       "reference forces; its references and trajectories are read from the run")
+    references: list[str] = Field(default_factory=list, description="reference force files, "
+                                  "where no stage names them")
+    trajectories: list[str] = Field(default_factory=list, description="the trajectory written "
+                                    "at the same steps as each reference, in the same order")
+    logs: list[str] = Field(default_factory=list, description="the QM program's log of each "
+                            "piece (its SCF convergence)")
+    cpmd_input: str = Field(default="", description="the QM program's input the references "
+                            "were run on (its cell, its constraints)")
     burn_in_frames: int = Field(default=0, ge=0, description="leading frames discarded as "
                                 "equilibration")
     stride: int = Field(default=1, ge=1, description="every n-th frame after the burn-in")
@@ -38,8 +43,10 @@ class DatasetSource(BaseModel):
 
     @model_validator(mode="after")
     def _names_one(self) -> DatasetSource:
-        if bool(self.stage) == bool(self.reference and self.trajectory):
-            raise ValueError("a source is a stage, or a reference with its trajectory")
+        pieces = bool(self.references) and len(self.references) == len(self.trajectories)
+        if bool(self.stage) == pieces or (self.logs and len(self.logs) != len(self.references)):
+            raise ValueError("a source is a stage, or references each with its trajectory "
+                             "(and log)")
         return self
 
 
@@ -53,6 +60,9 @@ class DatasetRequest(BaseModel):
     coords: str = Field(description="a structure of the system, in the topology's atom order")
     selection: str = Field(description="the QM region's selection file")
     index: str = Field(description="the index file holding the QM group")
+    parameters: str = Field(default="", description="the coupled run's MM parameter file, "
+                            "whose interactions the classical reruns take; unset, the first "
+                            "stage source's")
     sources: list[DatasetSource] = Field(min_length=1)
     held_out_fraction: float | None = Field(default=None, gt=0, lt=1, description=(
         "the trailing fraction of each source's frames held out; unset, the method's"))

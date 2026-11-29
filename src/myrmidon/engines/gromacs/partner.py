@@ -8,12 +8,15 @@ from myrmidon.engines.gromacs.collect import collect_partner, partner_prefix
 from myrmidon.engines.gromacs.common import gmx_bin
 from myrmidon.engines.gromacs.run import run_input_held, tpr_facts
 from myrmidon.engines.partner import (
+    IsolatedTopology,
+    IsolationRequest,
     PartnerCollection,
     PartnerCollectionRequest,
     PartnerCommand,
     PartnerCommandRequest,
     PartnerEngine,
     PartnerFacts,
+    RerunRequest,
     TopologyGraph,
 )
 from myrmidon.engines.reading import Reading
@@ -59,6 +62,125 @@ class GromacsPartner:
                  for key in ("nstxout", "nstfout")}
         return Reading(PartnerFacts(str(value) if value is not None else None,
                                     steps["nstxout"], steps["nstfout"]), read.unread)
+
+    def rerun_forces(self, ctx: ToolContext, request: RerunRequest) -> Path:
+        return rerun_forces(ctx, request)
+
+    def isolate_moleculetype(self, ctx: ToolContext,
+                             request: IsolationRequest) -> IsolatedTopology:
+        return isolate_moleculetype(ctx, request)
+
+
+#: the stage template whose fixed values make a coupled run's MM half a classical rerun
+RERUN_TEMPLATE = "gromacs.single_point_calculation"
+#: what only the coupled integrator reads: dropped from a classical rerun
+COUPLED_ONLY = ("qmmm_grps",)
+
+
+def rerun_parameters(coupled: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """(values, origin of each) of a classical rerun with a coupled run's interactions: the
+    coupled parameter file's keys, less those only the coupled integrator reads, under the
+    classical single point's own fixed values (``integrator = md``, no constraints, forces
+    of every frame). Refused as ``FM_RERUN_COUPLED`` when the result would still run the
+    coupled integrator: GROMACS then leaves the QM atoms' Coulomb and Lennard-Jones forces
+    out, and a fit subtracting them absorbs those interactions into its parameters
+    (MiMiCPy fm refuses such a file for the same reason)."""
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.validation import Precondition
+    from myrmidon.engines.gromacs.mdp import format_mdp_value, parse_mdp_file
+    from myrmidon.knowledge.catalog import canonical
+    from myrmidon.knowledge.methods import TemplateStore
+
+    template = TemplateStore.builtin().get(RERUN_TEMPLATE)
+    values = {k: v for k, v in parse_mdp_file(coupled).items() if k not in COUPLED_ONLY}
+    origin = {k: f"file:{coupled.name}" for k in values}
+    for key, form in template.parameters.items():
+        if form.value is not None:
+            values[canonical(key)] = format_mdp_value(form.value)
+            origin[canonical(key)] = f"template:{template.ref}"
+    if values.get("integrator") == "mimic" or any(k in values for k in COUPLED_ONLY):
+        raise Refused([Precondition(
+            id="FM_RERUN_COUPLED", message=f"the rerun of {coupled.name} would run the coupled "
+            "integrator, which leaves the QM atoms' classical nonbonded forces out of what a "
+            "fit subtracts", suggestion=f"restore {RERUN_TEMPLATE}'s integrator")])
+    return values, origin
+
+
+def rerun_forces(ctx: ToolContext, request: RerunRequest) -> Path:
+    """The forces of recorded frames under a topology, as GROMACS computes them: a classical
+    rerun compiled and run in ``request.directory`` (mdrun -rerun moves no atom: it computes
+    each frame's forces once, the cost a session envelope bounds), its trajectory returned.
+    A compile or run that fails is refused as ``FM_RERUN_FAILED`` with GROMACS's words."""
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.validation import Precondition
+    from myrmidon.engines import process
+    from myrmidon.engines.gromacs.common import run_gmx
+    from myrmidon.engines.gromacs.mdp import render_mdp
+
+    d, name = request.directory, request.name
+    d.mkdir(parents=True, exist_ok=True)
+    values, origin = rerun_parameters(request.coupled_input)
+    mdp = d / f"{name}.mdp"
+    mdp.write_text(render_mdp(values, origin, [f"classical rerun of {request.trajectory.name}"]))
+    tpr, trr = d / f"{name}.tpr", d / f"{name}.trr"
+    steps = [["grompp", "-f", mdp, "-c", request.structure, "-p", request.topology, "-o", tpr,
+              "-po", d / f"{name}.mdout.mdp"],
+             ["mdrun", "-s", tpr, "-rerun", request.trajectory, "-o", trr, "-e",
+              d / f"{name}.edr", "-g", d / f"{name}.log", "-ntomp", "1"]]
+    for args in steps:
+        proc = (run_gmx(ctx, args, cwd=d) if args[0] == "grompp" else
+                process.run(ctx, "gromacs", [gmx_bin(ctx), *args], d, timeout=3600))
+        if proc.returncode != 0:
+            said = (proc.stderr or proc.stdout).strip().splitlines()[-12:]
+            raise Refused([Precondition(
+                id="FM_RERUN_FAILED", message=f"gmx {args[0]} of the rerun {name} failed: "
+                + " ".join(said)[-600:], suggestion="read the rerun's files in "
+                f"{d.name}; the topology or the frames do not compile together")])
+    return trr
+
+
+def _forces(structure: Path, trajectory: Path):
+    """Every frame's forces of a rerun's trajectory, read by MDAnalysis."""
+    import MDAnalysis as mda
+    import numpy as np
+
+    universe = mda.Universe(str(structure), str(trajectory))
+    return np.array([universe.atoms.forces.copy() for _ in universe.trajectory])
+
+
+def isolate_moleculetype(ctx: ToolContext, request: IsolationRequest) -> IsolatedTopology:
+    """One copy of a molecule as a moleculetype of its own (itp.py::isolate_copy), held to
+    the parent's forces on the structure before anything is fitted on it: a derivation that
+    changed what any atom feels is refused as ``FM_ISOLATION_NOT_EQUIVALENT``."""
+    import numpy as np
+
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.validation import Precondition
+    from myrmidon.engines.gromacs.itp import IsolationRefused, isolate_copy
+
+    data = ctx.engines.get("gromacs")
+    search = (Path(data.data_dir),) if data is not None and data.data_dir else ()
+    try:
+        derived, written, molecule, copy, types = isolate_copy(
+            request.topology, search, list(request.atoms), request.name, request.directory,
+            list(request.clone_atoms))
+    except IsolationRefused as exc:
+        raise Refused([Precondition(id=exc.code, message=str(exc),
+                                     suggestion="name atoms of one copy of one molecule")]) from exc
+    reruns = [rerun_forces(ctx, RerunRequest(top, request.structure, request.structure,
+                                             request.coupled_input, request.directory,
+                                             f"{request.name}_{which}"))
+              for which, top in (("parent", request.topology), ("isolated", derived))]
+    parent, isolated = (_forces(request.structure, trr) for trr in reruns)
+    largest = float(np.abs(parent).max()) or 1.0
+    difference = float(np.abs(isolated - parent).max()) / largest
+    if not difference <= request.tolerance:
+        raise Refused([Precondition(
+            id="FM_ISOLATION_NOT_EQUIVALENT", message=f"{derived.name} changes the forces on "
+            f"the structure by {difference:.2e} of the largest, above {request.tolerance:g}: "
+            "the derivation changed an interaction", suggestion=f"compare {derived.name} with "
+            f"{request.topology.name}")])
+    return IsolatedTopology(derived, tuple(written), molecule, copy, types, difference)
 
 
 PARTNER: PartnerEngine = GromacsPartner()
