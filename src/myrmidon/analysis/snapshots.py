@@ -473,13 +473,15 @@ def select_snapshots(ctx: ToolContext, params: SnapshotSelectRequest) -> Observa
     time on the segment's own clock, or a pair displaced to target distances; what was
     picked recorded beside them as ``snapshots.json``."""
     if params.historical():
-        if params._source is None:
-            return failed("SNAPSHOT_SOURCE_UNRESOLVED", params._source_error or
-                          "the recorded source could not be resolved")
+        # resolved and verified when the call was sized; verified again here, so bytes changed
+        # since are refused as a source that does not resolve to the run named
         try:
+            if params._source is None:
+                raise StageRunError(params._source_error or
+                                    "the recorded source could not be resolved")
             params._source.verify(ctx.workspace)
         except StageRunError as exc:
-            return failed("SNAPSHOT_SOURCE_CHANGED", str(exc))
+            return failed("SNAPSHOT_SOURCE_UNRESOLVED", str(exc))
     if params.targets_a:
         if not (params.coords and params.pair):
             return failed("SNAPSHOT_DISPLACEMENT_INCOMPLETE", "displacing needs coords, a pair "

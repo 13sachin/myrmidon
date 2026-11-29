@@ -155,20 +155,30 @@ def test_native_snapshot_source_pins_its_mapping_inputs(ws_ctx, missing, change,
         assert set(source.files) == {"cpmd_input", "tpr", "qm_trajectory"}
 
 
-def test_a_recorded_source_changed_since_the_call_was_sized_is_refused(ws_ctx):
-    """The run's files are hashed when the call is sized; bytes changed before the step
-    selects from them are not the run it names (the step's own body, after the runner sized
-    the call)."""
+def test_historical_snapshot_with_tampered_artifact_refuses_cleanly(ws_ctx):
+    """A run's files are verified when the call is sized and again when the step selects from
+    them: bytes changed at either point are not the run the call names."""
     from tests.conftest import planted_segments
 
-    from myrmidon.analysis.snapshots import SnapshotSelectRequest, select_snapshots
+    from myrmidon.analysis.snapshots import (
+        SnapshotSelectRequest,
+        recorded_source,
+        select_snapshots,
+    )
+    from myrmidon.core.stage_run import StageRunError
 
     ids = planted_segments(ws_ctx, "md", [{"trajectory": ("md/old.trr", "old frames"),
                                           "structure": ("md/old.gro", "old atoms"),
                                           "log": ("md/md.log", "GROMACS - gmx mdrun\n")}])
-    request = SnapshotSelectRequest(run=f"md@{ids[0]}", n_frames=1).sized(ws_ctx)
+    request = SnapshotSelectRequest(run=f"md@{ids[0]}", n_frames=1)
+    sized_before = request.sized(ws_ctx)
     ws_ctx.workspace.resolve("md/old.trr").write_text("changed bytes")
-    assert select_snapshots.step.fn(ws_ctx, request).error.code == "SNAPSHOT_SOURCE_CHANGED"
+    sized_after = request.sized(ws_ctx)
+    with pytest.raises(StageRunError) as verifier:
+        recorded_source(ws_ctx.workspace, run=f"md@{ids[0]}")
+    refused = [select_snapshots.step.fn(ws_ctx, r) for r in (sized_before, sized_after)]
+    assert [(r.ok, r.error.code, r.error.message) for r in refused] == [
+        (False, "SNAPSHOT_SOURCE_UNRESOLVED", str(verifier.value))] * 2
 
 
 def test_a_displacement_moves_its_rigid_group_with_the_mobile_atom(ws_ctx):
