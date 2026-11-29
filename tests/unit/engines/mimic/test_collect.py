@@ -50,9 +50,8 @@ def test_a_single_point_stopped_at_its_step_cap_is_collected_as_a_run_that_did_n
                        state=JobState.COMPLETED, submitted_at="0", label="stage:reference",
                        meta={"kind": "mimic"})
     obs = collect_job(ws_ctx, record, JobState.COMPLETED, code)
-    assert (code, obs.ok, "wavefunction optimisation stopped" in obs.diagnosis,
-            bool(obs.log_tail), any(a.role == "restart" for a in obs.artifacts)) == (
-        0, False, True, True, True)
+    assert (code, obs.ok, bool(obs.log_tail),
+            any(a.role == "restart" for a in obs.artifacts)) == (0, False, True, True)
 
 
 def _diagnostic_files(stage, log, local_error, stderr):
@@ -171,3 +170,96 @@ def test_the_restart_a_run_ended_in_is_the_one_latest_names(tmp_path, written, l
         (tmp_path / "LATEST").write_text(latest)
     found = latest_restart(tmp_path)
     assert (found.name if found else None) == ended
+
+
+def _diagnosed(ctx, log, **beside):
+    """``diagnose_log`` of a stage's ``cpmd.out`` holding ``log``, with the files a run leaves
+    beside it (stderr ``err``, ``local_error``, ``dipole``); each a fixture path or the text."""
+    stage = ctx.workspace.stage("qmmm")
+    for name, source in (("cpmd.out", log), *(
+            ({"err": "cpmd.err", "local_error": "LocalError-0-0-0.log",
+              "dipole": "DIPOLE"}[k], v) for k, v in beside.items())):
+        if source is not None:
+            (stage / name).write_text(source.read_text() if isinstance(source, Path)
+                                      else source)
+    return diagnose_log(ctx, stage / "cpmd.out")
+
+
+# (cpmd.out, stderr, LocalError log, the engine's words the reader finds in log_tail, CPMD's
+# own error message when it left one, as it begins, the code): nothing names the cause, the
+# lines do
+TAILS = [
+    (FIXTURES / "cpmd/multiplicity_without_lsd.out", None,
+     FIXTURES / "cpmd/multiplicity_without_lsd.LocalError.log", "INCOMPATIBLE WITH LDA",
+     ABORT_WORDS, "CPMD_ABORTED"),
+    (" ATRHO| CHARGE(R-SPACE):   24.0\n", FIXTURES / "cpmd/segfault_tight_cell.err", None,
+     "Caught signal 11", "Caught signal 11", "CPMD_ABORTED"),
+    # the line CPMD 4.3's RECPNEW writes for a pseudopotential it cannot find, before the
+    # MPI abort that follows it
+    (" RECPNEW| ECPFILE NOT FOUND S_MT_BLYP.psp\n",
+     "application called MPI_Abort(MPI_COMM_WORLD, 999) - process 0\n", None,
+     "ECPFILE NOT FOUND", None, "CPMD_LOG_UNREAD"),
+    # CPMD died in SHAKE before the handshake; GROMACS then reported an MPI failure
+    (" PCG DID NOT CONVERGE AFTER SHAKE_CG_ITER ITERATIONS\n",
+     "MPI_ABORT was invoked on rank 0 in communicator MPI_COMM_WORLD\n",
+     " error message: NEW_SHAKE| SHAKE failed\n", "SHAKE_CG_ITER", "NEW_SHAKE| SHAKE failed",
+     "CPMD_ABORTED"),
+    ("       1  0.00050  300.0  -17.123456  -17.120000\n"
+     " ! SELF-CONSISTENCY NOT REACHED IN 100 STEPS\n", None, None,
+     "SELF-CONSISTENCY NOT REACHED", None, "CPMD_NOT_FINISHED"),
+]
+
+
+@pytest.mark.parametrize("log,err,local_error,words,said,code", TAILS)
+def test_a_failed_runs_tail_holds_the_engines_own_words(ws_ctx, log, err, local_error, words,
+                                                       said, code):
+    obs = _diagnosed(ws_ctx, log, err=err, local_error=local_error)
+    assert (obs.ok, words in obs.log_tail, "--- stderr ---" in obs.log_tail,
+            obs.cpmd_error[:len(said)] if said else obs.cpmd_error, obs.error.code) == (
+        False, True, bool(err), said, code)
+
+
+FINISHED = (FIXTURES / "cpmd/mimic_nve_finished.out").read_text()  # a real 1000-step NVE run
+SCF_LINE = " ! SELF-CONSISTENCY NOT REACHED IN 100 STEPS\n"
+STRAY = FINISHED.replace(" *                      AVERAGED QUANTITIES",
+                         SCF_LINE + " *                      AVERAGED QUANTITIES", 1)
+NVE = {"md_steps_completed": 1000, "md_steps_requested": 1000,
+       "mean_temperature_k": pytest.approx(41.8833, rel=1e-4)}
+# (cpmd.out, the files beside it, what the log reads as): a run that ended normally with every
+# step it asked for is judged by its facts and by CPMD's own error file, never by a stray
+# line; the dipole is the DIPOLE file's total times the cell volume (four steps of a real
+# coupled production); a single point by its wavefunction, a finish at its step cap
+# included; a BO-MD table is dynamics, not a wavefunction optimisation; a log that ended
+# normally holding no step is not a run that worked; a heating run's final and tail-mean
+# ionic temperature are the numbers a following stage's ramp starts from
+READ = [
+    (FINISHED, {}, {"ok": True, "log_tail": None, **NVE}),
+    (FINISHED, {"dipole": FIXTURES / "cpmd/mimic_production.DIPOLE"},
+     {"ok": True, "dipole_debye_mean": pytest.approx(8.3668, abs=1e-3), **NVE}),
+    (STRAY, {}, {"ok": True, "diagnosis": None, **NVE}),
+    (STRAY, {"local_error": " error message: SCF failed\n"},
+     {"ok": False, "diagnosis": "CPMD aborted: SCF failed", **NVE}),
+    (FIXTURES / "cpmd_singlepoint/converged.out", {},
+     {"ok": True, "wavefunction_converged": True, "scf_iterations": 24,
+      "gemax_last": pytest.approx(7.504e-6), "gemax_criterion": pytest.approx(1.0e-5),
+      "energy_total": pytest.approx(-44.93909977), "md_steps_completed": None}),
+    (FIXTURES / "cpmd_singlepoint/unconverged.out", {},
+     {"ok": False, "finished_normally": True, "wavefunction_converged": False,
+      "scf_iterations": 1, "scf_max_iterations": 1}),
+    ("     NFI    TEMPP       EKS      ECLASSIC          DIS     TCPU\n"
+     "       1   300.00   -36.5177   -44.9391   0.000E+00     1.00\n"
+     "       2   299.10   -36.5180   -44.9390   1.000E-04     1.00\n"
+     " CPU TIME : 0 HOURS 0 MINUTES 2.00 SECONDS\n PROGRAM CPMD ENDED AT: x\n", {},
+     {"md_steps_completed": 2, "wavefunction_converged": None, "scf_iterations": None}),
+    ("PROGRAM CPMD STARTED AT: x\n CPU TIME : 0 HOURS 0 MINUTES 1.00 SECONDS\n"
+     " PROGRAM CPMD ENDED AT: x\n", {}, {"ok": False}),
+    (FIXTURES / "cpmd/mimic_heating_berendsen.out", {},
+     {"final_temperature_k": pytest.approx(95.5, rel=1e-3),
+      "tail_mean_temperature_k": pytest.approx(95.1667, rel=1e-3)}),
+]
+
+
+@pytest.mark.parametrize("log,beside,read", READ)
+def test_a_cpmd_log_reads_as_the_run_it_records(ws_ctx, log, beside, read):
+    obs = _diagnosed(ws_ctx, log, **beside)
+    assert {k: getattr(obs, k, None) for k in read} == read

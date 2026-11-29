@@ -293,6 +293,40 @@ def test_a_call_run_under_another_session_envelope_is_a_deviation():
         "4x20"]
 
 
+# (the jobs booked for stages, the calls made under the approval): a job that failed or timed
+# out with no later completed run of its stage departs from the mandate, and a call the gate
+# refused or that failed does until a later call of its tool for its stage succeeds
+FAILED, TIMEOUT, COMPLETED = "FAILED", "TIMEOUT", "COMPLETED"
+REFUSED = ("gate_refused", False, "nvt_again", ["MANDATE_DECISION"])
+DEPARTURES = [
+    ([("nvt", FAILED)], [], [("failed_job", "nvt", None)]),
+    ([("nvt", TIMEOUT)], [], [("failed_job", "nvt", None)]),
+    ([("nvt", FAILED), ("nvt", COMPLETED)], [], []),
+    ([], [REFUSED], [("refused", "nvt_again", "MANDATE_DECISION")]),
+    ([], [REFUSED, ("call", True, "nvt_again", [])], []),
+    ([], [("call", False, "nvt", [])], [("failed_call", "nvt", "")]),
+]
+
+
+@pytest.mark.parametrize("jobs,calls,departed", DEPARTURES)
+def test_a_failed_run_and_a_refusal_depart_from_the_mandate_until_made_good(jobs, calls,
+                                                                          departed):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.execution.backend import JobState
+    from myrmidon.orchestration.report import departures
+
+    staged = [(stage, NS(state=JobState[state], label=f"stage:{stage}", job_id=str(at),
+                         exit_code=None)) for at, (stage, state) in enumerate(jobs)]
+    events = [NS(kind=kind, ok=ok, timestamp=1, mandate="approved", tool="stage_run",
+                 params={"stage": stage}, knowledge_refs=refs, event_id=str(at))
+              for at, (kind, ok, stage, refs) in enumerate(calls)]
+    signed = [NS(digest="approved", approver="researcher", event_id="a")]
+    out, _ = departures(NS(revision=1), NS(stages=[]), events, staged, signed, 0, signed[0],
+                        set())
+    assert [(d["kind"], d["stage"], d.get("finding")) for d in out] == departed
+
+
 # (the prose given, the fixed sections and the model's own sections it is read into)
 NARRATIVES = [
     ({}, {}, {}),

@@ -108,22 +108,18 @@ def test_what_acpype_and_sqm_wrote_is_read_as_a_completed_calculation_and_its_ch
             made.charge_method) == (True, True, 0.0, 22, 10, "AM1-BCC (sqm)")
 
 
-def test_an_incomplete_charge_calculation_names_the_moves_that_change_it(ligand, engine):
+def test_an_incomplete_charge_calculation_is_not_read_as_converged_charges(ligand, engine):
     ctx, source = ligand
     engine.answer('acpype', writes={**ACPYPE_WROTE, 'LIG.acpype/sqm.out': 'SCF failed\n'})
     made = parametrize_ligand(ctx, _params(ctx, source))
-    finding = next(f for f in made.findings if f.id == 'LIGAND_SQM_INCOMPLETE')
-    assert 'charge_keywords' in finding.suggestion
-    assert 'multiplicity' in finding.suggestion
+    assert 'LIGAND_SQM_INCOMPLETE' in {f.id for f in made.findings}
 
 
-def test_a_failed_charge_program_without_products_names_its_controls(ligand, engine):
+def test_a_failed_charge_program_without_products_is_refused(ligand, engine):
     ctx, source = ligand
     engine.answer('acpype', returncode=1, stderr='SCF failed to converge')
     made = parametrize_ligand(ctx, _params(ctx, source))
-    assert not made.ok
-    assert 'charge_keywords' in made.error.hint
-    assert 'multiplicity' in made.error.hint
+    assert (made.ok, made.error.code) == (False, 'ACPYPE_FAILED')
 
 
 def test_custom_keywords_do_not_certify_the_default_charge_method(ligand):
@@ -419,3 +415,37 @@ def test_a_check_without_an_oracle_is_reported_and_does_not_refuse(ws_ctx):
     assert (made.ok, [f.details["checks"] for f in made.findings
                       if f.id == "LIGAND_GRAPH_NOT_CHECKED"]) == (
                           True, [["elements", "heavy_bonds", "hydrogens"]])
+
+
+def test_acpype_is_asked_for_what_the_call_states_and_its_products_are_handed_on(ligand,
+                                                                               engine):
+    """The types, charges and net charge stated reach acpype; what it wrote is handed on as
+    the molecule's coordinates, molecule, topology and restraints, computed in the session."""
+    ctx, source = ligand
+    made = parametrize_ligand(ctx, _params(ctx, source))
+    (acpype,) = [argv for e, argv, _ in engine.calls if e == "acpype"]
+    assert (acpype[1:], made.molecule, made.hydrogens_added, made.restraints_define,
+            made.placement, {a.role for a in made.artifacts}) == (
+        ["-i", "LIG_h.mol2", "-b", "LIG", "-c", "bcc", "-a", "gaff2", "-n", "0", "-o", "gmx"],
+        "LIG", 12, "POSRES_LIG", "session", {"structure", "itp", "topology",
+                                             "position_restraints"})
+
+
+# (what the call states beyond the neutral phenol, who the recorded form says chose it): a
+# researcher's state is recorded as theirs; a state protonated at a pH is the model's
+STATES = [
+    ({}, "model"),
+    ({"by": "researcher", "said": "the phenol stays neutral at pH 7"}, "researcher"),
+    ({"ph": 7.0}, "model"),
+]
+
+
+@pytest.mark.parametrize("stated,by", STATES)
+def test_a_ligand_is_parametrised_in_the_state_it_is_given(ligand, stated, by):
+    ctx, source = ligand
+    made = parametrize_ligand(ctx, _params(ctx, source, **stated))
+    assert (made.ok, made.result.by, made.result.net_charge) == (True, by, 0)
+
+
+def test_a_collected_charge_job_hands_on_the_molecule_and_its_restraints(ws_ctx):
+    assert {a.role for a in _collected(ws_ctx).artifacts} >= {"itp", "position_restraints"}

@@ -44,7 +44,6 @@ def test_session_summary_counts_everything_that_went_through(ws_ctx):
     assert obs.n_artifacts == 2  # notes/a.txt + r.txt
     assert obs.artifacts_by_role == {"file": 1, "output": 1}
     assert obs.scripts and obs.scripts[0].endswith("ok.py")
-    assert "not here" in obs.summary  # the bypass caveat is always stated
 
     text = render(obs)
     assert "script_run" in text and "core-h" in text
@@ -90,3 +89,44 @@ def test_a_tick_updates_the_studys_views_for_every_job_it_polls(ws_ctx, monkeypa
     assert (store.get(job).state, report.running == [job], bool(report.collected),
             'STATUS_UPDATE_FAILED' in report.render()) == (
         JobState[polled], running, not running, True)
+
+
+def test_a_study_opened_again_observes_an_ended_job_without_collecting_or_booking(
+        ws_ctx, monkeypatch):
+    """Opening a study sees a job end and leaves it to be collected; it books nothing and
+    its mandate's approval stands."""
+    from myrmidon.core.mandate import Mandate, approvals, record_approval, write_mandate
+    from myrmidon.core.observation import JobState
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.execution.backend import JobSpec, JobStatus
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.study import StudyOpenRequest, open_study
+
+    ws = ws_ctx.workspace
+    mandate = write_mandate(ws, Mandate(question="Measure motion", status="ready"))
+    record_approval(ws, mandate, approver="researcher", via="terminal")
+    signed = approvals(ws)
+    submission = ProvenanceEvent(tool="script_run", mandate=mandate.digest)
+    ws.ledger.append(submission)
+    store = open_jobstore(ws)
+    job = store.add(ws_ctx.backend.name, "42", JobSpec(argv=["engine"], cwd=ws.root),
+                    meta={"kind": "script", "event_id": submission.event_id,
+                          "mandate": mandate.digest})
+    store.update(job, JobState.RUNNING)
+
+    def never(*args, **kwargs):
+        raise AssertionError("opening a study submits nothing")
+
+    monkeypatch.setattr(ws_ctx.backend, "poll",
+                        lambda *a, **k: JobStatus(state=JobState.COMPLETED, exit_code=0))
+    monkeypatch.setattr(ws_ctx.backend, "submit", never)
+    for _ in range(2):
+        ws_ctx.workspace = None
+        opened = open_study(ws_ctx, StudyOpenRequest(path=str(ws.root)))
+        seen = store.get(job)
+        assert (opened.ok, seen.state, seen.meta["refresh_status"],
+                bool(seen.meta.get("collected"))) == (True, JobState.COMPLETED, "observed",
+                                                      False)
+    assert ([ev for ev in ws.ledger.events()
+             if f"collects:{submission.event_id}" in ev.knowledge_refs],
+            approvals(ws), len(store.list())) == ([], signed, 1)

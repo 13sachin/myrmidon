@@ -6,9 +6,11 @@ from myrmidon.core.access import SessionPolicy, authorize
 from myrmidon.core.tool import Refused
 
 # (the path, as the tmp root joins it, and whether the session may read it): the study,
-# the project, a listed root; an unlisted directory and a `..` out of the study are not
+# the project, a listed root; an unlisted directory, a `..` out of the study and the
+# server's own process environment are not
 READS = [("studies/s1/topol.top", True), ("home/conf.gro", True), ("shared/data.csv", True),
-         ("elsewhere/other.gro", False), ("studies/s1/../../elsewhere/other.gro", False)]
+         ("elsewhere/other.gro", False), ("studies/s1/../../elsewhere/other.gro", False),
+         ("/proc/self/environ", False)]
 
 
 @pytest.mark.parametrize("path,allowed", READS)
@@ -88,6 +90,13 @@ def siblings(session):
 def test_another_study_of_the_project_is_read(siblings):
     policy, ours, _ = siblings
     assert authorize(policy, ours / "result.txt", "read") == (ours / "result.txt").resolve()
+
+
+def test_another_study_of_the_projects_state_is_refused(siblings):
+    policy, ours, _ = siblings
+    (ours / ".myrmidon" / "session.txt").write_text("its state\n")
+    with pytest.raises(Refused):
+        authorize(policy, ours / ".myrmidon" / "session.txt", "read")
 
 
 def test_a_study_of_another_project_is_refused(siblings):

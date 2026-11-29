@@ -215,3 +215,15 @@ def test_an_energy_file_no_engine_here_reads_is_said_unread(ws_ctx):
     brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="md"))
     assert [(f.id, f.details["file"]) for f in brief.findings
             if f.id == "ENERGY_TERMS_UNREAD"] == [("ENERGY_TERMS_UNREAD", "md/0/md.ene")]
+
+
+def test_a_full_brief_lists_a_trajectorys_frames_and_span_and_the_energy_terms(ws_ctx,
+                                                                               nvt_system):
+    _, run = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_system["structure"]})
+    wait_for(ws_ctx, run.job_id)
+    REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
+    brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="nvt",
+                                                                        detail="full"))
+    trajectory = next(f for f in brief.stage_files if f["path"].endswith(".xtc"))
+    assert (trajectory["frames"], trajectory["time_span_ps"],
+            "Density" in brief.available_energy_terms) == (1, [0.0, 0.0], True)

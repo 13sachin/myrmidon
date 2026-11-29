@@ -1,6 +1,7 @@
 """Which backend holds a job, what an ended job was billed, and what a study's jobs hold
 against its ceiling."""
 
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -284,3 +285,452 @@ def test_reboxing_without_a_recorded_topology_requires_one_explicitly(ws_ctx):
         rebox_from=ws_ctx.workspace.relpath(source), box_type="cubic", distance_nm=1.2,
         water="spc"))
     assert obs.error.code == "REBOX_TOPOLOGY_UNRESOLVED"
+
+
+FIXTURES = Path(__file__).parents[2] / "fixtures"
+GMX = FIXTURES / "gromacs"
+LIGAND = FIXTURES / "ligand"
+
+
+# (the charge keywords): ACPYPE passes them inside double quotes in a shell command, so a
+# quote, a substitution, a backslash or a line break would run another calculation than the
+# one stated
+@pytest.mark.parametrize("keyword", ['x="AM1"', "x=$(id)", "x=`id`", "x=1\ny=2", "x=\\x"])
+def test_charge_keywords_cannot_escape_acpypes_quoted_argument(keyword):
+    from myrmidon.execution.jobs import LigandRequest
+
+    with pytest.raises(ValueError, match="charge_keywords"):
+        LigandRequest(structure="ligand.pdb", smiles="CCCC1=CC=CC=C1O", net_charge=0,
+                      atom_types="gaff2", charge_method="bcc", by="model",
+                      charge_keywords=keyword)
+
+
+# (a preparation choice): pdb2gmx makes it, so with a topology supplied it would be ignored
+@pytest.mark.parametrize("choice", [
+    {"termini": {"A": {"start": "NH3+"}}}, {"disulfides": "none"}, {"merge_chains": "all"},
+])
+def test_preparation_choices_cannot_be_silently_ignored_with_a_supplied_topology(choice):
+    from myrmidon.execution.jobs import BuildRequest
+
+    with pytest.raises(ValueError, match="existing topology"):
+        BuildRequest(structure="system.gro", topology="system.top", solvate=False, **choice)
+
+
+#: what acpype 2023.10.27 wrote for JZ4's dictionary form (ligand/README.md)
+ACPYPE_WROTE = {"JZ4.acpype/JZ4_GMX.itp": LIGAND / "jz4_dictionary_GMX.itp",
+                "JZ4.acpype/JZ4_GMX.gro": LIGAND / "jz4_dictionary_GMX.gro",
+                "JZ4.acpype/JZ4_GMX.top": LIGAND / "jz4_dictionary_GMX.top",
+                "JZ4.acpype/posre_JZ4.itp": LIGAND / "posre_jz4_dictionary.itp",
+                "JZ4.acpype/sqm.out": LIGAND / "jz4_dictionary_sqm.out"}
+
+
+# (the minutes the call states, where the charges are computed, whether acpype ran here, the
+# job booked): unstated, the minutes are estimated and a small molecule's charges fit the
+# session; longer than the session, they are booked as a job and nothing runs here. Either
+# way the molecule is named after the deposited residue
+PLACED = [(None, "session", True, None), (60, "job", False, "ligand_charges")]
+
+
+@pytest.mark.parametrize("walltime,placement,ran,kind", PLACED)
+def test_a_charge_calculation_runs_where_its_minutes_fit(ws_ctx, engine, walltime, placement,
+                                                         ran, kind):
+    import json
+
+    from myrmidon.execution.jobs import LigandRequest, existing_jobstore, parametrize_ligand
+    from myrmidon.knowledge.databases import ccd_table
+
+    source = ws_ctx.workspace.stage("select") / "ligand.pdb"
+    source.write_text((LIGAND / "jz4_deposit.pdb").read_text())
+    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps({"ccd": {
+        "formula": "C9 H12 O", "reference_charge": 0,
+        **ccd_table((FIXTURES / "ccd" / "JZ4.cif").read_text())}}))
+    engine.answer("obabel", writes={"-O": LIGAND / "jz4_dictionary_obabel.mol2"})
+    engine.answer("acpype", stdout=(LIGAND / "jz4_dictionary_acpype.out").read_text(),
+                  writes=ACPYPE_WROTE)
+    made = parametrize_ligand(ws_ctx, LigandRequest(
+        structure=ws_ctx.workspace.relpath(source), smiles="CCCc1ccccc1O", net_charge=0,
+        atom_types="gaff2", charge_method="bcc", by="model",
+        walltime_min=walltime).sized(ws_ctx))
+    store = existing_jobstore(ws_ctx.workspace)
+    assert (made.ok, made.molecule, made.placement,
+            any(e == "acpype" for e, _, _ in engine.calls),
+            store.get(made.job_id).meta["kind"] if made.job_id else None) == (
+        True, "JZ4", placement, ran, kind)
+
+
+def test_a_component_without_restraints_takes_those_its_parametrization_recorded(ws_ctx):
+    """A component's restraints left unnamed are the ones the call that wrote its molecule's
+    bytes recorded with them, filled before the ledger records the call."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.execution.jobs import BuildRequest
+
+    ws = ws_ctx.workspace
+    run = ws.stage("ligand")
+    for name, text in (("LIG.gro", "lig\n"), ("LIG_GMX.itp", "[ moleculetype ]\nLIG 3\n"),
+                       ("posre_LIG.itp", "[ position_restraints ]\n1 1 1000 1000 1000\n")):
+        (run / name).write_text(text)
+    ws.ledger.append(ProvenanceEvent(tool="ligand_parametrize", outputs=[
+        ArtifactRef.from_path(run / "LIG_GMX.itp", "itp", root=ws.root),
+        ArtifactRef.from_path(run / "posre_LIG.itp", "position_restraints", root=ws.root)]))
+    params = BuildRequest(forcefield="amber99sb-ildn", solvate=False, ligands=[
+        {"structure": ws.relpath(run / "LIG.gro"), "itp": ws.relpath(run / "LIG_GMX.itp")}])
+    assert params.sized(ws_ctx).ligands[0].restraints == ws.relpath(run / "posre_LIG.itp")
+
+
+def test_reboxing_uses_the_source_runs_parameters_instead_of_the_protocols_system(ws_ctx):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.execution.jobs import BuildRequest
+
+    ws = ws_ctx.workspace
+    root = ws.stage("source")
+    original, fitted, coordinates = root / "original.top", root / "fitted.top", root / "end.gro"
+    original.write_text("system parameters\n")
+    fitted.write_text("fitted parameters\n")
+    coordinates.write_text("run output coordinates\n")
+    write_protocol(ws, SimulationSpec.model_validate({"system": {
+        "files": [{"path": ws.relpath(original), "kind": "topology"}]}}))
+    sub = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=[
+        ArtifactRef.from_path(fitted, "extra_files.topology", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", knowledge_refs=[f"collects:{sub}"],
+        outputs=[ArtifactRef.from_path(coordinates, "structure", root=ws.root)]))
+    params = BuildRequest(rebox_from=ws.relpath(coordinates), box_type="cubic",
+                          distance_nm=1.2, water="spc").sized(ws_ctx)
+    assert params.topology == ws.relpath(fitted)
+
+
+@pytest.fixture
+def reboxed(ws_ctx, solvated, engine):
+    """The solvated acetone given new solvent in a larger box, GROMACS answering each step
+    as it did building acetone in water (build_* in tests/fixtures/gromacs/README.md)."""
+    from myrmidon.execution.jobs import BuildRequest, build_system
+
+    engine.answer("gromacs", "editconf", writes={"-o": GMX / "build_editconf.gro"})
+    engine.answer("gromacs", "solvate", stderr=(GMX / "build_solvate.err").read_text(),
+                  writes={"-o": GMX / "build_solvate.gro", "-p": GMX / "build_solvate.top"})
+    engine.answer("gromacs", "genion", stdout=(GMX / "build_genion.out").read_text(),
+                  stderr=(GMX / "build_genion.err").read_text(),
+                  writes={"-o": GMX / "build_genion.gro", "-p": GMX / "build_genion.top"})
+    engine.answer("gromacs", "make_ndx", writes={"-o": GMX / "build_make_ndx.ndx"})
+    engine.answer("gromacs", "grompp", writes={
+        "-pp": GMX / "grompp_pp_acetone_equilibrated.top", "-o": "run input\n"})
+    engine.then("gromacs", "grompp", writes={
+        "-pp": GMX / "build_grompp_pp.top", "-o": "run input\n"})
+    obs = build_system(ws_ctx, BuildRequest(
+        rebox_from=solvated["structure"], topology=solvated["topology"],
+        box_type="cubic", distance_nm=1.2, water="spc"))
+    assert obs.ok, obs.summary
+    event = [ev for ev in ws_ctx.workspace.ledger.events() if ev.tool == "system_build"][-1]
+    return ws_ctx.workspace, solvated, obs, event
+
+
+def test_a_rebuilt_system_records_its_source_and_that_its_solvent_needs_equilibration(
+        reboxed):
+    _, source, obs, event = reboxed
+    assert (obs.manifest["solvent_replacement"]["equilibrated"],
+            source["structure"] in {i.path for i in event.inputs if i.role == "rebox_from"}) == (
+        False, True)
+
+
+def test_each_reboxed_structure_descends_from_the_source_by_its_own_atom_correspondence(
+        reboxed):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.contracts import AtomMapping
+    from myrmidon.core.lineage import atom_descent
+
+    ws, source, obs, event = reboxed
+    record = next(i for i in event.inputs if i.role == "atom_mapping")
+    mapping = AtomMapping.read(ws.resolve(record.path), record.sha256)
+    assert {t.target.sha256: len(t.source_ordinals) for t in mapping.targets} == {
+        a.sha256: int(ws.resolve(a.path).read_text().splitlines()[1])
+        for a in event.outputs if a.role == "structure"}
+    assert atom_descent(ws, sha256_file(ws.resolve(obs.structure)),
+                        sha256_file(ws.resolve(source["structure"]))) == "mapped"
+
+
+def _script(ctx, **call):
+    from myrmidon.execution.scripts import ScriptRequest, run_script
+
+    return run_script(ctx, ScriptRequest.model_validate({"kind": "glue", "walltime_min": 30,
+                                                         **call}))
+
+
+# (whether the job waited on wrote the input as its declared output, what the input holds
+# once that job ended; whether the job is accepted): a job reading workspace/data.txt
+# submitted to run after another that runs where it sits is held to the bytes its
+# submission hashed — the same, or what the job it waited on wrote — never to a hand's edit
+WAITED = [(False, "first\n", True), (False, "edited\n", False),
+          (True, "written by a simulated run\n", True)]
+
+
+@pytest.mark.parametrize("rewrites,held,accepted", WAITED)
+def test_a_job_after_another_is_accepted_on_its_inputs_or_what_that_job_wrote(
+        ws_ctx, rewrites, held, accepted):
+    from pathlib import Path
+
+    from tests.conftest import script_writer
+
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of
+
+    ws = ws_ctx.workspace
+    for rel, text in (("workspace/data.txt", "first\n"),
+                      ("analysis/first.py", "open('slow.txt', 'w').write('1')\n"),
+                      ("analysis/second.py", "open('out.txt', 'w').write('2')\n")):
+        (ws.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ws.root / rel).write_text(text)
+    wrote = {"first.py": ["slow.txt", *(["data.txt"] if rewrites else [])],
+             "second.py": ["out.txt"]}
+    ws_ctx.backend = SimulatedBackend(writers=[
+        lambda spec, outcome: script_writer(wrote[Path(spec.argv[-1]).name])(spec, outcome)])
+    ws_ctx.person = "researcher"
+    first = _script(ws_ctx, script="analysis/first.py", cwd="workspace",
+                    outputs=wrote["first.py"])
+    second = _script(ws_ctx, script="analysis/second.py", inputs=["workspace/data.txt"],
+                     outputs=["out.txt"], after=[first.job_id])
+    job_status_of(ws_ctx, JobStatusRequest(job_id=first.job_id, wait_seconds=30))
+    (ws.root / "workspace" / "data.txt").write_text(held)
+    done = job_status_of(ws_ctx, JobStatusRequest(job_id=second.job_id, wait_seconds=30))
+    assert (done.ok, "RECEIPT_INPUT_CHANGED" in {f.id for f in done.findings},
+            done.execution["exit_code"], bool(done.execution["started"])) == (
+        accepted, not accepted, 0, True)
+
+
+def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx):
+    from tests.conftest import sign, structure_mandate
+
+    written, _ = structure_mandate(ws_ctx, ceiling_core_h=10.0)
+    sign(ws_ctx)
+    ws = ws_ctx.workspace
+    (ws.root / "analysis").mkdir()
+    (ws.root / "analysis" / "ok.py").write_text("open('ok.txt', 'w').write('1')\n")
+    ws_ctx.person = None
+    obs = _script(ws_ctx, script="analysis/ok.py", outputs=["ok.txt"])
+    assert (ws.ledger.get(obs.provenance_id).mandate,
+            open_jobstore(ws).get(obs.job_id).meta["mandate"]) == (written.digest,
+                                                                   written.digest)
+
+
+# --- a stage's run sized, submitted and collected on the study's ledger ------------------
+
+#: what this machine measured of a classical engine's pace
+PACE = {"engine": "gromacs", "atoms": 4, "cores": 48, "ns_per_day": 10.0}
+
+# (the stage run, the switches its mdp turns on, the paces this machine measured, the walltime
+# booked on one exclusive 48-core node). A minimisation books the template's walltime;
+# dynamics its length at the measured pace scaled to the system, else at the plausible pace,
+# with a margin, in the scheduler's 5-min steps. Ranks left unset fill the node.
+SIZINGS = [
+    ("em", "none", [], 5),
+    ("nvt", "posres_posres_lig", [], 10),  # unmeasured: the plausible pace is a floor
+    ("nvt", "posres_posres_lig", [PACE], 25),
+    ("nvt", "posres_posres_lig", [{**PACE, "atoms": 8}], 15),  # measured on twice the atoms
+]
+
+
+@pytest.mark.parametrize("stage,switches,paces,minutes", SIZINGS)
+def test_a_run_books_the_walltime_its_length_needs_at_the_measured_pace(
+        ws_ctx, complex_system, stage, switches, paces, minutes):
+    from tests.conftest import _approved, _prepared
+
+    from myrmidon.execution.jobs import StageRunRequest, size_run
+    from myrmidon.execution.pace import Pace, record_pace
+
+    compute = ws_ctx.config.compute
+    compute.cores_per_node, compute.node_exclusive = 48, True
+    for pace in paces:
+        record_pace(ws_ctx.config.studies_root, Pace(**pace, where="measured"))
+    _approved(ws_ctx, complex_system)
+    _prepared(ws_ctx, complex_system, switches, stage=stage)
+    sized = size_run(ws_ctx, StageRunRequest(stage=stage))
+    assert (sized.walltime_min, sized.cores) == (minutes, 48)
+
+
+MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+      "steps": 100}
+
+
+def _qmmm_md():
+    from tests.conftest import _qmmm
+
+    return _qmmm("md")
+
+
+# (the stage that starts from itself, how its first run ended, the call; whether the run
+# continues): it goes on from a run that left a state, and runs afresh after one that left
+# nothing
+FROM_ITSELF = [
+    (MD, "completed", {"extend_ps": 1.0}, True),
+    (_qmmm_md(), "completed", {"extend_ps": 1.0}, True),
+    (MD, "failed", {}, False),
+]
+
+
+@pytest.mark.parametrize("own,ended,call,continues", FROM_ITSELF,
+                         ids=["classical", "coupled", "after_a_failed_run"])
+def test_a_stage_that_starts_from_itself_runs_afresh_until_a_run_left_a_state(
+        ws_ctx, own, ended, call, continues):
+    from tests.conftest import FIXTURES, coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.execution.jobs import StageRunRequest, size_run
+    from myrmidon.execution.simulated import Failed
+
+    coupled_study(ws_ctx, [{**own, "starts_from": "md"}])
+    if ended == "failed":
+        ws_ctx.backend.outcomes = lambda spec: Failed(FIXTURES / "gromacs"
+                                                      / "mdrun_settle_crash.log")
+    _, first = prepare_and_run(ws_ctx, "md")
+    assert wait_for(ws_ctx, first.job_id).ok is (ended == "completed")
+    assert size_run(ws_ctx, StageRunRequest(stage="md", **call)).continue_run is continues
+
+
+def test_a_restarted_segment_hashes_the_restart_it_stages(ws_ctx):
+    """What the node reads of a continued stage includes the restart staged into its directory,
+    found in the ledger: an edit to the staged copy while the job waits is seen at collection."""
+    from tests.conftest import REGION, coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.execution.jobs import StageRunRequest, existing_jobstore, submit_stage
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    region = {"regime": "qmmm", "ensemble": "NVE", "steps": 5, "qm_region": REGION}
+    coupled_study(ws_ctx, [{"name": "first", "kind": "molecular_dynamics", **region},
+                           {"name": "second", "kind": "molecular_dynamics", **region}])
+    _, first = prepare_and_run(ws_ctx, "first")
+    wait_for(ws_ctx, first.job_id)
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="second")).ok
+    second = submit_stage(ws_ctx, StageRunRequest(stage="second"))
+    assert second.ok, second.summary
+    spec = existing_jobstore(ws_ctx.workspace).get(second.job_id).spec
+    assert any(p.endswith("RESTART") for p in spec.receipt_inputs), spec.receipt_inputs
+
+
+def _unread_frames(engine, finding):
+    from dataclasses import replace
+
+    return replace(engine, scan_frames=lambda *args: (None, [finding]))
+
+
+def _unread_inputs(supplied):
+    def unread(engine, finding):
+        from dataclasses import replace
+
+        return replace(engine, stage_inputs=lambda *args: (supplied, [finding]))
+    return unread
+
+
+def _unread_job(engine, finding):
+    from dataclasses import replace
+
+    def build(*args):
+        return replace(engine.build_job(*args), findings=[finding])
+    return replace(engine, build_job=build)
+
+
+# (what the engine could not read, whether the call is a preview): a frame history, the files
+# chosen as a stage's inputs, and what its job was built from are said with the run, not
+# sized or submitted as if they were read
+UNREAD = [(_unread_frames, True), (_unread_inputs({}), True),
+          (_unread_inputs({"trajectory": "absent.xtc"}), True), (_unread_job, False)]
+
+
+@pytest.mark.parametrize("unread,preview", UNREAD,
+                         ids=["frames", "inputs", "named_inputs", "job"])
+def test_what_a_run_was_sized_or_built_on_and_could_not_read_is_said(
+        ws_ctx, nvt_system, monkeypatch, unread, preview):
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.engines.reading import Unread
+    from myrmidon.execution import jobs
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+
+    _prepared_nvt(ws_ctx, nvt_system["structure"])
+    engine = jobs._engine_of(read_protocol(ws_ctx.workspace).stage("nvt"))
+    finding = Unread("what the run reads", 1, "{", "invalid JSON").finding("record.json")
+    unread_engine = unread(engine, finding)
+    monkeypatch.setattr(jobs, "_engine_of", lambda stage: unread_engine)
+    obs = submit_stage(ws_ctx, StageRunRequest(stage="nvt", preview=preview))
+    assert finding.details in [f.details for f in obs.findings]
+
+
+# how a coupled stage is told of the snapshot it starts from
+SNAPSHOT_AS = [lambda path: {"snapshot": path}, lambda path: {"inputs": {"geometry": path}}]
+
+
+@pytest.mark.parametrize("named", SNAPSHOT_AS, ids=["snapshot", "inputs"])
+def test_a_coupled_snapshot_is_what_the_next_stage_reads(ws_ctx, named):
+    """Recorded geometry passes lineage and is staged with GEOFILE, the harness's lines no
+    edit by hand; unrelated bytes refuse."""
+    from tests.conftest import _qmmm, coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.core.lineage import stage_run
+    from myrmidon.engines.file_origin import edit_findings
+    from myrmidon.engines.mimic.cpmd_deck import has_keyword
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    ws = ws_ctx.workspace
+    coupled_study(ws_ctx, [_qmmm("a"), _qmmm("b")])
+    _, a = prepare_and_run(ws_ctx, "a")
+    wait_for(ws_ctx, a.job_id)
+    geometry = next(f for f in stage_run(ws, "a")[0] if f.role == "geometry")
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="b")).ok
+    stranger = ws.stage("elsewhere") / "GEOMETRY"
+    stranger.write_text(" 2 2 2 0 0 0\n")
+    assert not submit_stage(ws_ctx, StageRunRequest(stage="b",
+                                                    **named(ws.relpath(stranger)))).ok
+    submitted = submit_stage(ws_ctx, StageRunRequest(stage="b", **named(geometry.path)))
+    assert submitted.ok, submitted.summary
+    run_input = Path(submitted.command[1])
+    sections = parse_cpmd(run_input.read_text())
+    restart = next(ln for ln in sections["CPMD"] if ln.strip().upper().startswith("RESTART"))
+    assert (has_keyword(sections, "CPMD", "RESTART"), "GEOFILE" in restart.upper(),
+            (run_input.parent / "GEOMETRY").read_bytes(),
+            edit_findings(ws_ctx, ws.relpath(run_input))) == (
+        True, True, ws.resolve(geometry.path).read_bytes(), [])
+
+
+def test_a_coupled_stage_runs_at_the_step_settled_on_it_by_name(ws_ctx):
+    """The stage's other engine's input does not hold the key, and is not held to it."""
+    from tests.conftest import REGION, coupled_study
+
+    from myrmidon.core.mandate import researcher_locks
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "regime": "qmmm",
+                            "qm_region": REGION, "ensemble": "NVT", "temperature_k": 300,
+                            "steps": 100}],
+                  decisions_yours=[{"said": "4 au", "target": "md",
+                                    "keys": {"&CPMD/TIMESTEP": 4}}])
+    rules = researcher_locks(ws_ctx.workspace)
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="md"), rules=rules).ok
+    submitted = submit_stage(ws_ctx, StageRunRequest(stage="md"), rules=rules)
+    assert submitted.ok, submitted.summary
+
+
+def test_a_job_whose_refresh_failed_is_said_as_last_known(ws_ctx, monkeypatch):
+    """A scheduler that cannot be reached: the job's last observed state, when it was
+    observed and why it is not fresher, and nothing collected or recorded."""
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of
+
+    observed = "2026-01-01T00:00:00+00:00"
+    store = open_jobstore(ws_ctx.workspace)
+    job = store.add(ws_ctx.backend.name, "42",
+                    JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root), meta={
+                        "kind": "mimic", "observed_at": observed,
+                        "backend_detail": "last backend response", "exit_signal": 9})
+    store.update(job, JobState.RUNNING)
+
+    def unavailable(handle, spec):
+        raise OSError("scheduler unavailable")
+
+    monkeypatch.setattr(ws_ctx.backend, "poll", unavailable)
+    events = len(list(ws_ctx.workspace.ledger.events()))
+    obs = job_status_of(ws_ctx, JobStatusRequest(job_id=job, wait_seconds=1))
+    meta = store.get(job).meta
+    assert (obs.ok, obs.state, obs.record, meta["observed_at"], meta["refresh_status"],
+            meta["refresh_error"], meta["backend_detail"], meta["exit_signal"]) == (
+        True, "RUNNING", False, observed, "failed", "OSError: scheduler unavailable",
+        "last backend response", 9)
+    assert len(list(ws_ctx.workspace.ledger.events())) == events

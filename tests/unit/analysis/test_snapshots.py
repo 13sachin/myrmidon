@@ -169,3 +169,114 @@ def test_a_recorded_source_changed_since_the_call_was_sized_is_refused(ws_ctx):
     request = SnapshotSelectRequest(run=f"md@{ids[0]}", n_frames=1).sized(ws_ctx)
     ws_ctx.workspace.resolve("md/old.trr").write_text("changed bytes")
     assert select_snapshots.step.fn(ws_ctx, request).error.code == "SNAPSHOT_SOURCE_CHANGED"
+
+
+def test_a_displacement_moves_its_rigid_group_with_the_mobile_atom(ws_ctx):
+    """The mobile atom stands at the target along the pair's axis; its group partner moves by
+    the same vector, keeping their internal geometry; an atom outside the group stays put."""
+    from myrmidon.analysis.snapshots import SnapshotSelectRequest, select_snapshots
+
+    coords = ws_ctx.workspace.root / "rigid.gro"
+    coords.write_text("\n".join(_gro((1.0, 1.0, 1.0), (1.2, 1.0, 1.0), (1.3, 1.1, 1.0),
+                                     (2.0, 2.0, 2.0))) + "\n")
+    made = select_snapshots(ws_ctx, SnapshotSelectRequest(
+        coords="rigid.gro", pair=[1, 2], rigid_group=[2, 3], targets_a=[4.0],
+        pair_label="C1-C2", output_stage="rg"))
+    moved = gro.read(ws_ctx.workspace.root / made.windows[0]["coords"]).positions_nm
+    assert [list(p) for p in moved[1:]] == [pytest.approx([1.4, 1.0, 1.0]),
+                                            pytest.approx([1.5, 1.1, 1.0]), [2.0, 2.0, 2.0]]
+
+
+MINI_GRO = (
+    "mini\n    3\n"
+    "    1ACT     C1    1   1.000   1.000   1.000\n"
+    "    1ACT     O1    2   1.122   1.000   1.000\n"
+    "    1SOL     OW    3   2.000   2.000   2.000\n"
+    "   3.00000   3.00000   3.00000\n"
+)
+
+
+def _write_trr(path, structure, n_frames=5):
+    """``n_frames`` frames of ``structure``, 10 ps apart, each moved 0.1 nm along x."""
+    import numpy as np
+
+    mda = pytest.importorskip("MDAnalysis")
+
+    u = mda.Universe(str(structure))
+    with mda.Writer(str(path), n_atoms=len(u.atoms)) as w:
+        for i in range(n_frames):
+            u.atoms.positions = u.atoms.positions + np.array([0.1, 0.0, 0.0])
+            u.trajectory.ts.time = 10.0 * i
+            w.write(u.atoms)
+
+
+def test_a_frame_picked_from_an_earlier_run_records_its_pinned_source(ws_ctx):
+    """A frame by time from a run before the stage's latest: the frame stored nearest, the
+    collection it came from, and that run's own structure and trajectory as the inputs."""
+    from tests.conftest import planted_segments
+
+    from myrmidon.analysis.snapshots import SnapshotSelectRequest, select_snapshots
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    gro, trr, mdp = ws.root / "old.gro", ws.root / "old.trr", ws.root / "old.mdp"
+    gro.write_text(MINI_GRO)
+    mdp.write_text("integrator = md\n")
+    _write_trr(trr, gro)
+    submission = ws.ledger.append(ProvenanceEvent(tool="stage_run",
+        params={"stage": "md"}, knowledge_refs=["stage:md"],
+        inputs=[ArtifactRef.from_path(gro, "inputs.structure", root=ws.root),
+                ArtifactRef.from_path(mdp, "inputs.mdp", root=ws.root)]))
+    collection = ws.ledger.append(ProvenanceEvent(tool="job_status",
+        knowledge_refs=[f"collects:{submission}"],
+        outputs=[ArtifactRef.from_path(trr, "trajectory", root=ws.root)]))
+    planted_segments(ws_ctx, "md", [{"trajectory": ("new.trr", "new frames")}])
+    obs = select_snapshots(ws_ctx, SnapshotSelectRequest(
+        run=f"md@{submission}", segment=submission, time_ps=19.))
+    frame, = obs.frames
+    assert (obs.ok, frame["index"], frame["time_ps"], frame["source"]["collection"]) == (
+        True, 2, 20., collection)
+    assert {i.sha256 for i in list(ws.ledger.events())[-1].inputs} >= {
+        ArtifactRef.from_path(gro, "structure").sha256,
+        ArtifactRef.from_path(trr, "trajectory").sha256}
+
+
+def test_a_coupled_runs_frame_is_taken_by_its_engine_from_the_files_it_ran_on(
+        ws_ctx, engine, monkeypatch):
+    """A frame of a coupled run's own trajectory, with another engine also offering native
+    frames: the run's engine maps it, and the call's inputs are the run's input files and
+    its trajectory, byte for byte."""
+    import shutil
+    from dataclasses import replace
+    from pathlib import Path
+
+    from myrmidon.analysis import snapshots
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.engines.registry import adapter, adapters
+
+    fixtures = Path(__file__).parents[2] / "fixtures"
+    ws = ws_ctx.workspace
+    inputs = []
+    for role, filename in (("cpmd_input", "native_state.inp"), ("tpr", "native_state.tpr")):
+        path = ws.root / filename
+        shutil.copyfile(fixtures / "cpmd" / filename, path)
+        inputs.append(ArtifactRef.from_path(path, f"inputs.{role}", root=ws.root))
+    native = ws.root / "TRAJECTORY"
+    shutil.copyfile(fixtures / "cpmd/native_state.TRAJECTORY", native)
+    submission = ws.ledger.append(ProvenanceEvent(tool="stage_run", inputs=inputs,
+        params={"stage": "stored"}, knowledge_refs=["stage:stored"]))
+    native_ref = ArtifactRef.from_path(native, "qm_trajectory", root=ws.root)
+    ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=[native_ref],
+        knowledge_refs=[f"collects:{submission}"]))
+    engine.answer("gromacs", "dump", stdout=(fixtures / "gromacs/dump_s_solvated.out").read_text())
+    extra = replace(adapter("cpmd"), name="another_engine")
+    monkeypatch.setattr(snapshots, "adapters", lambda: (*adapters(), extra))
+    obs = snapshots.select_snapshots(ws_ctx, snapshots.SnapshotSelectRequest(
+        run=f"stored@{submission}", frames=[1]))
+    assert (obs.ok, obs.frames[0]["source"]["engine"],
+            {"geometry", "structure", "snapshot"} <= {a.role for a in obs.artifacts}) == (
+        True, "cpmd", True)
+    assert {a.sha256 for a in list(ws.ledger.events())[-1].inputs} == {
+        a.sha256 for a in [*inputs, native_ref]}

@@ -155,7 +155,10 @@ def test_stop_ends_the_mandates_unattended_run(parked):
 
     inbox = Inbox(parked.workspace.root)
     inbox.answer(inbox.open_questions()[-1].entry_id, "stop", by="researcher")
-    assert "stopped" in tick(parked, wake=_woken(parked)).blocked
+    before = len(_recorded(parked.workspace)[1])
+    report = tick(parked, wake=_woken(parked))
+    state, wakes = _recorded(parked.workspace)
+    assert (bool(report.blocked), state["stopped"], len(wakes)) == (True, True, before)
 
 
 def test_a_revised_mandate_once_approved_starts_afresh(parked):

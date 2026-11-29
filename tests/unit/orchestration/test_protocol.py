@@ -1,0 +1,307 @@
+"""What a protocol written over a planted system holds: the references it pins with their
+atoms, the files an approval of its mandate binds, the stages it prices, the supplied seeds it
+pins by their bytes, and the study it refuses to put to the researcher. No engine is called:
+the system's manifest is planted beside it."""
+
+import shutil
+from dataclasses import replace
+
+import pytest
+from tests.conftest import (
+    ACETONE,
+    COMPLEX_GRO,
+    COMPLEX_TOP,
+    PROTOCOL_FIELDS,
+    complex_manifest,
+    planted_complex,
+    planted_system,
+)
+from tests.conftest import COMPLEX_LOCKS as LOCKS
+from tests.conftest import COMPLEX_STAGES as STAGES
+
+from myrmidon.analysis.selection import protocol_selection
+from myrmidon.core import mandate as mandates
+from myrmidon.core.simulation import read_protocol
+from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+from myrmidon.orchestration.protocol import ProtocolStatement, compiled, write_study_protocol
+
+QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
+                              "coupling": {"scheme": "mimic"}},
+              "stages": [{"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm",
+                          "ensemble": "NVT", "temperature_k": 300, "steps": 100,
+                          "qm_region": {"components": ["ligand"], "charge": 0,
+                                        "padding_nm": 0.4}}]}
+
+
+def _write(ctx, call: dict):
+    """The call's protocol fields written, then its mandate's (``decisions_yours`` its locks,
+    ``deliverables`` the protocol's observables): the protocol's result where it is refused or
+    the call states nothing of the mandate, else the mandate's."""
+    protocol = {k: v for k, v in call.items() if k in PROTOCOL_FIELDS}
+    if "deliverables" in call:
+        protocol["observables"] = {d["name"]: {k: v for k, v in d.items() if k != "name"}
+                                   for d in call["deliverables"]}
+    mandate = {k: v for k, v in call.items()
+               if k not in (*PROTOCOL_FIELDS, "deliverables", "decisions_yours")}
+    if "decisions_yours" in call:
+        mandate["locks"] = call["decisions_yours"]
+    if protocol:
+        written = write_study_protocol(ctx, ProtocolStatement.model_validate(protocol))
+        if not written.ok or not mandate:
+            return written
+    return write_mandate(ctx, MandateStatement.model_validate(mandate))
+
+
+@pytest.fixture
+def study(ws_ctx, engine):
+    """A study holding the complex and its planted manifest; any engine call fails it."""
+    ctx = replace(ws_ctx, process=engine)
+    return ctx, planted_complex(ctx)
+
+
+def _call(system, **params) -> dict:
+    return {"question": "Equilibrate the complex and run 1 ns of production at 300 K",
+            "ceiling_core_h": 500.0,
+            "system_files": [{"path": system["structure"], "kind": "structure"},
+                             {"path": system["topology"], "kind": "topology"}],
+            "stages": STAGES, "decisions_yours": LOCKS, **params}
+
+
+def _protocol(ctx, system, **params):
+    """The call's protocol alone, the mandate's fields left out."""
+    return _write(ctx, {k: v for k, v in _call(system, **params).items()
+                        if k not in ("question", "ceiling_core_h", "decisions_yours")})
+
+
+def _approve(ws):
+    mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
+                             via="terminal")
+
+
+# (what the call adds to an honest study, the findings that say why it is refused). A study
+# whose stages, references and locks do not bind together is never put to the researcher
+UNBOUND = [
+    {"stages": [*STAGES[:3], {**STAGES[3], "restraints": ["water"]}]},  # no water here
+    {"decisions_yours": [{"said": "half a nanosecond",
+                          "locks": {"production.duration_ps": 500}}]},
+    {"decisions_yours": [{"said": "x", "locks": {"heat.duration_ps": 500}}]},
+    {"decisions_yours": [{"said": "x", "locks": {"nvt.production_ns": 1}}]},
+    # a stage runs on a parameter fit's topology or a system topology, not on another stage's
+    {"stages": [*STAGES[:3], {**STAGES[3], "parameters_from": "em"}]},
+    # a lock that contradicts its stage is refused, whether or not anything compiled reads it
+    {"decisions_yours": [{"said": "the em as dynamics",
+                          "locks": {"em.kind": "molecular_dynamics"}}]},
+    # residues the selection's component does not have, by either numbering, select nothing
+    {"selections": {"site": {"of": "protein", "residues": ["500-510"]}},
+     "deliverables": [{"name": "RMSD", "property": "rmsd", "target": "site",
+                       "over": "production"}]},
+    {"selections": {"site": {"of": "protein", "residues": ["A:ALA167"],
+                             "numbering": "deposit"}}},
+    {"stages": [{**s, "restraints": []} for s in STAGES], "decisions_yours": [],
+     "deliverables": [{"name": "RMSD", "property": "rmsd", "target": "Protein_chain_B#1",
+                       "over": "production"}]},
+    {"deliverables": [{"name": "pocket RMSD", "property": "rmsd", "target": "pocket",
+                       "over": "production"}]},
+    {"deliverables": [{"name": "RMSD", "property": "rmsd", "target": "ligand",
+                       "over": "prod"}]},
+    # a ramp needs a thermostat to carry it (GROMACS has none), and an earlier stage to ramp
+    # from
+    {"stages": [STAGES[0], {**STAGES[1], "temperature_k": {"to_k": 300}}, *STAGES[2:]],
+     "decisions_yours": []},
+    {**QMMM_WRITE, "decisions_yours": [], "stages": [
+        {**QMMM_WRITE["stages"][0], "temperature_k": {"to_k": 300}},
+        {**QMMM_WRITE["stages"][0], "name": "cool"}]},
+    # a stage starts from an earlier stage, or itself to extend its run
+    {**QMMM_WRITE, "decisions_yours": [], "stages": [
+        {**QMMM_WRITE["stages"][0], "starts_from": "cool"},
+        {**QMMM_WRITE["stages"][0], "name": "cool"}]},
+    {"hamiltonian": QMMM_WRITE["hamiltonian"], "decisions_yours": [],
+     "stages": [{"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm",
+                 "ensemble": "NPT", "temperature_k": 300, "pressure_bar": 1, "steps": 100,
+                 "qm_region": {"components": ["ligand"], "charge": 0}}]},
+]
+
+
+@pytest.mark.parametrize("change", UNBOUND)
+def test_a_study_that_cannot_bind_is_refused_and_no_mandate_written(study, change):
+    ctx, system = study
+    obs = _write(ctx, _call(system, **change))
+    assert (obs.ok, obs.error.code, [f.id for f in obs.findings],
+            mandates.read_mandate(ctx.workspace)) == (
+        False, "MANDATE_STAGE", ["MANDATE_STAGE"], None)
+
+
+def test_every_reference_is_pinned_with_the_atoms_it_holds_and_recorded_as_produced(study):
+    ctx, system = study
+    written = _protocol(ctx, system)
+    held = read_protocol(ctx.workspace)
+    outputs = {a.path: a.sha256 for a in written.artifacts}
+    assert (held.system.manifest.digest, {k: p.atoms for k, p in held.system.resolved.items()},
+            {p.path: outputs.get(p.path) for p in held.system.pins()}) == (
+        written.manifest["digest"], {"protein": 2, "ligand": 2},
+        {p.path: p.sha256 for p in held.system.pins()})
+
+
+def test_an_inline_qm_selection_is_pinned_for_a_later_stages_selection(study):
+    from myrmidon.core.manifest import SelectionDefinition
+
+    ctx, system = study
+    spec = SelectionDefinition(of="ligand", atoms="heavy")
+    stage = {**QMMM_WRITE["stages"][0], "qm_region": {
+        "components": [spec.model_dump(mode="json")], "charge": 0, "padding_nm": 0.4}}
+    obs = _write(ctx, _call(system, **{**QMMM_WRITE, "stages": [stage]}, decisions_yours=[]))
+    assert obs.ok, obs.error
+    assert protocol_selection(ctx, read_protocol(ctx.workspace), spec).definition == spec
+
+
+def test_the_force_field_left_unstated_is_read_from_the_topology(study):
+    ctx, system = study
+    _write(ctx, _call(system, hamiltonian=None))
+    assert read_protocol(ctx.workspace).hamiltonian.mm == "amber"
+
+
+# (what the call states, the stages left unpriced, the stage priced before any run): a
+# coupled stage with no length is named, and a selected region is priced before it is
+# partitioned, from the method rather than a measured pace
+PRICED = [
+    ({"stages": [*STAGES, {"name": "qmmm", "kind": "energy_minimization", "regime": "qmmm",
+                           "qm_region": {"components": ["ligand"], "charge": 0}}]},
+     ["qmmm"], "production"),
+    ({**QMMM_WRITE, "decisions_yours": []}, [], "hot"),
+]
+
+
+@pytest.mark.parametrize("change,unpriced,priced", PRICED)
+def test_the_estimate_names_the_stages_it_cannot_price(study, change, unpriced, priced):
+    ctx, system = study
+    assert _write(ctx, _call(system, **change)).ok
+    comp = compiled(ctx, read_protocol(ctx.workspace))
+    price = comp.prices[priced]
+    assert (comp.unpriced, comp.estimate_core_h > 0, price.core_h is not None,
+            price.measured) == (unpriced, True, True, False)
+
+
+def test_a_method_taken_from_a_protocol_is_shown_with_its_evidence(study):
+    import yaml
+
+    from myrmidon.knowledge.methods import Protocol, ProtocolStore
+
+    ctx, system = study
+    protocol = Protocol(id="local", title="Local protocol", applicability="A small region",
+                        sources=[{"kind": "in_house", "text": "local check",
+                                  "evidence": ["ev-check"]}], stages=QMMM_WRITE["stages"],
+                        hamiltonian=QMMM_WRITE["hamiltonian"])
+    folder = ctx.workspace.root / "protocols"
+    folder.mkdir()
+    (folder / "local.yaml").write_text(yaml.safe_dump(protocol.model_dump(mode="json")))
+    ctx = replace(ctx, protocols=ProtocolStore(path=folder))
+    obs = _write(ctx, _call(system, protocol="local", stages=[], decisions_yours=[]))
+    assert obs.ok, obs.summary
+    evidence = "\n".join(read_protocol(ctx.workspace).hamiltonian.evidence)
+    assert ("blyp_mt@v5" in evidence, "cutoff 70 Ry" in evidence) == (True, True)
+
+
+def test_the_discovery_cache_beside_the_topology_is_not_what_an_approval_binds(study):
+    ctx, system = study
+    ws = ctx.workspace
+    _write(ctx, _call(system))
+    _approve(ws)
+    ws.resolve(system["topology"] + ".system.json").write_text("{}")
+    assert (mandates.holding(ws) is not None,
+            mandates.pinned_changes(ws, mandates.read_mandate(ws))) == (True, [])
+
+
+def test_editing_a_file_the_topology_includes_lapses_the_approval(ws_ctx, engine):
+    """The complex with its ligand's molecule in a file of its own the topology includes."""
+    ctx = replace(ws_ctx, process=engine)
+    ws = ctx.workspace
+    stage = ws.stage("input")
+    shutil.copytree(ACETONE / "amber03.ff", stage / "amber03.ff")
+    head, ligand = COMPLEX_TOP.split("[ moleculetype ]\nJZ4")
+    ligand, rest = ligand.split("[ system ]")
+    (stage / "jz4.itp").write_text("[ moleculetype ]\nJZ4" + ligand)
+    system = planted_system(ctx, complex_manifest(),
+                            head + '#include "jz4.itp"\n\n[ system ]' + rest, COMPLEX_GRO)
+    _write(ctx, _call(system))
+    _approve(ws)
+    (stage / "jz4.itp").write_text((stage / "jz4.itp").read_text() + "\n")
+    assert mandates.holding(ws) is None
+
+
+def test_a_system_adopted_from_an_earlier_study_records_where_it_came_from(ws_ctx, engine):
+    """Named <study>/<path>: an earlier study of the same project."""
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.engines.facts import manifest_location
+
+    ws = ws_ctx.workspace
+    earlier = Workspace.create(ws.root.parent / "equil", "equil", origin=ws.origin)
+    system = planted_complex(replace(ws_ctx, workspace=earlier, process=engine))
+    adopted = {kind: f"equil/{path}" for kind, path in system.items()}
+    top = earlier.resolve(system["topology"])  # its manifest, where this study keeps a copy
+    kept = manifest_location(ws, top)
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(top.with_name(top.name + ".system.json"), kept)
+    _write(replace(ws_ctx, process=engine), _call(adopted))
+    assert {f.kind: f.source for f in read_protocol(ws).system.files
+            if f.kind != "itp"} == adopted
+
+
+def test_a_compiled_seed_is_written_without_a_manifest_and_kept_on_revision(ws_ctx):
+    from myrmidon.core.mandate import compute_digest, read_mandate, record_approval
+
+    ws = ws_ctx.workspace
+    (ws.root / "source.inp").write_text("opaque scientific bytes\n")
+    (ws.root / "source.tpr").write_bytes(b"compiled bytes")
+    obs = _write(ws_ctx, {"question": "run supplied input", "ceiling_core_h": 2, "stages": [{
+        "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
+            {"source": "source.inp", "destination": "input.inp", "role": "cpmd_input"},
+            {"source": "source.tpr", "destination": "run.tpr", "role": "tpr"}]}}]})
+    assert obs.ok, obs.summary
+    held, spec = read_mandate(ws), read_protocol(ws)
+    seeded = spec.stages[0].seed.files
+    assert (held.status, spec.system.manifest, spec.system.files,
+            {file.role for file in seeded}, [p.path for p in held.system_pins]) == (
+        "ready", None, [], {"cpmd_input", "tpr"}, [f.pin.path for f in seeded])
+    record_approval(ws, held, approver="researcher", via="terminal")
+    (ws.root / "source.inp").write_text("external source changed")
+    assert compute_digest(ws, held) == held.digest
+    revised = _write(ws_ctx, {"revise": True, "reason": "new ceiling", "ceiling_core_h": 3})
+    assert revised.ok, revised.summary
+    assert read_protocol(ws).stages[0].seed.files == seeded
+
+
+# (the seed file's source, the pin the call states for it, the code it is refused with): a
+# source that is not there, whose bytes are not the pin's, or outside what the session reads
+# is refused and nothing is written
+SEED_REFUSED = [
+    ("absent", None, "SEED_INPUT_UNRESOLVED"),
+    ("first", {"path": "first", "sha256": "0" * 64}, "SEED_INPUT_UNRESOLVED"),
+    ("../outside", None, "ACCESS_OUTSIDE_SESSION"),
+]
+
+
+@pytest.mark.parametrize("source,pin,code", SEED_REFUSED)
+def test_a_seed_source_that_is_not_its_pin_is_refused(ws_ctx, source, pin, code):
+    from myrmidon.core.access import SessionPolicy
+
+    ws = ws_ctx.workspace
+    (ws.root / "first").write_bytes(b"first bytes")
+    (ws.root.parent / "outside").write_bytes(b"not authorized")
+    ws_ctx.policy = SessionPolicy(study=ws.root.resolve())
+    obs = write_study_protocol(ws_ctx, ProtocolStatement.model_validate({"stages": [{
+        "name": "first", "kind": "task", "seed": {"files": [{
+            "source": source, "destination": "input", "role": "mdp", "pin": pin}]}}]}))
+    assert (obs.error.code, read_protocol(ws)) == (code, None)
+
+
+def test_seed_files_of_two_stages_remain_independent(ws_ctx):
+    ws = ws_ctx.workspace
+    stages = []
+    for name in ("first", "second"):
+        (ws.root / name).write_bytes(name.encode())
+        stages.append({"name": name, "kind": "task", "regime": "mm",
+            "seed": {"files": [{"source": name, "destination": "same.mdp", "role": "mdp"}]}})
+    obs = _write(ws_ctx, {"question": "supplied stages", "ceiling_core_h": 2, "stages": stages})
+    assert obs.ok, obs.summary
+    pins = [stage.seed.files[0].pin for stage in read_protocol(ws).stages]
+    assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [b"first", b"second"]

@@ -482,3 +482,79 @@ def test_a_box_that_changes_the_physics_is_said(ws_ctx, engine, build_inputs, ov
                                                  **overrides}))
     assert ([f.id for f in result.findings if f.id in BOX_AND_SOLVENT_CODES],
             bool(engine.calls)) == (said, ran)
+
+
+# (what the call states beyond the acetone build with salt, the steps it takes): a neutral
+# system takes no ions unless salt is asked, and then after the water; a system brought
+# without water is boxed and indexed
+STEPS = [
+    ({}, ["editconf", "solvate", "genion", "index"]),
+    ({"concentration_mol_l": None}, ["editconf", "solvate", "index"]),
+    ({"concentration_mol_l": None, "solvate": False, "water": None}, ["editconf", "index"]),
+]
+
+
+@pytest.mark.parametrize("overrides,steps", STEPS)
+def test_a_system_is_built_in_the_steps_its_call_asks(ws_ctx, engine, build_inputs, overrides,
+                                                      steps):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.structure import BuildParams
+
+    built = build_system(ws_ctx, BuildParams(**{**build_inputs, **overrides}))
+    assert (built.ok, built.completed_steps) == (True, steps)
+
+
+def test_the_water_and_salt_added_are_asked_of_the_engine_and_read_from_its_output(
+        ws_ctx, engine, build_inputs):
+    """genion is asked for the ions named at the concentration stated in the bulk water; the
+    waters solvate added and the ions genion added are read from what each printed."""
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.structure import BuildParams
+
+    engine.answer("gromacs", "solvate", stderr=(GMX / "build_solvate.err").read_text(),
+                  writes={"-o": GMX / "build_solvate.gro", "-p": GMX / "build_solvate.top"})
+    engine.answer("gromacs", "genion", stdout=(GMX / "build_genion.out").read_text(),
+                  stderr=(GMX / "build_genion.err").read_text(),
+                  writes={"-o": GMX / "build_genion.gro", "-p": GMX / "build_genion.top"})
+    built = build_system(ws_ctx, BuildParams(**build_inputs))
+    ((genion, stdin),) = [(a, s) for e, a, s in engine.calls if a[1] == "genion"]
+    assert ([genion[genion.index(flag) + 1] for flag in ("-pname", "-nname", "-conc")], stdin,
+            built.n_solvent, built.n_ions_positive, built.n_ions_negative) == (
+        ["NA", "CL", "0.15"], "SOL\n", 329, 1, 1)
+
+
+def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(ws_ctx, engine,
+                                                                    build_inputs):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.structure import BuildParams
+
+    structure = ws_ctx.workspace.stage("input") / "protein.pdb"
+    structure.write_text("protein\n")
+    engine.answer("gromacs", "pdb2gmx", stdout=(GMX / "pdb2gmx_3htb.out").read_text(),
+                  stderr=(GMX / "pdb2gmx_3htb.err").read_text(),
+                  writes={"-o": GMX / "pdb2gmx_3htb.gro", "-p": GMX / "pdb2gmx_3htb.top",
+                          "-i": GMX / "pdb2gmx_3htb_posre.itp"})
+    built = build_system(ws_ctx, BuildParams(
+        structure=ws_ctx.workspace.relpath(structure), forcefield="amber99sb-ildn",
+        water="tip3p", box_type="cubic", distance_nm=1.0))
+    assert built.system_profile["termini"] == ["A:MET1: start", "A:THR21: end"]
+
+
+def test_the_ions_genion_added_are_read_from_its_output(ws_ctx, engine):
+    """The solvated acetone and its topology in the study; grompp writing genion's run input,
+    genion replacing two waters by one NA and one CL (tests/fixtures/gromacs/README.md,
+    ``build_*``)."""
+    import shutil
+
+    from myrmidon.engines.gromacs.build import GenionRequest, genion
+
+    stage = ws_ctx.workspace.stage("prep")
+    shutil.copy(GMX / "build_solvate.gro", stage / "solvated.gro")
+    shutil.copy(GMX / "build_solvate.top", stage / "topol.top")
+    engine.answer("gromacs", "grompp", writes={"-o": "genion run input\n"})
+    engine.answer("gromacs", "genion", stdout=(GMX / "build_genion.out").read_text(),
+                  stderr=(GMX / "build_genion.err").read_text(),
+                  writes={"-o": GMX / "build_genion.gro", "-p": GMX / "build_genion.top"})
+    made = genion(ws_ctx, GenionRequest(structure=ws_ctx.workspace.relpath(
+        stage / "solvated.gro"), topology=ws_ctx.workspace.relpath(stage / "topol.top")))
+    assert (made.ok, made.n_ions_positive, made.n_ions_negative) == (True, 1, 1)

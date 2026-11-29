@@ -177,3 +177,69 @@ def test_a_selection_that_leaves_the_spin_open_waits_on_the_researcher(
     assert (written.status, [(f.details["section"], f.details["file"]) for f in written.findings
                              if f.id == "READER_DATA_UNREAD"]) == (
         status, [(section, side) for section in unread])
+
+
+# (the researcher's lock over a selection whose chemistry record leaves the charge open, the
+# mandate's status): a lock on the spin settles no charge; one on the charge does
+CHARGE_LOCKED = [({"run.qm_region.multiplicity": 1}, "needs_input"),
+                 ({"run.qm_region.charge": 0}, "ready")]
+
+
+@pytest.mark.parametrize("locks,status", CHARGE_LOCKED)
+def test_a_lock_on_the_spin_does_not_settle_an_open_charge(ws_ctx, locks, status):
+    import json
+
+    from tests.conftest import REGION, _select_on, _study_before_selecting
+
+    call, _ = _study_before_selecting(ws_ctx, [{
+        "name": "run", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+        "steps": 5, "qm_region": {**REGION, "multiplicity": 1}}])
+    selected = _select_on(ws_ctx, "01_input/acetone_equilibrated.gro")
+    held = ws_ctx.workspace.resolve(next(a.path for a in selected.artifacts
+                                         if a.role == "provenance"))
+    held.write_text(json.dumps({**json.loads(held.read_text()), "charge": None}))
+    assert write_study_protocol(ws_ctx, ProtocolStatement.model_validate({
+        k: call[k] for k in ("system_files", "selections", "hamiltonian", "stages")})).ok
+    written = write_mandate(ws_ctx, MandateStatement.model_validate({
+        "question": "q", "ceiling_core_h": 5000.0, "locks": [{"said": "x", "locks": locks}]}))
+    assert written.status == status
+
+
+#: a coupled stage over the complex's ligand
+COUPLED = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
+                           "coupling": {"scheme": "mimic"}},
+           "stages": [{"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm",
+                       "ensemble": "NVT", "temperature_k": 300, "steps": 100,
+                       "qm_region": {"components": ["ligand"], "charge": 0,
+                                     "padding_nm": 0.4}}]}
+
+# (what the protocol states over the complex's stages, a lock, what is kept of it): a lock
+# that binds no compiled key is dropped, its words kept and said: on a field of the mandate
+# outside the stages, on one nothing compiled reads, on a mapping's item
+DROPPED = [
+    ({}, {"ceiling_core_h": 500}, {}),
+    ({}, {"em.kind": "energy_minimization"}, {}),
+    (COUPLED, {"hot.qm_region.padding_nm": 0.4}, {}),
+    (COUPLED, {"*.qm_region": {"components": ["ligand"], "charge": 0}},
+     {"*.qm_region": {"charge": 0}}),
+]
+
+
+@pytest.mark.parametrize("over,locks,kept", DROPPED)
+def test_a_lock_that_binds_nothing_compiled_is_dropped_and_said(ws_ctx, engine, over, locks,
+                                                                kept):
+    from dataclasses import replace
+
+    from tests.conftest import planted_complex
+
+    ctx = replace(ws_ctx, process=engine)
+    system = planted_complex(ctx)
+    assert write_study_protocol(ctx, ProtocolStatement.model_validate({
+        "system_files": [{"path": system["structure"], "kind": "structure"},
+                         {"path": system["topology"], "kind": "topology"}],
+        "stages": STAGES, **over})).ok
+    written = write_mandate(ctx, MandateStatement.model_validate({
+        "question": "q", "ceiling_core_h": 500.0,
+        "locks": [{"said": "as stated", "locks": locks}]}))
+    assert (mandates.read_mandate(ctx.workspace).locks[0].locks,
+            "MANDATE_NOTE" in [f.id for f in written.findings]) == (kept, True)

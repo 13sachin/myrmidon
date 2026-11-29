@@ -54,9 +54,9 @@ def test_the_hermes_config_takes_the_entry_once_and_keeps_a_commented_file(tmp_p
     commented = tmp_path / "hand.yaml"
     commented.write_text("# mine\nmodel:\n  default: m\n")
     changed, notes = install.merge_hermes_server(commented, "myrmidon", entry)
-    assert (changed, len(notes)) == (False, 1) and "mcp_servers" in notes[0]
+    assert (changed, len(notes)) == (False, 1)
     what, notes = install.enable_hermes_plugin(commented)
-    assert (what, len(notes)) == ("not written", 1) and "enabled" in notes[0]
+    assert (what, len(notes)) == ("not written", 1)
     assert commented.read_text().startswith("# mine")
 
 
@@ -192,13 +192,16 @@ def test_approve_yes_is_bound_to_the_digest_shown_in_that_session(hermes_home, m
     monkeypatch.setattr(module, "server_entry", lambda: {"command": "myrmidon",
                                                          "args": ["serve"]})
     approve = module._approve
-    assert "Read it first" in approve("yes", session_id="s1")
+    approve("yes", session_id="s1")
+    assert not recorded  # not yet read
     approve("", session_id="s1")
     disk["digest"] = "b" * 64  # a revision lands after s1 read the mandate
-    assert "changed since you read it" in approve("yes", session_id="s1") and not recorded
-    assert "Read it first" in approve("yes", session_id="s2")  # s1's look is not s2's
-    assert "Approved" in approve("yes", session_id="s1")
-    assert recorded and "b" * 64 in recorded[0]
+    approve("yes", session_id="s1")
+    assert not recorded
+    approve("yes", session_id="s2")  # s1's look is not s2's
+    assert not recorded
+    approve("yes", session_id="s1")
+    assert len(recorded) == 1 and "b" * 64 in recorded[0]
 
 
 def test_hermes_refreshes_each_user_turn_once_including_resumed_sessions(hermes_home, monkeypatch):

@@ -51,6 +51,27 @@ def test_a_run_holds_each_segment_in_the_order_submitted(ws_ctx, count):
     assert [s.submission for s in run.segments] == submitted
 
 
+# (whether each segment's collection succeeded, the segments the stage's run is): a segment
+# that failed after the last that succeeded is no part of it, and a run none of whose
+# segments succeeded has none
+@pytest.mark.parametrize("ended,held", [([True, True], [0, 1]), ([True, False], [0]),
+                                        ([False], [])])
+def test_a_stages_segments_end_at_the_latest_that_succeeded(ws_ctx, ended, held):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.lineage import stage_segments
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    submitted = planted_segments(ws_ctx, "md", [_segment(n) for n in range(len(ended))])
+    for n, (sub, ok) in enumerate(zip(submitted, ended, strict=True)):
+        if not ok:  # its latest collection says it failed, by the log it left
+            ws.ledger.append(ProvenanceEvent(tool="job_status", ok=False, knowledge_refs=[
+                f"collects:{sub}"], outputs=[ArtifactRef.from_path(
+                    ws.root / f"md/{n}/md.log", "log", root=ws.root)]))
+    assert [sub.event_id for sub, *_ in stage_segments(ws, "md")] == [
+        submitted[n] for n in held]
+
+
 def test_a_runs_file_of_a_role_is_its_last_segments(ws_ctx):
     planted_segments(ws_ctx, "md", [_segment(n) for n in range(3)])
     assert StageRun.of(ws_ctx.workspace, "md").artifact("trajectory").path == "md/2/md.xtc"

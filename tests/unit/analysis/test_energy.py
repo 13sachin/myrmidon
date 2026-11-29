@@ -33,3 +33,16 @@ def test_a_term_the_energy_file_does_not_hold_is_said(spaced):
 
 def test_the_labels_the_energy_file_offers_come_back(spaced):
     assert {"Total-Energy", "Kinetic-En.", "Potential"} <= set(spaced.available_terms)
+
+
+def test_a_quantitys_own_term_is_what_gmx_energy_is_given(ws_ctx, engine, call):
+    """A potential energy measured from a run's energy file asks gmx energy for its
+    Potential (energy_potential.xvg is what it wrote)."""
+    from dataclasses import replace
+
+    from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
+
+    engine.answer("gromacs", "energy", writes={"-o": GMX / "energy_potential.xvg"})
+    execute_measurement(replace(ws_ctx, process=engine), MeasurementSpec(
+        property="potential_energy", energy_file=call.energy_file))
+    assert [stdin for _, a, stdin in engine.calls if a[1] == "energy"] == ["Potential\n\n"]

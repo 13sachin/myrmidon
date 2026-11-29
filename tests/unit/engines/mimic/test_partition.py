@@ -234,3 +234,31 @@ def test_the_charge_prepqm_rounded_is_said_with_the_atoms_sum(ws_ctx, engine, ca
     assert (obs.ok, obs.declared_charge, obs.rounded_from,
             "QM_CHARGE_ROUNDED" in {f.id for f in obs.findings}) == (
         True, charge, rounded_from, rounded_from is not None)
+
+
+def test_the_regions_sidecar_holds_its_chemistry(ws_ctx, engine):
+    """The acetone molecule selected: the file later steps read the region from holds the
+    charge, multiplicity and electrons its selection leaves and the elements prepqm guessed."""
+    import json
+    from dataclasses import replace
+    from pathlib import Path
+
+    from tests.conftest import prepqm_answers
+
+    from myrmidon.engines.mimic.partition import partition_qm
+    from myrmidon.engines.qm import PartitionRequest
+
+    acetone = Path(__file__).parents[3] / "fixtures" / "acetone"
+    root = ws_ctx.workspace.root
+    (root / "topol.top").write_text((acetone / "acetone_stageA_entry.top").read_text())
+    (root / "acetone.itp").write_text((acetone / "acetone.itp").read_text())
+    (root / "conf.gro").write_text((acetone / "acetone_stageA_entry.gro").read_text())
+    prepqm_answers(engine, "act")
+    obs = partition_qm(replace(ws_ctx, process=engine), PartitionRequest(
+        topology="topol.top", coords="conf.gro", padding_nm=0.4,
+        selections=["add resname is ACT"]))
+    sidecar = next(a.path for a in obs.artifacts if a.role == "provenance")
+    written = json.loads((root / sidecar).read_text())
+    assert (written["charge"], written["multiplicity"], written["electrons"],
+            written["guessed_elements"], bool(obs.guessed_elements)) == (
+        0, 1, 24, obs.guessed_elements, True)

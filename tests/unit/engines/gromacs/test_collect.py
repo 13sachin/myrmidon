@@ -8,8 +8,9 @@ GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
 
 
 def test_an_mdrun_log_that_stopped_short_is_diagnosed_as_not_finished():
-    assert diagnose_log(None, GMX / "mdrun_settle_crash.log").error.code == (
-        "GMX_MDRUN_NOT_FINISHED")
+    obs = diagnose_log(None, GMX / "mdrun_settle_crash.log")
+    assert (obs.error.code, "step 0: One or more water molecules can not be settled."
+            in obs.log_tail) == ("GMX_MDRUN_NOT_FINISHED", True)
 
 
 def test_the_lincs_warnings_are_read_from_the_stderr_beside_the_log(tmp_path):

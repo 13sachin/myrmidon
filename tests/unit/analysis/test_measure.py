@@ -212,3 +212,30 @@ def test_a_classical_stage_is_measured_with_its_run_input_as_before(ws_ctx):
     params, obs = _pair_measured(ws_ctx, "md")
     assert (obs.ok, params.structure, "ANALYSIS_TOPOLOGY_CLASSICAL" in {
         f.id for f in obs.findings}) == (True, "11_production/production.tpr", False)
+
+
+def _no_protocol(ctx, files):
+    return {"topology": files["topology"]}
+
+
+def _a_protocol_naming_another_target(ctx, files):
+    from tests.conftest import COMPLEX_STAGES, approved_study
+
+    approved_study(ctx, files["structure"], files["topology"], COMPLEX_STAGES[-1:],
+                   deliverables=[{"name": "fold", "property": "rmsd", "target": "protein",
+                                  "over": "production"}])
+    return {}
+
+
+# a call's own target is read in the manifest the system files it names publish where no
+# protocol stands, and in the protocol's manifest where the protocol pins no atoms for it
+@pytest.mark.parametrize("planted", [_no_protocol, _a_protocol_naming_another_target])
+def test_an_ad_hoc_target_is_read_in_the_manifest_of_the_system_measured(ws_ctx, planted):
+    from tests.conftest import GROMACS_FIXTURES, compiles, planted_complex
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    params = resolve_measurement(ws_ctx, MeasurementSpec(
+        property="rmsd", target="ligand", structure=files["structure"],
+        trajectory=files["structure"], **planted(ws_ctx, files)))
+    assert params.selection == "index 2:3 and not name H*"

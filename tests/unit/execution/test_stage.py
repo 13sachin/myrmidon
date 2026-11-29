@@ -1,7 +1,16 @@
 import shutil
 
 import pytest
-from tests.conftest import FIXTURES, NVT_100PS, QMMM, RENDERS, _approved, _qmmm_stage
+from tests.conftest import (
+    FIXTURES,
+    NVT_100PS,
+    QMMM,
+    REGION,
+    RENDERS,
+    RESTRAINED,
+    _approved,
+    _qmmm_stage,
+)
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
@@ -885,3 +894,221 @@ def test_a_stage_an_engine_says_cannot_render_is_not_prepared(ws_ctx, decisions,
     prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="run"),
                              rules=researcher_locks(ws_ctx.workspace))
     assert (prepared.error.code if prepared.error else None) == code
+
+
+# --- a stage prepared on the study's ledger ----------------------------------------------
+
+def _prepare(ctx, stage, **call):
+    """The stage prepared as its call states it, held to the researcher's locks."""
+    from myrmidon.core.mandate import researcher_locks
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    return prepare_stage(ctx, StagePrepareRequest(stage=stage, **call),
+                         rules=researcher_locks(ctx.workspace))
+
+
+def test_a_stages_compile_is_recorded_as_that_stages(ws_ctx, complex_system):
+    _approved(ws_ctx, complex_system)
+    _stage_prepared(ws_ctx, complex_system, "none", stage="production")
+    event = [e for e in ws_ctx.workspace.ledger.events() if e.tool == "inputset_apply"][-1]
+    assert "stage:production" in event.knowledge_refs
+
+
+@pytest.mark.parametrize("restraints,switches,define,held,generated", RESTRAINED)
+def test_a_stage_holds_exactly_the_atoms_its_restraints_ask(ws_ctx, complex_system, restraints,
+                                                            switches, define, held, generated):
+    """tests/conftest.py RESTRAINED: what the stage's run input restrains, as its record says,
+    and the topology derived beside the stage where no switch holds the atoms asked."""
+    import json
+
+    from tests.conftest import COMPLEX_STAGES
+
+    _approved(ws_ctx, complex_system,
+              stages=[COMPLEX_STAGES[0], {**COMPLEX_STAGES[1], "restraints": restraints}],
+              locks=[{"said": "held as asked", "locks": {"nvt.restraints": [
+                  r if isinstance(r, str) else r["target"] for r in restraints]}}])
+    prepared = _stage_prepared(ws_ctx, complex_system, switches, stage="nvt")
+    record = json.loads(ws_ctx.workspace.resolve(prepared.files["tpr"] + ".myrmidon.json")
+                        .read_text())
+    assert (prepared.values["mdp"]["define"], record["layout"], record["restraints"],
+            record["restrained_atoms"], {"topology", "itp"} <= {
+                a.role for a in prepared.artifacts}) == (
+        define, "verified", "exact", held, generated)
+
+
+#: a coupled study's stages: a minimisation, a check, a heating ramp and production
+COUPLED = [
+    {"name": "anneal", "kind": "energy_minimization", "regime": "qmmm", "steps": 300,
+     "temperature_k": 300, "qm_region": REGION},
+    {"name": "nve_check", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+     "steps": 1000, "starts_from": "anneal", "qm_region": REGION},
+    {"name": "heat", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
+     "steps": 1500,
+     "starts_from": "anneal", "temperature_k": {"to_k": 300, "start_k": 3.4},
+     "qm_region": REGION},
+    {"name": "production", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
+     "steps": 5000, "temperature_k": 300, "qm_region": REGION}]
+
+
+@pytest.mark.parametrize("stage", [s["name"] for s in COUPLED])
+def test_a_coupled_stage_is_prepared_in_one_call_from_the_mandate_alone(ws_ctx, stage):
+    """A complete run input and its compiled MM half; the charge and spin are the stage's."""
+    import json
+
+    from tests.conftest import coupled_study
+
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+
+    coupled_study(ws_ctx, COUPLED)
+    obs = _prepare(ws_ctx, stage)
+    ws = ws_ctx.workspace
+    sections = parse_cpmd(ws.resolve(obs.files["cpmd_input"]).read_text())
+    sidecar = json.loads(ws.resolve(obs.files["cpmd_input"] + ".myrmidon.json").read_text())
+    assert ({"cpmd_input", "mdp", "tpr"} <= set(obs.files),
+            any(line.startswith("*C_MT") for line in sections["ATOMS"]),
+            keyword_value(sections, "&MIMIC/BOX") is not None,
+            keyword_value(sections, "&SYSTEM/CHARGE"),
+            (sidecar["charge"], sidecar["multiplicity"], sidecar["stage"])) == (
+        True, True, True, "0", (0, 1, stage))
+
+
+def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
+    """A coupled run input is compiled from its stage's template onto what the QM selection
+    wrote: the decision for that stage reads it, and no other stage's."""
+    from tests.conftest import coupled_study
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.lineage import lineage
+
+    coupled_study(ws_ctx, [{"name": "reference", "kind": "single_point_calculation",
+                            "regime": "qmmm", "qm_region": REGION}])
+    prepared = _prepare(ws_ctx, "reference")
+    assert prepared.ok, prepared.summary
+    ws = ws_ctx.workspace
+    run_input = ArtifactRef.from_path(ws.resolve(prepared.files["cpmd_input"]), "cpmd_input",
+                                      root=ws.root)
+    assert lineage(ws).rendered_from(run_input.path, run_input.sha256).startswith(
+        "cpmd.single_point_calculation@v")
+
+
+def test_a_region_no_selection_made_is_partitioned_once_at_its_first_preparation(ws_ctx):
+    """No selection before the mandate: preparing the first coupled stage partitions the
+    region from its components, as a qm_region call of its own whose method table the
+    preparation holds; the next stage reads that partition."""
+    from tests.conftest import _qmmm, _study_before_selecting, prepqm_answers, write_study
+
+    call, mandates = _study_before_selecting(ws_ctx, [
+        _qmmm("first", qm_region={"components": ["solute"]}),
+        _qmmm("second", qm_region={"components": ["ligand"]})])  # the manifest's group
+    assert write_study(ws_ctx, call).ok
+    ws = ws_ctx.workspace
+    mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
+                             via="terminal")
+    prepqm_answers(ws_ctx.process, "ids_table")
+    first, second = _prepare(ws_ctx, "first"), _prepare(ws_ctx, "second")
+    partitions = [e for e in ws.ledger.events() if e.tool == "qm_region"]
+    table = next(i for i in partitions[0].inputs if i.path.endswith("pp_info.dat"))
+    assert (first.ok, second.ok, first.partition["qm_atoms"],
+            first.partition["declared_charge"],
+            [ws.resolve(next(a.path for a in p.outputs if a.role == "qm_selection"))
+             .read_text().splitlines() for p in partitions],
+            table.sha256 in {a.sha256 for a in ws.ledger.get(first.provenance_id).outputs}) == (
+        True, True, 10, 0, [["add id >= 1 and id <= 10"]], True)
+
+
+def test_preparation_records_the_derived_index_and_both_source_hashes(ws_ctx):
+    from tests.conftest import _select_on, coupled_study
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import latest_outputs
+    from myrmidon.core.simulation import SystemFile, read_protocol, write_protocol
+    from myrmidon.engines.mimic.partition_prepare import region_settings
+
+    coupled_study(ws_ctx, [{"name": "production", "kind": "molecular_dynamics",
+                            "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+                            "qm_region": REGION}])
+    ws = ws_ctx.workspace
+    spec = read_protocol(ws)
+    table = ws.root / "current_pp_info.dat"
+    table.write_text(region_settings(ws_ctx, spec, spec.stages[0]).pp_table)
+    _select_on(ws_ctx, "01_input/acetone_equilibrated.gro", pp_info=ws.relpath(table))
+    own = ws.stage("input") / "own.ndx"
+    own.write_text("[ Custom ]\n1 2\n")
+    region = ws.resolve(latest_outputs(ws, "qm_region")["index"])
+    spec = read_protocol(ws)
+    spec.system.files = [f for f in spec.system.files if f.kind != "index"]
+    spec.system.files.append(SystemFile(path=ws.relpath(own), kind="index"))
+    write_protocol(ws, spec)
+    prepared = _prepare(ws_ctx, "production")
+    assert prepared.ok, prepared.summary
+    event = ws.ledger.get(prepared.provenance_id)
+    made = next(a for a in event.outputs if a.role == "index")
+    assert (made.sha256, {(a.path, a.sha256) for a in event.inputs if a.role == "index"}) == (
+        sha256_file(ws.resolve(made.path)),
+        {(ws.relpath(p), sha256_file(p)) for p in (own, region)})
+
+
+#: a classical stage of the coupled study
+MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+      "steps": 100}
+
+
+def test_a_classical_stage_after_a_coupled_one_compiles_on_what_that_left(ws_ctx):
+    from tests.conftest import _qmmm, coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.core.lineage import stage_run
+
+    coupled_study(ws_ctx, [_qmmm("hot"), MD])
+    _, hot = prepare_and_run(ws_ctx, "hot")
+    assert wait_for(ws_ctx, hot.job_id).ok
+    prepared = _prepare(ws_ctx, "md")
+    left = next(a.path for a in stage_run(ws_ctx.workspace, "hot")[0] if a.role == "structure")
+    assert left in {i.path for i in ws_ctx.workspace.ledger.get(prepared.provenance_id).inputs}
+
+
+def test_a_coupled_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
+    """A coupled stage continues a run's restart, unless the run it starts from left none:
+    before that run, which it cannot know, its input restarts."""
+    from tests.conftest import coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.core.lineage import stage_run
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.qm import PartitionRequest
+    from myrmidon.execution.qm_region import partition_region
+
+    coupled_study(ws_ctx, [
+        {"name": "em", "kind": "energy_minimization", "steps": 100},
+        {"name": "first", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+         "steps": 10, "qm_region": REGION}])
+    ws = ws_ctx.workspace
+    restart = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
+
+    def restarts():
+        prepared = _prepare(ws_ctx, "first")
+        assert prepared.ok, prepared.summary
+        sections = parse_cpmd(ws.resolve(prepared.files["cpmd_input"]).read_text())
+        return keyword_value(sections, restart)
+
+    before = restarts()
+    _, em = prepare_and_run(ws_ctx, "em", walltime_min=5)
+    assert wait_for(ws_ctx, em.job_id).ok
+    left = next(a.path for a in stage_run(ws, "em")[0] if a.role == "structure")
+    assert partition_region(ws_ctx, PartitionRequest(
+        topology="01_input/acetone_equilibrated.top", coords=left,
+        selections=["add resname is ACT"], padding_nm=0.4)).ok
+    assert (before, restarts()) == ("True", None)
+
+
+def test_an_input_set_that_renders_no_file_is_resolved_with_each_values_origin(ws_ctx):
+    """A value an input set states for a tool's argument (a QM region's padding) is read as
+    any rendered value is: with its origin, nothing written, the call on the ledger."""
+    from myrmidon.execution.prepare import InputSetRequest, apply_inputset
+
+    resolved = apply_inputset(ws_ctx, InputSetRequest(inputset="mimic_qm_region", overrides={
+        "selections": ["add resname is LIG"], "padding_nm": 0.4}))
+    event = ws_ctx.workspace.ledger.get(resolved.provenance_id)
+    assert (resolved.ok, resolved.values["padding_nm"], resolved.origin["selections"],
+            resolved.origin["padding_nm"], event.tool, event.outputs) == (
+        True, 0.4, "user", "user", "inputset_apply", [])

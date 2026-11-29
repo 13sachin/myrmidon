@@ -1,3 +1,4 @@
+import pytest
 
 from myrmidon.analysis.observables import (
     OBSERVABLES,
@@ -42,3 +43,23 @@ def test_a_statistic_the_series_cannot_give_is_said_not_estimated():
     (quantity,), notes = build_quantities(OBSERVABLES["rmsd"], None, found, ["mean", "sd"])
     assert (quantity.statistics, [n.id for n in notes]) == (
         {"mean": 1.0}, ["STATISTIC_NOT_ESTIMATED"])
+
+
+# (property, the engine that states it, statistics and the unit each is stated in): a
+# drift per its reader's time unit, a count of samples in none, a profile in each value's
+# own unit, a scalar in the property's
+STATED_UNITS = [
+    ("potential_energy", "cpmd", {"mean": "Ha", "drift": "Ha/ps", "effective_samples": ""}),
+    ("temperature", "gromacs", {"final": "K", "drift": "K/ns", "effective_samples": ""}),
+    ("rdf", "any engine", {"peak_position_a": "Å", "peak_height": ""}),
+    ("contacts", "any engine", {"value": ""}),
+]
+
+
+@pytest.mark.parametrize("name,engine,units", STATED_UNITS)
+def test_each_statistic_a_property_offers_is_stated_in_its_own_unit(name, engine, units):
+    from myrmidon.analysis.observables import observable_contracts
+
+    (contract,) = observable_contracts([name])
+    (stated,) = [s for s in contract["stated_by"] if s["engine"] == engine]
+    assert {k: stated["statistics"][k] for k in units} == units

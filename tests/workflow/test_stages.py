@@ -1,108 +1,14 @@
-"""The mandate's stages in physical terms: compiled into what each engine reads, held at
-submission to what the researcher locked, and measured over the stage a deliverable names."""
+"""A study's stages through the tools, classical, coupled and supplied as a compiled seed:
+prepared, run and collected, each run found again as its stage's, continued from its own
+line, and measured over the stage a deliverable names."""
 
-import json
+from pathlib import Path
 
 import pytest
-from tests.conftest import (
-    COMPLEX_LOCKS,
-    COMPLEX_STAGES,
-    GROMACS_FIXTURES,
-    REGION,
-    approved_study,
-    compiles,
-    coupled_study,
-    planted_complex,
-)
+from tests.conftest import NVT_STAGE, REGION, coupled_study, prepare_and_run, wait_for
 
-from myrmidon.core.mandate import read_mandate
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY
-
-
-@pytest.fixture
-def complex_system(ws_ctx):
-    """The protein and ligand in the study; grompp answering each compile with the -pp it
-    wrote for a stage that turns no restraint on."""
-    system = planted_complex(ws_ctx)
-    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
-    return system
-
-
-def _approved(ws_ctx, system, **extra):
-    return approved_study(ws_ctx, system["structure"], system["topology"], COMPLEX_STAGES,
-                          decisions_yours=COMPLEX_LOCKS, **extra)
-
-
-def _prepared(ws_ctx, stage, system):
-    """The stage prepared on the system as planted, whatever stage it starts from."""
-    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, **system})
-    assert prepared.ok, prepared.summary
-    return prepared
-
-
-DELIVERABLES = [
-    {"name": "ligand pocket RMSD", "property": "rmsd", "target": "ligand", "atoms": "heavy",
-     "align_to": {"subsystem": "protein", "atoms": "backbone"}, "over": "production",
-     "statistics": ["mean", "max"]},
-    {"name": "protein-ligand minimum distance", "property": "min_distance",
-     "target": "ligand", "reference": "protein", "over": "production",
-     "statistics": ["mean", "min"]},
-]
-
-
-def test_a_deliverable_is_measured_as_approved_over_its_stages_run(ws_ctx, complex_system):
-    """Named, a deliverable takes the mandate's selections and the trajectory its stage's
-    collected run wrote, found in the ledger; the call reports the statistics asked for, and
-    the report states them from that event."""
-    ws = ws_ctx.workspace
-    _approved(ws_ctx, complex_system, deliverables=DELIVERABLES[1:])
-    before = REGISTRY.call("observable_measure", ws_ctx, {
-        "deliverable": DELIVERABLES[1]["name"], "structure": complex_system["structure"]})
-    assert not before.ok  # no run of its stage is collected yet
-
-    _prepared(ws_ctx, "production", complex_system)
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "production"})
-    assert job.ok, job.summary
-    done = REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
-    xtc = next(a.path for a in done.artifacts if a.path.endswith(".xtc"))
-
-    obs = REGISTRY.call("observable_measure", ws_ctx, {
-        "deliverable": DELIVERABLES[1]["name"], "structure": complex_system["structure"],
-        "selection": "all"})
-    assert obs.ok, obs.summary
-    # the mandate's selection, not the call's
-    assert obs.result.data["selection"] == "index 2:3 and not name H*"
-    assert "DELIVERABLE_MEASURED_AS_APPROVED" in {f.id for f in obs.findings}
-    event = ws.ledger.get(obs.provenance_id)
-    [quantity] = event.measured["quantities"]  # the ledger keeps what was read
-    assert set(quantity["statistics"]) == {"mean", "min"}
-    assert event.mandate == read_mandate(ws).digest
-    assert any(i.path == xtc for i in event.inputs)
-    # the ledger records what was measured, not what the call left unset
-    assert event.params["selection"] == "index 2:3 and not name H*"
-    assert event.params["trajectory"] == xtc
-    # each side by the atoms the protocol pinned for it, in the manifest it pins
-    held = read_protocol(ws).system
-    assert event.measured["selections"]["ligand"] == {
-        "sha256": held.resolved["ligand"].sha256, "manifest": held.manifest.digest}
-
-    # bytes changed since the run wrote them are not that run's
-    written = (ws.root / xtc).read_bytes()
-    (ws.root / xtc).write_bytes(written + b"\0")
-    stale = REGISTRY.call("observable_measure", ws_ctx, {
-        "deliverable": DELIVERABLES[1]["name"], "structure": complex_system["structure"]})
-    assert not stale.ok
-    (ws.root / xtc).write_bytes(written)
-    report = REGISTRY.call("study_report", ws_ctx, {})
-    measured = {v.label: v for v in report.values
-                if v.step == f"deliverable:{DELIVERABLES[1]['name']}"}
-    assert set(measured) == {"mean", "min"}
-    assert measured["min"].event == obs.provenance_id
-    stated = json.loads((ws.root / "report.json").read_text())["deliverables"][
-        DELIVERABLES[1]["name"]]
-    assert (stated["of"]["protein"], stated["manifest"]) == (
-        held.resolved["protein"].sha256, held.manifest.digest)
 
 
 def _run_stage(ws_ctx, name, **call):
@@ -115,8 +21,8 @@ def _run_stage(ws_ctx, name, **call):
 
 @pytest.fixture
 def shapes(ws_ctx):
-    """A study approved for every shape of stage: a classical run, a coupled minimisation and
-    run, a rerun over frames, and a batch minimising frames."""
+    """A study approved for a classical run, a coupled minimisation and run, and a batch
+    minimising the classical run's frames."""
     return coupled_study(ws_ctx, [
         {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
@@ -126,7 +32,6 @@ def shapes(ws_ctx):
         {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
          "steps": 10,
          "qm_region": REGION},
-        {"name": "again", "kind": "single_point_calculation", "starts_from": "md"},
         {"name": "frames", "kind": "energy_minimization", "starts_from": "md", "steps": 10,
          "scan": {"parameter": "frames", "values": [0]}}])
 
@@ -144,34 +49,48 @@ def _system(ws_ctx) -> dict:
                               if f.kind == "structure")}
 
 
-def test_a_stage_not_prepared_is_refused_by_its_code(ws_ctx, shapes):
-    unprepared = REGISTRY.call("stage_run", ws_ctx, {"stage": "md"})
-    assert unprepared.error.code == "STAGE_NOT_PREPARED"
-
-
-def test_a_stage_the_mandate_does_not_hold_is_refused(ws_ctx, shapes):
-    refused = REGISTRY.call("stage_run", ws_ctx, {"stage": "nothing"})
-    assert refused.error.code == "MANDATE_STAGE_UNKNOWN", refused.summary
-
-
 def test_a_classical_run_is_found_again_as_its_stages_one_run(ws_ctx, shapes):
     from myrmidon.core.lineage import stage_run as collected_run
 
     _md(ws_ctx)
     assert collected_run(ws_ctx.workspace, "md")[2] == 1
-
-
-def test_a_classical_submission_records_its_run_inputs(ws_ctx, shapes):
-    _md(ws_ctx)
     event = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "stage_run" and e.ok)
     assert {i.role for i in event.inputs} >= {"inputs.tpr", "inputs.mdp"}
+    # a scan over its frames reads the trajectory that run wrote, all in one batch
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "frames"}).ok
+    frames, done = _run_stage(ws_ctx, "frames")
+    assert frames.command[1:3] == ["-m", "myrmidon.engines.gromacs.batch"]
+    assert done.ok, done.summary
 
 
-def test_a_classical_submission_records_the_layout_it_chose_and_why(ws_ctx, shapes):
-    _md(ws_ctx)
-    event = next(e for e in ws_ctx.workspace.ledger.events() if e.tool == "stage_run" and e.ok)
-    layout = event.params["layout"]
-    assert layout["ntasks"] >= 1 and layout["why"], layout
+def _steps_of(ws_ctx, submitted) -> int:
+    """The steps the run input a submission runs states, as its compile or extension wrote."""
+    from myrmidon.engines.gromacs.run import run_input_held
+
+    tpr = ws_ctx.workspace.resolve(submitted.command[submitted.command.index("-s") + 1])
+    return int(run_input_held(Path(tpr)).value["nsteps"])
+
+
+def _extended(ws_ctx, n: int) -> int:
+    """The steps the stage's ``n``-th extension reaches; convert-tpr writing it."""
+    ws_ctx.process.answer("gromacs", "convert-tpr", writes={"-o": f"extended {n}\n"})
+    extended = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True,
+                                                   "extend_ps": 1.0})
+    assert extended.ok, extended.summary
+    assert wait_for(ws_ctx, extended.job_id).ok
+    return _steps_of(ws_ctx, extended)
+
+
+def test_a_classical_stage_extends_its_own_line_until_it_is_prepared_afresh(ws_ctx,
+                                                                           nvt_ran_once):
+    """Each extension goes further than the last; a stage prepared and run afresh continues
+    its new line, not an older extension."""
+    first, second = _extended(ws_ctx, 1), _extended(ws_ctx, 2)
+    assert second > first > NVT_STAGE["steps"]
+    _, again = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_ran_once["structure"]})
+    assert wait_for(ws_ctx, again.job_id).ok
+    goes_on = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True})
+    assert _steps_of(ws_ctx, goes_on) == NVT_STAGE["steps"]
 
 
 def test_a_coupled_run_takes_the_restart_of_the_stage_it_starts_from(ws_ctx, shapes):
@@ -187,32 +106,6 @@ def test_a_coupled_run_takes_the_restart_of_the_stage_it_starts_from(ws_ctx, sha
     held = next(e for e in reversed(list(ws_ctx.workspace.ledger.events()))
                 if e.tool == "stage_run" and e.ok)
     assert "inputs.restart" in {i.role for i in held.inputs}
-
-
-def test_a_single_point_over_existing_frames_runs_as_a_rerun(ws_ctx, shapes):
-    import MDAnalysis as mda
-
-    from myrmidon.core.lineage import stage_run as collected_run
-
-    ws = ws_ctx.workspace
-    _md(ws_ctx)
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "again"}).ok
-    left = next(a.path for a in collected_run(ws, "md")[0] if a.role == "structure")
-    system = mda.Universe(str(ws.resolve(left)))
-    frames_file = ws.stage("frames_in") / "frames.trr"
-    with mda.Writer(str(frames_file), n_atoms=system.atoms.n_atoms) as writer:
-        writer.write(system.atoms)
-    again, done = _run_stage(ws_ctx, "again", inputs={"trajectory": ws.relpath(frames_file)})
-    assert "-rerun" in again.command
-    assert collected_run(ws, "again") is not None, (done.summary, done.log_tail)
-
-
-def test_a_scan_minimising_frames_runs_as_one_batch(ws_ctx, shapes):
-    _md(ws_ctx)
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "frames"}).ok
-    frames = REGISTRY.call("stage_run", ws_ctx, {"stage": "frames"})
-    assert frames.ok, frames.summary
-    assert frames.command[1:3] == ["-m", "myrmidon.engines.gromacs.batch"]
 
 
 def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx):
@@ -265,24 +158,9 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
     assert diagnosed["hot"].finished_normally is True, diagnosed["hot"].summary
 
 
-
-
-def test_collected_classical_coordinates_recover_the_prepared_topology(ws_ctx, complex_system):
-    from myrmidon.core.stage_run import StageRun
-
-    ws = ws_ctx.workspace
-    _approved(ws_ctx, complex_system)
-    _prepared(ws_ctx, "production", complex_system)
-    job = REGISTRY.call("stage_run", ws_ctx, {"stage": "production"})
-    assert job.ok, job.summary
-    REGISTRY.call("job_status", ws_ctx, {"job_id": job.job_id, "wait_seconds": 30})
-    coordinates = StageRun.of(ws, "production").artifact("structure")
-    assert StageRun.input_for(ws, ws.resolve(coordinates.path), "topology").path == (
-        complex_system["topology"])
-
-
 def test_a_compiled_seed_workflow(supplied_study):
     """Supplied approval → preparation → booking → collected evidence, without grompp."""
+    from myrmidon.core.mandate import read_mandate
     from myrmidon.execution.jobs import existing_jobstore
 
     ctx, ws = supplied_study, supplied_study.workspace

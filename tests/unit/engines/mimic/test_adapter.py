@@ -233,3 +233,10 @@ def test_a_seeds_own_species_replaced_by_the_partitions_are_said(tmp_path, atoms
         "components": ["solute"], "charge": 0, "multiplicity": 1}, seed={"files": [
             {"source": "optimise.inp", "destination": "optimise.inp", "role": "cpmd_input"}]})
     assert [f.id for f in _seed_species(stage, deck)] == said
+
+
+def test_a_coupled_logs_series_are_the_quantities_its_run_wrote(coupled_log):
+    """The series an inspection offers of a coupled log: its step table's, its subsystem
+    temperatures', and the dipole of the DIPOLE file beside it."""
+    ctx, log = coupled_log
+    assert set(ADAPTER.log_series(ctx.workspace.resolve(log))) == set(OBSERVED)

@@ -190,6 +190,40 @@ def test_a_continuation_runs_only_the_steps_its_last_run_left(ws_ctx, asked, ext
     assert [f.id for f in found if f.id == "STAGE_NOTHING_TO_CONTINUE"] == said
 
 
+# (the keys the last run's input asked, the steps a continuation runs): that run's log was
+# killed at 30 steps and 95.5 K and counts from one, so a continuation runs what that run was
+# asked less what it did, back to its last STORE; a ramp and its thermostat climb on from
+# 95.5 K to the same target, since the first values would pull the run back to where it began
+LEFT = [({"MAXSTEP": "1000"}, "970"), ({"MAXSTEP": "970"}, "940"),
+        ({"MAXSTEP": "1000", "STORE": "7"}, "972")]
+
+
+@pytest.mark.parametrize("asked,left", LEFT)
+def test_a_continuation_goes_on_from_where_its_last_run_reached(ws_ctx, asked, left):
+    from tests.conftest import planted_segments
+
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value, set_keyword
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd
+    from myrmidon.engines.mimic.pace import _continuing
+
+    heating = (FIXTURES / "mimic_stages" / "heating_run_real.inp").read_text()
+    last = parse_cpmd(heating)
+    for key, value in asked.items():
+        last = set_keyword(last, "CPMD", key, value)
+    planted_segments(ws_ctx, "hot", [{
+        "cpmd_input": ("02_hot/run.inp", render_cpmd(last)),
+        "qm_log": ("02_hot/cpmd.out", (CPMD / "mimic_heating_berendsen.out").read_text())}])
+    where = ws_ctx.workspace.stage("hot")
+    (where / "next.inp").write_text(heating)
+    run_dir = where / "continued"
+    run_dir.mkdir()
+    continued = parse_cpmd(_continuing(where / "next.inp", run_dir, ws_ctx,
+                                       SimpleNamespace(extend_ps=None),
+                                       SimpleNamespace(name="hot")).read_text())
+    assert [keyword_value(continued, f"&CPMD/{key}") for key in (
+        "MAXSTEP", "TEMPERATURE RAMP", "BERENDSEN IONS")] == [left, "95.5 340.0 20", "95.5 5000"]
+
+
 @pytest.mark.parametrize("record", ["{", "[]"])
 def test_a_scan_stops_on_a_stage_input_whose_record_cannot_be_read(ws_ctx, record):
     from myrmidon.core.tool import Refused

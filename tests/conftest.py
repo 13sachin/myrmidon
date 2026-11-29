@@ -662,7 +662,7 @@ def session(tmp_path):
     return policy, tmp_path
 
 
-# a study's stages and their runs, as the stage and stage_run tool tests build them
+# a study's stages and their runs, as the stage tests build them
 #: the complex's structure as a run leaves it: moving
 MOVING = "01_input/moving.gro"
 
@@ -731,14 +731,6 @@ RESTRAINED = [
     ([{"target": "protein", "atoms": "backbone", "k_kj_mol_nm2": 400}, "ligand"],
      "posres_lig_generated_backbone_k400", "-DPOSRES_LIG -DMYRMIDON_POSRES", 3, True),
 ]
-
-
-def _restrained(ws_ctx, nvt_system, restraints, switches):
-    targets = [r if isinstance(r, str) else r["target"] for r in restraints]
-    _approved(ws_ctx, nvt_system,
-              stages=[COMPLEX_STAGES[0], {**COMPLEX_STAGES[1], "restraints": restraints}],
-              locks=[{"said": "held as asked", "locks": {"nvt.restraints": targets}}])
-    return _prepared(ws_ctx, nvt_system, switches, stage="nvt")
 
 
 def _qmmm(name, **over):

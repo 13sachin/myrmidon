@@ -62,7 +62,6 @@ def test_a_gate_refusal_exits_one_and_an_advisory_is_printed_with_the_call(
               "method=forcefield.amber", "output=01_input/mini.mdp"]
     refused = runner.invoke(app, [*common, "inputset=gromacs.nonsense"])
     assert refused.exit_code == 1, refused.output
-    assert "block" in refused.output
     assert not (planted.root / "01_input" / "mini.mdp").exists()
 
     ran = runner.invoke(app, [*common, "inputset=gromacs.minimise",

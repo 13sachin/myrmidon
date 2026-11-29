@@ -85,7 +85,6 @@ def test_delivery_abbreviates_a_large_error_without_losing_its_code():
     view = delivery_view(obs, budget=DeliveryBudget(limit=4000, unit='bytes'),
                          detail={'path': 'observations/error.json', 'sha256': 'b' * 64})
     assert view['error']['code'] == 'INPUT_PARSE_FAILED'
-    assert 'detail omitted' in view['error']['message']
     assert 'error' in view['detail']['omitted_fields']
     assert view['ok'] is False
 

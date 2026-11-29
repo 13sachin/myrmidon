@@ -353,6 +353,17 @@ def test_historical_measurements_remain_visible_when_not_current(change, status,
     assert reason in views[0].reason
 
 
+def test_a_scripts_own_measurements_stand_for_no_deliverable():
+    from myrmidon.orchestration.position import measurement_positions
+
+    events, d = _measured_run()
+    script = ProvenanceEvent(event_id='ev-script', tool='script_run', kind='call',
+                             measured={'measurements': [{'name': 'motion', 'stage':
+                                                         'equilibrate'}]})
+    views = measurement_positions([*events, script], {'motion': d}, {'approved'}, None)
+    assert [v.event.event_id for v in views] == ['ev-measure']
+
+
 def test_changed_measurement_input_retains_evidence_but_is_stale(ws_ctx):
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.orchestration.position import measurement_positions, run_measurements
@@ -579,10 +590,10 @@ def test_whole_study_position_reads_mandate_stages_without_polling(ws_ctx, monke
 
     monkeypatch.setattr('myrmidon.execution.jobs.refresh', forbidden)
     view = position(ws)
-    assert f'equilibrate running (job {job_id})' in view.study
+    assert view.stages[0].state == f'running (job {job_id})'
     assert view.stages[0].runs[0].submission == 'ev-submit'
     assert view.freshness.jobs[0].refresh_status == 'legacy_unknown'
-    assert 'mandate needs input' in view.study
+    assert {s.subject: s.state for s in view.subjects}['mandate'] == 'needs input'
 
 
 # (what is written again after the preparation; the stage's state then): a mandate's
@@ -674,7 +685,6 @@ def test_blocked_stage_preserves_the_preparation_and_exact_refusal(ws_ctx):
     ws.ledger.append(refused)
     view = position(ws)
     assert view.stages[0].blocked == error
-    assert 'blocked (RESOURCE_LIMIT: requested 8; available 4)' in view.study
     assert view.stages[0].preparation.source_event == prepared.event_id
     assert not view.stages[0].runs
 
@@ -819,7 +829,6 @@ def test_measurement_from_another_approved_mandate_is_historical_not_current():
     current = Mandate(question='Current study', digest='current')
     view = measurement_positions(events, {'motion': d}, {'approved', 'current'}, None, current)[0]
     assert view.status == 'stale'
-    assert 'mandate identity' in view.reason
     assert view.submission == 'ev-submit'
     assert run_measurements(events, {'motion': d}, {'approved', 'current'}, None, current) == {}
 

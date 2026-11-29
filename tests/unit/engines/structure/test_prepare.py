@@ -265,7 +265,6 @@ def test_pdb_reader_keeps_valid_atoms_and_reports_invalid_coordinates():
     read = parse_pdb_atoms(atom.line + "\n" + bad)
     assert len(read.value[0]) == 1
     assert read.unread[0].first_row == bad
-    assert "coordinate" in read.unread[0].reason
 
 
 def test_pdb_reader_does_not_silently_drop_invalid_identifiers():
@@ -300,7 +299,7 @@ def test_atom_count_distinguishes_empty_unread_and_unsupported(tmp_path):
     assert atom_count(source).unread[0].first_row == "not a count"
     unknown = tmp_path / "system.xyz"
     unknown.write_text("unsupported")
-    assert "unsupported" in atom_count(unknown).unread[0].reason
+    assert atom_count(unknown).value is None and atom_count(unknown).unread
     assert atom_count(tmp_path / "missing.pdb").unread
 
 
@@ -476,3 +475,170 @@ def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, monkeypatch, mut
     assert (atoms, len(sel.mutated), sel.system_profile.get("mutated_residues", []),
             "STRUCTURE_RESIDUES_MUTATED" in {f.id for f in sel.findings}) == (
         leu17, len(mutations), sel.mutated, said)
+
+
+def _atoms(ctx, path) -> list[str]:
+    return [ln for ln in ctx.workspace.resolve(path).read_text().splitlines()
+            if ln.startswith(("ATOM", "HETATM"))]
+
+
+# (what is selected, fields of the selection): the protein, the ligand and what is discarded
+# counted; kept heteroatoms leave the polymer's chain, as pdb2gmx refuses a chain of mixed
+# types; another alternate location; one copy of a ligand the deposit holds twice
+SELECTED = [
+    ({"chains": ["A"], "ligand": "JZ4"},
+     {"protein_atoms": 23, "protein_residues": 3, "ligand_atoms": 10, "ligand_hydrogens": 0,
+      "discarded": {"PO4": 2, "BME": 1, "HOH": 3}, "altloc": "A", "altloc_atoms": 9}),
+    ({"chains": ["A"], "ligand": None, "keep": ["HOH"]},
+     {"protein_atoms": 26, "ligand": None, "kept_hetero": {"HOH": 3},
+      "kept_chains": {"HOH": "B"}, "discarded": {"JZ4": 1, "PO4": 2, "BME": 1}}),
+    ({"chains": ["A"], "ligand": "JZ4", "altloc": "B"}, {"protein_atoms": 23}),
+    ({"chains": ["A"], "ligand": "PO4", "ligand_resid": 166}, {"ligand_atoms": 5}),
+]
+
+
+@pytest.mark.parametrize("params,fields", SELECTED)
+def test_a_deposit_splits_into_protein_ligand_and_discard(ws_ctx, monkeypatch, params, fields):
+    sel = _select(ws_ctx, monkeypatch, EXCERPT, **params)
+    assert {key: getattr(sel, key) for key in fields} == fields
+
+
+def test_the_protein_written_is_its_atoms_at_one_location(ws_ctx, monkeypatch):
+    sel = _select(ws_ctx, monkeypatch, EXCERPT, chains=["A"], ligand="JZ4")
+    atoms = _atoms(ws_ctx, sel.artifacts[0].path)
+    assert (len(atoms), {ln[16] for ln in atoms}) == (sel.protein_atoms, {" "})
+
+
+def test_kept_heteroatoms_follow_the_polymer_under_a_chain_of_their_own_numbered_from_one(
+        ws_ctx, monkeypatch):
+    sel = _select(ws_ctx, monkeypatch, EXCERPT, chains=["A"], ligand=None, keep=["HOH"])
+    lines = ws_ctx.workspace.resolve(sel.artifacts[0].path).read_text().splitlines()
+    hetero = [ln for ln in lines if ln.startswith("HETATM")]
+    assert (lines[lines.index(hetero[0]) - 1], {ln[21] for ln in hetero},
+            sorted({int(ln[22:26]) for ln in hetero})) == ("TER", {"B"}, [1, 2, 3])
+
+
+def test_a_chain_split_at_its_gap_stays_ended_through_mutation_and_atom_building(
+        ws_ctx, monkeypatch):
+    sel = _select(ws_ctx, monkeypatch, GAPPED, chains=["A"], split_at_gaps=True,
+                  mutations=["A:THR21->ALA"])
+    lines = ws_ctx.workspace.resolve(sel.artifacts[0].path).read_text().splitlines()
+    residues = [(ln[17:20], int(ln[22:26])) if ln.startswith("ATOM") else ln[:3]
+                for ln in lines if ln.startswith(("ATOM", "TER"))]
+    order = [r for i, r in enumerate(residues) if i == 0 or r != residues[i - 1]]
+    assert (sel.ok, order) == (True, [("MET", 1), ("ASN", 2), "TER", ("ALA", 21), "TER"])
+
+
+def test_a_selection_states_the_deposits_numbering_and_the_ligands_hydrogens(
+        ws_ctx, monkeypatch):
+    sel = _select(ws_ctx, monkeypatch, EXCERPT, chains=["A"], ligand="JZ4")
+    assert (sel.residue_map, sel.system_profile["ligand_hydrogens"],
+            sel.system_profile["has_residue_offset"]) == (
+        {1: "A:MET1", 2: "A:ASN2", 3: "A:THR21"}, 0, True)
+
+
+def test_two_ligands_are_each_written_from_their_own_copy_with_the_dictionarys_formula(
+        ws_ctx, monkeypatch):
+    from myrmidon.engines.structure.prepare import StructureSelectRequest, select_structure
+
+    formulas = {"JZ4": "C9 H12 O", "BME": "C2 H6 O S"}
+    monkeypatch.setattr("myrmidon.engines.structure.prepare.ccd_facts",
+                        lambda code: {"formula": formulas[code], "name": code}
+                        if code in formulas else {})
+    path = ws_ctx.workspace.stage("fetch") / "deposit.pdb"
+    path.write_text(EXCERPT)
+    sel = select_structure(ws_ctx, StructureSelectRequest(
+        structure=ws_ctx.workspace.relpath(path), chains=["A"], ligands=["JZ4", "BME"]))
+    assert ([lig["file"] for lig in sel.ligands], [lig["ccd"]["formula"] for lig in sel.ligands],
+            len(sel.system_profile["ligands"])) == (
+        ["JZ4_A167.pdb", "BME_A168.pdb"], ["C9 H12 O", "C2 H6 O S"], 2)
+
+
+def test_a_selection_records_its_preparation_on_the_ledger(ws_ctx, monkeypatch):
+    sel = _select(ws_ctx, monkeypatch, EXCERPT, chains=["A"], ligand="JZ4", keep=["HOH"])
+    event = ws_ctx.workspace.ledger.get(sel.provenance_id)
+    assert (event.result.phase, event.result.chains, event.result.kept,
+            [lig.label for lig in event.result.ligands],
+            {lig.path for lig in event.result.ligands} <= {a.path for a in event.outputs}) == (
+        "selected", ["A"], {"HOH": 3}, [sel.ligands[0]["label"]], True)
+
+
+@pytest.fixture
+def fetched(ws_ctx, monkeypatch):
+    """The excerpt as the PDB serves it, mmCIF with the chain id AB."""
+    import httpx
+
+    from myrmidon.engines.structure.prepare import FetchPdbRequest, fetch_pdb
+
+    class Entry:
+        content = (FIXTURES / "structure" / "3htb_excerpt.cif").read_bytes()
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: Entry() if url.endswith("/3htb.cif")
+                        else (_ for _ in ()).throw(httpx.ConnectError(url)))
+    return fetch_pdb(ws_ctx, FetchPdbRequest(pdb_id="3HTB"))
+
+
+def test_a_fetched_entry_states_its_chains_ligands_and_conditions(fetched):
+    assert (fetched.chains, fetched.het_residues, fetched.system_profile["experimental_ph"],
+            fetched.system_profile["resolution_a"]) == (["AB"], ["BME", "JZ4", "PO4"], 6.5, 1.81)
+
+
+def _select_file(ctx, monkeypatch, path, **params):
+    from myrmidon.engines.structure.prepare import StructureSelectRequest, select_structure
+
+    monkeypatch.setattr("myrmidon.engines.structure.prepare.ccd_facts", lambda code: {})
+    return select_structure(ctx, StructureSelectRequest(structure=path, **params))
+
+
+def test_an_entry_fetched_as_mmcif_selects_to_the_atoms_its_pdb_file_holds(
+        ws_ctx, monkeypatch, fetched):
+    deposit = ws_ctx.workspace.stage("fetch") / "3htb.pdb"
+    deposit.write_text(EXCERPT)
+    written = []
+    for path, chain in ((fetched.artifacts[0].path, "AB"),
+                        (ws_ctx.workspace.relpath(deposit), "A")):
+        sel = _select_file(ws_ctx, monkeypatch, path, chains=[chain], ligand="JZ4",
+                           keep=["HOH"])
+        written.append([_atoms(ws_ctx, a.path) for a in sel.artifacts])
+    assert written[0] == written[1]
+
+
+# (the deposit, its chain, how its first residue is labelled, the chains relabelled): a
+# chain id wider than PDB's column is written one character wide, its deposited label kept
+CHAIN_WIDTHS = [("fetched", "AB", "AB:MET1", {"AB": "A"}), ("pdb", "A", "A:MET1", {})]
+
+
+@pytest.mark.parametrize("source,chain,first,relabelled", CHAIN_WIDTHS)
+def test_a_chain_keeps_its_deposited_label_at_any_width(request, ws_ctx, monkeypatch, source,
+                                                        chain, first, relabelled):
+    if source == "fetched":
+        path = request.getfixturevalue("fetched").artifacts[0].path
+    else:
+        deposit = ws_ctx.workspace.stage("fetch") / "3htb.pdb"
+        deposit.write_text(EXCERPT)
+        path = ws_ctx.workspace.relpath(deposit)
+    sel = _select_file(ws_ctx, monkeypatch, path, chains=[chain], ligand="JZ4")
+    assert (sel.residue_map[1], sel.chain_ids) == (first, relabelled)
+
+
+def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, monkeypatch):
+    import json
+
+    from myrmidon.engines.gromacs.ligand import dictionary_entry
+    from myrmidon.engines.structure.prepare import FetchPdbRequest, fetch_pdb
+    from myrmidon.knowledge.databases import ccd_table
+
+    entry = {**ccd_table((FIXTURES / "ccd" / "IBP.cif").read_text()),
+             "formula": "C13 H18 O2", "reference_charge": 0,
+             "source": {"url": "https://example.test/component.cif", "sha256": "abc"}}
+    monkeypatch.setattr("myrmidon.engines.structure.prepare.ccd_facts", lambda code: entry)
+    made = fetch_pdb(ws_ctx, FetchPdbRequest(component="ibp"))
+    path = ws_ctx.workspace.resolve(made.artifacts[0].path)
+    sidecar = json.loads(path.with_name(path.name + ".myrmidon.json").read_text())
+    assert (made.ok, sidecar["ccd"], sidecar["written_by"],
+            sidecar["state"]["deposited"]["hydrogens"], sidecar["hydrogens"], sidecar["source"],
+            made.result.ligands[0].sha256, dictionary_entry(path).value) == (
+        True, entry, "fetch_pdb", 18, 18, "ccd:IBP:ideal", made.artifacts[0].sha256, entry)

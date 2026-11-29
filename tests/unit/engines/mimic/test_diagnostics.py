@@ -2,7 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.engines.mimic.diagnostics import force_references, parse_cpmd_series
+from myrmidon.engines.mimic.diagnostics import (
+    force_references,
+    parse_cpmd_output,
+    parse_cpmd_series,
+)
 
 CPMD = Path(__file__).parents[3] / "fixtures" / "cpmd"
 
@@ -91,3 +95,36 @@ def test_subsystem_temperatures_printed_at_one_step_are_no_series():
 
     held = log_series((CPMD / "mimic_nve_finished.out").read_text())
     assert {"qm_temperature", "mm_temperature"} & set(held) == set()
+
+
+def test_a_running_bomd_log_reads_its_energies_and_timings():
+    facts = parse_cpmd_output((CPMD / "acetone_bomd_running.out").read_text())
+    # values hand-checked against the real CPMD 4.3 log
+    assert facts["md_steps_completed"] == 2
+    assert facts["energy_first"] == pytest.approx(-44.61803)  # EKS, not ECLASSIC
+    assert facts["energy_last"] == pytest.approx(-44.61965)
+    assert facts["eclassic_last"] == pytest.approx(-44.61750)
+    assert facts["scf_last_iterations"] >= 1
+    assert facts["t_qm_last"] == pytest.approx(2.81) and facts["t_mm_last"] == pytest.approx(0.42)
+    assert not facts["finished_normally"] and "diagnosis" not in facts
+
+
+# (real CPMD 4.3 MiMiC log, what controls the ionic temperature, whether a drift is read).
+# ECLASSIC is conserved only where the header says the temperature is not controlled.
+ION_CONTROL = [
+    ("mimic_nve_test.out", None, True),
+    ("mimic_heating_berendsen.out", "Berendsen-style thermostat", False),
+    ("nose_steps.out", "not stated in the header", False),  # a log cut above its table
+]
+
+
+@pytest.mark.parametrize(("log", "control", "drift"), ION_CONTROL)
+def test_the_conserved_energys_drift_is_read_only_where_energy_is_conserved(log, control, drift):
+    facts = parse_cpmd_output((CPMD / log).read_text())
+    assert facts["ion_temperature_control"] == control
+    assert ("eclassic_drift_ha_per_ps" in facts) is drift
+    if drift:
+        # 1000 steps of 10 a.u.; the slope cross-checked by an independent fit (awk)
+        assert facts["md_time_ps"] == pytest.approx(999 * 10 * 2.4188843265857e-5)
+        assert facts["eclassic_drift_ha_per_ps"] == pytest.approx(-3.0245e-4, rel=1e-3)
+        assert 0 < facts["eclassic_fluctuation_ha"] < 2e-4

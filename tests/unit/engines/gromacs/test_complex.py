@@ -175,3 +175,34 @@ def test_assembly_names_every_generated_include(host):
     made = _assemble(host, _jz4(host))
     assert {p.name for p in made.includes} == {
         "complex_atomtypes.itp", "JZ4.itp", "posre_JZ4.itp"}
+
+
+def _in_study(ws_ctx) -> dict[str, str]:
+    """The protein and JZ4 as acpype parametrised it, in the study."""
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "protein.top").write_text(PROTEIN_TOP)
+    (stage / "protein.gro").write_text(PROTEIN_GRO)
+    (stage / "lig.itp").write_text(JZ4_ITP.read_text())
+    names = [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text()).value["JZ4"]]
+    (stage / "lig.gro").write_text("JZ4\n   22\n" + "".join(
+        f"    1  JZ4{name:>5}{i:5d}   2.000   2.000   2.000\n"
+        for i, name in enumerate(names, start=1)) + "   3.0 3.0 3.0\n")
+    return {k: ws_ctx.workspace.relpath(stage / k) for k in
+            ("protein.top", "protein.gro", "lig.itp", "lig.gro")}
+
+
+# (how the call names its one ligand): by its own fields, or as the one of the components
+LIGAND_FORMS = [
+    lambda f: {"ligand_structure": f["lig.gro"], "ligand_itp": f["lig.itp"]},
+    lambda f: {"ligands": [{"structure": f["lig.gro"], "itp": f["lig.itp"]}]},
+]
+
+
+@pytest.mark.parametrize("named", LIGAND_FORMS)
+def test_a_ligand_is_assembled_however_the_call_names_it(ws_ctx, named):
+    from myrmidon.engines.gromacs.complex import ComplexRequest, assemble_complex
+
+    files = _in_study(ws_ctx)
+    made = assemble_complex(ws_ctx, ComplexRequest(
+        structure=files["protein.gro"], topology=files["protein.top"], **named(files)))
+    assert (made.ok, made.system_profile["ligand_atoms"]) == (True, 22)

@@ -308,3 +308,74 @@ def test_a_compiled_seeds_files_are_held_at_the_gate(supplied_study, change):
                                 {"stage": "supplied", "inputs": prepared}, {}, "simulated")
     assert ("SEED_INPUT_IDENTITY" in {f.id for f in found}) is change
     assert not [f for f in found if f.severity == "block"] if not change else found
+
+
+# --- a stage's files and runs on a study's ledger ---------------------------------------
+
+def test_a_run_belongs_to_the_stage_it_was_submitted_for(ws_ctx):
+    """Two stages may compile to the same bytes: a run of one is still no run of the other."""
+    from tests.conftest import coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.core.lineage import lineage, stage_files, stage_runs, stages_run
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 100}
+    gro = {"structure": "01_input/acetone_equilibrated.gro"}
+    coupled_study(ws_ctx, [{**md, "name": "one"}, {**md, "name": "two", "starts_from": ""}])
+    _, one = prepare_and_run(ws_ctx, "one", gro)
+    assert wait_for(ws_ctx, one.job_id).ok
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="two", **gro)).ok
+    ws = ws_ctx.workspace
+    written = next(a for a in stage_runs(ws, "one")[0][0] if a.role == "trajectory")
+    assert (ws.resolve(stage_files(ws, "one")["tpr"]).read_bytes()
+            == ws.resolve(stage_files(ws, "two")["tpr"]).read_bytes(),
+            bool(stage_runs(ws, "two")), stages_run(ws),
+            lineage(ws).stages_behind(written.sha256)) == (True, False, {"one"}, {"one"})
+
+
+def test_a_mandates_own_input_is_not_replaced_by_a_selection(ws_ctx):
+    """A file the researcher named stands, whatever a selection wrote."""
+    from tests.conftest import coupled_study
+
+    from myrmidon.core.lineage import system_file
+    from myrmidon.core.simulation import SystemFile, read_protocol
+
+    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
+                            "temperature_k": 300, "steps": 100}])
+    ws = ws_ctx.workspace
+    mine = ws.stage("mine") / "mine.ndx"
+    mine.write_text("[ System ]\n1\n")
+    named = read_protocol(ws)
+    named.system.files = [f for f in named.system.files if f.kind != "index"] + [
+        SystemFile(path=ws.relpath(mine), kind="index")]
+    assert system_file(ws, named, "index") == ws.relpath(mine)
+
+
+def test_each_stage_reads_the_region_selected_for_it(ws_ctx):
+    """Two selections a mandate holds, each read by the stage it was made for."""
+    from tests.conftest import _qmmm, _select_on, _study_before_selecting, write_study
+
+    from myrmidon.core.lineage import system_file
+    from myrmidon.core.simulation import SimulationSpec, read_protocol
+    from myrmidon.engines.mimic.partition_prepare import region_settings
+
+    call, _ = _study_before_selecting(ws_ctx, [_qmmm("one"), _qmmm("two", starts_from="")])
+    ws = ws_ctx.workspace
+    planned = SimulationSpec.model_validate({"hamiltonian": call["hamiltonian"],
+                                             "stages": call["stages"]})
+    table = ws.root / "current_pp_info.dat"
+    table.write_text(region_settings(ws_ctx, planned, planned.stages[0]).pp_table)
+    gro, pp_info = "01_input/acetone_equilibrated.gro", ws.relpath(table)
+    picks = {name: {a.role: a.path for a in obs.artifacts} for name, obs in (
+        ("one", _select_on(ws_ctx, gro, stage="one", selections=[],
+                           components=["ligand", "ACT"], pp_info=pp_info)),
+        ("two", _select_on(ws_ctx, gro, stage="two", pp_info=pp_info,
+                           selections=["add resname is ACT", "add resid is 2"])))}
+    call["system_files"] += [{"path": picks[n]["qm_selection"], "kind": "qm_selection"}
+                             for n in picks]
+    assert write_study(ws_ctx, call).ok
+    spec = read_protocol(ws)
+    assert {(name, kind): system_file(ws, spec, kind, name) for name in picks
+            for kind in ("cpmd_input", "qm_selection")} == {
+        (name, kind): picks[name][kind] for name in picks
+        for kind in ("cpmd_input", "qm_selection")}

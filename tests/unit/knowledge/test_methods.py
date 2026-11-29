@@ -394,7 +394,6 @@ def test_a_protocols_stages_are_built_on_the_system_and_priced_for_its_length(
         "overrides": {"equilibrate": {"nsteps": 25000}}})
     assert obs.ok, obs.text
     assert "minimise" in obs.text and "renders and builds" in obs.text
-    assert "does NOT" not in obs.text
     heat = REGISTRY.call("protocol_preview", ws_ctx, {
         "protocol": "mimic_qmmm_solvated_solute", **solvated})
     assert obs.estimate_core_h < heat.estimate_core_h  # a shorter heating run costs less

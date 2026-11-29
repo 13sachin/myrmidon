@@ -84,11 +84,26 @@ def _compiled_from_a_hand_written_mdp(ctx):
         outputs=[ArtifactRef.from_path(ws.root / "hand.tpr", "tpr", root=ws.root)]))
 
 
+def _foreign_run_input(ctx):
+    """A run input no recorded call of this study built: the production one's bytes and more,
+    which gmx dump reads."""
+    from tests.conftest import GROMACS_FIXTURES
+
+    from myrmidon.core.lineage import stage_files
+
+    ws = ctx.workspace
+    tpr = ws.resolve(stage_files(ws, "production")["tpr"])
+    (ws.root / "foreign.tpr").write_text(tpr.read_text() + "   from another study\n")
+    ctx.process.answer("gromacs", "dump", stdout=(
+        GROMACS_FIXTURES / "dump_s_acetone.out").read_text())
+
+
 #: what is done to the study after its mandate is approved and before the call
 EDITS = {"none": lambda ctx: None, "unapproved": _unapproved,
          "protocol_gone": lambda ctx: (ctx.workspace.root / "protocol.yaml").unlink(),
          "mdp_by_hand": _edited_by_hand, "foreign_structure": _foreign_structure,
-         "hand_written_mdp": _compiled_from_a_hand_written_mdp}
+         "hand_written_mdp": _compiled_from_a_hand_written_mdp,
+         "foreign_run_input": _foreign_run_input}
 
 SUPPLIED = {"stage": "supplied", "walltime_min": 1, "cores": 2}
 GLUE = {"script": "analysis/ok.py", "kind": "glue", "outputs": ["ok.txt"]}
@@ -101,8 +116,9 @@ GLUE = {"script": "analysis/ok.py", "kind": "glue", "outputs": ["ok.txt"]}
 # to the researcher's locks on the protocol and on the files written for it (a key the seed's
 # deck holds otherwise, a field the stage states nothing of, a wildcard over every stage's
 # temperature, a lock on a stage no protocol on disk states, a rendered file overridden or
-# edited by hand, an input set's key on a file no template rendered), and reads only what
-# descends from the pinned system.
+# edited by hand, an input set's key on a file no template rendered, a key decided on a stage
+# none of its files sets), and reads only what descends from the pinned system (no structure
+# or run input no recorded call built from it).
 GATE = [
     ("supplied", [], {}, "none", ("stage", SUPPLIED), "MANDATE_WITHIN", "info"),
     ("supplied", [], {"ceiling_core_h": 0.0001}, "none", ("stage", SUPPLIED),
@@ -137,6 +153,17 @@ GATE = [
     ("complex", [("production", {}, "none")], {}, "foreign_structure",
      ("stage", {"stage": "production", "inputs": {"structure": "other.gro"}}),
      "MANDATE_SYSTEM", "block"),
+    ("complex", [("production", {}, "none")], {}, "foreign_run_input",
+     ("stage", {"stage": "production", "inputs": {"tpr": "foreign.tpr"}}),
+     "MANDATE_SYSTEM", "block"),
+    ("complex", [("production", {}, "none")],
+     {"locks": [{"said": "1 ns", "target": "gromacs.molecular_dynamics",
+                "keys": {"nsteps": 500000}}]},
+     "mdp_by_hand", ("stage", {"stage": "production"}), "MANDATE_DECISION", "block"),
+    ("complex", [("production", {}, "none")],
+     {"locks": [{"said": "energies every 50 steps", "target": "production",
+                "keys": {"nstcalcenergy": 50}}]},
+     "none", ("stage", {"stage": "production"}), "MANDATE_DECISION", "block"),
 ]
 STUDIES = {"supplied": "supplied_study", "complex": "approved_complex"}
 REQUESTS = {"stage": (StageRunRequest, "stage_run"), "script": (ScriptRequest, "script_run")}

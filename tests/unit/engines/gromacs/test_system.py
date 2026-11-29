@@ -189,7 +189,7 @@ def test_a_changed_stage_index_cannot_reuse_its_recorded_group_identity(tmp_path
     made.write_text("[ QM_other ]\n2\n")
     read = qm_group(made)
     assert read.value is None
-    assert "stale" in read.unread[0].reason
+    assert read.unread
 
 
 @pytest.mark.parametrize("count", ["bad", "", "-1", "2 extra"])

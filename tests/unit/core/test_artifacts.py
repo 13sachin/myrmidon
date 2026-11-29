@@ -93,3 +93,15 @@ def test_a_call_names_an_input_of_its_project_alone(tmp_path, value, recorded):
                            origin=tmp_path / "project")
     assert [r.path for r in refs] == (
         [str((tmp_path / recorded).resolve())] if recorded else [])
+
+
+# a view of the study the harness derives: the status page, a result's detail file
+@pytest.mark.parametrize("view", ["STATUS.md", "observations/observation-1.json"])
+def test_a_view_of_the_study_is_never_a_consumed_input(tmp_path, view):
+    from myrmidon.core.artifacts import consumed_inputs
+    from myrmidon.core.workspace import Workspace
+
+    root = Workspace.create(tmp_path / "s", "s").root
+    (root / view).parent.mkdir(exist_ok=True)
+    (root / view).write_text("derived\n")
+    assert consumed_inputs({"path": view}, root) == []

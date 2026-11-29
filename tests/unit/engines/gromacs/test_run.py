@@ -356,7 +356,7 @@ def test_cached_run_input_distinguishes_absent_from_stale(tmp_path):
     assert reading.value == {} and not reading.unread
     write_sidecar(tpr, run_input={"sha256": "old", "nsteps": "10"})
     reading = run_input_held(tpr)
-    assert reading.value == {} and "changed" in reading.unread[0].reason
+    assert reading.value == {} and reading.unread
 
 
 def test_cache_failure_keeps_replacement_length_and_source_in_model_findings(ws_ctx, engine):

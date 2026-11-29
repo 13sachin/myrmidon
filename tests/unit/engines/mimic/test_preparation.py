@@ -22,7 +22,7 @@ def test_unread_partition_charge_keeps_its_source(ws_ctx):
 def test_scan_input_selection_retains_failed_trajectory_reads(ws_ctx, monkeypatch):
     from types import SimpleNamespace
 
-    from tests.unit.tools.test_analysis import MINI_GRO, _write_trr
+    from tests.unit.analysis.test_snapshots import MINI_GRO, _write_trr
 
     from myrmidon.core import lineage
     from myrmidon.engines.mimic.preparation import stage_inputs

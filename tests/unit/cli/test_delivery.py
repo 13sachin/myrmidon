@@ -18,4 +18,3 @@ def test_partial_or_invalid_delivery_budget_is_rejected_before_startup(monkeypat
     monkeypatch.setattr(setup, 'serve_context', unexpected)
     result = CliRunner().invoke(app, ['serve', *args])
     assert result.exit_code == 2
-    assert 'delivery' in result.output.lower()

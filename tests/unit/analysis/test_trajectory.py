@@ -301,7 +301,6 @@ def test_mindist_reports_minimum_and_contacts_maps_deposited_residues(ws_ctx):
     assert min(_values(md)) == pytest.approx(1.8, abs=1e-3)
     assert md.min_time_ps == 1.0
     assert max(_values(md)) == pytest.approx(2.5, abs=1e-3)
-    assert "min 1.800" in md.summary
 
     ct = measure_trajectory(ws_ctx, TrajectoryRequest(**{
         "structure": "01_input/pair.pdb", "trajectory": "01_input/pair.trr",

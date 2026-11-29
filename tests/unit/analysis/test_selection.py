@@ -290,3 +290,38 @@ def test_boundary_endpoints_are_pinned_with_other_mandate_references():
     assert references(mandate) == ["solute",
         SelectionDefinition(of="protein", residues=["A:42"], names=["CB"]),
         SelectionDefinition(of="protein", residues=["A:42"], names=["CA"])]
+
+
+# (the pinned file edited after the protocol pinned it, how, whether the manifest and the
+# ligand's atoms are read from their pins): a pin whose bytes changed or are gone is read as
+# nothing, never resolved again from the definition
+PINNED = [(None, None, True, True), ("manifest", "changed", False, True),
+          ("ligand", "changed", True, False), ("ligand", "deleted", True, False)]
+
+
+@pytest.mark.parametrize("pin,edit,manifest_read,ligand_read", PINNED)
+def test_a_pinned_reference_is_read_only_as_its_pin_holds_it(system, pin, edit, manifest_read,
+                                                             ligand_read):
+    from types import SimpleNamespace
+
+    from myrmidon.analysis.selection import protocol_manifest, protocol_selection
+    from myrmidon.core.simulation import (
+        SimulationSpec,
+        SystemSpec,
+        pin_manifest,
+        pin_selection,
+    )
+
+    manifest, ws = system
+    pins = {"manifest": pin_manifest(ws, manifest),
+            "ligand": pin_selection(ws, resolve(manifest, "ligand"))}
+    spec = SimulationSpec(system=SystemSpec(manifest=pins["manifest"],
+                                            resolved={"ligand": pins["ligand"]}))
+    if pin is not None:
+        path = ws.resolve(pins[pin].path)
+        path.write_text(path.read_text() + " ")
+        path.unlink(missing_ok=edit != "deleted")
+    ctx = SimpleNamespace(workspace=ws)
+    assert (protocol_manifest(ctx, spec) is not None,
+            not isinstance(protocol_selection(ctx, spec, "ligand"), SelectionFinding)) == (
+        manifest_read, ligand_read)
