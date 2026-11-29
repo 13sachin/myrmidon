@@ -221,3 +221,68 @@ def test_a_charge_revision_conserves_the_region_and_its_boundary(change, found):
     regions = [SimpleNamespace(charges=q, labels=labels) for q in (parent, fitted)]
 
     assert [f.id for f in charge_findings(*regions, roles, method())] == found
+
+
+LJ = FM / "fit_lj"
+
+
+# (the quantities held) -> the holds fitlj is handed
+@pytest.mark.parametrize("hold,holds", [([], []), (["epsilon"], ["o_FM:eps"])])
+def test_a_repulsion_fit_clones_its_atoms_types_and_says_what_the_data_leave_flat(
+        fm_ctx, engine, hold, holds):
+    from myrmidon.engines.fitting import FitRequest
+    from myrmidon.engines.mimic.dataset import assemble
+    from myrmidon.engines.mimic.force_matching import run_fit
+
+    root = fm_ctx.workspace.root
+    data = assemble(fm_ctx, _request(root / "inputs"), root / "dataset").result
+    # the clone held to the parent's forces, then the fitted topology's own rerun
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "structure_rerun.trr"})
+    engine.then("gromacs", "mdrun", writes={"-o": FM / "structure_rerun.trr"})
+    engine.then("gromacs", "mdrun", writes={"-o": LJ / "verification.trr"})
+    engine.answer("mimicpy", "fitlj", stdout=(LJ / "fitlj.out").read_text(), writes={
+        "lj_fit/lj_fit_report.json": LJ / "lj_fit_report.json",
+        "ACT_LJ_atomtypes.itp": LJ / "ACT_LJ_atomtypes.itp"})
+    obs = run_fit(fm_ctx, FitRequest(dataset="reference", stage="lj", lj_atoms=[4], hold=hold),
+                  data, None, "fit_001.r0", root / "fit_001.r0")
+    argv = engine.argv("mimicpy", "fitlj")[0]
+    fit = obs.result
+
+    assert (obs.ok, [f.id for f in obs.findings]) == (True, ["FM_LJ_UNDERIDENTIFIED"])
+    assert (argv[argv.index("-types") + 1], Path(argv[argv.index("-ffnb") + 1]).name) == (
+        "o_FM", "ACT_LJ_atomtypes.itp")
+    assert [argv[i + 1] for i, w in enumerate(argv) if w == "-hold"] == holds
+    assert "4" in argv[argv.index("-targets") + 1].split(",")
+    assert {s.quantity for s in fit.shifts if s.term == "lennard_jones"} == {
+        "sigma_nm", "epsilon_kj_mol"}
+    assert fit.identifiability.pair_force_balance is not None
+
+
+# (a residual on the fitted atom and on its shell, per frame) -> its action-reaction balance
+@pytest.mark.parametrize("fitted,shell,balance", [
+    ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], 0.0),  # a pair force: equal and opposite
+    ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0),  # a net force on the fitted atom alone
+    ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 2.0),  # the shell pulled the same way
+])
+def test_a_residual_that_no_pair_term_removes_is_told_from_one_that_one_does(fitted, shell,
+                                                                            balance):
+    import numpy as np
+
+    from myrmidon.engines.mimic.force_matching import pair_force_balance
+
+    residual = np.array([[fitted, shell, [5.0, 5.0, 5.0]]] * 2)  # the third atom is outside
+    assert pair_force_balance(residual, [0, 1], [0]) == pytest.approx(balance)
+
+
+# (singular values, condition number) -> whether a combination of parameters is left flat
+@pytest.mark.parametrize("values,condition,flat", [
+    ([], 1.0, False), ([1.0, 0.5], 2.0, False), ([1.0, 1e-3], 1e3, True), ([1.0, 0.0], 1.0, True),
+])
+def test_a_flat_parameter_combination_is_underidentified(values, condition, flat):
+    from myrmidon.core.fitting import IdentifiabilityReport
+    from myrmidon.engines.fitting import underidentified
+    from myrmidon.engines.mimic.dataset import method
+
+    report = IdentifiabilityReport(parameters=["a", "b"][:len(values)], singular_values=values,
+                                   condition_number=condition)
+    assert underidentified(report, method()["lj_max_condition_number"]) is flat

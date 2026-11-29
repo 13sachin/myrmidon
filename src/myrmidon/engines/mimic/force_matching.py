@@ -19,12 +19,17 @@ from typing import Any
 import numpy as np
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
-from myrmidon.core.fitting import DatasetSummary, FitSummary, ParameterShift
+from myrmidon.core.fitting import (
+    DatasetSummary,
+    FitSummary,
+    IdentifiabilityReport,
+    ParameterShift,
+)
 from myrmidon.core.observation import Observation, ToolError
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
-from myrmidon.engines.fitting import DatasetRequest, FitRequest
+from myrmidon.engines.fitting import DatasetRequest, FitRequest, underidentified
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic import dataset
 from myrmidon.engines.mimic.dataset import (
@@ -39,7 +44,8 @@ from myrmidon.engines.mimic.dataset import (
 )
 from myrmidon.engines.mimic.job import partner_engine
 from myrmidon.engines.mimic.qm_region import mimicpy_bin
-from myrmidon.engines.partner import RerunRequest
+from myrmidon.engines.partner import IsolationRequest, RerunRequest
+from myrmidon.engines.registry import StageJob
 
 #: the method's values a stage's input states, by the input key MiMiCPy reads each under
 INPUT_KEYS = {
@@ -56,6 +62,14 @@ COMMON_KEYS = {"eq_atoms": "eq_atoms", "skip_solvent_optimization": "skip_solven
 FLAGS = {"charges": "-dresp", "bonded": "-opt_ff"}
 #: the prefix fm writes a stage's topology files under (cli/fm.py)
 PREFIXES = {"charges": "resp_", "bonded": "opt_"}
+#: the suffix a cloned atom type takes (gromacs itp.py::isolate_copy)
+CLONE = "_FM"
+#: the directory fitlj works in, and the report it writes there (cli/fitlj.py)
+LJ_WORKDIR, LJ_REPORT = "lj_fit", "lj_fit_report.json"
+#: a held quantity as fitlj names it
+LJ_HOLDS = {"sigma": "sigma", "epsilon": "eps", "c6": "c6", "c12": "c12"}
+#: the job kind a fit booked as a job is collected under
+JOB_KIND = "force_matching_fit"
 #: the closure ``fm`` states in its log after a bonded fit (force_matching/closure.py); the
 #: log is MiMiCPy's own, which no library reads back
 _CLOSURE = re.compile(r"topology change reproduces the model change to ([\d.eE+-]+) %")
@@ -253,6 +267,133 @@ def _vectors(path: Path, region: Region, residual: np.ndarray, sources: list[Pat
     return path
 
 
+def _fit_fm(ctx: ToolContext, request: FitRequest, files: dict[str, Path], fm_input: Path,
+            rerun_mdp: Path, start: Path, directory: Path
+            ) -> tuple[Path | None, Observation | None]:
+    """(the topology mimicpy fm wrote, the failure when it wrote none or stopped)."""
+    argv = [mimicpy_bin(ctx), "fm", "-top", start, "-sele", files["selection"], "-fmdata",
+            files["reference"], "-fi", fm_input, "-trr", files["trajectory"], "-mdp", rerun_mdp,
+            "-ndx", files["index"], "-coords", files["coords"], "-gmx",
+            ctx.engines["gromacs"].path, FLAGS[request.stage], "-n_processes", "1",
+            *(["-grid_search"] if request.grid else [])]
+    proc = process.run(ctx, "mimicpy", argv, directory, timeout=24 * 3600)
+    (directory / "fm.stdout").write_text(proc.stdout)
+    (directory / "fm.stderr").write_text(proc.stderr)
+    fitted = _fitted_topology(request.stage, start, directory)
+    if proc.returncode in (0, 3) and fitted is not None:
+        return fitted, None
+    said = (proc.stderr or proc.stdout).strip()
+    code = ("FM_CHARGE_CONSERVATION_FAILED" if "charge fit acceptance failed" in said
+            else "FM_FIT_FAILED")
+    return None, Observation(ok=False, summary=f"mimicpy fm failed: {said[-300:]}",
+                             error=ToolError(code=code, message=said[-600:]),
+                             log_tail=said[-2000:])
+
+
+def _shell(structure: Path, region: Region, atoms: list[int], radius_nm: float) -> list[int]:
+    """QM atom positions within ``radius_nm`` of a fitted atom in ``structure``, the fitted
+    atoms among them."""
+    import MDAnalysis as mda
+    from MDAnalysis.lib.distances import distance_array
+
+    universe = mda.Universe(str(structure))
+    fitted = universe.atoms[[a - 1 for a in atoms]]
+    qm = universe.atoms[[a - 1 for a in region.ids]]
+    near = (distance_array(qm.positions, fitted.positions, box=universe.dimensions)
+            <= radius_nm * 10).any(axis=1)  # MDAnalysis lengths are in angstrom
+    return [i for i, inside in enumerate(near) if inside]
+
+
+def pair_force_balance(residual: np.ndarray, shell: list[int], fitted: list[int]) -> float:
+    """How far the force residual on the fitted atoms and their contact shell is from
+    action and reaction: RMS over frames of the residual summed over the shell (fitted atoms
+    included), over RMS of it summed over the fitted atoms. Near zero, the residual is a
+    pair force between the two, which a Lennard-Jones term can take up; near one or above,
+    it is a net force on the shell — polarisation, many-body, or interactions with atoms
+    outside it — that no pair term removes."""
+    whole = np.linalg.norm(residual[:, shell].sum(axis=1), axis=-1)
+    own = np.linalg.norm(residual[:, fitted].sum(axis=1), axis=-1)
+    scale = float(np.sqrt(np.mean(own ** 2)))
+    return float(np.sqrt(np.mean(whole ** 2))) / scale if scale else 0.0
+
+
+def _cloned(ctx: ToolContext, start: Path, files: dict[str, Path], atoms: list[int],
+            directory: Path, bound: dict[str, Any]) -> tuple[Path, Path, list[str]]:
+    """(the topology the fit runs on, the file holding the fitted atom types, their names):
+    the start's own clones where its fitted atoms already carry them, else clones made now,
+    the derivation held to the parent's forces."""
+    region = read_region(ctx, start, files["coords"], files["selection"])
+    position = {a: i for i, a in enumerate(region.ids)}
+    if any(a not in position for a in atoms):
+        raise refuse("FM_TARGET_NOT_IN_REGION", "an atom named in lj_atoms is not a QM atom")
+    types = sorted({region.types[position[a]] for a in atoms})
+    held = sorted(directory.glob("*_atomtypes.itp"))
+    if all(t.endswith(CLONE) for t in types) and held:
+        return start, held[0], types
+    molecule = region.molecules[position[atoms[0]]]
+    copy = tuple(a for a, m in zip(region.ids, region.molecules, strict=True) if m == molecule)
+    isolated = partner_engine().isolate_moleculetype(ctx, IsolationRequest(
+        start, files["coords"], files["parameters"], copy, f"{molecule}_LJ", directory,
+        bound["isolation_force_tolerance"], tuple(atoms)))
+    clones = next(p for p in isolated.written if p.name.endswith("_atomtypes.itp"))
+    return isolated.topology, clones, sorted(isolated.atomtypes.values())
+
+
+def _fit_lj(ctx: ToolContext, request: FitRequest, files: dict[str, Path], fm_input: Path,
+            rerun_mdp: Path, start: Path, bound: dict[str, Any], directory: Path
+            ) -> tuple[Path | None, Observation | None, IdentifiabilityReport | None]:
+    """(the topology carrying the fitted types, the failure when fitlj rejected the fit, the
+    identifiability it reports): mimicpy fitlj on the fitted atoms' cloned types against
+    the QM atoms around them, the clone file rewritten in place with the fitted values."""
+    if "fitlj" not in ctx.engines["mimicpy"].subcommands:
+        raise refuse("FM_MIMICPY_INCOMPLETE", "this mimicpy offers no fitlj")
+    topology, clones, types = _cloned(ctx, start, files, request.lj_atoms, directory, bound)
+    region = read_region(ctx, topology, files["coords"], files["selection"])
+    targets = [region.ids[i] for i in _shell(files["coords"], region, request.lj_atoms,
+                                             bound["lj_contact_shell_nm"])]
+    argv = [mimicpy_bin(ctx), "fitlj", "-top", topology, "-coords", files["coords"],
+            "-fmdata", files["reference"], "-trr", files["trajectory"], "-sele",
+            files["selection"], "-fi", fm_input, "-ffnb", clones, "-types", ",".join(types),
+            "-targets", ",".join(map(str, targets)), "-objective", request.objective,
+            "-mode", request.mode, "-rerun-mdp", rerun_mdp, "-gmx",
+            ctx.engines["gromacs"].path, "-workdir", LJ_WORKDIR,
+            *(w for t in types for q in request.hold for w in ("-hold", f"{t}:{LJ_HOLDS[q]}"))]
+    proc = process.run(ctx, "mimicpy", argv, directory, timeout=24 * 3600)
+    (directory / "fitlj.stdout").write_text(proc.stdout)
+    (directory / "fitlj.stderr").write_text(proc.stderr)
+    report = directory / LJ_WORKDIR / LJ_REPORT
+    if proc.returncode != 0 or not report.is_file():
+        said = (proc.stdout + proc.stderr).strip()
+        return None, Observation(ok=False, summary=f"mimicpy fitlj rejected the fit: "
+                                 f"{said[-300:]}", error=ToolError(code="FM_FIT_FAILED",
+                                                                    message=said[-600:]),
+                                 log_tail=said[-2000:]), None
+    held = json.loads(report.read_text()).get("identifiability") or {}
+    identifiability = IdentifiabilityReport(
+        parameters=held.get("labels", []), singular_values=held.get("singular_values", []),
+        condition_number=float(held.get("condition_number", 1.0)),
+        weak_direction=held.get("weak_direction", [])) if held else None
+    return topology, None, identifiability
+
+
+def _lj_shifts(directory: Path) -> list[ParameterShift]:
+    """Each fitted atom type's sigma and epsilon as fitlj started and ended them."""
+    report = directory / LJ_WORKDIR / LJ_REPORT
+    if not report.is_file():
+        return []
+    held = json.loads(report.read_text())
+    fitted = held.get("fitted") or {}
+    out = []
+    for i, name in enumerate(held.get("types", [])):
+        for k, quantity in enumerate(("sigma_nm", "epsilon_kj_mol")):
+            key = ("sigma", "eps")[k]
+            if fitted.get(key):
+                out.append(ParameterShift(term="lennard_jones", atoms=[name], quantity=quantity,
+                                          parent=float(held["start"][i][k]),
+                                          fitted=float(fitted[key][i])))
+    return out
+
+
 def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation:
     """One revision: fm on a copy of the topology it starts from, its written topology rerun
@@ -267,6 +408,7 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
     directory.mkdir(parents=True, exist_ok=True)
     start = partner.relocate_topology(
         ctx, resolve_in_ws(ctx, parent.topology if parent else data.topology), directory)
+    root = ctx.workspace.root
     values, origin = fit_input(request, data, bound, directory)
     if (request.stage == "charges" and values.get("reference_charges") != "ff_charges"
             and not data.hirshfeld_available):
@@ -278,26 +420,18 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
     (directory / "fminput.dat.myrmidon.json").write_text(json.dumps(
         {"values": {k: _value(v) for k, v in values.items()}, "origin": origin}, indent=1))
     rerun_mdp = partner.rerun_input(files["parameters"], directory / "rerun.mdp")
-    argv = [mimicpy_bin(ctx), "fm", "-top", start, "-sele", files["selection"], "-fmdata",
-            files["reference"], "-fi", fm_input, "-trr", files["trajectory"], "-mdp", rerun_mdp,
-            "-ndx", files["index"], "-coords", files["coords"], "-gmx",
-            ctx.engines["gromacs"].path, FLAGS[request.stage], "-n_processes", "1",
-            *(["-grid_search"] if request.grid else [])]
-    proc = process.run(ctx, "mimicpy", argv, directory, timeout=24 * 3600)
-    (directory / "fm.stdout").write_text(proc.stdout)
-    (directory / "fm.stderr").write_text(proc.stderr)
-    root = ctx.workspace.root
+    if request.stage == "lj":
+        fitted, failure, identifiability = _fit_lj(ctx, request, files, fm_input, rerun_mdp,
+                                                   start, bound, directory)
+    else:
+        fitted, failure = _fit_fm(ctx, request, files, fm_input, rerun_mdp, start, directory)
+        identifiability = None
     written = [ArtifactRef.from_path(p, role, root=root) for p, role in (
-        (fm_input, "fm_input"), (rerun_mdp, "mdp"), (directory / "fm.log", "log"))
-               if p.is_file()]
-    fitted = _fitted_topology(request.stage, start, directory)
-    if proc.returncode not in (0, 3) or fitted is None:
-        said = (proc.stderr or proc.stdout).strip()
-        code = ("FM_CHARGE_CONSERVATION_FAILED" if "charge fit acceptance failed" in said
-                else "FM_FIT_FAILED")
-        return Observation(ok=False, summary=f"{fit_id}: mimicpy fm failed: {said[-300:]}",
-                           error=ToolError(code=code, message=said[-600:]),
-                           artifacts=written, log_tail=said[-2000:])
+        (fm_input, "fm_input"), (rerun_mdp, "mdp"), (directory / "fm.log", "log"),
+        (directory / LJ_WORKDIR / LJ_REPORT, "fm_report")) if p.is_file()]
+    if failure is not None:
+        failure.artifacts = written
+        return failure
     topology = directory / f"{fit_id}.top"
     topology.write_text(fitted.read_text())
     before = read_region(ctx, start, files["coords"], files["selection"])
@@ -312,8 +446,20 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
     groups = after.groups(roles)
     sigma_v, sigma_e = electrostatic_errors(files["reference"], after, after.charges,
                                             data.training_frames)
-    closure = None if request.stage == "charges" else closure_error(directory)
+    closure = closure_error(directory) if request.stage == "bonded" else None
     findings = [*charge_findings(before, after, roles, bound), *physicality(before, after, bound)]
+    if identifiability is not None:
+        identifiability.pair_force_balance = pair_force_balance(
+            (reference - classical)[data.training_frames], _shell(
+                files["coords"], after, request.lj_atoms, bound["lj_contact_shell_nm"]),
+            [position[a] for a in request.lj_atoms])
+        if underidentified(identifiability, bound["lj_max_condition_number"]):
+            findings.append(Finding(
+                id="FM_LJ_UNDERIDENTIFIED", message="the reference forces determine one "
+                "combination of the fitted Lennard-Jones parameters and leave another flat "
+                f"(condition number {identifiability.condition_number:.3g}): typically the "
+                "repulsive wall is fixed and the dispersion is not",
+                suggestion="hold epsilon or c6 at the parent's, or add displaced windows"))
     vectors = _vectors(directory / f"{fit_id}.vectors.json", after,
                        (reference - classical)[data.training_frames],
                        [files["reference"], rerun], root)
@@ -323,12 +469,13 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
         esp_relative_error=sigma_v, field_relative_error=sigma_e, force_closure_error=closure,
         training=force_errors(reference, classical, data.training_frames, groups),
         held_out=force_errors(reference, classical, data.held_out_frames, groups),
-        shifts=parameter_shifts(before, after), vectors=ctx.workspace.relpath(vectors))
+        shifts=[*parameter_shifts(before, after), *_lj_shifts(directory)],
+        identifiability=identifiability, vectors=ctx.workspace.relpath(vectors))
     written += [ArtifactRef.from_path(topology, "topology", root=root),
                 ArtifactRef.from_path(vectors, "vectors", root=root),
                 ArtifactRef.from_path(rerun, "fm_rerun", root=root),
                 *(ArtifactRef.from_path(p, "itp", root=root)
-                  for p in sorted(directory.glob(f"{PREFIXES[request.stage]}*.itp")))]
+                  for p in sorted(directory.glob("*.itp")))]
     return judged(summary, findings, written, bound, request.advisory)
 
 
@@ -343,7 +490,7 @@ def judged(summary: FitSummary, findings: list[Finding], artifacts: list[Artifac
     closure, limit = summary.force_closure_error, bound["max_force_closure_error"]
     if stop is not None:
         error = ToolError(code=stop.id, message=stop.message, hint=stop.suggestion)
-    elif summary.stage != "charges" and (closure is None or closure > limit):
+    elif summary.stage == "bonded" and (closure is None or closure > limit):
         said = (f"the rerun of {summary.topology} reproduces the fitted force change to "
                 f"{closure:.1%}, above {limit:.0%}" if closure is not None
                 else "fm stated no force closure for the written topology")
@@ -363,6 +510,76 @@ def judged(summary: FitSummary, findings: list[Finding], artifacts: list[Artifac
         + (f"; {error.code}: {error.message}" if error else ""))
 
 
+def fit_job(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
+            parent: FitSummary | None, fit_id: str, directory: Path, resources) -> StageJob:
+    """A fit too large for the session as a job: this module run on the node with the fit's
+    plan, writing the observation its collector reads (``collect_fit``)."""
+    import sys
+
+    from myrmidon.execution.backend import JobSpec
+
+    directory.mkdir(parents=True, exist_ok=True)
+    plan = directory / "fit_plan.json"
+    plan.write_text(json.dumps({
+        "root": str(ctx.workspace.root), "request": request.model_dump(mode="json"),
+        "dataset": data.model_dump(mode="json"), "fit_id": fit_id,
+        "parent": parent.model_dump(mode="json") if parent else None,
+        "directory": str(directory),
+        "engines": {k: v.model_dump(mode="json") for k, v in ctx.engines.items()}}, indent=1))
+    spec = JobSpec(argv=[sys.executable, "-m", "myrmidon.engines.mimic.force_matching",
+                         str(plan)], cwd=directory, stdout="fit.out", stderr="fit.err",
+                   resources=resources, receipt_inputs=[str(plan)])
+    return StageJob(spec=spec, kind=JOB_KIND, label=f"fit:{fit_id}",
+                    summary=f"{fit_id} ({request.stage}) fitted as a job in "
+                    f"{ctx.workspace.relpath(directory)}",
+                    artifacts=[ArtifactRef.from_path(plan, "provenance",
+                                                     root=ctx.workspace.root)])
+
+
+#: what a fit run as a job writes for its collector
+FIT_RECORD = "fit.json"
+
+
+def main(plan_path: str) -> int:
+    """A fit booked as a job, run on its node: the plan's fit, its observation written."""
+    from myrmidon.config import MyrmidonConfig
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.engines.discovery import EngineInfo
+
+    plan = json.loads(Path(plan_path).read_text())
+    ctx = ToolContext(config=MyrmidonConfig.load(), workspace=Workspace(Path(plan["root"])),
+                      engines={k: EngineInfo(**v) for k, v in plan["engines"].items()})
+    directory = Path(plan["directory"])
+    try:
+        obs = run_fit(ctx, FitRequest.model_validate(plan["request"]),
+                      DatasetSummary.model_validate(plan["dataset"]),
+                      FitSummary.model_validate(plan["parent"]) if plan["parent"] else None,
+                      plan["fit_id"], directory)
+    except Refused as exc:  # No data lost: the refusal is the fit record its collector reads
+        stop = exc.findings[0]
+        obs = Observation(ok=False, summary=f"{plan['fit_id']} refused: {stop.message}",
+                          error=ToolError(code=stop.id, message=stop.message,
+                                          hint=stop.suggestion), findings=exc.findings)
+    (directory / FIT_RECORD).write_text(obs.model_dump_json())
+    return 0 if obs.ok else 1
+
+
+def collect_fit(ctx: ToolContext, record, state, exit_code) -> Observation:
+    """A fit job that has ended: the observation it wrote, or why it wrote none."""
+    from myrmidon.text import tail
+
+    directory = Path(record.spec.cwd)
+    written = directory / FIT_RECORD
+    if written.is_file():
+        return Observation.model_validate_json(written.read_text())
+    err = directory / "fit.err"
+    return Observation(ok=False, summary=f"fit job {record.job_id} {state.value.lower()} and "
+                       "wrote no fit record", error=ToolError(
+                           code="FM_FIT_FAILED", message="the fit job wrote no fit record"),
+                       log_tail=tail(err.read_text(errors="replace"), 40) if err.is_file()
+                       else None)
+
+
 class MimicForceMatcher:
     """Datasets and fits of MiMiCPy's force matching, its reruns GROMACS's."""
 
@@ -376,5 +593,16 @@ class MimicForceMatcher:
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation:
         return run_fit(ctx, request, data, parent, fit_id, directory)
 
+    def fit_job(self, ctx: ToolContext, request: FitRequest, data: DatasetSummary,
+                parent: FitSummary | None, fit_id: str, directory: Path,
+                resources: object) -> StageJob:
+        return fit_job(ctx, request, data, parent, fit_id, directory, resources)
+
 
 MATCHER = MimicForceMatcher()
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main(sys.argv[1]))

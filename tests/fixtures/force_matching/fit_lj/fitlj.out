@@ -1,0 +1,24 @@
+
+ 	                ***** MiMiCPy *****                  
+
+ 	                Running version 0.3.0
+	For more information type mimicpy [subcommand] --help 
+
+=====> Running fitlj <=====
+
+mimicpy fitlj : o_FM (fit mode, cartesian objective, 2 frames, comb-rule 2)
+========================================================================
+objective J: start 1.927815e-02 -> fitted 1.893880e-02 au (-1.8 %); engine calls 22; method brent; status converged; converged
+identity check |F_model - F_engine| = 1.57e-09
+FLAG: sigma of o_FM at a bound (0.88785)
+
+type | sigma nm (x start) | eps kJ/mol (x start) | C6 | C12
+o_FM | 0.887848 (3.000x) | 0.000000 (0.0000x) | 6.9411e-09 | 3.3999e-09
+
+bootstrap (500 resamples, 2.5 / 50 / 97.5 %; sigma window +-30%, 100% of resamples on a bound):
+  o_FM: sigma 1.1542 / 1.1542 / 1.1542; eps 3.2099e-10 / 3.2099e-10 / 3.2099e-10; c6 3.0356e-09 / 3.0356e-09 / 3.0356e-09; c12 7.1769e-09 / 7.1769e-09 / 7.1769e-09
+
+fitlj: report lj_fit/lj_fit_report.txt ; values written into /run/fit_003.r0/ACT_LJ_atomtypes.itp
+
+=====> Done <=====
+

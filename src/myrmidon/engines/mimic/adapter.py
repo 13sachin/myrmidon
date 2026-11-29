@@ -42,6 +42,7 @@ from myrmidon.engines.registry import (
 from myrmidon.execution.collect import collector
 
 collector("mimic_scan")(batch.collect_scan)
+collector(force_matching.JOB_KIND)(force_matching.collect_fit)
 
 
 def _system_facts(files: Mapping[str, Path], _data_dir: Path | None,

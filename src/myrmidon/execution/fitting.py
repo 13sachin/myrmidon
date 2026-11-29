@@ -30,7 +30,8 @@ STAGE = "force_matching"
 #: the force-matching method whose rerun costs size a fit
 METHOD = "mimic_force_matching"
 #: the classical reruns of every frame a fit of each stage takes: the verification rerun,
-#: and for a bonded fit the reference rerun and the closure rerun fm makes
+#: and for a bonded fit the reference rerun and the closure rerun fm makes (a Lennard-Jones
+#: fit's are its sigma evaluations and the verification, ``FitCall.reruns``)
 RERUNS = {"charges": 1, "bonded": 3}
 _FIT_ID = re.compile(r"^fit_(\d+)\.r(\d+)$")
 
@@ -157,9 +158,14 @@ def fit_summary(ctx: ToolContext, fit: str) -> FitSummary | None:
 
 def next_fit_id(ctx: ToolContext, parent_fit: str) -> str:
     """A revision's id, never reused: ``fit_<n>.r0`` for a new chain from the parent
-    topology, ``fit_<n>.r<k>`` for the next revision of the chain its parent is in."""
-    taken = [m.groups() for ev in ctx.workspace.ledger.events()
-             if isinstance(ev.result, FitSummary) and (m := _FIT_ID.match(ev.result.fit))]
+    topology, ``fit_<n>.r<k>`` for the next revision of the chain its parent is in. A
+    revision is taken once recorded or once its directory exists (a fit still running as a
+    job has recorded nothing yet)."""
+    ws = ctx.workspace
+    stage = next((ws.root / d for d in ws.stages() if d.endswith(f"_{STAGE}")), None)
+    named = [ev.result.fit for ev in ws.ledger.events() if isinstance(ev.result, FitSummary)]
+    named += [d.name.split("_", 1)[1] for d in (stage.iterdir() if stage else ()) if d.is_dir()]
+    taken = [m.groups() for fit in named if (m := _FIT_ID.match(fit))]
     if not parent_fit:
         return f"fit_{1 + max((int(n) for n, _ in taken), default=0):03d}.r0"
     chain = _FIT_ID.match(parent_fit).group(1)
@@ -190,7 +196,11 @@ class FitCall(FitRequest):
         "minutes the fit may take; unset, sized from its reruns of the dataset's frames"))
 
     def reruns(self) -> int:
-        return RERUNS[self.stage]
+        if self.stage != "lj":
+            return RERUNS[self.stage]
+        from myrmidon.knowledge.methods import MethodStore
+
+        return 1 + MethodStore.builtin().get(METHOD).parameters["lj_sigma_evaluations"].value
 
     def resources(self) -> Resources:
         return Resources(ntasks=1, cpus_per_task=self.cpus_per_task,
@@ -228,15 +238,20 @@ def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
     dataset's topology."""
     precheck(ctx, fit_findings(ctx, request))
     from myrmidon.execution.backend import place
+    from myrmidon.execution.jobs import submit_job
 
-    placement = place(request.resources(), ctx.config.session)
-    if not placement.in_session:
-        return failed("FM_FIT_EXCEEDS_SESSION", f"the fit takes {placement.reason}",
-                      "fit fewer frames, or a stage that books its reruns as a job")
     data = dataset_summary(ctx, request.dataset)
     parent = fit_summary(ctx, request.parent_fit) if request.parent_fit else None
     fit_id = next_fit_id(ctx, request.parent_fit)
     ws = ctx.workspace
-    return force_matcher().fit(ctx, FitRequest.model_validate(request.model_dump(
-        include=set(FitRequest.model_fields))), data, parent, fit_id,
-        ws.run_dir(ws.stage(STAGE), fit_id))
+    directory = ws.run_dir(ws.stage(STAGE), fit_id)
+    fit = FitRequest.model_validate(request.model_dump(include=set(FitRequest.model_fields)))
+    placement = place(request.resources(), ctx.config.session)
+    if placement.in_session:
+        return force_matcher().fit(ctx, fit, data, parent, fit_id, directory)
+    job = force_matcher().fit_job(ctx, fit, data, parent, fit_id, directory,
+                                  request.resources())
+    submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
+    return Observation(ok=True, artifacts=job.artifacts, job_id=submitted.job_id,
+                       summary=f"{job.summary}: submitted as {submitted.job_id} "
+                       f"({placement.reason}); job_status collects it when it ends")

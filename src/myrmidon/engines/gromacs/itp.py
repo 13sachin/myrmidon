@@ -465,11 +465,22 @@ def _split_molecules_row(lines: list[str], row_index: int, molecule: str, name: 
 
 
 def relocated(top: Path, out_dir: Path, search_dirs: tuple[Path, ...] = ()) -> Path:
-    """A copy of ``top`` in ``out_dir`` reading what the original reads: each include found
-    beside it named from there, a force-field include left to grompp's search path."""
+    """A copy of ``top`` in ``out_dir`` that reads what the original reads, holding its own
+    files: each include in the topology's own directory copied beside it (a revision's own
+    itps, so a program rewriting one in place leaves the original's), every other include
+    named from ``out_dir``, a force-field include left to grompp's search path."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    lines = _relative_includes(top.read_text(errors="replace").splitlines(), top.parent,
-                               search_dirs, out_dir)
+    lines = top.read_text(errors="replace").splitlines()
+    own = {m.group(1) for line in lines if (m := _INCLUDE_RE.match(line))
+           and (top.parent / m.group(1)).is_file()
+           and (top.parent / m.group(1)).parent == top.parent}
+    for name in own:
+        copied = _relative_includes((top.parent / name).read_text(errors="replace")
+                                    .splitlines(), top.parent, search_dirs, out_dir)
+        (out_dir / name).write_text("\n".join(copied) + "\n")
+    rewritten = [line if (m := _INCLUDE_RE.match(line)) and m.group(1) in own else
+                 _relative_includes([line], top.parent, search_dirs, out_dir)[0]
+                 for line in lines]
     copy = out_dir / top.name
-    copy.write_text("\n".join(lines) + "\n")
+    copy.write_text("\n".join(rewritten) + "\n")
     return copy

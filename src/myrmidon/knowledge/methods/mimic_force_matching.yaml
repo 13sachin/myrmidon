@@ -107,6 +107,12 @@ parameters:
     rationale: above this condition number of the Lennard-Jones Jacobian the data constrain
       one combination of sigma and epsilon (the repulsive wall) and leave the other flat
     validated_on: Not stated; a harness choice for reporting underidentification.
+  lj_contact_shell_nm:
+    value: 0.5
+    rationale: QM atoms within this distance of a fitted atom are where its Lennard-Jones
+      residual is read and its pair forces balanced; the first contact shell of a
+      coordinated or crowded centre lies inside it
+    validated_on: Not stated; a harness choice.
   lj_sigma_evaluations:
     value: 12
     rationale: the classical reruns a Lennard-Jones fit takes, one per sigma it tries, for

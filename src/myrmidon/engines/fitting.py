@@ -9,13 +9,16 @@ written, is the engine's (``engines/mimic/``): nothing here names a file format.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.fitting import DatasetSummary, FitStage, FitSummary
+from myrmidon.core.fitting import DatasetSummary, FitStage, FitSummary, IdentifiabilityReport
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext
+
+if TYPE_CHECKING:
+    from myrmidon.engines.registry import StageJob
 
 
 class DatasetSource(BaseModel):
@@ -88,6 +91,25 @@ class FitRequest(BaseModel):
         "a charge fit's weights swept as a grid (wv, we, wh), the best taken"))
     advisory: bool = Field(default=False, description="keep a revision whose force closure "
                            "exceeds the method's bound, marked, instead of failing the fit")
+    lj_atoms: list[int] = Field(default_factory=list, description=(
+        "for 'lj': the atoms (1-based ordinals) whose Lennard-Jones parameters are fitted; "
+        "their atom types are cloned unless the topology already holds them on clones"))
+    objective: Literal["cartesian", "radial", "differential"] = Field(
+        default="cartesian", description="for 'lj': every force component; the residual "
+        "along the axis to the nearest fitted atom; or displaced windows minus their parent "
+        "frame")
+    mode: Literal["fit", "valley"] = Field(default="fit", description=(
+        "for 'lj': a fit with identifiability and bootstrap, or one type's epsilon-optimal "
+        "valley over sigma"))
+    hold: list[Literal["sigma", "epsilon", "c6", "c12"]] = Field(
+        default_factory=list, description="for 'lj': quantities held at the parent's value "
+        "for every fitted type: the convention that resolves what the data leave flat")
+
+    @model_validator(mode="after")
+    def _lj_names_atoms(self) -> FitRequest:
+        if (self.stage == "lj") != bool(self.lj_atoms):
+            raise ValueError("lj_atoms names the atoms of an 'lj' fit, and only of one")
+        return self
 
 
 class ForceMatcher(Protocol):
@@ -107,4 +129,18 @@ class ForceMatcher(Protocol):
 
     def fit(self, ctx: ToolContext, request: FitRequest, dataset: DatasetSummary,
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation: ...
+
+    def fit_job(self, ctx: ToolContext, request: FitRequest, dataset: DatasetSummary,
+                parent: FitSummary | None, fit_id: str, directory: Path,
+                resources: object) -> StageJob:
+        """The same fit as a job on ``resources``, its collector reading what it wrote."""
+
+
+def underidentified(report: IdentifiabilityReport | None, max_condition: float) -> bool:
+    """Whether the data leave a combination of the fitted parameters flat: the Jacobian's
+    condition number above ``max_condition`` (the method's), or a vanishing singular
+    value."""
+    if report is None or not report.singular_values:
+        return False
+    return report.condition_number > max_condition or min(report.singular_values) <= 0
 
