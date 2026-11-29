@@ -81,6 +81,8 @@ class DatasetSummary(Result):
     coords: str
     selection: str
     index: str
+    #: the coupled run's MM parameter file, whose interactions every classical rerun takes
+    parameters: str
     frames: int
     training_frames: list[int]
     held_out_frames: list[int]

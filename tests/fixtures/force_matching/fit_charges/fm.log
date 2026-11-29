@@ -1,0 +1,68 @@
+Running Force matching in MiMiCPy 2026-11-29 21:04:18.192885
+Loading FM data from /run/ds/reference.h5
+Effective force-matching input: /run/fit_001.r0/fminput.effective.dat
+
+Some atom types had no atom number information.
+They were guessed as follows:
+
++---------------------+
+| Atom Type | Element |
++---------------------+
+|     c     |    C    |
++---------------------+
+|     c3    |    C    |
++---------------------+
+|     o     |    O    |
++---------------------+
+|     hc    |    H    |
++---------------------+
+|   OW_spc  |    O    |
++---------------------+
+|   HW_spc  |    H    |
++---------------------+
+Successfully loaded topology from /run/fit_001.r0/acetone_equilibrated.top
+Reading selections from /run/inputs/sele.dat
+Added atoms to QM region using selection: resname is ACT
+Extracted QM interactions: 9 bonds, 15 angles, 13 dihedrals
+solvent: 0 of 10 QM atoms (resnames SOL,WAT,HOH,TIP3,TIP3P,TP3,H2O; molecules tip3p,spc,spce,spc/e,SOL,water,tip4p)
+Generated equivalent atom mappings for 10 (moleculetype, resname, atom name) classes
+Generated equivalent atom mappings for 4 atom types
+Equivalence for charges: use_atomnames (10 classes); for bonded terms: use_atomtypes (4 atom classes)
+Stride: [0, 2, 1]
+Equivalent atoms in gmx index: use_atomnames
+Reference charges: ff_charges
+Number of snapshots used for fitting: 2
+Skipping solvent optimization
+Creating charge group constraints (charge_group_by: mol)
+Charge group ACT with 10 atoms: target charge = -0.000000
+Selected only DRESP optimization
+QM total charge used by the fit: +0.000000
+Running DRESP optimization
+Single DRESP run: wv=1.0, we=0.01, wh=0.01
+Net charge per residue instance after DRESP (stock -> fitted, drift):
+  ACT:ACT1                     -0.0000 -> +0.0000  (+0.0000)
+--- charge fit acceptance: PASS ---
+  total charge   requested +0.000000  achieved +0.000000  error +2.25e-13 (tol 1e-04)
+  charge groups  1, worst violation +2.25e-13 (ACT)
+DRESP optimized charges:
+  0.726939
+ -0.487546
+ -0.274134
+ -0.676436
+  0.129109
+  0.155903
+  0.180663
+  0.051850
+  0.091124
+  0.102528
+# Sum of the charges:   0.000000
+# Standard deviations of potential: 0.061617176074109985
+# Standard deviations of electric field: 0.47777162703655607
+DRESP optimization completed.
+Writing DRESP topology.
+Successfully wrote .itp files for molecules containing QM atoms: resp_acetone.itp
+written charges ACT: +0.000000 e per copy (was -0.000000, change +0.000000), system change +0.000000
+written charges: system total +0.000000 e (topology in memory +0.000000 e)
+DRESP topology written: /run/fit_001.r0/resp_acetone_equilibrated.top
+MiMiCPy Force matching workflow completed 2026-11-29 21:04:18.279107.
+wall time: 0:00:00.086284

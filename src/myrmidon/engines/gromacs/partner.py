@@ -63,6 +63,16 @@ class GromacsPartner:
         return Reading(PartnerFacts(str(value) if value is not None else None,
                                     steps["nstxout"], steps["nstfout"]), read.unread)
 
+    def rerun_input(self, coupled_input: Path, destination: Path) -> Path:
+        return rerun_input(coupled_input, destination)
+
+    def relocate_topology(self, ctx: ToolContext, topology: Path, directory: Path) -> Path:
+        from myrmidon.engines.gromacs.itp import relocated
+
+        data = ctx.engines.get("gromacs")
+        return relocated(topology, directory,
+                         (Path(data.data_dir),) if data is not None and data.data_dir else ())
+
     def rerun_forces(self, ctx: ToolContext, request: RerunRequest) -> Path:
         return rerun_forces(ctx, request)
 
@@ -106,6 +116,18 @@ def rerun_parameters(coupled: Path) -> tuple[dict[str, str], dict[str, str]]:
     return values, origin
 
 
+def rerun_input(coupled: Path, destination: Path) -> Path:
+    """The classical rerun's parameter file (``rerun_parameters``) written at
+    ``destination``."""
+    from myrmidon.engines.gromacs.mdp import render_mdp
+
+    values, origin = rerun_parameters(coupled)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(render_mdp(values, origin, [f"classical rerun with {coupled.name}'s "
+                                                       "interactions"]))
+    return destination
+
+
 def rerun_forces(ctx: ToolContext, request: RerunRequest) -> Path:
     """The forces of recorded frames under a topology, as GROMACS computes them: a classical
     rerun compiled and run in ``request.directory`` (mdrun -rerun moves no atom: it computes
@@ -115,13 +137,9 @@ def rerun_forces(ctx: ToolContext, request: RerunRequest) -> Path:
     from myrmidon.core.validation import Precondition
     from myrmidon.engines import process
     from myrmidon.engines.gromacs.common import run_gmx
-    from myrmidon.engines.gromacs.mdp import render_mdp
 
     d, name = request.directory, request.name
-    d.mkdir(parents=True, exist_ok=True)
-    values, origin = rerun_parameters(request.coupled_input)
-    mdp = d / f"{name}.mdp"
-    mdp.write_text(render_mdp(values, origin, [f"classical rerun of {request.trajectory.name}"]))
+    mdp = rerun_input(request.coupled_input, d / f"{name}.mdp")
     tpr, trr = d / f"{name}.tpr", d / f"{name}.trr"
     steps = [["grompp", "-f", mdp, "-c", request.structure, "-p", request.topology, "-o", tpr,
               "-po", d / f"{name}.mdout.mdp"],

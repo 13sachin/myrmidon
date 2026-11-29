@@ -34,6 +34,7 @@ study:
   - qm_region
   - snapshot_select
   - force_matching_dataset
+  - force_matching_fit
   # knowledge
   - skill_lookup
   - catalog_lookup
@@ -71,6 +72,7 @@ qmmm:
   - qm_region
   - snapshot_select
   - force_matching_dataset
+  - force_matching_fit
   - skill_lookup
   - catalog_lookup
   - knowledge_search

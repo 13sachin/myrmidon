@@ -7,18 +7,32 @@ run by role, never by its files' names.
 
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
+from typing import ClassVar
+
+from pydantic import Field
 
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.fitting import DatasetSummary
+from myrmidon.core.fitting import DatasetSummary, FitSummary
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import ROLES, Segment, StageRun, StageRunError
-from myrmidon.core.tool import ToolContext, recorded
-from myrmidon.engines.fitting import DatasetRequest, DatasetSource
+from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, recorded
+from myrmidon.core.validation import Precondition
+from myrmidon.engines.fitting import DatasetRequest, DatasetSource, FitRequest
 from myrmidon.engines.registry import force_matcher
+from myrmidon.execution.backend import Resources
+from myrmidon.execution.gate import submission_gate
 
 #: the study stage directory datasets and fits are written in
 STAGE = "force_matching"
+#: the force-matching method whose rerun costs size a fit
+METHOD = "mimic_force_matching"
+#: the classical reruns of every frame a fit of each stage takes: the verification rerun,
+#: and for a bonded fit the reference rerun and the closure rerun fm makes
+RERUNS = {"charges": 1, "bonded": 3}
+_FIT_ID = re.compile(r"^fit_(\d+)\.r(\d+)$")
 
 
 def _requires() -> frozenset[str]:
@@ -133,3 +147,96 @@ def dataset_summary(ctx: ToolContext, name: str) -> DatasetSummary | None:
     return next((ev.result for ev in reversed(list(ctx.workspace.ledger.events()))
                  if ev.ok and isinstance(ev.result, DatasetSummary)
                  and ev.result.name == name), None)
+
+
+def fit_summary(ctx: ToolContext, fit: str) -> FitSummary | None:
+    """The revision of this id as its call recorded it, kept or failed."""
+    return next((ev.result for ev in ctx.workspace.ledger.events()
+                 if isinstance(ev.result, FitSummary) and ev.result.fit == fit), None)
+
+
+def next_fit_id(ctx: ToolContext, parent_fit: str) -> str:
+    """A revision's id, never reused: ``fit_<n>.r0`` for a new chain from the parent
+    topology, ``fit_<n>.r<k>`` for the next revision of the chain its parent is in."""
+    taken = [m.groups() for ev in ctx.workspace.ledger.events()
+             if isinstance(ev.result, FitSummary) and (m := _FIT_ID.match(ev.result.fit))]
+    if not parent_fit:
+        return f"fit_{1 + max((int(n) for n, _ in taken), default=0):03d}.r0"
+    chain = _FIT_ID.match(parent_fit).group(1)
+    return f"fit_{chain}.r{1 + max(int(r) for n, r in taken if n == chain)}"
+
+
+def _rerun_minutes(frames: int, reruns: int) -> int:
+    """The minutes ``reruns`` classical reruns of ``frames`` frames take on one core, at the
+    method's rerun cost."""
+    from myrmidon.knowledge.methods import MethodStore
+
+    cost = MethodStore.builtin().get(METHOD).parameters["rerun_seconds"].value
+    return math.ceil(reruns * (cost["per_call"] + frames * cost["per_frame"]) / 60)
+
+
+class FitCall(FitRequest):
+    """A fit as a call books it: in the session when its reruns fit the envelope, else a
+    job under the approved mandate."""
+
+    #: the fields this submission's cost is computed from
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
+    #: a fit whose reruns fit the session envelope runs there and books nothing
+    SESSION_OK: ClassVar[bool] = True
+
+    preview: bool = Field(default=False, description=PREVIEW_HELP)
+    cpus_per_task: int = Field(default=1, ge=1)
+    walltime_min: int | None = Field(default=None, ge=1, description=(
+        "minutes the fit may take; unset, sized from its reruns of the dataset's frames"))
+
+    def reruns(self) -> int:
+        return RERUNS[self.stage]
+
+    def resources(self) -> Resources:
+        return Resources(ntasks=1, cpus_per_task=self.cpus_per_task,
+                         walltime_min=self.walltime_min or _rerun_minutes(0, self.reruns()))
+
+    def sized(self, ctx: ToolContext) -> FitCall:
+        """A walltime for a fit that states none: its reruns of every frame of its
+        dataset."""
+        if self.walltime_min is not None:
+            return self
+        data = dataset_summary(ctx, self.dataset)
+        frames = data.frames if data is not None else 0
+        return self.model_copy(update={"walltime_min": _rerun_minutes(frames, self.reruns())})
+
+
+def fit_findings(ctx: ToolContext, request: FitRequest) -> list:
+    """What stops a fit before it runs: no dataset of its name, a parent revision that is
+    not recorded or not of the same dataset."""
+    if dataset_summary(ctx, request.dataset) is None:
+        return [Precondition(id="FM_DATASET_UNKNOWN", message=f"no dataset {request.dataset} "
+                             "is recorded", suggestion="force_matching_dataset first")]
+    parent = fit_summary(ctx, request.parent_fit) if request.parent_fit else None
+    if request.parent_fit and (parent is None or parent.dataset != request.dataset):
+        return [Precondition(id="FM_PARENT_UNKNOWN", message=f"no revision "
+                             f"{request.parent_fit} of dataset {request.dataset} is recorded",
+                             suggestion="name a revision a fit of this dataset wrote")]
+    return []
+
+
+@recorded("force_matching_fit", requires=_requires, expensive=True, gate=submission_gate,
+          contract=Contract(produces=(Produces("topology"),)))
+def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
+    """One candidate revision fitted by the engine that fits, in a directory of its own named
+    by its id, against a recorded dataset and from a recorded parent revision or the
+    dataset's topology."""
+    precheck(ctx, fit_findings(ctx, request))
+    from myrmidon.execution.backend import place
+
+    placement = place(request.resources(), ctx.config.session)
+    if not placement.in_session:
+        return failed("FM_FIT_EXCEEDS_SESSION", f"the fit takes {placement.reason}",
+                      "fit fewer frames, or a stage that books its reruns as a job")
+    data = dataset_summary(ctx, request.dataset)
+    parent = fit_summary(ctx, request.parent_fit) if request.parent_fit else None
+    fit_id = next_fit_id(ctx, request.parent_fit)
+    ws = ctx.workspace
+    return force_matcher().fit(ctx, FitRequest.model_validate(request.model_dump(
+        include=set(FitRequest.model_fields))), data, parent, fit_id,
+        ws.run_dir(ws.stage(STAGE), fit_id))

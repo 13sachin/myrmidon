@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.qm import PartitionRequest
-from myrmidon.execution.fitting import DatasetCall, assemble_dataset
+from myrmidon.execution.fitting import DatasetCall, FitCall, assemble_dataset, fit_revision
 from myrmidon.execution.qm_region import partition_region
 
 
@@ -67,3 +67,20 @@ class DatasetParams(DatasetCall):
 )
 def force_matching_dataset(ctx: ToolContext, params: DatasetParams) -> Observation:
     return assemble_dataset(ctx, params)
+
+
+class FitParams(FitCall):
+    pass
+
+
+@tool(
+    fit_revision,
+    report_params=("dataset", "stage", "parent_fit", "settings", "grid"),
+    description="Fit one candidate revision of the topology against a force-matching dataset: "
+    "charges, bonded terms or Lennard-Jones repulsion, from the parent topology or a parent "
+    "revision; returns its force closure, training and held-out force errors by group and "
+    "the parameters it moved.",
+    tags={"qmmm"},
+)
+def force_matching_fit(ctx: ToolContext, params: FitParams) -> Observation:
+    return fit_revision(ctx, params)

@@ -82,7 +82,8 @@ class FitRequest(BaseModel):
     parent_fit: str = Field(default="", description="the revision this one starts from "
                             "(fit_001.r0); unset, the parent topology")
     settings: dict[str, Any] = Field(default_factory=dict, description=(
-        "fit settings over the method's defaults, by the fitting program's key names"))
+        "fit settings over the method's defaults, by the fitting program's key names; null "
+        "leaves a key to the program's own default"))
     grid: dict[str, list[float]] = Field(default_factory=dict, description=(
         "a charge fit's weights swept as a grid (wv, we, wh), the best taken"))
     advisory: bool = Field(default=False, description="keep a revision whose force closure "

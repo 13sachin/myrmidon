@@ -1,0 +1,130 @@
+Running Force matching in MiMiCPy 2026-11-29 21:04:21.039768
+Loading FM data from /run/ds/reference.h5
+Effective force-matching input: /run/fit_002.r0/fminput.effective.dat
+
+Some atom types had no atom number information.
+They were guessed as follows:
+
++---------------------+
+| Atom Type | Element |
++---------------------+
+|     c     |    C    |
++---------------------+
+|     c3    |    C    |
++---------------------+
+|     o     |    O    |
++---------------------+
+|     hc    |    H    |
++---------------------+
+|   OW_spc  |    O    |
++---------------------+
+|   HW_spc  |    H    |
++---------------------+
+Successfully loaded topology from /run/fit_002.r0/acetone_equilibrated.top
+Reading selections from /run/inputs/sele.dat
+Added atoms to QM region using selection: resname is ACT
+Extracted QM interactions: 9 bonds, 15 angles, 13 dihedrals
+solvent: 0 of 10 QM atoms (resnames SOL,WAT,HOH,TIP3,TIP3P,TP3,H2O; molecules tip3p,spc,spce,spc/e,SOL,water,tip4p)
+attribute types has been guessed successfully.
+attribute masses has been guessed successfully.
+[frame-consistency] PASS: all 2 requested frames are index-aligned (max QM RMSD 4.36e-06 Bohr; trr=3, h5=3 configs).
+Generated equivalent atom mappings for 10 (moleculetype, resname, atom name) classes
+Generated equivalent atom mappings for 4 atom types
+Equivalence for charges: use_atomnames (10 classes); for bonded terms: use_atomtypes (4 atom classes)
+Stride: [0, 2, 1]
+Equivalent atoms in gmx index: use_atomnames
+Reference charges: None
+Number of snapshots used for fitting: 2
+Skipping solvent optimization
+Creating charge group constraints (charge_group_by: mol)
+Charge group ACT with 10 atoms: target charge = -0.000000
+Classical reference: rerun of the complete topology at the starting parameters (bonded_reference: full); the model fits the change of bonded force
+Successfully wrote .itp files for molecules containing QM atoms: ref_acetone.itp
+written charges ACT: +0.000000 e per copy (was -0.000000, change +0.000000), system change +0.000000
+written charges: system total +0.000000 e (topology in memory +0.000000 e)
+Reference topology written: /run/fit_002.r0/rerun_acetone_equilibrated.top
+Running the classical reference rerun (full).
+
+Running command: /run grompp -f /run/fit_002.r0/rerun.mdp -c /run/inputs/acetone_equilibrated.gro -p /run/fit_002.r0/rerun_acetone_equilibrated.top -n /run/inputs/index.ndx -o rerun_full.tpr -maxwarn 1 -quiet
+Running command: /run mdrun -s rerun_full.tpr -rerun /run/ds/reference.trr -o rerun_full.trr -e rerun_full.edr -g rerun_full.log -ntomp 1 -quiet
+Classical reference rerun completed.
+
+Running force field parameter optimization.
+prior width angle_force: n=4, median 11.1 % of value (max 15.2 %)
+prior width angle_value: n=4, median 1.8 % of value (max 1.9 %)
+prior width bond_force: n=3, median 17.7 % of value (max 18.2 %)
+prior width bond_length: n=3, median 1.6 % of value (max 1.8 %)
+prior width rb_coefficient: n=10, median 114.9 % of value (max 373.4 %)
+Gromacs version   : b'VERSION 2021.6'
+tpx version       : 122
+tpx generation    : 28
+tpx precision     : 8
+tpx file_tag      : b'release'
+tpx natoms        : 1528
+tpx ngtc          : 1
+tpx fep_state     : 0
+tpx lambda        : 0.0
+The attribute(s) types, masses have already been read from the topology file. The guesser will only guess empty values for this attribute, if any exists. To overwrite it by completely guessed values, you can pass the attribute to the force_guess parameter instead of the to_guess one
+There is no empty types values. Guesser did not guess any new values for types attribute
+There is no empty masses values. Guesser did not guess any new values for masses attribute
+Starting point: rms(F_QM - F_classical) = 956.48 kJ/mol/nm over rms(F_QM) = 1303.58 (SDF0 0.7337); 2 frames
+Largest starting QM-vs-classical force errors (rms, kJ/mol/nm): ACT1:O1 2222, ACT1:C1 1551, ACT1:C3 752, ACT1:C2 515, ACT1:H4 484, ACT1:H2 440, ACT1:H5 385, ACT1:H1 371, ACT1:H3 371, ACT1:H6 353
+Using optimization method: hierarchical
+Using 1 processes for parallel computation
+Using validation split random_seed=42
+Using optimization method: hierarchical
+Split 2 configurations into 1 training and 1 validation
+Total parameters: 24
+Bond parameters: 6
+Angle parameters: 8
+Dihedral parameters: 10
+Parameter types: 24
+Stage 1: Optimizing bond parameters...
+bonds: unregularized pilot solve (nfev=5) leaves rms residual 158.9 kJ/mol/nm = noise floor (target rms 824.3, pilot SDF 0.1927)
+bonds: data scale auto -> 30 residual components, 6 free parameters; the data term at the noise floor equals 6, one prior width costs alpha=0.1
+bonds: using bounded 'trf' solver (6 lower, 0 upper finite bounds)
+bonds optimization finished: nfev=6 cost=3.167290 status=2 message=`ftol` termination condition is satisfied.
+bonds: final data term 6.028 (SDF 0.1932), prior term 0.3067 (alpha=0.1)
+Bond optimization completed. Final objective: 3.1672895994470656
+Stage 2: Optimizing angle parameters (bonds fixed)...
+angles: unregularized pilot solve (nfev=8) leaves rms residual 103.1 kJ/mol/nm = noise floor (target rms 824.3, pilot SDF 0.1251)
+angles: data scale auto -> 30 residual components, 8 free parameters; the data term at the noise floor equals 8, one prior width costs alpha=0.1
+angles: using bounded 'trf' solver (8 lower, 4 upper finite bounds)
+angles optimization finished: nfev=6 cost=5.500626 status=2 message=`ftol` termination condition is satisfied.
+angles: final data term 9.635 (SDF 0.1373), prior term 1.366 (alpha=0.1)
+Angle optimization completed. Final objective: 5.500626485777898
+Stage 3: Optimizing dihedral parameters (bonds and angles fixed)...
+dihedrals: unregularized pilot solve (nfev=2) leaves rms residual 99.77 kJ/mol/nm = noise floor (target rms 824.3, pilot SDF 0.1210)
+dihedrals: data scale auto -> 30 residual components, 10 free parameters; the data term at the noise floor equals 10, one prior width costs alpha=0.1
+dihedrals optimization finished: nfev=2 cost=5.795878 status=1 message=`gtol` termination condition is satisfied.
+dihedrals: final data term 11.04 (SDF 0.1272), prior term 0.5545 (alpha=0.1)
+Dihedral optimization completed. Final objective: 5.7958775973361725
+Wrote per-atom validation force residuals: /run/fit_002.r0/validation_force_residuals.csv
+Per-atom-type validation force RMSE (Hartree/Bohr): c3 733.60 (ref 697.70, n=2), o 592.72 (ref 2295.57, n=1), c 572.53 (ref 1753.40, n=1), hc 238.14 (ref 712.07, n=6)
+Validation SDF: 0.411774
+Validation cost: 2095719.603184
+Final validation SDF: 0.411774
+Final validation cost: 2095719.603184
+Output from optimization: 
+        status: 1 
+        message: `gtol` termination condition is satisfied. 
+        success: True 
+Force field parameter optimization completed.
+Writing optimized force parameters to file.
+Successfully updated topology with optimized QM interaction parameters (31 interaction rows changed)
+Successfully wrote .itp files for molecules containing QM atoms: opt_acetone.itp
+Gromacs version   : b'VERSION 2021.6'
+tpx version       : 122
+tpx generation    : 28
+tpx precision     : 8
+tpx file_tag      : b'release'
+tpx natoms        : 1528
+tpx ngtc          : 1
+tpx fep_state     : 0
+tpx lambda        : 0.0
+The attribute(s) types, masses have already been read from the topology file. The guesser will only guess empty values for this attribute, if any exists. To overwrite it by completely guessed values, you can pass the attribute to the force_guess parameter instead of the to_guess one
+There is no empty types values. Guesser did not guess any new values for types attribute
+There is no empty masses values. Guesser did not guess any new values for masses attribute
+GROMACS closure check on 2 frames: SDF(QM vs classical) start 0.7337 -> fit 0.2671; topology change reproduces the model change to 0.00 % (rms model change 921, rms GROMACS change 921 kJ/mol/nm)
+MiMiCPy Force matching workflow completed 2026-11-29 21:04:23.659637.
+wall time: 0:00:02.619944

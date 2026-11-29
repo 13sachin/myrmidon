@@ -93,3 +93,131 @@ def test_a_dataset_is_split_into_blocks_and_measured_on_the_parent_force_field(f
     assert 0 < found.training.relative_force_rmse < 1 and 0 < found.esp_relative_error < 1
     assert found.equivalence_candidates == [
         ["ACT1:C2", "ACT1:C3"], [f"ACT1:H{i}" for i in range(1, 7)]]
+
+
+# (a stage, the recorded fm outputs it wrote) -> what its revision states
+FITS = {
+    "charges": {"resp_acetone.itp": FM / "fit_charges" / "resp_acetone.itp",
+                "resp_acetone_equilibrated.top":
+                    FM / "fit_charges" / "resp_acetone_equilibrated.top",
+                "fm.log": FM / "fit_charges" / "fm.log"},
+    "bonded": {"opt_acetone.itp": FM / "fit_bonded" / "opt_acetone.itp",
+               "check_acetone_equilibrated.top":
+                   FM / "fit_bonded" / "check_acetone_equilibrated.top",
+               "fm.log": FM / "fit_bonded" / "fm.log"},
+}
+
+
+def _fitted(ctx, engine, stage, **request):
+    from myrmidon.engines.fitting import FitRequest
+    from myrmidon.engines.mimic.dataset import assemble
+    from myrmidon.engines.mimic.force_matching import run_fit
+
+    root = ctx.workspace.root
+    data = assemble(ctx, _request(root / "inputs"), root / "dataset").result
+    engine.answer("mimicpy", "fm", writes=FITS[stage])
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / f"fit_{stage}" / "verification.trr"})
+    return data, run_fit(ctx, FitRequest(dataset="reference", stage=stage, **request), data,
+                         None, "fit_001.r0", root / "fit_001.r0")
+
+
+@pytest.mark.parametrize("stage", ["charges", "bonded"])
+def test_a_revision_states_what_the_engines_rerun_of_its_topology_reproduces(fm_ctx, engine,
+                                                                             stage):
+    from myrmidon.analysis.viz.scene import AtomVectorManifest
+
+    data, obs = _fitted(fm_ctx, engine, stage)
+    fit = obs.result
+    moved = {s.term for s in fit.shifts}
+    vectors = AtomVectorManifest.model_validate_json(
+        (fm_ctx.workspace.root / fit.vectors).read_text())
+    fm = engine.argv("mimicpy", "fm")[0]
+
+    assert (obs.ok, [f.id for f in obs.findings], len(vectors.atoms)) == (True, [], 10)
+    # the classical rerun fm subtracts is the partner's compile, never the coupled deck
+    assert (Path(fm[fm.index("-mdp") + 1]).name, fm[fm.index("-n_processes") - 1]) == (
+        "rerun.mdp", {"charges": "-dresp", "bonded": "-opt_ff"}[stage])
+    if stage == "charges":  # D-RESP moves the charges and the potential, not the forces
+        assert (fit.force_closure_error, moved) == (None, {"charge"})
+        assert fit.esp_relative_error < data.esp_relative_error
+    else:  # the bonded terms move, and the written topology reproduces the fitted model
+        assert fit.force_closure_error == 0.0 and {"bond", "angle"} <= moved
+        assert fit.training.relative_force_rmse < data.training.relative_force_rmse
+
+
+def test_a_charge_fit_is_not_restrained_toward_absent_hirshfeld_charges(fm_ctx, engine):
+    from myrmidon.core.tool import Refused
+
+    with pytest.raises(Refused) as refused:
+        _fitted(fm_ctx, engine, "charges", settings={"reference_charges": None})
+    assert [f.id for f in refused.value.findings] == ["FM_HIRSHFELD_ZERO"]
+
+
+def test_the_fit_input_states_each_keys_source(tmp_path):
+    from myrmidon.core.fitting import DatasetSummary
+    from myrmidon.engines.fitting import FitRequest
+    from myrmidon.engines.mimic.dataset import method
+    from myrmidon.engines.mimic.force_matching import fit_input
+
+    data = DatasetSummary(name="d", reference="r", trajectory="t", topology="p", coords="c",
+                          selection="s", index="i", parameters="m", frames=4,
+                          training_frames=[0, 1, 2], held_out_frames=[3],
+                          frame_weights={"2": 0.5})
+    request = FitRequest(dataset="d", stage="charges", grid={"wv": [0.1, 1.0]},
+                         settings={"we": 0.1, "eq_atoms": None})
+    values, origin = fit_input(request, data, method(), tmp_path)
+
+    assert {k: (values.get(k), origin.get(k)) for k in ("frames", "wv", "we", "wq", "eq_atoms",
+                                                       "frame_weights_file")} == {
+        "frames": ([0, 3, 1], "dataset:d"), "wv": ([0.1, 1.0], "call:grid"),
+        "we": (0.1, "call:settings"), "wq": (100000.0, "method:mimic_force_matching#wq"),
+        "eq_atoms": (None, None), "frame_weights_file": ("frame_weights.dat", "dataset:d")}
+    assert (tmp_path / "frame_weights.dat").read_text() == "0 1.0\n1 1.0\n2 0.5\n"
+
+
+# (the stage, the force closure the rerun measured, advisory) -> (kept, its error, findings)
+@pytest.mark.parametrize("stage,closure,advisory,found", [
+    ("bonded", 0.01, False, (True, None, [])),
+    ("bonded", 0.2, False, (False, "FM_CLOSURE_FAILED", [])),
+    ("bonded", 0.2, True, (True, None, ["FM_CLOSURE_FAILED"])),
+    ("bonded", None, False, (False, "FM_CLOSURE_FAILED", [])),
+    ("charges", None, False, (True, None, [])),
+])
+def test_a_revision_whose_topology_does_not_reproduce_its_fit_fails(stage, closure, advisory,
+                                                                    found):
+    from myrmidon.core.fitting import FitSummary, ForceErrors
+    from myrmidon.engines.mimic.dataset import method
+    from myrmidon.engines.mimic.force_matching import judged
+
+    fit = FitSummary(fit="fit_001.r0", dataset="d", stage=stage, topology="t",
+                     esp_relative_error=0.1, force_closure_error=closure,
+                     training=ForceErrors(frames=2, force_rmse=1.0, relative_force_rmse=0.1))
+    obs = judged(fit, [], [], method(), advisory)
+    assert (obs.ok, obs.error.code if obs.error else None, [f.id for f in obs.findings]) == found
+
+
+# (the fitted QM charges' change, on which atoms) -> the findings
+@pytest.mark.parametrize("change,found", [
+    ({}, []),
+    ({0: 0.01}, ["FM_CHARGE_CONSERVATION_FAILED"]),
+    ({0: 0.01, 1: -0.01}, ["FM_CHARGE_CONSERVATION_FAILED"]),
+    ({2: 0.01, 3: -0.01}, []),
+    ({2: 0.0002, 3: -0.0002, 4: -0.3}, ["FM_CHARGE_CONSERVATION_FAILED"]),
+])
+def test_a_charge_revision_conserves_the_region_and_its_boundary(change, found):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from myrmidon.engines.mimic.dataset import method
+    from myrmidon.engines.mimic.force_matching import charge_findings
+
+    parent = np.array([0.1, -0.1, 0.3, -0.3, 0.0])
+    fitted = parent.copy()
+    for i, dq in change.items():
+        fitted[i] += dq
+    labels = [f"A{i}" for i in range(5)]
+    roles = {"boundary_buffer": [0, 1], "target_heavy": [2, 3, 4]}
+    regions = [SimpleNamespace(charges=q, labels=labels) for q in (parent, fitted)]
+
+    assert [f.id for f in charge_findings(*regions, roles, method())] == found

@@ -462,3 +462,14 @@ def _split_molecules_row(lines: list[str], row_index: int, molecule: str, name: 
                         *lines[i + 1:]]
     raise IsolationRefused("FM_ISOLATION_UNREAD", f"the topology's [ molecules ] holds no row "
                            f"{row_index + 1}")
+
+
+def relocated(top: Path, out_dir: Path, search_dirs: tuple[Path, ...] = ()) -> Path:
+    """A copy of ``top`` in ``out_dir`` reading what the original reads: each include found
+    beside it named from there, a force-field include left to grompp's search path."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines = _relative_includes(top.read_text(errors="replace").splitlines(), top.parent,
+                               search_dirs, out_dir)
+    copy = out_dir / top.name
+    copy.write_text("\n".join(lines) + "\n")
+    return copy
