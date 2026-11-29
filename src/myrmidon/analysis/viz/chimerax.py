@@ -249,6 +249,8 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+#: asked before each view; refused by ChimeraX 1.12 offscreen, whose view stays perspective
+ORTHOGRAPHIC = "camera ortho"
 #: run by ChimeraX (``open`` of a Python file): the models named get the bond table's bonds
 BONDS_SCRIPT = """\
 import json
@@ -262,52 +264,61 @@ for model in session.models:
 """
 
 
-def atom_spec(model_id: str, spans) -> str:
-    """ChimeraX's specifier of 1-based inclusive spans of a model's atoms."""
-    runs = " | ".join(f"(@@serial_number>={a} & @@serial_number<={b})" for a, b in spans)
-    return f"({model_id} & ({runs}))"
+def named(name: str, model_id: str, spans) -> str:
+    """The command that names 1-based inclusive spans of a model's atoms ``name``, for
+    every later command to use: ChimeraX takes an attribute test in no parentheses, so a
+    union of spans cannot stand inside another specifier, and a name can."""
+    return f"name frozen {name} " + " | ".join(
+        f"{model_id}@@serial_number>={a} & {model_id}@@serial_number<={b}" for a, b in spans)
 
 
 def camera_commands(pose: CameraPose, target: str) -> list[str]:
     """The pose as ChimeraX's camera: its axes the columns of the camera's matrix, looking
     at its centre, then the view fitted to ``target`` (everything, when empty) without
-    turning."""
+    turning. The first asks for an orthographic camera, which ChimeraX 1.12 drawing
+    offscreen refuses; the view is then its perspective one."""
     rotation = np.array(pose.rotation)
     position = np.array(pose.center) + 4.0 * pose.half_width_angstrom * rotation[2]
     matrix = np.column_stack([rotation.T, position])
-    return ["camera ortho", "view matrix camera " + ",".join(f"{v:.6f}" for v in matrix.ravel()),
-            f"view {target}".strip()]
+    return [ORTHOGRAPHIC, "view matrix camera " + ",".join(f"{v:.6f}" for v in matrix.ravel()),
+            # a focus is fitted with room for the residues around it
+            *([f"view {target}", "zoom 0.6"] if target else ["view"])]
 
 
 def scene_commands(scene: SceneRevision, held: SceneRevision | None) -> list[str]:
     """The commands that take a session from ``held`` to ``scene``: how a scene just opened
-    (``held`` None) is drawn — cartoons, the focus and the residues around it, each later
-    model in its ensemble's colour, what stands in front of the focus see-through — and a
-    preset newly chosen. Models are named by their ids."""
+    (``held`` None) is drawn — cartoons on white, the focus (``vizfocus``) and the residues
+    around it, each later model in its ensemble's colour, what stands in front of the focus
+    see-through — and a preset newly chosen or QM atoms newly named (``vizqm``). Models are
+    named by their ids."""
     from myrmidon.analysis.viz import presets
 
     commands: list[str] = []
     if held is None:
         first = scene.models[0].id
-        commands.append("hide atoms; show cartoons; color lightgray target c")
+        commands += ["set bgColor white", "hide atoms; show cartoons; color lightgray target c"]
         focus = scene.spans.get("focus")
         if focus:
-            commands += [f"show {atom_spec(m.id, focus)} atoms" for m in scene.models]
-            near = atom_spec(first, focus)
-            commands.append(f"style {near} ball; show ({near} :< {scene.shell_angstrom:g}) atoms")
+            for n, model in enumerate(scene.models[1:], 2):
+                commands += [named(f"vizfocus{n}", model.id, focus), f"show vizfocus{n} atoms"]
+            commands += [named("vizfocus", first, focus), "show vizfocus atoms",
+                         "style vizfocus ball",
+                         f"show ((vizfocus :< {scene.shell_angstrom:g}) & {first}) atoms"]
         else:
-            commands.append("show ligand atoms")
+            commands.append("show ligand atoms; show ions atoms")
         occluders = [s for p in scene.poses for s in p.occluder_spans]
         if occluders:
-            commands.append(f"transparency {atom_spec(first, occluders)} 85 target c")
+            commands += [named("vizoccluders", first, occluders),
+                         "transparency vizoccluders 85 target c"]
         commands += [f"hide {m.id} cartoons; color {m.id} "
                      f"{'orange' if m.ensemble == 'compare' else 'cyan'} target a"
                      for m in scene.models[1:]]
     qm = scene.spans.get("qm_selection")
     if scene.preset and (held is None or scene.preset != held.preset
                          or qm != held.spans.get("qm_selection")):
-        commands += presets.resolve(scene.preset,
-                                    atom_spec(scene.models[0].id, qm) if qm else None)
+        if qm:
+            commands.append(named("vizqm", scene.models[0].id, qm))
+        commands += presets.resolve(scene.preset, "vizqm" if qm else None)
     return commands
 
 
@@ -424,9 +435,10 @@ class ChimeraXBackend:
         for pose in scene.poses or [None]:
             image = stem.with_name(stem.name + (f".{pose.name}" if pose else "") + ".png")
             if pose is not None:
-                target = (atom_spec(scene.models[0].id, focus)
-                          if focus and pose.name != "overview" else "")
-                for command in camera_commands(pose, target):
+                ask, *rest = camera_commands(
+                    pose, "vizfocus" if focus and pose.name != "overview" else "")
+                session.run(ask)
+                for command in rest:
                     self._do(session, command)
             self._do(session, f'save "{image}" width {width} height {height} supersample '
                      f"{supersample}" + (" transparentBackground true" if transparent else ""))
