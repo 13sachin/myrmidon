@@ -45,11 +45,16 @@ def approve_mandate():
         from myrmidon.core.tool import REGISTRY
 
         system = [{"path": path, "kind": kind} for kind, path in files.items()]
-        written = REGISTRY.call("mandate_write", ctx, {
-            "question": question, "ceiling_core_h": ceiling_core_h, "system_files": system,
-            "stages": list(stages), **({"hamiltonian": hamiltonian} if hamiltonian else {}),
+        observables = {d["name"]: {k: v for k, v in d.items() if k != "name"}
+                       for d in deliverables}
+        protocol = REGISTRY.call("protocol_write", ctx, {
+            "system_files": system, "stages": list(stages),
+            **({"hamiltonian": hamiltonian} if hamiltonian else {}),
             **({"selections": selections} if selections else {}),
-            **({"deliverables": list(deliverables)} if deliverables else {})})
+            **({"observables": observables} if observables else {})})
+        assert protocol.ok, protocol.summary
+        written = REGISTRY.call("mandate_write", ctx, {
+            "question": question, "ceiling_core_h": ceiling_core_h})
         assert written.ok, written.summary
         ws = ctx.workspace
         held = mandates.read_mandate(ws)

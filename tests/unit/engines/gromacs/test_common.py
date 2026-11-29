@@ -121,6 +121,34 @@ def test_an_energy_term_is_read_as_a_series():
         "Potential", 1002, 1001.0)
 
 
+# a last row a run cut off while writing: fewer columns, or a number cut in two
+CUT_ROWS = ["1002.000000\n", "1002.000000  -615e\n"]
+
+
+@pytest.mark.parametrize("row", CUT_ROWS)
+def test_a_cut_off_row_of_an_energy_file_is_unread_and_the_rest_read(tmp_path, row):
+    xvg = tmp_path / "energy.xvg"
+    xvg.write_text((GMX / "energy_potential.xvg").read_text() + row)
+    read = _read(xvg)
+    (series,) = read.series.values()
+    assert (len(series.values), [(u.section, u.count) for u in read.unread]) == (
+        1002, [("data", 1)])
+
+
+def test_extractions_from_one_energy_file_never_share_an_xvg(engine, tmp_path):
+    """Two measurements at once each write their own file; a failed one leaves none."""
+    from myrmidon.engines.gromacs.common import extract_energy_series
+
+    edr = tmp_path / "md.edr"
+    edr.write_bytes(b"energy file")
+    ctx = _gmx(engine)
+    engine.answer("gromacs", "energy", writes={"-o": GMX / "energy_potential.xvg"})
+    written = [extract_energy_series(ctx, edr, ["Potential"], tmp_path)[0] for _ in range(2)]
+    engine.answer("gromacs", "energy", returncode=1)
+    extract_energy_series(ctx, edr, ["Potential"], tmp_path)
+    assert (len(set(written)), sorted(tmp_path.glob("*.xvg"))) == (2, sorted(written))
+
+
 # (an .xvg's value axis line, the unit it states)
 XVG_UNITS = [('@    yaxis  label "(kJ/mol)"', "kJ/mol"),
              ('@    yaxis  label "Density (kg/m^3)"', "kg/m^3"),

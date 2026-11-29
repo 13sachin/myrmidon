@@ -20,6 +20,25 @@ def test_partition_chemistry_reader_retains_invalid_json_and_root(tmp_path):
     assert _read_chemistry(path).unread
 
 
+@pytest.mark.parametrize("multiplicity,questions", [(None, 1), (1, 0)])
+def test_an_unreadable_selection_record_leaves_the_unstated_spin_open(
+        ws_ctx, monkeypatch, multiplicity, questions):
+    """A selection's record that cannot be read settles nothing a stage does not state."""
+    from myrmidon.core import lineage
+    from myrmidon.core.simulation import QMRegion, Stage
+    from myrmidon.engines.mimic.partition_record import open_chemistry
+
+    ws = ws_ctx.workspace
+    ws.resolve("region.json").write_text("{")
+    monkeypatch.setattr(lineage, "latest_outputs", lambda *a: {"provenance": "region.json"})
+    stage = Stage(name="anneal", kind="energy_minimization", regime="qmmm",
+                  qm_region=QMRegion(components=["ligand"], charge=1,
+                                     multiplicity=multiplicity))
+    left = open_chemistry(ws, [stage], [])
+    assert (len(left.questions), [f.id for f in left.findings]) == (
+        questions, ["READER_DATA_UNREAD"])
+
+
 PREPQM = Path(__file__).parents[3] / "fixtures/mimicpy"
 
 

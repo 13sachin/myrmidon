@@ -26,7 +26,12 @@ from myrmidon.core.validation import Finding
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.execution.jobs import Spend, spent_under_mandates
 from myrmidon.execution.qm_region import open_chemistry, region_charges
-from myrmidon.orchestration.protocol import APPROVAL_FORMS, compiled, incoherent
+from myrmidon.orchestration.protocol import (
+    APPROVAL_FORMS,
+    compiled,
+    incoherent,
+    unsupported_scan,
+)
 
 
 class MandateStatement(BaseModel):
@@ -332,6 +337,8 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
                                            "how a number is measured goes in its "
                                            "observable's params"))
     view = spec or simulation.SimulationSpec()
+    if (refusal := unsupported_scan(view.stages)) is not None:
+        return refusal
     dropped = _held_elsewhere_dropped(view, locks)
     from myrmidon.knowledge.methods import TemplateStore, step_problems
 

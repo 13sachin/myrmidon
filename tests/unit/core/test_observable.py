@@ -3,7 +3,7 @@
 import pytest
 
 from myrmidon.core.observable import Observable, StateRef
-from myrmidon.core.simulation import SimulationSpec, Stage, observable_of
+from myrmidon.core.simulation import QMRegion, SimulationSpec, Stage, observable_of
 
 
 def _md(name: str) -> Stage:
@@ -40,6 +40,21 @@ def test_minimised_is_refused_when_no_minimisation_precedes_the_stage():
     dynamics = SimulationSpec(stages=[_md("md")])
     with pytest.raises(ValueError):
         StateRef.parse("minimised", dynamics, "md")
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("minimised", "minimise"), ("anneal", "anneal")])
+def test_minimised_over_a_coupled_stage_is_the_classical_minimisation(text, expected):
+    """A coupled annealing is a minimisation too, and writes no pose the classical
+    production is measured against."""
+    region = QMRegion(components=["ligand"])
+    coupled = SimulationSpec(stages=[
+        Stage(name="minimise", kind="energy_minimization"), _md("production"),
+        Stage(name="anneal", kind="energy_minimization", regime="qmmm", qm_region=region),
+        Stage(name="qm_production", kind="molecular_dynamics", regime="qmmm",
+              qm_region=region, ensemble="NVE", duration_ps=1)])
+    assert StateRef.parse(text, coupled, "qm_production") == StateRef(
+        kind="stage_end", stage=expected)
 
 
 def test_a_deliverables_observable_carries_its_parsed_reference_state(mandate):

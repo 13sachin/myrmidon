@@ -111,6 +111,17 @@ def test_a_study_that_cannot_bind_is_refused_and_no_mandate_written(study, chang
         False, "MANDATE_STAGE", ["MANDATE_STAGE"], None)
 
 
+@pytest.mark.parametrize("parameter", ["hamiltonian.qm.cutoff_ry", "hot.qm_region.padding_nm"])
+def test_a_scan_over_another_parameter_than_frames_is_refused_before_it_is_priced(
+        study, parameter):
+    """Only a scan over frames is run: any other would be priced per value and run once."""
+    ctx, system = study
+    stage = {**QMMM_WRITE["stages"][0], "scan": {"parameter": parameter, "values": [70, 90]}}
+    obs = _protocol(ctx, system, **{**QMMM_WRITE, "stages": [stage], "locks": []})
+    assert (obs.ok, obs.error.code, read_protocol(ctx.workspace)) == (
+        False, "SCAN_PARAMETER_UNSUPPORTED", None)
+
+
 def test_every_reference_is_pinned_with_the_atoms_it_holds_and_recorded_as_produced(study):
     ctx, system = study
     written = _protocol(ctx, system)

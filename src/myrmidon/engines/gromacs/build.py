@@ -568,9 +568,6 @@ def build_system(ctx: ToolContext, p) -> Observation:
         for path, role in [*final, *written]:
             if role == "structure":
                 count = read_gro_info(path)[0]
-                if count < len(retained):
-                    return stop("rebox", "a build output lost solute atoms",
-                                code="REBOX_SOLUTE_LOST")
                 replacement.targets.append(MappedAtoms(
                     target=ArtifactRef.from_path(path, role, root=ws.root),
                     source_ordinals=[*retained, *([None] * (count - len(retained)))]))

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 from pathlib import Path
 
 import numpy as np
 
-from myrmidon.core.artifacts import fresh_path
 from myrmidon.core.observable import Series
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines import process
@@ -86,17 +87,26 @@ def extract_energy_series(ctx: ToolContext, edr: Path, terms: list[str], stage: 
                           ) -> tuple[Path, Completed]:
     """``gmx energy`` for the named terms of an energy file, into an .xvg under ``stage``
     named after the energy file and never overwritten, so a report re-reads the file the
-    ledger recorded; (the .xvg, the process). The file exists only when the process
+    ledger recorded; (the .xvg, the process). The name is reserved on disk before gmx runs,
+    so two extractions at once never write one file; the file exists only when the process
     succeeded."""
-    xvg = fresh_path(stage / f"{edr.stem}_energy.xvg")
+    fd, name = tempfile.mkstemp(prefix=f"{edr.stem}_energy_", suffix=".xvg", dir=stage)
+    os.close(fd)
+    xvg = Path(name)
     from myrmidon.engines.gromacs.simulated import energy_series as simulated_series
 
     simulated = simulated_series(edr, terms)
     if simulated is not None:  # a simulated run's: its series are in its sidecar
         xvg.write_text(simulated)
         return xvg, Completed(["energy", "-f", str(edr)], 0, "", "")
-    proc = run_gmx(ctx, ["energy", "-f", str(edr), "-o", str(xvg)], cwd=stage,
+    written = xvg.with_name(f"{xvg.stem}_written.xvg")
+    proc = run_gmx(ctx, ["energy", "-f", str(edr), "-o", str(written)], cwd=stage,
                    stdin="\n".join(terms) + "\n\n")
+    if proc.returncode == 0 and written.is_file():
+        os.replace(written, xvg)
+    else:
+        xvg.unlink()
+        written.unlink(missing_ok=True)
     return xvg, proc
 
 
@@ -116,19 +126,24 @@ def read_energy_series(xvg: Path, proc: Completed, terms: list[str]) -> EnergySe
         absent = bool(menu) and "No energy terms selected" in said
         return EnergySeries({}, proc, available_terms=menu if absent else [])
     text = xvg.read_text()
-    data, legends = parse_xvg(text)
+    read = parse_xvg(text)
+    data, legends = read.value
     found: dict[str, Series] = {}
     if data.ndim == 2 and data.shape[1] >= 2:
         time_ps = [float(v) for v in data[:, 0]]
         found = {name: Series(time_ps=time_ps, values=[float(v) for v in data[:, i]])
                  for i, name in enumerate(legends or terms, start=1) if i < data.shape[1]}
-    return EnergySeries(_as_asked(found, terms), proc, unit=parse_xvg_unit(text), path=xvg)
+    return EnergySeries(_as_asked(found, terms), proc, unit=parse_xvg_unit(text), path=xvg,
+                        unread=read.unread)
 
 
-def parse_xvg(text: str) -> tuple[np.ndarray, list[str]]:
-    """(data, legends) of an .xvg; data column 0 is time."""
+def parse_xvg(text: str) -> Reading[tuple[np.ndarray, list[str]]]:
+    """(data, legends) of an .xvg; data column 0 is time. A data row that is not numbers,
+    or holds another number of columns than the first one read (a run cut off while
+    writing), is left unread."""
     legends: list[str] = []
     rows: list[list[float]] = []
+    read: Reading[tuple[np.ndarray, list[str]]] = Reading((np.array([]), legends))
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
@@ -138,8 +153,17 @@ def parse_xvg(text: str) -> tuple[np.ndarray, list[str]]:
             if m:
                 legends.append(m.group(1))
             continue
-        rows.append([float(x) for x in line.split()])
-    return np.array(rows), legends
+        try:
+            row = [float(x) for x in line.split()]
+        except ValueError:
+            read.skip("data", line, "not a row of numbers")
+            continue
+        if rows and len(row) != len(rows[0]):
+            read.skip("data", line, f"{len(row)} columns where the first row has {len(rows[0])}")
+            continue
+        rows.append(row)
+    read.value = (np.array(rows), legends)
+    return read
 
 
 def parse_xvg_unit(text: str) -> str:

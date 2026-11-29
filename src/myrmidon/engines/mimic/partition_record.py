@@ -97,19 +97,24 @@ def open_chemistry(ws: Workspace, stages: list[Stage], rules: list,
     if not regions or side is None:
         return RegionQuestions()
     reading = _read_chemistry(ws.resolve(side))
-    if reading.unread:
-        return RegionQuestions(findings=reading.findings(side))
+    # an unreadable record settles nothing: what no stage states stays open
+    unread = bool(reading.unread)
     left = reading.value
     questions = []
     # a lock settles the charge of the stage it names, and no other stage's
     named = [selected_for] if selected_for else [s.name for s in stages]
     decided = any(charge_lock(rules, n) is not None for n in named)
-    if left.get("charge") is None and not decided:
-        questions.append("What is the QM region's net charge? (the selected atoms' topology "
-                         "charges sum to no integer: say what the selection cuts)")
-    if left.get("multiplicity") is None and any(r.multiplicity is None for r in regions):
-        questions.append(f"What is the QM region's spin multiplicity? ({left.get('spin_why')})")
-    return RegionQuestions(questions)
+    unreadable = "the selection's record cannot be read"
+    if not decided and (any(r.charge is None for r in regions) if unread
+                        else left.get("charge") is None):
+        why = unreadable if unread else ("the selected atoms' topology charges sum to no "
+                                         "integer: say what the selection cuts")
+        questions.append(f"What is the QM region's net charge? ({why})")
+    if (unread or left.get("multiplicity") is None) and any(
+            r.multiplicity is None for r in regions):
+        why = unreadable if unread else left.get("spin_why")
+        questions.append(f"What is the QM region's spin multiplicity? ({why})")
+    return RegionQuestions(questions, findings=reading.findings(side))
 
 
 def region_facts(cpmd_input: Path) -> Reading[dict]:

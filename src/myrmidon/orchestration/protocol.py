@@ -506,6 +506,19 @@ def incoherent(said: list[str], findings: Sequence[Finding] = (),
                         "the components, groups or selections the manifest shows"))
 
 
+def unsupported_scan(stages: Sequence[simulation.Stage]) -> Observation | None:
+    """The refusal of a stage scanning another parameter than its frames: only a scan over
+    frames is run, so any other would be priced once per value and run once."""
+    said = [f"stage {s.name}: scan over {s.scan.parameter}; a stage scans its frames only"
+            for s in stages if s.scan is not None and s.scan.parameter != "frames"]
+    if not said:
+        return None
+    return incoherent(said, code="SCAN_PARAMETER_UNSUPPORTED").model_copy(update={
+        "error": ToolError(code="SCAN_PARAMETER_UNSUPPORTED", message=said[0],
+                           hint="write one single_point_calculation stage per parameter "
+                           "value; Stage.scan currently runs parameter='frames' only")})
+
+
 def _observe_protocol(ctx: ToolContext, spec: simulation.SimulationSpec, comp,
                       summary: str) -> Observation:
     return Observation(
@@ -629,6 +642,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         if not said:
             raise
         return incoherent(said)
+    if (refusal := unsupported_scan(spec.stages)) is not None:
+        return refusal
     from myrmidon.execution.gate import protocol_facts
 
     locks = list(held.locks) if held is not None else []

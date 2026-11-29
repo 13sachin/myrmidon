@@ -85,7 +85,7 @@ def test_large_detail_can_be_recalled_in_bounded_pages(ws_ctx):
         assert page.ok, page.summary
         window = page.read_window
         assert window['offset'] == offset and window['returned_chars'] <= 50_000
-        pieces.append(page.summary.removeprefix('[truncated]\n'))
+        pieces.append(page.summary[len(page.summary) - window['returned_chars']:])
         if window['complete']:
             break
         assert window['next_offset'] > offset

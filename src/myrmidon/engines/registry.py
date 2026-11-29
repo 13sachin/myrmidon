@@ -24,7 +24,7 @@ from myrmidon.core.validation import Finding
 from myrmidon.engines.partner import PartnerEngine
 from myrmidon.engines.process import Completed
 from myrmidon.engines.qm import QMMethod, QMPartitioner
-from myrmidon.engines.reading import Reading
+from myrmidon.engines.reading import Reading, Unread
 
 # the roles of a run every tool asks for, by how the engines' collectors record them: the
 # compressed trajectory to measure on, the one that carries forces, a coupled run's main
@@ -205,13 +205,14 @@ class EnergySeries:
     label it was asked by (``series``, empty when none could be read), the unit its value
     axis states ("" when none, or the terms differ in unit), the terms the file offers when
     it holds none of those asked (``available_terms``), the file the engine wrote them into
-    (None when it wrote none) and the process that wrote it."""
+    (None when it wrote none), the process that wrote it, and the rows of it left unread."""
 
     series: dict[str, Series]
     proc: Completed
     unit: str = ""
     available_terms: list[str] = field(default_factory=list)
     path: Path | None = None
+    unread: list[Unread] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

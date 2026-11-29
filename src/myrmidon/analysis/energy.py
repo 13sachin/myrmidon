@@ -50,7 +50,7 @@ def energy_term(ctx: ToolContext, params, term: str) -> EnergyTerms:
     if params._series:
         path = ctx.workspace.resolve(params._series)
         found, unit = read_series_table(path)
-        return _term(ctx, found, unit, path, term, None)
+        return _term(ctx, found, unit, path, term, None, [])
     stage = ctx.workspace.stage("analysis")
     source = resolve_in_ws(ctx, params.energy_file)
     held = adapter_owning(source).energy_series(ctx, source, [term], stage)
@@ -65,19 +65,21 @@ def energy_term(ctx: ToolContext, params, term: str) -> EnergyTerms:
             notes=[Finding(id="ENERGY_TERM_ABSENT", message=f"the energy file holds no "
                            f"{term!r}: the run did not write it",
                            details={"term": term, "offers": offers})] if offers else [])
-    return _term(ctx, held.series, held.unit, held.path, term, command)
+    return _term(ctx, held.series, held.unit, held.path, term, command,
+                 [u.finding(ctx.workspace.relpath(held.path)) for u in held.unread])
 
 
 def _term(ctx: ToolContext, found: dict[str, Series], unit: str, path: Path, term: str,
-          command: list[str] | None) -> EnergyTerms:
-    """The one term ``found`` holds for ``term``, as its series, read from ``path``."""
+          command: list[str] | None, unread: list[Finding]) -> EnergyTerms:
+    """The one term ``found`` holds for ``term``, as its series, read from ``path``; the
+    rows of the file left unread (``unread``) are noted."""
     series = found.get(term) or next(iter(found.values()), None)
     if series is None or not series.values:
         return EnergyTerms(ok=False, summary=f"no data rows in {ctx.workspace.relpath(path)}",
-                           command=command)
+                           command=command, notes=unread)
     span = series.time_ps[-1] - series.time_ps[0]
     return EnergyTerms(
         summary=f"{term} over {span:.1f} ps, {len(series.values)} values", command=command,
         artifacts=[ArtifactRef.from_path(path, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(path), frames=len(series.values),
-        series={"": series}, time_span_ps=span, file_unit=unit)
+        series={"": series}, time_span_ps=span, file_unit=unit, notes=unread)

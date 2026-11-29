@@ -123,11 +123,14 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
     text = target.read_text(errors="replace")
     end = min(len(text), offset + max_chars)
     page = text[offset:end]
-    truncated = offset > 0 or end < len(text)
+    if end < len(text):
+        header = (f"[truncated: chars {offset}..{end} of {len(text)}; call file_read with "
+                  f"offset={end} to read further]\n")
+    else:
+        header = f"[slice: chars {offset}..{end} of {len(text)}]\n" if offset > 0 else ""
     return Observation(
         ok=True,
-        summary=(f"{target}{where}:\n" if where else "")
-        + ("[truncated]\n" if truncated else "") + page,
+        summary=(f"{target}{where}:\n" if where else "") + header + page,
         read_window={'offset': offset, 'returned_chars': len(page),
                      'total_chars': len(text), 'next_offset': end, 'complete': end == len(text)},
         # a look at a file, like file_check: it consumes nothing and produces nothing,
