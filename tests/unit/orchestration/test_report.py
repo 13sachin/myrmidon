@@ -245,7 +245,7 @@ def complex_system(ws_ctx):
 
 def _approved(ws_ctx, nvt_system, **extra):
     return approved_study(ws_ctx, nvt_system["structure"], nvt_system["topology"], COMPLEX_STAGES,
-                          decisions_yours=COMPLEX_LOCKS, **extra)
+                          locks=COMPLEX_LOCKS, **extra)
 
 
 def _prepared(ws_ctx, stage, nvt_system):
@@ -260,9 +260,9 @@ def test_a_run_of_another_stage_stands_in_for_no_deliverable_and_no_stage(
     from myrmidon.core.mandate import deliverable_findings
 
     ws = ws_ctx.workspace
-    _approved(ws_ctx, complex_system, deliverables=[
-        {"name": "potential energy", "tool": "observable_measure", "over": "production",
-         "params": {"property": "potential_energy"}}])
+    _approved(ws_ctx, complex_system, observables={
+        "potential energy": {"tool": "observable_measure", "over": "production",
+                             "params": {"property": "potential_energy"}}})
     _prepared(ws_ctx, "em", complex_system)
     job = REGISTRY.call("stage_run", ws_ctx, {"stage": "em"})
     assert job.ok, job.summary

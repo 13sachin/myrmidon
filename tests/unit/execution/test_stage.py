@@ -890,7 +890,7 @@ def test_a_stage_an_engine_says_cannot_render_is_not_prepared(ws_ctx, decisions,
     coupled_study(ws_ctx, [{"name": "run", "kind": "molecular_dynamics", "regime": "qmmm",
                             "ensemble": "NVE", "steps": 50, "qm_region": {
                                 "components": ["solute"], "charge": -1, "multiplicity": 1}}],
-                  decisions_yours=decisions)
+                  locks=decisions)
     prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="run"),
                              rules=researcher_locks(ws_ctx.workspace))
     assert (prepared.error.code if prepared.error else None) == code

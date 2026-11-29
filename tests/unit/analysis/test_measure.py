@@ -89,7 +89,7 @@ def _density_deliverable(ctx):
         "hamiltonian": {"mm": "amber"},
         "stages": [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
                     "temperature_k": 300, "duration_ps": 100}],
-        "deliverables": [{"name": "density", "property": "density", "over": "md"}]}).ok
+        "observables": {"density": {"property": "density", "over": "md"}}}).ok
     planted_segments(ctx, "md", [_energy(ctx, "md/0/md.edr", [0.0, 1.0], 1000.0)])
 
 
@@ -222,8 +222,8 @@ def _a_protocol_naming_another_target(ctx, files):
     from tests.conftest import COMPLEX_STAGES, approved_study
 
     approved_study(ctx, files["structure"], files["topology"], COMPLEX_STAGES[-1:],
-                   deliverables=[{"name": "fold", "property": "rmsd", "target": "protein",
-                                  "over": "production"}])
+                   observables={"fold": {"property": "rmsd", "target": "protein",
+                                         "over": "production"}})
     return {}
 
 

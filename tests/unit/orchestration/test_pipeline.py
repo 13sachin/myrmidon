@@ -23,8 +23,8 @@ from myrmidon.orchestration.pipeline import _stopping, run_through
 #: a second classical stage that continues the first, and a deliverable over each
 THEN = {"name": "longer", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
         "steps": 500, "starts_from": "nvt"}
-MEASURED = [{"name": "T nvt", "property": "temperature", "over": "nvt"},
-            {"name": "T longer", "property": "temperature", "over": "longer"}]
+MEASURED = {"T nvt": {"property": "temperature", "over": "nvt"},
+            "T longer": {"property": "temperature", "over": "longer"}}
 CRASHED = GROMACS_FIXTURES / "mdrun_settle_crash.log"
 
 
@@ -35,7 +35,7 @@ def two_stages(ws_ctx):
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
     approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE, THEN],
-                   deliverables=MEASURED)
+                   observables=MEASURED)
     return ws_ctx
 
 

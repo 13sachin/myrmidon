@@ -21,8 +21,6 @@ from myrmidon.engines.reading import Reading
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 GMX = FIXTURES / "gromacs"
 ACETONE = FIXTURES / "acetone"
-#: the troubleshooting text the MPI build of GROMACS 2021.6 ends every fatal error with
-FOOTER = (GMX / "grompp_error_mpi_footer.err").read_text()
 
 # (what grompp 2021.6 printed, what stopped it)
 STOPPED = [

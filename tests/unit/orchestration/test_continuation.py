@@ -50,7 +50,7 @@ def _unattended(ws_ctx, fails, reruns=1, fixes=0):
     before it completes: its submission."""
     ws = ws_ctx.workspace
     structure_mandate(ws_ctx, reruns=reruns, model_fixes=fixes,
-                      deliverables=[{"name": "the count"}])
+                      observables={"the count": {}})
     sign(ws_ctx)
     (ws.root / "analysis").mkdir()
     (ws.root / "analysis" / "flaky.py").write_text("open('tries.txt', 'a').write('x')\n")
@@ -88,7 +88,7 @@ def _settled(ws_ctx, rerun=_rerun):
 
 
 def test_a_mandate_with_nothing_submitted_is_done_without_a_rerun(ws_ctx):
-    structure_mandate(ws_ctx, reruns=1, model_fixes=0, deliverables=[{"name": "the count"}])
+    structure_mandate(ws_ctx, reruns=1, model_fixes=0, observables={"the count": {}})
     sign(ws_ctx)
     assert _settled(ws_ctx) == (0, 0, False)
 
@@ -169,7 +169,7 @@ def test_a_revised_mandate_once_approved_starts_afresh(parked):
     inbox.answer(inbox.open_questions()[-1].entry_id, "stop", by="researcher")
     tick(parked, wake=_woken(parked))
     structure_mandate(parked, reruns=1, model_fixes=1, ceiling_core_h=20.0, revise=True,
-             reason="a larger ceiling", deliverables=[{"name": "the count"}])
+             reason="a larger ceiling", observables={"the count": {}})
     sign(parked)
     revised = tick(parked, wake=_woken(parked))
     assert (revised.blocked, revised.reran, _recorded(parked.workspace)[0]["stopped"]) == (

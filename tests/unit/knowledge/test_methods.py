@@ -291,7 +291,7 @@ def test_a_charge_the_researcher_locks_stands_against_the_topologys(recharged):
     oxidised = {"said": "the radical cation", "locks": {"production.qm_region.charge": 0}}
     locked = write_study(recharged, {
         "question": "acetone under QM/MM", "revise": True, "reason": "the oxidised state",
-        "decisions_yours": [oxidised]})
+        "locks": [oxidised]})
     written = REGISTRY.call("protocol_write", recharged, {})
     assert (locked.ok, written.ok, read_protocol(recharged.workspace).stage("production")
             .qm_region.charge) == (True, True, 0)

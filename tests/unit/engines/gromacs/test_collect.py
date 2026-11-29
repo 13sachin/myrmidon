@@ -79,6 +79,39 @@ def test_a_failed_run_states_the_engines_error_text_not_its_header(ws_ctx, stder
         (GMX / "mdrun_settle_crash.log").read_text().rstrip().splitlines()[-1])
 
 
+# a dynamics run's log after 50 ps on 48 cores booked for 10 minutes (the log test_pace reads)
+STEP = "           Step           Time\n          {:d}       {:.5f}\n"
+STOPPED = "There are: 33506 Atoms\n" + STEP.format(0, 0.0) + STEP.format(25000, 50.0)
+# (the scheduler's end of the run, its code, the paces recorded under the studies root): a
+# walltime kill records the pace its retry is sized from; a cancelled job is never read as a
+# finished run, and measures no pace
+ENDED_SHORT = [
+    ("TIMEOUT", "RUN_WALLTIME_REACHED", [(33506, 48, 7.2)]),
+    ("CANCELLED", "JOB_CANCELLED", []),
+]
+
+
+@pytest.mark.parametrize("state, code, paces", ENDED_SHORT)
+def test_a_run_ended_by_the_scheduler_is_failed_and_a_walltime_kill_records_its_pace(
+        ws_ctx, state, code, paces):
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.collect import collect_run
+    from myrmidon.execution.backend import JobSpec, Resources
+    from myrmidon.execution.pace import read_paces
+
+    stage = ws_ctx.workspace.stage("md")
+    (stage / "md.log").write_text(STOPPED)
+    record = SimpleNamespace(job_id="job", label="md", meta={"deffnm": "md"}, spec=JobSpec(
+        argv=["gmx", "mdrun"], cwd=stage, stderr="md.stderr",
+        resources=Resources(ntasks=48, walltime_min=10)))
+    obs = collect_run(ws_ctx, record, JobState[state], None)
+    recorded = read_paces(ws_ctx.config.studies_root)
+    assert (obs.ok, obs.error.code, [(p.atoms, p.cores, round(p.ns_per_day, 2))
+                                     for p in recorded]) == (False, code, paces)
+
+
 # (a real minimisation's log, whether its run is collected, the code it fails on, the ids of
 # what it leaves the researcher to accept): no step taken, steps taken short of the
 # tolerance, converged

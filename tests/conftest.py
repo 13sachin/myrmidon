@@ -1,5 +1,6 @@
 import copy
 import itertools
+import json
 import shutil
 from pathlib import Path
 
@@ -392,20 +393,6 @@ def solvated(ws_ctx):
 
 
 @pytest.fixture
-def planted_run(ws_ctx):
-    """A workspace in which one prepared stage has run under an approved mandate and the job
-    has been collected — a run with a ledger and a job store, which is what `watch`
-    follows."""
-    ws = ws_ctx.workspace
-    files = planted_complex(ws_ctx)
-    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
-    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
-    prepared, run = prepare_and_run(ws_ctx, "nvt", walltime_min=5)
-    _registry().call("job_status", ws_ctx, {"job_id": run.job_id, "wait_seconds": 20})
-    return ws_ctx, ws
-
-
-@pytest.fixture
 def cli_env(tmp_path, monkeypatch):
     """What the `myrmidon` command sees in a test: a machine config of its own.
 
@@ -465,31 +452,28 @@ def _registry():
     return REGISTRY
 
 
-#: what a call states of the protocol, as protocol_write takes it
+#: what a call states of the protocol, as write_study_protocol takes it
 PROTOCOL_FIELDS = ("system_description", "system_files", "selections", "hamiltonian",
                    "protocol", "stages", "observables")
 
 
 def write_study(ctx, call: dict):
-    """One call stating a study's protocol and its mandate, as protocol_write and then
-    mandate_write: the system, the Hamiltonian, the stages and the observables (a
-    ``deliverables`` list, by each one's name) to the protocol; the question, the ceiling,
-    the researcher's locks (``decisions_yours``) and the rest to the mandate. The protocol's
-    result where it is refused or the call states nothing of the mandate, else the
+    """One call stating a study's protocol and its mandate, as the protocol and mandate steps
+    take them: the system, the Hamiltonian, the stages and the observables to the protocol;
+    the question, the ceiling, the researcher's locks and the rest to the mandate. The
+    protocol's result where it is refused or the call states nothing of the mandate, else the
     mandate's."""
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
+
     protocol = {k: v for k, v in call.items() if k in PROTOCOL_FIELDS}
-    if "deliverables" in call:
-        protocol["observables"] = {d["name"]: {k: v for k, v in d.items() if k != "name"}
-                                   for d in call["deliverables"]}
-    mandate = {k: v for k, v in call.items()
-               if k not in (*PROTOCOL_FIELDS, "deliverables", "decisions_yours")}
-    if "decisions_yours" in call:
-        mandate["locks"] = call["decisions_yours"]
-    if protocol or "deliverables" in call:
-        written = _registry().call("protocol_write", ctx, protocol)
+    mandate = {k: v for k, v in call.items() if k not in PROTOCOL_FIELDS}
+    assert set(mandate) <= set(MandateStatement.model_fields), mandate
+    if protocol:
+        written = write_study_protocol(ctx, ProtocolStatement.model_validate(protocol))
         if not written.ok or not mandate:
             return written
-    return _registry().call("mandate_write", ctx, mandate)
+    return write_mandate(ctx, MandateStatement.model_validate(mandate))
 
 
 #: a classical stage any test can run
@@ -684,7 +668,7 @@ def _approved(ws_ctx, nvt_system, stages=COMPLEX_STAGES, locks=COMPLEX_LOCKS):
         "ceiling_core_h": 500.0,
         "system_files": [{"path": nvt_system["structure"], "kind": "structure"},
                          {"path": nvt_system["topology"], "kind": "topology"}],
-        "stages": stages, "decisions_yours": locks})
+        "stages": stages, "locks": locks})
     assert written.ok and written.status == "ready", written.summary
     mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
                              approver="researcher", via="terminal")
@@ -823,3 +807,15 @@ def supplied_study(ws_ctx):
     obs = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "supplied"})
     assert obs.ok, obs.summary
     return ws_ctx
+
+
+def _spin_open(text: str) -> str:
+    """A QM region's chemistry record that leaves the spin open: a multiplicity its
+    electrons do not decide."""
+    return json.dumps({**json.loads(text), "multiplicity": None,
+                       "spin_why": "the supplied chemistry record leaves spin open"})
+
+
+def _unreadable(text: str) -> str:
+    """A QM region's chemistry record cut short."""
+    return "{"

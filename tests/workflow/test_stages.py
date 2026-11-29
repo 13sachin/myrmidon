@@ -112,15 +112,13 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
     """A property of a classical stage and of a coupled one is one call, named by deliverable:
     which extractor reads what is the harness's."""
 
-    deliverable = [
-        {"name": "T md", "property": "temperature", "over": "md"},
-        {"name": "drift md", "property": "conserved_energy", "over": "md",
-         "statistics": ["drift"]},
-        {"name": "T hot", "property": "temperature", "over": "hot"},
-        {"name": "drift hot", "property": "conserved_energy", "over": "hot",
-         "statistics": ["drift"]},
-        {"name": "dipole prod", "property": "dipole_moment", "over": "prod"},
-    ]
+    observables = {
+        "T md": {"property": "temperature", "over": "md"},
+        "drift md": {"property": "conserved_energy", "over": "md", "statistics": ["drift"]},
+        "T hot": {"property": "temperature", "over": "hot"},
+        "drift hot": {"property": "conserved_energy", "over": "hot", "statistics": ["drift"]},
+        "dipole prod": {"property": "dipole_moment", "over": "prod"},
+    }
     coupled_study(ws_ctx, [
         {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
@@ -129,7 +127,7 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
          "qm_region": REGION},
         {"name": "prod", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
          "steps": 10,
-         "temperature_k": 300, "qm_region": REGION}], deliverables=deliverable)
+         "temperature_k": 300, "qm_region": REGION}], observables=observables)
     assert [d.tool for d in read_protocol(ws_ctx.workspace).observables.values()] == [""] * 5
     assert read_protocol(ws_ctx.workspace).observables
     # nothing has run: measured as approved or not at all
@@ -140,8 +138,8 @@ def test_every_deliverable_is_measured_through_one_tool_on_either_regime(ws_ctx)
     for stage in ("md", "hot", "prod"):
         assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage, "structure": system}).ok
         assert _run_stage(ws_ctx, stage)[1].ok
-    measured = {d["name"]: REGISTRY.call("observable_measure", ws_ctx, {"deliverable": d["name"]})
-                for d in deliverable}
+    measured = {name: REGISTRY.call("observable_measure", ws_ctx, {"deliverable": name})
+                for name in observables}
     assert all(obs.ok for obs in measured.values()), {
         name: obs.summary[:150] for name, obs in measured.items() if not obs.ok}
     events = [e for e in ws_ctx.workspace.ledger.events()

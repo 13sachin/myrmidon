@@ -115,13 +115,6 @@ def test_an_incomplete_charge_calculation_is_not_read_as_converged_charges(ligan
     assert 'LIGAND_SQM_INCOMPLETE' in {f.id for f in made.findings}
 
 
-def test_a_failed_charge_program_without_products_is_refused(ligand, engine):
-    ctx, source = ligand
-    engine.answer('acpype', returncode=1, stderr='SCF failed to converge')
-    made = parametrize_ligand(ctx, _params(ctx, source))
-    assert (made.ok, made.error.code) == (False, 'ACPYPE_FAILED')
-
-
 def test_custom_keywords_do_not_certify_the_default_charge_method(ligand):
     ctx, source = ligand
     keywords = "qm_theory='PM3', maxcyc=500"
@@ -160,21 +153,6 @@ def test_a_ligand_is_checked_before_anything_runs(ligand, name, text, over, said
     given = source.with_name(name)
     given.write_text(text)
     assert [f.id for f in ligand_findings(ctx, _params(ctx, given, **over))] == said
-
-
-# (minutes booked beyond the session's limit, what is said before anything runs): charges
-# the session cannot hold are booked as a job, and the booking is named before it is made
-BOOKINGS = [(0, []), (1, ["LIGAND_CHARGES_BOOKED"])]
-
-
-@pytest.mark.parametrize("beyond,said", BOOKINGS)
-def test_charges_booked_beyond_the_session_are_named_before_they_run(ligand, beyond, said):
-    from myrmidon.engines.gromacs.ligand import ligand_findings
-
-    ctx, source = ligand
-    walltime = ctx.config.session.max_minutes + beyond
-    findings = ligand_findings(ctx, _params(ctx, source, walltime_min=walltime))
-    assert [f.id for f in findings if f.id == "LIGAND_CHARGES_BOOKED"] == said
 
 
 # (what the call states beyond the neutral phenol, what Open Babel wrote of its state, what

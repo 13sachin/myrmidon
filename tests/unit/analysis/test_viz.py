@@ -8,8 +8,8 @@ from pathlib import Path
 from tests.conftest import prepare_and_run, wait_for
 
 from myrmidon.analysis.viz.session import CommandResult, VizOpenRequest, VizSession, open_viz
-from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.discovery import EngineInfo
+from myrmidon.execution.jobs import JobStatusRequest, job_status_of
 
 
 class _Session:
@@ -33,8 +33,12 @@ def test_a_stages_frames_are_opened_as_chimerax_reports_them_from_the_run_record
     monkeypatch.setattr(VizSession, "ensure", classmethod(lambda cls, b, d: (session, True)))
     _, run = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_system["structure"]})
     wait_for(ws_ctx, run.job_id)
-    REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
+    collected = {(a.role, a.path): a.sha256 for a in job_status_of(
+        ws_ctx, JobStatusRequest(job_id=run.job_id)).artifacts}
     obs = open_viz(ws_ctx, VizOpenRequest(stage="nvt"))
-    assert ({a.role for a in obs.inputs} >= {"structure", "trajectory"},
+    # the frames are read from the structure and the compressed trajectory the run left
+    assert ({(a.role, a.path): a.sha256 for a in obs.inputs},
             [a.role for a in obs.artifacts], obs.n_atoms, obs.chains) == (
-        True, ["structure", "snapshot"], 304, {"A": 20})
+        {key: collected[key] for key in [("structure", "02_nvt/nvt.gro"),
+                                         ("trajectory", "02_nvt/nvt.xtc")]},
+        ["structure", "snapshot"], 304, {"A": 20})

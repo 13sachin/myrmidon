@@ -1,4 +1,5 @@
 import pytest
+from tests.conftest import _spin_open, _unreadable
 
 
 def test_unread_partition_charge_keeps_its_source(ws_ctx):
@@ -65,20 +66,6 @@ def _moved(ws_ctx) -> str:
 def _as_recorded(text: str) -> str:
     """The region's chemistry as the partition recorded it: acetone, neutral, a singlet."""
     return text
-
-
-def _spin_open(text: str) -> str:
-    """A chemistry record that leaves the spin open: a multiplicity its electrons do not
-    decide."""
-    import json
-
-    return json.dumps({**json.loads(text), "multiplicity": None,
-                       "spin_why": "the supplied chemistry record leaves spin open"})
-
-
-def _unreadable(text: str) -> str:
-    """A chemistry record cut short."""
-    return "{"
 
 
 ACT = ["add resname is ACT"]

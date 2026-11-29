@@ -412,14 +412,16 @@ TWO_MODELS = (f"MODEL        1\n{_LYSOZYME_ATOMS}ENDMDL\n"
 
 
 def _select(ctx, monkeypatch, deposit, jz4_formula="C9 H12 O", **params):
-    """``deposit`` selected as ``params`` ask, the dictionary drawing JZ4 as
-    ``jz4_formula`` and holding no other code."""
+    """``deposit`` (a PDB file's text, or a file the study holds) selected as ``params``
+    ask, the dictionary drawing JZ4 as ``jz4_formula`` and holding no other code."""
     from myrmidon.engines.structure.prepare import StructureSelectRequest, select_structure
 
     monkeypatch.setattr("myrmidon.engines.structure.prepare.ccd_facts",
                         lambda code: {"formula": jz4_formula} if code == "JZ4" else {})
-    path = ctx.workspace.stage("fetch") / "deposit.pdb"
-    path.write_text(deposit)
+    path = deposit
+    if isinstance(deposit, str):
+        path = ctx.workspace.stage("fetch") / "deposit.pdb"
+        path.write_text(deposit)
     return select_structure(ctx, StructureSelectRequest(
         structure=ctx.workspace.relpath(path), **params))
 
@@ -586,41 +588,39 @@ def test_a_fetched_entry_states_its_chains_ligands_and_conditions(fetched):
             fetched.system_profile["resolution_a"]) == (["AB"], ["BME", "JZ4", "PO4"], 6.5, 1.81)
 
 
-def _select_file(ctx, monkeypatch, path, **params):
-    from myrmidon.engines.structure.prepare import StructureSelectRequest, select_structure
+@pytest.fixture
+def fetched_file(ws_ctx, fetched):
+    """The fetched entry's mmCIF file in the study."""
+    return ws_ctx.workspace.resolve(fetched.artifacts[0].path)
 
-    monkeypatch.setattr("myrmidon.engines.structure.prepare.ccd_facts", lambda code: {})
-    return select_structure(ctx, StructureSelectRequest(structure=path, **params))
+
+@pytest.fixture
+def deposited(ws_ctx):
+    """The excerpt as its PDB file, chain A, in the study."""
+    deposit = ws_ctx.workspace.stage("fetch") / "3htb.pdb"
+    deposit.write_text(EXCERPT)
+    return deposit
 
 
 def test_an_entry_fetched_as_mmcif_selects_to_the_atoms_its_pdb_file_holds(
-        ws_ctx, monkeypatch, fetched):
-    deposit = ws_ctx.workspace.stage("fetch") / "3htb.pdb"
-    deposit.write_text(EXCERPT)
-    written = []
-    for path, chain in ((fetched.artifacts[0].path, "AB"),
-                        (ws_ctx.workspace.relpath(deposit), "A")):
-        sel = _select_file(ws_ctx, monkeypatch, path, chains=[chain], ligand="JZ4",
-                           keep=["HOH"])
-        written.append([_atoms(ws_ctx, a.path) for a in sel.artifacts])
+        ws_ctx, monkeypatch, fetched_file, deposited):
+    written = [[_atoms(ws_ctx, a.path) for a in _select(
+        ws_ctx, monkeypatch, path, chains=[chain], ligand="JZ4", keep=["HOH"]).artifacts]
+        for path, chain in ((fetched_file, "AB"), (deposited, "A"))]
     assert written[0] == written[1]
 
 
 # (the deposit, its chain, how its first residue is labelled, the chains relabelled): a
 # chain id wider than PDB's column is written one character wide, its deposited label kept
-CHAIN_WIDTHS = [("fetched", "AB", "AB:MET1", {"AB": "A"}), ("pdb", "A", "A:MET1", {})]
+CHAIN_WIDTHS = [("fetched_file", "AB", "AB:MET1", {"AB": "A"}),
+                ("deposited", "A", "A:MET1", {})]
 
 
-@pytest.mark.parametrize("source,chain,first,relabelled", CHAIN_WIDTHS)
-def test_a_chain_keeps_its_deposited_label_at_any_width(request, ws_ctx, monkeypatch, source,
+@pytest.mark.parametrize("deposit,chain,first,relabelled", CHAIN_WIDTHS)
+def test_a_chain_keeps_its_deposited_label_at_any_width(request, ws_ctx, monkeypatch, deposit,
                                                         chain, first, relabelled):
-    if source == "fetched":
-        path = request.getfixturevalue("fetched").artifacts[0].path
-    else:
-        deposit = ws_ctx.workspace.stage("fetch") / "3htb.pdb"
-        deposit.write_text(EXCERPT)
-        path = ws_ctx.workspace.relpath(deposit)
-    sel = _select_file(ws_ctx, monkeypatch, path, chains=[chain], ligand="JZ4")
+    sel = _select(ws_ctx, monkeypatch, request.getfixturevalue(deposit), chains=[chain],
+                  ligand="JZ4")
     assert (sel.residue_map[1], sel.chain_ids) == (first, relabelled)
 
 

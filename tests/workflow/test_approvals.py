@@ -21,7 +21,7 @@ def approved(ws_ctx, solvated):
         "stages": [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT",
                     "temperature_k": 300, "steps": 5000}],
         # an empty decision ("no restraint define") is met by a file that sets none
-        "decisions_yours": [{"said": "300 K", "target": "gromacs.molecular_dynamics",
+        "locks": [{"said": "300 K", "target": "gromacs.molecular_dynamics",
                              "keys": {"ref_t": 300, "define": ""}}]})
     assert written.status == "ready", written.summary
     sign(ws_ctx)

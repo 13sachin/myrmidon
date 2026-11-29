@@ -17,8 +17,8 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.stage_run import StageRun
-from myrmidon.core.tool import REGISTRY
 from myrmidon.core.validation import Finding
+from myrmidon.execution.jobs import JobStatusRequest, job_status_of
 
 GROMACS_PP = "grompp_pp_complex_none.top"
 
@@ -38,7 +38,7 @@ def test_brief_reports_coverage_warnings_predecessor_deltas_without_trajectory_s
     for stage in ("nvt", "hot"):
         _, run = prepare_and_run(ws_ctx, stage, {"structure": files["structure"]})
         wait_for(ws_ctx, run.job_id)
-        REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
+        job_status_of(ws_ctx, JobStatusRequest(job_id=run.job_id))
 
     def scanned(path):
         raise AssertionError(f"the brief read the trajectory {path}")
@@ -221,7 +221,7 @@ def test_a_full_brief_lists_a_trajectorys_frames_and_span_and_the_energy_terms(w
                                                                                nvt_system):
     _, run = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_system["structure"]})
     wait_for(ws_ctx, run.job_id)
-    REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
+    job_status_of(ws_ctx, JobStatusRequest(job_id=run.job_id))
     brief = inspection.inspect_run(ws_ctx, inspection.RunInspectRequest(stage="nvt",
                                                                         detail="full"))
     trajectory = next(f for f in brief.stage_files if f["path"].endswith(".xtc"))

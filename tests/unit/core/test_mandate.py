@@ -122,13 +122,13 @@ def test_a_measurement_otherwise_than_the_protocols_deliverables_is_said(ws_ctx,
         "hamiltonian": {"mm": "amber"},
         "stages": [{"name": "nvt", "ensemble": "NVT", **stage},
                    {"name": "production", "ensemble": "NVT", **stage}],
-        "deliverables": [
-            {"name": "ligand RMSD", "tool": "observable_measure",
-             "params": {"property": "rmsd", "selection": "backbone"}},
-            {"name": "backbone RMSD", "tool": "observable_measure",
-             "params": {"property": "rmsd", "selection": "name CA"}},
-            {"name": "potential energy", "tool": "observable_measure", "over": "production",
-             "params": {"property": "potential_energy"}}]}).ok
+        "observables": {
+            "ligand RMSD": {"tool": "observable_measure",
+                            "params": {"property": "rmsd", "selection": "backbone"}},
+            "backbone RMSD": {"tool": "observable_measure",
+                              "params": {"property": "rmsd", "selection": "name CA"}},
+            "potential energy": {"tool": "observable_measure", "over": "production",
+                                 "params": {"property": "potential_energy"}}}}).ok
     ws = ws_ctx.workspace
     mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
                              via="terminal")

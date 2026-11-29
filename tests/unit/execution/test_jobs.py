@@ -13,7 +13,7 @@ from myrmidon.execution.backend import JobSpec, Resources
 from myrmidon.execution.jobs import Spend, billed_core_h, booked_on, spent_under_mandates
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.execution.local import LocalBackend
-from myrmidon.execution.simulated import Completed, SimulatedBackend
+from myrmidon.execution.simulated import Completed, Failed, SimulatedBackend
 
 
 def test_a_simulated_job_is_held_by_a_simulated_backend_in_any_session():
@@ -557,32 +557,30 @@ def _qmmm_md():
     return _qmmm("md")
 
 
-# (the stage that starts from itself, how its first run ended, the call; whether the run
-# continues): it goes on from a run that left a state, and runs afresh after one that left
-# nothing
+# (the stage that starts from itself, how the backend ends its first run, whether that run
+# completes, the call; whether the next run continues): it goes on from a run that left a
+# state, and runs afresh after one that left nothing
 FROM_ITSELF = [
-    (MD, "completed", {"extend_ps": 1.0}, True),
-    (_qmmm_md(), "completed", {"extend_ps": 1.0}, True),
-    (MD, "failed", {}, False),
+    (MD, Completed(), True, {"extend_ps": 1.0}, True),
+    (_qmmm_md(), Completed(), True, {"extend_ps": 1.0}, True),
+    (MD, Failed(FIXTURES / "gromacs" / "mdrun_settle_crash.log"), False, {}, False),
 ]
 
 
-@pytest.mark.parametrize("own,ended,call,continues", FROM_ITSELF,
+@pytest.mark.parametrize("own,outcome,completed,call,continues", FROM_ITSELF,
                          ids=["classical", "coupled", "after_a_failed_run"])
 def test_a_stage_that_starts_from_itself_runs_afresh_until_a_run_left_a_state(
-        ws_ctx, own, ended, call, continues):
-    from tests.conftest import FIXTURES, coupled_study, prepare_and_run, wait_for
+        ws_ctx, own, outcome, completed, call, continues):
+    from tests.conftest import coupled_study, prepare_and_run, wait_for
 
     from myrmidon.execution.jobs import StageRunRequest, size_run
-    from myrmidon.execution.simulated import Failed
 
     coupled_study(ws_ctx, [{**own, "starts_from": "md"}])
-    if ended == "failed":
-        ws_ctx.backend.outcomes = lambda spec: Failed(FIXTURES / "gromacs"
-                                                      / "mdrun_settle_crash.log")
+    ws_ctx.backend.outcomes = lambda spec: outcome
     _, first = prepare_and_run(ws_ctx, "md")
-    assert wait_for(ws_ctx, first.job_id).ok is (ended == "completed")
-    assert size_run(ws_ctx, StageRunRequest(stage="md", **call)).continue_run is continues
+    assert (wait_for(ws_ctx, first.job_id).ok,
+            size_run(ws_ctx, StageRunRequest(stage="md", **call)).continue_run) == (
+        completed, continues)
 
 
 def test_a_restarted_segment_hashes_the_restart_it_stages(ws_ctx):
@@ -701,8 +699,7 @@ def test_a_coupled_stage_runs_at_the_step_settled_on_it_by_name(ws_ctx):
     coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "regime": "qmmm",
                             "qm_region": REGION, "ensemble": "NVT", "temperature_k": 300,
                             "steps": 100}],
-                  decisions_yours=[{"said": "4 au", "target": "md",
-                                    "keys": {"&CPMD/TIMESTEP": 4}}])
+                  locks=[{"said": "4 au", "target": "md", "keys": {"&CPMD/TIMESTEP": 4}}])
     rules = researcher_locks(ws_ctx.workspace)
     assert prepare_stage(ws_ctx, StagePrepareRequest(stage="md"), rules=rules).ok
     submitted = submit_stage(ws_ctx, StageRunRequest(stage="md"), rules=rules)

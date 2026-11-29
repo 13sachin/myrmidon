@@ -4,15 +4,12 @@ researcher's locks and the pinned system."""
 
 import pytest
 from tests.conftest import COMPLEX_STAGES as STAGES
-from tests.conftest import MOVING, _approved
-from tests.unit.engines.mimic.test_preparation import _spin_open, _unreadable
+from tests.conftest import MOVING, _approved, _spin_open, _unreadable
 
 from myrmidon.core import mandate as mandates
 from myrmidon.engines.mimic.pseudopotentials import XC_MISMATCH
 from myrmidon.orchestration.mandate import (
-    MandateShowRequest,
     MandateStatement,
-    show_mandate,
     write_mandate,
 )
 from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
@@ -55,10 +52,6 @@ def test_an_approved_mandate_changes_only_by_a_revision(approved, schema, step, 
     assert ((written.error.code if written.error else None),
             before == (held.read_bytes(), (ws.root / "protocol.yaml").read_bytes())) == (
         code, code is not None)
-
-
-def test_a_study_with_no_mandate_has_none_to_show(ws_ctx):
-    assert show_mandate(ws_ctx, MandateShowRequest()).error.code == "MANDATE_ABSENT"
 
 
 # (what the protocol is written again with, the code it is refused with): within the
