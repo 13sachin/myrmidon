@@ -26,7 +26,12 @@ from myrmidon.engines.inputs import resolve_in_ws
 #: what each metric is a function of
 _AXIS = {"rmsd": "time_ps", "rmsf": "atom_index", "rg": "time_ps", "rdf": "r_angstrom",
          "mindist": "time_ps", "pair_distance": "time_ps", "contacts": "resid",
-         "bond_angle": "time_ps", "dihedral": "time_ps"}
+         "bond_angle": "time_ps", "dihedral": "time_ps", "hydrogen_bonds": "time_ps"}
+#: the distance cutoffs unset: a contact's atom pair, a hydrogen bond's donor and acceptor
+CONTACT_ANGSTROM = 4.0
+HBOND_ANGSTROM = 3.5
+#: the elements a hydrogen bond's donor and acceptor are
+POLAR = frozenset({"N", "O", "S", "F"})
 #: each metric of named atoms: the request field naming them, MDAnalysis's function of
 #: their positions under a periodic box, and whether it returns an angle (radians)
 _NAMED = {"pair_distance": ("pairs", "calc_bonds", False),
@@ -65,6 +70,13 @@ class Contacts(TrajectoryMetric):
     contacts: list[dict] = Field(default_factory=list)
 
 
+class HydrogenBonds(TrajectoryMetric):
+    """Hydrogen bonds per frame, and each donor–hydrogen···acceptor that formed, most
+    occupied first: its atoms, the fraction of frames it holds and its mean geometry."""
+
+    hbonds: list[dict] = Field(default_factory=list)
+
+
 class PairDistances(TrajectoryMetric):
     """Named atom pairs' distances: each pair's statistics, against a reference ensemble's
     where one was given."""
@@ -83,11 +95,14 @@ class TrajectoryRequest(BaseModel):
     structure: str | None = None
     trajectory: str | None = None
     metric: Literal["rmsd", "rmsf", "rg", "rdf", "mindist", "pair_distance", "contacts",
-                    "bond_angle", "dihedral"] | None = None
+                    "bond_angle", "dihedral", "hydrogen_bonds"] | None = None
     selection: str = "protein"
     selection2: str = ""
-    #: contacts: the heavy-atom or atom-pair distance cutoff in Å
-    cutoff_angstrom: float = Field(default=4.0, gt=0.0)
+    #: contacts: the atom-pair distance cutoff in Å; hydrogen_bonds: the donor–acceptor
+    #: one; unset, the metric's own (``CONTACT_ANGSTROM``, ``HBOND_ANGSTROM``)
+    cutoff_angstrom: float | None = Field(default=None, gt=0.0)
+    #: hydrogen_bonds: the smallest D–H···A angle in degrees
+    angle_cutoff_deg: float = Field(default=150.0, gt=0.0, le=180.0)
     #: rmsd, rmsf: the atoms every frame is superposed on (the selection itself, unset)
     fit_selection: str = ""
     #: rmsd, rmsf: the frame the others are superposed to, or a structure of the same atoms
@@ -253,7 +268,8 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     if len(atoms) == 0:
         return refuse(f"selection matched no atoms ({params.selection!r})")
     g2 = None
-    if metric in ("rdf", "mindist", "contacts"):
+    if metric in ("rdf", "mindist", "contacts") or (metric == "hydrogen_bonds"
+                                                    and params.selection2):
         try:
             g2 = u.select_atoms(params.selection2)
         except Exception as exc:  # noqa: BLE001
@@ -278,6 +294,8 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
         return refuse(f"no frame between {params.start_ps} and {params.stop_ps} ps: the "
                       f"trajectory spans {times[0]:g} to {times[-1]:g} ps")
     start, stop = int(np.argmax(inside)), int(n_total - np.argmax(inside[::-1]))
+    if metric == "hydrogen_bonds":
+        return _hydrogen_bonds(ctx, params, u, atoms, g2, start, stop, stage, trajectory)
 
     # every frame is read through the same preprocessing, recorded as it is applied
     workflow, transformations = [], []
@@ -477,6 +495,7 @@ def _contacts(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, times: 
 
     map_read = load_residue_map(ctx.workspace.root if ctx.workspace else None)
     res_map = map_read.value
+    cutoff = params.cutoff_angstrom or CONTACT_ANGSTROM
     n_frames = stop - start
     counts: dict[int, int] = {}
     min_dists: dict[int, float] = {}
@@ -487,7 +506,7 @@ def _contacts(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, times: 
     g2_resids = np.array([int(a.resid) for a in g2])
     for ts in u.trajectory[start:stop]:
         pairs, dists = libdist.capped_distance(
-            atoms.positions, g2.positions, max_cutoff=params.cutoff_angstrom,
+            atoms.positions, g2.positions, max_cutoff=cutoff,
             box=ts.dimensions, return_distances=True,
         )
         if len(pairs) == 0:
@@ -521,7 +540,7 @@ def _contacts(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, times: 
     )
     window = [float(times[start]), float(times[stop - 1])]
     transformations.append(
-        f"minimum image: contacts within {params.cutoff_angstrom:g} Å under periodic box"
+        f"minimum image: contacts within {cutoff:g} Å under periodic box"
     )
     top_str = ", ".join(
         f"{r['deposited']} (resid {r['resid']}: {r['contact_fraction']*100:.0f}%)"
@@ -529,7 +548,7 @@ def _contacts(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, times: 
     ) or "none"
     return Contacts(
         summary=f"contacts of {params.selection!r} with {params.selection2!r} within "
-        f"{params.cutoff_angstrom:g} Å over {n_frames} frames ({window[0]:g}–{window[1]:g} ps): "
+        f"{cutoff:g} Å over {n_frames} frames ({window[0]:g}–{window[1]:g} ps): "
         f"{len(rows)} contacting residue(s) — {top_str}",
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
         series_file=ctx.workspace.relpath(out),
@@ -545,6 +564,120 @@ def _contacts(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, times: 
         transformations=transformations,
         contacts=rows,
     )
+
+
+def _elements(group) -> list[str]:
+    """Each atom's element: the topology's where it states them, else MDAnalysis's guess from
+    the atom's name."""
+    try:
+        stated = [str(e).strip().upper() for e in group.elements]
+    except Exception:  # noqa: BLE001 — a topology without elements
+        stated = []
+    if stated and all(stated):
+        return stated
+    from MDAnalysis.guesser.default_guesser import DefaultGuesser
+
+    guess = DefaultGuesser(None).guess_atom_element
+    return [str(guess(n)).upper() for n in group.names]
+
+
+def _polar(group):
+    """The atoms of ``group`` a hydrogen bond's donor or acceptor may be."""
+    return group[[e in POLAR for e in _elements(group)]]
+
+
+def _hydrogen_bonds(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, start: int,
+                    stop: int, stage, trajectory) -> HydrogenBonds:
+    """Hydrogen bonds within ``atoms``, or between ``atoms`` and ``g2`` either way, over the
+    frames [start, stop): each a donor–hydrogen bond of the topology, its donor and acceptor
+    polar heavy atoms (``POLAR``) of the selections, within the donor–acceptor cutoff and at
+    a D–H···A angle of the angle cutoff or more under the frame's periodic box, found by
+    MDAnalysis's HydrogenBondAnalysis. A topology with no bonds is refused: a D–H bond is
+    never guessed from a distance."""
+    from MDAnalysis.analysis.hydrogenbonds import HydrogenBondAnalysis
+    from MDAnalysis.lib.distances import calc_bonds
+
+    from myrmidon.core.artifacts import fresh_path
+    from myrmidon.engines.structure.prepare import load_residue_map
+
+    def refuse(why: str, code: str = "") -> HydrogenBonds:
+        return HydrogenBonds(ok=False, summary=why, code=code, metric="hydrogen_bonds",
+                             axis="time_ps", selection=params.selection)
+
+    if not has_bonds(u):
+        return refuse(f"{params.structure} carries no bonds: a hydrogen bond's D–H bond is read "
+                      "from the topology, never guessed from a distance; name the run's .tpr "
+                      "(or a .pdb with CONECT records) as structure",
+                      "MEASURE_TOPOLOGY_BONDS_REQUIRED")
+    polar = _polar(atoms | g2 if g2 is not None else atoms)
+    bonded = u.atoms[np.unique(np.concatenate([[], *(a.bonded_atoms.indices for a in polar)])
+                               .astype(int))]
+    hydrogens = bonded[[e == "H" for e in _elements(bonded)]]
+    if not len(hydrogens) or not len(polar):
+        return refuse(f"no polar hydrogen or no acceptor in {params.selection!r}"
+                      + (f" and {params.selection2!r}" if g2 is not None else ""))
+    cutoff = params.cutoff_angstrom or HBOND_ANGSTROM
+
+    def index(group) -> str:
+        return "index " + " ".join(str(i) for i in group)
+
+    found = HydrogenBondAnalysis(
+        u, hydrogens_sel=index(hydrogens.indices), acceptors_sel=index(polar.indices),
+        between=[index(atoms.indices), index(g2.indices)] if g2 is not None else None,
+        d_a_cutoff=cutoff, d_h_a_angle_cutoff=params.angle_cutoff_deg,
+        update_selections=False).run(start=start, stop=stop)
+    rows = found.results.hbonds  # frame, donor, hydrogen, acceptor, D–A (Å), D–H···A (deg)
+    times = np.asarray(found.times, dtype=float)
+    counts = np.asarray(found.count_by_time(), dtype=float)
+    n_frames = stop - start
+    # the H···A distance of each bond in each frame it holds
+    ha = np.zeros(len(rows))
+    for f in np.unique(rows[:, 0]).astype(int) if len(rows) else []:
+        ts = u.trajectory[f]
+        at = rows[:, 0] == f
+        ha[at] = calc_bonds(u.atoms[rows[at, 2].astype(int)].positions,
+                            u.atoms[rows[at, 3].astype(int)].positions, box=ts.dimensions)
+    res_read = load_residue_map(ctx.workspace.root if ctx.workspace else None)
+
+    def atom(i: int) -> dict:
+        a = u.atoms[i]
+        return {"residue": res_read.value.get(int(a.resid), f"{a.resname}{a.resid}"),
+                "resid": int(a.resid), "name": str(a.name), "serial": i + 1}
+
+    table = []
+    keys = {tuple(int(v) for v in r[1:4]) for r in rows}
+    for d, h, a in keys:
+        held = (rows[:, 1] == d) & (rows[:, 2] == h) & (rows[:, 3] == a)
+        table.append({"donor": atom(d), "hydrogen": atom(h), "acceptor": atom(a),
+                      "occupancy": round(int(held.sum()) / max(n_frames, 1), 4),
+                      "mean_da_angstrom": round(float(rows[held, 4].mean()), 3),
+                      "mean_ha_angstrom": round(float(ha[held].mean()), 3),
+                      "mean_dha_deg": round(float(rows[held, 5].mean()), 1)})
+    table.sort(key=lambda r: (-r["occupancy"], r["donor"]["serial"], r["acceptor"]["serial"]))
+    out = fresh_path(stage / f"{trajectory.stem}_hydrogen_bonds.npz")
+    np.savez(out, time_ps=times, hydrogen_bonds=counts,
+             **{f"{role}_serial": np.array([r[role]["serial"] for r in table], dtype=int)
+                for role in ("donor", "hydrogen", "acceptor")},
+             **{k: np.array([r[k] for r in table], dtype=float)
+                for k in ("occupancy", "mean_da_angstrom", "mean_ha_angstrom", "mean_dha_deg")})
+    window = [float(times[0]), float(times[-1])]
+    listed = ", ".join(f"{r['donor']['residue']} {r['donor']['name']}→{r['acceptor']['residue']} "
+                       f"{r['acceptor']['name']} {r['occupancy'] * 100:.0f}%"
+                       for r in table[:8]) or "none"
+    return HydrogenBonds(
+        summary=f"hydrogen_bonds of {params.selection!r}"
+        + (f" with {params.selection2!r}" if g2 is not None else "")
+        + f" (D–A ≤ {cutoff:g} Å, D–H···A ≥ {params.angle_cutoff_deg:g}°) over {n_frames} "
+        f"frames ({window[0]:g}–{window[1]:g} ps): {len(table)} bond(s) — {listed}",
+        artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(out), frames=n_frames,
+        series={"": Series(time_ps=[float(v) for v in times], values=[float(v) for v in counts])},
+        notes=res_read.findings("residue map"), metric="hydrogen_bonds", axis="time_ps",
+        n_points=n_frames, n_frames=n_frames, time_window_ps=window,
+        selection=params.selection, selection2=params.selection2 or None,
+        transformations=["minimum image: donor–acceptor distances and D–H···A angles under "
+                         "the frame's periodic box"],
+        hbonds=table)
 
 
 def _tuple_series(u, metric: str, tuples: dict[str, tuple[int, ...]], start: int = 0,

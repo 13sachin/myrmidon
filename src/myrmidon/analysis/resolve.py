@@ -206,6 +206,8 @@ def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manif
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
+    out.params |= {k: v for k in ("cutoff_angstrom", "angle_cutoff_deg")
+                   if (v := getattr(o, k)) is not None}
     if found.kind == "profile" and o.window is not None and o.window.from_ps is not None:
         out.params["start_ps"] = o.window.from_ps  # the frames the profile is computed from
     if found.named_atoms in named:
@@ -382,7 +384,7 @@ def resolve_deliverable(spec: SimulationSpec, name: str, d: Observable, sides: S
                             f"deliverable must state in {found.named_atoms or 'pairs'}")
     elif "target" in found.takes and not d.target:
         out.problems.append(f"{name}: {d.property} is measured on a target subsystem")
-    elif "reference" in found.takes and not d.reference:
+    elif "reference" in found.takes and not d.reference and not found.reference_optional:
         out.problems.append(f"{name}: {d.property} relates the target to a reference "
                             "subsystem")
     return out

@@ -55,6 +55,8 @@ class ObservableDef(BaseModel):
     named_atoms: Literal["", "pairs", "angles", "dihedrals"] = ""
     #: a periodic angle in degrees, summarised on the circle (analysis/series.py)
     periodic_deg: bool = False
+    #: a property of the target alone where no reference is named
+    reference_optional: bool = False
 
     @property
     def superposes(self) -> bool:
@@ -111,6 +113,10 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _extractor("rdf", "radial distribution of the reference about the target", "rdf",
                "", takes=_TWO, kind="profile",
                profile=(("peak_position_a", "Å"), ("peak_height", ""))),
+    _extractor("hydrogen_bonds", "hydrogen bonds within the target, or between the target "
+               "and the reference, each a donor–hydrogen bond of the topology within the "
+               "donor–acceptor distance and D–H···A angle", "hydrogen_bonds", "",
+               aliases=("hbonds",), takes=_TWO, reference_optional=True),
     # its atoms are the call's own: no subsystem names them
     _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å",
                named_atoms="pairs"),
@@ -128,7 +134,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
                                          "total_energy", "conserved_energy"),
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
-    "between a target and a reference": ("min_distance", "contacts", "rdf"),
+    "between a target and a reference": ("min_distance", "contacts", "rdf",
+                                         "hydrogen_bonds"),
     "on named atoms": ("pair_distance", "bond_angle", "dihedral"),
 }
 

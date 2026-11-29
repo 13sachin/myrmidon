@@ -206,6 +206,11 @@ class Observable(_Strict):
     pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
     angles: dict[str, AtomTriple] = Field(default_factory=dict, exclude_if=lambda v: not v)
     dihedrals: dict[str, AtomQuad] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    #: the distance (Å) and, for a hydrogen bond, the D–H···A angle (deg) that define the
+    #: number, where the property's own are not taken
+    cutoff_angstrom: float | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    angle_cutoff_deg: float | None = Field(default=None, gt=0, le=180,
+                                           exclude_if=lambda v: v is None)
     #: the part of the stage's run summarised; the whole run when unset
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
     tool: str = Field(default="", exclude_if=lambda v: not v)
@@ -235,6 +240,10 @@ class Observable(_Strict):
         if labels := [*self.pairs, *self.angles, *self.dihedrals]:
             said += " of " + ", ".join(labels)
         parts = [said]
+        if self.cutoff_angstrom is not None:
+            parts.append(f"within {self.cutoff_angstrom:g} Å")
+        if self.angle_cutoff_deg is not None:
+            parts.append(f"at an angle of {self.angle_cutoff_deg:g}° or more")
         if self.align_to is not None:
             parts.append(f"superposed on {self.align_to.subsystem} "
                          f"({ATOM_WORDS[self.align_to.atoms]})")
@@ -283,6 +292,8 @@ class Extracted(_Strict):
 
     ok: bool = True
     summary: str = ""
+    #: the refusal's code, where the extractor states one of its own
+    code: str = ""
     series: dict[str, Series] = Field(default_factory=dict)
     value: float | None = None
     profile: dict[str, float] = Field(default_factory=dict)

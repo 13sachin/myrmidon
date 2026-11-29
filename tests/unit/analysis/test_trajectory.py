@@ -304,6 +304,60 @@ def test_bond_angle_and_dihedral_series_under_periodic_box(ws_ctx, metric, field
         assert z[metric].shape == (2, 1)
 
 
+#: a serine's hydroxyl and a ligand's carbonyl oxygen, the O–H bond in CONECT records
+HBOND_PDB = """\
+CRYST1   20.000   20.000   20.000  90.00  90.00  90.00 P 1           1
+ATOM      1  OG  SER A   1       1.000   1.000   1.000  1.00  0.00           O
+ATOM      2  HG  SER A   1       1.960   1.000   1.000  1.00  0.00           H
+HETATM    3  O1  LIG A   2       3.800   1.000   1.000  1.00  0.00           O
+CONECT    1    2
+END
+"""
+#: bonded at 2.8 Å, apart at 4.5 Å, bonded again across the box's boundary
+BONDED = np.array([[1.0, 1.0, 1.0], [1.96, 1.0, 1.0], [3.8, 1.0, 1.0]])
+APART = np.array([[1.0, 1.0, 1.0], [1.96, 1.0, 1.0], [5.5, 1.0, 1.0]])
+ACROSS_BOX = BONDED - [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [20.0, 0.0, 0.0]]
+
+
+# (the selections, the donor–acceptor cutoff, the count per frame, the bonds found): between
+# the two either way round, within one selection holding both, none within a shorter cutoff
+@pytest.mark.parametrize("selection,selection2,cutoff,counts,bonds", [
+    ("index 0:1 and not name H*", "index 2", None, [1, 0, 1], 1),
+    ("index 2", "index 0:1 and not name H*", None, [1, 0, 1], 1),
+    ("not name H*", "", None, [1, 0, 1], 1),
+    ("not name H*", "", 2.5, [0, 0, 0], 0),
+])
+def test_hydrogen_bonds_reports_series_and_deposited_occupancy_table(
+        ws_ctx, selection, selection2, cutoff, counts, bonds):
+    from myrmidon.engines.structure.prepare import save_residue_map
+
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "hb.pdb").write_text(HBOND_PDB)
+    save_residue_map(ws_ctx.workspace.root, {1: "A:SER195"})
+    _write_frames(stage / "hb.trr", stage / "hb.pdb", [BONDED, APART, ACROSS_BOX])
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/hb.pdb", trajectory="01_input/hb.trr", metric="hydrogen_bonds",
+        selection=selection, selection2=selection2, cutoff_angstrom=cutoff))
+    assert obs.ok, obs.summary
+    assert (obs.series[""].values, len(obs.hbonds)) == (counts, bonds)
+    assert [(b["donor"]["residue"], b["donor"]["name"], b["hydrogen"]["serial"],
+             b["acceptor"]["serial"], b["occupancy"], b["mean_da_angstrom"],
+             b["mean_ha_angstrom"], b["mean_dha_deg"]) for b in obs.hbonds] == [
+        ("A:SER195", "OG", 2, 3, 0.6667, 2.8, 1.84, 180.0)][:bonds]
+
+
+def test_hydrogen_bonds_refuses_bondless_structure(ws_ctx):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "hb.gro").write_text("no bonds\n    3\n    1SER     OG    1   0.100   0.100   0.100\n"
+                                  "    1SER     HG    2   0.196   0.100   0.100\n"
+                                  "    2LIG     O1    3   0.380   0.100   0.100\n"
+                                  "   2.00000   2.00000   2.00000\n")
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/hb.gro", trajectory="01_input/hb.gro", metric="hydrogen_bonds",
+        selection="all"))
+    assert (obs.ok, obs.code) == (False, "MEASURE_TOPOLOGY_BONDS_REQUIRED")
+
+
 def test_frames_written_as_one_trajectory_keep_the_order_asked(rigid):
     """The k-th frame of the written trajectory is the k-th index asked for."""
     obs = REGISTRY.call("snapshot_select", rigid, {
