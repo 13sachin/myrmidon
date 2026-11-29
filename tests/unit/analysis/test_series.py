@@ -104,3 +104,29 @@ def test_gapped_or_irregular_series_marks_continuous_error_ineligible(times, est
     values, _ = summarize_series(Series(time_ps=times, values=[1.0, 2.0, 1.5, 2.5, 1.0, 2.0][
         :len(times)]), ["standard_error", "effective_samples"])
     assert sorted(values) == (["effective_samples", "standard_error"] if estimated else [])
+
+
+#: a trans torsion fluctuating across the branch cut, ±178° ± 1°, one value per ps
+ACROSS = Series(time_ps=[float(i) for i in range(12)],
+                values=[-178.0, 178.0, -177.0, 179.0, -179.0, 177.0] * 2)
+
+
+def test_periodic_dihedral_across_branch_cut_uses_circular_statistics():
+    """Read on the circle the torsion is trans, spread by a few degrees and not drifting;
+    read on the line it would be cis, spread by 178° and jumping by 356°."""
+    values, _ = summarize_series(ACROSS, ["mean", "sd", "circular_concentration", "drift"],
+                                 periodic_deg=True)
+    blocks = series_progress(ACROSS, periodic_deg=True).blocks
+    assert (abs(values["mean"]), values["sd"], values["circular_concentration"],
+            values["drift"]) == (pytest.approx(180.0, abs=0.01), pytest.approx(2.16, abs=0.01),
+                                 pytest.approx(0.9993, abs=1e-3), pytest.approx(0.0, abs=0.2))
+    assert [abs(b.mean) for b in blocks] == pytest.approx([179.0, 179.0, 179.0, 179.0],
+                                                          abs=1e-6)
+
+
+def test_angles_spread_evenly_round_the_circle_have_no_mean_direction():
+    even = Series(time_ps=[0.0, 1.0, 2.0, 3.0], values=[0.0, 90.0, 180.0, -90.0])
+    values, absent = summarize_series(even, ["mean", "sd", "circular_concentration"],
+                                      periodic_deg=True)
+    assert (sorted(absent), values["circular_concentration"]) == (
+        ["mean", "sd"], pytest.approx(0.0, abs=1e-9))

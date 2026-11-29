@@ -30,15 +30,15 @@ metadata:
 ## Workflow
 
 1. `stage_inspect stage=<name> detail="full"` on each stage compared: its runs, segments,
-   frames, time covered, analysis topology and engine findings. Its recorded time axis is
-   the one to use.
+   frames, time covered, analysis topology and engine findings. Use its recorded time axis.
 2. `observable_measure deliverable=<name>` for what the protocol names. A further look uses
    its fields (`stage`, `property`, `target`, `reference_subsystem`, `atoms`, `align_to`,
-   `reference_state`, `pairs`, `selection`, `window`, `statistics`); the property list is the
-   tool's description, and `catalog_lookup kind=observable` says what each engine states.
-3. Name atoms through the study's components, selections and named `pairs`; keep the unit,
-   the fit and the reference structure explicit and identical on both sides. `file_read`
-   reads a saved series in full.
+   `reference_state`, `pairs`, `angles`, `dihedrals`, `selection`, `window`, `statistics`,
+   cutoffs); the tool's description lists the properties, `catalog_lookup kind=observable`
+   what each engine states.
+3. Name atoms by component, selection or named atom (`"protein A:219 O"`), never a serial
+   looked up by hand; keep unit, fit and reference identical on both sides. `file_read`
+   reads a saved series whole.
 4. Beyond the offered properties: `script_run` with `code`, `import myrmidon_study as study`,
    `s = study.open()`, then `s.universe(stage)`, `s.select`, `s.energy`, `s.qm_series`,
    `s.coverage`, `s.stage_settings`, and `s.record_measurement` for each number with the run
@@ -47,9 +47,9 @@ metadata:
 | Question | Procedure |
 |---|---|
 | equilibration | each series' `progress`, block by block; several quantities together |
-| ligand pose, local geometry | the same reference and fit on both sides; a pocket question fits on the pocket, not the whole backbone; named contacts and internal bonds as series, not only a minimum distance |
-| hydrogen bonds | a distance is a contact, not a bond: donor, hydrogen, acceptor and an angular criterion, by a recorded script with an established library (MDAnalysis HydrogenBondAnalysis) |
-| solvation | a site-resolved `rdf` or a recorded solvent analysis, its normalisation and shell stated; a peak height is not a coordination number |
+| ligand pose, local geometry | the same reference and fit on both sides; a pocket question fits on the pocket, not the whole backbone; named contacts, `bond_angle` and `dihedral` (a rotamer, a ligand twist) as series, not a minimum distance alone; `circular_concentration` says how settled a dihedral is |
+| hydrogen bonds | `hydrogen_bonds` on a structure with bonds (the run's .tpr), each bond's occupancy in its table; a distance is a contact, not a bond |
+| solvation, metal sites | `coordination_number`, its cutoff at the first minimum of the site's `rdf`; `unique_coordinators` tells a locked shell from exchanging solvent; a peak height is no coordination number |
 | electronic response | first which electronic output the run wrote, for which region; a charged region's dipole depends on its stated coordinate reference; geometry measures neither charge transfer nor bond order |
 | a reaction, boundary, barrier, spectrum or affinity | a method of its own; a fixed classical topology tracks atom identity, not whether QM bonds held |
 

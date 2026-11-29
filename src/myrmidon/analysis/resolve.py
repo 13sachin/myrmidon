@@ -31,7 +31,7 @@ from myrmidon.analysis.selection import (
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.analysis.series import DEFAULT_STATISTICS, statistic_unit
 from myrmidon.core.manifest import Manifest, NamedAtom, ResolvedSelection, selection_key
-from myrmidon.core.observable import Observable, StateRef, Window, pair_references
+from myrmidon.core.observable import Observable, StateRef, Window, tuple_references
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.engines.registry import ObservableReader, observable_reader
 
@@ -111,22 +111,25 @@ def side_names(observable: Observable) -> list[str]:
     named = (("target", o.target), ("reference", o.reference),
              ("align_to", o.align_to.subsystem if o.align_to else ""))
     return list(dict.fromkeys([*(n for field, n in named if n and field in takes),
-                               *pair_references(o.pairs)]))
+                               *tuple_references(o)]))
 
 
 def sides_of(ctx: ToolContext, spec: SimulationSpec | None, manifest: Manifest | None,
              observable: Observable) -> Sides:
     """The atoms each subsystem an Observable names resolved to: what the protocol states of
     it (the selection it pins, or an older file's subsystem); a name a pinning protocol does
-    not pin, what its manifest resolves it to, with the selections the protocol defines."""
+    not pin, what its manifest resolves it to, with the selections the protocol defines. A
+    serial with no manifest to read it in is the structure file's own, and no side."""
     out: Sides = {}
     pins = spec is not None and bool(spec.system.resolved
                                      or spec.system.manifest is not None)
-    endpoints = pair_references(observable.pairs)
+    endpoints = tuple_references(observable)
     for name in side_names(observable):
         ref = endpoints.get(name, name)
+        if isinstance(ref, int) and manifest is None:
+            continue
         if spec is not None and (not pins or name in spec.system.resolved
-                                 or name in endpoints or manifest is None):
+                                 or manifest is None):
             out[name] = protocol_selection(ctx, spec, ref, manifest)
         elif spec is not None:
             out[name] = resolve_reference(manifest, ref, spec.system.selections,
@@ -195,37 +198,43 @@ def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manif
         return index_selection(held.spans, atoms), kinds
 
     out.params = {"property": o.property}
-    if o.pairs and found.extractor != "pair_distance":
-        out.problems.append(f"{label}: {o.property} does not measure named atom pairs")
+    named = {f: getattr(o, f) for f in ("pairs", "angles", "dihedrals") if getattr(o, f)}
+    if set(named) - {found.named_atoms}:
+        out.problems.append(f"{label}: {o.property} does not measure named "
+                            + " or ".join(named))
         return out
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
+    out.params |= {k: v for k in ("cutoff_angstrom", "angle_cutoff_deg")
+                   if (v := getattr(o, k)) is not None}
     if found.kind == "profile" and o.window is not None and o.window.from_ps is not None:
         out.params["start_ps"] = o.window.from_ps  # the frames the profile is computed from
-    if o.pairs:
-        pairs = {}
-        for pair_name, pair in o.pairs.items():
+    if found.named_atoms in named:
+        tuples = {}
+        for tuple_name, atoms in named[found.named_atoms].items():
             ordinals = []
-            for atom in pair:
+            for atom in atoms:
                 ref = atom.selection() if isinstance(atom, NamedAtom) else atom
                 held = sides.get(selection_key(ref))
-                if not isinstance(held, ResolvedSelection):
-                    out.problems.append(f"{label}: {pair_name}: " + (
+                if held is None and isinstance(atom, int):
+                    ordinals.append(atom)  # a serial of the structure file, no manifest
+                elif not isinstance(held, ResolvedSelection):
+                    out.problems.append(f"{label}: {tuple_name}: " + (
                         held.message if isinstance(held, SelectionFinding)
-                        else "pair endpoint has no pinned atoms"))
+                        else "endpoint has no pinned atoms"))
                 elif len(held.atoms()) != 1:
-                    out.problems.append(f"{label}: {pair_name}: endpoint names "
+                    out.problems.append(f"{label}: {tuple_name}: endpoint names "
                                         f"{len(held.atoms())} atoms; name exactly one")
                 else:
                     ordinals.append(held.atoms()[0])
-            if len(ordinals) == 2:
-                pairs[pair_name] = tuple(ordinals)
-        out.params["pairs"] = pairs
+            if len(ordinals) == len(atoms):
+                tuples[tuple_name] = tuple(ordinals)
+        out.params[found.named_atoms] = tuples
         if manifest is not None:
-            out.description = "pair_distance of " + "; ".join(
-                f"{name}: " + " to ".join(atom_words(manifest, a) for a in pair)
-                for name, pair in pairs.items())
+            out.description = f"{o.property} of " + "; ".join(
+                f"{name}: " + ", ".join(atom_words(manifest, a) for a in atoms)
+                for name, atoms in tuples.items())
     atoms = o.atoms or "heavy"
     if "target" in found.takes and o.target and (
             target := side(o.target, "target", atoms)):
@@ -370,12 +379,12 @@ def resolve_deliverable(spec: SimulationSpec, name: str, d: Observable, sides: S
     found = OBSERVABLES.get(d.property)
     if found is None or found.stated_by != "extractor":
         return out
-    if "target" not in found.takes and not d.pairs:
-        out.problems.append(f"{name}: a {d.property} names its atom pairs, which a "
-                            "deliverable must state in pairs")
+    if "target" not in found.takes and not getattr(d, found.named_atoms or "pairs"):
+        out.problems.append(f"{name}: a {d.property} names its atoms, which a "
+                            f"deliverable must state in {found.named_atoms or 'pairs'}")
     elif "target" in found.takes and not d.target:
         out.problems.append(f"{name}: {d.property} is measured on a target subsystem")
-    elif "reference" in found.takes and not d.reference:
+    elif "reference" in found.takes and not d.reference and not found.reference_optional:
         out.problems.append(f"{name}: {d.property} relates the target to a reference "
                             "subsystem")
     return out

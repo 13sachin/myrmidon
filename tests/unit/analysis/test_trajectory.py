@@ -272,6 +272,129 @@ def test_named_pairs_are_measured_under_the_box_and_against_a_reference(
         assert z["pair_distance"].shape == (len(frames), 1)
 
 
+FOUR_PDB = """\
+CRYST1   20.000   20.000   20.000  90.00  90.00  90.00 P 1           1
+ATOM      1  C1  MOL A   1       3.000   3.000   1.000  1.00  0.00           C
+ATOM      2  C2  MOL A   1       1.000   1.000   1.000  1.00  0.00           C
+ATOM      3  C3  MOL A   1       1.000   3.000   1.000  1.00  0.00           C
+ATOM      4  C4  MOL A   1       1.000   3.000   3.000  1.00  0.00           C
+END
+"""
+FOUR = np.array([[3.0, 3.0, 1.0], [1.0, 1.0, 1.0], [1.0, 3.0, 1.0], [1.0, 3.0, 3.0]])
+#: the first atom carried to its periodic image: unwrapped, the angle would read 83.7° and
+#: the dihedral's sign flip
+FOUR_SPLIT = FOUR - [[20.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+
+
+@pytest.mark.parametrize("metric,field,atoms,value", [
+    ("bond_angle", "angles", [1, 2, 3], 45.0),
+    ("dihedral", "dihedrals", [1, 2, 3, 4], -90.0),
+])
+def test_bond_angle_and_dihedral_series_under_periodic_box(ws_ctx, metric, field, atoms,
+                                                           value):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "four.pdb").write_text(FOUR_PDB)
+    _write_frames(stage / "four.trr", stage / "four.pdb", [FOUR, FOUR_SPLIT])
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/four.pdb", trajectory="01_input/four.trr", metric=metric,
+        **{field: {"x": atoms}}))
+    assert obs.ok, obs.summary
+    assert obs.series["x"].values == pytest.approx([value, value], abs=1e-3)
+    with np.load(ws_ctx.workspace.root / obs.series_file) as z:
+        assert z[metric].shape == (2, 1)
+
+
+#: a serine's hydroxyl and a ligand's carbonyl oxygen, the O–H bond in CONECT records
+HBOND_PDB = """\
+CRYST1   20.000   20.000   20.000  90.00  90.00  90.00 P 1           1
+ATOM      1  OG  SER A   1       1.000   1.000   1.000  1.00  0.00           O
+ATOM      2  HG  SER A   1       1.960   1.000   1.000  1.00  0.00           H
+HETATM    3  O1  LIG A   2       3.800   1.000   1.000  1.00  0.00           O
+CONECT    1    2
+END
+"""
+#: bonded at 2.8 Å, apart at 4.5 Å, bonded again across the box's boundary
+BONDED = np.array([[1.0, 1.0, 1.0], [1.96, 1.0, 1.0], [3.8, 1.0, 1.0]])
+APART = np.array([[1.0, 1.0, 1.0], [1.96, 1.0, 1.0], [5.5, 1.0, 1.0]])
+ACROSS_BOX = BONDED - [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [20.0, 0.0, 0.0]]
+
+
+# (the selections, the donor–acceptor cutoff, the count per frame, the bonds found): between
+# the two either way round, within one selection holding both, none within a shorter cutoff
+@pytest.mark.parametrize("selection,selection2,cutoff,counts,bonds", [
+    ("index 0:1 and not name H*", "index 2", None, [1, 0, 1], 1),
+    ("index 2", "index 0:1 and not name H*", None, [1, 0, 1], 1),
+    ("not name H*", "", None, [1, 0, 1], 1),
+    ("not name H*", "", 2.5, [0, 0, 0], 0),
+])
+def test_hydrogen_bonds_reports_series_and_deposited_occupancy_table(
+        ws_ctx, selection, selection2, cutoff, counts, bonds):
+    from myrmidon.engines.structure.prepare import save_residue_map
+
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "hb.pdb").write_text(HBOND_PDB)
+    save_residue_map(ws_ctx.workspace.root, {1: "A:SER195"})
+    _write_frames(stage / "hb.trr", stage / "hb.pdb", [BONDED, APART, ACROSS_BOX])
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/hb.pdb", trajectory="01_input/hb.trr", metric="hydrogen_bonds",
+        selection=selection, selection2=selection2, cutoff_angstrom=cutoff))
+    assert obs.ok, obs.summary
+    assert (obs.series[""].values, len(obs.hbonds)) == (counts, bonds)
+    assert [(b["donor"]["residue"], b["donor"]["name"], b["hydrogen"]["serial"],
+             b["acceptor"]["serial"], b["occupancy"], b["mean_da_angstrom"],
+             b["mean_ha_angstrom"], b["mean_dha_deg"]) for b in obs.hbonds] == [
+        ("A:SER195", "OG", 2, 3, 0.6667, 2.8, 1.84, 180.0)][:bonds]
+
+
+def test_hydrogen_bonds_refuses_bondless_structure(ws_ctx):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "hb.gro").write_text("no bonds\n    3\n    1SER     OG    1   0.100   0.100   0.100\n"
+                                  "    1SER     HG    2   0.196   0.100   0.100\n"
+                                  "    2LIG     O1    3   0.380   0.100   0.100\n"
+                                  "   2.00000   2.00000   2.00000\n")
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/hb.gro", trajectory="01_input/hb.gro", metric="hydrogen_bonds",
+        selection="all"))
+    assert (obs.ok, obs.code) == (False, "MEASURE_TOPOLOGY_BONDS_REQUIRED")
+
+
+#: a magnesium ion at the box's edge and six waters (their oxygens), the waters' residue
+#: numbers repeating as a large solvent's wrap
+SHELL_PDB = ("CRYST1   20.000   20.000   20.000  90.00  90.00  90.00 P 1           1\n"
+             "HETATM    1 MG    MG A   1       1.000  10.000  10.000  1.00  0.00          MG\n"
+             + "".join(f"HETATM{i + 2:5d}  OW  SOL A{2 + i % 2:4d}       0.000   0.000   0.000"
+                       "  1.00  0.00           O\n" for i in range(6)) + "END\n")
+#: the six positions of an octahedral first shell, 2.1 Å out, one across the box's boundary
+OCTAHEDRON = np.array([[1.0, 10.0, 10.0], [3.1, 10.0, 10.0], [18.9, 10.0, 10.0],
+                       [1.0, 12.1, 10.0], [1.0, 7.9, 10.0], [1.0, 10.0, 12.1],
+                       [1.0, 10.0, 7.9]])
+#: the waters 6 Å further out, the ion where it was
+FAR = OCTAHEDRON + np.array([[0.0, 0.0, 0.0]] + [[0.0, 6.0, 0.0]] * 6)
+#: the first three waters in the shell, then the last three
+HALF = np.vstack([OCTAHEDRON[:4], FAR[4:]])
+OTHER_HALF = np.vstack([FAR[:4], OCTAHEDRON[4:]])
+
+
+# (the frames, the count per frame, distinct coordinators, the occupancy of each): a locked
+# octahedral shell, and one whose waters exchange three by three
+@pytest.mark.parametrize("frames,counts,unique,occupancy", [
+    ([OCTAHEDRON] * 4, [6, 6, 6, 6], 6, [1.0] * 6),
+    ([HALF, OTHER_HALF] * 2, [3, 3, 3, 3], 6, [0.5] * 6),
+])
+def test_coordination_number_distinguishes_locked_shell_from_solvent_exchange(
+        ws_ctx, frames, counts, unique, occupancy):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "shell.pdb").write_text(SHELL_PDB)
+    _write_frames(stage / "shell.trr", stage / "shell.pdb", frames)
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/shell.pdb", trajectory="01_input/shell.trr",
+        metric="coordination_number", selection="resname MG", selection2="resname SOL",
+        cutoff_angstrom=3.0))
+    assert obs.ok, obs.summary
+    assert (obs.series[""].values, obs.unique_coordinators,
+            [c["occupancy"] for c in obs.coordinators]) == (counts, unique, occupancy)
+
+
 def test_frames_written_as_one_trajectory_keep_the_order_asked(rigid):
     """The k-th frame of the written trajectory is the k-th index asked for."""
     obs = REGISTRY.call("snapshot_select", rigid, {

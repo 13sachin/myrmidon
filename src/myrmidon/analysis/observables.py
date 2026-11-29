@@ -51,6 +51,12 @@ class ObservableDef(BaseModel):
     extractor: str = ""
     unit: str = ""
     profile: tuple[tuple[str, str], ...] = ()
+    #: the Observable's field naming its atoms, for a property of named atoms
+    named_atoms: Literal["", "pairs", "angles", "dihedrals"] = ""
+    #: a periodic angle in degrees, summarised on the circle (analysis/series.py)
+    periodic_deg: bool = False
+    #: a property of the target alone where no reference is named
+    reference_optional: bool = False
 
     @property
     def superposes(self) -> bool:
@@ -59,7 +65,8 @@ class ObservableDef(BaseModel):
     def statistics(self) -> list[str]:
         """The statistics a deliverable of this property may ask for."""
         return ([] if self.kind == "scalar" else [s for s, _ in self.profile]
-                if self.kind == "profile" else list(STATISTICS))
+                if self.kind == "profile" else [s for s in STATISTICS if self.periodic_deg
+                                                or s != "circular_concentration"])
 
 
 _ONE = frozenset({"target"})
@@ -106,8 +113,22 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _extractor("rdf", "radial distribution of the reference about the target", "rdf",
                "", takes=_TWO, kind="profile",
                profile=(("peak_position_a", "Å"), ("peak_height", ""))),
-    # its atom pairs are the call's own: no subsystem names them
-    _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å"),
+    _extractor("hydrogen_bonds", "hydrogen bonds within the target, or between the target "
+               "and the reference, each a donor–hydrogen bond of the topology within the "
+               "donor–acceptor distance and D–H···A angle", "hydrogen_bonds", "",
+               aliases=("hbonds",), takes=_TWO, reference_optional=True),
+    _extractor("coordination_number", "how many molecules of the reference (each water, "
+               "ion or residue a copy of its own) have an atom within the cutoff of the "
+               "target", "coordination_number", "", aliases=("hydration_number",),
+               takes=_TWO),
+    # its atoms are the call's own: no subsystem names them
+    _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å",
+               named_atoms="pairs"),
+    _extractor("bond_angle", "angle of each named atom triple at its middle atom",
+               "bond_angle", "deg", aliases=("angle",), named_atoms="angles"),
+    _extractor("dihedral", "dihedral angle of each named atom quadruple about its middle "
+               "bond", "dihedral", "deg", aliases=("torsion",), named_atoms="dihedrals",
+               periodic_deg=True),
 )}
 
 #: the groups a caller reads the properties in, by what each takes
@@ -117,8 +138,9 @@ GROUPS: dict[str, tuple[str, ...]] = {
                                          "total_energy", "conserved_energy"),
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
-    "between a target and a reference": ("min_distance", "contacts", "rdf"),
-    "on named atom pairs": ("pair_distance",),
+    "between a target and a reference": ("min_distance", "contacts", "rdf",
+                                         "hydrogen_bonds", "coordination_number"),
+    "on named atoms": ("pair_distance", "bond_angle", "dihedral"),
 }
 
 
@@ -177,12 +199,14 @@ def build_quantities(definition: ObservableDef, reader: ObservableReader | None,
     notes: list[Finding] = []
     for label, series in found.series.items():
         name = label or definition.name
-        values, absent = summarize_series(series, asked, drift_per, window)
+        periodic = definition.periodic_deg
+        values, absent = summarize_series(series, asked, drift_per, window, periodic)
         if values:
             units = {k: u for k in values if (u := statistic_unit(k, unit, drift_per)) != unit}
             out.append(Quantity(name=name, unit=unit, statistics=values,
                                 series=found.series_file, read_as=term, units=units,
-                                progress=series_progress(series, window)))
+                                progress=series_progress(series, window,
+                                                         periodic_deg=periodic)))
         notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
                   for stat, why in absent.items()]
     stated = ({"value": found.value} if found.value is not None else {}) | found.profile
@@ -218,7 +242,7 @@ def observable_contracts(names: list[str] | None = None) -> list[dict]:
                 return {"value": unit}
             if d.kind == "profile":
                 return {k: u or unit for k, u in d.profile}
-            return {k: statistic_unit(k, unit, drift_per) for k in STATISTICS}
+            return {k: statistic_unit(k, unit, drift_per) for k in d.statistics()}
 
         stated = ([{"engine": "any engine", "reads": "trajectory", "term": d.extractor,
                     "unit": d.unit, "statistics": units(d.unit, "ns")}]

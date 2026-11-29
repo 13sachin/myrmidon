@@ -27,6 +27,12 @@ def test_a_measured_quantity_takes_its_name_and_unit_from_its_declaration():
     assert (quantity.name, quantity.unit, quantity.statistics) == ("rmsd", "Å", {"mean": 2.0})
 
 
+def test_a_dihedral_is_summarised_on_the_circle_by_its_declaration():
+    found = Extracted(series={"x": Series(time_ps=[0.0, 1.0, 2.0], values=[179.0, -179.0, 179.0])})
+    (quantity,), _ = build_quantities(OBSERVABLES["dihedral"], None, found, ["mean"])
+    assert abs(quantity.statistics["mean"]) == pytest.approx(179.67, abs=0.01)
+
+
 def test_a_drift_is_stated_per_its_readers_time_unit():
     from myrmidon.engines.registry import ObservableReader
 

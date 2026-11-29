@@ -31,6 +31,9 @@ from myrmidon.core.lineage import lineage
 from myrmidon.core.observable import (
     Align,
     AtomFilter,
+    AtomPair,
+    AtomQuad,
+    AtomTriple,
     Measurement,
     MeasurementContext,
     Observable,
@@ -66,7 +69,8 @@ class MeasurementSpec(BaseModel):
     target: str = Field(default="", description="the subsystem measured: a component, group or "
                         "selection of the system's manifest, resolved as a deliverable's is")
     reference_subsystem: str = Field(default="", description="the second subsystem of a "
-                                     "relation between two (min_distance, contacts, rdf)")
+                                     "relation between two (min_distance, contacts, rdf; "
+                                     "hydrogen_bonds, within the target alone unset)")
     atoms: AtomFilter | None = Field(default=None, description="the atoms of every subsystem "
                                      "measured: heavy (default), backbone, ca, all")
     align_to: Align | None = Field(default=None, description="rmsd, rmsf: the subsystem and "
@@ -74,11 +78,23 @@ class MeasurementSpec(BaseModel):
     reference_state: str = Field(default="", description="rmsd, rmsf: the state superposed "
                                  "to: stage_start, a stage's name, minimised, or a structure "
                                  "file")
-    pairs: dict[str, tuple[int, int]] = Field(
-        default_factory=dict, description="pair_distance: label -> (atom, atom), 1-based "
-        "serials as in the structure file, e.g. {'C1-O1': [1, 2]}")
-    cutoff_angstrom: float = Field(default=4.0, gt=0.0, description="contacts: the heavy-atom "
-                                   "or atom-pair distance cutoff in Å")
+    pairs: dict[str, AtomPair] = Field(
+        default_factory=dict, description="pair_distance: label -> (atom, atom), each atom "
+        "named in the system's manifest ('protein A:219 O', 'ligand N1', or {of, residue, "
+        "name}) or a 1-based serial as in the structure file, e.g. {'OG-C7': ['protein "
+        "A:195 OG', 'ligand C7']}")
+    angles: dict[str, AtomTriple] = Field(
+        default_factory=dict, description="bond_angle: label -> (atom, atom, atom), the angle "
+        "at the middle atom, each atom as a pair's")
+    dihedrals: dict[str, AtomQuad] = Field(
+        default_factory=dict, description="dihedral: label -> (atom, atom, atom, atom), the "
+        "torsion about the middle two, each atom as a pair's")
+    cutoff_angstrom: float | None = Field(
+        default=None, gt=0.0, description="contacts: the atom-pair distance cutoff in Å (4 "
+        "unset); hydrogen_bonds: the donor–acceptor distance cutoff in Å (3.5 unset)")
+    angle_cutoff_deg: float | None = Field(
+        default=None, gt=0.0, le=180.0, description="hydrogen_bonds: the smallest D–H···A "
+        "angle in degrees (150 unset)")
     statistics: list[Statistic] = Field(default_factory=list, description="how its series "
                                         "is summarised, as a deliverable's are; unset: "
                                         + ", ".join(DEFAULT_STATISTICS))
@@ -142,8 +158,13 @@ class MeasurementSpec(BaseModel):
 
 #: an Observable's field -> the call's own parameters it would contradict
 _STATED_TWICE = {"target": ("selection",), "reference_state": ("reference_structure",)}
+#: the named atoms a call states, measured as their manifest resolves them
+_NAMED_ATOMS = ("pairs", "angles", "dihedrals")
+#: the cutoffs that define a number
+_CUTOFFS = ("cutoff_angstrom", "angle_cutoff_deg")
 #: what a deliverable's Observable alone decides of the call
-_GOVERNED = tuple(own for owns in _STATED_TWICE.values() for own in owns)
+_GOVERNED = (*(own for owns in _STATED_TWICE.values() for own in owns), *_NAMED_ATOMS,
+             *_CUTOFFS)
 
 
 def resolve_measurement(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
@@ -200,7 +221,9 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
             property=params.property, target=params.target,
             reference=params.reference_subsystem, atoms=params.atoms,
             align_to=params.align_to, reference_state=state, over=params.stage,
-            statistics=list(params.statistics), window=params.window)
+            statistics=list(params.statistics), window=params.window, pairs=params.pairs,
+            angles=params.angles, dihedrals=params.dihedrals,
+            cutoff_angstrom=params.cutoff_angstrom, angle_cutoff_deg=params.angle_cutoff_deg)
     stated = side_names(observable) or (observable.reference_state is not None
                                         and observable.reference_state.kind == "structure")
     manifest = _manifest(ctx, spec, params) if stated else None
@@ -218,7 +241,8 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
     request = {k: v for k, v in resolved.params.items() if k not in fields}
     if params.deliverable:
         # the atoms and the reference are the approved Observable's alone
-        approved = {**{k: fields[k].default for k in _GOVERNED}, **stated}
+        approved = {**{k: fields[k].get_default(call_default_factory=True) for k in _GOVERNED},
+                    **stated}
         said = [Finding(id="DELIVERABLE_MEASURED_AS_APPROVED",
                         message=f"{key} {getattr(params, key)!r} set aside: "
                         f"{params.deliverable} is measured with {key} {value!r}, as the "
@@ -236,7 +260,8 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
         said = []
         # what is measured is the property's own; the call's choices stand where it made them
         out = params.model_copy(update={k: v for k, v in stated.items()
-                                        if k == "property" or k not in params.model_fields_set})
+                                        if k in ("property", *_NAMED_ATOMS)
+                                        or k not in params.model_fields_set})
     out._request = request
     said += [Finding(id="OBSERVABLE_NOTE", message=m) for m in resolved.notes]
     if not observable.over and resolved.reader is not None:
@@ -584,6 +609,7 @@ def execute_measurement(ctx: ToolContext, params: MeasurementSpec) -> Observatio
     found = (measure_trajectory(ctx, request) if request is not None
              else reader.series(ctx, params))
     code, hint = _FAILED[reads]
+    code = found.code or code
     obs = Observation(ok=found.ok, summary=found.summary,
                       error=None if found.ok else ToolError(code=code, message=found.summary,
                                                             hint=hint),
@@ -653,6 +679,7 @@ def _trajectory_request(params: MeasurementSpec, definition) -> TrajectoryReques
     return TrajectoryRequest(**{
         "metric": definition.extractor,
         **params.model_dump(include={"structure", "trajectory", "reference_structure",
-                                     "reference", "pairs", "cutoff_angstrom"}),
+                                     "reference", *_NAMED_ATOMS, *_CUTOFFS},
+                            exclude_none=True),
         **({"selection": params.selection} if params.selection else {}),
         **params._request})
