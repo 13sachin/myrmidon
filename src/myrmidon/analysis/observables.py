@@ -117,6 +117,10 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
                "and the reference, each a donor–hydrogen bond of the topology within the "
                "donor–acceptor distance and D–H···A angle", "hydrogen_bonds", "",
                aliases=("hbonds",), takes=_TWO, reference_optional=True),
+    _extractor("coordination_number", "how many molecules of the reference (each water, "
+               "ion or residue a copy of its own) have an atom within the cutoff of the "
+               "target", "coordination_number", "", aliases=("hydration_number",),
+               takes=_TWO),
     # its atoms are the call's own: no subsystem names them
     _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å",
                named_atoms="pairs"),
@@ -135,7 +139,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
     "between a target and a reference": ("min_distance", "contacts", "rdf",
-                                         "hydrogen_bonds"),
+                                         "hydrogen_bonds", "coordination_number"),
     "on named atoms": ("pair_distance", "bond_angle", "dihedral"),
 }
 

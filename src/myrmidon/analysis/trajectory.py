@@ -26,7 +26,8 @@ from myrmidon.engines.inputs import resolve_in_ws
 #: what each metric is a function of
 _AXIS = {"rmsd": "time_ps", "rmsf": "atom_index", "rg": "time_ps", "rdf": "r_angstrom",
          "mindist": "time_ps", "pair_distance": "time_ps", "contacts": "resid",
-         "bond_angle": "time_ps", "dihedral": "time_ps", "hydrogen_bonds": "time_ps"}
+         "bond_angle": "time_ps", "dihedral": "time_ps", "hydrogen_bonds": "time_ps",
+         "coordination_number": "time_ps"}
 #: the distance cutoffs unset: a contact's atom pair, a hydrogen bond's donor and acceptor
 CONTACT_ANGSTROM = 4.0
 HBOND_ANGSTROM = 3.5
@@ -77,6 +78,15 @@ class HydrogenBonds(TrajectoryMetric):
     hbonds: list[dict] = Field(default_factory=list)
 
 
+class CoordinationNumber(TrajectoryMetric):
+    """How many molecules of the reference sit within the cutoff of the target in each
+    frame, how many distinct ones ever did, and the fraction of frames the most present
+    did: a locked shell holds the same few throughout, an exchanging one many in turn."""
+
+    unique_coordinators: int = 0
+    coordinators: list[dict] = Field(default_factory=list)
+
+
 class PairDistances(TrajectoryMetric):
     """Named atom pairs' distances: each pair's statistics, against a reference ensemble's
     where one was given."""
@@ -95,11 +105,13 @@ class TrajectoryRequest(BaseModel):
     structure: str | None = None
     trajectory: str | None = None
     metric: Literal["rmsd", "rmsf", "rg", "rdf", "mindist", "pair_distance", "contacts",
-                    "bond_angle", "dihedral", "hydrogen_bonds"] | None = None
+                    "bond_angle", "dihedral", "hydrogen_bonds", "coordination_number"
+                    ] | None = None
     selection: str = "protein"
     selection2: str = ""
     #: contacts: the atom-pair distance cutoff in Å; hydrogen_bonds: the donor–acceptor
-    #: one; unset, the metric's own (``CONTACT_ANGSTROM``, ``HBOND_ANGSTROM``)
+    #: one; unset, the metric's own (``CONTACT_ANGSTROM``, ``HBOND_ANGSTROM``);
+    #: coordination_number: the coordination shell's, which has none of its own
     cutoff_angstrom: float | None = Field(default=None, gt=0.0)
     #: hydrogen_bonds: the smallest D–H···A angle in degrees
     angle_cutoff_deg: float = Field(default=150.0, gt=0.0, le=180.0)
@@ -253,7 +265,8 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
         return TrajectoryMetric(ok=False, summary=why, metric=metric, axis=_AXIS[metric],
                                 selection=params.selection)
 
-    if metric in ("rdf", "mindist", "contacts") and not params.selection2:
+    if metric in ("rdf", "mindist", "contacts", "coordination_number") \
+            and not params.selection2:
         return refuse(f"{metric} needs selection2")
     if metric in _NAMED:
         return _named_atoms(ctx, params, u, structure, trajectory)
@@ -268,8 +281,8 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     if len(atoms) == 0:
         return refuse(f"selection matched no atoms ({params.selection!r})")
     g2 = None
-    if metric in ("rdf", "mindist", "contacts") or (metric == "hydrogen_bonds"
-                                                    and params.selection2):
+    if metric in ("rdf", "mindist", "contacts", "coordination_number") or (
+            metric == "hydrogen_bonds" and params.selection2):
         try:
             g2 = u.select_atoms(params.selection2)
         except Exception as exc:  # noqa: BLE001
@@ -296,6 +309,8 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     start, stop = int(np.argmax(inside)), int(n_total - np.argmax(inside[::-1]))
     if metric == "hydrogen_bonds":
         return _hydrogen_bonds(ctx, params, u, atoms, g2, start, stop, stage, trajectory)
+    if metric == "coordination_number":
+        return _coordination_number(ctx, params, u, atoms, g2, start, stop, stage, trajectory)
 
     # every frame is read through the same preprocessing, recorded as it is applied
     workflow, transformations = [], []
@@ -678,6 +693,64 @@ def _hydrogen_bonds(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, s
         transformations=["minimum image: donor–acceptor distances and D–H···A angles under "
                          "the frame's periodic box"],
         hbonds=table)
+
+
+def _coordination_number(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2,
+                         start: int, stop: int, stage, trajectory) -> CoordinationNumber:
+    """In each frame of [start, stop), how many molecules of ``g2`` — each residue copy by
+    its own ``resindex``, so waters or ions sharing a residue number count apart — have an
+    atom within ``cutoff_angstrom`` of an atom of ``atoms`` under the frame's periodic box;
+    and the fraction of frames each was."""
+    from MDAnalysis.lib.distances import capped_distance
+
+    from myrmidon.core.artifacts import fresh_path
+    from myrmidon.engines.structure.prepare import load_residue_map
+
+    cutoff = params.cutoff_angstrom
+    if cutoff is None:
+        return CoordinationNumber(
+            ok=False, metric="coordination_number", axis="time_ps", selection=params.selection,
+            summary="coordination_number needs cutoff_angstrom: the coordination shell's "
+            "radius, the first minimum of the rdf of the reference about the target")
+    copies = g2.resindices
+    held: dict[int, int] = {}
+    times, counts = [], []
+    for ts in u.trajectory[start:stop]:
+        pairs = capped_distance(atoms.positions, g2.positions, max_cutoff=cutoff,
+                                box=ts.dimensions, return_distances=False)
+        near = np.unique(copies[pairs[:, 1]]) if len(pairs) else np.array([], dtype=int)
+        for r in near.tolist():
+            held[r] = held.get(r, 0) + 1
+        times.append(float(ts.time))
+        counts.append(float(len(near)))
+    n_frames = stop - start
+    res_read = load_residue_map(ctx.workspace.root if ctx.workspace else None)
+    rows = []
+    for r in sorted(held, key=lambda k: (-held[k], k)):
+        res = u.residues[r]
+        rows.append({"residue": res_read.value.get(int(res.resid), f"{res.resname}{res.resid}"),
+                     "resid": int(res.resid), "first_serial": int(res.atoms.indices[0]) + 1,
+                     "occupancy": round(held[r] / max(n_frames, 1), 4)})
+    out = fresh_path(stage / f"{trajectory.stem}_coordination_number.npz")
+    np.savez(out, time_ps=np.array(times), coordination_number=np.array(counts),
+             first_serial=np.array([r["first_serial"] for r in rows], dtype=int),
+             occupancy=np.array([r["occupancy"] for r in rows], dtype=float))
+    window = [times[0], times[-1]]
+    listed = ", ".join(f"{r['residue']} (atom {r['first_serial']}): {r['occupancy'] * 100:.0f}%"
+                       for r in rows[:8]) or "none"
+    return CoordinationNumber(
+        summary=f"coordination_number of {params.selection!r} by {params.selection2!r} within "
+        f"{cutoff:g} Å over {n_frames} frames ({window[0]:g}–{window[1]:g} ps): {len(rows)} "
+        f"distinct coordinator(s) — {listed}",
+        artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(out), frames=n_frames,
+        series={"": Series(time_ps=times, values=counts)},
+        notes=res_read.findings("residue map"), metric="coordination_number", axis="time_ps",
+        n_points=n_frames, n_frames=n_frames, time_window_ps=window,
+        selection=params.selection, selection2=params.selection2,
+        transformations=[f"minimum image: atoms within {cutoff:g} Å under the frame's periodic "
+                         "box"],
+        unique_coordinators=len(rows), coordinators=rows[:20])
 
 
 def _tuple_series(u, metric: str, tuples: dict[str, tuple[int, ...]], start: int = 0,

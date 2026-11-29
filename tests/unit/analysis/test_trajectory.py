@@ -358,6 +358,43 @@ def test_hydrogen_bonds_refuses_bondless_structure(ws_ctx):
     assert (obs.ok, obs.code) == (False, "MEASURE_TOPOLOGY_BONDS_REQUIRED")
 
 
+#: a magnesium ion at the box's edge and six waters (their oxygens), the waters' residue
+#: numbers repeating as a large solvent's wrap
+SHELL_PDB = ("CRYST1   20.000   20.000   20.000  90.00  90.00  90.00 P 1           1\n"
+             "HETATM    1 MG    MG A   1       1.000  10.000  10.000  1.00  0.00          MG\n"
+             + "".join(f"HETATM{i + 2:5d}  OW  SOL A{2 + i % 2:4d}       0.000   0.000   0.000"
+                       "  1.00  0.00           O\n" for i in range(6)) + "END\n")
+#: the six positions of an octahedral first shell, 2.1 Å out, one across the box's boundary
+OCTAHEDRON = np.array([[1.0, 10.0, 10.0], [3.1, 10.0, 10.0], [18.9, 10.0, 10.0],
+                       [1.0, 12.1, 10.0], [1.0, 7.9, 10.0], [1.0, 10.0, 12.1],
+                       [1.0, 10.0, 7.9]])
+#: the waters 6 Å further out, the ion where it was
+FAR = OCTAHEDRON + np.array([[0.0, 0.0, 0.0]] + [[0.0, 6.0, 0.0]] * 6)
+#: the first three waters in the shell, then the last three
+HALF = np.vstack([OCTAHEDRON[:4], FAR[4:]])
+OTHER_HALF = np.vstack([FAR[:4], OCTAHEDRON[4:]])
+
+
+# (the frames, the count per frame, distinct coordinators, the occupancy of each): a locked
+# octahedral shell, and one whose waters exchange three by three
+@pytest.mark.parametrize("frames,counts,unique,occupancy", [
+    ([OCTAHEDRON] * 4, [6, 6, 6, 6], 6, [1.0] * 6),
+    ([HALF, OTHER_HALF] * 2, [3, 3, 3, 3], 6, [0.5] * 6),
+])
+def test_coordination_number_distinguishes_locked_shell_from_solvent_exchange(
+        ws_ctx, frames, counts, unique, occupancy):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "shell.pdb").write_text(SHELL_PDB)
+    _write_frames(stage / "shell.trr", stage / "shell.pdb", frames)
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/shell.pdb", trajectory="01_input/shell.trr",
+        metric="coordination_number", selection="resname MG", selection2="resname SOL",
+        cutoff_angstrom=3.0))
+    assert obs.ok, obs.summary
+    assert (obs.series[""].values, obs.unique_coordinators,
+            [c["occupancy"] for c in obs.coordinators]) == (counts, unique, occupancy)
+
+
 def test_frames_written_as_one_trajectory_keep_the_order_asked(rigid):
     """The k-th frame of the written trajectory is the k-th index asked for."""
     obs = REGISTRY.call("snapshot_select", rigid, {
