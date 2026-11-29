@@ -1,4 +1,5 @@
 import re
+from pathlib import Path
 
 import pytest
 import yaml
@@ -356,6 +357,22 @@ def test_the_shipped_pack_says_which_systems_each_recipe_is_for():
             assert store.get(old).id == item.id
     box = resolve(sets.get("box_qmmm_solute"))
     assert "distance_nm" in box.missing and "distance_nm" not in box.values
+
+
+def test_every_test_a_shipped_protocol_cites_as_validating_it_exists():
+    """A protocol's ``validated_by`` names the tests that hold it; one that was moved or
+    deleted vouches for nothing."""
+    import ast
+
+    root = Path(__file__).parents[3]
+    cited = [(p.id, m.groups()) for p in ProtocolStore.builtin().all() for line in p.validated_by
+             if (m := re.match(r"(tests/\S+\.py)::(test_\w+)", line))]
+    assert cited
+    defined = {path: {n.name for n in ast.walk(ast.parse((root / path).read_text()))
+                      if isinstance(n, ast.FunctionDef)}
+               for path in {path for _, (path, _) in cited} if (root / path).is_file()}
+    assert [(pid, path, name) for pid, (path, name) in cited
+            if name not in defined.get(path, set())] == []
 
 
 def test_a_protocol_is_priced_on_the_machine_that_looks_it_up(ctx):

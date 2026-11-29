@@ -3,7 +3,7 @@ kind: qm
 title: BLYP with Troullier-Martins pseudopotentials, plane waves, an isolated QM cell
 applicability: A preset for a closed-shell QM region computed with plane-wave BLYP and the
   Troullier-Martins BLYP potentials. Its files and channels are stated for H, C, N and O;
-  any other element takes its file and LMAX from the mandate (pseudopotential_species,
+  any other element takes its file and LMAX from the protocol (pseudopotential_species,
   pseudopotential_lmax). An open-shell region needs a multiplicity.
 parameters:
   functional:
@@ -29,7 +29,7 @@ parameters:
   cutoff_ry:
     value: 70.0
     rationale: tutorial plane-wave cutoff for Troullier-Martins BLYP; convergence for the
-      region in hand requires a scan
+      region in hand is checked across single_point_calculation stages at candidate cutoffs
     source: 2
     validated_on: Tutorial with a 10-atom light-element solute in water; broader validation is not stated.
 sources:

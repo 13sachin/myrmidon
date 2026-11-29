@@ -39,7 +39,7 @@ metadata:
 
 ## Workflow
 
-Each build call takes the files the one before returned; read its findings before the next.
+Each build call takes the files the previous returned; read its findings first.
 
 | System | Calls |
 |---|---|
@@ -49,13 +49,14 @@ Each build call takes the files the one before returned; read its findings befor
 | built outside (a bilayer) | `system_build` with its structure and topology, `solvate: false` |
 
 - `system_build` runs pdb2gmx, places the components, boxes, solvates, neutralises and writes
-  the index. It returns structure, topology, index, net charge, the manifest (component ids,
-  kinds, atoms, charges, groups, restraint coverage) and what pdb2gmx decided by itself.
-- A topology the user brings is used as it is; an index among the system files keeps its groups.
-- A solute that will carry a QM region: a cell whose clearance exceeds the run's cutoffs.
+  the index. It returns its files, net charge, the manifest (component ids, kinds, atoms,
+  charges, groups, restraint coverage) and what pdb2gmx decided by itself.
+- A topology brought in is used as is; an index among the system files keeps its groups.
+- A solute that will carry a QM region: clearance beyond the run's cutoffs, and
+  `box_type: cubic` when coupled stages follow, so no `rebox_from` re-solvation follows.
 - `system_build` failed at a step: it returns each completed step's files and the failing log.
-  Read the log, then call again with what it says changed, from the last good structure and
-  topology (`solvate: false` once it holds its water).
+  Call again with what the log says changed, from the last good files (`solvate: false` once
+  it holds its water).
 
 ```text
 protocol_write system files with kinds · parts with no manifest id as `selections`

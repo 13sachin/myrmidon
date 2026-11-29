@@ -19,8 +19,9 @@ metadata:
 
 ## Scope
 
-- In: an equilibrated classical system (else `classical-md` first). Out: coupled stages run
-  and measured, or a preflight that spends nothing.
+- In: an equilibrated classical system, or a classical + coupled protocol under one
+  mandate (`classical-md` builds it). Out: coupled stages run and measured, or a preflight
+  that spends nothing.
 - Start from `catalog_lookup kind=protocol` by system class and adapt it to the question.
 - `qm_region` not among your tools: `catalog_lookup kind=tool` names the engine it needs; say so
   and stop.
@@ -32,43 +33,46 @@ metadata:
 | researcher | which atoms are quantum | the stage's `qm_region.components`: manifest ids, protocol `selections`, inline `{of, residues, atoms}` |
 | researcher | a cut covalent bond and its treatment; charge and multiplicity they state | `qm_region.boundaries`; a lock on `qm_region.charge`, `.multiplicity` |
 | researcher | the QM method when named; the ceiling | `hamiltonian.qm`, a lock; the ceiling |
-| defaults | the charge read from the topology (its atoms' charges summed); the partition's `derived_multiplicity`; the protocol's `hamiltonian`; padding (`qm_region.padding_nm`, else the method's) | on the ledger; yours by `decision_record` |
+| defaults | the topology's summed charge; the partition's `derived_multiplicity`; the protocol's `hamiltonian`; padding (`qm_region.padding_nm`, else the method's) | on the ledger; yours by `decision_record` |
 | yours | the order the protocol states | recorded |
 
-Evidence comes from `catalog_lookup` (`kind=method`, `kind=protocol`) and `protocol_preview`:
-supported elements, available pseudopotentials, value sources, `validated_on`. Unknown stays
-unknown; a short tutorial sequence does not establish convergence for another system.
+Evidence: `catalog_lookup` (`kind=method`, `kind=protocol`) and `protocol_preview` (value
+sources, `validated_on`); unknown stays unknown, and a tutorial
+sequence does not establish convergence for another system.
 
 ## Workflow
 
-1. State what the quantum region is to explain and which observable tests the question;
+1. State what the region is to explain and which observable tests it;
    `skill_lookup skill=trajectory-analysis` names the outputs the stages must write.
-2. Read the manifest. A cell the coupled engine cannot take: `system_build` with `rebox_from`
-   and a rectangular box; the new solvent is equilibrated classically before any coupled stage.
+2. Entry, by what the study holds:
+   - an equilibrated system: a cell the coupled engine cannot take: `system_build` with
+     `rebox_from`, a rectangular box, the new solvent equilibrated classically; step 4
+     before `mandate_write`.
+   - one mandate for classical and coupled stages: a `cubic` box (`classical-md`), the region
+     checked on it (`qm_region`), the whole protocol, one approval; the classical stages,
+     then step 4 before any coupled stage.
 3. `protocol_write`: the Hamiltonian (`hamiltonian.qm`, `hamiltonian.coupling`); the coupled
-   stages with `regime: qmmm`, `starts_from` when one branches, a `qm_region` each; a scan as a
-   stage with `scan`; named atom `pairs` for a particular distance. Review stage sources,
-   validation limits, the estimate; then `mandate_write`.
-4. Preflight, nothing spent: `stage_prepare stage=<first coupled>` partitions the region
-   (prepqm by atom id, the method's pseudopotentials) and compiles the run input and its MM
-   half. Read its `partition`:
+   stages with `regime: qmmm`, `starts_from` when one branches, a `qm_region` each; a cutoff
+   or padding check as one `single_point_calculation` stage per value (`scan` runs over
+   frames only); named atom `pairs` for a particular distance. Review sources, validation
+   limits, the estimate; then `mandate_write`.
+4. Preflight, nothing spent: `stage_prepare stage=<first coupled>` partitions the region and
+   compiles both halves' inputs. Read its `partition`:
 
    | Field | Against |
    |---|---|
-   | `qm_atoms` | the count the researcher described |
+   | `qm_atoms` | the researcher's count |
    | `declared_charge`, `electrons`, `derived_multiplicity` | the stated state |
    | `guessed_elements` | the topology's types |
    | `min_vacuum_bohr`, `qm_cell_bohr` | the padding chosen |
 
-   Then its findings, and `file_read` of the input in full.
-5. Approved: `stage_run stage=<first> through=<the NVE stage>`. Preparation keeps an expert
-   partition, derives the stage index and finds coordinates and restarts from the stages
-   before. `stage_inspect` reads completion and wavefunction convergence.
-6. The NVE drift against its fluctuation, and then the heating measurements, decide whether
-   the next stage is supported: the walk does not judge them, so walk on from the next stage
-   only after you have. `observable_measure` measures the deliverables; they are the promise,
-   not a ceiling on further analysis. An unlocked length or cutoff is `protocol_write`
-   under the approval; a locked one is a revision.
+   Then its findings, and `file_read` of `cpmd.inp` in full.
+5. Approved: `stage_run stage=<first coupled> through=<the NVE stage>`; `stage_inspect` reads
+   completion and wavefunction convergence.
+6. The NVE drift against its fluctuation, then the heating measurements, decide whether the
+   next stage is supported; the walk does not judge them, so walk on only after you have.
+   The deliverables are the promise, not a ceiling on analysis. An unlocked length or
+   cutoff is `protocol_write` under the approval; a locked one is a revision.
 
 Stop when:
 
@@ -92,5 +96,5 @@ Stop when:
 
 - The selection as given and the atoms parsed; charge and multiplicity and who decided each;
   vacuum; pseudopotentials; sources and validation limits; what was not checked.
-- Numerical completion apart from sampling or scientific convergence; limitations beside the
-  estimate and the spend. A classical-versus-coupled comparison follows `trajectory-analysis`.
+- Numerical completion apart from sampling or scientific convergence; the estimate and the
+  spend. A classical-versus-coupled comparison follows `trajectory-analysis`.

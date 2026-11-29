@@ -67,9 +67,9 @@ pitfalls:
 - COMPLEX_DEFAULTS_MISMATCH
 - COMPLEX_RESTRAINTS_OUT_OF_RANGE
 validated_by:
-- tests/unit/tools/test_structure.py::test_a_parametrised_ligand_states_its_atoms_charges_and_restraints
+- tests/unit/engines/gromacs/test_ligand.py::test_acpype_is_asked_for_what_the_call_states_and_its_products_are_handed_on
 - tests/unit/engines/gromacs/test_complex.py::test_a_component_built_for_another_convention_is_refused
-- tests/unit/tools/test_structure.py::test_a_system_is_built_in_the_steps_its_call_asks
+- tests/unit/engines/gromacs/test_build.py::test_a_system_is_built_in_the_steps_its_call_asks
 notes: >-
   The tutorial parametrises its ligand with CGenFF for CHARMM36; this sequence keeps its shape and
   system and takes the Amber route (GAFF2, AM1-BCC), so the ligand and the protein share one combination

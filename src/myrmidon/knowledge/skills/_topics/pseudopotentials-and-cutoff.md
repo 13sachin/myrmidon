@@ -27,15 +27,16 @@ file's channels and XC.
 | channels | a numeric file cannot run past its columns; a Goedecker file's header fixes its own LMAX |
 | `pseudopotential_boundaries` | a cap's file at a cut bond: `skill_lookup(topic="covalent-qmmm-boundary")` |
 
-## When a scan is owed
+## When a convergence check is owed
 
 ```text
 a potential is semicore (ZV above its outer shell, as magnesium at ZV=10),
 Goedecker, or of a transition metal
    or the cutoff or the padding is not the preset's
-  ──► before dynamics: a single-point stage with `scan` over
-      `hamiltonian.qm.cutoff_ry`, and one over `qm_region.padding_nm`
-  ──► compare its points before the dynamics' values are set
+  ──► before dynamics: one `single_point_calculation` stage per candidate
+      `hamiltonian.qm.cutoff_ry`, and one per `qm_region.padding_nm`
+      (`scan` runs over frames only)
+  ──► compare their energies and forces before the dynamics' values are set
 ```
 
 - The QM cell's vacuum is read from the partition (`min_vacuum_bohr`, `qm_cell_bohr`), never
