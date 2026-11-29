@@ -136,6 +136,39 @@ def find_chimerax(config: MyrmidonConfig) -> EngineInfo:
     )
 
 
+def find_povray(config: MyrmidonConfig) -> EngineInfo:
+    path = _which(config.povray_bin)
+    if path is None:
+        return EngineInfo(name="povray", hint=f"'{config.povray_bin}' not on PATH — set "
+                          "povray_bin in the myrmidon config")
+    return EngineInfo(name="povray", path=path, available=True)
+
+
+def find_vmd(config: MyrmidonConfig, povray: EngineInfo) -> EngineInfo:
+    """VMD able to draw without a display: it starts in text mode and lists a renderer this
+    machine can finish — POV-Ray scene files with ``povray`` found, or its built-in Tachyon."""
+    path = _which(config.vmd_bin)
+    if path is None:
+        return EngineInfo(name="vmd", hint=f"'{config.vmd_bin}' not on PATH — set vmd_bin in "
+                          "the myrmidon config or load the VMD module")
+    try:
+        out = process.run(None, "vmd", [path, "-dispdev", "text", "-eofexit"],
+                          stdin="puts \"renderers: [render list]\"\n", timeout=120)
+    except (OSError, process.TimeoutExpired) as exc:
+        # No data lost: Failure is retained in EngineInfo.hint.
+        return EngineInfo(name="vmd", path=path, hint=f"found but not runnable: {exc}")
+    listed = re.search(r"^renderers: (.*)$", out.stdout, re.M)
+    if out.returncode != 0 or listed is None:
+        return EngineInfo(name="vmd", path=path, hint=_not_runnable_hint(config, path, out))
+    version = re.search(r"VMD for \S+, version (\S+)", out.stdout)
+    renderers = listed.group(1).split()
+    if not ("TachyonInternal" in renderers or (povray.available and "POV3" in renderers)):
+        return EngineInfo(name="vmd", path=path, hint="found, but it has no built-in Tachyon "
+                          f"and {povray.hint or 'writes no POV-Ray scene'}")
+    return EngineInfo(name="vmd", path=path, available=True,
+                      version=version.group(1) if version else "unknown")
+
+
 #: what the ligand tool runs beside acpype: Open Babel, which converts the bonded file it reads
 ACPYPE_NEEDS = ("obabel",)
 
@@ -173,10 +206,20 @@ def find_acpype(config: MyrmidonConfig) -> EngineInfo:
 
 
 def discover(config: MyrmidonConfig) -> dict[str, EngineInfo]:
-    return {
+    povray = find_povray(config)
+    found = {
         "gromacs": find_gromacs(config),
         "cpmd": find_cpmd(config),
         "mimicpy": find_mimicpy(config),
         "chimerax": find_chimerax(config),
+        "vmd": find_vmd(config, povray),
+        "povray": povray,
         "acpype": find_acpype(config),
     }
+    # the capability the viewer tools require: either renderer draws a scene
+    drawing = [found[name] for name in ("chimerax", "vmd") if found[name].available]
+    found["viz"] = EngineInfo(
+        name="viz", available=bool(drawing), version=" + ".join(i.name for i in drawing)
+        or "unknown", hint="" if drawing else "no renderer: "
+        f"{found['chimerax'].hint}; {found['vmd'].hint}")
+    return found
