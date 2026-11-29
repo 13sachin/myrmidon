@@ -4,6 +4,33 @@
  XC = 1312       0.666667
  TYPE = NORMCONSERVING NUMERIC
 &END   
+&INFO  
+    ============================================================
+    |    Pseudopotential Report                                |
+    ------------------------------------------------------------
+    |  Atomic Symbol                   :   MG                  |
+    |  Atomic Number                   :  12                   |
+    |  Number of core states           :   1                   |
+    |  Number of valence states        :   2                   |
+    |  Exchange-Correlation Functional :                       |
+    |     Slater exchange :  0.6667                            |
+    |     LDA correlation : Lee-Yang-Parr                      |
+    |     Exchange GC     : Becke (1988)                       |
+    |     Correlation GC  : Lee-Yang-Parr                      |
+    |  Electron Configuration :   N   L  Occupation            |
+    |                             1   S    2.0000              |
+    |                             2   S    2.0000              |
+    |                             2   P    6.0000              |
+    |  Full Potential Total Energy =     -238.402687           |
+    |  Trouiller-Martins normconserving PP                     |
+    |     n    l        rc       energy                        |
+    |     2    S    1.1000     -3.65646                        |
+    |     2    P    1.1000     -2.45307                        |
+    |  Number of Mesh Points :   655                           |
+    |  Pseudoatom Total Energy =  -61.545213                   |
+    |  Semicore pseudopotential: Use with LMAX = P             |
+    ============================================================
+&END  
 &POTENTIAL  
    3
  0.52083333E-03      -0.23456209E+02 -0.37787593E+02 -0.27983262E+02

@@ -218,6 +218,19 @@ OBSERVABLE_READERS = {
         series=_from_log(_dipole_series), of_region=True),
 }
 
+def _installed_potentials(ctx) -> dict:
+    """The library a generated launch reads (``pp_runtime.launch_lookup``), described."""
+    from myrmidon.engines.mimic.pp_library import describe_library
+    from myrmidon.engines.mimic.pp_runtime import launch_lookup
+
+    lookup = launch_lookup(ctx, ctx.workspace.root if ctx.workspace else
+                           Path(ctx.config.studies_root).expanduser())
+    library = lookup.value.library
+    listed = describe_library(library if library and library.is_absolute() else None)
+    listed["unread"] += [{"file": u.file, "reason": u.reason} for u in lookup.unread]
+    return dict(listed)
+
+
 ADAPTER = EngineAdapter(
     qm_method=MimicQM(),
     name="cpmd",
@@ -266,6 +279,7 @@ ADAPTER = EngineAdapter(
     run_reads=("cpmd_input", "tpr", "restart", "geometry", "structure", "mdp", "trajectory",
                "topology", "qm_selection"),
     qm=partition,
+    list_pseudopotentials=_installed_potentials,
     scan_frames=batch.scan_frames,
     prepare_findings=preparation.prepare_findings,
     splicer=supplied.SPLICER,

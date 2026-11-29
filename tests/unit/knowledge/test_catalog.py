@@ -153,3 +153,21 @@ def test_an_mdp_key_the_catalog_lacks_is_unknown_only_to_its_own_version(key, in
     from myrmidon.knowledge.catalog import load
 
     assert load("gromacs").reads(key, written=True, installed=installed) == reads
+
+
+# (the query) -> the installed files it keeps: an element as written, a functional, a
+# format, part of a filename, every word holding
+@pytest.mark.parametrize("query,files", [
+    ("Zn", ["Zn_GTH_BLYP_Q12"]),
+    ("S", ["S_GTH_PBE"]),
+    ("PBE", ["S_GTH_PBE"]),
+    ("goedecker BLYP", ["C_CAP_BLYP_KOMIN", "P_GTH_BLYP", "Zn_GTH_BLYP_Q12"]),
+    ("Cl numeric", ["Cl_MT_BLYP.psp"]),
+    ("semi", ["Mg_MT_BLYP_SEMI.psp"]),
+    ("Br", []),
+])
+def test_catalog_lookup_pseudopotential_lists_installed_species(ctx, query, files):
+    from myrmidon.orchestration.catalog import CatalogLookupRequest, lookup_catalog
+
+    found = lookup_catalog(ctx, CatalogLookupRequest(kind="pseudopotential", query=query))
+    assert (found.ok, [e["filename"] for e in found.pseudopotentials]) == (True, files)

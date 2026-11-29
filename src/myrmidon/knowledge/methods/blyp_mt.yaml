@@ -3,8 +3,13 @@ kind: qm
 title: BLYP with Troullier-Martins pseudopotentials, plane waves, an isolated QM cell
 applicability: A preset for a closed-shell QM region computed with plane-wave BLYP and the
   Troullier-Martins BLYP potentials. Its files and channels are stated for H, C, N and O;
-  any other element takes its file and LMAX from the protocol (pseudopotential_species,
-  pseudopotential_lmax). An open-shell region needs a multiplicity.
+  any other element (P, S, F, Cl, Mg, Zn, ...) takes its file and LMAX from the protocol
+  (pseudopotential_species, pseudopotential_lmax), chosen among the files installed here
+  (catalog_lookup kind=pseudopotential, which states each file's valence, functional and
+  the LMAX its header runs or its report recommends). A semicore potential, such as a
+  Troullier-Martins Mg with ZV=10 whose report says LMAX=P, or a potential with a d
+  channel, such as Zn, may need a higher cutoff than 70 Ry. An open-shell region needs a
+  multiplicity.
 parameters:
   functional:
     value: GGA_XC_BLYP
@@ -47,4 +52,4 @@ sources:
   text: CPMD pseudopotential reader recognizes GOEDECK per species and overrides the
     Kleinman-Bylander flag; the named carbon cap ATOM header states Z=6 and ZV=1.
   locator: https://gitlab.com/mimic-project/cpmd/-/blob/72922c3/src/recpnew_utils.mod.F90
-version: 5
+version: 6

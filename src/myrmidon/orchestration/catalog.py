@@ -1,6 +1,6 @@
 """The lab's catalog, looked up in one call: the tools for a job, the published protocols
 priced on this machine, the stage templates and input sets key by key, a method's sourced
-values, and each observable's engine terms."""
+values, each observable's engine terms, and the pseudopotentials installed here."""
 
 from __future__ import annotations
 
@@ -20,13 +20,18 @@ from myrmidon.core.tool import REGISTRY, ToolContext, recorded
 
 #: how many tools a tool lookup names
 TOOL_HITS = 6
+#: how many potentials a lookup's summary names; its data carries every one
+POTENTIAL_HITS = 20
 
 
 class CatalogLookupRequest(BaseModel):
-    kind: Literal["tool", "protocol", "inputset", "method", "observable"] = Field(
+    kind: Literal["tool", "protocol", "inputset", "method", "observable",
+                  "pseudopotential"] = Field(
         default="inputset",
         description="what to look up: a tool for a job, a published protocol, a stage "
-        "template or input set, a method's sourced values, an observable's engine terms")
+        "template or input set, a method's sourced values, an observable's engine terms, the "
+        "pseudopotentials installed here (query: an element as written, e.g. Zn, a "
+        "functional, numeric or goedecker, or part of a filename)")
     query: str = Field(
         default="",
         description="words to match, or an id (`<id>@v<N>` for an exact version). Empty "
@@ -358,12 +363,51 @@ def _inputsets(ctx: ToolContext, q: str) -> Observation:
     return Observation(ok=True, summary=summary, inputsets=[hit(p, full=full) for p in hits])
 
 
+def _pseudopotentials(ctx: ToolContext, q: str) -> Observation:
+    """The potentials installed where each engine's launches look for them, as each file
+    states itself, kept when every word of ``q`` matches: an element symbol as written, a
+    functional, a format, or part of the filename."""
+    from myrmidon.engines.registry import adapters
+    from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS
+
+    def matches(entry: dict, word: str) -> bool:
+        if word in ATOMIC_NUMBERS:
+            return entry["element"] == word
+        low = word.lower()
+        return (low == entry["format"] or low in entry["filename"].lower()
+                or any(low in name.lower() for name in entry["functional"]))
+
+    libraries = [a.list_pseudopotentials(ctx) for a in adapters() if a.list_pseudopotentials]
+    found = [e for lib in libraries for e in lib["entries"]
+             if all(matches(e, w) for w in q.split())]
+    unread = [u for lib in libraries for u in lib["unread"]]
+    where = ", ".join(str(lib["library_path"]) for lib in libraries if lib["library_path"])
+    if not where:
+        return Observation(ok=True, summary="no pseudopotential library is configured where "
+                           "this machine's launches look for one; nothing is downloaded",
+                           pseudopotentials=[], unread=unread)
+    lines = [f"{e['element']} {e['filename']}: ZV={e['zv']}, {e['format']}, "
+             f"{'/'.join(e['functional']) or 'XC ' + str(e['xc_code'])}, "
+             + (f"LMAX {e['recommended_lmax']}" if e["recommended_lmax"] else
+                f"channels {','.join(e['channels'])}") + (", semicore" if e["semicore"] else "")
+             for e in found[:POTENTIAL_HITS]]
+    more = len(found) - len(lines)
+    return Observation(
+        ok=True,
+        summary=f"{len(found)} potential(s) in {where}"
+        + (f" matching {q!r}" if q else "") + (": " + "; ".join(lines) if lines else "")
+        + (f"; {more} more in the data" if more > 0 else "")
+        + (f"; {len(unread)} file(s) not read as a potential" if unread else ""),
+        pseudopotentials=found, unread=unread)
+
+
 @recorded("catalog_lookup", navigation=True, needs_workspace=False)
 def lookup_catalog(ctx: ToolContext, params: CatalogLookupRequest, *,
                    shown_tools: set[str] | None = None) -> Observation:
     """The lab's catalog by kind: the tools for a job among ``shown_tools`` (None: every
     registered tool), the published protocols priced on this machine, the stage templates
-    and input sets key by key, a method's sourced values, each observable's engine terms."""
+    and input sets key by key, a method's sourced values, each observable's engine terms,
+    the pseudopotentials installed here."""
     q = params.query.strip()
     if params.kind == "tool":
         return _tools(ctx, q, shown_tools)
@@ -373,4 +417,6 @@ def lookup_catalog(ctx: ToolContext, params: CatalogLookupRequest, *,
         return _methods(q)
     if params.kind == "observable":
         return _observables(ctx, q.removeprefix("observable:"))
+    if params.kind == "pseudopotential":
+        return _pseudopotentials(ctx, q)
     return _inputsets(ctx, q)

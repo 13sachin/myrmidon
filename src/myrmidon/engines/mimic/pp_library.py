@@ -18,6 +18,8 @@ from myrmidon.engines.reading import Reading
 
 #: CPMD's angular-momentum letters, in ``lval`` order (``ratom_utils.mod.F90``)
 L_LETTERS = "SPDFGH"
+#: the atomic numbers of the noble gases: an element's core below its valence shell
+NOBLE_GAS_CORES = (0, 2, 10, 18, 36, 54, 86, 118)
 
 
 class Potential(TypedDict):
@@ -37,6 +39,7 @@ class PPRecord(TypedDict):
     xc_alpha: float | None
     type: str
     potential: Potential
+    info_lmax: str | None  # the LMAX the file's &INFO says to use it with
 
 
 class PPMetadata(TypedDict):
@@ -49,6 +52,26 @@ class PPMetadata(TypedDict):
     type: str
     library: str | None
     resolution: str
+
+
+class LibraryEntry(TypedDict):
+    element: str | None
+    filename: str
+    format: str
+    z: int
+    zv: int
+    xc_code: int
+    functional: list[str]  # the FUNCTIONAL names CPMD runs with this file's XC code
+    channels: list[str]
+    recommended_lmax: str | None  # a Goedecker header's, or an LMAX its &INFO states
+    semicore: bool  # valence electrons below the element's outer shell
+    sha256: str
+
+
+class Library(TypedDict):
+    library_path: str | None
+    entries: list[LibraryEntry]
+    unread: list[dict]
 
 
 class Species(TypedDict):
@@ -109,7 +132,9 @@ def read_potential(path: Path) -> Reading[PPRecord | None]:
             "atomic_number": int(z), "valence": int(zv), "xc": fields["XC"],
             "xc_code": int(float(xc[0])) % 100, "xc_alpha": float(xc[1]) if len(xc) > 1 else None,
             "type": " ".join(fields["TYPE"].upper().split()),
-            "potential": _potential(blocks["POTENTIAL"])}
+            "potential": _potential(blocks["POTENTIAL"]),
+            "info_lmax": next((m[1] for line in blocks.get("INFO", [])
+                               if (m := re.search(r"\bLMAX\s*=\s*([SPDFGH])\b", line))), None)}
     except (OSError, UnicodeError, ValueError, KeyError, IndexError) as exc:
         reading.skip("pseudopotential", text.splitlines()[0] if text else str(path), str(exc),
                      file=str(path.resolve()))
@@ -123,6 +148,39 @@ def pp_library(environ: Mapping[str, str] = os.environ) -> Path | None:
         if environ.get(var):
             return Path(environ[var])
     return None
+
+
+def describe_library(library: Path | None) -> Library:
+    """Every potential installed in ``library`` as CPMD reads it, with its element, valence,
+    the functionals its XC code matches and the LMAX it runs or recommends; each file CPMD
+    could not read as a supported potential is listed unread, never dropped or fixed."""
+    from myrmidon.engines.mimic.pseudopotentials import pseudo_code
+    from myrmidon.knowledge.catalog import load
+    from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS
+
+    out: Library = {"library_path": str(library) if library else None, "entries": [],
+                    "unread": []}
+    if library is None or not library.is_dir():
+        return out
+    symbols = {z: element for element, z in ATOMIC_NUMBERS.items()}
+    codes = {name: pseudo_code(name) for name in load("cpmd").decomposition["xc_pseudo_codes"]
+             ["both"]}
+    for path in sorted(p for p in library.iterdir() if p.is_file()):
+        reading = read_potential(path)
+        out["unread"].extend({"file": path.name, "reason": u.reason} for u in reading.unread)
+        record = reading.value
+        if record is None:
+            continue
+        z, zv, potential = record["atomic_number"], record["valence"], record["potential"]
+        out["entries"].append({
+            "element": symbols.get(z), "filename": path.name, "format": potential["format"],
+            "z": z, "zv": zv, "xc_code": record["xc_code"],
+            "functional": [n for n, code in codes.items() if code == record["xc_code"]],
+            "channels": potential["channels"],
+            "recommended_lmax": potential["lmax"] or record["info_lmax"],
+            "semicore": zv > z - max(c for c in NOBLE_GAS_CORES if c < z),
+            "sha256": record["sha256"]})
+    return out
 
 
 def pseudopotential_metadata(name: str, run_dir: Path | None = None, *,

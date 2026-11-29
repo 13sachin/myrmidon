@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from myrmidon.core.artifacts import Splice
 from myrmidon.core.observable import Extracted, Series
@@ -371,6 +371,9 @@ class EngineAdapter:
     partner: PartnerEngine | None = None
     #: the QM part's potentials evidence and its stages' pricer
     qm_method: QMMethod | None = None
+    #: (ctx) -> the potentials installed where this engine's launches look for them, each as
+    #: its file states it: {library_path, entries, unread}
+    list_pseudopotentials: Callable[[Any], dict[str, Any]] | None = None
     #: (system index or None, partition index, output path) -> the derived stage index
     stage_index: Callable[..., Path] | None = None
     #: (regime, system facts) -> requirements this engine cannot execute without

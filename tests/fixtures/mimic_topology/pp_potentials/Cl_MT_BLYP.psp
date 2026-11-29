@@ -1,0 +1,16 @@
+&ATOM
+ Z  =   17
+ ZV =   7
+ XC = 1312        .666667
+ TYPE = NORMCONSERVING NUMERIC
+&END
+&INFO
+ Reader fixture: the header of a Troullier-Martins table of this element; its rows are
+ placeholders, not a potential to run.
+&END
+&POTENTIAL
+   3
+  .10416667E-02      -.10000000E+02 -.10000000E+02 -.10000000E+02
+  .10598958E-02      -.10000000E+02 -.10000000E+02 -.10000000E+02
+  .10784440E-02      -.10000000E+02 -.10000000E+02 -.10000000E+02
+&END

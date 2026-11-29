@@ -1,0 +1,19 @@
+&ATOM
+ Z  =   30
+ ZV =   12
+ XC = 1312        .666667
+ TYPE = NORMCONSERVING GOEDECKER
+&END
+&INFO
+ Reader fixture: the header of a Goedecker potential of this element; its parameters
+ are placeholders, not a potential to run.
+&END
+&POTENTIAL
+GOEDECKER
+ 2                                   LMAX
+ .5000                                 RC
+ 2       1.0000     -1.0000     #C  C1 C2
+         0.5000  1   1.0000       H(s) 11
+         0.5000  1   1.0000       H(p) 11
+         0.5000  1   1.0000       H(d) 11
+&END
