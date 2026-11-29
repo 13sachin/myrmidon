@@ -71,4 +71,5 @@ sources:
 - kind: url
   text: CPMD 4.3 manual — CONVERGENCE ORBITALS, the wavefunction gradient each step converges to.
   locator: https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/doc/manual/manual.tex#cpmd-convergence
+pitfalls: [FM_PACE_MISMATCH]
 version: 3

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import JobState, Observation, ToolError
+from myrmidon.core.stage_run import declare_role
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.mimic.diagnostics import (
@@ -32,6 +33,9 @@ from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
 RESTART_GLOB = "RESTART.[0-9]*"
 FIRST_RESTART = "RESTART.1"
 LATEST_NAME = "LATEST"
+
+#: a coupled run's reference forces (FMTRAJECTORY*.json), as a fit's dataset reads them
+declare_role("force_reference", "outputs", ("fm_reference",), ".json")
 
 _STOPS = re.compile(r"PROGRAM STOPS|ERROR")
 _FPE_NOTE = "Note: The following floating-point exceptions are signalling"

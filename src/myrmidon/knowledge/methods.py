@@ -202,7 +202,8 @@ class MethodSpec(BaseModel):
 
     id: str
     title: str
-    kind: Literal["mm", "qm", "coupling"]
+    #: a part of the Hamiltonian, or how a classical part is fitted to a QM/MM one
+    kind: Literal["mm", "qm", "coupling", "force_matching"]
     #: a QM method holding the numerics every QM part takes (cell, solver, step) beneath a
     #: preset and the mandate's own choices; it names no functional or potentials
     base: bool = False

@@ -63,9 +63,13 @@ class PartnerCollection:
 
 @dataclass(frozen=True)
 class PartnerFacts:
-    """Compiled partner facts for coupled execution validation."""
+    """Compiled partner facts for coupled execution validation: its integrator, and the
+    steps between the position and the force frames its trajectory holds (0 for none, None
+    where its compile did not state them)."""
 
     integrator: str | None
+    position_steps: int | None = None
+    force_steps: int | None = None
 
 
 @dataclass(frozen=True)

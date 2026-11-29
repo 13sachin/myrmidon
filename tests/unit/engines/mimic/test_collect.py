@@ -263,3 +263,17 @@ READ = [
 def test_a_cpmd_log_reads_as_the_run_it_records(ws_ctx, log, beside, read):
     obs = _diagnosed(ws_ctx, log, **beside)
     assert {k: getattr(obs, k, None) for k in read} == read
+
+
+def test_a_coupled_runs_reference_forces_are_its_force_reference():
+    """A dataset reads a run's reference forces by role, never by guessing their name."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.stage_run import Segment
+
+    wrote = [ArtifactRef(path=f"02_qmmm/{name}", role=role, sha256="0" * 64, size_bytes=1)
+             for name, role in (("cpmd.out", "qm_log"), ("FMTRAJECTORY.json", "fm_reference"),
+                                ("qmmm.trr", "trajectory"))]
+    segment = Segment(submission="e1", outputs=tuple(wrote))
+
+    assert (segment.file("force_reference").path, segment.file("forces").path) == (
+        "02_qmmm/FMTRAJECTORY.json", "02_qmmm/qmmm.trr")

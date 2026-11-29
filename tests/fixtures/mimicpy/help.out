@@ -1,0 +1,30 @@
+
+ 	                ***** MiMiCPy *****                  
+
+ 	                Running version 0.3.0
+	For more information type mimicpy [subcommand] --help 
+
+usage: mimicpy [-h]  ...
+
+options:
+  -h, --help   show this help message and exit
+
+valid subcommands:
+  
+    prepqm     create CPMD/MiMiC input and GROMACS index files
+    cpmd2coords
+               convert CPMD/MiMiC input to coordinates
+    fixtop     fix [ atomtypes ] section of GROMACS topology
+    cpmdid     find the CPMD ID of a selection of atoms
+    fitlj      fit cloned atomtypes' LJ sigma/epsilon to QM/MM forces (rerun-
+               based, exact in sqrt(eps))
+    geom2coords
+               convert a CPMD GEOMETRY (or a GEOMETRY.xyz) file to coordinates
+    json2h5    convert large JSON Force Matching data files to HDF5 format
+    h5info     display information about HDF5 Force Matching data files
+    compare-top
+               compare QM parameters between two topologies
+    qminfo     print information about QM atoms in the QM region
+    fm         run force matching workflow
+    fmcheck    check .h5/.trr frame compatibility and optionally write an
+               index-aligned pair

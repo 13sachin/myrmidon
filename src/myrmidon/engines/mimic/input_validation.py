@@ -12,6 +12,7 @@ from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import (
     cpmd_findings,
     parse_cpmd,
+    reference_pace,
 )
 from myrmidon.engines.mimic.launch import (
     GEOMETRY_NAME,
@@ -60,6 +61,9 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
     sections = parse_cpmd(inp.read_text())
     warnings.extend(cpmd_findings(sections, for_engine(ctx.engines, "cpmd"),
                                   restart_from, source=cpmd_input))
+    if not missing:
+        checked.append("reference_pace")
+        warnings.extend(reference_pace_findings(ctx, sections, resolve_in_ws(ctx, tpr)))
     lookup = Reading(pp_lookup) if pp_lookup is not None else launch_lookup(ctx, inp.parent)
     warnings.extend(lookup.findings(str(inp)))
     library = lookup.value.library
@@ -77,6 +81,37 @@ def coupled_findings(ctx: ToolContext, cpmd_input: str, tpr: str, restart_from: 
     warnings.extend(_restart_findings(ctx, sections, restart_from, geometry_from))
 
     return warnings, checked
+
+
+def reference_pace_findings(ctx: ToolContext, sections: dict, tpr: Path) -> list[Finding]:
+    """A run that writes reference forces against the frames its partner writes. CPMD writes
+    a reference at every pace-th step (``MOD(nfi-1, fm_pace) == 0``, md_driver.mod.F90) and a
+    fit pairs reference i with trajectory frame i by index, so the partner's position frames
+    must fall on the same steps, and force frames, if any, with them: a trajectory frame
+    written between two references shifts every pairing after it onto another
+    configuration."""
+    from myrmidon.engines.mimic.job import partner_engine
+
+    pace = reference_pace(sections)
+    if pace is None or not tpr.is_file():
+        return []
+    facts = partner_engine().facts(ctx, tpr)
+    frames, forces = facts.value.position_steps, facts.value.force_steps
+    if frames is None:
+        return [Finding(
+            id="FM_PACE_UNREAD", message=f"{tpr.name} carries no record of its compile's "
+            f"nstxout, so whether its frames fall on the steps the reference forces are "
+            f"written at (every {pace}) is not checked",
+            suggestion="stage_prepare the stage, which records it"), *facts.findings(str(tpr))]
+    if frames == pace and forces in (0, pace, None):
+        return []
+    return [Precondition(
+        id="FM_PACE_MISMATCH",
+        message=f"the reference forces are written every {pace} step(s), and {tpr.name} "
+        f"writes positions every {frames} and forces every {forces}: a fit pairing them by "
+        "frame index would pair different configurations",
+        suggestion=f"set nstxout to {pace} and nstfout to 0 or {pace} in the stage's "
+        "overrides, then stage_prepare it again")]
 
 
 def _reviewed(sidecar: Path) -> Reading[bool]:

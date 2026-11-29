@@ -22,5 +22,5 @@ sources:
 - kind: url
   text: MiMiC documentation — single-point QM/MM energies and forces.
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
-pitfalls: [FM_RERUN_MDP_IS_MIMIC]
+pitfalls: [FM_PACE_MISMATCH]
 version: 2

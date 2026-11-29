@@ -1,0 +1,99 @@
+"""The force-matching capability an engine offers: a reference dataset assembled and checked
+before any fit, and candidate parameter revisions of a topology fitted against it.
+
+The requests here are what engine-blind code asks; the results are typed in
+``core/fitting.py`` so the ledger reads them back. Which program fits, and how its inputs are
+written, is the engine's (``engines/mimic/``): nothing here names a file format.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Protocol
+
+from pydantic import BaseModel, Field, model_validator
+
+from myrmidon.core.fitting import DatasetSummary, FitStage, FitSummary
+from myrmidon.core.observation import Observation
+from myrmidon.core.tool import ToolContext
+
+
+class DatasetSource(BaseModel):
+    """One coupled run's reference forces pooled into a dataset: a stage's collected run, or
+    the reference file and the trajectory it was written with."""
+
+    stage: str = Field(default="", description="a coupled stage whose collected run wrote "
+                       "reference forces; its reference and trajectory are read from the run")
+    reference: str = Field(default="", description="the reference force file, where no "
+                           "stage names it")
+    trajectory: str = Field(default="", description="the trajectory written at the same steps "
+                            "as the reference, where no stage names it")
+    burn_in_frames: int = Field(default=0, ge=0, description="leading frames discarded as "
+                                "equilibration")
+    stride: int = Field(default=1, ge=1, description="every n-th frame after the burn-in")
+    weight: float = Field(default=1.0, gt=0, description="weight of this source's frames in "
+                          "the fit (a displaced single-point window below one)")
+    held_out: bool = Field(default=False, description="all of this source's frames are "
+                           "held out: an independent run the fit never sees")
+
+    @model_validator(mode="after")
+    def _names_one(self) -> DatasetSource:
+        if bool(self.stage) == bool(self.reference and self.trajectory):
+            raise ValueError("a source is a stage, or a reference with its trajectory")
+        return self
+
+
+class DatasetRequest(BaseModel):
+    """A reference dataset: its sources on one system and QM region, and how its frames are
+    split between training and held-out configurations."""
+
+    name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$", description="the dataset's name, "
+                      "which fits refer to")
+    topology: str = Field(description="the parent topology the reference was run on")
+    coords: str = Field(description="a structure of the system, in the topology's atom order")
+    selection: str = Field(description="the QM region's selection file")
+    index: str = Field(description="the index file holding the QM group")
+    sources: list[DatasetSource] = Field(min_length=1)
+    held_out_fraction: float | None = Field(default=None, gt=0, lt=1, description=(
+        "the trailing fraction of each source's frames held out; unset, the method's"))
+    target: list[str] = Field(default_factory=list, description=(
+        "the molecules (topology moleculetype names) whose parameters are fitted; unset, every "
+        "molecule of the QM region that is not solvent"))
+
+
+class FitRequest(BaseModel):
+    """One candidate revision fitted against a dataset: its stage, the revision it starts
+    from, and the fit's settings over the method's."""
+
+    dataset: str = Field(description="the dataset's name")
+    stage: FitStage = Field(description="'charges': restrained electrostatic-potential "
+                            "charges; 'bonded': bonds, angles and dihedrals; 'lj': "
+                            "short-range repulsion of cloned atom types")
+    parent_fit: str = Field(default="", description="the revision this one starts from "
+                            "(fit_001.r0); unset, the parent topology")
+    settings: dict[str, Any] = Field(default_factory=dict, description=(
+        "fit settings over the method's defaults, by the fitting program's key names"))
+    grid: dict[str, list[float]] = Field(default_factory=dict, description=(
+        "a charge fit's weights swept as a grid (wv, we, wh), the best taken"))
+    advisory: bool = Field(default=False, description="keep a revision whose force closure "
+                           "exceeds the method's bound, marked, instead of failing the fit")
+
+
+class ForceMatcher(Protocol):
+    """An engine's force matching: a dataset assembled and checked, then revisions fitted
+    against it, each written into a directory of its own.
+
+    ``assemble`` answers with a :class:`~myrmidon.core.fitting.DatasetSummary` as its
+    observation's result; ``fit`` with a :class:`~myrmidon.core.fitting.FitSummary` holding
+    the revision's ``force_closure_error`` and, for repulsion, its
+    :class:`~myrmidon.core.fitting.IdentifiabilityReport`."""
+
+    #: the engines its calls run
+    requires: frozenset[str]
+
+    def assemble(self, ctx: ToolContext, request: DatasetRequest,
+                 directory: Path) -> Observation: ...
+
+    def fit(self, ctx: ToolContext, request: FitRequest, dataset: DatasetSummary,
+            parent: FitSummary | None, fit_id: str, directory: Path) -> Observation: ...
+

@@ -1,5 +1,7 @@
 """What this machine can run, as discovery reports it (engines/discovery.py)."""
 
+from pathlib import Path
+
 import pytest
 
 from myrmidon.config import MyrmidonConfig
@@ -30,3 +32,22 @@ def test_viz_capability_follows_vmd_or_chimerax(monkeypatch, on_path, vmd_render
 
     assert ({n for n in ("chimerax", "vmd") if found[n].available}, found["viz"].available,
             bool(found["viz"].hint)) == (renderers, bool(renderers), not renderers)
+
+
+MIMICPY_HELP = (Path(__file__).parents[2] / "fixtures" / "mimicpy" / "help.out").read_text()
+
+
+# (what `mimicpy -h` answered, its exit status) -> (available, the force-matching subcommands)
+@pytest.mark.parametrize("stdout,code,found", [
+    (MIMICPY_HELP, 0, (True, ["compare-top", "fitlj", "fm", "fmcheck", "json2h5"])),
+    ("", 1, (False, [])),
+])
+def test_mimicpy_lists_the_subcommands_its_help_names(monkeypatch, stdout, code, found):
+    monkeypatch.setattr(discovery, "_which", lambda b: f"/opt/{b}")
+    monkeypatch.setattr(discovery.process, "run",
+                        lambda ctx, engine, argv, **kw: Completed(argv, code, stdout))
+
+    info = discovery.find_mimicpy(MyrmidonConfig())
+
+    fitting = {"json2h5", "fmcheck", "fm", "compare-top", "fitlj"}
+    assert (info.available, sorted(fitting & set(info.subcommands))) == found

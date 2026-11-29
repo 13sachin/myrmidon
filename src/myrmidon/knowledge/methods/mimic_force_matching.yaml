@@ -1,0 +1,135 @@
+id: mimic_force_matching
+kind: force_matching
+title: QM/MM force matching of a classical topology against MiMiC reference forces
+applicability: Fitting the point charges, bonded terms and, for cloned atom types, the
+  Lennard-Jones repulsion of the molecules of a QM region against the QM/MM forces, potential
+  and field a MiMiC run writes, for a non-reactive region that keeps one bonding topology.
+parameters:
+  reference_pace_keyword:
+    value: '&CPMD/FORCE_MATCHING'
+    rationale: CPMD writes the reference forces, the electrostatic potential and field at the
+      short-range MM atoms and the Hirshfeld charges every N-th step, N the integer on the line
+      under the keyword, appending to FMTRAJECTORY.json; the GROMACS partner must write its
+      positions at the same steps for a fit to pair them by index
+    source: 4
+  reference_orbital_convergence_au:
+    value: 1.0e-7
+    rationale: the wavefunction gradient a reference frame's SCF converges to; looser
+      convergence leaves SCF noise in the forces the fit treats as signal
+    validated_on: Not stated; a tighter bound than dynamics needs, chosen for reference forces.
+  alignment_tolerance_bohr:
+    value: 0.01
+    rationale: the largest centroid-removed RMSD of the QM atoms between a reference frame and
+      its trajectory frame for the two to count as one configuration; fmcheck's own default
+    source: 3
+  min_vacuum_bohr:
+    value: 2.0
+    rationale: the least distance between a QM atom of a reference frame and the QM cell
+      wall; closer, the isolated-cell density spills onto the wall and the forces are wrong
+    validated_on: Not stated; a safety floor below the isolated cell's own padding.
+  held_out_fraction:
+    value: 0.2
+    rationale: the trailing contiguous block of each source's frames held out, so held-out
+      configurations are correlated with training ones only across one block boundary
+    validated_on: Not stated; a harness choice.
+  wv:
+    value: 1.0
+    rationale: D-RESP weight on the electrostatic potential at the short-range MM atoms
+    source: 2
+  we:
+    value: 0.01
+    rationale: D-RESP weight on the electric field at the short-range MM atoms
+    source: 2
+  wh:
+    value: 0.01
+    rationale: D-RESP restraint weight toward the reference charges
+    source: 2
+  wq:
+    value: 100000.0
+    rationale: D-RESP weight holding the total and per-group charges
+    source: 2
+  eq_atoms:
+    value: use_atomnames
+    rationale: atoms of one name in one molecule share a fitted charge; an atom type merges
+      chemically different atoms that share a force-field type
+    source: 3
+  reference_charges:
+    value: ff_charges
+    rationale: the D-RESP restraint pulls toward the parent topology's charges, which is what
+      a dataset whose Hirshfeld charges are absent supports
+    source: 2
+  skip_solvent_optimization:
+    value: true
+    rationale: QM solvent keeps the parent water model's charges, so the fitted molecule's
+      charges do not absorb the solvent's polarisation
+    source: 3
+  num_bonds_away:
+    value: 2
+    rationale: QM atoms within this many bonds of a covalent boundary are reset to the parent
+      charges after the fit, then the region is held at its integer charge
+    source: 3
+  charge_tolerance_e:
+    value: 1.0e-4
+    rationale: the largest difference between the written charges' total, or a charge group's,
+      and what the fit was asked for; charges are written to six decimals
+    source: 3
+  equivalence_spread_warn_e:
+    value: 0.05
+    rationale: an equivalence class merging atoms whose parent charges differ by more than
+      this is reported, since one fitted charge replaces all of them
+    source: 3
+  regularization_alpha:
+    value: 0.1
+    rationale: L2 regularization strength pulling bonded parameters toward the parent's
+    source: 3
+  max_force_closure_error:
+    value: 0.05
+    rationale: the largest relative RMS mismatch between the engine's rerun force change of
+      the written topology and the optimizer's own model change; a correct write-back
+      reproduces it to well under a percent, a few percent is a unit, convention or row error
+    source: 3
+  max_bond_length_shift_fraction:
+    value: 0.1
+    rationale: a fitted equilibrium bond length moved more than this fraction from the
+      parent's is reported as out of the physical range of a bond of that type
+    validated_on: Not stated; a harness choice.
+  angle_range_deg:
+    value: [0.0, 180.0]
+    rationale: an equilibrium bond angle lies in this open interval by definition
+  lj_max_condition_number:
+    value: 100.0
+    rationale: above this condition number of the Lennard-Jones Jacobian the data constrain
+      one combination of sigma and epsilon (the repulsive wall) and leave the other flat
+    validated_on: Not stated; a harness choice for reporting underidentification.
+  lj_sigma_evaluations:
+    value: 12
+    rationale: the classical reruns a Lennard-Jones fit takes, one per sigma it tries, for
+      sizing whether it fits the session or is booked as a job
+    source: 3
+    validated_on: Not stated; fitlj's valley scan tries ten factors and its fit a similar count.
+  rerun_seconds:
+    value: {per_call: 5.0, per_frame: 0.05}
+    rationale: a classical rerun's cost on one core, a fixed preprocessing cost per call and a
+      cost per frame, for sizing a fit
+    validated_on: Not stated; a pricing estimate for systems of a few thousand atoms.
+sources:
+- kind: doi
+  text: Doemer, Maurer, Campomanes, Tavernelli, Rothlisberger, J. Chem. Theory Comput. 10, 412
+    (2014) — generalized QM/MM force matching, reference frames and their electronic hygiene.
+  locator: doi:10.1021/ct400697n
+- kind: doi
+  text: Maurer, Laio, Hugosson, Colombo, Rothlisberger, J. Chem. Theory Comput. 3, 628 (2007) —
+    force matching of biomolecular force fields from QM/MM simulations, D-RESP charges.
+  locator: doi:10.1021/ct600284f
+- kind: url
+  text: MiMiC documentation, the force-matching tutorial's fminput.dat weights.
+  locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
+- kind: url
+  text: MiMiCPy source — fm, fmcheck, fitlj and their input fields' defaults and acceptance
+    bounds (cli/fm.py, cli/fmcheck.py, force_matching/closure.py, scripts/fm_input/).
+  locator: https://gitlab.com/mimic-project/mimicpy
+- kind: engine_source
+  text: CPMD 4.3 with MiMiC — &CPMD FORCE_MATCHING and its pace (control_utils.mod.F90,
+    md_driver.mod.F90) and the appended FMTRAJECTORY.json (MiMiC mimic_force_matching.f90).
+  locator: https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/src
+version: 1

@@ -104,3 +104,30 @@ def test_a_coupled_input_cpmd_would_stop_on_is_refused_before_submission(
                                 "01_qmmm/mimic.tpr", "01_qmmm/RESTART.1" if restart else None,
                                 None)
     assert {f.id for f in found if f.severity == "block"} & COUPLED_GATES == refused
+
+
+# (the reference pace the CPMD input states, the partner's compiled nstxout and nstfout) ->
+# the finding a reference-force run is refused or told with
+@pytest.mark.parametrize("pace,frames,forces,found", [
+    ("10", "10", "0", []),
+    ("10", "10", "10", []),
+    ("10", "5", "0", ["FM_PACE_MISMATCH"]),
+    ("10", "10", "1", ["FM_PACE_MISMATCH"]),
+    (None, "5", "0", []),
+    ("10", None, None, ["FM_PACE_UNREAD"]),
+])
+def test_reference_forces_fall_on_the_partners_frames(tmp_path, ctx, pace, frames, forces,
+                                                      found):
+    from myrmidon.engines.gromacs.run import sha256_cached, write_sidecar
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.input_validation import reference_pace_findings
+
+    tpr = tmp_path / "production.tpr"
+    tpr.write_text("run input\n")
+    compiled = {"integrator": "mimic", "nsteps": "1000", "dt": "0.001", "init-step": "0",
+                "natoms": "10", "nstxout": frames, "nstfout": forces}
+    write_sidecar(tpr, run_input={"sha256": sha256_cached(tpr),
+                                  **{k: v for k, v in compiled.items() if v is not None}})
+    deck = "&CPMD\n MIMIC\n" + (f" FORCE_MATCHING\n  {pace}\n" if pace else "") + "&END\n"
+
+    assert [f.id for f in reference_pace_findings(ctx, parse_cpmd(deck), tpr)] == found

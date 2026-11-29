@@ -95,6 +95,17 @@ def reference_output(sections: dict) -> tuple[bool, list[Finding]]:
 #: a CPMD input that writes reference forces for each frame it computes
 REFERENCE_OUTPUT = Property("fm_reference", reference_output)
 
+
+def reference_pace(sections: dict) -> int | None:
+    """The steps between the reference forces a CPMD input writes: the line under
+    &CPMD FORCE_MATCHING, which CPMD reads as one integer (control_utils.mod.F90); None for an
+    input that writes none or states no integer."""
+    from myrmidon.engines.mimic.cpmd_deck import value_line
+
+    line = value_line(sections, "CPMD", "FORCE_MATCHING")
+    word = (line or "").split()[:1]
+    return int(word[0]) if word and word[0].isdigit() else None
+
 # An input set's flat values are read as the sections they render. Consumers declare
 # the properties of those sections they require.
 declare_alias("cpmd_inp", "cpmd_input")

@@ -6,7 +6,7 @@ from myrmidon.core.manifest import Context
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.gromacs.collect import collect_partner, partner_prefix
 from myrmidon.engines.gromacs.common import gmx_bin
-from myrmidon.engines.gromacs.run import tpr_facts
+from myrmidon.engines.gromacs.run import run_input_held, tpr_facts
 from myrmidon.engines.partner import (
     PartnerCollection,
     PartnerCollectionRequest,
@@ -53,7 +53,12 @@ class GromacsPartner:
     def facts(self, ctx: ToolContext, run_input: Path) -> Reading[PartnerFacts]:
         read = tpr_facts(ctx, run_input)
         value = read.value.get("integrator")
-        return Reading(PartnerFacts(str(value) if value is not None else None), read.unread)
+        # the output intervals as its compile stated them (run.py::compiled_facts)
+        held = run_input_held(run_input).value
+        steps = {key: int(held[key]) if str(held.get(key, "")).lstrip("-").isdigit() else None
+                 for key in ("nstxout", "nstfout")}
+        return Reading(PartnerFacts(str(value) if value is not None else None,
+                                    steps["nstxout"], steps["nstfout"]), read.unread)
 
 
 PARTNER: PartnerEngine = GromacsPartner()

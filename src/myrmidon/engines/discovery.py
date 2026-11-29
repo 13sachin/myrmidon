@@ -47,6 +47,8 @@ class EngineInfo(BaseModel):
     available: bool = False
     hint: str = ""  # why unavailable / how to fix
     data_dir: str | None = None  # gromacs: <prefix>/share/gromacs/top (force fields)
+    #: the subcommands it offers, for a program that is many (mimicpy)
+    subcommands: list[str] = []
 
 
 def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
@@ -92,6 +94,10 @@ def find_cpmd(config: MyrmidonConfig) -> EngineInfo:
     return EngineInfo(name="cpmd", path=path, version="unknown", available=True)
 
 
+#: a subcommand as mimicpy's help lists it: four spaces, its name, then its help or nothing
+_SUBCOMMAND = re.compile(r"^ {4}([a-z][a-z0-9-]*)(?: {2,}|$)", re.M)
+
+
 def find_mimicpy(config: MyrmidonConfig) -> EngineInfo:
     path = _which(config.mimicpy_bin)
     if path is None:
@@ -100,7 +106,18 @@ def find_mimicpy(config: MyrmidonConfig) -> EngineInfo:
             hint=f"'{config.mimicpy_bin}' not on PATH — pip install mimicpy, or set "
             "mimicpy_bin in the myrmidon config",
         )
-    return EngineInfo(name="mimicpy", path=path, version="unknown", available=True)
+    try:  # its subcommands are its own modules (mimicpy/cli/), listed by its help
+        out = process.run(None, "mimicpy", [path, "-h"], timeout=120)
+    except (OSError, process.TimeoutExpired) as exc:
+        # No data lost: Failure is retained in EngineInfo.hint.
+        return EngineInfo(name="mimicpy", path=path, hint=f"found but not runnable: {exc}")
+    if out.returncode != 0:
+        return EngineInfo(name="mimicpy", path=path, hint=_not_runnable_hint(config, path, out))
+    listed = out.stdout.partition("valid subcommands:")[2]
+    version = re.search(r"Running version (\S+)", out.stdout)
+    return EngineInfo(name="mimicpy", path=path, available=True,
+                      version=version.group(1) if version else "unknown",
+                      subcommands=_SUBCOMMAND.findall(listed))
 
 
 def find_chimerax(config: MyrmidonConfig) -> EngineInfo:

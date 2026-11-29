@@ -21,6 +21,7 @@ from myrmidon.core.artifacts import Splice
 from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
+from myrmidon.engines.fitting import ForceMatcher
 from myrmidon.engines.partner import PartnerEngine
 from myrmidon.engines.process import Completed
 from myrmidon.engines.qm import QMMethod, QMPartitioner
@@ -369,6 +370,8 @@ class EngineAdapter:
     #: Typed quantum-region partitioning, absent for engines without that capability.
     qm: QMPartitioner | None = None
     partner: PartnerEngine | None = None
+    #: Typed force matching: reference datasets and parameter fits against them.
+    force_matcher: ForceMatcher | None = None
     #: the QM part's potentials evidence and its stages' pricer
     qm_method: QMMethod | None = None
     #: (ctx) -> the potentials installed where this engine's launches look for them, each as
@@ -506,3 +509,9 @@ def run_kinds() -> frozenset[str]:
 def qm_partitioner() -> QMPartitioner | None:
     """The available quantum-region capability, without string-based member dispatch."""
     return next((engine.qm for engine in adapters() if engine.qm is not None), None)
+
+
+def force_matcher() -> ForceMatcher | None:
+    """The available force-matching capability, found by its type."""
+    return next((engine.force_matcher for engine in adapters()
+                 if engine.force_matcher is not None), None)

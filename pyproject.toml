@@ -128,9 +128,9 @@ root_package = "myrmidon"
 #   cli ──► server (its agent, its clients) ──► tools (every @tool)
 #   ──► orchestration ──► the engines (gromacs, mimic: nothing imports them, the registry
 #   loads them by name) ──► execution ──► analysis ──► engines.structure, engines.facts,
-#   engines.file_origin ──► knowledge ──► the engine interface (engines.registry, reading,
-#   inputs, process, discovery, synthetic) ──► core ──► config, errors, text, the client
-#   descriptors.
+#   engines.file_origin ──► knowledge ──► the engine interface (engines.registry, qm, partner,
+#   fitting, reading, inputs, process, discovery, synthetic) ──► core ──► config, errors,
+#   text, the client descriptors.
 [[tool.importlinter.contracts]]
 name = "One import order"
 type = "layers"
@@ -144,7 +144,7 @@ layers = [
     "myrmidon.analysis",
     "myrmidon.engines.structure : myrmidon.engines.facts : myrmidon.engines.file_origin",
     "myrmidon.knowledge",
-    "myrmidon.engines.registry : myrmidon.engines.qm : myrmidon.engines.partner : myrmidon.engines.reading : myrmidon.engines.inputs : myrmidon.engines.process : myrmidon.engines.discovery : myrmidon.engines.synthetic",
+    "myrmidon.engines.registry : myrmidon.engines.qm : myrmidon.engines.partner : myrmidon.engines.fitting : myrmidon.engines.reading : myrmidon.engines.inputs : myrmidon.engines.process : myrmidon.engines.discovery : myrmidon.engines.synthetic",
     "myrmidon.core",
     "myrmidon.config : myrmidon.errors : myrmidon.text : myrmidon.client_registry : myrmidon.client_entries",
 ]
@@ -162,6 +162,7 @@ source_modules = [
     "myrmidon.knowledge", "myrmidon.core",
     "myrmidon.engines.structure", "myrmidon.engines.facts", "myrmidon.engines.file_origin",
     "myrmidon.engines.registry", "myrmidon.engines.qm", "myrmidon.engines.partner",
+    "myrmidon.engines.fitting",
     "myrmidon.engines.reading", "myrmidon.engines.inputs",
     "myrmidon.engines.process", "myrmidon.engines.discovery", "myrmidon.engines.synthetic",
     "myrmidon.config", "myrmidon.errors", "myrmidon.text", "myrmidon.client_registry",

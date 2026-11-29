@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm  # noqa: F401 — a result type events carry
+from myrmidon.core.fitting import FitSummary  # noqa: F401 — a result type events carry
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
 from myrmidon.core.observation import Result, ToolError, read_result
 from myrmidon.core.validation import Finding
