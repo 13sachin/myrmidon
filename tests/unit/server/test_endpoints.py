@@ -18,6 +18,7 @@ key_env = "SITE_A_KEY"
 api_base = "https://site-b.example/v1"
 key_env = "SITE_B_KEY"
 context_window = 262144
+vision = false
 """
 
 
@@ -76,3 +77,9 @@ def test_an_endpoint_written_by_setup_keeps_the_others_context(endpoints_file):
                           endpoints_file) == "unchanged"
     endpoints = load_endpoints(endpoints_file)
     assert endpoints["site-b"].context_window == 262144 and "site-c" in endpoints
+
+
+def test_endpoint_vision_flag_defaults_true_and_parses_false(endpoints_file):
+    # a client strips a figure from a request to a text-only endpoint's models
+    loaded = load_endpoints(endpoints_file)
+    assert (loaded["site-a"].vision, loaded["site-b"].vision) == (True, False)

@@ -48,7 +48,7 @@ interface ApprovalView {
 interface RelayView {
   base: string;
   token: string;
-  endpoints: { name: string; context_window?: number | null; models: string[] }[];
+  endpoints: { name: string; context_window?: number | null; vision?: boolean; models: string[] }[];
 }
 
 /** Where the session's relay is, as the launcher names it in MYRMIDON_RELAY; undefined for a
@@ -240,7 +240,18 @@ function stableJson(value: unknown): string {
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 }
 
-function writeObservation(study: string, prefix: string, payload: unknown): EvidenceReference {
+/** Record a capture as `<study>/observations/<prefix>-<uuid>.json`. Through the session's relay,
+ *  which writes it outside the sandbox (the studies root is read-only inside), else here. */
+async function writeObservation(study: string, prefix: string, payload: unknown): Promise<EvidenceReference> {
+  const text = JSON.stringify(payload, null, 2);
+  const relay = relayView();
+  if (relay?.token) {
+    const answer = await fetch(`${relay.base}/_myrmidon/observation`, { method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${relay.token}` },
+      body: JSON.stringify({ study, kind: prefix, text }) });
+    if (!answer.ok) throw new Error(`the relay refused the observation (${answer.status}): ${await answer.text()}`);
+    return await answer.json() as EvidenceReference;
+  }
   const directory = join(study, "observations");
   mkdirSync(directory, { recursive: true });
   const within = relative(realpathSync(study), realpathSync(directory));
@@ -248,7 +259,6 @@ function writeObservation(study: string, prefix: string, payload: unknown): Evid
   const id = randomUUID();
   const temporary = join(directory, `.delivery-${id}`);
   const path = join(directory, `${prefix}-${id}.json`);
-  const text = JSON.stringify(payload, null, 2);
   try {
     writeFileSync(temporary, text, { encoding: "utf8", flag: "wx" });
     linkSync(temporary, path);
@@ -308,7 +318,7 @@ export default function (pi: ExtensionAPI) {
         id,
         name: id,
         reasoning: false,
-        input: ["text"],
+        input: ep.vision === false ? ["text"] : ["text", "image"],
         contextWindow: ep.context_window ?? 128_000,
         maxTokens: 16_384,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -389,7 +399,7 @@ export default function (pi: ExtensionAPI) {
     const messages = Array.isArray(payload.messages) ? payload.messages : payload.input;
     if (!Array.isArray(messages)) return undefined;
     try {
-      writeObservation(activeStudy, 'delivery-pi', { boundary: "pi.before_provider_request",
+      await writeObservation(activeStudy, 'delivery-pi', { boundary: "pi.before_provider_request",
         captured_at: new Date().toISOString(), compaction: lastCompaction,
         request_messages: messages });
     } catch (error) {
@@ -414,7 +424,7 @@ export default function (pi: ExtensionAPI) {
       const signature = stableJson(references);
       let index = indexes.get(activeStudy);
       if (index?.signature !== signature) {
-        index = { signature, reference: writeObservation(activeStudy, 'retained-pi', { references }) };
+        index = { signature, reference: await writeObservation(activeStudy, 'retained-pi', { references }) };
         indexes.set(activeStudy, index);
       }
       location = `Full references: ${JSON.stringify(index.reference)}`;

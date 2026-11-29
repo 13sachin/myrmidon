@@ -14,7 +14,10 @@
 The key never enters the sandbox; the session token is worth nothing off this host or after
 the session. Every request is counted, the client's and any the shell sends, against the
 session's ceiling (``[session] max_tokens``), which only the person raises: a ``POST
-/_ceiling`` carrying the person's secret, never the session token. A request's output is
+/_ceiling`` carrying the person's secret, never the session token. A ``POST
+/_myrmidon/observation`` with the session token writes what the confined client captured of a
+model delivery into ``<study>/observations/``, for a study under the studies root, which the
+sandbox mounts read-only. A request's output is
 capped to what the ceiling leaves before it is forwarded, and requests in flight hold their
 reservations, so concurrent requests cannot pass the ceiling together. A request's reservation
 is settled however it ends: an endpoint that stalls is cut off at the upstream timeout, and a
@@ -22,17 +25,20 @@ client that hangs up mid-answer closes the upstream stream at the next chunk.
 
     python -m myrmidon.server.relay     (its settings as one JSON line on stdin)
 
-prints ``{"port": …, "endpoints": [{name, models, context_window}]}`` once it listens, and
+prints ``{"port": …, "endpoints": [{name, models, context_window, vision}]}`` once it listens, and
 serves until the process that started it has exited.
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
 import sys
+import tempfile
 import threading
+import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,6 +48,9 @@ RELAY_HOST_NOT_CONFIGURED = "RELAY_HOST_NOT_CONFIGURED"
 RELAY_TOKEN_REQUIRED = "RELAY_TOKEN_REQUIRED"
 UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
 UPSTREAM_ERROR = "UPSTREAM_ERROR"
+OBSERVATION_REFUSED = "OBSERVATION_REFUSED"
+#: what a confined client records through the relay: a model delivery and its retained index
+OBSERVATION_KINDS = ("delivery-pi", "retained-pi")
 #: the output a request may ask for when it names no cap of its own
 DEFAULT_OUTPUT = 16384
 #: bytes of a request per input token, counted low so the reservation is never short
@@ -96,6 +105,7 @@ class Relay:
     usage: Path | None = None
     transport: object = None  # an httpx transport, for a test's fake endpoint
     upstream_timeout: dict[str, float] = field(default_factory=lambda: dict(UPSTREAM_TIMEOUT_S))
+    studies_root: Path | None = None  # where a confined client's observations may be written
 
     def record(self) -> None:
         if self.usage is None:
@@ -172,6 +182,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/_ceiling":
             self._raise(body)
             return
+        if self.path == "/_myrmidon/observation":
+            self._observe(body)
+            return
         self._forward(body)
 
     def _raise(self, body: bytes) -> None:
@@ -184,12 +197,56 @@ class _Handler(BaseHTTPRequestHandler):
         self.relay.record()
         self._answer(200, {"max_tokens": self.relay.ceiling.limit})
 
+    def _authorized(self) -> bool:
+        given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if hmac.compare_digest(given, self.relay.token):
+            return True
+        self._refuse(401, RELAY_TOKEN_REQUIRED, "a request to the relay carries the session's "
+                     "token")
+        return False
+
+    def _observe(self, body: bytes) -> None:
+        """Write ``{"study", "kind", "text"}`` as ``<study>/observations/<kind>-<uuid>.json``,
+        linked into place so no file is overwritten or seen half-written; answer its path and
+        the SHA-256 of its text."""
+        if not self._authorized():
+            return
+        try:
+            sent = json.loads(body or b"{}")
+            kind, text = sent["kind"], sent["text"]
+            json.loads(text)
+        except (ValueError, KeyError, TypeError):
+            self._refuse(400, OBSERVATION_REFUSED, "an observation is JSON "
+                         '{"study", "kind", "text"} whose text is JSON')
+            return
+        if kind not in OBSERVATION_KINDS:
+            self._refuse(400, OBSERVATION_REFUSED, f"an observation's kind is one of "
+                         f"{list(OBSERVATION_KINDS)}, not {kind!r}")
+            return
+        root = self.relay.studies_root.resolve() if self.relay.studies_root else None
+        study = (root / str(sent.get("study") or "")).resolve() if root else None
+        inside = study is not None and study != root and study.is_relative_to(root)
+        directory = study / "observations" if inside and study.is_dir() else None
+        if directory is not None:
+            directory.mkdir(exist_ok=True)
+        if directory is None or directory.resolve() != directory:  # nor a link out of it
+            self._refuse(403, OBSERVATION_REFUSED, f"{sent.get('study')!r} is not a study "
+                         "under the studies root")
+            return
+        path = directory / f"{kind}-{uuid.uuid4()}.json"
+        fd, temporary = tempfile.mkstemp(dir=directory, prefix=".delivery-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(text)
+            os.link(temporary, path)
+        finally:
+            os.unlink(temporary)
+        self._answer(200, {"path": str(path),
+                           "sha256": hashlib.sha256(text.encode()).hexdigest()})
+
     def _forward(self, body: bytes) -> None:
         relay = self.relay
-        given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-        if not hmac.compare_digest(given, relay.token):
-            self._refuse(401, RELAY_TOKEN_REQUIRED, "a request to the relay carries the "
-                         "session's token")
+        if not self._authorized():
             return
         name, _, rest = self.path.lstrip("/").partition("/")
         if self.path.startswith("http") or name not in relay.bases:
@@ -300,10 +357,12 @@ def main() -> int:
     relay = Relay(bases={n: ep.api_base for n, ep in endpoints.items()}, keys=keys,
                   token=settings["token"], person=settings.get("person", ""),
                   ceiling=Ceiling(int(settings["max_tokens"])),
-                  usage=Path(settings["usage"]) if settings.get("usage") else None)
+                  usage=Path(settings["usage"]) if settings.get("usage") else None,
+                  studies_root=(Path(settings["studies_root"]) if settings.get("studies_root")
+                                else None))
     server = relay.serve()
     os.environ.update({ep.key_env: keys[n] for n, ep in endpoints.items() if keys[n]})
-    listed = [{"name": n, "context_window": ep.context_window,
+    listed = [{"name": n, "context_window": ep.context_window, "vision": ep.vision,
                "models": cached_models(ep)} for n, ep in sorted(endpoints.items())]
     sys.stdout.write(json.dumps({"port": server.server_address[1], "endpoints": listed}) + "\n")
     sys.stdout.flush()

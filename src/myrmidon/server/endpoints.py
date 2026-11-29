@@ -50,6 +50,9 @@ class Endpoint(BaseModel):
     # the context its models serve, in tokens, when it differs from what a client assumes:
     # a client registering the endpoint's models gives them this
     context_window: int | None = Field(default=None, gt=0)
+    # whether its models read images; a client registers a text-only endpoint's models so
+    # that it never sends one a figure
+    vision: bool = True
 
     @field_validator("api_base")
     @classmethod

@@ -4,16 +4,19 @@ answering through the relay's transport: no model is called."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import httpx
 import pytest
 
 from myrmidon.server.relay import (
+    OBSERVATION_REFUSED,
     RELAY_HOST_NOT_CONFIGURED,
     RELAY_TOKEN_REQUIRED,
     TOKEN_CEILING_REACHED,
@@ -165,3 +168,41 @@ def test_client_disconnect_mid_stream_releases_held_tokens(relay):
     read = len(pulled)
     time.sleep(0.2)
     assert (held, len(pulled) == read < 400) == (0, True)  # the upstream is read no further
+
+
+def _observe(base: str, study: str, kind: str = "delivery-pi", text: str = '{"messages": []}'):
+    return httpx.post(base + "/_myrmidon/observation", json={"study": study, "kind": kind,
+                      "text": text}, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=20)
+
+
+def test_relay_persists_confined_pi_observation_inside_studies_root(relay, tmp_path):
+    (tmp_path / "studies" / "s1").mkdir(parents=True)
+    _, base = relay(Endpoint(), studies_root=tmp_path / "studies")
+    text = '{"request_messages": [{"role": "user"}]}'
+    written = [_observe(base, "s1", text=text).json(),
+               _observe(base, str(tmp_path / "studies" / "s1"), "retained-pi", text).json()]
+    observations = tmp_path / "studies" / "s1" / "observations"
+    paths = [Path(w["path"]) for w in written]
+    kinds = sorted(p.name[:11] for p in observations.iterdir())  # no temporary file is left
+    assert ([p.parent for p in paths], [p.read_text() for p in paths],
+            {w["sha256"] for w in written}, kinds) == (
+        [observations] * 2, [text] * 2, {hashlib.sha256(text.encode()).hexdigest()},
+        ["delivery-pi", "retained-pi"])
+
+
+# (the study the client names, the kind, the status): nothing is written anywhere
+OUTSIDE = [("../elsewhere", "delivery-pi", 403), ("{outside}", "delivery-pi", 403),
+           ("", "delivery-pi", 403), ("linked", "delivery-pi", 403),
+           ("s1", "anything-else", 400)]
+
+
+@pytest.mark.parametrize("study,kind,status", OUTSIDE)
+def test_relay_refuses_observation_outside_studies_root(relay, tmp_path, study, kind, status):
+    root, outside = tmp_path / "studies", tmp_path / "elsewhere"
+    (root / "s1").mkdir(parents=True)
+    outside.mkdir()
+    (root / "linked").symlink_to(outside)
+    _, base = relay(Endpoint(), studies_root=root)
+    answer = _observe(base, study.format(outside=outside), kind)
+    assert (answer.status_code, _code(answer), list(outside.iterdir()),
+            (root / "s1" / "observations").exists()) == (status, OBSERVATION_REFUSED, [], False)
