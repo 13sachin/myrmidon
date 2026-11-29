@@ -5,7 +5,9 @@ answering through the relay's transport: no model is called."""
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -15,6 +17,7 @@ from myrmidon.server.relay import (
     RELAY_HOST_NOT_CONFIGURED,
     RELAY_TOKEN_REQUIRED,
     TOKEN_CEILING_REACHED,
+    UPSTREAM_TIMEOUT,
     Ceiling,
     Relay,
 )
@@ -40,10 +43,11 @@ class Endpoint:
 
 @pytest.fixture
 def relay():
-    def start(endpoint, limit: int = 10_000) -> tuple[Relay, str]:
-        made = Relay(bases={"lab": "https://models.example/v1"}, keys={"lab": KEY},
-                     token=TOKEN, person=PERSON, ceiling=Ceiling(limit),
-                     transport=httpx.MockTransport(endpoint))
+    def start(endpoint, limit: int = 10_000, base: str = "https://models.example/v1",
+              **settings) -> tuple[Relay, str]:
+        made = Relay(bases={"lab": base}, keys={"lab": KEY}, token=TOKEN, person=PERSON,
+                     ceiling=Ceiling(limit),
+                     transport=endpoint and httpx.MockTransport(endpoint), **settings)
         server = made.serve()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         started.append(server)
@@ -121,3 +125,43 @@ def test_a_request_the_endpoint_refuses_costs_its_input_alone(relay):
     _ask(base)
     asked = len(httpx.Request("POST", base, json=ASK).content) // 3 + 1
     assert (made.ceiling.used, made.ceiling.held) == (asked, 0)
+
+
+def _settled(ceiling: Ceiling, within: float = 10.0) -> int:
+    """What the ceiling still holds once the relay's handler has finished, or after ``within``."""
+    deadline = time.monotonic() + within
+    while ceiling.held and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return ceiling.held
+
+
+def test_upstream_header_timeout_returns_504_and_releases_held_tokens(relay):
+    stalled = socket.create_server(("127.0.0.1", 0))  # accepts, never answers
+    try:
+        made, base = relay(None, base=f"http://127.0.0.1:{stalled.getsockname()[1]}",
+                           upstream_timeout={"connect": 2.0, "read": 0.5, "write": 2.0,
+                                             "pool": 2.0})
+        answer = _ask(base)
+        assert (answer.status_code, _code(answer), _settled(made.ceiling)) == (
+            504, UPSTREAM_TIMEOUT, 0)
+    finally:
+        stalled.close()
+
+
+def test_client_disconnect_mid_stream_releases_held_tokens(relay):
+    pulled: list[int] = []
+
+    def events():  # an answer that would stream for 8 s
+        for n in range(400):
+            pulled.append(n)
+            yield b'data: {"choices": []}\n\n'
+            time.sleep(0.02)
+
+    made, base = relay(lambda request: httpx.Response(200, content=events()))
+    with httpx.stream("POST", base + "/lab/chat/completions", json={**ASK, "stream": True},
+                      headers={"Authorization": f"Bearer {TOKEN}"}, timeout=20) as answer:
+        next(answer.iter_bytes())
+    held = _settled(made.ceiling)
+    read = len(pulled)
+    time.sleep(0.2)
+    assert (held, len(pulled) == read < 400) == (0, True)  # the upstream is read no further

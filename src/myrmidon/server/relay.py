@@ -7,14 +7,18 @@
             ├─ the request's tokens would pass the session's ceiling
             │                                 ──────► 429 TOKEN_CEILING_REACHED
             └─ reserve its input and its capped output ──► the key added ──► the endpoint
-                 ──► streamed back ──► the reservation settled to the usage the endpoint said
+                 ├─ no answer within the upstream timeout ► 504 UPSTREAM_TIMEOUT
+                 ├─ the connection to it fails ───────────► 502 UPSTREAM_ERROR
+                 └─ streamed back ──► the reservation settled to the usage the endpoint said
 
 The key never enters the sandbox; the session token is worth nothing off this host or after
 the session. Every request is counted, the client's and any the shell sends, against the
 session's ceiling (``[session] max_tokens``), which only the person raises: a ``POST
 /_ceiling`` carrying the person's secret, never the session token. A request's output is
 capped to what the ceiling leaves before it is forwarded, and requests in flight hold their
-reservations, so concurrent requests cannot pass the ceiling together.
+reservations, so concurrent requests cannot pass the ceiling together. A request's reservation
+is settled however it ends: an endpoint that stalls is cut off at the upstream timeout, and a
+client that hangs up mid-answer closes the upstream stream at the next chunk.
 
     python -m myrmidon.server.relay     (its settings as one JSON line on stdin)
 
@@ -36,10 +40,15 @@ from pathlib import Path
 TOKEN_CEILING_REACHED = "TOKEN_CEILING_REACHED"
 RELAY_HOST_NOT_CONFIGURED = "RELAY_HOST_NOT_CONFIGURED"
 RELAY_TOKEN_REQUIRED = "RELAY_TOKEN_REQUIRED"
+UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
+UPSTREAM_ERROR = "UPSTREAM_ERROR"
 #: the output a request may ask for when it names no cap of its own
 DEFAULT_OUTPUT = 16384
 #: bytes of a request per input token, counted low so the reservation is never short
 BYTES_PER_TOKEN = 3
+#: seconds the relay waits on an endpoint: to connect, between two chunks of its answer (a
+#: client gives up on a silent stream at 300 s), to send the request, and for a pooled connection
+UPSTREAM_TIMEOUT_S = {"connect": 30.0, "read": 330.0, "write": 60.0, "pool": 30.0}
 #: the hop-by-hop and length headers a forwarded request or response does not carry over
 _HOP = {"host", "authorization", "content-length", "connection", "keep-alive",
         "transfer-encoding", "proxy-authorization", "accept-encoding"}
@@ -86,6 +95,7 @@ class Relay:
     ceiling: Ceiling
     usage: Path | None = None
     transport: object = None  # an httpx transport, for a test's fake endpoint
+    upstream_timeout: dict[str, float] = field(default_factory=lambda: dict(UPSTREAM_TIMEOUT_S))
 
     def record(self) -> None:
         if self.usage is None:
@@ -227,28 +237,45 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self, url: str, name: str, body: bytes) -> tuple[int, int | None]:
         """Forward with the endpoint's key, stream the answer back; its status and the tokens
-        it says it used (None when it says nothing)."""
+        it says it used (None when it says nothing). An endpoint that times out or fails
+        before answering is refused as 504/502; one cut off mid-answer, or a client that hangs
+        up, ends the connection with the upstream stream closed."""
         import httpx
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
         headers["Authorization"] = f"Bearer {self.relay.keys.get(name, '')}"
-        used: int | None = None
-        with httpx.Client(transport=self.relay.transport, timeout=None) as client, \
-                client.stream(self.command, url, headers=headers, content=body) as answer:
-            self.send_response(answer.status_code)
-            for key, value in answer.headers.items():
-                if key.lower() not in _HOP and key.lower() != "content-encoding":
-                    self.send_header(key, value)
-            self.send_header("Transfer-Encoding", "chunked")
-            self.end_headers()
-            pending = b""
-            for chunk in answer.iter_bytes():
-                self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-                *lines, pending = (pending + chunk).split(b"\n")
-                for line in lines:
-                    used = _said(line, used)
-            self.wfile.write(b"0\r\n\r\n")
-            return answer.status_code, _said(pending, used)
+        status, used = 0, None
+        try:
+            with httpx.Client(transport=self.relay.transport,
+                              timeout=httpx.Timeout(**self.relay.upstream_timeout)) as client, \
+                    client.stream(self.command, url, headers=headers, content=body) as answer:
+                self.send_response(answer.status_code)
+                for key, value in answer.headers.items():
+                    if key.lower() not in _HOP and key.lower() != "content-encoding":
+                        self.send_header(key, value)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                status, pending = answer.status_code, b""
+                for chunk in answer.iter_bytes():
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    *lines, pending = (pending + chunk).split(b"\n")
+                    for line in lines:
+                        used = _said(line, used)
+                self.wfile.write(b"0\r\n\r\n")
+                return status, _said(pending, used)
+        except httpx.TransportError as exc:
+            if status:  # the answer has begun: the client sees it cut off
+                self.close_connection = True
+                return status, used
+            timeout = isinstance(exc, httpx.TimeoutException)
+            code = 504 if timeout else 502
+            self._refuse(code, UPSTREAM_TIMEOUT if timeout else UPSTREAM_ERROR,
+                         f"endpoint {name!r} {'did not answer in time' if timeout else 'failed'}: "
+                         f"{type(exc).__name__}")
+            return code, None
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return status, used
 
 
 def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
