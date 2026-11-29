@@ -107,21 +107,67 @@ def resolved_dataset(ctx: ToolContext, request: DatasetRequest) -> DatasetReques
 
 class DatasetCall(DatasetRequest):
     """A dataset request as a call states it: the system files a stage source ran on may be
-    left unset."""
+    left unset. Its parent-force-field rerun of every pooled frame, and the two reruns that
+    hold each isolated molecule to the parent's forces, run in the session when they fit its
+    envelope; a dataset too large for it is refused, never run on the login node."""
+
+    #: the fields this call's cost is computed from
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
+    SESSION_OK: ClassVar[bool] = True
 
     topology: str = ""
     coords: str = ""
     selection: str = ""
     index: str = ""
+    preview: bool = Field(default=False, description=PREVIEW_HELP)
+    cpus_per_task: int = Field(default=1, ge=1)
+    walltime_min: int | None = Field(default=None, ge=1, description=(
+        "minutes the dataset's reruns may take; unset, sized from its sources' frames"))
+
+    def resources(self) -> Resources:
+        return Resources(ntasks=1, cpus_per_task=self.cpus_per_task,
+                         walltime_min=self.walltime_min or _rerun_minutes(0, 1))
+
+    def sized(self, ctx: ToolContext) -> DatasetCall:
+        """A walltime for a dataset that states none: one rerun of every frame its sources
+        hold, two of the structure per fitted molecule."""
+        import MDAnalysis as mda
+
+        if self.walltime_min is not None:
+            return self
+        request = resolved_dataset(ctx, self)
+        coords = ctx.workspace.resolve(request.coords)
+        frames = sum(len(mda.Universe(str(coords), str(ctx.workspace.resolve(t))).trajectory)
+                     for s in request.sources for t in s.trajectories)
+        minutes = _rerun_minutes(frames, 1) + _rerun_minutes(1, 2 * max(1, len(self.target)))
+        return self.model_copy(update={"walltime_min": minutes})
 
 
-@recorded("force_matching_dataset", requires=_requires, contract=Contract(
-    consumes={"topology": "topology", "coords": "structure", "selection": "qm_selection",
-              "index": "index", "parameters": "mdp"}, reads=dict(READS),
-    produces=(Produces("fm_dataset"), Produces("fm_trajectory"))))
+def dataset_findings(ctx: ToolContext, request: DatasetCall) -> list:
+    """What stops a dataset before anything runs: its name taken, or reruns the session
+    cannot hold."""
+    from myrmidon.execution.backend import place
+
+    if dataset_summary(ctx, request.name) is not None:
+        return [Precondition(id="FM_DATASET_EXISTS", message=f"a dataset {request.name} is "
+                             "already recorded", suggestion="name the new dataset otherwise")]
+    placement = place(request.resources(), ctx.config.session)
+    if not placement.in_session:
+        return [Precondition(id="FM_DATASET_EXCEEDS_SESSION", message="the dataset's reruns "
+                             f"do not fit the session: {placement.reason}",
+                             suggestion="pool fewer frames (a stride or a burn-in)")]
+    return []
+
+
+@recorded("force_matching_dataset", requires=_requires, expensive=True, gate=submission_gate,
+          contract=Contract(
+              consumes={"topology": "topology", "coords": "structure",
+                        "selection": "qm_selection", "index": "index", "parameters": "mdp"},
+              reads=dict(READS), produces=(Produces("fm_dataset"), Produces("fm_trajectory"))))
 def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
     """A reference dataset assembled by the engine that fits, in a directory of its own: its
     sources pooled, checked, split and the parent force field's errors on it measured."""
+    precheck(ctx, dataset_findings(ctx, request))
     engine = force_matcher()
     if engine is None:
         return failed("FM_UNAVAILABLE", "no engine here fits force-field parameters")
@@ -135,11 +181,9 @@ def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
     if unset:
         return failed("FM_SYSTEM_UNSET", f"the dataset's {', '.join(unset)} are neither given "
                       "nor read from a stage source", "name them, or a stage source")
-    if dataset_summary(ctx, request.name) is not None:
-        return failed("FM_DATASET_EXISTS", f"a dataset {request.name} is already recorded",
-                      "name the new dataset otherwise")
     ws = ctx.workspace
-    return engine.assemble(ctx, DatasetRequest.model_validate(request.model_dump()),
+    return engine.assemble(ctx, DatasetRequest.model_validate(request.model_dump(
+        include=set(DatasetRequest.model_fields))),
                            ws.run_dir(ws.stage(STAGE), request.name))
 
 
@@ -151,9 +195,10 @@ def dataset_summary(ctx: ToolContext, name: str) -> DatasetSummary | None:
 
 
 def fit_summary(ctx: ToolContext, fit: str) -> FitSummary | None:
-    """The revision of this id as its call recorded it, kept or failed."""
+    """The revision of this id as its call kept it; None for one refused or failed, which no
+    later revision starts from."""
     return next((ev.result for ev in ctx.workspace.ledger.events()
-                 if isinstance(ev.result, FitSummary) and ev.result.fit == fit), None)
+                 if ev.ok and isinstance(ev.result, FitSummary) and ev.result.fit == fit), None)
 
 
 def next_fit_id(ctx: ToolContext, parent_fit: str) -> str:
@@ -224,7 +269,7 @@ def fit_findings(ctx: ToolContext, request: FitRequest) -> list:
                              "is recorded", suggestion="force_matching_dataset first")]
     parent = fit_summary(ctx, request.parent_fit) if request.parent_fit else None
     if request.parent_fit and (parent is None or parent.dataset != request.dataset):
-        return [Precondition(id="FM_PARENT_UNKNOWN", message=f"no revision "
+        return [Precondition(id="FM_PARENT_UNKNOWN", message=f"no kept revision "
                              f"{request.parent_fit} of dataset {request.dataset} is recorded",
                              suggestion="name a revision a fit of this dataset wrote")]
     return []

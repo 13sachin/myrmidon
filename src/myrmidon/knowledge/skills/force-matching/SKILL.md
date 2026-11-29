@@ -83,5 +83,5 @@ Stop when:
 - The revision chain: each revision's stage, parent, closure, training and held-out errors,
   the parameters it moved, and which was kept and why.
 - The ensemble comparison: per observable, `mean_deviation`, `fluctuation_ratio` and
-  `coordination_retention` or `hydrogen_bond_occupancy` for parent and fitted arms, replicas
-  stated; a claim of improvement only where the held-out error and the ensembles agree.
+  `retention_difference` (coordination retention or hydrogen-bond occupancy) for parent and
+  fitted arms, the stages pooled stated; a claim of improvement only where the held-out error and the ensembles agree.

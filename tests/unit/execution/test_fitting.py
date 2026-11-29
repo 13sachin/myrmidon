@@ -14,9 +14,10 @@ def _recorded(ws, *fits, frames=0):
                           selection="s", index="i", parameters="m", frames=frames,
                           training_frames=list(range(frames)), held_out_frames=[])
     ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=data))
-    for fit in fits:
-        ws.ledger.append(ProvenanceEvent(tool="force_matching_fit", result=FitSummary(
-            fit=fit, dataset="d", stage="charges", topology=f"{fit}.top")))
+    for fit in fits:  # a revision named "<id>!" is one its call refused
+        ws.ledger.append(ProvenanceEvent(
+            tool="force_matching_fit", ok=not fit.endswith("!"), result=FitSummary(
+                fit=fit.rstrip("!"), dataset="d", stage="charges", topology=f"{fit}.top")))
 
 
 # (the revisions recorded, the parent named) -> the next revision's id
@@ -77,6 +78,8 @@ def test_a_fit_above_the_session_envelope_is_a_job_its_collector_reads(ws_ctx):
     ((), "d", "", []),
     ((), "other", "", ["FM_DATASET_UNKNOWN"]),
     (("fit_001.r0",), "d", "fit_009.r0", ["FM_PARENT_UNKNOWN"]),
+    # a refused revision (its charges unconserved, its closure failed) starts nothing
+    (("fit_001.r0!",), "d", "fit_001.r0", ["FM_PARENT_UNKNOWN"]),
 ])
 def test_a_fit_starts_from_a_recorded_dataset_and_parent(ws_ctx, fits, dataset, parent, found):
     from myrmidon.engines.fitting import FitRequest
@@ -87,17 +90,22 @@ def test_a_fit_starts_from_a_recorded_dataset_and_parent(ws_ctx, fits, dataset, 
     assert [f.id for f in fit_findings(ws_ctx, request)] == found
 
 
-# (the dataset's name, its source) -> the refusal before anything is assembled
-@pytest.mark.parametrize("name,source,code", [
-    ("d", {"references": ["r.json"], "trajectories": ["r.trr"]}, "FM_DATASET_EXISTS"),
-    ("new", {"stage": "absent"}, "FM_SOURCE_UNREAD"),
+# (the dataset's name, its source, the minutes its reruns take) -> the refusal before
+# anything is assembled
+@pytest.mark.parametrize("name,source,minutes,code", [
+    ("d", {"references": ["r.json"], "trajectories": ["r.trr"]}, 1, "FM_DATASET_EXISTS"),
+    ("new", {"stage": "absent"}, 1, "FM_SOURCE_UNREAD"),
+    # reruns past the session's envelope never run on the login node
+    ("new", {"references": ["r.json"], "trajectories": ["r.trr"]}, 600,
+     "FM_DATASET_EXCEEDS_SESSION"),
 ])
-def test_a_dataset_is_named_once_and_read_from_runs_that_wrote_references(ws_ctx, name, source,
-                                                                          code):
+def test_a_dataset_is_named_once_read_from_runs_and_held_to_the_session(ws_ctx, name, source,
+                                                                       minutes, code):
     from myrmidon.execution.fitting import DatasetCall, assemble_dataset
 
     _recorded(ws_ctx.workspace)
     files = dict(topology="t.top", coords="c.gro", selection="s.dat", index="i.ndx",
                  parameters="m.mdp")
-    obs = assemble_dataset(ws_ctx, DatasetCall(name=name, sources=[source], **files))
+    obs = assemble_dataset(ws_ctx, DatasetCall(name=name, sources=[source],
+                                               walltime_min=minutes, **files))
     assert obs.error.code == code

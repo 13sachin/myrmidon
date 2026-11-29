@@ -25,5 +25,5 @@ globular protein in water does not. Read the part that matches the system.
   polarisation and the water stays transferable to bulk.
 - A charged fitted group's charges are conserved to its integer total; residuals in
   `pinned_solvent` are a floor, not a target.
-- Compare arms by `hydrogen_bond_occupancy` to the reference ensemble for groups whose
-  solvation is the question.
+- Compare arms by hydrogen-bond occupancy (`retention_difference`) to the reference
+  ensemble for groups whose solvation is the question.

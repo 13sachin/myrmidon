@@ -52,7 +52,6 @@ def qm_region(ctx: ToolContext, params: QMRegionParams) -> Observation:
     return partition_region(ctx, params)
 
 
-
 class DatasetParams(DatasetCall):
     pass
 

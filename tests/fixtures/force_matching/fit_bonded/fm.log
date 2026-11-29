@@ -1,4 +1,4 @@
-Running Force matching in MiMiCPy 2026-11-29 21:04:21.039768
+Running Force matching in MiMiCPy <time>
 Loading FM data from /run/ds/reference.h5
 Effective force-matching input: /run/fit_002.r0/fminput.effective.dat
 
@@ -126,5 +126,5 @@ The attribute(s) types, masses have already been read from the topology file. Th
 There is no empty types values. Guesser did not guess any new values for types attribute
 There is no empty masses values. Guesser did not guess any new values for masses attribute
 GROMACS closure check on 2 frames: SDF(QM vs classical) start 0.7337 -> fit 0.2671; topology change reproduces the model change to 0.00 % (rms model change 921, rms GROMACS change 921 kJ/mol/nm)
-MiMiCPy Force matching workflow completed 2026-11-29 21:04:23.659637.
-wall time: 0:00:02.619944
+MiMiCPy Force matching workflow completed <time>.
+wall time: <duration>

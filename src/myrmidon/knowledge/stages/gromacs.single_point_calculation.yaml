@@ -29,6 +29,6 @@ invariants:
   not_equal: [$integrator, mimic]
   message: 'a classical single point recomputes energies and forces with integrator = md; under
     the MiMiC integrator GROMACS reports no QM electrostatics, and a fit to those forces absorbs
-    them (FM_RERUN_MDP_IS_MIMIC)'
-pitfalls: [FM_RERUN_MDP_IS_MIMIC]
+    them (FM_RERUN_COUPLED)'
+pitfalls: [FM_RERUN_COUPLED]
 version: 1

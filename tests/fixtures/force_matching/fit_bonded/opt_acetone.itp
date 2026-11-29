@@ -1,4 +1,4 @@
-; Created by mimicpy 2026-11-29 21:04:22
+; Created by mimicpy <time>
 ; Results based on this file were published in the following papers:
 ; Carl Caleman, Paul J. van Maaren, Minyan Hong, Jochen S. Hub, Luciano T. Costa, David van der Spoel: Force Field Benchmark of Organic Liquids: Density, Enthalpy of Vaporization, Heat Capacities, Surface Tension, Compressibility, Expansion Coefficient and Dielectric Constant J. Chem. Theor. Comput. 8 pp. 61-74 (2012) http://pubs.acs.org/doi/abs/10.1021/ct200731v
 ; Nina M. Fischer, Paul J. van Maaren, Jonas C. Ditz, Ahmet Yildirim and David van der Spoel: Properties of Organic Liquids when Simulated with Long-Range Lennard-Jones interactions J. Chem. Theory Comput. 11 pp. 2938-2944 (2015) http://pubs.acs.org/doi/abs/10.1021/acs.jctc.5b00190

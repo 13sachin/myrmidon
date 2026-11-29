@@ -450,7 +450,10 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
                  ArtifactRef.from_path(pooled_trr, "fm_trajectory", root=root),
                  *(ArtifactRef.from_path(p, "topology" if p.suffix == ".top" else "itp",
                                          root=root) for p in written)]
-    read = [(resolve_in_ws(ctx, p), role) for source in request.sources for paths, role in (
+    read = [(files[k], role) for k, role in (
+        ("topology", "topology"), ("coords", "structure"), ("selection", "qm_selection"),
+        ("index", "index"), ("parameters", "mdp"))]
+    read += [(resolve_in_ws(ctx, p), role) for source in request.sources for paths, role in (
         (source.references, "fm_reference"), (source.trajectories, "trajectory"),
         (source.logs, "qm_log"), ([source.cpmd_input] if source.cpmd_input else [],
                                   "cpmd_input")) for p in paths]

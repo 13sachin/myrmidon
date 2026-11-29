@@ -111,24 +111,41 @@ def ensemble_comparison(reference: list[Measurement], arms: dict[str, list[Measu
     return out
 
 
-def comparisons(measured: Iterable[tuple[Measurement, str, str]]) -> list[dict]:
-    """Every comparison the measurements hold: (measurement, the regime of the stage it is
-    over, the parameter set the stage runs on — "" for the system's own) grouped by
-    Observable digest, a coupled stage the reference, classical ones the arms by their
-    parameter set."""
+def _sampled(stage) -> bool:
+    """Whether a stage samples one ensemble a comparison may pool: dynamics at one held
+    temperature, nothing restrained (heating, minimisation and restrained equilibration do
+    not)."""
+    return (stage.kind == "molecular_dynamics" and isinstance(stage.temperature_k, int | float)
+            and not stage.restraints)
+
+
+def comparisons(measured: Iterable[tuple[Measurement, object]]) -> list[dict]:
+    """Every comparison the measurements hold, each (measurement, the protocol stage it is
+    over) in ledger order: the latest measurement of an Observable (by digest) per stage;
+    coupled stages the reference and classical ones the arms, by the parameter set they run
+    on ("" for the system's own) and their ensemble, each arm against the reference at its
+    temperature; only stages that sample one ensemble are pooled, and each record names the
+    stages it pooled."""
     from myrmidon.analysis.observables import OBSERVABLES
 
-    by_digest: dict[str, dict] = {}
-    for m, regime, parameters in measured:
-        held = by_digest.setdefault(m.observable_digest, {"reference": [], "arms": {}})
-        if regime == "mm":
-            held["arms"].setdefault(parameters or PARENT, []).append(m)
-        else:
-            held["reference"].append(m)
+    latest: dict[tuple[str, str], tuple[Measurement, object]] = {}
+    for m, stage in measured:
+        if _sampled(stage):
+            latest[m.observable_digest, stage.name] = (m, stage)
+    groups: dict[tuple, list[tuple[Measurement, object]]] = {}
+    for (digest, _), (m, stage) in latest.items():
+        key = ((digest, "reference", stage.temperature_k) if stage.regime != "mm" else
+               (digest, stage.parameters_from or PARENT, stage.temperature_k, stage.ensemble))
+        groups.setdefault(key, []).append((m, stage))
     out = []
-    for held in by_digest.values():
-        if held["reference"] and held["arms"]:
-            definition = OBSERVABLES.get(held["reference"][0].observable.property)
-            out += ensemble_comparison(held["reference"], held["arms"],
-                                       bool(definition and definition.periodic_deg))
+    for key, arm in groups.items():
+        if key[1] == "reference" or (key[0], "reference", key[2]) not in groups:
+            continue
+        reference = groups[key[0], "reference", key[2]]
+        definition = OBSERVABLES.get(reference[0][0].observable.property)
+        for row in ensemble_comparison([m for m, _ in reference], {key[1]: [m for m, _ in arm]},
+                                       bool(definition and definition.periodic_deg)):
+            row["reference"]["stages"] = sorted(s.name for _, s in reference)
+            row["classical"]["stages"] = sorted(s.name for _, s in arm)
+            out.append(row)
     return out

@@ -224,7 +224,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
 
     table, found, delivered = deliverable_rows(spec, events, digests, since)
     s["results"] = table if spec.observables else ["(the protocol names no deliverables)"]
-    fitted, fit_record = force_matching_rows(ws, spec, events)
+    fitted, fit_record = force_matching_rows(ws, spec, events, since)
     s["results"] += fitted
     values += found
     s["stages"], stages = stage_rows(spec, staged, segments)
@@ -344,7 +344,7 @@ def _num(value) -> str:
     return "—" if value is None else _fmt(value)
 
 
-def force_matching_rows(ws, spec, events) -> tuple[list[str], dict]:
+def force_matching_rows(ws, spec, events, since=None) -> tuple[list[str], dict]:
     """(the Results lines, the record) of a study's force matching, read from the typed
     results its ledger holds: each reference dataset with its split, what its checks said
     and the parent force field's errors on it; each candidate revision with the revision it
@@ -357,8 +357,9 @@ def force_matching_rows(ws, spec, events) -> tuple[list[str], dict]:
 
     datasets = [ev for ev in events if ev.ok and isinstance(ev.result, DatasetSummary)]
     fits = [ev for ev in events if isinstance(ev.result, FitSummary)]
-    measured = [(ev.result, stage.regime, stage.parameters_from) for ev in events
+    measured = [(ev.result, stage) for ev in events
                 if ev.ok and isinstance(ev.result, Measurement)
+                and (since is None or ev.timestamp >= since)
                 and (stage := spec.stage(ev.result.observable.over)) is not None]
     compared = comparisons(measured)
     for row in compared:  # a fitted arm by the revision that wrote its topology

@@ -1,4 +1,4 @@
-Running Force matching in MiMiCPy 2026-11-29 21:04:18.192885
+Running Force matching in MiMiCPy <time>
 Loading FM data from /run/ds/reference.h5
 Effective force-matching input: /run/fit_001.r0/fminput.effective.dat
 
@@ -64,5 +64,5 @@ Successfully wrote .itp files for molecules containing QM atoms: resp_acetone.it
 written charges ACT: +0.000000 e per copy (was -0.000000, change +0.000000), system change +0.000000
 written charges: system total +0.000000 e (topology in memory +0.000000 e)
 DRESP topology written: /run/fit_001.r0/resp_acetone_equilibrated.top
-MiMiCPy Force matching workflow completed 2026-11-29 21:04:18.279107.
-wall time: 0:00:00.086284
+MiMiCPy Force matching workflow completed <time>.
+wall time: <duration>

@@ -34,5 +34,5 @@ field and of a closed-shell QM region. Read this whenever such a centre is in th
   asks for a held convention (`hold: epsilon` or `c6`) or displaced windows.
 - A residual that remains with a large `pair_force_balance` is polarisation or many-body
   physics, not a pairwise error: report it as the model's floor.
-- Compare fitted and parent arms by `coordination_retention`: the retention difference from
-  the reference ensemble.
+- Compare fitted and parent arms by coordination retention: the `retention_difference`
+  from the reference ensemble.

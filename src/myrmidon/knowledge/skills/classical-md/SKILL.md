@@ -30,7 +30,7 @@ metadata:
 |---|---|---|
 | researcher | a stage's length; temperature; pressure | `production.duration_ps`, `*.temperature_k`, `npt.pressure_bar` |
 | researcher | what equilibration holds, by component or group and atoms (heavy unless they say all or backbone) | `nvt.restraints`, `npt.restraints` |
-| researcher | force field and water no topology answers; a stated box; salt beyond neutrality | words with no lock |
+| researcher | force field and water a topology does not state; a stated box; salt beyond neutrality | words with no lock |
 | researcher | chains, ligand copies, each ligand's state, charge and charge method; a residue's protonation; every mutation | the topics below |
 | researcher | the criterion for "equilibrated" when a verdict is asked | `decision_record` with their words |
 | researcher | how each number is measured when left open: atoms (alike on every side), superposition and reference frame | ask, or state it in the observable |
@@ -39,13 +39,13 @@ metadata:
 
 ## Workflow
 
-Each build call takes the previous one's files; read its findings.
+Each build call takes the previous one's files and findings.
 
 | System | Calls |
 |---|---|
 | apo protein or nucleic acid | `structure_select` ──► `system_build` |
 | complex; holo enzyme with cofactor and metal (metal in `keep`) | `structure_select` ──► `ligand_parametrize` per organic species ──► `system_build` |
-| small molecule in water or vacuum | `ligand_parametrize` ──► `system_build` with no structure, the molecule as the one ligand (`solvate: false`, no water in vacuum) |
+| small molecule in water or vacuum | `ligand_parametrize` ──► `system_build` with no structure, the molecule as the one ligand (`solvate: false`, in vacuum no water) |
 | built outside (a bilayer) | `system_build` with its structure and topology, `solvate: false` |
 
 - `system_build` runs pdb2gmx, places components, boxes, solvates, neutralises and writes
