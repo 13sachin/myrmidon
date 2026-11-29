@@ -30,8 +30,8 @@ def inline_images(obs: Observation, workspace, text_len: int,
     ``INLINE_IMAGE_MAX_BYTES``, among the first ``INLINE_IMAGES``, and fits the client's
     budget beside the text (``text_len`` in the budget's unit). The record counts the
     panels a viewer rendered and the images sent, and names each image left out with why
-    and, for a viewer's, the call that draws the scene again as a sheet within the size
-    sent inline; None for a result with no image."""
+    and, for a viewer's image over the size, the call that draws the scene again as a sheet
+    within it; None for a result with no image."""
     held = [a for a in obs.artifacts if a.role in IMAGE_ROLES
             and a.path.lower().endswith(".png")] if workspace is not None else []
     if not held:
@@ -50,7 +50,8 @@ def inline_images(obs: Observation, workspace, text_len: int,
                and used + len(data) > budget.limit else "")
         if why:
             omitted.append({"path": artifact.path, "size_bytes": len(raw), "why": why,
-                            **({"retrieve": redraw} if redraw else {})})
+                            **({"retrieve": redraw} if redraw and why == "over_inline_size"
+                               else {})})
             continue
         used += len(data)
         sent.append(data)

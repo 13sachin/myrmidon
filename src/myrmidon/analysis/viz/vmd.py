@@ -239,13 +239,18 @@ class VmdBackend:
     def run_raw_commands(self, ctx, scene, commands):
         for n, command in enumerate(commands):  # the script wraps each in braces
             if command.count("{") != command.count("}"):
-                return self.run_raw_commands(ctx, scene, commands[:n])[0], "unbalanced braces"
+                ran, error = self.run_raw_commands(ctx, scene, commands[:n])
+                return ran, error or "unbalanced braces"
         trial = scene.model_copy(update={"commands": [*scene.commands, *commands]})
-        stem = ctx.workspace.stage("viz") / f"{scene.scene_id}.r{scene.revision + 1}.commands"
+        stem = ctx.workspace.stage("viz") / f"{scene.scene_id}.r{scene.revision}.commands"
         failed = _FAILED.search(self._run(ctx, self._script(ctx, trial, stem, [])))
         if failed is None:
             return len(commands), None
-        return int(failed.group(1)) - len(scene.commands), failed.group(2)
+        ran = int(failed.group(1)) - len(scene.commands)
+        if ran < 0:  # one that ran on an earlier revision fails on the scene as it is now
+            raise VizRenderError("a command of the scene fails when run again: "
+                                 + failed.group(2))
+        return ran, failed.group(2)
 
     def close(self, ctx) -> None:
         return None

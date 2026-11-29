@@ -305,8 +305,9 @@ def scene_commands(scene: SceneRevision, held: SceneRevision | None) -> list[str
         commands += [f"hide {m.id} cartoons; color {m.id} "
                      f"{'orange' if m.ensemble == 'compare' else 'cyan'} target a"
                      for m in scene.models[1:]]
-    if scene.preset and scene.preset != (held.preset if held else ""):
-        qm = scene.spans.get("qm_selection")
+    qm = scene.spans.get("qm_selection")
+    if scene.preset and (held is None or scene.preset != held.preset
+                         or qm != held.spans.get("qm_selection")):
         commands += presets.resolve(scene.preset,
                                     atom_spec(scene.models[0].id, qm) if qm else None)
     return commands
@@ -376,14 +377,18 @@ class ChimeraXBackend:
                 m.model_copy(update={"id": self._opened(session, root / m.path)})
                 for m in scene.models]})
             if scene.alignment == "matchmaker" and not session.run(
-                    f"matchmaker {','.join(m.id for m in scene.models[1:])} to "
-                    f"{scene.models[0].id}").ok:
+                    f"matchmaker #{','.join(m.id.lstrip('#') for m in scene.models[1:])} "
+                    f"to {scene.models[0].id}").ok:
                 scene = scene.model_copy(update={"alignment": "none"})
             if scene.bonds:
                 script = stem.with_name(stem.name + ".bonds.py")
                 script.write_text(BONDS_SCRIPT.format(
                     table=str(root / scene.bonds), ids=[m.id.lstrip("#") for m in scene.models]))
                 self._do(session, f'open "{script}"')
+        else:  # the models are the ones the session opened, under the ids it gave them
+            scene = scene.model_copy(update={"models": [
+                m.model_copy(update={"id": h.id})
+                for m, h in zip(scene.models, held.models, strict=True)]})
         for command in scene_commands(scene, held):
             self._do(session, command)
         if scene.vectors and scene.vectors != (held.vectors if held else None):

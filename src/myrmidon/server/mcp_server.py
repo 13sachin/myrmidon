@@ -151,7 +151,8 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
         if record is not None:
             # what was sent as an image and what was left out, said in the text itself
             said = delivered_text({**payload, "images": record})
-            if delivery_budget is None or size(said) <= delivery_budget.limit:
+            if delivery_budget is None or (size(said) + sum(len(i.data) for i in images)
+                                           <= delivery_budget.limit):
                 text = said
         return [TextContent(type="text", text=text), *images] if images else text
 

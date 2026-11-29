@@ -95,17 +95,24 @@ def selection_spans(ctx: ToolContext, selections: dict[str, str], n_atoms: int
 
     out: dict[str, list[tuple[int, int]]] = {}
     spec = read_protocol(ctx.workspace)
+    system = protocol_manifest(ctx, spec) if spec is not None and any(
+        selections.values()) else None
     for role, reference in selections.items():
         if not reference:
             continue
+        if system is not None and system.n_atoms != n_atoms:
+            # an ordinal of the protocol's system names another atom of any other file
+            raise SceneExportError(
+                "VIZ_SELECTION_UNRESOLVED", f"{role}={reference}: the protocol's system has "
+                f"{system.n_atoms} atoms and what is opened has {n_atoms}",
+                "open a structure or a run of the protocol's system")
         found = (protocol_selection(ctx, spec, reference) if spec is not None else
                  SelectionFinding("SELECTION_NO_PROTOCOL", "the study states no protocol whose "
                                   "system the selection is read against"))
-        if isinstance(found, SelectionFinding) and found.code == "SELECTION_NOT_PINNED":
+        if (isinstance(found, SelectionFinding) and found.code == "SELECTION_NOT_PINNED"
+                and system is not None):
             # one the protocol's stages never use: read against the manifest it pins
-            manifest = protocol_manifest(ctx, spec)
-            if manifest is not None:
-                found = resolve(manifest, reference, spec.system.selections, ctx.workspace)
+            found = resolve(system, reference, spec.system.selections, ctx.workspace)
         if not isinstance(found, SelectionFinding) and found.spans[-1][1] > n_atoms:
             found = SelectionFinding("SELECTION_OTHER_SYSTEM", f"it names atom "
                                      f"{found.spans[-1][1]} of a system of {n_atoms}")
@@ -193,9 +200,9 @@ def export_scene_frames(ctx: ToolContext, *, stage: str = "", run: str = "",
     out.n_atoms = len(first.atoms)
     out.spans = selection_spans(ctx, selections or {}, out.n_atoms)
     others = sorted({len(s[0].atoms) for s in sources} - {out.n_atoms})
-    if others and out.spans:
-        raise SceneExportError("VIZ_SELECTION_UNRESOLVED", f"the selections name atoms of a "
-                               f"system of {out.n_atoms}; another source holds {others}",
+    if others and (out.spans or stage or run):
+        raise SceneExportError("VIZ_STAGE_FRAMES_UNREAD", f"the first source is a system of "
+                               f"{out.n_atoms} atoms; another holds {others}",
                                "compare runs of one system")
     if not (stage or run or out.spans):  # files as they are: nothing to place or name
         out.frames = [ExportedFrame(path=s[2], source=s[2]) for s in sources]
@@ -213,9 +220,12 @@ def export_scene_frames(ctx: ToolContext, *, stage: str = "", run: str = "",
             ts = u.trajectory[index]
             if whole:  # molecules whole, then the box wrapped around the group in view
                 u.atoms.unwrap(compound="fragments")
-                u.atoms.translate(ts.triclinic_dimensions.sum(axis=0) / 2
-                                  - centre.center_of_geometry())
-                u.atoms.wrap(compound="fragments")
+                middle = ts.triclinic_dimensions.sum(axis=0) / 2
+                # around its first molecule first: the group's other molecules then stand
+                # as that one's nearest images, and the group has a centre to wrap around
+                for anchor in (centre.fragments[0], centre):
+                    u.atoms.translate(middle - anchor.center_of_geometry())
+                    u.atoms.wrap(compound="fragments")
             rmsd = None
             if fit is not None:
                 if reference is None:

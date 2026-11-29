@@ -72,6 +72,8 @@ def scene_data(scene: SceneRevision, root: Path) -> dict:
     shell of it (every atom, for a scene with no focus; the nearest ``MAX_ATOMS`` at most),
     each frame's coordinates of those atoms, the bonds among them from the scene's bond
     table, and the front view to start from."""
+    from MDAnalysis.lib.distances import capped_distance
+
     from myrmidon.analysis.trajectory import universe
 
     frames = [universe(root / m.path) for m in scene.models]
@@ -81,8 +83,9 @@ def scene_data(scene: SceneRevision, root: Path) -> dict:
         focal[a - 1:b] = True
     centre = first.positions[focal].mean(axis=0) if focal.any() else first.positions.mean(axis=0)
     if focal.any():
-        gaps = np.linalg.norm(first.positions[:, None] - first.positions[focal][None], axis=2)
-        near = np.isin(first.resindices, first.resindices[gaps.min(axis=1) <= scene.shell_angstrom])
+        close = capped_distance(first.positions, first.positions[focal], scene.shell_angstrom,
+                                return_distances=False)[:, 0]
+        near = np.isin(first.resindices, first.resindices[close])
     else:
         near = np.ones(len(first), dtype=bool)
     order = np.argsort(np.linalg.norm(first.positions - centre, axis=1))

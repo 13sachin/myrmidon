@@ -20,6 +20,7 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
+from myrmidon.analysis.selection import FILTERS
 from myrmidon.analysis.viz.backend import VizRenderError, select_backend
 from myrmidon.analysis.viz.camera import CameraPose, auto_frame_camera
 from myrmidon.analysis.viz.composite import stitch_contact_sheet
@@ -33,7 +34,7 @@ from myrmidon.analysis.viz.scene import (
     new_scene_id,
     read_atom_vectors,
 )
-from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding
@@ -59,8 +60,9 @@ def _poses(root: Path, first: ModelEntry, focus: list[tuple[int, int]], shell: f
 
     u = universe(root / first.path)
     atoms = [i for a, b in focus for i in range(a, b + 1)]
-    front = auto_frame_camera(u.atoms.positions, atoms, u.atoms.resindices,
-                              np.array([not str(n).startswith("H") for n in u.atoms.names]))
+    heavy = np.zeros(len(u.atoms), dtype=bool)
+    heavy[u.select_atoms(FILTERS["heavy"]).indices] = True
+    front = auto_frame_camera(u.atoms.positions, atoms, u.atoms.resindices, heavy)
     front = front.model_copy(update={"half_width_angstrom": front.half_width_angstrom + shell})
     if views != "tri":
         return [front]
@@ -175,6 +177,7 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
     try:
         scene, image, made = _drawn(ctx, backend, scene)
     except VizRenderError as exc:
+        backend.close(ctx)  # a session left holding part of a scene no revision records
         return failed("VIZ_RENDER_FAILED", str(exc), "viz_open again once the renderer "
                       "runs; observable_measure needs none", artifacts=export.written)
     notes = [Finding(id="VIZ_NOT_SUPERPOSED", message="the models are shown as their files "
@@ -251,6 +254,7 @@ def run_viz_command(ctx: ToolContext, params: VizCommandRequest) -> Observation:
     if stale is not None:
         return stale
     changes: dict = {}
+    scene = None
     try:
         if params.qm_selection:
             changes["spans"] = {**latest.spans, **selection_spans(
@@ -288,14 +292,21 @@ def run_viz_command(ctx: ToolContext, params: VizCommandRequest) -> Observation:
                 "it have run", executed=params.commands[:ran], scene_id=latest.scene_id,
                 revision=scene.revision if kept else latest.revision,
                 verified=scene.verified if kept else latest.verified, artifacts=kept)
-        figure = ws.stage("viz") / Path(params.output).name if params.output else None
+        # a figure already drawn under the name is kept: the ledger holds it by its hash
+        figure = fresh_path(ws.stage("viz") / Path(params.output).name) \
+            if params.output else None
         size = {"width": params.width_px, "height": params.height_px
                 or round(params.width_px * DRAFT[1] / DRAFT[0]),
                 "supersample": params.supersample,
                 "transparent": params.transparent_background} if figure else {}
         scene, image, made = _drawn(ctx, backend, scene, figure=figure, **size)
     except VizRenderError as exc:
-        return failed("VIZ_RENDER_FAILED", str(exc), "viz_open the scene again")
+        # what reached the renderer before it failed is the scene's next revision
+        path = ws.stage("viz") / f"{latest.scene_id}.r{latest.revision + 1}.scene.json"
+        kept = [ArtifactRef.from_path(scene.written(ws.stage("viz")), "scene", root=ws.root)] \
+            if scene is not None and not path.exists() else []
+        return failed("VIZ_RENDER_FAILED", str(exc), "viz_open the scene again",
+                      artifacts=kept)
     return Observation(
         ok=True,
         summary=f"Scene {scene.scene_id} revision {scene.revision}"
