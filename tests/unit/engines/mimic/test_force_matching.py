@@ -203,6 +203,8 @@ def test_a_revision_whose_topology_does_not_reproduce_its_fit_fails(stage, closu
     ({0: 0.01, 1: -0.01}, ["FM_CHARGE_CONSERVATION_FAILED"]),
     ({2: 0.01, 3: -0.01}, []),
     ({2: 0.0002, 3: -0.0002, 4: -0.3}, ["FM_CHARGE_CONSERVATION_FAILED"]),
+    # one fitted charge for two atoms whose parent charges were opposite
+    ({2: -0.3, 3: 0.3}, ["FM_EQUIVALENCE_SPREAD"]),
 ])
 def test_a_charge_revision_conserves_the_region_and_its_boundary(change, found):
     from types import SimpleNamespace
@@ -286,3 +288,55 @@ def test_a_flat_parameter_combination_is_underidentified(values, condition, flat
     report = IdentifiabilityReport(parameters=["a", "b"][:len(values)], singular_values=values,
                                    condition_number=condition)
     assert underidentified(report, method()["lj_max_condition_number"]) is flat
+
+
+def _region(bonds, angles, impropers, pairs):
+    """A QM region as MiMiCPy reads its bonded rows: (atoms, function, parameters) each."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    rows = {term: [{"atoms": atoms, "function": f, "parameters": p, "involves_mm": False}
+                   for atoms, f, p in found]
+            for term, found in (("bonds", bonds), ("angles", angles), ("dihedrals", impropers))}
+    topology = SimpleNamespace(get_pairs=lambda mol: [list(range(pairs))] * 3 if pairs else None)
+    return SimpleNamespace(labels=["C1", "C2", "O1", "H1"], molecules=["M"] * 4,
+                           charges=np.zeros(4), qm=SimpleNamespace(
+                               qm_interactions=rows, top=SimpleNamespace(topol_dict=topology)))
+
+
+BOND = ([0, 1], 1, [0.150, 250000.0])
+ANGLE = ([0, 1, 2], 1, [1.9, 400.0])
+IMPROPER = ([0, 1, 2, 3], 4, [180.0, 4.6, 2.0])
+
+
+# (the fitted bond, angle, impropers, pairs) -> what the fitted parameters say of themselves
+@pytest.mark.parametrize("bond,angle,impropers,pairs,found", [
+    (BOND, ANGLE, [IMPROPER], 2, []),
+    (([0, 1], 1, [0.150, -10.0]), ANGLE, [IMPROPER], 2, ["FM_NEGATIVE_FORCE_CONSTANT"]),
+    (([0, 1], 1, [0.200, 250000.0]), ANGLE, [IMPROPER], 2, ["FM_GEOMETRY_OUT_OF_RANGE"]),
+    (BOND, ([0, 1, 2], 1, [3.3, 400.0]), [IMPROPER], 2, ["FM_GEOMETRY_OUT_OF_RANGE"]),
+    (BOND, ANGLE, [], 2, ["FM_IMPROPERS_ALTERED"]),
+    (BOND, ANGLE, [IMPROPER], 1, ["FM_IMPROPERS_ALTERED"]),
+])
+def test_a_fitted_parameter_set_that_is_unphysical_says_so(bond, angle, impropers, pairs, found):
+    from myrmidon.engines.mimic.dataset import method
+    from myrmidon.engines.mimic.force_matching import physicality
+
+    parent = _region([BOND], [ANGLE], [IMPROPER], 2)
+    fitted = _region([bond], [angle], impropers, pairs)
+    assert [f.id for f in physicality(parent, fitted, method())] == found
+
+
+# (the QM input's &ATOMS) -> what a source's references are said to leave unfitted
+@pytest.mark.parametrize("atoms,found", [
+    ("", []),
+    (" CONSTRAINTS\n  FIX BONDS\n  1\n  1 2\n END CONSTRAINTS\n", ["FM_QM_BONDS_CONSTRAINED"]),
+])
+def test_a_constrained_qm_bond_is_said_to_leave_no_force_to_fit(tmp_path, atoms, found):
+    from myrmidon.engines.mimic.dataset import _Source, _source_findings, method
+
+    deck = tmp_path / "cpmd.inp"
+    deck.write_text(f"&CPMD\n MIMIC\n&END\n&ATOMS\n{atoms}&END\n")
+    source = _Source([], [], [], [], 1.0, deck, [])
+    assert [f.id for f in _source_findings(source, method())] == found

@@ -21,7 +21,7 @@ metadata:
 - In: a deposit (`fetch_pdb`, a .pdb) or a system built outside. Out: an equilibrated system,
   a production run and its measured properties.
 - Start from `catalog_lookup kind=protocol` by `system_class`: `protein_ligand_complex_in_water`
-  for a deposited complex, `qmmm_solvated_solute` for the classical half of a solute headed
+  for a deposited complex, `qmmm_solvated_solute`'s classical stages for a solute headed
   for QM/MM.
 
 ## Decisions
@@ -30,33 +30,33 @@ metadata:
 |---|---|---|
 | researcher | a stage's length; temperature; pressure | `production.duration_ps`, `*.temperature_k`, `npt.pressure_bar` |
 | researcher | what equilibration holds, by component or group and atoms (heavy unless they say all or backbone) | `nvt.restraints`, `npt.restraints` |
-| researcher | force field and water when no topology answers; a stated box; salt beyond neutrality | words with no lock |
+| researcher | force field and water no topology answers; a stated box; salt beyond neutrality | words with no lock |
 | researcher | chains, ligand copies, each ligand's state, charge and charge method; a residue's protonation; every mutation | the topics below |
 | researcher | the criterion for "equilibrated" when a verdict is asked | `decision_record` with their words |
-| researcher | how each number is measured when left open: atoms (alike on every side), the superposition and its reference frame | ask, or state it in the observable |
-| yours | what a protocol or the literature supports and the conversation left open | `decision_record` with the source |
-| yours | stages the locks leave open, box, solvent and ions, file names, sampling intervals, ranks | recorded |
+| researcher | how each number is measured when left open: atoms (alike on every side), superposition and reference frame | ask, or state it in the observable |
+| yours | what the conversation left open, from a protocol or the literature | `decision_record` with the source |
+| yours | stages the locks leave open, box, solvent, ions, file names, sampling, ranks | recorded |
 
 ## Workflow
 
-Each build call takes the files the previous returned; read its findings first.
+Each build call takes the previous one's files; read its findings.
 
 | System | Calls |
 |---|---|
 | apo protein or nucleic acid | `structure_select` ──► `system_build` |
 | complex; holo enzyme with cofactor and metal (metal in `keep`) | `structure_select` ──► `ligand_parametrize` per organic species ──► `system_build` |
-| small molecule in water or vacuum | `ligand_parametrize` ──► `system_build` with no structure, the molecule as the one ligand (`solvate: false`, no water, in vacuum) |
+| small molecule in water or vacuum | `ligand_parametrize` ──► `system_build` with no structure, the molecule as the one ligand (`solvate: false`, no water in vacuum) |
 | built outside (a bilayer) | `system_build` with its structure and topology, `solvate: false` |
 
-- `system_build` runs pdb2gmx, places the components, boxes, solvates, neutralises and writes
-  the index. It returns its files, net charge, the manifest (component ids, kinds, atoms,
-  charges, groups, restraint coverage) and what pdb2gmx decided by itself.
-- A topology brought in is used as is; an index among the system files keeps its groups.
-- A solute that will carry a QM region: clearance beyond the run's cutoffs, and
-  `box_type: cubic` when coupled stages follow, so no `rebox_from` re-solvation follows.
-- `system_build` failed at a step: it returns each completed step's files and the failing log.
-  Call again with what the log says changed, from the last good files (`solvate: false` once
-  it holds its water).
+- `system_build` runs pdb2gmx, places components, boxes, solvates, neutralises and writes
+  the index; it returns its files, net charge, the manifest (component ids, kinds, atoms,
+  charges, groups, restraint coverage) and what pdb2gmx decided itself.
+- A topology brought in is used as is; a system index keeps its groups.
+- A solute that will carry a QM region: clearance beyond the cutoffs, and
+  `box_type: cubic` when coupled stages follow, so no `rebox_from` re-solvation is needed.
+- `system_build` failed at a step: it returns each completed step's files and the failing
+  log; call again with the change its log names, from the last good files (`solvate: false`
+  once it holds its water).
 
 ```text
 protocol_write system files with kinds · parts with no manifest id as `selections`
@@ -69,13 +69,13 @@ mandate_write  question · their words as `locks` (column above) · ceiling
                  observable_measure deliverable=<name>
                  observable_measure stage=<equilibration> property=temperature|density|pressure,
                    unasked; equilibration is read from each series' `progress`, block by block
-  ──► extend a finished run: stage_run continue_run=true, never a fresh run
+  ──► extend a finished run: stage_run continue_run=true, not a fresh one
 ```
 
 Stop when:
 
-- a refusal no file of the study answers: the system is not what the sequence assumed; say
-  what the engine said;
+- a refusal no study file answers: the system is not what the sequence assumed; say what
+  the engine said;
 - another segment would pass the ceiling, or "equilibrated" has no criterion: the
   researcher's.
 
@@ -86,9 +86,11 @@ Stop when:
 | a deposit: chains, gaps, altlocs, metals, waters, protonation, mutations | `skill_lookup(topic="structure-curation")` |
 | a ligand or cofactor | `skill_lookup(topic="ligand-parametrization")` |
 | frames to start other runs from | `skill_lookup(topic="snapshot-sampling")` |
+| a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
+| a membrane or polyanion | `skill_lookup(topic="membranes-and-polyanions")` |
 
 ## Reporting
 
 - `results`: what the deliverables' numbers mean physically; a verdict only against the
   researcher's criterion.
-- What `structure_select` and pdb2gmx built or changed; each decision and whose; what stays open.
+- What `structure_select` and pdb2gmx built or changed; each decision, whose; what stays open.

@@ -235,3 +235,15 @@ def test_a_classical_rerun_keeps_the_coupled_runs_interactions_and_drops_its_cou
                                        "coulombtype", "rcoulomb", "rvdw")} == {
         "integrator": "md", "qmmm_grps": None, "constraints": "none", "nstfout": "1",
         "coulombtype": "PME", "rcoulomb": "1", "rvdw": "1"}
+
+
+def test_a_rerun_that_would_still_run_the_coupled_integrator_is_refused(monkeypatch):
+    """GROMACS under the coupled integrator leaves the QM atoms' nonbonded forces out of what
+    a fit subtracts (MiMiCPy fm refuses such a parameter file)."""
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.gromacs import partner
+
+    monkeypatch.setattr(partner, "COUPLED_ONLY", ())
+    with pytest.raises(Refused) as refused:
+        partner.rerun_parameters(FM / "reference.mdp")
+    assert [f.id for f in refused.value.findings] == ["FM_RERUN_COUPLED"]

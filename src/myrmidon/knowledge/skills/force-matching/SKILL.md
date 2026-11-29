@@ -1,0 +1,87 @@
+---
+name: force-matching
+description: >-
+  Calibrate a classical topology against QM/MM reference forces and validate it on ensembles:
+  design and check a reference dataset, isolate the fitted molecule, fit charges, then bonded
+  terms, then short-range repulsion only when residuals ask for it, judge each revision by
+  force closure and held-out error, and compare parent and fitted classical replicas with the
+  reference ensemble. Use for any non-reactive molecule, residue, cofactor or ion. Not for
+  running the reference (qmmm-simulation), the classical box (classical-md), or analysis
+  alone (trajectory-analysis).
+license: Apache-2.0
+compatibility: myrmidon MCP server
+metadata:
+  myrmidon-question: "Make the classical model of this molecule reproduce its QM/MM forces, and show it holds on dynamics."
+  myrmidon-tools: "study_open catalog_lookup protocol_write mandate_write stage_prepare stage_run job_status stage_inspect force_matching_dataset force_matching_fit observable_measure viz_command decision_record study_report"
+  myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
+  myrmidon-stages: "cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.single_point_calculation gromacs.molecular_dynamics"
+---
+
+## Scope
+
+- In: a system whose QM region keeps one bonding topology over the reference, and a
+  question about how well a classical model reproduces it. Out: a fitted topology, its
+  revision chain and an ensemble comparison against the parent force field.
+- Not for bond breaking or changing coordination: a single topology cannot describe it.
+- The reference runs are `qmmm-simulation`'s; the validation replicas `classical-md`'s.
+
+## Decisions
+
+| Whose | What | Where it goes |
+|---|---|---|
+| researcher | the molecules fitted; what the classical model must reproduce | the dataset's `target`; the deliverables |
+| researcher | the reference: dynamics, single points, scans, and their cost | the protocol and mandate |
+| researcher | acceptance: which held-out error and which ensemble observables decide | the deliverables, before fitting |
+| defaults | weights, regularization, bounds, the held-out block | `catalog_lookup kind=method` (`mimic_force_matching`) |
+| yours | the next knob each revision tries, and why | `decision_record`, citing the revision |
+
+## Workflow
+
+1. Check applicability: the region's bonding and coordination must not change over the
+   reference; `coordination_number` on a preliminary run says so.
+2. Design the reference to excite what is fitted
+   (`skill_lookup(topic="force-matching-dataset")`); run it under the mandate.
+3. `force_matching_dataset` over the reference stages. Read every refusal and finding, the
+   `training` and `held_out` blocks, the roles, and the parent's `force_rmse`,
+   `relative_force_rmse`, `esp_relative_error` and `field_relative_error`: the baseline every
+   revision beats or not.
+4. `force_matching_fit stage=charges`; read the potential and field errors and the
+   equivalence findings.
+5. `force_matching_fit stage=bonded parent_fit=<the kept charge revision>`; read
+   `force_closure_error`, then training against held-out error by role and atom type
+   (`skill_lookup(topic="force-matching-fitting")`).
+6. Only when residuals concentrate on a coordinated or crowded centre that bonded terms
+   cannot reach: `stage=lj` on its atoms, then read the identifiability.
+7. One knob per revision; record each choice with `decision_record`. Stop fitting when
+   held-out error stops falling.
+8. Validate: classical replicas from identical starting snapshots on the parent topology and
+   on the kept revision (`parameters_from` naming its topology, added as a system file);
+   measure the same observables over them and the reference; `study_report` states the
+   comparison.
+
+Stop when:
+
+- a dataset refusal names a hygiene failure: fix the reference, never the check;
+- `force_closure_error` exceeds the method's bound: discard that revision;
+- the held-out error rises while training falls: overfit; fewer free parameters or more
+  frames;
+- a residual floor stays in pinned or boundary roles: report it as the model's limit.
+
+## Topics on demand
+
+| When | Read |
+|---|---|
+| designing or scoping the reference ensemble, several rotamers | `skill_lookup(topic="force-matching-dataset")` |
+| choosing knobs, equivalences, reading residual anatomy | `skill_lookup(topic="force-matching-fitting")` |
+| the QM region cuts a covalent bond | `skill_lookup(topic="covalent-qmmm-boundary")` |
+| a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
+| a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
+
+## Reporting
+
+- The dataset: sources, blocks, findings, and the parent's errors.
+- The revision chain: each revision's stage, parent, closure, training and held-out errors,
+  the parameters it moved, and which was kept and why.
+- The ensemble comparison: per observable, `mean_deviation`, `fluctuation_ratio` and
+  `coordination_retention` or `hydrogen_bond_occupancy` for parent and fitted arms, replicas
+  stated; a claim of improvement only where the held-out error and the ensembles agree.

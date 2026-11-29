@@ -70,3 +70,34 @@ def test_a_fit_above_the_session_envelope_is_a_job_its_collector_reads(ws_ctx):
         "force_matching_fit", ["-m", "myrmidon.engines.mimic.force_matching"])
     collected = REGISTRY.call("job_status", ws_ctx, {"job_id": obs.job_id, "wait_seconds": 5})
     assert collected.result == fit, collected.summary
+
+
+# (the revisions recorded, the dataset and parent a fit names) -> what stops it
+@pytest.mark.parametrize("fits,dataset,parent,found", [
+    ((), "d", "", []),
+    ((), "other", "", ["FM_DATASET_UNKNOWN"]),
+    (("fit_001.r0",), "d", "fit_009.r0", ["FM_PARENT_UNKNOWN"]),
+])
+def test_a_fit_starts_from_a_recorded_dataset_and_parent(ws_ctx, fits, dataset, parent, found):
+    from myrmidon.engines.fitting import FitRequest
+    from myrmidon.execution.fitting import fit_findings
+
+    _recorded(ws_ctx.workspace, *fits)
+    request = FitRequest(dataset=dataset, stage="charges", parent_fit=parent)
+    assert [f.id for f in fit_findings(ws_ctx, request)] == found
+
+
+# (the dataset's name, its source) -> the refusal before anything is assembled
+@pytest.mark.parametrize("name,source,code", [
+    ("d", {"references": ["r.json"], "trajectories": ["r.trr"]}, "FM_DATASET_EXISTS"),
+    ("new", {"stage": "absent"}, "FM_SOURCE_UNREAD"),
+])
+def test_a_dataset_is_named_once_and_read_from_runs_that_wrote_references(ws_ctx, name, source,
+                                                                          code):
+    from myrmidon.execution.fitting import DatasetCall, assemble_dataset
+
+    _recorded(ws_ctx.workspace)
+    files = dict(topology="t.top", coords="c.gro", selection="s.dat", index="i.ndx",
+                 parameters="m.mdp")
+    obs = assemble_dataset(ws_ctx, DatasetCall(name=name, sources=[source], **files))
+    assert obs.error.code == code

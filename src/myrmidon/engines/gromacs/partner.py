@@ -108,7 +108,8 @@ def rerun_parameters(coupled: Path) -> tuple[dict[str, str], dict[str, str]]:
         if form.value is not None:
             values[canonical(key)] = format_mdp_value(form.value)
             origin[canonical(key)] = f"template:{template.ref}"
-    if values.get("integrator") == "mimic" or any(k in values for k in COUPLED_ONLY):
+    # the rule fm itself refuses by (cli/fm.py): the coupled integrator or any QM/MM key
+    if values.get("integrator") == "mimic" or any(k.startswith("qmmm") for k in values):
         raise Refused([Precondition(
             id="FM_RERUN_COUPLED", message=f"the rerun of {coupled.name} would run the coupled "
             "integrator, which leaves the QM atoms' classical nonbonded forces out of what a "

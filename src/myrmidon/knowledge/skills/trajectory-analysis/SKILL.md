@@ -17,7 +17,7 @@ metadata:
 ## Scope
 
 - In: runs the study holds. Out: measurements and the comparisons those runs support.
-- A new run, a longer one or a property the runs did not write is a mandate revision, not
+- A new or longer run, or a property the runs did not write, is a mandate revision, not
   analysis.
 
 ## Decisions
@@ -29,33 +29,33 @@ metadata:
 
 ## Workflow
 
-1. `stage_inspect stage=<name> detail="full"` on each stage compared: its runs, segments,
-   frames, time covered, analysis topology and engine findings. Use its recorded time axis.
+1. `stage_inspect stage=<name> detail="full"` on each stage compared: runs, segments,
+   frames, time covered, analysis topology, engine findings; use its recorded time axis.
 2. `observable_measure deliverable=<name>` for what the protocol names. A further look uses
    its fields (`stage`, `property`, `target`, `reference_subsystem`, `atoms`, `align_to`,
    `reference_state`, `pairs`, `angles`, `dihedrals`, `selection`, `window`, `statistics`,
-   cutoffs); the tool's description lists the properties, `catalog_lookup kind=observable`
-   what each engine states.
+   cutoffs); its description lists the properties, `catalog_lookup kind=observable` what
+   each engine states.
 3. Name atoms by component, selection or named atom (`"protein A:219 O"`), never a serial
-   looked up by hand; keep unit, fit and reference identical on both sides. `file_read`
-   reads a saved series whole.
+   copied by hand; keep unit, fit and reference identical on both sides. `file_read`
+   reads a series whole.
 4. Beyond the offered properties: `script_run` with `code`, `import myrmidon_study as study`,
    `s = study.open()`, then `s.universe(stage)`, `s.select`, `s.energy`, `s.qm_series`,
    `s.coverage`, `s.stage_settings`, and `s.record_measurement` for each number with the run
-   it rests on. It writes analysis files of its own, never a study record or engine file.
+   it rests on. It writes its own analysis files, never a study record or engine file.
 
 | Question | Procedure |
 |---|---|
 | equilibration | each series' `progress`, block by block; several quantities together |
-| ligand pose, local geometry | the same reference and fit on both sides; a pocket question fits on the pocket, not the whole backbone; named contacts, `bond_angle` and `dihedral` (a rotamer, a ligand twist) as series, not a minimum distance alone; `circular_concentration` says how settled a dihedral is |
+| ligand pose, local geometry | the same reference and fit on both sides; a pocket question fits on the pocket, not the whole backbone; named contacts, `bond_angle` and `dihedral` as series, not a minimum distance alone; `circular_concentration` says how settled a dihedral is |
 | hydrogen bonds | `hydrogen_bonds` on a structure with bonds (the run's .tpr), each bond's occupancy in its table; a distance is a contact, not a bond |
 | solvation, metal sites | `coordination_number`, its cutoff at the first minimum of the site's `rdf`; `unique_coordinators` tells a locked shell from exchanging solvent; a peak height is no coordination number |
-| electronic response | first which electronic output the run wrote, for which region; a charged region's dipole depends on its stated coordinate reference; geometry measures neither charge transfer nor bond order |
-| a reaction, boundary, barrier, spectrum or affinity | a method of its own; a fixed classical topology tracks atom identity, not whether QM bonds held |
+| electronic response | which electronic output the run wrote, for which region; a charged region's dipole depends on its coordinate reference; geometry measures neither charge transfer nor bond order |
+| a reaction, boundary, barrier, spectrum or affinity | a method of its own; a fixed classical topology tracks atom identity, not QM bonds |
 
 Stop when:
 
-- no offered property or recorded script takes the measurement: state the gap, report no value;
+- no offered property or script takes the measurement: state the gap, report no value;
 - a stage the comparison needs has no run or frames: say which; a classical trajectory never
   stands in for a missing coupled one.
 
@@ -64,12 +64,13 @@ Stop when:
 | When | Read |
 |---|---|
 | frame spacing, independent samples, a coupled run's clock | `skill_lookup(topic="snapshot-sampling")` |
+| a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
+| a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
 
 ## Reporting
 
 - The baseline is an unrestrained classical production stage where one exists; against
-  equilibration or a restrained stage the comparison is continuity across stages, and is
-  called so.
+  equilibration or a restrained stage it is continuity across stages, and called so.
 - Per comparison: stages, windows, restraints, ensembles, chemical states; each definition
   (atoms, fit, reference, unit) identical on both sides; the series or distribution, not
   only a mean. Unequal windows are each reported whole.

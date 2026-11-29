@@ -23,8 +23,7 @@ metadata:
   mandate (`classical-md` builds it). Out: coupled stages run and measured, or a preflight
   that spends nothing.
 - Start from `catalog_lookup kind=protocol` by system class and adapt it to the question.
-- `qm_region` not among your tools: `catalog_lookup kind=tool` names the engine it needs; say so
-  and stop.
+- `qm_region` not among your tools: `catalog_lookup kind=tool` names its engine; say so, stop.
 
 ## Decisions
 
@@ -38,14 +37,14 @@ metadata:
 
 Evidence: `catalog_lookup` (`kind=method`, `kind=protocol`) and `protocol_preview` (value
 sources, `validated_on`); unknown stays unknown, and a tutorial
-sequence does not establish convergence for another system.
+sequence establishes no convergence for another system.
 
 ## Workflow
 
 1. State what the region is to explain and which observable tests it;
    `skill_lookup skill=trajectory-analysis` names the outputs the stages must write.
 2. Entry, by what the study holds:
-   - an equilibrated system: a cell the coupled engine cannot take: `system_build` with
+   - an equilibrated system in a cell the coupled engine cannot take: `system_build` with
      `rebox_from`, a rectangular box, the new solvent equilibrated classically; step 4
      before `mandate_write`.
    - one mandate for classical and coupled stages: a `cubic` box (`classical-md`), the region
@@ -69,19 +68,18 @@ sequence does not establish convergence for another system.
    Then its findings, and `file_read` of `cpmd.inp` in full.
 5. Approved: `stage_run stage=<first coupled> through=<the NVE stage>`; `stage_inspect` reads
    completion and wavefunction convergence.
-6. The NVE drift against its fluctuation, then the heating measurements, decide whether the
-   next stage is supported; the walk does not judge them, so walk on only after you have.
-   The deliverables are the promise, not a ceiling on analysis. An unlocked length or
-   cutoff is `protocol_write` under the approval; a locked one is a revision.
+6. Judge the NVE drift against its fluctuation, then the heating, before walking on: the
+   walk does not. The deliverables are a promise, not a ceiling on analysis. An unlocked
+   length or cutoff is `protocol_write` under the approval; a locked one a revision.
 
 Stop when:
 
 - the partition leaves charge or multiplicity open: ask; the answer goes into the stage's
-  `qm_region` and a lock in their words;
+  `qm_region`, a lock in their words;
 - boundary or electronic-state evidence is missing: state what is unresolved;
 - prepqm refuses a selection: report the commands it names; never shrink the region;
 - a run failed or did not converge: `troubleshooting` before spending again;
-- no measurement takes the requested property: state the gap.
+- no measurement takes the property: state the gap.
 
 ## Topics on demand
 
@@ -91,6 +89,8 @@ Stop when:
 | the region cuts a covalent bond, or needs `add-bound` | `skill_lookup(topic="covalent-qmmm-boundary")` |
 | frames, restarts or a time from a coupled run | `skill_lookup(topic="snapshot-sampling")` |
 | a ligand whose state must match its classical topology | `skill_lookup(topic="ligand-parametrization")` |
+| a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
+| a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
 
 ## Reporting
 

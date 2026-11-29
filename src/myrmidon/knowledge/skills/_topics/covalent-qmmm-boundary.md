@@ -36,3 +36,12 @@ prepqm refuses a selection                       ──► report the commands i
                                                      shrink the region to get past it
 a cut other than C–C                             ──► no supported treatment here: say so
 ```
+
+## Force matching across a cut
+
+- Place the cut beyond the parametrised moiety: the atoms within the boundary reset depth are
+  the `boundary_buffer` role, whose charges return to the parent's after the fit and whose
+  residual says nothing about the fitted parameters.
+- Bonded terms crossing the cut stay the parent's: the fit takes only terms among QM atoms.
+- After a charge fit the region is held to its integer total; `FM_CHARGE_CONSERVATION_FAILED`
+  refuses a revision that moved a boundary atom or the total.
