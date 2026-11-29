@@ -272,6 +272,38 @@ def test_named_pairs_are_measured_under_the_box_and_against_a_reference(
         assert z["pair_distance"].shape == (len(frames), 1)
 
 
+FOUR_PDB = """\
+CRYST1   20.000   20.000   20.000  90.00  90.00  90.00 P 1           1
+ATOM      1  C1  MOL A   1       3.000   3.000   1.000  1.00  0.00           C
+ATOM      2  C2  MOL A   1       1.000   1.000   1.000  1.00  0.00           C
+ATOM      3  C3  MOL A   1       1.000   3.000   1.000  1.00  0.00           C
+ATOM      4  C4  MOL A   1       1.000   3.000   3.000  1.00  0.00           C
+END
+"""
+FOUR = np.array([[3.0, 3.0, 1.0], [1.0, 1.0, 1.0], [1.0, 3.0, 1.0], [1.0, 3.0, 3.0]])
+#: the first atom carried to its periodic image: unwrapped, the angle would read 83.7° and
+#: the dihedral's sign flip
+FOUR_SPLIT = FOUR - [[20.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+
+
+@pytest.mark.parametrize("metric,field,atoms,value", [
+    ("bond_angle", "angles", [1, 2, 3], 45.0),
+    ("dihedral", "dihedrals", [1, 2, 3, 4], -90.0),
+])
+def test_bond_angle_and_dihedral_series_under_periodic_box(ws_ctx, metric, field, atoms,
+                                                           value):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "four.pdb").write_text(FOUR_PDB)
+    _write_frames(stage / "four.trr", stage / "four.pdb", [FOUR, FOUR_SPLIT])
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/four.pdb", trajectory="01_input/four.trr", metric=metric,
+        **{field: {"x": atoms}}))
+    assert obs.ok, obs.summary
+    assert obs.series["x"].values == pytest.approx([value, value], abs=1e-3)
+    with np.load(ws_ctx.workspace.root / obs.series_file) as z:
+        assert z[metric].shape == (2, 1)
+
+
 def test_frames_written_as_one_trajectory_keep_the_order_asked(rigid):
     """The k-th frame of the written trajectory is the k-th index asked for."""
     obs = REGISTRY.call("snapshot_select", rigid, {

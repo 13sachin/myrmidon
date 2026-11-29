@@ -36,17 +36,31 @@ AtomFilter = Literal["heavy", "backbone", "ca", "all"]
 #: what a profile over distance states (its declaration in analysis/observables.py)
 Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
                     "effective_samples", "peak_position_a", "peak_height"]
-AtomPair = tuple[NamedAtom | PositiveInt, NamedAtom | PositiveInt]
+#: one atom of a pair, an angle or a dihedral: named in the manifest, or a 1-based serial
+AtomEndpoint = NamedAtom | PositiveInt
+AtomPair = tuple[AtomEndpoint, AtomEndpoint]
+#: an angle's atoms, its vertex the middle one
+AtomTriple = tuple[AtomEndpoint, AtomEndpoint, AtomEndpoint]
+#: a dihedral's atoms, about the bond of the middle two
+AtomQuad = tuple[AtomEndpoint, AtomEndpoint, AtomEndpoint, AtomEndpoint]
 #: each atom filter as the researcher reads it
 ATOM_WORDS = {"heavy": "heavy atoms", "backbone": "backbone", "ca": "alpha carbons",
               "all": "all atoms"}
 
 
-def pair_references(pairs: dict[str, AtomPair]) -> dict[str, SelectionDefinition | int]:
-    """Every pair endpoint as a selection reference, keyed for the existing pin store."""
+def pair_references(tuples: dict[str, tuple]) -> dict[str, SelectionDefinition | int]:
+    """Every endpoint of named atom tuples as a selection reference, keyed for the existing
+    pin store."""
     refs = [atom.selection() if isinstance(atom, NamedAtom) else atom
-            for pair in pairs.values() for atom in pair]
+            for atoms in tuples.values() for atom in atoms]
     return {selection_key(ref): ref for ref in refs}
+
+
+def tuple_references(observable: Observable) -> dict[str, SelectionDefinition | int]:
+    """Every atom an Observable's pairs, angles and dihedrals name, as selection references."""
+    o = observable
+    return pair_references(dict(enumerate([*o.pairs.values(), *o.angles.values(),
+                                           *o.dihedrals.values()])))
 
 #: how a protocol spells the end of the latest minimisation before the measured stage
 MINIMISED = ("minimised", "minimized")
@@ -189,6 +203,8 @@ class Observable(_Strict):
     over: str = ""  # the stage whose run is measured
     statistics: list[Statistic] = Field(default_factory=list)
     pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    angles: dict[str, AtomTriple] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    dihedrals: dict[str, AtomQuad] = Field(default_factory=dict, exclude_if=lambda v: not v)
     #: the part of the stage's run summarised; the whole run when unset
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
     tool: str = Field(default="", exclude_if=lambda v: not v)
@@ -215,8 +231,8 @@ class Observable(_Strict):
             said += f" between {self.target} and {self.reference}{atoms}"
         elif self.target:
             said += f" of {self.target}{atoms}"
-        if self.pairs:
-            said += " of " + ", ".join(self.pairs)
+        if labels := [*self.pairs, *self.angles, *self.dihedrals]:
+            said += " of " + ", ".join(labels)
         parts = [said]
         if self.align_to is not None:
             parts.append(f"superposed on {self.align_to.subsystem} "

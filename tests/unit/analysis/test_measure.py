@@ -158,10 +158,11 @@ PREPROCESSED = "11_production/production.pp.top"
 
 def _ran_on_the_recorded_files(ws_ctx, stage, preprocessed=PREPROCESSED, renamed=("", "")):
     """The recorded stage's files as the collected run of ``stage``, its run input's record
-    naming ``preprocessed`` as the compile writes it; one atom of the preprocessed topology
-    renamed ``renamed``."""
+    naming ``preprocessed`` and the layout it holds to the protocol's manifest as the compile
+    writes them; one atom of the preprocessed topology renamed ``renamed``."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.engines.gromacs.run import write_sidecar
 
     ws = ws_ctx.workspace
@@ -170,7 +171,8 @@ def _ran_on_the_recorded_files(ws_ctx, stage, preprocessed=PREPROCESSED, renamed
     top = ws.root / PREPROCESSED
     top.write_text(top.read_text().replace(*renamed, 1))
     tpr, trr = "11_production/production.tpr", "11_production/01_production/production.trr"
-    write_sidecar(ws.root / tpr, written_by="stage_prepare", preprocessed=preprocessed)
+    write_sidecar(ws.root / tpr, written_by="stage_prepare", preprocessed=preprocessed,
+                  layout="verified", manifest=read_protocol(ws).system.manifest.digest)
     submitted = ws.ledger.append(ProvenanceEvent(
         tool="stage_run", params={"stage": stage}, knowledge_refs=[f"stage:{stage}"],
         inputs=[ArtifactRef.from_path(ws.root / tpr, "tpr", root=ws.root)]))
@@ -239,3 +241,26 @@ def test_an_ad_hoc_target_is_read_in_the_manifest_of_the_system_measured(ws_ctx,
         property="rmsd", target="ligand", structure=files["structure"],
         trajectory=files["structure"], **planted(ws_ctx, files)))
     assert params.selection == "index 2:3 and not name H*"
+
+
+# (the pair named, the ordinals it resolves to, its distance in Å): named atoms are read in
+# the system's manifest, a residue by its structure number, not as serials of the file
+NAMED_PAIRS = [
+    (["protein 1 CB", {"of": "ligand", "name": "C1"}], (2, 3), 4.0),
+    (["protein CA", "ligand C2"], (1, 4), 6.0),
+]
+
+
+@pytest.mark.parametrize("pair,ordinals,distance", NAMED_PAIRS)
+def test_adhoc_pair_distance_resolves_named_atoms_on_manifest(ws_ctx, pair, ordinals,
+                                                              distance):
+    from tests.conftest import GROMACS_FIXTURES, compiles, planted_complex
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    params = resolve_measurement(ws_ctx, MeasurementSpec(
+        property="pair_distance", pairs={"p": pair}, structure=files["structure"],
+        trajectory=files["structure"], topology=files["topology"]))
+    obs = execute_measurement(ws_ctx, params)
+    assert (params.pairs, obs.result.quantities[0].statistics["mean"]) == (
+        {"p": ordinals}, pytest.approx(distance, abs=1e-3))

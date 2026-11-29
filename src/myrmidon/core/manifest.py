@@ -294,11 +294,23 @@ class SelectionDefinition(_Model):
 
 
 class NamedAtom(_Model):
-    """An atom named within a component and optionally a deposited residue."""
+    """An atom named within a component and optionally a deposited residue; written out in
+    full or as ``"<of> [<residue>] <name>"`` (``"protein A:219 O"``, ``"ligand N1"``)."""
 
     of: str = Field(min_length=1)
     residue: str = ""
     name: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def shorthand(cls, value):
+        if not isinstance(value, str):
+            return value
+        words = value.split()
+        if len(words) not in (2, 3):
+            raise ValueError(f"{value!r}: a named atom is '<of> [<residue>] <name>'")
+        return {"of": words[0], "residue": words[1] if len(words) == 3 else "",
+                "name": words[-1]}
 
     def selection(self) -> SelectionDefinition:
         return SelectionDefinition(of=self.of, residues=[self.residue] if self.residue else [],

@@ -51,6 +51,8 @@ class ObservableDef(BaseModel):
     extractor: str = ""
     unit: str = ""
     profile: tuple[tuple[str, str], ...] = ()
+    #: the Observable's field naming its atoms, for a property of named atoms
+    named_atoms: Literal["", "pairs", "angles", "dihedrals"] = ""
 
     @property
     def superposes(self) -> bool:
@@ -106,8 +108,13 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _extractor("rdf", "radial distribution of the reference about the target", "rdf",
                "", takes=_TWO, kind="profile",
                profile=(("peak_position_a", "Å"), ("peak_height", ""))),
-    # its atom pairs are the call's own: no subsystem names them
-    _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å"),
+    # its atoms are the call's own: no subsystem names them
+    _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å",
+               named_atoms="pairs"),
+    _extractor("bond_angle", "angle of each named atom triple at its middle atom",
+               "bond_angle", "deg", aliases=("angle",), named_atoms="angles"),
+    _extractor("dihedral", "dihedral angle of each named atom quadruple about its middle "
+               "bond", "dihedral", "deg", aliases=("torsion",), named_atoms="dihedrals"),
 )}
 
 #: the groups a caller reads the properties in, by what each takes
@@ -118,7 +125,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
     "between a target and a reference": ("min_distance", "contacts", "rdf"),
-    "on named atom pairs": ("pair_distance",),
+    "on named atoms": ("pair_distance", "bond_angle", "dihedral"),
 }
 
 

@@ -25,7 +25,13 @@ from myrmidon.engines.inputs import resolve_in_ws
 
 #: what each metric is a function of
 _AXIS = {"rmsd": "time_ps", "rmsf": "atom_index", "rg": "time_ps", "rdf": "r_angstrom",
-         "mindist": "time_ps", "pair_distance": "time_ps", "contacts": "resid"}
+         "mindist": "time_ps", "pair_distance": "time_ps", "contacts": "resid",
+         "bond_angle": "time_ps", "dihedral": "time_ps"}
+#: each metric of named atoms: the request field naming them, MDAnalysis's function of
+#: their positions under a periodic box, and whether it returns an angle (radians)
+_NAMED = {"pair_distance": ("pairs", "calc_bonds", False),
+          "bond_angle": ("angles", "calc_angles", True),
+          "dihedral": ("dihedrals", "calc_dihedrals", True)}
 
 
 class TrajectoryMetric(Extracted):
@@ -76,8 +82,8 @@ class TrajectoryRequest(BaseModel):
 
     structure: str | None = None
     trajectory: str | None = None
-    metric: Literal["rmsd", "rmsf", "rg", "rdf", "mindist", "pair_distance", "contacts"] | None \
-        = None
+    metric: Literal["rmsd", "rmsf", "rg", "rdf", "mindist", "pair_distance", "contacts",
+                    "bond_angle", "dihedral"] | None = None
     selection: str = "protein"
     selection2: str = ""
     #: contacts: the heavy-atom or atom-pair distance cutoff in Å
@@ -92,6 +98,9 @@ class TrajectoryRequest(BaseModel):
     unwrap: bool = True
     #: pair_distance: label -> (atom, atom), 1-based serials as in the structure file
     pairs: dict[str, tuple[int, int]] = Field(default_factory=dict)
+    #: bond_angle: label -> (atom, vertex, atom); dihedral: label -> four atoms; serials
+    angles: dict[str, tuple[int, int, int]] = Field(default_factory=dict)
+    dihedrals: dict[str, tuple[int, int, int, int]] = Field(default_factory=dict)
     #: pair_distance: a second trajectory of the same atoms, a reference ensemble
     reference: str | None = None
     start_ps: float | None = None
@@ -231,8 +240,8 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
 
     if metric in ("rdf", "mindist", "contacts") and not params.selection2:
         return refuse(f"{metric} needs selection2")
-    if metric == "pair_distance":
-        return _pair_distance(ctx, params, u, structure, trajectory)
+    if metric in _NAMED:
+        return _named_atoms(ctx, params, u, structure, trajectory)
     renumbered = residue_numbers_refused(
         structure, [params.selection, params.selection2, params.fit_selection])
     if renumbered:
@@ -538,33 +547,44 @@ def _contacts(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, times: 
     )
 
 
-def _pair_series(u, pairs: dict[str, tuple[int, int]], start: int = 0, stop: int | None = None
-                 ) -> tuple[np.ndarray, np.ndarray]:
-    """(times, distances frames × pairs) in Å, each pair under the frame's periodic box."""
-    from MDAnalysis.lib.distances import calc_bonds
+def _tuple_series(u, metric: str, tuples: dict[str, tuple[int, ...]], start: int = 0,
+                  stop: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(times, values frames × tuples): each pair's distance in Å, each triple's angle at its
+    middle atom in [0, 180] deg, each quadruple's dihedral in [-180, 180] deg, under the
+    frame's periodic box (minimum image)."""
+    from MDAnalysis.lib import distances
 
-    a = u.atoms[[i - 1 for i, _ in pairs.values()]]
-    b = u.atoms[[j - 1 for _, j in pairs.values()]]
+    _, name, angular = _NAMED[metric]
+    measure = getattr(distances, name)
+    width = len(next(iter(tuples.values())))
+    groups = [u.atoms[[atoms[k] - 1 for atoms in tuples.values()]] for k in range(width)]
     times, rows = [], []
     for ts in u.trajectory[start:stop]:
         times.append(ts.time)
-        rows.append(calc_bonds(a.positions, b.positions, box=ts.dimensions))
-    return np.array(times), np.array(rows).reshape(len(rows), len(pairs))
+        rows.append(measure(*(g.positions for g in groups), box=ts.dimensions))
+    values = np.array(rows).reshape(len(rows), len(tuples))
+    return np.array(times), np.degrees(values) if angular else values
 
 
-def _pair_distance(ctx: ToolContext, params: TrajectoryRequest, u, structure, trajectory
-                   ) -> PairDistances:
-    """Named atom pairs per frame, and against a reference ensemble when one is given."""
+def _named_atoms(ctx: ToolContext, params: TrajectoryRequest, u, structure, trajectory
+                 ) -> TrajectoryMetric:
+    """Named atom tuples per frame, a series per label; pairs also against a reference
+    ensemble when one is given."""
 
     from myrmidon.core.artifacts import fresh_path
 
-    def refuse(why: str) -> PairDistances:
-        return PairDistances(ok=False, summary=why, metric="pair_distance", axis="time_ps")
+    metric = params.metric
+    field = _NAMED[metric][0]
+    tuples = getattr(params, field)
+    unit = "Å" if metric == "pair_distance" else "deg"
 
-    if not params.pairs:
-        return refuse("pair_distance needs pairs: label -> (atom, atom)")
+    def refuse(why: str) -> TrajectoryMetric:
+        return TrajectoryMetric(ok=False, summary=why, metric=metric, axis="time_ps")
+
+    if not tuples:
+        return refuse(f"{metric} needs {field}: label -> its atoms")
     n_atoms = len(u.atoms)
-    bad = sorted({i for pair in params.pairs.values() for i in pair if not 1 <= i <= n_atoms})
+    bad = sorted({i for atoms in tuples.values() for i in atoms if not 1 <= i <= n_atoms})
     if bad:
         return refuse(f"atom serial(s) {bad} outside 1..{n_atoms} of {params.structure}")
     times = np.array([ts.time for ts in u.trajectory])
@@ -576,22 +596,36 @@ def _pair_distance(ctx: ToolContext, params: TrajectoryRequest, u, structure, tr
     if not inside.any():
         return refuse(f"no frame between {params.start_ps} and {params.stop_ps} ps")
     start, stop = int(np.argmax(inside)), int(len(times) - np.argmax(inside[::-1]))
-    t, d = _pair_series(u, params.pairs, start, stop)
-    labels = list(params.pairs)
+    t, d = _tuple_series(u, metric, tuples, start, stop)
+    labels = list(tuples)
+    arrays = {"time_ps": t, metric: d, field: np.array(labels)}
+    series = {label: Series(time_ps=[float(v) for v in t], values=[float(v) for v in d[:, k]])
+              for k, label in enumerate(labels)}
+    stage = ctx.workspace.stage("analysis")
+    shared = {"series": series, "metric": metric, "axis": "time_ps", "n_frames": len(t),
+              "frames": len(t), "n_points": len(t),
+              "time_window_ps": [float(t[0]), float(t[-1])],
+              "transformations": [f"minimum image: {field} under the frame's periodic box"]}
+    if metric != "pair_distance":
+        out = fresh_path(stage / f"{trajectory.stem}_{metric}.npz")
+        np.savez(out, **arrays)
+        listed = "; ".join(f"{label} final {d[-1, k]:.1f}" for k, label in enumerate(labels))
+        return TrajectoryMetric(
+            summary=f"{metric} over {len(t)} frames ({t[0]:g}–{t[-1]:g} ps), {unit}: {listed}",
+            artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
+            series_file=ctx.workspace.relpath(out), **shared)
     stats = {label: {"mean": float(d[:, k].mean()), "std": float(d[:, k].std())}
              for k, label in enumerate(labels)}
-    arrays = {"time_ps": t, "pair_distance": d, "pairs": np.array(labels)}
     mae = None
     if params.reference:
         ref_u = universe(structure, resolve_in_ws(ctx, params.reference))
-        _, r = _pair_series(ref_u, params.pairs)
+        _, r = _tuple_series(ref_u, metric, tuples)
         for k, label in enumerate(labels):
             stats[label]["reference_mean"] = float(r[:, k].mean())
             stats[label]["reference_std"] = float(r[:, k].std())
             stats[label]["difference"] = stats[label]["mean"] - stats[label]["reference_mean"]
         mae = float(np.mean([abs(s["difference"]) for s in stats.values()]))
         arrays.update(reference_mean=r.mean(axis=0), reference_std=r.std(axis=0))
-    stage = ctx.workspace.stage("analysis")
     out = fresh_path(stage / f"{trajectory.stem}_pair_distance.npz")
     np.savez(out, **arrays)
     listed = "; ".join(
@@ -603,13 +637,7 @@ def _pair_distance(ctx: ToolContext, params: TrajectoryRequest, u, structure, tr
         + (f"; mean absolute difference from the reference {mae:.3f} Å" if mae is not None
            else ""),
         artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
-        series_file=ctx.workspace.relpath(out), frames=len(t),
-        series={label: Series(time_ps=[float(v) for v in t],
-                              values=[float(v) for v in d[:, k]])
-                for k, label in enumerate(labels)},
+        series_file=ctx.workspace.relpath(out),
         values={"mean absolute difference from the reference": mae} if mae is not None else {},
-        metric="pair_distance", axis="time_ps", n_frames=len(t),
-        n_points=len(t), time_window_ps=[float(t[0]), float(t[-1])],
-        transformations=["minimum image: pair distances under the frame's periodic box"],
-        pairs=stats, mae=mae,
+        pairs=stats, mae=mae, **shared,
     )

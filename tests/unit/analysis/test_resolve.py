@@ -39,31 +39,49 @@ def _compiled(deliverable):
     return resolve_deliverable(spec, "d", observable_of(deliverable, spec), SIDES, MANIFEST)
 
 
-def test_named_atom_pair_resolves_to_its_pinned_ordinals(ws_ctx):
-    observable = Observable(property="pair_distance", pairs={"contact": [
-        {"of": "JZ4#1", "name": "C1"}, {"of": "Protein_chain_A#1", "name": "N"}]})
-    sides = sides_of(ws_ctx, None, MANIFEST, observable)
-    result = resolve(observable, None, MANIFEST, sides)
-    assert (result.problems, result.params["pairs"]) == ([], {"contact": (9, 1)})
-
-
-def test_atom_pair_with_a_missing_pin_is_not_resolved_again(ws_ctx):
+def _pinning(ws_ctx):
     from myrmidon.core.simulation import pin_manifest
 
-    mandate = SimulationSpec(system=SystemSpec(
-        manifest=pin_manifest(ws_ctx.workspace, MANIFEST)))
-    observable = Observable(property="pair_distance", pairs={"contact": [
-        {"of": "JZ4#1", "name": "C1"}, {"of": "Protein_chain_A#1", "name": "N"}]})
-    sides = sides_of(ws_ctx, mandate, MANIFEST, observable)
-    assert {s.code for s in sides.values()} == {"SELECTION_NOT_PINNED"}
+    return SimulationSpec(system=SystemSpec(manifest=pin_manifest(ws_ctx.workspace, MANIFEST)))
 
 
-def test_pair_endpoint_matching_multiple_atoms_is_refused(ws_ctx):
+# (the property, its named atoms, the protocol, the ordinals): each endpoint read in the
+# manifest, a protocol's pinned one where it pins none for that endpoint
+NAMED = [
+    ("pair_distance", {"pairs": {"x": [{"of": "JZ4#1", "name": "C1"},
+                                       "Protein_chain_A#1 N"]}}, None, (9, 1)),
+    ("pair_distance", {"pairs": {"x": ["JZ4#1 C1", "Protein_chain_A#1 N"]}}, _pinning,
+     (9, 1)),
+    ("bond_angle", {"angles": {"x": ["JZ4#1 C1", "JZ4#1 C2", 11]}}, None, (9, 10, 11)),
+    ("dihedral", {"dihedrals": {"x": ["Protein_chain_B#1 N", "Protein_chain_B#1 CA",
+                                      "Protein_chain_B#1 C", "Protein_chain_B#1 O"]}},
+     _pinning, (5, 6, 7, 8)),
+]
+
+
+@pytest.mark.parametrize("prop,named,spec,ordinals", NAMED)
+def test_named_atoms_resolve_to_their_manifest_ordinals(ws_ctx, prop, named, spec, ordinals):
+    observable = Observable(property=prop, **named)
+    held = spec(ws_ctx) if spec else None
+    result = resolve(observable, held, MANIFEST, sides_of(ws_ctx, held, MANIFEST, observable))
+    field = next(iter(named))
+    assert (result.problems, result.params[field]) == ([], {"x": ordinals})
+
+
+# a named endpoint of several atoms or of none, and named atoms of another property
+UNRESOLVED_ATOMS = [
+    ("pair_distance", {"pairs": {"x": ["protein N", 9]}}),
+    ("pair_distance", {"pairs": {"x": ["JZ4#1 OG", 9]}}),
+    ("pair_distance", {"angles": {"x": [1, 2, 3]}}),
+]
+
+
+@pytest.mark.parametrize("prop,named", UNRESOLVED_ATOMS)
+def test_named_atoms_not_one_atom_each_are_refused(ws_ctx, prop, named):
     manifest = MANIFEST.model_copy(deep=True)
     manifest.groups["protein"] = ["Protein_chain_A#1", "Protein_chain_B#1"]
     manifest = manifest.sealed()
-    observable = Observable(property="pair_distance", pairs={"contact": [
-        {"of": "protein", "name": "N"}, 9]})
+    observable = Observable(property=prop, **named)
     sides = sides_of(ws_ctx, None, manifest, observable)
     assert len(resolve(observable, None, manifest, sides).problems) == 1
 

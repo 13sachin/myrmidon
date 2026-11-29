@@ -124,3 +124,19 @@ def test_an_observable_without_a_window_keeps_its_digest():
         "7cfdef9cbd323869ca76930cf85f75e6973de3f5f4105d2f5cab6ab4cbc24b72")
 
 
+
+
+@pytest.mark.parametrize(("written", "atom"), [
+    ("protein A:219 O", {"of": "protein", "residue": "A:219", "name": "O"}),
+    ("ligand N1", {"of": "ligand", "residue": "", "name": "N1"}),
+    (7, 7),
+])
+def test_a_named_atom_reads_from_its_shorthand(written, atom):
+    o = Observable(property="bond_angle", angles={"x": [written, 1, 2]})
+    first = o.angles["x"][0]
+    assert (first if isinstance(first, int) else first.model_dump()) == atom
+
+
+def test_a_named_atom_of_one_word_is_refused():
+    with pytest.raises(ValueError):
+        Observable(property="pair_distance", pairs={"x": ["O", 1]})
