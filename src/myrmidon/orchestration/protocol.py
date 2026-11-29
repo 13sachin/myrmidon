@@ -516,7 +516,7 @@ def unsupported_scan(stages: Sequence[simulation.Stage]) -> Observation | None:
     return incoherent(said, code="SCAN_PARAMETER_UNSUPPORTED").model_copy(update={
         "error": ToolError(code="SCAN_PARAMETER_UNSUPPORTED", message=said[0],
                            hint="write one single_point_calculation stage per parameter "
-                           "value; Stage.scan currently runs parameter='frames' only")})
+                           "value; Stage.scan runs parameter='frames' only")})
 
 
 def _observe_protocol(ctx: ToolContext, spec: simulation.SimulationSpec, comp,

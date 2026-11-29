@@ -249,8 +249,8 @@ class Ramp(_Strict):
 
 
 class Scan(_Strict):
-    """One value of ``parameter`` per point (``hamiltonian.qm.cutoff_ry``,
-    ``<stage>.qm_region.padding_nm``, ``system.topology``)."""
+    """One value of ``parameter`` per point. Only ``frames`` is run (a stage over snapshots);
+    protocol_write refuses any other parameter, which is one stage per value."""
 
     parameter: str
     values: list[Any] = Field(min_length=1)

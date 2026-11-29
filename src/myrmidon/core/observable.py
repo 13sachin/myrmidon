@@ -96,9 +96,9 @@ class StateRef(_Strict):
             if spec is None:
                 raise ValueError(f"{said!r} names the latest minimisation, and no protocol "
                                  "states the stages")
-            found = [s.name for s in stages[:until] if s.kind == "energy_minimization"]
-            found = [s.name for s in stages[:until] if s.kind == "energy_minimization"
-                     and s.regime == "mm"] or found
+            minimised = [s for s in stages[:until] if s.kind == "energy_minimization"]
+            found = [s.name for s in minimised if s.regime == "mm"] or [
+                s.name for s in minimised]
             if not found:
                 raise ValueError(f"{said!r} names the latest minimisation before {over}, and "
                                  "the protocol has none")

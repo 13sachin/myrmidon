@@ -60,7 +60,7 @@
    That approval answers "ask me before submitting": once it holds, carry the stages out
    without asking again.
    - Within it, `protocol_write` may change what the researcher did not lock (a length after
-     inspecting a run, a cutoff after its scan, an observable or a validation arm): the
+     inspecting a run, a cutoff after its single-point checks, an observable or a validation arm): the
      approval stands. A different system, another value of a locked field or a bigger
      ceiling is a revision: `mandate_write` with `revise=true` and the reason, which the
      researcher approves again.
