@@ -224,6 +224,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
 
     table, found, delivered = deliverable_rows(spec, events, digests, since)
     s["results"] = table if spec.observables else ["(the protocol names no deliverables)"]
+    fitted, fit_record = force_matching_rows(ws, spec, events)
+    s["results"] += fitted
     values += found
     s["stages"], stages = stage_rows(spec, staged, segments)
     s["methods"] = ["```", *method_lines(mandate, spec), "```"]
@@ -260,7 +262,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "core_h_ceiling": mandate.ceiling_core_h,
               "synthetic": any(rec.backend == SIMULATED for rec in runs),
               "deliverables": delivered, "stages": stages, "decisions": decided,
-              "refused_or_failed_calls": raw, "deviations": deviations}
+              "refused_or_failed_calls": raw, "deviations": deviations,
+              **({"force_matching": fit_record} if fit_record else {})}
     return s, values, record
 
 
@@ -278,6 +281,9 @@ def ledger_report(ctx, data_file: str = "report.json"
     s["results"], values = measurement_rows(view.calls)
     figures = [a.path for ev in view.calls if ev.ok for a in ev.outputs if a.role == "figure"]
     s["results"] += [f"- figure `{path}`" for path in figures]
+    fitted, fit_record = force_matching_rows(ws, read_protocol(ws) or SimulationSpec(),
+                                             view.events)
+    s["results"] += fitted
     s["decisions"], decided = decision_rows(view.events)
     steps = [e for e in view.calls if e.ok and not bookkeeping(e.tool)]
     s["record"] = [*trace_lines(steps),
@@ -286,7 +292,8 @@ def ledger_report(ctx, data_file: str = "report.json"
                    f"- this report's data: `{data_file}`"]
     record = {"question": question, "mandate_digest": "", "decisions": decided,
               "figures": figures, "steps": [e.event_id for e in steps],
-              "synthetic": any(e.synthetic for e in steps)}
+              "synthetic": any(e.synthetic for e in steps),
+              **({"force_matching": fit_record} if fit_record else {})}
     return s, values, record
 
 
@@ -327,6 +334,75 @@ def quantity_rows(name: str, over: str, stated: dict, event: str, step: str
                                file=stated.get("file", ""))
                    for k, v in q["statistics"].items()]
     return lines, values
+
+
+def _relative(errors) -> str:
+    return f"{errors.relative_force_rmse:.3f}" if errors is not None else "—"
+
+
+def _num(value) -> str:
+    return "—" if value is None else _fmt(value)
+
+
+def force_matching_rows(ws, spec, events) -> tuple[list[str], dict]:
+    """(the Results lines, the record) of a study's force matching, read from the typed
+    results its ledger holds: each reference dataset with its split, what its checks said
+    and the parent force field's errors on it; each candidate revision with the revision it
+    was fitted from, its force closure, its training and held-out errors and whether it was
+    kept; and each classical arm's comparison with the reference ensemble."""
+    from myrmidon.analysis.comparison import PARENT, comparisons
+    from myrmidon.core.fitting import DatasetSummary, FitSummary
+    from myrmidon.core.lineage import fit_chain
+    from myrmidon.core.observable import Measurement
+
+    datasets = [ev for ev in events if ev.ok and isinstance(ev.result, DatasetSummary)]
+    fits = [ev for ev in events if isinstance(ev.result, FitSummary)]
+    measured = [(ev.result, stage.regime, stage.parameters_from) for ev in events
+                if ev.ok and isinstance(ev.result, Measurement)
+                and (stage := spec.stage(ev.result.observable.over)) is not None]
+    compared = comparisons(measured)
+    for row in compared:  # a fitted arm by the revision that wrote its topology
+        chain = fit_chain(ws, row["arm"]) if row["arm"] != PARENT else []
+        row["revision"] = chain[0].fit if chain and isinstance(chain[0], FitSummary) else ""
+    if not (datasets or fits or compared):
+        return [], {}
+    lines = ["", "### Force matching", "",
+             "| Dataset | Training / held-out frames | Parent force error, training / held out "
+             "(relative) | Potential / field error | Findings |", "|---|---|---|---|---|"]
+    for ev in datasets:
+        d = ev.result
+        lines.append(f"| {d.name} | {len(d.training_frames)} / {len(d.held_out_frames)} | "
+                     f"{_relative(d.training)} / {_relative(d.held_out)} | "
+                     f"{_num(d.esp_relative_error)} / {_num(d.field_relative_error)} | "
+                     f"{', '.join(f.id for f in ev.findings) or 'none'} |")
+    lines += ["", "| Revision | Stage | From | Force closure | Training / held out (relative) "
+              "| Potential error | Kept |", "|---|---|---|---|---|---|---|"]
+    for ev in fits:
+        f = ev.result
+        closure = f"{f.force_closure_error:.2%}" if f.force_closure_error is not None else "—"
+        lines.append(f"| {f.fit} | {f.stage} | {f.parent_fit or 'parent'} | {closure} | "
+                     f"{_relative(f.training)} / {_relative(f.held_out)} | "
+                     f"{_num(f.esp_relative_error)} | "
+                     f"{'yes' if ev.ok else ev.error.code if ev.error else 'no'} |")
+    if compared:
+        lines += ["", "| Observable | Quantity | Arm | Reference mean ± sd | Classical mean ± sd "
+                  "| Mean deviation | Fluctuation ratio | Retention difference |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for row in compared:
+            ref, arm = row["reference"], row["classical"]
+            label = (f"fitted ({row['revision']})" if row["revision"] else row["arm"])
+            lines.append(
+                f"| {row['observable']} | {row['quantity']} | {label} | "
+                f"{_num(ref['mean'])} ± {_num(ref['sd'])} ({ref['replicas']}) | "
+                f"{_num(arm['mean'])} ± {_num(arm['sd'])} ({arm['replicas']}) | "
+                f"{_num(row['mean_deviation'])} | {_num(row['fluctuation_ratio'])} | "
+                f"{_num(row['retention_difference'])} |")
+    record = {"datasets": [{**ev.result.shown()["dataset"], "event": ev.event_id,
+                            "findings": [f.id for f in ev.findings]} for ev in datasets],
+              "revisions": [{**ev.result.shown()["fit"], "event": ev.event_id, "kept": ev.ok,
+                             "error": ev.error.code if ev.error else ""} for ev in fits],
+              "ensemble_comparison": compared}
+    return lines, record
 
 
 def measurement_rows(calls) -> tuple[list[str], list]:

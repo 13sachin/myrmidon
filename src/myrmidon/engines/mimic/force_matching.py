@@ -476,7 +476,14 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
                 ArtifactRef.from_path(rerun, "fm_rerun", root=root),
                 *(ArtifactRef.from_path(p, "itp", root=root)
                   for p in sorted(directory.glob("*.itp")))]
-    return judged(summary, findings, written, bound, request.advisory)
+    obs = judged(summary, findings, written, bound, request.advisory)
+    started = resolve_in_ws(ctx, parent.topology if parent else data.topology)
+    obs.inputs = [ArtifactRef.from_path(path, role, root=root) for path, role in (
+        (started, "topology"), (files["reference"], "fm_dataset"),
+        (files["trajectory"], "fm_trajectory"), (files["coords"], "structure"),
+        (files["selection"], "qm_selection"), (files["index"], "index"),
+        (files["parameters"], "mdp"))]
+    return obs
 
 
 def judged(summary: FitSummary, findings: list[Finding], artifacts: list[ArtifactRef],

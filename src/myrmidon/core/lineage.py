@@ -531,22 +531,45 @@ def system_file(ws, spec, kind: str, stage: str | None = None) -> str | None:
 
 
 def stage_parameters(ws, spec, stage) -> tuple[str | None, str]:
-    """(the topology a stage runs on, why when there is none yet): the one its
-    ``parameters_from`` names, the topology an earlier parameter fit's collected run wrote or
-    a topology among the system's files; unset, the system's."""
+    """(the topology a stage runs on, why when there is none): the topology among the
+    system's files its ``parameters_from`` names — a force-matched revision's among them,
+    which ``fit_chain`` traces to its dataset — unset, the system's. An older protocol's
+    ``parameters_from`` naming one of its force_matching stages still reads, and names no
+    topology: such a stage runs no fit here."""
     named = stage.parameters_from
     if not named:
         return system_file(ws, spec, "topology", stage.name), ""
-    fit = spec.stage(named)
-    if fit is None:
-        return named, ""
-    run = stage_run(ws, fit.name)
-    if run is None:
-        return None, f"{fit.name}'s run has not been collected, and this stage runs on its topology"
-    found = next((a.path for a in run[0] if a.role == "topology"), None)
-    return found, "" if found else (f"{fit.name}'s collected run assembled no candidate "
-                                    "topology (its job_status summary says why), and this stage "
-                                    "runs on it")
+    if spec.stage(named) is not None:
+        return None, (f"{named} is a force_matching stage of an older protocol, which runs no "
+                      "fit here: name the topology a force_matching_fit revision wrote, as a "
+                      "system file of kind topology")
+    return named, ""
+
+
+def fit_chain(ws, topology: str) -> list:
+    """The force-matching record a topology stands on, newest first: the revision that wrote
+    it at the bytes it holds now, each parent revision it was fitted from, and the dataset
+    they were all fitted against (core/fitting.py); [] for a topology no fit wrote."""
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.fitting import DatasetSummary, FitSummary
+
+    events = [ev for ev in ws.ledger.events() if ev.ok]
+    fits = {ev.result.fit: (ev.result, ev) for ev in events
+            if isinstance(ev.result, FitSummary)}
+    datasets = {ev.result.name: ev.result for ev in events
+                if isinstance(ev.result, DatasetSummary)}
+    path = ws.resolve(topology)
+    held = sha256_cached(path) if path.is_file() else None
+    here = next(((fit, ev) for fit, ev in fits.values() if fit.topology == ws.relpath(path)
+                 and any(a.path == fit.topology and a.sha256 == held for a in ev.outputs)),
+                None)
+    chain = []
+    while here is not None:
+        chain.append(here[0])
+        here = fits.get(here[0].parent_fit)
+    if chain and chain[-1].dataset in datasets:
+        chain.append(datasets[chain[-1].dataset])
+    return chain
 
 
 def stages_run(ws) -> set[str]:

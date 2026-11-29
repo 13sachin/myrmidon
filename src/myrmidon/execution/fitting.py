@@ -20,7 +20,7 @@ from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import ROLES, Segment, StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, recorded
 from myrmidon.core.validation import Precondition
-from myrmidon.engines.fitting import DatasetRequest, DatasetSource, FitRequest
+from myrmidon.engines.fitting import READS, DatasetRequest, DatasetSource, FitRequest
 from myrmidon.engines.registry import force_matcher
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.gate import submission_gate
@@ -117,7 +117,7 @@ class DatasetCall(DatasetRequest):
 
 @recorded("force_matching_dataset", requires=_requires, contract=Contract(
     consumes={"topology": "topology", "coords": "structure", "selection": "qm_selection",
-              "index": "index", "parameters": "mdp"},
+              "index": "index", "parameters": "mdp"}, reads=dict(READS),
     produces=(Produces("fm_dataset"), Produces("fm_trajectory"))))
 def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
     """A reference dataset assembled by the engine that fits, in a directory of its own: its
@@ -231,7 +231,7 @@ def fit_findings(ctx: ToolContext, request: FitRequest) -> list:
 
 
 @recorded("force_matching_fit", requires=_requires, expensive=True, gate=submission_gate,
-          contract=Contract(produces=(Produces("topology"),)))
+          contract=Contract(reads=dict(READS), produces=(Produces("topology"),)))
 def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
     """One candidate revision fitted by the engine that fits, in a directory of its own named
     by its id, against a recorded dataset and from a recorded parent revision or the

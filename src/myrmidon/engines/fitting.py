@@ -21,6 +21,15 @@ if TYPE_CHECKING:
     from myrmidon.engines.registry import StageJob
 
 
+#: what a force matcher's dataset and fit read besides their parameters, by the role it
+#: records each under on its observation's inputs -> the kind of file it is, so the ledger
+#: carries a fitted topology's descent to the system it was fitted on
+READS = {"topology": "topology", "structure": "structure", "qm_selection": "qm_selection",
+         "index": "index", "mdp": "mdp", "fm_reference": "fm_reference",
+         "fm_dataset": "fm_dataset", "fm_trajectory": "fm_trajectory", "trajectory": "trajectory",
+         "qm_log": "qm_log", "cpmd_input": "cpmd_input"}
+
+
 class DatasetSource(BaseModel):
     """One coupled run's reference forces pooled into a dataset: a stage's collected run, or
     reference files with the trajectories written beside them, each pair one piece, the

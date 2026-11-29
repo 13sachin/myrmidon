@@ -355,3 +355,74 @@ def test_report_preserves_unread_dipole_rows_in_record(ran):
     assert any(f["details"]["first_row"] == "unread dipole row"
                for f in record["reader_findings"])
     assert any(v.label == "mean magnitude of the QM dipole" for v in obs.values)
+
+
+def _fitting_study(ws):
+    """A study that fitted a topology: its dataset, a kept and a failed revision, and the
+    same pair distance measured over its coupled reference and two classical arms."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.fitting import DatasetSummary, FitSummary, ForceErrors
+    from myrmidon.core.observable import Measurement, Observable, Quantity
+    from myrmidon.core.observation import ToolError
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+
+    fitted = ws.root / "fit" / "fit_001.r0.top"
+    fitted.parent.mkdir()
+    fitted.write_text("; fitted\n")
+    (ws.root / "parent.top").write_text("; parent\n")
+    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
+    write_protocol(ws, SimulationSpec.model_validate({"system": {"files": [
+        {"path": "parent.top", "kind": "topology"},
+        {"path": "fit/fit_001.r0.top", "kind": "topology"}]}, "stages": [
+        {"name": "reference", "regime": "qmmm", "qm_region": {"components": ["ligand"]}, **md},
+        {"name": "parent_md", **md},
+        {"name": "fitted_md", "parameters_from": "fit/fit_001.r0.top", **md}]}))
+    errors = ForceErrors(frames=2, force_rmse=900.0, relative_force_rmse=0.7)
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=DatasetSummary(
+        name="d", reference="r.h5", trajectory="r.trr", topology="parent.top", coords="c",
+        selection="s", index="i", parameters="m", frames=3, training_frames=[0, 1],
+        held_out_frames=[2], esp_relative_error=0.29, training=errors, held_out=errors)))
+    kept = FitSummary(fit="fit_001.r0", dataset="d", stage="bonded",
+                      topology="fit/fit_001.r0.top", force_closure_error=0.001,
+                      training=errors.model_copy(update={"relative_force_rmse": 0.3}))
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_fit", result=kept, outputs=[
+        ArtifactRef.from_path(fitted, "topology", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_fit", ok=False, error=ToolError(code="FM_CLOSURE_FAILED",
+                                                             message="x"),
+        result=kept.model_copy(update={"fit": "fit_002.r0", "force_closure_error": 0.2})))
+    for stage, mean in (("reference", 2.0), ("parent_md", 2.4), ("fitted_md", 2.1)):
+        m = Measurement.of(Observable(property="pair_distance", over=stage), quantities=[
+            Quantity(name="d1", unit="Å", statistics={"mean": mean, "sd": 0.1})])
+        ws.ledger.append(ProvenanceEvent(tool="observable_measure", measured=m.measured(),
+                                         result=m))
+
+
+def test_a_fitting_study_reports_its_dataset_revisions_and_ensembles_from_their_results(
+        ws_ctx):
+    """Every number of the force-matching section is a typed result's: the dataset's split
+    and parent errors, each revision kept or failed, and each classical arm against the
+    reference, a fitted arm named by the revision that wrote its topology."""
+    _fitting_study(ws_ctx.workspace)
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    record = json.loads((ws_ctx.workspace.root / "report.json").read_text())["force_matching"]
+
+    assert [(d["name"], d["training_frames"], d["held_out_frames"]) for d in
+            record["datasets"]] == [("d", 2, 1)]
+    assert [(r["fit"], r["kept"], r["error"]) for r in record["revisions"]] == [
+        ("fit_001.r0", True, ""), ("fit_002.r0", False, "FM_CLOSURE_FAILED")]
+    assert sorted((r["arm"], r["revision"], round(r["mean_deviation"], 6))
+                  for r in record["ensemble_comparison"]) == [
+        ("fit/fit_001.r0.top", "fit_001.r0", 0.1), ("parent", "", 0.4)]
+
+
+def test_a_topology_changed_since_its_fit_stands_on_no_revision(ws_ctx):
+    from myrmidon.core.lineage import fit_chain
+
+    ws = ws_ctx.workspace
+    _fitting_study(ws)
+    assert [getattr(r, "fit", getattr(r, "name", "")) for r in
+            fit_chain(ws, "fit/fit_001.r0.top")] == ["fit_001.r0", "d"]
+    (ws.root / "fit" / "fit_001.r0.top").write_text("; edited by hand\n")
+    assert fit_chain(ws, "fit/fit_001.r0.top") == []

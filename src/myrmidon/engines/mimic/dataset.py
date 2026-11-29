@@ -450,9 +450,14 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
                  ArtifactRef.from_path(pooled_trr, "fm_trajectory", root=root),
                  *(ArtifactRef.from_path(p, "topology" if p.suffix == ".top" else "itp",
                                          root=root) for p in written)]
+    read = [(resolve_in_ws(ctx, p), role) for source in request.sources for paths, role in (
+        (source.references, "fm_reference"), (source.trajectories, "trajectory"),
+        (source.logs, "qm_log"), ([source.cpmd_input] if source.cpmd_input else [],
+                                  "cpmd_input")) for p in paths]
     parent = summary.training
     return Observation(
         ok=True, result=summary, artifacts=artifacts, findings=findings,
+        inputs=[ArtifactRef.from_path(p, role, root=root) for p, role in read],
         summary=f"dataset {request.name}: {n_train} training and {n_held} held-out frames of "
         f"{len(region.ids)} QM atoms; the parent force field's training force error "
         f"{parent.force_rmse:.1f} kJ/mol/nm ({parent.relative_force_rmse:.3f} relative), "
