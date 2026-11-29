@@ -37,6 +37,9 @@ dependencies = [
     "MDAnalysis>=2.7",
     # neighbour searches over a deposited structure (engines/structure/prepare.py)
     "scipy>=1.11",
+    # stitches a scene's views into one image and holds it to the inline size
+    # (analysis/viz/composite.py)
+    "pillow>=10.1",
 ]
 
 [project.optional-dependencies]
@@ -91,6 +94,8 @@ markers = [
     "slurm: requires a real SLURM scheduler (auto-skipped otherwise)",
     "mimic: requires real CPMD + MiMiC-enabled GROMACS + mimicpy (auto-skipped otherwise)",
     "acpype: requires a real acpype (AmberTools) and Open Babel (auto-skipped otherwise)",
+    "vmd: requires a real VMD that draws without a display, with POV-Ray (auto-skipped otherwise)",
+    "chimerax: requires a real ChimeraX (auto-skipped otherwise)",
 ]
 timeout = 120
 

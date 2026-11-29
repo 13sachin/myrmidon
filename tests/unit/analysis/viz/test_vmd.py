@@ -47,4 +47,4 @@ def test_vmd_compiler_emits_camera_and_explicit_bonds(ws_ctx, engine):
                 " 0.0000000} {0.0000000 0.0000000 0.0000000 1.0000000}}]",
                 f"render POV3 {{{stage / 's.front.pov'}}} true"} <= set(script)) == (
         ["7"], [stage / "s.front.png"], (1, "invalid command name"), "  angle 28.0725",
-        [f"+I{stage / 's.front.pov'}", f"+O{stage / 's.front.png'}", "+W800", "+H600"], True)
+        ["+Is.front.pov", "+Os.front.png", "+W800", "+H600"], True)

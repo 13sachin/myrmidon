@@ -216,11 +216,13 @@ class VmdBackend:
                 if drawn.is_file():
                     drawn.write_text(drawn.read_text().replace(
                         "  orthographic\n", f"  orthographic\n  angle {POV_CAMERA_ANGLE:.4f}\n", 1))
+                # by name, in the directory it runs in: POV-Ray 3.7 reads and writes its own
+                # directory wherever the study lives, and ends on a long absolute path
                 done = process.run(ctx, "povray", [
-                    povray.path, f"+I{drawn}", f"+O{image}", f"+W{width}", f"+H{height}",
-                    "-D", "+FN", "+A0.3", *(["+UA"] if transparent else [])],
+                    povray.path, f"+I{drawn.name}", f"+O{image.name}", f"+W{width}",
+                    f"+H{height}", "-D", "+FN", "+A0.3", *(["+UA"] if transparent else [])],
                     cwd=stem.parent, timeout=900)
-                why = done.stderr.strip()[-300:]
+                why = f"POV-Ray exit {done.returncode}: {done.stderr.strip()[-300:]}"
             else:
                 from PIL import Image
 

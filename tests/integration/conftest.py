@@ -34,6 +34,24 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+def pytest_runtest_setup(item):
+    """A test marked for a renderer is skipped, with discovery's own reason, on a machine
+    that does not have it."""
+    marked = [name for name in ("vmd", "chimerax") if item.get_closest_marker(name)]
+    if not (AUTHORISED and marked):
+        return
+    from myrmidon.config import MyrmidonConfig
+    from myrmidon.engines import discovery
+
+    config = MyrmidonConfig.load()
+    found = {"vmd": lambda: discovery.find_vmd(config, discovery.find_povray(config)),
+             "chimerax": lambda: discovery.find_chimerax(config)}
+    for name in marked:
+        info = found[name]()
+        if not info.available:
+            pytest.skip(f"real {name} not runnable here: {info.hint}")
+
+
 @pytest.fixture
 def approve_mandate():
     """Write a mandate over the built system and record the researcher's yes, so the jobs

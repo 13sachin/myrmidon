@@ -127,12 +127,12 @@ def _run_universe(ctx: ToolContext, stage: str, run: str):
 
     ws = ctx.workspace
     found = StageRun.resolve(ws, stage=stage, run=run)
-    structure = found.artifact("structure")
     trajectories = [found.verified(a) for a in found.files("trajectory")]
     if not trajectories:
         raise StageRunError(f"the run of stage {found.stage} left no trajectory")
+    structure = found.file("structure")
+    read = [*([found.verified(structure)] if structure else []), *trajectories]
     paths = [ws.root / a.path for a in trajectories]
-    read = [structure, *trajectories]
     topology, u = analysis_topology(ctx, found).path, None
     if topology:
         with contextlib.suppress(Exception):  # a run input the reader cannot take
@@ -142,14 +142,15 @@ def _run_universe(ctx: ToolContext, stage: str, run: str):
         # the engine that reads the run input writes its atoms with their bonds
         engine = adapter_owning(Path(run_input.path))
         written = engine.bonded_structure(
-            ctx, ws.resolve(run_input.path), ws.root / structure.path,
+            ctx, ws.resolve(run_input.path), ws.root / read[0].path,
             fresh_path(ws.stage("viz") / f"{found.stage}_bonded{COORDINATES}")
         ).value if engine is not None and engine.bonded_structure is not None else None
         if written is not None:
             u = universe(written, *paths)
-    if u is None:
-        u = universe(ws.root / structure.path, *paths)
-    return u, found, read
+    if u is None and structure is None:
+        raise StageRunError(f"the run of stage {found.stage} left no structure, and its run "
+                            "input cannot be read for its atoms")
+    return u or universe(ws.root / structure.path, *paths), found, read
 
 
 def _spans_atoms(u, spans: list[tuple[int, int]]):
