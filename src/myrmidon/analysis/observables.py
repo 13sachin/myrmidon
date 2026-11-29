@@ -53,6 +53,8 @@ class ObservableDef(BaseModel):
     profile: tuple[tuple[str, str], ...] = ()
     #: the Observable's field naming its atoms, for a property of named atoms
     named_atoms: Literal["", "pairs", "angles", "dihedrals"] = ""
+    #: a periodic angle in degrees, summarised on the circle (analysis/series.py)
+    periodic_deg: bool = False
 
     @property
     def superposes(self) -> bool:
@@ -61,7 +63,8 @@ class ObservableDef(BaseModel):
     def statistics(self) -> list[str]:
         """The statistics a deliverable of this property may ask for."""
         return ([] if self.kind == "scalar" else [s for s, _ in self.profile]
-                if self.kind == "profile" else list(STATISTICS))
+                if self.kind == "profile" else [s for s in STATISTICS if self.periodic_deg
+                                                or s != "circular_concentration"])
 
 
 _ONE = frozenset({"target"})
@@ -114,7 +117,8 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _extractor("bond_angle", "angle of each named atom triple at its middle atom",
                "bond_angle", "deg", aliases=("angle",), named_atoms="angles"),
     _extractor("dihedral", "dihedral angle of each named atom quadruple about its middle "
-               "bond", "dihedral", "deg", aliases=("torsion",), named_atoms="dihedrals"),
+               "bond", "dihedral", "deg", aliases=("torsion",), named_atoms="dihedrals",
+               periodic_deg=True),
 )}
 
 #: the groups a caller reads the properties in, by what each takes
@@ -184,12 +188,14 @@ def build_quantities(definition: ObservableDef, reader: ObservableReader | None,
     notes: list[Finding] = []
     for label, series in found.series.items():
         name = label or definition.name
-        values, absent = summarize_series(series, asked, drift_per, window)
+        periodic = definition.periodic_deg
+        values, absent = summarize_series(series, asked, drift_per, window, periodic)
         if values:
             units = {k: u for k in values if (u := statistic_unit(k, unit, drift_per)) != unit}
             out.append(Quantity(name=name, unit=unit, statistics=values,
                                 series=found.series_file, read_as=term, units=units,
-                                progress=series_progress(series, window)))
+                                progress=series_progress(series, window,
+                                                         periodic_deg=periodic)))
         notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
                   for stat, why in absent.items()]
     stated = ({"value": found.value} if found.value is not None else {}) | found.profile
@@ -225,7 +231,7 @@ def observable_contracts(names: list[str] | None = None) -> list[dict]:
                 return {"value": unit}
             if d.kind == "profile":
                 return {k: u or unit for k, u in d.profile}
-            return {k: statistic_unit(k, unit, drift_per) for k in STATISTICS}
+            return {k: statistic_unit(k, unit, drift_per) for k in d.statistics()}
 
         stated = ([{"engine": "any engine", "reads": "trajectory", "term": d.extractor,
                     "unit": d.unit, "statistics": units(d.unit, "ns")}]

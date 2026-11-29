@@ -10,6 +10,12 @@ never a number.
 The error of the mean and the number of uncorrelated samples count the series' statistical
 inefficiency g (Chodera et al., J. Chem. Theory Comput. 3, 26 (2007); pymbar's
 ``statisticalInefficiency`` with mintime 3), both over the same values of the window.
+A periodic angle (a dihedral, in degrees on [-180, 180]) is summarised on the circle
+(Mardia & Jupp, Directional Statistics, 2000): its mean is the circular mean, its spread the
+circular standard deviation sqrt(-2 ln R) of the mean resultant length R, and its drift,
+error of the mean, samples and block means are read from the series unwrapped, so a torsion
+crossing ±180° is not read as a jump of 360° or as a mean of 0°.
+
 Whether a run is equilibrated is not stated here: that judgment is the researcher's and
 the agent's, read from the progress of several observables.
 """
@@ -35,6 +41,9 @@ STATISTICS: dict[str, str] = {
     "standard_error": "the error of the mean, counting the series' statistical inefficiency",
     "effective_samples": "the number of uncorrelated samples in the window: its values over "
                          "the statistical inefficiency",
+    "circular_concentration": "of a periodic angle: the mean resultant length R over the "
+                              "window, 1 when it holds one direction, 0 when spread evenly "
+                              "round the circle",
 }
 #: the statistics a deliverable that asks for none reports
 DEFAULT_STATISTICS = ("mean", "sd", "final")
@@ -46,6 +55,18 @@ FEWEST = 3
 MAX_BLOCKS = 4
 #: why an error of the mean is not estimated: the values are not equally spaced in time
 IRREGULAR = "SERIES_IRREGULAR_OR_GAPPED"
+#: the mean resultant length below which a periodic angle has no mean direction
+NO_DIRECTION = 1e-6
+
+
+def unwrapped(degrees: np.ndarray) -> np.ndarray:
+    """A periodic angle's values (deg) with each jump across ±180° undone."""
+    return np.rad2deg(np.unwrap(np.deg2rad(degrees)))
+
+
+def wrapped(degrees: float) -> float:
+    """An angle (deg) brought onto [-180, 180)."""
+    return float((degrees + 180.0) % 360.0 - 180.0)
 
 
 def irregular(time_ps: np.ndarray) -> str:
@@ -67,7 +88,7 @@ def statistic_unit(statistic: str, unit: str, drift_per: str) -> str:
     a count of samples in none, the rest in the series' own."""
     if statistic == "drift":
         return f"{unit}/{drift_per}" if unit else f"1/{drift_per}"
-    if statistic == "effective_samples":
+    if statistic in ("effective_samples", "circular_concentration"):
         return ""
     return unit
 
@@ -104,29 +125,48 @@ def statistical_inefficiency(a: np.ndarray, mintime: int = 3) -> float:
 
 
 def summarize_series(series: Series, statistics: Sequence[str], drift_per: str = "ps",
-                     window: Window | None = None) -> tuple[dict[str, float], dict[str, str]]:
+                     window: Window | None = None, periodic_deg: bool = False
+                     ) -> tuple[dict[str, float], dict[str, str]]:
     """(each statistic asked that the window gives, each one it does not and why) of
-    ``series``. ``drift_per`` is the time unit a drift is stated per (``PER``)."""
-    t, y, segments = windowed(series, window)
+    ``series``. ``drift_per`` is the time unit a drift is stated per (``PER``);
+    ``periodic_deg`` a series of a periodic angle in degrees, summarised on the circle."""
+    t, raw, segments = windowed(series, window)
     values: dict[str, float] = {}
     absent: dict[str, str] = {}
-    if not len(y):
+    if not len(raw):
         return {}, {s: "the window holds no value of the series" for s in statistics}
+    y = unwrapped(raw) if periodic_deg else raw
+    rad = np.deg2rad(raw)
+    resultant = float(np.hypot(np.mean(np.cos(rad)), np.mean(np.sin(rad))))
+    undirected = periodic_deg and resultant < NO_DIRECTION
     span = float(t[-1] - t[0])
     g = statistical_inefficiency(y) if len(y) >= FEWEST and {
         "standard_error", "effective_samples"} & set(statistics) else None
     for stat in statistics:
-        if stat == "mean":
+        if undirected and stat in ("mean", "sd"):
+            absent[stat] = ("the angles spread evenly round the circle (R ≈ 0): they hold no "
+                            "mean direction")
+        elif stat == "mean" and periodic_deg:
+            values[stat] = float(np.rad2deg(np.arctan2(np.mean(np.sin(rad)),
+                                                       np.mean(np.cos(rad)))))
+        elif stat == "mean":
             values[stat] = float(np.mean(y))
+        elif stat == "circular_concentration":
+            if periodic_deg:
+                values[stat] = resultant
+            else:
+                absent[stat] = "the quantity is no periodic angle"
         elif stat == "min":
-            values[stat] = float(np.min(y))
+            values[stat] = float(np.min(raw))
         elif stat == "max":
-            values[stat] = float(np.max(y))
+            values[stat] = float(np.max(raw))
         elif stat == "final":
-            values[stat] = float(y[-1])
+            values[stat] = float(raw[-1])
         elif stat == "sd":
             if len(y) < 2:
                 absent[stat] = "one value has no spread"
+            elif periodic_deg:
+                values[stat] = float(np.rad2deg(np.sqrt(-2.0 * np.log(min(resultant, 1.0)))))
             else:
                 values[stat] = float(np.std(y, ddof=1))
         elif stat == "drift":
@@ -153,19 +193,23 @@ def summarize_series(series: Series, statistics: Sequence[str], drift_per: str =
 
 
 def series_progress(series: Series, window: Window | None = None,
-                    max_blocks: int = MAX_BLOCKS) -> SeriesProgress | None:
+                    max_blocks: int = MAX_BLOCKS, periodic_deg: bool = False
+                    ) -> SeriesProgress | None:
     """How ``series`` moved over the window: its first and final values, its extremes and
     when each fell, and the mean (and spread, of a block of two or more) of each of
-    ``max_blocks`` contiguous blocks of its values, fewer when it holds fewer values. None
-    when the window holds none."""
+    ``max_blocks`` contiguous blocks of its values, fewer when it holds fewer values; of a
+    periodic angle, each block's read unwrapped, its mean brought back onto [-180, 180).
+    None when the window holds none."""
     t, y, _ = windowed(series, window)
     if not len(y):
         return None
+    line = unwrapped(y) if periodic_deg else y
     blocks = []
     for index in np.array_split(np.arange(len(y)), min(max_blocks, len(y))):
-        part = y[index]
+        part = line[index]
+        mean = float(np.mean(part))
         blocks.append(BlockSummary(start_ps=float(t[index[0]]), end_ps=float(t[index[-1]]),
-                                   mean=float(np.mean(part)),
+                                   mean=wrapped(mean) if periodic_deg else mean,
                                    sd=float(np.std(part, ddof=1)) if len(part) > 1 else None))
     low, high = int(np.argmin(y)), int(np.argmax(y))
     return SeriesProgress(points=len(y), start_ps=float(t[0]), end_ps=float(t[-1]),

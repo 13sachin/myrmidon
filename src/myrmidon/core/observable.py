@@ -35,7 +35,8 @@ AtomFilter = Literal["heavy", "backbone", "ca", "all"]
 #: how a series is summarised in numbers (analysis/series.py states each one's meaning), and
 #: what a profile over distance states (its declaration in analysis/observables.py)
 Statistic = Literal["mean", "sd", "min", "max", "final", "drift", "standard_error",
-                    "effective_samples", "peak_position_a", "peak_height"]
+                    "effective_samples", "circular_concentration", "peak_position_a",
+                    "peak_height"]
 #: one atom of a pair, an angle or a dihedral: named in the manifest, or a 1-based serial
 AtomEndpoint = NamedAtom | PositiveInt
 AtomPair = tuple[AtomEndpoint, AtomEndpoint]
