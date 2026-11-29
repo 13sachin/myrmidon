@@ -86,12 +86,13 @@ class SceneRevision(BaseModel):
     spans: dict[str, list[tuple[int, int]]] = Field(default_factory=dict)
     #: the table of the system's covalent bonds the viewer was given, "" when it drew its own
     bonds: str = ""
+    #: residues with an atom this close to the focus are drawn as sticks around it
+    shell_angstrom: float = 4.5
     poses: list[CameraPose] = Field(default_factory=list)
-    dashed_pairs: list[tuple[int, int]] = Field(default_factory=list)
     vectors: VectorOverlay | None = None
     volume: VolumeOverlay | None = None
     preset: str = ""
-    #: the raw commands that ran on this revision, in order
+    #: every raw command that has run on the scene, in order
     commands: list[str] = Field(default_factory=list)
     #: every command that shaped the scene was compiled by the harness from typed fields
     verified: bool = True
@@ -102,7 +103,8 @@ class SceneRevision(BaseModel):
         unverified: what they did to the viewer is theirs to say, not the harness's."""
         return self.model_copy(update={
             **changes, "revision": self.revision + 1, "parent_revision": self.revision,
-            "commands": list(commands or []), "verified": self.verified and not commands})
+            "commands": [*self.commands, *(commands or [])],
+            "verified": self.verified and not commands})
 
     def written(self, directory: Path) -> Path:
         """This revision as its own file in ``directory``; one already there is kept

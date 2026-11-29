@@ -24,7 +24,7 @@ def test_scene_revision_conflicts_and_partial_batches(tmp_path):
             latest.conflict(None), latest.conflict(3),
             stale.error.code, stale.scene["revision"], new_scene_id(tmp_path)) == (
         [(0, None, True), (1, 0, True), (2, 1, False), (3, 2, False)],
-        ["color red", "show sticks"], [], True, None, None,
+        ["color red", "show sticks"], ["color red", "show sticks"], True, None, None,
         "VIZ_SCENE_REVISION_STALE", 3, "scene_002")
     with pytest.raises(FileExistsError):
         partial.written(tmp_path)
