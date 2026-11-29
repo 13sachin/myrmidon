@@ -34,6 +34,7 @@ RESULTS = "_myrmidon_results.json"
 FIGURES = "_myrmidon_figures.json"
 READS = "_myrmidon_reads.json"
 MEASUREMENTS = "_myrmidon_measurements.json"
+VECTORS = "_myrmidon_vectors.json"
 
 
 class SeriesData(NamedTuple):
@@ -410,6 +411,32 @@ class StudyView:
         if str(path) not in held:
             held.append(str(path))
         listed.write_text(json.dumps(held, indent=1))
+        return path
+
+    def save_atom_vectors(self, name: str, atoms, vectors, *, quantity: str, unit: str,
+                          sources=()) -> Path:
+        """A vector on each of ``atoms`` (1-based ordinals of the system) — a force
+        residual, a displacement, a dipole — written in the script's directory as
+        ``<name>.vectors.json`` with its ``unit`` and the files it was computed from
+        (``sources``, each one the script was handed, cited by the hash it was handed
+        with), listed for the harness to keep. The viewer draws the file as arrows."""
+        atoms = [int(a) for a in atoms]
+        vectors = np.asarray(vectors, dtype=float)
+        if vectors.shape != (len(atoms), 3) or (atoms and min(atoms) < 1):
+            raise StudyError(f"{len(atoms)} 1-based atom ordinals need {len(atoms)} vectors "
+                             f"of three components; got an array of shape {vectors.shape}",
+                             code="VECTORS_SHAPE")
+        handed = self.context.get("handed", {})
+        cited = {self._named(s): handed.get(self._named(s)) for s in sources}
+        if None in cited.values():
+            raise StudyError("a source is not a file this script was handed: "
+                             + ", ".join(k for k, v in cited.items() if v is None),
+                             sorted(handed), code="SOURCE_NOT_HANDED")
+        path = self.cwd / (name if name.endswith(".vectors.json") else f"{name}.vectors.json")
+        path.write_text(json.dumps({"quantity": quantity, "unit": unit, "atoms": atoms,
+                                    "vectors": vectors.tolist(), "sources": cited}))
+        (self.cwd / VECTORS).write_text(json.dumps(
+            list(dict.fromkeys([*self._held(VECTORS), str(path)])), indent=1))
         return path
 
 

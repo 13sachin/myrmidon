@@ -42,12 +42,13 @@ def _available(ctx: ToolContext, name: str) -> bool:
     return bool(getattr(ctx.engines.get(name), "available", False))
 
 
-def select_backend(ctx: ToolContext) -> VizBackend | None:
-    """The renderer the study's scenes are drawn with here; None when this machine has none."""
+def select_backend(ctx: ToolContext, held: SceneRevision | None = None) -> VizBackend | None:
+    """The renderer the study's scenes are drawn with here; None when this machine has none.
+    ``held`` is the revision a renderer that keeps a session holds from earlier calls."""
     if _available(ctx, "chimerax"):
         from myrmidon.analysis.viz.chimerax import ChimeraXBackend
 
-        return ChimeraXBackend()
+        return ChimeraXBackend(held)
     if _available(ctx, "vmd"):
         from myrmidon.analysis.viz.vmd import VmdBackend
 

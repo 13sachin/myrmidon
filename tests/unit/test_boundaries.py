@@ -14,7 +14,7 @@ TOOL_PLACES = {}
 #: coordinate files the shared readers and tools write or read by their format
 GRAMMAR_PLACES = {'analysis/trajectory.py': 1, 'analysis/selection.py': 2,
                   'analysis/snapshots.py': 3,
-                  'analysis/measure.py': 1, 'analysis/viz/session.py': 1}
+                  'analysis/measure.py': 1}
 
 
 def _strings(text):

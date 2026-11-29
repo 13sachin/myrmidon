@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -9,7 +10,52 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from myrmidon.analysis.viz.composite import INLINE_BYTE_CAP
 from myrmidon.core.observation import DeliveryBudget, Observation, delivery_view, model_view
+
+#: the largest image file a result carries inline; a larger one is named by its path alone
+INLINE_IMAGE_MAX_BYTES = INLINE_BYTE_CAP
+#: the most images one result carries inline, whatever the budget
+INLINE_IMAGES = 4
+#: the artifacts a result carries inline as images: a viewer's sheets, a script's figures
+IMAGE_ROLES = ("snapshot", "figure")
+#: what the record of the images adds to a result's text, at most, in the budget's unit
+_RECORD_ALLOWANCE = 600
+
+
+def inline_images(obs: Observation, workspace, text_len: int,
+                  budget: DeliveryBudget | None) -> tuple[list[str], dict | None]:
+    """(the base64 data of each PNG snapshot or figure of ``obs`` sent inline, the record of
+    it). An image is sent while it is the file the ledger recorded, within
+    ``INLINE_IMAGE_MAX_BYTES``, among the first ``INLINE_IMAGES``, and fits the client's
+    budget beside the text (``text_len`` in the budget's unit). The record counts the
+    panels a viewer rendered and the images sent, and names each image left out with why
+    and, for a viewer's, the call that draws the scene again as a sheet within the size
+    sent inline; None for a result with no image."""
+    held = [a for a in obs.artifacts if a.role in IMAGE_ROLES
+            and a.path.lower().endswith(".png")] if workspace is not None else []
+    if not held:
+        return [], None
+    redraw = ({"viz_command": {"expected_revision": obs.revision}}
+              if getattr(obs, "scene_id", None) else None)
+    sent, omitted, used = [], [], text_len + _RECORD_ALLOWANCE
+    for artifact in held:
+        path = workspace.root / artifact.path
+        raw = path.read_bytes() if path.is_file() else b""
+        data = base64.b64encode(raw).decode("ascii")  # ASCII: as many bytes as characters
+        why = ("changed_since_recorded" if hashlib.sha256(raw).hexdigest() != artifact.sha256
+               else "over_inline_size" if len(raw) > INLINE_IMAGE_MAX_BYTES
+               else "over_inline_count" if len(sent) >= INLINE_IMAGES
+               else "over_client_budget" if budget is not None
+               and used + len(data) > budget.limit else "")
+        if why:
+            omitted.append({"path": artifact.path, "size_bytes": len(raw), "why": why,
+                            **({"retrieve": redraw} if redraw else {})})
+            continue
+        used += len(data)
+        sent.append(data)
+    return sent, {"panels_rendered": sum(a.role == "panel" for a in obs.artifacts),
+                  "images_sent": len(sent), "images_omitted": omitted}
 
 
 def prepare_delivery(obs: Observation, workspace, budget: DeliveryBudget | None) -> dict:

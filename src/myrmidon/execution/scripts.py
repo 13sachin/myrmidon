@@ -54,7 +54,12 @@ from myrmidon.execution.collect import collector
 from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import refresh, submit_job
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
-from myrmidon.execution.study_context import CONTEXT, opened, write_study_context
+from myrmidon.execution.study_context import (
+    CONTEXT,
+    atom_vectors,
+    opened,
+    write_study_context,
+)
 from myrmidon.text import tail
 from myrmidon_study import CONTEXT_ENV
 
@@ -328,6 +333,10 @@ def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollectio
             out.artifacts.append(ArtifactRef.from_path(figure, "figure", root=root))
             kept.append(figure)
     _evidence(cwd, root, context, out, kept, context_sha)
+    vectors, unkept = atom_vectors(cwd, root)
+    out.artifacts += vectors
+    out.findings += [Finding(id=NOT_OF_THIS_STUDY, message=f"the atom vectors of {name} not "
+                             f"kept: {why}") for name, why in unkept.items()]
     out.opened = opened(cwd, root)
 
 

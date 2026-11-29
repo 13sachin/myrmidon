@@ -80,8 +80,11 @@ def sampled_frames(n: int, frames: list[int], sample: str) -> list[int]:
     return list(dict.fromkeys(f % n for f in asked))
 
 
-def _selection_spans(ctx: ToolContext, selections: dict[str, str], n_atoms: int
-                     ) -> dict[str, list[tuple[int, int]]]:
+def selection_spans(ctx: ToolContext, selections: dict[str, str], n_atoms: int
+                    ) -> dict[str, list[tuple[int, int]]]:
+    """Each role's selection (a reference the protocol names) as 1-based atom spans of a
+    system of ``n_atoms``; an unset role is left out. SceneExportError for one that names no
+    atoms of it."""
     from myrmidon.analysis.selection import (
         SelectionFinding,
         protocol_manifest,
@@ -187,7 +190,7 @@ def export_scene_frames(ctx: ToolContext, *, stage: str = "", run: str = "",
         sources.append((universe(path), "primary", ws.relpath(path), [0], path.stem))
     first = sources[0][0]
     out.n_atoms = len(first.atoms)
-    out.spans = _selection_spans(ctx, selections or {}, out.n_atoms)
+    out.spans = selection_spans(ctx, selections or {}, out.n_atoms)
     others = sorted({len(s[0].atoms) for s in sources} - {out.n_atoms})
     if others and out.spans:
         raise SceneExportError("VIZ_SELECTION_UNRESOLVED", f"the selections name atoms of a "

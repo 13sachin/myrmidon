@@ -1,13 +1,12 @@
 """A scene revision drawn in ChimeraX (analysis/viz/chimerax.py) by a session that answers
-each command with the result the backend reads (analysis/viz/session.py ``CommandResult``)."""
+each command with the result the backend reads (``CommandResult``)."""
 
 import shlex
 from pathlib import Path
 
 from myrmidon.analysis.viz.camera import CameraPose
-from myrmidon.analysis.viz.chimerax import ChimeraXBackend
+from myrmidon.analysis.viz.chimerax import ChimeraXBackend, CommandResult, VizSession
 from myrmidon.analysis.viz.scene import ModelEntry, SceneRevision
-from myrmidon.analysis.viz.session import CommandResult, VizSession
 from myrmidon.engines.discovery import EngineInfo
 
 

@@ -19,7 +19,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.analysis.viz.camera import CameraPose
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.observation import Observation, failed
 
 _NAMED = re.compile(r"^scene_(\d+)\.r(\d+)\.scene\.json$")
@@ -42,13 +42,14 @@ class ModelEntry(BaseModel):
 class AtomVectorManifest(BaseModel):
     """A vector on each of some atoms (a force residual, a displacement, a dipole): 1-based
     atom ordinals of the system, one vector each in ``unit``, and the files they were
-    computed from."""
+    computed from. A script writes one through its study view (``save_atom_vectors``)."""
 
     quantity: str
     unit: str
     atoms: list[int]
     vectors: list[tuple[float, float, float]]
-    inputs: list[ArtifactRef] = Field(default_factory=list)
+    #: the files the vectors were computed from -> the SHA-256 each had then
+    sources: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _one_vector_an_atom(self):
@@ -56,6 +57,23 @@ class AtomVectorManifest(BaseModel):
             raise ValueError(f"{len(self.vectors)} vectors for {len(self.atoms)} atoms, or an "
                              "ordinal below 1")
         return self
+
+
+def read_atom_vectors(root: Path, path: Path, n_atoms: int | None = None) -> AtomVectorManifest:
+    """The atom vectors ``path`` holds, while they can be drawn on a system of ``n_atoms``
+    as what they say they are: every ordinal within it, and every file they cite under
+    ``root`` still the bytes cited. ValueError with the reason otherwise."""
+    try:
+        held = AtomVectorManifest.model_validate_json(path.read_text())
+    except OSError as exc:
+        raise ValueError(f"{path.name} cannot be read: {exc.strerror}") from exc
+    if n_atoms is not None and held.atoms and max(held.atoms) > n_atoms:
+        raise ValueError(f"atom {max(held.atoms)} is outside the scene's {n_atoms} atoms")
+    changed = [name for name, sha in held.sources.items()
+               if not (root / name).is_file() or sha256_cached(root / name) != sha]
+    if changed:
+        raise ValueError(f"cited file(s) gone or changed since: {', '.join(changed)}")
+    return held
 
 
 class VectorOverlay(BaseModel):
@@ -79,6 +97,7 @@ class SceneRevision(BaseModel):
     revision: int = 0
     parent_revision: int | None = None
     backend: str
+    n_atoms: int = 0
     models: list[ModelEntry] = Field(default_factory=list)
     #: how the models were superposed: by the harness on a selection, by the viewer, not at all
     alignment: Literal["kabsch", "matchmaker", "none"] = "none"

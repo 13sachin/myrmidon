@@ -21,7 +21,7 @@ OK, REFUSED, RAISED = "ok", "refused", "raised"
 
 # each registered tool: (a minimal call of it on the protein and ligand under an approved
 # NVT stage, how it ends). A call to an outside service is refused offline, a quick engine
-# call not answered below fails as the engine did, a ChimeraX session is refused where none
+# call not answered below fails as the engine did, a scene is refused where no renderer
 # is discovered, and stage_run walks its stages with through.
 DISPATCH = {
     "catalog_lookup": ({}, OK),
@@ -70,8 +70,8 @@ DISPATCH = {
     "system_build": ({"structure": S, "forcefield": "amber03", "water": "spc",
                       "box_type": "cubic", "distance_nm": 1.0}, REFUSED),
     "trajectory_join": ({"stage": "nvt"}, REFUSED),
-    "viz_command": ({"commands": ["view"]}, RAISED),
-    "viz_open": ({"structure": S}, RAISED),
+    "viz_command": ({"commands": ["view"]}, REFUSED),
+    "viz_open": ({"structure": S}, REFUSED),
 }
 
 
