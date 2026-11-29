@@ -140,3 +140,15 @@ def test_a_named_atom_reads_from_its_shorthand(written, atom):
 def test_a_named_atom_of_one_word_is_refused():
     with pytest.raises(ValueError):
         Observable(property="pair_distance", pairs={"x": ["O", 1]})
+
+
+def test_angles_and_dihedrals_pin_their_endpoints_and_speak_in_words(mandate):
+    from myrmidon.analysis.selection import references
+    from myrmidon.core.simulation import observable_words
+
+    angle = Observable(property="bond_angle", over="production",
+                       angles={"triad": ["protein A:57 NE2", 12, "ligand C7"]})
+    spec = mandate.model_copy(update={"observables": {"a": angle}})
+    assert len(references(spec)) == 3
+    assert "protein A:57 NE2 - 12 - ligand C7" in observable_words(angle)
+

@@ -822,10 +822,12 @@ def observable_words(o: Observable, sampled: str = "") -> str:
     one a tool measures by its parameters, by that tool."""
     if not o.property:
         return (f"by {o.tool}" if o.tool else "") + (f", over {o.over}" if o.over else "")
-    if o.pairs:
-        pairs = [f"{label}: " + " to ".join(str(a) if isinstance(a, int) else a.words()
-                                           for a in pair) for label, pair in o.pairs.items()]
-        bits = [f"{o.property} of " + "; ".join(pairs)]
+    tuples = o.pairs or o.angles or o.dihedrals
+    if tuples:
+        sep = " to " if o.pairs else " - "
+        items = [f"{label}: " + sep.join(str(a) if isinstance(a, int) else a.words()
+                                         for a in group) for label, group in tuples.items()]
+        bits = [f"{o.property} of " + "; ".join(items)]
     elif not o.target:  # a property of the run as a whole
         bits = [o.property]
     else:

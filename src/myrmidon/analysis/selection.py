@@ -35,7 +35,7 @@ from myrmidon.core.manifest import (
     selection_key,
     spans,
 )
-from myrmidon.core.observable import pair_references
+from myrmidon.core.observable import tuple_references
 from myrmidon.core.validation import Finding
 
 
@@ -466,7 +466,7 @@ def references(spec) -> list[str | int | SelectionDefinition]:
             for n in (d.target, d.reference, d.align_to.subsystem if d.align_to else "") if n]
     out += list(spec.system.selections)
     out += [ref for d in spec.observables.values()
-            for ref in pair_references(d.pairs).values()]
+            for ref in tuple_references(d).values()]
     return list({selection_key(ref): ref for ref in out}.values())
 
 
