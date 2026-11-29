@@ -387,6 +387,36 @@ def test_an_atom_at_exactly_the_cutoff_is_a_neighbour_and_an_atom_is_not_its_own
     assert metal_shells(atoms) == ["A:ZNX1: A:HOH2 O 3.00"]
 
 
+#: His57's ring nitrogens with an aspartate oxygen, a water and a third oxygen farther off
+#: around ND1 and a serine oxygen at NE2, beside its own backbone nitrogen and a carbon; His40
+#: with a zinc nearer than any of them; His80 with nothing near; and Glu35 beside Asp52, two
+#: of their oxygen pairs within the cutoff
+ACTIVE_SITE = [
+    _placed("N", "N", "HIS", 57, (0, 2.0, 0)), _placed("ND1", "N", "HIS", 57, (0, 0, 0)),
+    _placed("NE2", "N", "HIS", 57, (2.2, 0, 0)),
+    _placed("OD2", "O", "ASP", 102, (-2.71, 0, 0)), _placed("CB", "C", "ASP", 102, (0, 0, 2.0)),
+    _placed("OG", "O", "SER", 195, (5.23, 0, 0)), _placed("O", "O", "GLY", 193, (0, 0, -3.4)),
+    _placed("O", "O", "HOH", 300, (0, -3.2, 0), "HETATM"),
+    _placed("ND1", "N", "HIS", 40, (0, 50, 0)),
+    _placed("ZN", "ZN", "ZN", 201, (0, 52.05, 0), "HETATM"),
+    _placed("NE2", "N", "HIS", 80, (50, 0, 0)),
+    _placed("OE1", "O", "GLU", 35, (100, 2.2, 0)), _placed("OE2", "O", "GLU", 35, (100, 0, 0)),
+    _placed("OD1", "O", "ASP", 52, (102.88, 0, 0)), _placed("OD2", "O", "ASP", 52, (100, -3.3, 0)),
+]
+
+
+def test_histidine_nd1_ne2_and_carboxylate_pair_facts():
+    from myrmidon.engines.structure.prepare import CONTACTS_ARE_NOT_STATES, inspect_pdb_atoms
+
+    profile, _ = inspect_pdb_atoms(ACTIVE_SITE)
+    assert (profile.histidines, profile.histidine_contacts, profile.carboxylate_pairs,
+            profile.contacts_note) == (
+        ["A:HIS57", "A:HIS40", "A:HIS80"],
+        ["A:HIS40: ND1 -> A:ZN201 ZN 2.05",
+         "A:HIS57: ND1 -> A:ASP102 OD2 2.71, A:HOH300 O 3.20; NE2 -> A:SER195 OG 3.03"],
+        ["A:GLU35 OE2 - A:ASP52 OD1 (2.88 A)"], CONTACTS_ARE_NOT_STATES)
+
+
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 #: a deposited excerpt of 3HTB: three residues of chain A, nine atoms with a B location, the
 #: ligand JZ4, two phosphates, a buffer molecule, three crystal waters
