@@ -509,6 +509,32 @@ def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, monkeypatch, mut
         leu17, len(mutations), sel.mutated, said)
 
 
+#: the pocket as a deposit, with a second water far from the ligand
+BRIDGED = "\n".join(a.line for a in [
+    *POCKET, _placed("O", "O", "HOH", 51, (30, 0, 0), "HETATM")]) + "\nEND\n"
+# (the residues kept by label, whether the selection is made, the waters kept, the refusal):
+# one water of two by its label or by its number alone; a label the chain does not hold
+KEPT_BY_LABEL = [
+    (["A:HOH50"], True, {"HOH": 1}, set()),
+    (["A:50"], True, {"HOH": 1}, set()),
+    (["A:HOH99"], False, None, {"STRUCTURE_KEEP_NOT_FOUND"}),
+    (["A:1"], False, None, {"STRUCTURE_KEEP_NOT_FOUND"}),
+]
+
+
+@pytest.mark.parametrize("keep,ok,kept,refusal", KEPT_BY_LABEL)
+def test_selective_keep_retains_named_bridging_water_and_refuses_unknown(
+        ws_ctx, monkeypatch, keep, ok, kept, refusal):
+    named = _select(ws_ctx, monkeypatch, BRIDGED, chains=["A"], ligand="LIG",
+                    build_missing_atoms=False)
+    sel = _select(ws_ctx, monkeypatch, BRIDGED, chains=["A"], ligand="LIG", keep=keep,
+                  build_missing_atoms=False)
+    assert (named.system_profile["bridging_waters"], named.system_profile["pocket_waters"],
+            sel.ok, getattr(sel, "kept_hetero", None),
+            {f.id for f in sel.findings} & {"STRUCTURE_KEEP_NOT_FOUND"}) == (
+        ["A:HOH50: A:LIG1 N1 1.73, A:ASP10 OD1 2.29"], 1, ok, kept, refusal)
+
+
 def _atoms(ctx, path) -> list[str]:
     return [ln for ln in ctx.workspace.resolve(path).read_text().splitlines()
             if ln.startswith(("ATOM", "HETATM"))]

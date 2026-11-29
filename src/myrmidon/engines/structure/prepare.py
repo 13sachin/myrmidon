@@ -748,10 +748,37 @@ def discarded_chain_findings(atoms: list[PdbAtom], kept: list[PdbAtom]) -> list[
 def partition(atoms: list[PdbAtom], chains: list[str], keep: list[str], taken: set[int]):
     """The deposit's atoms by what a selection does with them: (the polymer of the kept
     chains, the heteroatoms kept with it, each kept name's residue count, each discarded
-    name's residue count, the chains whose polymer is discarded). ``taken`` holds the
-    ``id`` of atoms already split out (the ligands)."""
+    name's residue count, the chains whose polymer is discarded, the kept labels that name
+    no one residue). ``taken`` holds the ``id`` of atoms already split out (the ligands).
+    An entry of ``keep`` without a colon is a residue name, kept at every copy in the kept
+    chains; one with a colon is one HETATM residue of a kept chain by its deposited label
+    (``"A:HOH416"``, or ``"A:416"`` where one residue has that number). A label matching
+    none, or more than one, is returned with the labels it could have meant: the ones it
+    matches, else the chain's nearest by residue number."""
     from collections import Counter
 
+    names = {k for k in keep if ":" not in k}
+    labels: dict[tuple, str] = {}  # each HETATM residue a label could name
+    for a in atoms:
+        if a.record == "HETATM" and a.chain in chains and id(a) not in taken:
+            labels.setdefault((a.residue, a.resname), _residue_label(a))
+    by_label: dict[str, list[tuple]] = {}
+    for key, label in labels.items():
+        (chain, resseq, icode), _ = key
+        for said in (label, f"{chain}:{resseq}{icode}"):
+            by_label.setdefault(said, []).append(key)
+    single: set[tuple] = set()
+    unmatched: dict[str, list[str]] = {}
+    for entry in (k for k in keep if ":" in k):
+        found = by_label.get(entry, [])
+        if len(found) == 1:
+            single.add(found[0])
+            continue
+        number = re.search(r"-?\d+(?=[A-Za-z]?$)", entry)
+        chain = entry.partition(":")[0]
+        unmatched[entry] = [labels[k] for k in found] or [labels[k] for k in sorted(
+            (k for k in labels if k[0][0] == chain),
+            key=lambda k: abs(k[0][1] - int(number.group())) if number else 0)[:5]]
     polymer: list[PdbAtom] = []
     hetero: list[PdbAtom] = []
     kept: Counter[str] = Counter()
@@ -768,12 +795,12 @@ def partition(atoms: list[PdbAtom], chains: list[str], keep: list[str], taken: s
                 polymer.append(a)
             else:
                 other_chains.add(a.chain)
-        elif a.resname in keep and a.chain in chains:
+        elif a.chain in chains and (a.resname in names or (a.residue, a.resname) in single):
             hetero.append(a)
             kept[a.resname] += first
         else:
             discarded[a.resname] += first
-    return polymer, hetero, kept, discarded, other_chains
+    return polymer, hetero, kept, discarded, other_chains, unmatched
 
 
 def one_letter_chains(chains: list[str]) -> dict[str, str] | None:
@@ -916,6 +943,8 @@ def metal_shells(atoms: list[PdbAtom], cutoff: float = 3.0) -> list[str]:
     return out
 
 
+#: how many bridging waters a system's profile names; ``pocket_waters`` counts them all
+BRIDGING_WATERS = 12
 #: the names a histidine carries, as deposited or as a force field names its states
 HISTIDINE_RESNAMES = frozenset({"HIS", "HID", "HIE", "HIP", "HSD", "HSE", "HSP"})
 #: the names an aspartate or glutamate carries, likewise
@@ -970,6 +999,26 @@ def carboxylate_pairs(polymer: list[PdbAtom], cutoff: float = POCKET_CUTOFF_A) -
             f"({d:.2f} A)" for d, a, b in sorted(closest.values(), key=lambda c: c[0])]
 
 
+def bridging_waters(polymer: list[PdbAtom], anchors: list[PdbAtom], waters: list[PdbAtom],
+                    cutoff: float = POCKET_CUTOFF_A) -> list[str]:
+    """The crystal waters whose oxygen lies within ``cutoff`` Å of both a heavy atom other
+    than carbon of ``anchors`` (ligand copies and metals) and one of the polymer, as
+    deposited: each with its nearest atom of either
+    (``"A:HOH416: A:BEN246 N2 2.91, A:VAL227 O 2.78"``), the shortest sum of the two
+    distances first. Its label is what a selection's ``keep`` takes. Distances only: no
+    interaction is named."""
+    oxygens = [w for w in waters if heteroatom(w)]
+    sides = [[a for a in side if heteroatom(a)] for side in (anchors, polymer)]
+    near = [_within([a.xyz for a in side], [w.xyz for w in oxygens], cutoff) for side in sides]
+    found = sorted(
+        (by_anchor[0][0] + by_polymer[0][0], i, by_anchor[0], by_polymer[0])
+        for i, (by_anchor, by_polymer) in enumerate(zip(*near, strict=True))
+        if by_anchor and by_polymer)
+    return [f"{_residue_label(oxygens[i])}: " + ", ".join(
+        f"{_residue_label(side[k])} {side[k].name.strip()} {d:.2f}"
+        for side, (d, k) in zip(sides, hit, strict=True)) for _, i, *hit in found]
+
+
 def atom_count(path) -> Reading[int | None]:
     """How many atoms a structure file holds: a .gro's count line, a PDB's ATOM and HETATM
     records of the first model; None for a file it cannot read so."""
@@ -1007,8 +1056,9 @@ class SystemProfile(BaseModel):
     """The physical facts of a system's files, read deterministically for the agent to reason
     over: its chains and residues, sequence gaps, disulfide candidates with their S-S
     distances, histidines and what lies around their ring nitrogens, close carboxylate
-    pairs, coordinated metals, pocket waters, the ligand's atoms and hydrogens, and where
-    the topology's residue numbering departs from the deposited one."""
+    pairs, coordinated metals, the crystal waters between a ligand or metal and the
+    polymer, the ligand's atoms and hydrogens, and where the topology's residue numbering
+    departs from the deposited one."""
 
     chains: list[str] = Field(default_factory=list)
     protein_residues: int = 0
@@ -1026,7 +1076,10 @@ class SystemProfile(BaseModel):
     carboxylate_pairs: list[str] = Field(default_factory=list)
     contacts_note: str | None = None  # CONTACTS_ARE_NOT_STATES, beside any distance above
     metals: list[str] = Field(default_factory=list)  # e.g. "A:ZN201"
-    pocket_waters: int = 0  # crystal waters within 3.5 A of both polymer and hetero/ligand
+    # crystal waters within 3.5 A of both a ligand or metal and the polymer (atoms other
+    # than carbon): how many, and the nearest of them with the atom each lies nearest
+    pocket_waters: int = 0
+    bridging_waters: list[str] = Field(default_factory=list)  # "A:HOH416: A:BEN246 N2 2.91, ..."
     forcefield: str | None = None
     restraint_defines: list[str] = Field(default_factory=list)
     tc_grps: str | None = None
@@ -1127,28 +1180,22 @@ def inspect_pdb_atoms(
 
     # Metals & pocket waters
     metals: list[str] = []
-    seen_metals: set[tuple[str, int, str]] = set()
-    water_coords: list[tuple[float, float, float]] = []
+    metal_atoms: list[PdbAtom] = []
+    waters: list[PdbAtom] = []
     for a in atoms:
         if a.record == "HETATM":
-            is_metal = a.resname in METAL_RESNAMES or a.element in METAL_RESNAMES
-            if is_metal and a.residue not in seen_metals:
-                seen_metals.add(a.residue)
-                metals.append(f"{a.chain}:{a.resname}{a.resseq}{a.icode}")
+            if a.resname in METAL_RESNAMES or a.element in METAL_RESNAMES:
+                metal_atoms.append(a)
+                if _residue_label(a) not in metals:
+                    metals.append(_residue_label(a))
             elif a.resname in water_names():
-                water_coords.append(a.xyz)
+                waters.append(a)
 
     lig_list = ligand_atoms or (
         [a for a in atoms if a.record == "HETATM" and a.resname == ligand_name]
         if ligand_name else []
     )
-    lig_coords = [a.xyz for a in lig_list]
-    poly_coords = [a.xyz for a in polymer]
-    pocket_waters = 0
-    if lig_coords and poly_coords and water_coords:
-        pocket_waters = sum(bool(lig) and bool(poly) for lig, poly in zip(
-            _within(lig_coords, water_coords, 3.5), _within(poly_coords, water_coords, 3.5),
-            strict=True))
+    bridging = bridging_waters(polymer, [*lig_list, *metal_atoms], waters)
 
     offsets: list[str] = []
     for top_id, label in res_map.items():
@@ -1172,10 +1219,12 @@ def inspect_pdb_atoms(
         histidines=histidines[:20],
         histidine_contacts=his_contacts[:20],
         carboxylate_pairs=acid_pairs,
-        contacts_note=CONTACTS_ARE_NOT_STATES if his_contacts or acid_pairs else None,
+        contacts_note=(CONTACTS_ARE_NOT_STATES if his_contacts or acid_pairs or bridging
+                       else None),
         metals=metals,
         metal_shells=metal_shells(atoms),
-        pocket_waters=pocket_waters,
+        pocket_waters=len(bridging),
+        bridging_waters=bridging[:BRIDGING_WATERS],
         residue_offset_examples=offsets[:10],
         has_residue_offset=bool(offsets),
         experimental_ph=deposit.experimental_ph if deposit else None,
@@ -1360,10 +1409,12 @@ class StructureSelectRequest(BaseModel):
         "its own file")
     keep: list[str] = Field(
         default_factory=list,
-        description="residue names of heteroatoms kept with the macromolecule (a "
-        "structural metal such as 'ZN', crystal waters as 'HOH'), each written after TER "
-        "as a chain of its own so pdb2gmx types it apart from the polymer; every other "
-        "HETATM residue is discarded and counted")
+        description="heteroatoms kept with the macromolecule: a residue name keeps every "
+        "copy in the kept chains (a structural metal as 'ZN', all crystal waters as 'HOH'), "
+        "a deposited residue label keeps that one residue ('A:HOH416', as bridging_waters "
+        "names a water); each name is written after TER as a chain of its own so pdb2gmx "
+        "types it apart from the polymer; every other HETATM residue is discarded and "
+        "counted, and a label the kept chains do not hold is refused")
     mutations: list[str] = Field(
         default_factory=list,
         description="residue identity changes, as CHAIN:OLD<number>->NEW: a protonation "
@@ -1442,8 +1493,19 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
     if refusal is not None:
         return refuse(*refusal)
     ligand_atoms = [a for inst in instances for a in inst]
-    polymer, hetero, kept, discarded, other_chains = partition(
+    polymer, hetero, kept, discarded, other_chains, unmatched = partition(
         atoms, params.chains, params.keep, {id(a) for a in ligand_atoms})
+    if unmatched:
+        return refuse(
+            f"keep names {len(unmatched)} residue label(s) that match no one HETATM residue "
+            "of the kept chains",
+            selection_finding(
+                "STRUCTURE_KEEP_NOT_FOUND",
+                "; ".join(f"{entry} matches no one residue"
+                          + (f" (the kept chains hold {', '.join(near)})" if near else "")
+                          for entry, near in unmatched.items()),
+                "name a HETATM residue of a kept chain by its deposited label, or a residue "
+                "name to keep every copy", ["keep"]))
     kept_residues = {a.residue for a in polymer + hetero + ligand_atoms}
     gaps = chain_gap_findings(polymer, deposit)
     advisory = [*discarded_chain_findings(atoms, polymer + hetero + ligand_atoms),
