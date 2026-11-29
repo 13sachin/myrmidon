@@ -9,6 +9,10 @@ kept or changed.
 
 - each ligand copy's file with the chemical dictionary's and PubChem's facts of it;
 - the histidines, the metals and what binds them, the crystallisation pH;
+- `histidine_contacts` (what lies nearest each ND1 and NE2), `carboxylate_pairs`
+  (aspartate and glutamate oxygens close to each other) and `bridging_waters` (each
+  crystal water between a ligand or metal and the polymer, by its label): deposited
+  distances, stated to the researcher as they are and never read as a state;
 - the counts of what was discarded.
 
 ## Decisions it surfaces
@@ -21,7 +25,9 @@ a gap in a chain the question involves          ──► `split_at_gaps`, or a 
                                                     the researcher's; nothing is modelled in
 a structural metal                              ──► `keep`; a parametrised centre is not
                                                     `ligand_parametrize`'s (it refuses one)
-crystal waters in a pocket                      ──► `keep` names them, or they are discarded
+crystal waters in a pocket                      ──► `keep` takes each by its label
+                                                    (`"A:HOH416"`) or all by name (`"HOH"`);
+                                                    the rest are discarded
 a residue missing side-chain atoms              ──► pdb2gmx refuses it: `build_missing_atoms`
                                                     lists each one built
 ```

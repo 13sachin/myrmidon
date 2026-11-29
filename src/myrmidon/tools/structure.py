@@ -46,9 +46,9 @@ class StructureSelectParams(StructureSelectRequest):
     select_structure,
     report_params=('structure', 'chains', 'ligand', 'ligands', 'keep', 'mutations', 'altloc'),
     description="Split a deposited structure (.cif or .pdb) into the macromolecule (chains kept, "
-                "residues mutated or protonated as named), one file per ligand copy, and what "
-                "is discarded (waters, buffer, other chains, alternate locations), with counts "
-                "and dictionary facts.",
+                "residues mutated or protonated as named), one file per ligand copy, what is "
+                "kept (a residue name, or one residue as 'A:HOH416') and what is discarded "
+                "(waters, buffer, other chains), with counts and dictionary facts.",
     tags={"prep", "structures"},
 )
 def structure_select(ctx: ToolContext, params: StructureSelectParams) -> Observation:

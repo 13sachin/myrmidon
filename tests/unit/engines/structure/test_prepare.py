@@ -387,6 +387,36 @@ def test_an_atom_at_exactly_the_cutoff_is_a_neighbour_and_an_atom_is_not_its_own
     assert metal_shells(atoms) == ["A:ZNX1: A:HOH2 O 3.00"]
 
 
+#: His57's ring nitrogens with an aspartate oxygen, a water and a third oxygen farther off
+#: around ND1 and a serine oxygen at NE2, beside its own backbone nitrogen and a carbon; His40
+#: with a zinc nearer than any of them; His80 with nothing near; and Glu35 beside Asp52, two
+#: of their oxygen pairs within the cutoff
+ACTIVE_SITE = [
+    _placed("N", "N", "HIS", 57, (0, 2.0, 0)), _placed("ND1", "N", "HIS", 57, (0, 0, 0)),
+    _placed("NE2", "N", "HIS", 57, (2.2, 0, 0)),
+    _placed("OD2", "O", "ASP", 102, (-2.71, 0, 0)), _placed("CB", "C", "ASP", 102, (0, 0, 2.0)),
+    _placed("OG", "O", "SER", 195, (5.23, 0, 0)), _placed("O", "O", "GLY", 193, (0, 0, -3.4)),
+    _placed("O", "O", "HOH", 300, (0, -3.2, 0), "HETATM"),
+    _placed("ND1", "N", "HIS", 40, (0, 50, 0)),
+    _placed("ZN", "ZN", "ZN", 201, (0, 52.05, 0), "HETATM"),
+    _placed("NE2", "N", "HIS", 80, (50, 0, 0)),
+    _placed("OE1", "O", "GLU", 35, (100, 2.2, 0)), _placed("OE2", "O", "GLU", 35, (100, 0, 0)),
+    _placed("OD1", "O", "ASP", 52, (102.88, 0, 0)), _placed("OD2", "O", "ASP", 52, (100, -3.3, 0)),
+]
+
+
+def test_histidine_nd1_ne2_and_carboxylate_pair_facts():
+    from myrmidon.engines.structure.prepare import CONTACTS_ARE_NOT_STATES, inspect_pdb_atoms
+
+    profile, _ = inspect_pdb_atoms(ACTIVE_SITE)
+    assert (profile.histidines, profile.histidine_contacts, profile.carboxylate_pairs,
+            profile.contacts_note) == (
+        ["A:HIS57", "A:HIS40", "A:HIS80"],
+        ["A:HIS40: ND1 -> A:ZN201 ZN 2.05",
+         "A:HIS57: ND1 -> A:ASP102 OD2 2.71, A:HOH300 O 3.20; NE2 -> A:SER195 OG 3.03"],
+        ["A:GLU35 OE2 - A:ASP52 OD1 (2.88 A)"], CONTACTS_ARE_NOT_STATES)
+
+
 FIXTURES = Path(__file__).parents[3] / "fixtures"
 #: a deposited excerpt of 3HTB: three residues of chain A, nine atoms with a B location, the
 #: ligand JZ4, two phosphates, a buffer molecule, three crystal waters
@@ -477,6 +507,32 @@ def test_a_residue_is_mutated_or_protonated_by_its_name(ws_ctx, monkeypatch, mut
     assert (atoms, len(sel.mutated), sel.system_profile.get("mutated_residues", []),
             "STRUCTURE_RESIDUES_MUTATED" in {f.id for f in sel.findings}) == (
         leu17, len(mutations), sel.mutated, said)
+
+
+#: the pocket as a deposit, with a second water far from the ligand
+BRIDGED = "\n".join(a.line for a in [
+    *POCKET, _placed("O", "O", "HOH", 51, (30, 0, 0), "HETATM")]) + "\nEND\n"
+# (the residues kept by label, whether the selection is made, the waters kept, the refusal):
+# one water of two by its label or by its number alone; a label the chain does not hold
+KEPT_BY_LABEL = [
+    (["A:HOH50"], True, {"HOH": 1}, set()),
+    (["A:50"], True, {"HOH": 1}, set()),
+    (["A:HOH99"], False, None, {"STRUCTURE_KEEP_NOT_FOUND"}),
+    (["A:1"], False, None, {"STRUCTURE_KEEP_NOT_FOUND"}),
+]
+
+
+@pytest.mark.parametrize("keep,ok,kept,refusal", KEPT_BY_LABEL)
+def test_selective_keep_retains_named_bridging_water_and_refuses_unknown(
+        ws_ctx, monkeypatch, keep, ok, kept, refusal):
+    named = _select(ws_ctx, monkeypatch, BRIDGED, chains=["A"], ligand="LIG",
+                    build_missing_atoms=False)
+    sel = _select(ws_ctx, monkeypatch, BRIDGED, chains=["A"], ligand="LIG", keep=keep,
+                  build_missing_atoms=False)
+    assert (named.system_profile["bridging_waters"], named.system_profile["pocket_waters"],
+            sel.ok, getattr(sel, "kept_hetero", None),
+            {f.id for f in sel.findings} & {"STRUCTURE_KEEP_NOT_FOUND"}) == (
+        ["A:HOH50: A:LIG1 N1 1.73, A:ASP10 OD1 2.29"], 1, ok, kept, refusal)
 
 
 def _atoms(ctx, path) -> list[str]:
