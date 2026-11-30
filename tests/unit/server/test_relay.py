@@ -363,6 +363,8 @@ STALLS = [
     (("study_open", "call", ""), 429),
     (("file_read", "observe", ""), 429),
     (("job_status", "observe", ""), 429),  # a job seen to start running: nothing collected
+    (("stage_run", "observe", ""), 429),  # a booking previewed: nothing submitted
+    (("session_start", "session_start", ""), 429),
     (("protocol_write", "call", "INVALID_PARAMS"), 429),
     (("job_status", "call", ""), 200),  # the call that collected a run
     (("protocol_write", "call", ""), 200),
@@ -374,11 +376,16 @@ def test_a_study_that_does_not_advance_stops_the_session_at_its_stall_limit(
         relay, study, event, status):
     root, record = study
     _, base = relay(Endpoint(), studies_root=root, max_stall_turns=2)
-    within = [_ask(base).status_code for _ in range(2)]
+
+    def listing() -> int:  # no model turn: neither counted nor stopped
+        return httpx.request("GET", base + "/lab/models", timeout=20,
+                             headers={"Authorization": f"Bearer {TOKEN}"}).status_code
+
+    within = [_ask(base).status_code, listing(), _ask(base).status_code]
     record(event)
     third = _ask(base)
-    assert (within, third.status_code, _error(third) or STALL_CIRCUIT_OPEN) == (
-        [200, 200], status, STALL_CIRCUIT_OPEN)
+    assert (within, third.status_code, _error(third) or STALL_CIRCUIT_OPEN, listing()) == (
+        [200, 200, 200], status, STALL_CIRCUIT_OPEN, 200)
 
 
 def test_the_stall_waits_on_a_live_job_and_restarts_when_the_person_resumes(relay, study):

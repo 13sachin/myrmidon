@@ -23,11 +23,11 @@ and the relay puts the endpoint's key in its place. Every request is counted, th
 and any the shell sends, against the session's ceiling (``[session] max_tokens``); the tokens
 an endpoint did not read from its prompt cache, which are what a session costs, are counted
 against their own (``max_uncached_tokens``). A model that has lost its way spends tokens
-without passing either soon, so the relay also reads the active study before each request
-(``Relay.circuit``): requests that leave its ledger where it was (``max_stall_turns``, not
-counted while a job of the study is queued or running), and refusals with one error code
-since the study last advanced (``max_repeated_refusals``), stop the session for the person.
-Only the person raises a ceiling or closes a circuit: a ``POST
+without passing either soon, so the relay also reads the active study before each of the
+model's turns (``Relay.circuit``): turns that leave its ledger where it was
+(``max_stall_turns``, not counted while a job of the study is queued or running), and
+refusals with one error code since the study last advanced (``max_repeated_refusals``), stop
+the session for the person. Only the person raises a ceiling or closes a circuit: a ``POST
 /_ceiling`` carrying the person's secret, never the session token. A ``POST
 /_myrmidon/observation`` with the session token writes what the confined client captured of a
 model delivery into ``<study>/observations/``, for a study under the studies root, which the
@@ -85,8 +85,9 @@ _HOP = {"host", "authorization", "x-api-key", "content-length", "connection", "k
         "transfer-encoding", "proxy-authorization", "accept-encoding"}
 #: the dialect whose requests name ``/v1/messages`` and carry the key as ``x-api-key``
 _ANTHROPIC = "anthropic-messages"
-#: the tools whose calls read a study and leave it where it was; ``job_status`` is one of
-#: them unless the call collected a run
+#: the paths a model's turn is asked on, in either dialect: what the circuits count and stop
+_TURNS = ("chat/completions", "messages")
+#: the tools whose calls read a study and leave it where it was
 _LOOKS = frozenset({
     "study_open", "mandate_show", "protocol_preview", "session_summary", "doctor",
     "catalog_lookup", "knowledge_search", "skill_lookup", "lookup", "file_read", "file_check",
@@ -171,7 +172,9 @@ class Relay:
     def _progress(self) -> tuple[Path, list[tuple[str, bool, str]]] | None:
         """The active study of the project the relay was started in and each event of its
         ledger as (tool, whether it advanced the study, the error code of a refusal or "");
-        None when no study is active or what names it cannot be read."""
+        None when no study is active or what names it cannot be read. A study advances by a
+        call that succeeded and is no look: a preview, a poll that saw a job change state and
+        a session's start are recorded under other kinds, a job's collection as a call."""
         from myrmidon.core.provenance import LEDGER_FILENAME, ProvenanceLedger
         from myrmidon.core.studies import active_workspace_path
 
@@ -184,8 +187,7 @@ class Relay:
             key = (ledger, stat.st_size, stat.st_mtime_ns)
             if self._read[:1] != (key,):
                 self._read = (key, [
-                    (ev.tool, ev.ok and ev.tool not in _LOOKS
-                     and (ev.tool != "job_status" or ev.kind == "call"),
+                    (ev.tool, ev.ok and ev.kind == "call" and ev.tool not in _LOOKS,
                      ev.error.code if ev.error is not None and not ev.ok else "")
                     for ev in ProvenanceLedger(ledger).events()])
             return study, self._read[1]
@@ -424,7 +426,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(403, RELAY_HOST_NOT_CONFIGURED, f"{name or self.path!r} is not an "
                          f"endpoint of endpoints.toml ({', '.join(sorted(relay.bases))})")
             return
-        open_circuit = relay.circuit()
+        turn = self.command == "POST" and rest.partition("?")[0].endswith(_TURNS)
+        open_circuit = relay.circuit() if turn else None
         if open_circuit is not None:
             self._refuse(429, *open_circuit)
             return
@@ -490,7 +493,8 @@ class _Handler(BaseHTTPRequestHandler):
         it says nothing), and the call that ends the answer to the client, left to the caller
         (None once the connection is lost). An endpoint that times out or fails before
         answering is refused as 504/502; one cut off mid-answer, or a client that hangs up,
-        ends the connection with the upstream stream closed."""
+        ends the connection with the upstream stream closed, and what the answer had stated
+        by then is no count of it: an Anthropic stream states its output last."""
         import httpx
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
