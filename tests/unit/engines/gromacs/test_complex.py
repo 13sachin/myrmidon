@@ -57,17 +57,18 @@ def host(tmp_path):
     return tmp_path
 
 
-def _jz4(where: Path, names=None, restrained=range(1, 11), itp=JZ4_ITP, molecule="JZ4"
-         ) -> Component:
-    """JZ4's coordinates (its atoms in the order ``names`` gives, the .itp's by default),
-    molecule and restraints."""
+def _jz4(where: Path, names=None, restrained=range(1, 11), itp=JZ4_ITP, molecule="JZ4",
+         y: float = 2.4, file: str | None = None) -> Component:
+    """JZ4's coordinates (its atoms in the order ``names`` gives, the .itp's by default, at
+    ``y`` nm, 0.4 nm from the protein's by default), molecule and restraints."""
     names = names or [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text()).value["JZ4"]]
-    rows = "".join(f"    1  {molecule}{name:>5}{i:5d}   2.000   2.000   2.000\n"
+    rows = "".join(f"    1  {molecule}{name:>5}{i:5d}   2.000{y:8.3f}   2.000\n"
                    for i, name in enumerate(names, start=1))
-    (where / f"{molecule}.gro").write_text(f"{molecule}\n{len(names):5d}\n{rows}   3.0 3.0 3.0\n")
+    file = file or f"{molecule}.gro"
+    (where / file).write_text(f"{molecule}\n{len(names):5d}\n{rows}   3.0 3.0 3.0\n")
     (where / f"posre_{molecule}.itp").write_text("[ position_restraints ]\n" + "".join(
         f"{i} 1 1000 1000 1000\n" for i in restrained or ()))
-    return Component(structure=where / f"{molecule}.gro", itp=itp,
+    return Component(structure=where / file, itp=itp,
                      restraints=where / f"posre_{molecule}.itp" if restrained else None,
                      label=molecule)
 
@@ -177,6 +178,29 @@ def test_assembly_names_every_generated_include(host):
         "complex_atomtypes.itp", "JZ4.itp", "posre_JZ4.itp"}
 
 
+# (where each component's atoms lie, its .itp): copies of one molecule defined once; a
+# component on atoms already placed refused; one out of contact with them said
+PLACEMENTS = [
+    ([(2.4, JZ4_ITP)], ["JZ4"], []),
+    ([(2.4, JZ4_ITP), (2.8, JZ4_ITP)], ["JZ4", "JZ4"], []),
+    ([(2.0, JZ4_ITP)], None, ["COMPLEX_COMPONENT_CLASH"]),
+    ([(2.4, JZ4_ITP), (2.4, JZ4_ITP)], None, ["COMPLEX_COMPONENT_CLASH"]),
+    ([(4.0, JZ4_ITP)], ["JZ4"], ["COMPLEX_COMPONENT_DETACHED"]),
+    ([(2.4, JZ4_ITP), (2.8, LIGAND / "jz4_dictionary_GMX.itp")], None,
+     ["COMPLEX_MOLECULE_NAME_TAKEN"]),
+]
+
+
+@pytest.mark.parametrize("components,rows,said", PLACEMENTS)
+def test_components_are_held_to_what_is_placed_and_copies_share_a_definition(
+        host, components, rows, said):
+    made = _assemble(host, *(_jz4(host, y=y, itp=itp, file=f"c{i}.gro")
+                             for i, (y, itp) in enumerate(components)))
+    top = None if isinstance(made, Refusal) else made.top.read_text().splitlines()
+    written = top and (top.count('#include "JZ4.itp"'), [ln.split()[0] for ln in top[-len(rows):]])
+    assert ([f.id for f in made.findings], written) == (said, rows and (1, rows))
+
+
 def _in_study(ws_ctx) -> dict[str, str]:
     """The protein and JZ4 as acpype parametrised it, in the study."""
     stage = ws_ctx.workspace.stage("input")
@@ -185,7 +209,7 @@ def _in_study(ws_ctx) -> dict[str, str]:
     (stage / "lig.itp").write_text(JZ4_ITP.read_text())
     names = [a["name"] for a in parse_itp_atoms(JZ4_ITP.read_text()).value["JZ4"]]
     (stage / "lig.gro").write_text("JZ4\n   22\n" + "".join(
-        f"    1  JZ4{name:>5}{i:5d}   2.000   2.000   2.000\n"
+        f"    1  JZ4{name:>5}{i:5d}   2.000   2.400   2.000\n"
         for i, name in enumerate(names, start=1)) + "   3.0 3.0 3.0\n")
     return {k: ws_ctx.workspace.relpath(stage / k) for k in
             ("protein.top", "protein.gro", "lig.itp", "lig.gro")}
@@ -247,6 +271,18 @@ def test_another_pose_of_a_parametrised_ligand_is_placed_on_its_parameters(host)
     assert (made.placed[0].atoms, made.placed[0].hydrogens_placed,
             [round(float(x), 3) for x in oxygen], [a["charge"] for a in written]) == (
         22, 12, [2.341, -2.354, -0.434], [a["charge"] for a in given])
+
+
+def test_two_poses_of_one_parametrised_ligand_are_copies_each_laid_in_its_own_file(host):
+    itp = _parametrised(host / "ligand")
+    (host / "pose.pdb").write_text(DEPOSIT)
+    (host / "other.pdb").write_text("".join(
+        ln[:30] + f"{float(ln[30:38]) + 10.0:8.3f}" + ln[38:] + "\n"
+        if ln.startswith("HETATM") else ln + "\n" for ln in DEPOSIT.splitlines()))
+    made = _assemble(host, Component(structure=host / "pose.pdb", itp=itp),
+                     Component(structure=host / "other.pdb", itp=itp))
+    assert ([p.name for p in made.posed], [c.molecule for c in made.placed]) == (
+        ["JZ4_pose.gro", "JZ4_pose_2.gro"], ["JZ4", "JZ4"])
 
 
 # (the pose, whether the .itp's parametrisation is beside it, why it is refused): a pose of

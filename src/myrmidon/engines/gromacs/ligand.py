@@ -39,7 +39,6 @@ from myrmidon.engines.structure.protonation import (
     ATOMIC_NUMBER,
     _complete_pdb,
     _heavy_atoms,
-    _named,
     _place,
     _same_stereo,
     _session_env,
@@ -47,6 +46,7 @@ from myrmidon.engines.structure.protonation import (
     atom_name,
     hydrogen_count,
     mapped_smiles,
+    perceived,
     ph_states,
     read_bonded,
     state_mol,
@@ -268,7 +268,33 @@ def _identity_against(index: dict[str, int], element: dict[int, str],
     return found
 
 
-def formula_finding(source: Path, mol, net_charge: int) -> Finding | None:
+#: residue codes a docking program or a hand-built file gives a molecule no dictionary names
+_PLACEHOLDER_RESNAMES = frozenset({"LIG", "UNL", "MOL", "DRG", "UNK"})
+
+
+def _residue_ccd(workspace_root: Path, source: Path) -> dict:
+    """The dictionary entry of the residue code of a .pdb that carries no selection sidecar
+    of its own (a pose copied or docked into the study): a sidecar a selection in this study
+    wrote for the same code, else the RCSB Chemical Component Dictionary's; empty for a
+    placeholder code or one neither holds."""
+    code = (residue_name(source) or "").strip().upper() if source.suffix.lower() == ".pdb" else ""
+    if not code or code in _PLACEHOLDER_RESNAMES:
+        return {}
+    for meta in sorted(workspace_root.glob("*/*.pdb.myrmidon.json")):
+        try:
+            data = json.loads(meta.read_text())
+        except (OSError, ValueError):  # No data lost: another sidecar, or the dictionary's
+            continue
+        if (isinstance(data, dict) and str(data.get("resname", "")).upper() == code
+                and isinstance(data.get("ccd"), dict) and data["ccd"]):
+            return data["ccd"]
+    from myrmidon.knowledge.databases import ccd_table_of
+
+    return ccd_table_of(code, timeout=10)
+
+
+def formula_finding(source: Path, mol, net_charge: int,
+                    entry: dict | None = None) -> Finding | None:
     """The molecule about to be parametrised beside its residue code's dictionary drawing,
     when its selection wrote one beside it: the state's own formula at its net charge and
     the dictionary's at its reference charge, two facts. A difference is a fact for the
@@ -279,7 +305,7 @@ def formula_finding(source: Path, mol, net_charge: int) -> Finding | None:
     reading = dictionary_entry(source)
     if reading.unread:
         return reading.findings(str(sidecar_path(source.parent, source.name)))[0]
-    ccd = reading.value
+    ccd = reading.value or (entry or {})
     counts = formula_counts(ccd.get("formula") or "")
     if not counts or ccd.get("reference_charge") is None:
         return None
@@ -427,7 +453,8 @@ def parametrize_ligand(ctx: ToolContext, params):
     env, timeout = _session_env(ctx, info), envelope.max_minutes * 60
 
     entry_reading = dictionary_entry(source)
-    entry = entry_reading.value
+    entry = entry_reading.value or (
+        _residue_ccd(ctx.workspace.root, source) if not entry_reading.unread else {})
     try:
         mol = state_of(params, given, entry)
     except Refused as exc:
@@ -444,7 +471,7 @@ def parametrize_ligand(ctx: ToolContext, params):
     h = sum(a.GetAtomicNum() == 1 for a in mol.GetAtoms())
     added = h - hydrogen_count(given)
 
-    differs = [f for f in [formula_finding(source, mol, params.net_charge)] if f]
+    differs = [f for f in [formula_finding(source, mol, params.net_charge, entry)] if f]
     electrons = sum(a.GetAtomicNum() for a in mol.GetAtoms()) - params.net_charge
     unpaired = params.multiplicity - 1
     if params.charge_method == "bcc" and (electrons < unpaired or (electrons - unpaired) % 2):
@@ -711,7 +738,6 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
     rewritten."""
     import numpy as np
     from rdkit import Chem
-    from rdkit.Chem import rdDetermineBonds
     from rdkit.Geometry import Point3D
 
     beside = parametrised_beside(itp)
@@ -755,24 +781,6 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
     for k, atom in enumerate(state.GetAtoms()):
         atom.SetIntProp("_itp_heavy", k)
 
-    def perceived(rows):
-        """Heavy atoms (name, atomic number, Å) with the connectivity RDKit perceives."""
-        seen = Chem.RWMol()
-        conformer = Chem.Conformer(len(rows))
-        for k, (name, number, xyz) in enumerate(rows):
-            atom = Chem.Atom(number)
-            atom.SetNoImplicit(True)
-            _named(atom, name, "LIG")  # the names an ambiguous laying is told by
-            seen.AddAtom(atom)
-            conformer.SetAtomPosition(k, Point3D(*xyz))
-        seen.AddConformer(conformer, assignId=True)
-        try:
-            rdDetermineBonds.DetermineConnectivity(seen)
-        except (ValueError, RuntimeError) as exc:
-            raise _not_the_molecule(f"{pose.name}: RDKit perceives no bonds between its "
-                                    f"atoms ({exc})") from exc
-        return seen.GetMol()
-
     def bonds_of(m) -> set[frozenset[int]]:
         return {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in m.GetBonds()}
 
@@ -781,7 +789,7 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
     named_as_parametrised = (
         len(found) == len(own) and {n for n, _, _ in found} == own
         and bonds_of(perceived([(names[i], mol.GetAtomWithIdx(i).GetAtomicNum(),
-                                 where[names[i]]) for i in heavy])) == bonds_of(state))
+                                 where[names[i]]) for i in heavy], pose.name)) == bonds_of(state))
     if named_as_parametrised:
         laid = Chem.RWMol(state)
         conformer = Chem.Conformer(laid.GetNumAtoms())
@@ -798,13 +806,13 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
             "the molecule's graph: give the pose as a .pdb")
     else:
         laid = _place(state, perceived([(n, ATOMIC_NUMBER.get(el, 0), xyz)
-                                        for n, el, xyz in found]), "LIG")
+                                        for n, el, xyz in found], pose.name), "LIG")
     # the pose's own hydrogens are kept only where every atom it names, hydrogens included,
     # is bonded as the molecule's: a hydrogen named as another atom's is not that atom's
     if (named_as_parametrised and len(where) == len(atoms) == len(names)
             and set(where) == set(names)
             and bonds_of(perceived([(n, mol.GetAtomWithIdx(i).GetAtomicNum(), where[n])
-                                    for i, n in enumerate(names)])) == bonds_of(mol)):
+                                    for i, n in enumerate(names)], pose.name)) == bonds_of(mol)):
         positions[:] = [where[n] for n in names]
         placed = 0
     else:

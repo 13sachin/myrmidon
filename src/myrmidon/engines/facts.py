@@ -180,15 +180,15 @@ def system_manifest(ctx, files: dict, context=None, *, cached_only: bool = False
     """The manifest of the system ``files`` (kind -> path) holds, published by the engine
     that reads them, under ``context`` (core/manifest.Context; None adopts the recorded
     one); None when no engine here publishes one for these files."""
-    from myrmidon.engines.structure.prepare import RESIDUE_MAP_FILE, load_residue_map
+    from myrmidon.engines.structure.prepare import load_residue_map, residue_map_file
 
     ws = ctx.workspace
     top = files.get("topology")
     if top is None or ws is None:
         return None
-    residue_map = None
-    if (Path(ws.root) / RESIDUE_MAP_FILE).is_file():
-        residue_map = (Path(ws.root) / RESIDUE_MAP_FILE, load_residue_map(Path(ws.root)))
+    # the labels of the selection this system was built from, else the study's last
+    held = residue_map_file(Path(ws.root), Path(top))
+    residue_map = (held, load_residue_map(Path(ws.root), Path(top))) if held else None
     for engine in adapters_reading(files):
         if engine.system_manifest is not None:
             return engine.system_manifest(ctx, files, data_dir_of(ctx.engines), context,

@@ -96,6 +96,40 @@ def test_state_mol_refuses_mismatched_ambiguous_or_inverted_graph(entry, deposit
     assert stopped.value.findings[0].id == refused
 
 
+#: 2-propylphenol's bonds as a docking program's CONECT records state them
+PROPYLPHENOL_CONECT = ("CONECT 1376 1384\nCONECT 1377 1378 1381\nCONECT 1378 1379\n"
+                       "CONECT 1379 1380\nCONECT 1380 1382 1385\nCONECT 1381 1382\n"
+                       "CONECT 1382 1383\nCONECT 1383 1384\n")
+
+
+def _laid(graph: str, deposit: Path):
+    try:
+        return with_hydrogens(state_mol(Chem.MolFromSmiles(graph), deposit, {})).GetNumAtoms()
+    except Refused as stopped:
+        return stopped.findings[0].id
+
+
+# (a deposit under a residue code no dictionary draws, the CONECT records it carries, the
+# state given): the atoms of the state laid on it, or the refusal
+@pytest.mark.parametrize("deposit, conect, smiles, laid", [
+    ("ligand/jz4_deposit.pdb", "", "CCCc1ccccc1O", 22),
+    ("ligand/jz4_deposit.pdb", PROPYLPHENOL_CONECT, "CCCc1ccccc1O", 22),
+    ("ccd/jq1_3mxf_A1.pdb", "", NEUTRAL_JQ1, 56),
+    # bonds the records state are the molecule's, whatever the geometry would perceive
+    ("ligand/jz4_deposit.pdb", "CONECT 1376 1384\n", "CCCc1ccccc1O",
+     "LIGAND_ATOMS_NOT_THE_STATES"),
+    ("ccd/jq1_3mxf_A1.pdb", "", NEUTRAL_JQ1.replace("[C@H]", "[C@@H]"),
+     "LIGAND_STEREO_DIFFERS"),
+    ("ccd/jq1_3mxf_A1.pdb", "", NEUTRAL_JQ1.replace("OC(C)(C)C", "OC(C)C"),
+     "LIGAND_ATOMS_NOT_THE_STATES"),
+])
+def test_a_state_lies_on_a_deposit_by_its_own_bonds_without_a_dictionary(
+        tmp_path, deposit, conect, smiles, laid):
+    path = tmp_path / "UNL.pdb"
+    path.write_text((FIXTURES / deposit).read_text().replace("END", conect + "END"))
+    assert _laid(smiles, path) == laid
+
+
 def test_ph_states_places_output_using_retained_atom_maps_and_graph_match():
     """Neutral imidazole laid on the deposit is ambiguous by graph alone (which nitrogen
     carries the hydrogen); from the imidazolium laid by name, the map numbers the pH model

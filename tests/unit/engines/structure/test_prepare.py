@@ -698,3 +698,48 @@ def test_a_fetched_component_carries_the_sidecar_a_selected_ligand_does(ws_ctx, 
             sidecar["state"]["deposited"]["hydrogens"], sidecar["hydrogens"], sidecar["source"],
             made.result.ligands[0].sha256, dictionary_entry(path).value) == (
         True, entry, "fetch_pdb", 18, 18, "ccd:IBP:ideal", made.artifacts[0].sha256, entry)
+
+
+def _moved(text: str, residue: str, by: float = 0.0, renumber: int = 0) -> str:
+    """``text`` with ``residue``'s atoms moved ``by`` Å along x, and every residue
+    renumbered by ``renumber``."""
+    out = []
+    for ln in text.splitlines():
+        if ln.startswith(("ATOM", "HETATM")):
+            x = float(ln[30:38]) + (by if ln[17:20] == residue else 0.0)
+            ln = f"{ln[:22]}{int(ln[22:26]) + renumber:4d}{ln[26:30]}{x:8.3f}{ln[38:]}"
+        out.append(ln)
+    return "\n".join(out) + "\n"
+
+
+# (how the second deposit differs from the first): the ligand files two selections of one
+# study write, each paired with its own sidecar, the first's left as written
+@pytest.mark.parametrize("moved,files", [
+    (0.0, ["JZ4_A167.pdb", "JZ4_A167.pdb"]),
+    (1.5, ["JZ4_A167.pdb", "JZ4_A167_2.pdb"]),
+])
+def test_a_second_selection_never_overwrites_a_ligand_copy_of_the_first(ws_ctx, monkeypatch,
+                                                                         moved, files):
+    first = _select(ws_ctx, monkeypatch, EXCERPT, chains=["A"], ligand="JZ4")
+    written = (ws_ctx.workspace.stage("select") / "JZ4_A167.pdb").read_text()
+    second = _select(ws_ctx, monkeypatch, _moved(EXCERPT, "JZ4", moved), chains=["A"],
+                     ligand="JZ4", protein_output="second.pdb")
+    stage = ws_ctx.workspace.stage("select")
+    assert ([first.ligands[0]["file"], second.ligands[0]["file"]],
+            (stage / "JZ4_A167.pdb").read_text() == written,
+            [(stage / (f + ".myrmidon.json")).is_file() for f in files],
+            second.artifacts[1].path.endswith(files[1])) == (files, True, [True, True], True)
+
+
+def test_each_selected_construct_keeps_its_own_residue_labels(ws_ctx, monkeypatch):
+    from myrmidon.engines.structure.prepare import carry_residue_map, load_residue_map
+
+    root = ws_ctx.workspace.root
+    first = _select(ws_ctx, monkeypatch, EXCERPT, chains=["A"], protein_output="a.pdb")
+    second = _select(ws_ctx, monkeypatch, _moved(EXCERPT, "", renumber=100), chains=["A"],
+                     protein_output="b.pdb")
+    built = ws_ctx.workspace.stage("prep") / "system.top"
+    carry_residue_map([None, ws_ctx.workspace.resolve(first.artifacts[0].path)], [built])
+    assert (load_residue_map(root, beside=built).value, load_residue_map(root).value,
+            first.residue_map == second.residue_map) == (
+        first.residue_map, second.residue_map, False)

@@ -56,6 +56,22 @@ def test_parametrize_ligand_builds_bonded_mol2_and_checks_gate_oracle(ligand, en
                 True, "LIG_h.mol2", 22, [])
 
 
+# (the residue code a copied pose carries, the sidecar the study holds for it): a pose with
+# no sidecar of its own takes the study's dictionary entry for its code, or none at all
+@pytest.mark.parametrize("code, study_sidecar", [
+    ("JZ4", {"resname": "JZ4", "ccd": JZ4}),
+    ("UNL", {"resname": "JZ4", "ccd": JZ4}),
+])
+def test_a_pose_without_a_sidecar_is_parametrised_by_its_code_or_its_own_bonds(
+        ligand, engine, code, study_sidecar):
+    ctx, source = ligand
+    source.with_name(source.name + ".myrmidon.json").write_text(json.dumps(study_sidecar))
+    copied = ctx.workspace.stage("input") / "pose_b.pdb"
+    copied.write_text(source.read_text().replace("JZ4", code))
+    made = parametrize_ligand(ctx, _params(ctx, copied))
+    assert (made.ok, made.n_atoms) == (True, 22)
+
+
 @pytest.mark.parametrize("over, refused", [
     ({"smiles": "C1CC(("}, "LIGAND_STATE_UNDERSPECIFIED"),
     ({"smiles": "CCCc1ccccc1[O-]"}, "LIGAND_CHARGE_NOT_THE_STATES"),

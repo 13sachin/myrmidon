@@ -572,7 +572,8 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
                     deposit_atoms: list[PdbAtom] | None = None,
                     kept: Collection[tuple[str, int, str]] = ()
                     ) -> list[dict]:
-    """Each ligand copy as ``<resname>_<chain><resid>.pdb`` (its deposited labels) with the
+    """Each ligand copy as ``<resname>_<chain><resid>.pdb`` (its deposited labels; ``_2``,
+    ``_3``… after it where another selection wrote other atoms under that name) with the
     CONECT rows among its own atoms, numbered from 1, its chain written as ``chain_ids``
     maps it, and a sidecar beside it holding the dictionary's facts of its residue code;
     one record per copy: its label, file, atom and hydrogen counts, its heavy atoms beside
@@ -597,10 +598,16 @@ def write_instances(stage: Path, instances: list[list[PdbAtom]], conect: list[st
             inside = [n for n in ids[1:] if n in serials]
             if ids and ids[0] in serials and inside:
                 bonds.append("CONECT" + "".join(f"{serials[n]:5d}" for n in [ids[0], *inside]))
-        (stage / name).write_text("\n".join([
+        text = "\n".join([
             *(a.model_copy(update={"serial": serials[a.serial], "chain": (
                 chain_ids or {}).get(a.chain, a.chain)}).line for a in inst),
-            *bonds, "END"]) + "\n")
+            *bonds, "END"]) + "\n"
+        # another selection's copy under the same label keeps its file and sidecar
+        stem, n = name.removesuffix(".pdb"), 1
+        while (stage / name).exists() and (stage / name).read_text() != text:
+            n += 1
+            name = f"{stem}_{n}.pdb"
+        (stage / name).write_text(text)
         heavy = Counter(a.element for a in inst if a.element not in ("H", "D"))
         ccd = facts.get(a0.resname) or {}
         dictionary = formula_counts(ccd.get("formula") or "")
@@ -1237,26 +1244,62 @@ def inspect_pdb_atoms(
 RESIDUE_MAP_FILE = ".myrmidon/residue_map.json"
 
 
-def save_residue_map(workspace_root: Path, res_map: dict[int, str]) -> None:
+def _beside(path: Path) -> Path:
+    return path.with_name(path.name + ".myrmidon.json")
+
+
+def save_residue_map(workspace_root: Path, res_map: dict[int, str],
+                     beside: Path | None = None) -> None:
+    """The deposited label of each residue of a selected macromolecule: beside its file
+    (``beside``), so each system built from it keeps its own, and as the study's last."""
     if not res_map:
         return
+    labels = {str(k): v for k, v in res_map.items()}
     target = workspace_root / RESIDUE_MAP_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps({str(k): v for k, v in res_map.items()}, indent=1) + "\n")
+    target.write_text(json.dumps(labels, indent=1) + "\n")
+    if beside is not None:
+        _beside(beside).write_text(json.dumps(
+            {"written_by": "structure_select", "residue_map": labels}, indent=1) + "\n")
 
 
-def load_residue_map(workspace_root: Path | None) -> Reading[dict[int, str]]:
-    """Read deposited residue labels and preserve corrupt metadata separately from absence."""
+def residue_map_file(workspace_root: Path | None, beside: Path | None = None) -> Path | None:
+    """The residue map that labels a system: the one beside its file (``beside``), which a
+    selection wrote or a build carried, else the study's last; None when neither is."""
+    if beside is not None and _beside(beside).is_file() and \
+            '"residue_map"' in _beside(beside).read_text(errors="replace"):
+        return _beside(beside)
+    if workspace_root is not None and (workspace_root / RESIDUE_MAP_FILE).is_file():
+        return workspace_root / RESIDUE_MAP_FILE
+    return None
+
+
+def carry_residue_map(sources: list[Path | None], targets: list[Path]) -> None:
+    """The residue map beside the first of ``sources`` that has one of its own, written
+    beside each of ``targets``: a system built from a selection keeps that selection's
+    labels."""
+    for source in filter(None, sources):
+        found = residue_map_file(None, source)
+        if found is not None:
+            for target in targets:
+                _beside(target).write_text(found.read_text())
+            return
+
+
+def load_residue_map(workspace_root: Path | None,
+                     beside: Path | None = None) -> Reading[dict[int, str]]:
+    """Read deposited residue labels (``residue_map_file``) and preserve corrupt metadata
+    separately from absence."""
     reading = Reading({})
-    if workspace_root is None:
-        return reading
-    target = workspace_root / RESIDUE_MAP_FILE
-    if not target.is_file():
+    target = residue_map_file(workspace_root, beside)
+    if target is None:
         return reading
     raw = ""
     try:
         raw = target.read_text()
         data = json.loads(raw)
+        if isinstance(data, dict) and target.name.endswith(".myrmidon.json"):
+            data = data.get("residue_map")
         if not isinstance(data, dict):
             raise ValueError("residue map must be an object")
     except (OSError, ValueError) as exc:
@@ -1609,7 +1652,7 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
         ligand_hydrogens=one["hydrogens"] if one else None,
         ligands=[f"{lig['label']} ({lig['atoms']} atoms, {lig['hydrogens']} hydrogens)"
                  for lig in ligands], deposit=deposit, mutated=mutated)
-    save_residue_map(ctx.workspace.root, res_map)
+    save_residue_map(ctx.workspace.root, res_map, beside=protein_path)
     n_residues = len({a.residue for a in polymer})
     dropped = ", ".join(f"{n} {name}" for name, n in sorted(discarded.items())) or "nothing"
     return Observation(
@@ -1617,7 +1660,8 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
         summary=f"Selected chains {', '.join(params.chains)} ({n_residues} residues, "
         f"{len(polymer) + len(hetero)} atoms)"
         + ("; ligands " + ", ".join(f"{lig['label']} ({lig['atoms']} atoms, "
-                                    f"{lig['hydrogens']} hydrogens)" for lig in ligands)
+                                    f"{lig['hydrogens']} hydrogens) in {lig['file']}"
+                                    for lig in ligands)
            if ligands else "; no ligand")
         + "".join(f"; kept {kept[name]} {name} as chain {cid} after TER"
                   for name, cid in kept_chains.items())

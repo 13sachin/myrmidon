@@ -240,17 +240,61 @@ def _same_stereo(state, placed) -> None:
                        f"state is {Chem.MolToSmiles(meant)}: another stereoisomer")
 
 
-def _deposit(deposited: Path) -> tuple[list, str]:
-    atoms, _, _ = _complete_pdb(deposited.read_text(errors="replace"), str(deposited))
+def perceived(rows, source: str, bonds=None):
+    """Heavy atoms (name, atomic number, Å), named, bonded as ``bonds`` states (index
+    pairs: a file's CONECT records), else as RDKit perceives from their positions. Refused
+    as ``LIGAND_ATOMS_NOT_THE_STATES`` when no bond joins atoms of a molecule of several."""
+    from rdkit import Chem
+    from rdkit.Chem import rdDetermineBonds
+    from rdkit.Geometry import Point3D
+
+    seen = Chem.RWMol()
+    conformer = Chem.Conformer(len(rows))
+    for k, (name, number, xyz) in enumerate(rows):
+        atom = Chem.Atom(number)
+        atom.SetNoImplicit(True)
+        _named(atom, name, "LIG")  # the names an ambiguous laying is told by
+        seen.AddAtom(atom)
+        conformer.SetAtomPosition(k, Point3D(*map(float, xyz)))
+    seen.AddConformer(conformer, assignId=True)
+    try:
+        if bonds:
+            for i, j in bonds:
+                seen.AddBond(i, j, Chem.BondType.SINGLE)
+        else:
+            rdDetermineBonds.DetermineConnectivity(seen)
+    except (ValueError, RuntimeError) as exc:
+        raise _refused("LIGAND_ATOMS_NOT_THE_STATES", f"{source}: RDKit perceives no bonds "
+                       f"between its atoms ({exc})") from exc
+    if len(rows) > 1 and not seen.GetNumBonds():
+        raise _refused("LIGAND_ATOMS_NOT_THE_STATES", f"{source}: RDKit perceives no bonds "
+                       "between its atoms")
+    return seen.GetMol()
+
+
+def _deposit(deposited: Path) -> tuple[list, str, list[tuple[int, int]]]:
+    """The deposit's heavy atoms, its residue name, and the bonds among them its CONECT
+    records state, as index pairs."""
+    atoms, _, conect = _complete_pdb(deposited.read_text(errors="replace"), str(deposited))
     heavy = [a for a in atoms if a.element not in ("H", "D")]
-    return heavy, (heavy[0].resname if heavy else "UNL")
+    at = {a.serial: k for k, a in enumerate(heavy)}
+    bonds = set()
+    for line in conect:
+        serials = [int(line[i:i + 5]) for i in range(6, len(line.rstrip()), 5)
+                   if line[i:i + 5].strip().isdigit()]
+        bonds |= {tuple(sorted((at[serials[0]], at[n]))) for n in serials[1:]
+                  if serials[0] in at and n in at and n != serials[0]}
+    return heavy, (heavy[0].resname if heavy else "UNL"), sorted(bonds)
 
 
 def state_mol(graph, deposited: Path, entry: dict):
     """A state graph laid on a deposited ligand (heavy atoms, atom names): its heavy atoms
     named and at the deposited coordinates, its formal charges and hydrogens its own. A
     graph whose atoms carry names (the dictionary's) is laid by name; any other is matched
-    onto the dictionary's heavy-atom graph (``_place``). Refused (``Refused``) as
+    onto the dictionary's heavy-atom graph (``_place``), or, for a residue code the
+    dictionary has no molecule of (a docked pose, a new compound, an intermediate), onto the
+    deposit's own heavy atoms bonded as its CONECT records state or RDKit perceives them
+    (``perceived``). Refused (``Refused``) as
     ``LIGAND_ATOMS_NOT_THE_STATES``, ``LIGAND_MAPPING_AMBIGUOUS`` or
     ``LIGAND_STEREO_DIFFERS``; a deposit whose heavy atoms are not the dictionary's by name
     as ``LIGAND_ATOMS_DIFFER_FROM_CCD``."""
@@ -259,18 +303,23 @@ def state_mol(graph, deposited: Path, entry: dict):
 
     from myrmidon.knowledge.databases import ccd_rdkit_mol
 
-    heavy, resname = _deposit(deposited)
+    heavy, resname, bonds = _deposit(deposited)
     where = {a.name.strip(): (a.x, a.y, a.z) for a in heavy}
     by_name = all(atom_name(a) for a in graph.GetAtoms())
     if by_name:
         reference = _heavy_atoms(graph)
     else:
         drawn = ccd_rdkit_mol(entry)
-        if drawn.value is None:
-            raise _refused("LIGAND_ATOMS_NOT_THE_STATES", "no dictionary molecule to lay the "
-                           "state on the deposited atoms by: " + "; ".join(
-                               u.reason for u in drawn.unread))
-        reference = _heavy_atoms(drawn.value)
+        if drawn.value is not None:
+            reference = _heavy_atoms(drawn.value)
+        else:
+            unknown = sorted({a.element.upper() for a in heavy} - set(ATOMIC_NUMBER))
+            if unknown:
+                raise _refused("LIGAND_ATOMS_NOT_THE_STATES", f"{deposited.name}: no "
+                               f"dictionary molecule, and elements {', '.join(unknown)} "
+                               "are not an organic molecule's")
+            reference = perceived([(a.name.strip(), ATOMIC_NUMBER[a.element.upper()],
+                                    (a.x, a.y, a.z)) for a in heavy], deposited.name, bonds)
     names = [atom_name(a) for a in reference.GetAtoms()]
     extra, missing = sorted(set(where) - set(names)), sorted(set(names) - set(where))
     if extra or missing:

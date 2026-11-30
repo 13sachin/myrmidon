@@ -68,7 +68,11 @@ from myrmidon.engines.gromacs.run import gmx_error, grompp_warnings
 from myrmidon.engines.inputs import require_input, resolve_in_ws, stage_output
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure import gro as coordinates
-from myrmidon.engines.structure.prepare import SystemProfile, read_structure_atoms
+from myrmidon.engines.structure.prepare import (
+    SystemProfile,
+    carry_residue_map,
+    read_structure_atoms,
+)
 from myrmidon.knowledge.chemistry import solvent_template
 from myrmidon.text import tail
 
@@ -445,6 +449,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if isinstance(made, Refusal):
             return stop("components", made.summary, found=made.findings)
         gro, top = made.gro, made.top
+        findings += made.findings
         if made.net_charge is not None:
             charge = made.net_charge
         elif charge is not None:  # the polymer's charge from pdb2gmx, the components' added
@@ -625,6 +630,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
     for made, final in ((gro, final_gro), (top, final_top)):
         if made.resolve() != final.resolve():
             shutil.copy(made, final)
+    carry_residue_map([structure, resolve_in_ws(ctx, p.topology) if p.topology else None],
+                      [final_gro, final_top])
     ndx = run / "index.ndx"
     proc = run_gmx(ctx, ["make_ndx", "-f", str(final_gro), "-o", str(ndx)], cwd=run, stdin="q\n")
     if proc.returncode != 0 or not ndx.exists():

@@ -11,7 +11,12 @@ parameter sets is refused), checks that each component was built for the force f
 combination rule and fudge factors, places each where grompp reads it, and appends the
 components' coordinates after the host's. Coordinates that are another pose of a molecule
 parametrised here are first laid on its .itp's atoms (engines/gromacs/ligand.py ``posed``),
-so two poses of one ligand run on the same atom types and charges."""
+so two poses of one ligand run on the same atom types and charges. Copies of one molecule
+(the chains of a homodimer, cofactors bound at several sites) share one definition and
+take one ``[ molecules ]`` row each. Each component's heavy atoms are held to the host's
+and to those placed before it: atoms on top of each other give forces no minimisation
+resolves, and a component out of contact with the host is in another frame or meant to be
+in bulk solvent, which the solvent box then grows around."""
 
 from __future__ import annotations
 
@@ -21,6 +26,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
@@ -48,6 +54,10 @@ from myrmidon.engines.structure.prepare import (
 _SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
 _FORCEFIELD_INCLUDE = re.compile(r'^\s*#include\s+"[^"]*forcefield\.itp"')
 _FF_INCLUDE = re.compile(r'^\s*#include\s+"[^"/]+\.ff/[^"]+"')
+#: the closest heavy atoms of a component and of what is already placed, in nm, below which
+#: two atoms lie on top of each other (half a carbon-carbon bond), and above which the
+#: component touches nothing placed (no contact of any kind reaches 1 nm)
+CLASH_NM, DETACHED_NM = 0.08, 1.0
 
 
 @dataclass
@@ -87,6 +97,8 @@ class Assembly:
     includes: list[Path] = field(default_factory=list)
     #: each pose's coordinates as written in its molecule's atom order
     posed: list[Path] = field(default_factory=list)
+    #: what the placement noticed and let run (a component out of contact)
+    findings: list[Finding] = field(default_factory=list)
 
 
 @dataclass
@@ -102,6 +114,8 @@ class Refusal:
             "moleculetype and its matching coordinates.",
             "COMPLEX_MOLECULE_NAME_TAKEN": "Choose a distinct name in ligand_parametrize "
             "and use its matching structure and itp outputs.",
+            "COMPLEX_COMPONENT_CLASH": "Give the component's pose in the host's frame "
+            "without atoms on the host's or another component's.",
             "COMPLEX_ATOMTYPE_CONFLICT": "Use component parameters compatible with the "
             "host atom types; do not overwrite a type with different parameters.",
             "COMPLEX_DEFAULTS_MISMATCH": "Parametrize the component under the host force "
@@ -138,11 +152,13 @@ def split_atomtypes(text: str) -> tuple[str, str]:
 
 
 def place_components(top: str, types_itp: str | None,
-                     blocks: list[tuple[str, str, str | None, str]]) -> str | None:
+                     blocks: list[tuple[str, str, str | None, str]],
+                     copies: list[str]) -> str | None:
     """The topology with the components' atom types after the force field, each molecule
     (``(molecule, its .itp, its restraints' .itp or None, their define)``) before the first
-    force-field include that follows (water, ions) or ``[ system ]``, and one copy of each at
-    the end of ``[ molecules ]``, in order; None when it has no force field include."""
+    force-field include that follows (water, ions) or ``[ system ]``, and one row of
+    ``[ molecules ]`` for each of ``copies`` at its end, in order; None when it has no force
+    field include."""
     lines = top.splitlines()
     ff = next((i for i, ln in enumerate(lines) if _FORCEFIELD_INCLUDE.match(ln)), None)
     if ff is None:
@@ -171,7 +187,7 @@ def place_components(top: str, types_itp: str | None,
             section = m.group(1).lower()
         elif section == "molecules" and ln.split(";")[0].strip():
             last = i
-    lines[last + 1:last + 1] = [f"{molecule:<20}1" for molecule, _, _, _ in blocks]
+    lines[last + 1:last + 1] = [f"{molecule:<20}1" for molecule in copies]
     return "\n".join(lines) + "\n"
 
 
@@ -209,11 +225,47 @@ def _same_type(a: list[str], b: list[str]) -> bool:
         return a[-2:] == b[-2:]
 
 
+def _heavy(text: str) -> dict[str, list[bool]]:
+    """Whether each atom of each moleculetype is heavy: by its mass, else its type, as
+    ``ligand.heavy_atoms`` reads them."""
+    out: dict[str, list[bool]] = {}
+    for mol, section, f in itp_rows(text):
+        if section == "atoms" and mol is not None and len(f) >= 7 and f[0].isdigit():
+            try:
+                light = float(f[7]) < 1.5 if len(f) > 7 else f[1].lower().startswith("h")
+            except ValueError:  # No data lost: the type names a hydrogen as well as a mass
+                light = f[1].lower().startswith("h")
+            out.setdefault(mol, []).append(not light)
+    return out
+
+
+def _host_heavy(host_gro: Path | None, host_text: str) -> tuple[np.ndarray, list[str]]:
+    """The host's heavy-atom positions (nm) and labels, as its topology lays its atoms out;
+    none when its coordinates are not read or are not laid out by it."""
+    coords = gro.read(host_gro) if host_gro is not None else None
+    if coords is None or isinstance(coords, gro.GroUnread):
+        return np.zeros((0, 3)), []
+    heavy = _heavy(host_text)
+    flags = [h for name, n, _ in molecule_layout(host_text) for h in heavy.get(name, []) * n]
+    if len(flags) != coords.n_atoms:
+        return np.zeros((0, 3)), []
+    at = np.flatnonzero(flags)
+    return coords.positions_nm[at], [
+        f"{coords.resnames[i]}{coords.resids[i]}:{coords.names[i]}" for i in at]
+
+
 def assemble(host_gro: Path | None, host_top: Path, components: list[Component], stage: Path,
              prefix: str, search: tuple[Path, ...]) -> Assembly | Refusal:
     """The host (a polymer's coordinates and topology, or a force field's alone) with each
     component placed in order: ``<prefix>.gro`` and ``<prefix>.top`` in ``stage``, beside
-    each component's molecule, restraints and the atom types they bring."""
+    each component's molecule, restraints and the atom types they bring. Components with
+    one moleculetype definition are copies of it, defined once. With host coordinates, a
+    component a heavy atom of which lies within ``CLASH_NM`` of one of the host's or an
+    earlier component's is refused (``COMPLEX_COMPONENT_CLASH``), and one none of whose
+    heavy atoms comes within ``DETACHED_NM`` of theirs is said
+    (``COMPLEX_COMPONENT_DETACHED``)."""
+    from scipy.spatial import cKDTree
+
     host_text, _ = expanded_topology(host_top, search)
     host_read = parse_itp_atoms(host_text)
     if host_read.unread:
@@ -228,6 +280,9 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     placed: list[Placed] = []
     coords: list[tuple[str, list[str]]] = []
     posed_files: list[Path] = []
+    defined: dict[str, str] = {}  # each component's moleculetype, by its definition
+    near, near_labels = _host_heavy(host_gro, host_text)
+    noticed: list[Finding] = []
 
     for c in components:
         itp_text = c.itp.read_text(errors="replace")
@@ -248,12 +303,13 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 f"{c.itp.name} ({c.label}) defines {sorted(molecules)}; a component is one "
                 "moleculetype", [c.label])])
         molecule, itp_atoms = next(iter(molecules.items()))
-        if molecule in taken:
+        _, mol_text = split_atomtypes(itp_text)
+        copy = defined.get(molecule) == mol_text
+        if molecule in taken and not copy:
             return Refusal(f"a moleculetype {molecule} is already defined", [itp_block(
                 "COMPLEX_MOLECULE_NAME_TAKEN",
                 f"a moleculetype {molecule!r} is already in the system; {c.label} needs a "
                 "name of its own (ligand_parametrize's name)", [c.label])])
-        taken.add(molecule)
         clashes = []
         for _, s, f in itp_rows(itp_text):
             if s != "atomtypes" or not f:
@@ -284,7 +340,8 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
         if ((isinstance(coordinates, gro.GroUnread) or list(coordinates.names) != itp_names)
                 and parametrised_beside(c.itp) is not None):
             # another pose of the molecule this .itp parametrises: laid on its atoms
-            structure = stage / f"{molecule}_pose.gro"
+            nth = 1 + sum(m == molecule for m, _ in coords)
+            structure = stage / (f"{molecule}_pose" + (f"_{nth}" if nth > 1 else "") + ".gro")
             try:
                 hydrogens_placed = posed(c.structure, c.itp, structure)
             except Refused as exc:  # No data lost: the reason is the refusal's finding
@@ -313,6 +370,35 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                                f"{c.itp.name} {len(itp_names)}; they first differ at atom "
                                f"{first + 1}: the coordinates must be the ones the .itp was "
                                "written with", [c.label])])
+        if host_gro is not None:
+            heavy = np.array(_heavy(mol_text)[molecule], dtype=bool)
+            mine, labels = coordinates.positions_nm[heavy], [
+                f"{c.label} {molecule}:{n}" for n in np.asarray(itp_names)[heavy]]
+            if len(near) and len(mine):
+                gaps, partners = cKDTree(near).query(mine)
+                k = int(np.argmin(gaps))
+                closest = float(gaps[k])
+                if closest < CLASH_NM:
+                    return Refusal(f"{c.label} lies on atoms already placed", [itp_block(
+                        "COMPLEX_COMPONENT_CLASH",
+                        f"{labels[k]} is {closest:.3f} nm from {near_labels[partners[k]]}: "
+                        f"heavy atoms closer than {CLASH_NM} nm overlap, and no minimisation "
+                        "separates them", [c.label])])
+                if closest > DETACHED_NM:
+                    centre, placed_centre = (np.round(x.mean(axis=0), 3).tolist()
+                                             for x in (mine, near))
+                    noticed.append(Finding(
+                        id="COMPLEX_COMPONENT_DETACHED",
+                        message=f"{c.label} ({molecule}) is {closest:.2f} nm from anything "
+                        f"placed before it: its centre at {centre} nm, theirs at "
+                        f"{placed_centre} nm",
+                        means="it is in another coordinate frame than the host, or in bulk "
+                        "solvent; solvation fills the space between and enlarges the box",
+                        suggestion="give the pose aligned to the host's frame, unless the "
+                        "component is meant to start unbound",
+                        details={"component": c.label, "min_distance_nm": round(closest, 3),
+                                 "centroid_nm": centre, "placed_centroid_nm": placed_centre}))
+            near, near_labels = np.vstack([near, mine]), [*near_labels, *labels]
         restrained: list[int] = []
         if c.restraints is not None:
             restrained = [int(f[0]) for _, s, f in itp_rows(c.restraints.read_text())
@@ -324,14 +410,16 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                     f"and {molecule} has {len(itp_atoms)}; restraints are numbered from the "
                     "molecule's first atom", [c.label])])
         define = c.define or f"POSRES_{molecule.upper()}"
-        _, mol_text = split_atomtypes(itp_text)
-        (stage / f"{molecule}.itp").write_text(mol_text)
-        posre = None
-        if c.restraints is not None:
-            posre = f"posre_{molecule}.itp"
-            if c.restraints.resolve() != (stage / posre).resolve():
-                shutil.copy(c.restraints, stage / posre)
-        blocks.append((molecule, f"{molecule}.itp", posre, define))
+        if not copy:  # a copy's definition and restraints are its first's
+            taken.add(molecule)
+            defined[molecule] = mol_text
+            (stage / f"{molecule}.itp").write_text(mol_text)
+            posre = None
+            if c.restraints is not None:
+                posre = f"posre_{molecule}.itp"
+                if c.restraints.resolve() != (stage / posre).resolve():
+                    shutil.copy(c.restraints, stage / posre)
+            blocks.append((molecule, f"{molecule}.itp", posre, define))
         placed.append(Placed(molecule, coordinates.n_atoms, len(restrained),
                              define if restrained else None,
                              own is not None and ff_defaults is not None,
@@ -345,7 +433,8 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
         (stage / types_itp).write_text(
             "[ atomtypes ]\n;name   bond_type     mass     charge   ptype   sigma   epsilon\n"
             + "\n".join(type_rows) + "\n")
-    text = place_components(host_top.read_text(errors="replace"), types_itp, blocks)
+    text = place_components(host_top.read_text(errors="replace"), types_itp, blocks,
+                            [m for m, _ in coords])
     if text is None:
         return Refusal(f"{host_top.name} includes no forcefield.itp", [itp_block(
             "COMPLEX_NO_FORCEFIELD_INCLUDE",
@@ -378,7 +467,7 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     if types_itp:
         includes.append(stage / types_itp)
     return Assembly(out, top, placed, host_atoms, made.n_atoms, net, unresolved, includes,
-                    posed_files)
+                    posed_files, noticed)
 
 
 class ComplexRequest(BaseModel):
@@ -482,4 +571,5 @@ def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
         restrained_atoms=one.restrained if one else None,
         restraints_define=one.define if one else None,
         system_profile=profile.model_dump(exclude_defaults=True),
+        findings=made.findings,
     )
