@@ -32,7 +32,8 @@ def density_guided_slowdown(values) -> float:
 
 
 def _logged_slowdown(text: str) -> float:
-    """The slowdown of the density-guided forces a run's log states among its parameters."""
+    """The slowdown of the density-guided forces a run's log, or a run input's dump, states
+    among its parameters."""
     block = _GUIDED_BLOCK.search(text)
     stated = dict(line.split("=", 1) for line in block.group(1).splitlines()) if block else {}
     return density_guided_slowdown({f"density_guided_simulation_{key.strip()}": value
@@ -43,21 +44,26 @@ def size_walltime(ctx, stage, inputs: dict[str, Path], layout, cores: int,
                   extend_ps: float | None = None, continuing: bool = False,
                   frames: list | None = None) -> tuple[int | None, str]:
     """(minutes, why) the stage's run needs here (``run.size_walltime``), longer by the
-    slowdown of the density-guided forces its mdp turns on: the paces a run is sized from
-    are rates without them."""
+    slowdown of the density-guided forces its mdp turns on, or with no mdp the run input
+    itself: the paces a run is sized from are rates without them."""
     from myrmidon.engines.gromacs import mdp, run
+    from myrmidon.engines.gromacs.common import run_gmx
 
     minutes, why = run.size_walltime(ctx, stage, inputs, layout, cores, extend_ps, continuing,
                                      frames)
     if not minutes:  # no run input compiled: nothing to size
         return minutes, why
-    deck = inputs.get("mdp")
-    slowdown = (density_guided_slowdown(mdp.parse_mdp_file(deck))
-                if deck is not None and deck.is_file() else 1.0)
+    deck, tpr = inputs.get("mdp"), inputs.get("tpr")
+    if deck is not None and deck.is_file():
+        slowdown = density_guided_slowdown(mdp.parse_mdp_file(deck))
+    elif tpr is not None:  # a run input given compiled: its own parameters, as gmx dumps them
+        slowdown = _logged_slowdown(run_gmx(ctx, ["dump", "-s", str(tpr)], tpr.parent).stdout)
+    else:
+        slowdown = 1.0
     if slowdown == 1.0:
         return minutes, why
     return (booked_minutes(minutes * slowdown, 0),
-            f"{why}; × {slowdown:.3g} for the density-guided forces its mdp turns on")
+            f"{why}; × {slowdown:.3g} for its density-guided forces")
 
 
 def gromacs_pace(log: Path, resources, where: str) -> tuple[Pace | None, list[Finding]]:

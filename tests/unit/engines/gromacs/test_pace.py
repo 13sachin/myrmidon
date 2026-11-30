@@ -123,19 +123,27 @@ def test_a_measured_pace_carries_the_slowdown_its_log_states(tmp_path, active, n
     assert (pace.ns_per_day, pace.slowdown) == pytest.approx((4.0, slowdown))
 
 
-# (the stage's mdp, the minutes its run input is sized at without the guidance) -> the
-# minutes booked
-@pytest.mark.parametrize("mdp,plain,booked", [
-    ("integrator = md\n", 30, 30),
-    ("density-guided-simulation-active = yes\ndensity-guided-simulation-nst = 10\n", 30, 175),
-    ("density-guided-simulation-active = yes\n", None, None),
+#: what gmx dump printed of a run input (gromacs/README.md), its density-guided block off
+DUMPED = (Path(__file__).parents[3] / "fixtures" / "gromacs" / "dump_s_solvated.out").read_text()
+
+
+# (the stage's mdp, the files its run is given, the minutes its run input is sized at without
+# the guidance) -> the minutes booked: by the mdp, else by what the run input itself holds,
+# here density-guided forces every tenth step
+@pytest.mark.parametrize("mdp,given,plain,booked", [
+    ("integrator = md\n", ("mdp", "tpr"), 30, 30),
+    ("density-guided-simulation-active = yes\ndensity-guided-simulation-nst = 10\n",
+     ("mdp", "tpr"), 30, 175),
+    ("density-guided-simulation-active = yes\n", ("mdp",), None, None),
+    ("", ("tpr",), 30, 175),
 ])
 def test_a_density_guided_stage_is_booked_longer_by_its_slowdown(
-        tmp_path, monkeypatch, mdp, plain, booked):
+        ctx, engine, tmp_path, monkeypatch, mdp, given, plain, booked):
     from myrmidon.engines.gromacs import run
 
     monkeypatch.setattr(run, "size_walltime", lambda *args: (plain, "sized"))
+    engine.answer("gromacs", "dump", stdout=_guided(DUMPED, "true", 10))
     (tmp_path / "md.mdp").write_text(mdp)
-    minutes, _ = size_walltime(
-        None, SimpleNamespace(name="md"), {"mdp": tmp_path / "md.mdp"}, None, 8)
+    minutes, _ = size_walltime(ctx, SimpleNamespace(name="md"),
+                               {kind: tmp_path / f"md.{kind}" for kind in given}, None, 8)
     assert minutes == booked
