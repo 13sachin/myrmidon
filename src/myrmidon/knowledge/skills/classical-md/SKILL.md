@@ -19,7 +19,7 @@ metadata:
 ## Scope
 
 - In: a deposit (`fetch_pdb`, a .pdb) or a system built outside. Out: an equilibrated system,
-  a production run and its measured properties.
+  a production run and measured properties.
 - Start from `catalog_lookup kind=protocol` by `system_class`: `protein_ligand_complex_in_water`
   for a deposited complex, `qmmm_solvated_solute`'s classical stages for a solute headed
   for QM/MM.
@@ -53,8 +53,8 @@ Each build call takes the previous one's files and findings.
   charges, groups, restraint coverage) and what pdb2gmx decided itself.
 - A topology brought in is used as is; a system index keeps its groups.
 - A solute that will carry a QM region: clearance beyond the cutoffs, and
-  `box_type: cubic` when coupled stages follow, so no `rebox_from` re-solvation is needed.
-- `system_build` failed at a step: it returns each completed step's files and the failing
+  `box_type: cubic` when coupled stages follow, avoiding `rebox_from` re-solvation.
+- A failed `system_build` returns each completed step's files and the failing
   log; call again with the change its log names, from the last good files (`solvate: false`
   once it holds its water).
 
@@ -88,6 +88,7 @@ Stop when:
 | frames to start other runs from | `skill_lookup(topic="snapshot-sampling")` |
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane or polyanion | `skill_lookup(topic="membranes-and-polyanions")` |
+| a cryo-EM map | `skill_lookup(topic="cryo-em-density-guided-md")` |
 
 ## Reporting
 
