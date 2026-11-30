@@ -1,6 +1,7 @@
 """The relay forwards a session's model requests to the configured endpoints with the key the
-client never holds, and holds the session to its token ceiling. The endpoint is a fake one
-answering through the relay's transport: no model is called."""
+client never holds, holds the session to its token ceilings, and stops one whose active study
+stalls or repeats a refusal. The endpoint is a fake one answering through the relay's
+transport: no model is called."""
 
 from __future__ import annotations
 
@@ -15,6 +16,12 @@ from pathlib import Path
 import httpx
 import pytest
 
+from myrmidon.core.observation import JobState, ToolError
+from myrmidon.core.provenance import LEDGER_FILENAME, ProvenanceEvent, ProvenanceLedger
+from myrmidon.core.studies import ACTIVE_POINTER
+from myrmidon.core.workspace import STATE_DIRNAME
+from myrmidon.execution.backend import JobSpec
+from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobStore
 from myrmidon.server.relay import (
     OBSERVATION_REFUSED,
     RELAY_HOST_NOT_CONFIGURED,
@@ -50,9 +57,9 @@ class Endpoint:
 @pytest.fixture
 def relay():
     def start(endpoint, limit: int = 10_000, base: str = "https://models.example/v1",
-              uncached_limit: int | None = None, **settings) -> tuple[Relay, str]:
+              uncached_limit: int = 0, **settings) -> tuple[Relay, str]:
         made = Relay(bases={"lab": base}, keys={"lab": KEY}, token=TOKEN, person=PERSON,
-                     ceiling=Ceiling(limit, uncached_limit=uncached_limit),
+                     ceiling=Ceiling(limit, uncached_limit or limit),
                      transport=endpoint and httpx.MockTransport(endpoint), **settings)
         server = made.serve()
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -211,190 +218,211 @@ def test_relay_refuses_observation_outside_studies_root(relay, tmp_path, study, 
             (root / "s1" / "observations").exists()) == (status, OBSERVATION_REFUSED, [], False)
 
 
-ANTHROPIC_CASES = [
-    ("https://api.anthropic.com/v1", "/lab/v1/messages?beta=true",
-     {"x-api-key": TOKEN}, "https://api.anthropic.com/v1/messages?beta=true"),
-    ("https://api.anthropic.com", "/lab/v1/messages",
-     {"Authorization": f"Bearer {TOKEN}", "x-api-key": TOKEN},
-     "https://api.anthropic.com/v1/messages"),
+# (the endpoint's dialect and base URL, the path and the header a client sends its token in):
+# where the request goes and the one header that carries the endpoint's key
+DIALECTS = [
+    ("openai-completions", "https://models.example/v1", "/lab/chat/completions", "x-api-key",
+     "https://models.example/v1/chat/completions", {"authorization": f"Bearer {KEY}"}),
+    ("anthropic-messages", "https://api.anthropic.com/v1", "/lab/v1/messages", "x-api-key",
+     "https://api.anthropic.com/v1/messages", {"x-api-key": KEY}),
+    ("anthropic-messages", "https://api.anthropic.com", "/lab/v1/messages", "Authorization",
+     "https://api.anthropic.com/v1/messages", {"x-api-key": KEY}),
 ]
 
 
-@pytest.mark.parametrize("upstream_base,path,client_headers,expected_url", ANTHROPIC_CASES)
-def test_anthropic_messages_forwarding_strips_client_auth_and_stream_options(
-        relay, upstream_base, path, client_headers, expected_url):
+@pytest.mark.parametrize("api,upstream,path,header,url,credential", DIALECTS)
+def test_a_request_carries_the_key_as_its_endpoints_dialect_does(
+        relay, api, upstream, path, header, url, credential):
+    """The session token is taken in either header and forwarded in neither; an Anthropic
+    path is not given ``/v1`` twice, and its stream is not asked for OpenAI's usage chunk."""
     endpoint = Endpoint()
-    _, base = relay(endpoint, base=upstream_base, apis={"lab": "anthropic-messages"})
-    body = {"model": "claude-sonnet-4-5", "messages": [{"role": "user", "content": "hi"}],
-            "stream": True}
-    answer = httpx.post(base + path, json=body, headers=client_headers, timeout=20)
-    assert answer.status_code == 200
+    _, base = relay(endpoint, base=upstream, apis={"lab": api})
+    answer = httpx.post(base + path, json={**ASK, "stream": True},
+                        headers={header: TOKEN, "anthropic-version": "v"}, timeout=20)
     (sent,) = endpoint.seen
-    forwarded = json.loads(sent.content)
-    assert (str(sent.url), sent.headers.get("x-api-key"),
-            "authorization" in sent.headers, "stream_options" in forwarded,
-            isinstance(forwarded.get("max_tokens"), int) and forwarded["max_tokens"] > 0) == (
-        expected_url, KEY, False, False, True)
+    carried = {k: v for k, v in sent.headers.items() if k in ("authorization", "x-api-key")}
+    assert (answer.status_code, str(sent.url), carried, sent.headers["anthropic-version"],
+            "stream_options" in json.loads(sent.content)) == (
+        200, url, credential, "v", api == "openai-completions")
 
 
-USAGE_RESPONSES = [
-    (
-        "openai-completions",
-        {"content-type": "application/json"},
-        json.dumps({"choices": [], "usage": {
-            "prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
-            "prompt_tokens_details": {"cached_tokens": 800}}}).encode(),
-        (1200, 400, 800),
-    ),
-    (
-        "anthropic-messages",
-        {"content-type": "text/event-stream"},
-        (
-            b"event: message_start\n"
-            b'data: {"type":"message_start","message":{"usage":{"input_tokens":50,'
-            b'"cache_creation_input_tokens":150,"cache_read_input_tokens":4000,'
-            b'"output_tokens":1}}}\n\n'
-            b"event: message_delta\n"
-            b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
-            b'"usage":{"output_tokens":100}}\n\n'
-        ),
-        (4300, 300, 4000),
-    ),
-    (
-        "anthropic-messages",
-        {"content-type": "application/json"},
-        json.dumps({"type": "message", "usage": {
-            "input_tokens": 40, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 900, "output_tokens": 60}}, indent=2).encode(),
-        (1000, 100, 900),
-    ),
+def _events(*events: dict) -> bytes:
+    return b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events)
+
+
+OPENAI_USAGE = {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
+                "prompt_tokens_details": {"cached_tokens": 800}}
+# (the dialect, the answer's content type and body): the (tokens, uncached tokens) it cost.
+# OpenAI counts cached input within prompt_tokens; Anthropic counts it beside input_tokens,
+# and its message_delta restates the output message_start counted first.
+ANSWERS = [
+    ("openai-completions", "application/json", json.dumps({"usage": OPENAI_USAGE}).encode(),
+     (1200, 400)),
+    ("openai-completions", "text/event-stream",
+     _events({"choices": [{}], "usage": None}, {"choices": [], "usage": OPENAI_USAGE}),
+     (1200, 400)),
+    ("anthropic-messages", "application/json", json.dumps({"type": "message", "usage": {
+        "input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 900,
+        "output_tokens": 60}}).encode(), (1000, 100)),
+    ("anthropic-messages", "text/event-stream",
+     _events({"type": "message_start", "message": {"usage": {
+         "input_tokens": 50, "cache_creation_input_tokens": 150,
+         "cache_read_input_tokens": 4000, "output_tokens": 1}}},
+         {"type": "message_delta", "delta": {}, "usage": {"output_tokens": 100}}),
+     (4300, 300)),
+    ("anthropic-messages", "text/event-stream",
+     _events({"type": "message_start", "message": {"usage": {
+         "input_tokens": 50, "cache_read_input_tokens": 4000, "output_tokens": 1}}},
+         {"type": "message_delta", "delta": {}, "usage": {
+             "input_tokens": 50, "cache_read_input_tokens": 4000, "output_tokens": 100}}),
+     (4150, 150)),
 ]
 
 
-@pytest.mark.parametrize("api,headers,payload,expected", USAGE_RESPONSES)
-def test_relay_parses_cached_and_uncached_usage_across_dialects(
-        relay, tmp_path, api, headers, payload, expected):
-    usage_file = tmp_path / "usage.json"
-    made, base = relay(lambda _req: httpx.Response(200, headers=headers, content=payload),
-                       limit=100_000, uncached_limit=10_000, apis={"lab": api}, usage=usage_file)
-    assert _ask(base, path="/lab/v1/messages").status_code == 200
-    assert _settled(made.ceiling) == 0
-    deadline = time.monotonic() + 5.0
-    while not usage_file.is_file() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    recorded = json.loads(usage_file.read_text())
-    assert ((made.ceiling.used, made.ceiling.uncached_used, made.ceiling.cached_used),
-            (recorded["tokens"], recorded["uncached_tokens"], recorded["cached_tokens"],
-             recorded["limit"], recorded["uncached_limit"])) == (
-        expected, (*expected, 100_000, 10_000))
+@pytest.mark.parametrize("api,content_type,body,spent", ANSWERS)
+def test_an_answer_is_counted_once_with_its_cached_input_apart(
+        relay, tmp_path, api, content_type, body, spent):
+    """The count is on disk by the time the client has its whole answer."""
+    made, base = relay(lambda request: httpx.Response(
+        200, headers={"content-type": content_type}, content=body),
+        limit=100_000, uncached_limit=50_000, apis={"lab": api}, usage=tmp_path / "usage.json")
+    assert _ask(base).status_code == 200
+    assert json.loads((tmp_path / "usage.json").read_text()) == {
+        "tokens": spent[0], "uncached_tokens": spent[1], "cached_tokens": spent[0] - spent[1],
+        "limit": 100_000, "uncached_limit": 50_000}
 
 
-def test_uncached_token_ceiling_permits_cached_reads_and_stops_uncached_spend(relay):
-    seen: list[dict] = []
-
-    def anthropic(req: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(req.content))
-        return httpx.Response(200, json={"type": "message", "usage": {
-            "input_tokens": 100, "cache_creation_input_tokens": 0,
-            "cache_read_input_tokens": 5000, "output_tokens": 200}})
-
-    made, base = relay(anthropic, limit=100_000, uncached_limit=500,
-                       apis={"lab": "anthropic-messages"})
-    cached_body = {"model": "claude-sonnet-4-5",
-                   "messages": [{"role": "user", "content": "x" * 2400}], "max_tokens": 400}
-    first = _ask(base, path="/lab/v1/messages", body=cached_body)
-    second = _ask(base, path="/lab/v1/messages", body=cached_body)
-    stopped = _ask(base, path="/lab/v1/messages", body=cached_body)
-    raised = httpx.post(base + "/_ceiling", json={"max_uncached_tokens": 1_200},
-                        headers={"X-Myrmidon-Person": PERSON}, timeout=20)
-    resumed = _ask(base, path="/lab/v1/messages", body=cached_body)
-    assert ([first.status_code, second.status_code, stopped.status_code,
-             raised.status_code, resumed.status_code],
-            _code(stopped), seen[1]["max_tokens"],
-            made.ceiling.limit, made.ceiling.uncached_limit) == (
-        [200, 200, 429, 200, 200], UNCACHED_TOKEN_CEILING_REACHED, 200, 100_000, 1_200)
+CACHED = {"type": "message", "usage": {"input_tokens": 100, "cache_read_input_tokens": 5000,
+                                       "output_tokens": 200}}
+# (the uncached ceiling, what the person then sends /_ceiling): each answer costs 300 uncached
+# tokens of 5300; three requests, the raise, and one more
+UNCACHED = [
+    (600, {"max_uncached_tokens": 900}, [200, 200, 429, 200]),
+    (600, {"max_tokens": 1_000_000}, [200, 200, 429, 429]),
+    (601, {}, [200, 200, 200, 429]),
+]
 
 
-def _active_study(tmp_path: Path, events: list[dict]) -> tuple[Path, Path]:
+@pytest.mark.parametrize("uncached_limit,raised,statuses", UNCACHED)
+def test_requests_stop_at_the_uncached_ceiling_whatever_the_cache_answered(
+        relay, uncached_limit, raised, statuses):
+    made, base = relay(lambda request: httpx.Response(200, json=CACHED), limit=100_000,
+                       uncached_limit=uncached_limit, apis={"lab": "anthropic-messages"})
+    answers = [_ask(base) for _ in range(3)]
+    httpx.post(base + "/_ceiling", json=raised, headers={"X-Myrmidon-Person": PERSON},
+               timeout=20)
+    answers.append(_ask(base))
+    assert ([a.status_code for a in answers],
+            {_code(a) for a in answers if a.status_code == 429}) == (
+        statuses, {UNCACHED_TOKEN_CEILING_REACHED})
+
+
+@pytest.fixture
+def study(tmp_path):
+    """The active study under a studies root, with one event that advanced it: the root,
+    and what appends events to its ledger."""
     root = tmp_path / "studies"
-    study = root / "s1"
-    (study / ".myrmidon").mkdir(parents=True)
-    (root / ".active").write_text(json.dumps({"workspace": str(study)}) + "\n")
-    ledger = study / "myrmidon.ledger.jsonl"
-    ledger.write_text("".join(json.dumps(ev) + "\n" for ev in events))
-    return root, study
+    (root / "s1" / STATE_DIRNAME).mkdir(parents=True)
+    (root / ACTIVE_POINTER).write_text(json.dumps({"workspace": str(root / "s1")}))
+    ledger = ProvenanceLedger(root / "s1" / LEDGER_FILENAME)
+    ledger.append(ProvenanceEvent(tool="study_create"))
+
+    def record(*events: tuple[str, str, str]) -> None:
+        for tool, kind, code in events:
+            ledger.append(ProvenanceEvent(
+                tool=tool, kind=kind, ok=not code,
+                error=ToolError(code=code, message="refused") if code else None))
+
+    return root, record
 
 
-STALL_EVENTS = [
-    ({"tool": "study_open", "ok": True, "kind": "call"}, False),
-    ({"tool": "file_read", "ok": True, "kind": "call"}, False),
-    ({"tool": "stage_inspect", "ok": True, "kind": "call"}, False),
-    ({"tool": "job_status", "ok": True, "kind": "observe"}, False),
-    ({"tool": "protocol_write", "ok": True, "kind": "call"}, True),
-    ({"tool": "job_status", "ok": True, "kind": "call"}, True),
+def _error(answer: httpx.Response) -> str | None:
+    return (answer.json().get("error") or {}).get("code")
+
+
+# (the event the ledger gains, as (tool, kind, the code it was refused with), after two
+# requests of the two a study may take without advancing): what the third request meets
+STALLS = [
+    (("study_open", "call", ""), 429),
+    (("file_read", "observe", ""), 429),
+    (("job_status", "observe", ""), 429),  # a job seen to start running: nothing collected
+    (("protocol_write", "call", "INVALID_PARAMS"), 429),
+    (("job_status", "call", ""), 200),  # the call that collected a run
+    (("protocol_write", "call", ""), 200),
 ]
 
 
-@pytest.mark.parametrize("between_event,advances", STALL_EVENTS)
-def test_stall_circuit_breaker_distinguishes_read_only_and_advancing_events(
-        relay, tmp_path, between_event, advances):
-    root, study = _active_study(tmp_path, [{"tool": "study_create", "ok": True, "kind": "call"}])
+@pytest.mark.parametrize("event,status", STALLS)
+def test_a_study_that_does_not_advance_stops_the_session_at_its_stall_limit(
+        relay, study, event, status):
+    root, record = study
     _, base = relay(Endpoint(), studies_root=root, max_stall_turns=2)
-    assert [_ask(base).status_code, _ask(base).status_code] == [200, 200]
-    with (study / "myrmidon.ledger.jsonl").open("a") as fh:
-        fh.write(json.dumps(between_event) + "\n")
+    within = [_ask(base).status_code for _ in range(2)]
+    record(event)
     third = _ask(base)
-    assert (third.status_code, None if advances else _code(third)) == (
-        (200, None) if advances else (429, STALL_CIRCUIT_OPEN))
+    assert (within, third.status_code, _error(third) or STALL_CIRCUIT_OPEN) == (
+        [200, 200], status, STALL_CIRCUIT_OPEN)
 
 
-def test_active_job_suspends_stall_breaker_and_ceiling_resets_it(relay, tmp_path):
-    import sqlite3
-
-    root, study = _active_study(tmp_path, [{"tool": "stage_run", "ok": True, "kind": "call"}])
-    db = study / ".myrmidon" / "jobs.sqlite"
-    with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE jobs (job_id TEXT PRIMARY KEY, state TEXT NOT NULL)")
-        conn.execute("INSERT INTO jobs VALUES ('job-1', 'RUNNING')")
+def test_the_stall_waits_on_a_live_job_and_restarts_when_the_person_resumes(relay, study):
+    root, _ = study
     _, base = relay(Endpoint(), studies_root=root, max_stall_turns=2)
-    while_running = [_ask(base).status_code for _ in range(4)]
-    with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE jobs SET state = 'COMPLETED'")
-    after_done = [_ask(base).status_code for _ in range(2)]
-    tripped = _ask(base)
-    reset = httpx.post(base + "/_ceiling", json={},
-                       headers={"X-Myrmidon-Person": PERSON}, timeout=20)
-    resumed = _ask(base)
-    assert (while_running, after_done, tripped.status_code, _code(tripped),
-            reset.status_code, resumed.status_code) == (
-        [200, 200, 200, 200], [200, 200], 429, STALL_CIRCUIT_OPEN, 200, 200)
+    statuses = [_ask(base).status_code]
+    store = JobStore(root / "s1" / STATE_DIRNAME / JOBSTORE_FILENAME)
+    job = store.add("local", "42", JobSpec(argv=["engine"], cwd=root / "s1"))
+    statuses += [_ask(base).status_code for _ in range(2)]  # queued: not counted
+    store.update(job, JobState.RUNNING)
+    statuses += [_ask(base).status_code for _ in range(2)]  # running: not counted
+    store.update(job, JobState.COMPLETED, 0)
+    statuses.append(_ask(base).status_code)  # the second counted request
+    stopped = _ask(base)
+    resumed = httpx.post(base + "/_ceiling", json={}, headers={"X-Myrmidon-Person": PERSON},
+                         timeout=20)
+    assert (statuses, stopped.status_code, _error(stopped), resumed.status_code,
+            _ask(base).status_code) == ([200] * 6, 429, STALL_CIRCUIT_OPEN, 200, 200)
 
 
-REFUSAL_SEQUENCES = [
-    ([{"tool": "protocol_write", "ok": False, "error": {"code": "INVALID_PARAMS"}}] * 3,
-     429, REPEATED_REFUSAL_CIRCUIT_OPEN),
-    ([{"tool": "protocol_write", "ok": False, "error": {"code": "INVALID_PARAMS"}}] * 2
-     + [{"tool": "stage_run", "ok": False, "error": {"code": "NO_MANDATE"}}] * 2,
-     200, None),
-    ([{"tool": "protocol_write", "ok": False, "error": {"code": "INVALID_PARAMS"}}] * 3
-     + [{"tool": "protocol_write", "ok": True, "kind": "call"}],
-     200, None),
+REFUSED = ("protocol_write", "gate_refused", "INVALID_PARAMS")
+# (the events after the one that advanced the study, with three refusals of one code allowed):
+# what a request meets, and what one meets after the person resumed and one more refusal
+REFUSALS = [
+    ([REFUSED] * 3, 429, 200),
+    ([REFUSED] * 2, 200, 200),
+    ([REFUSED] * 2 + [("stage_run", "gate_refused", "NO_MANDATE")] * 2, 200, 200),
+    ([REFUSED] * 3 + [("study_open", "call", "")], 429, 200),  # a look advances nothing
+    ([REFUSED] * 3 + [("protocol_write", "call", "")], 200, 200),
 ]
 
 
-@pytest.mark.parametrize("tail,expected_status,expected_code", REFUSAL_SEQUENCES)
-def test_repeated_refusal_circuit_breaker_and_person_reset(
-        relay, tmp_path, tail, expected_status, expected_code):
-    root, _ = _active_study(
-        tmp_path, [{"tool": "study_create", "ok": True, "kind": "call"}, *tail]
-    )
+@pytest.mark.parametrize("events,status,after", REFUSALS)
+def test_a_refusal_repeated_since_the_study_advanced_stops_the_session(
+        relay, study, events, status, after):
+    root, record = study
+    record(*events)
     _, base = relay(Endpoint(), studies_root=root, max_repeated_refusals=3)
-    answer = _ask(base)
-    assert (answer.status_code, _code(answer) if expected_code else None) == (
-        expected_status, expected_code)
-    if expected_code is not None:
-        assert "INVALID_PARAMS" in answer.json()["error"]["message"]
-        reset = httpx.post(base + "/_ceiling", json={},
-                           headers={"X-Myrmidon-Person": PERSON}, timeout=20)
-        assert (reset.status_code, _ask(base).status_code) == (200, 200)
+    met = _ask(base)
+    httpx.post(base + "/_ceiling", json={}, headers={"X-Myrmidon-Person": PERSON}, timeout=20)
+    record(REFUSED)
+    assert (met.status_code, _error(met) or REPEATED_REFUSAL_CIRCUIT_OPEN,
+            _ask(base).status_code) == (status, REPEATED_REFUSAL_CIRCUIT_OPEN, after)
 
+
+# (the active-study pointer, a file of the study and the bytes it gains): what cannot be read
+# stops nothing, with one request allowed a study that does not advance
+UNREADABLE = [
+    ("", LEDGER_FILENAME, b""),
+    ("{not json", LEDGER_FILENAME, b""),
+    ('{"workspace": "{root}/gone"}', LEDGER_FILENAME, b""),
+    ('{"workspace": "{root}/s1"}', LEDGER_FILENAME, b"not an event\n"),
+    ('{"workspace": "{root}/s1"}', f"{STATE_DIRNAME}/{JOBSTORE_FILENAME}", b"not a database"),
+]
+
+
+@pytest.mark.parametrize("pointer,name,gained", UNREADABLE)
+def test_a_study_that_cannot_be_read_stops_no_request(relay, study, pointer, name, gained):
+    root, _ = study
+    (root / ACTIVE_POINTER).write_text(pointer.replace("{root}", str(root)))
+    with (root / "s1" / name).open("ab") as file:
+        file.write(gained)
+    _, base = relay(Endpoint(), studies_root=root, max_stall_turns=1)
+    assert [_ask(base).status_code for _ in range(3)] == [200, 200, 200]
