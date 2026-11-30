@@ -5,6 +5,7 @@ transport: no model is called."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import socket
@@ -252,41 +253,57 @@ def _events(*events: dict) -> bytes:
 
 OPENAI_USAGE = {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
                 "prompt_tokens_details": {"cached_tokens": 800}}
-# (the dialect, the answer's content type and body): the (tokens, uncached tokens) it cost.
-# OpenAI counts cached input within prompt_tokens; Anthropic counts it beside input_tokens,
-# and its message_delta restates the output message_start counted first.
+#: what a request of ASK holds: its input's estimate and the output it asks for
+HELD = len(httpx.Request("POST", "http://relay", json=ASK).content) // 3 + 1 + ASK["max_tokens"]
+# (the dialect, the answer's content type and body, whether the endpoint's stream is cut after
+# it): the (tokens, uncached tokens) it cost. OpenAI counts cached input within prompt_tokens;
+# Anthropic counts it beside input_tokens, and its message_delta restates the output
+# message_start counted first, so a stream cut before it has stated no output: it costs what
+# was held.
 ANSWERS = [
     ("openai-completions", "application/json", json.dumps({"usage": OPENAI_USAGE}).encode(),
-     (1200, 400)),
+     False, (1200, 400)),
     ("openai-completions", "text/event-stream",
      _events({"choices": [{}], "usage": None}, {"choices": [], "usage": OPENAI_USAGE}),
-     (1200, 400)),
+     False, (1200, 400)),
     ("anthropic-messages", "application/json", json.dumps({"type": "message", "usage": {
         "input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 900,
-        "output_tokens": 60}}).encode(), (1000, 100)),
+        "output_tokens": 60}}).encode(), False, (1000, 100)),
     ("anthropic-messages", "text/event-stream",
      _events({"type": "message_start", "message": {"usage": {
          "input_tokens": 50, "cache_creation_input_tokens": 150,
          "cache_read_input_tokens": 4000, "output_tokens": 1}}},
          {"type": "message_delta", "delta": {}, "usage": {"output_tokens": 100}}),
-     (4300, 300)),
+     False, (4300, 300)),
     ("anthropic-messages", "text/event-stream",
      _events({"type": "message_start", "message": {"usage": {
          "input_tokens": 50, "cache_read_input_tokens": 4000, "output_tokens": 1}}},
          {"type": "message_delta", "delta": {}, "usage": {
              "input_tokens": 50, "cache_read_input_tokens": 4000, "output_tokens": 100}}),
-     (4150, 150)),
+     False, (4150, 150)),
+    ("anthropic-messages", "text/event-stream",
+     _events({"type": "message_start", "message": {"usage": {
+         "input_tokens": 50, "cache_read_input_tokens": 4000, "output_tokens": 1}}}),
+     True, (HELD, HELD)),
 ]
 
 
-@pytest.mark.parametrize("api,content_type,body,spent", ANSWERS)
+@pytest.mark.parametrize("api,content_type,body,cut,spent", ANSWERS)
 def test_an_answer_is_counted_once_with_its_cached_input_apart(
-        relay, tmp_path, api, content_type, body, spent):
+        relay, tmp_path, api, content_type, body, cut, spent):
     """The count is on disk by the time the client has its whole answer."""
+    def answer():
+        yield body
+        if cut:
+            raise httpx.ReadError("the endpoint's stream is cut")
+
     made, base = relay(lambda request: httpx.Response(
-        200, headers={"content-type": content_type}, content=body),
+        200, headers={"content-type": content_type}, content=answer()),
         limit=100_000, uncached_limit=50_000, apis={"lab": api}, usage=tmp_path / "usage.json")
-    assert _ask(base).status_code == 200
+    with httpx.stream("POST", base + "/lab/chat/completions", json=ASK,
+                      headers={"Authorization": f"Bearer {TOKEN}"}, timeout=20) as answered, \
+            contextlib.suppress(httpx.HTTPError):
+        answered.read()
     assert json.loads((tmp_path / "usage.json").read_text()) == {
         "tokens": spent[0], "uncached_tokens": spent[1], "cached_tokens": spent[0] - spent[1],
         "limit": 100_000, "uncached_limit": 50_000}

@@ -437,8 +437,9 @@ class _Handler(BaseHTTPRequestHandler):
             status, used, end = self._send(_upstream(relay.bases[name], rest, api), name, api,
                                            body)
         finally:
-            # an answer that states no usage costs what was held, none of it cached, but a
-            # refusal or a failure upstream generated nothing: its input alone
+            # an answer that states no usage, or is cut off before its end, costs what was
+            # held, none of it cached, but a refusal or a failure upstream generated nothing:
+            # its input alone
             if used is None:
                 used = (held, held) if 200 <= status < 300 else (prompt, prompt)
             relay.ceiling.settle(held, *used)
@@ -518,7 +519,7 @@ class _Handler(BaseHTTPRequestHandler):
         except httpx.TransportError as exc:
             if status:  # the answer has begun: the client sees it cut off
                 self.close_connection = True
-                return status, _spent(said, api), None
+                return status, None, None
             timeout = isinstance(exc, httpx.TimeoutException)
             code = 504 if timeout else 502
             why = (f"endpoint {name!r} {'did not answer in time' if timeout else 'failed'}: "
@@ -527,7 +528,7 @@ class _Handler(BaseHTTPRequestHandler):
                 code, UPSTREAM_TIMEOUT if timeout else UPSTREAM_ERROR, why)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
-            return status, _spent(said, api), None
+            return status, None, None
 
 
 def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
