@@ -138,3 +138,16 @@ def test_a_study_opened_again_observes_an_ended_job_without_collecting_or_bookin
             approvals(ws), len(store.list())) == (
         ["study_create", "mandate_approve", "script_run", "study_open", "study_open"], [],
         signed, 1)
+
+
+def test_doctor_states_the_warning_an_available_engine_carries(ctx):
+    from myrmidon.core.observation import model_view
+    from myrmidon.orchestration.study import DoctorRequest, check_doctor
+
+    ctx.engines["gromacs"] = ctx.engines["gromacs"].model_copy(
+        update={"available": True, "hint": "built without an MPI library"})
+
+    shown = model_view(check_doctor(ctx, DoctorRequest()))["data"]
+
+    assert "gromacs" in shown["engines"] and "gromacs" not in shown.get("missing", {})
+    assert shown["engine_environment"]["gromacs"]["hint"] == "built without an MPI library"

@@ -190,6 +190,9 @@ def _print_doctor(ctx) -> None:
     typer.echo(obs.summary)
     for name, version_ in obs.engines.items():
         typer.echo(f"  ✓ {name} {version_}")
+        warning = obs.engine_environment.get(name, {}).get("hint")
+        if warning:
+            typer.echo(f"    ! {warning}")
     for name, hint in obs.missing.items():
         typer.echo(f"  ✗ {name}: {hint}")
     from myrmidon.server.mcp_server import approx_tokens, exposed_tools
