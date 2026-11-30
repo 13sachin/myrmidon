@@ -6,7 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from myrmidon.cli import app
-from myrmidon.server.endpoints import EndpointError, load_endpoints
+from myrmidon.server.endpoints import ANTHROPIC_API_VERSION, EndpointError, load_endpoints
 
 KEY = "sk-test-0123456789-must-never-be-written"
 TOML = """
@@ -83,3 +83,44 @@ def test_endpoint_vision_flag_defaults_true_and_parses_false(endpoints_file):
     # a client strips a figure from a request to a text-only endpoint's models
     loaded = load_endpoints(endpoints_file)
     assert (loaded["site-a"].vision, loaded["site-b"].vision) == (True, False)
+
+
+BEARER = {"Authorization": f"Bearer {KEY}"}
+X_API_KEY = {"x-api-key": KEY, "anthropic-version": ANTHROPIC_API_VERSION}
+# (the base URL, the api its entry states, the dialect it speaks, where its models are
+# listed, the headers that carry its key)
+DIALECTS = [
+    ("https://api.anthropic.com/v1", "", "anthropic-messages",
+     "https://api.anthropic.com/v1/models", X_API_KEY),
+    ("https://api.anthropic.com", "", "anthropic-messages",
+     "https://api.anthropic.com/v1/models", X_API_KEY),
+    ("https://api.anthropic.com/v1", 'api = "openai-completions"', "openai-completions",
+     "https://api.anthropic.com/v1/models", BEARER),
+    ("https://proxy.example/anthropic", 'api = "anthropic-messages"', "anthropic-messages",
+     "https://proxy.example/anthropic/v1/models", X_API_KEY),
+    ("https://site-a.example/v1", "", "openai-completions",
+     "https://site-a.example/v1/models", BEARER),
+]
+
+
+@pytest.mark.parametrize("api_base,stated,api,models_url,headers", DIALECTS)
+def test_an_endpoint_speaks_the_dialect_its_entry_states_else_its_hosts(
+        tmp_path, monkeypatch, api_base, stated, api, models_url, headers):
+    """The dialect and a text-only flag set by hand outlive the file's rewrite; the models are
+    listed where, and with the credential, the dialect says."""
+    import httpx
+
+    from myrmidon.server.endpoints import list_models, write_endpoint
+
+    path = tmp_path / "endpoints.toml"
+    path.write_text(f'[endpoints.ep]\napi_base = "{api_base}"\nkey_env = "EP_KEY"\n'
+                    f"{stated}\nvision = false\n")
+    monkeypatch.setenv("EP_KEY", KEY)
+    write_endpoint("other", "https://other.example/v1", "OTHER_KEY", path)
+    ep = load_endpoints(path)["ep"]
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(httpx, "get", lambda url, timeout, headers: (
+        seen.append((url, headers)) or _Resp({"data": [{"id": "m1"}]})))
+    list_models(ep)
+    assert (ep.api, ep.vision, write_endpoint("ep", api_base, "EP_KEY", path), seen) == (
+        api, False, "unchanged", [(models_url, headers)])

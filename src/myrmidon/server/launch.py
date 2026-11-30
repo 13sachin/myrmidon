@@ -23,9 +23,13 @@ import json
 import os
 import shutil
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import myrmidon.client_registry as registry
 from myrmidon.client_registry import REGISTRY, ClientDescriptor
+
+if TYPE_CHECKING:
+    from myrmidon.config import SessionEnvelope
 
 NESTED_HINT = (
     "already inside {display}: the myrmidon tools are here in this session "
@@ -193,7 +197,7 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
     token = secrets.token_urlsafe(32)
     socket = (server_fn or start_server)(cwd, desc, session, mode, secret, token)
     os.environ.update({PORT_ENV: socket.read_text().strip(), TOKEN_ENV: token})
-    relay = (relay_fn or start_relay)(Path(socket).parent, config.session.max_tokens, secret,
+    relay = (relay_fn or start_relay)(Path(socket).parent, config.session, secret,
                                       keys, Path(config.studies_root).expanduser().resolve())
     os.environ[RELAY_ENV] = json.dumps({k: relay[k] for k in ("base", "token", "endpoints")})
     person = hand_over(secret, Path(socket).parent)
@@ -315,12 +319,12 @@ def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str =
 RELAY_ENV = "MYRMIDON_RELAY"
 
 
-def start_relay(runtime: Path, max_tokens: int, person: str = "",
+def start_relay(runtime: Path, session: SessionEnvelope, person: str = "",
                 keys: dict[str, str] | None = None, studies_root: Path | None = None) -> dict:
     """Start the session's model relay outside the client (server/relay.py), handing it the
-    session token, the person's secret and the studies root the confined client's
-    observations are written under on a pipe; return what the client is told: the
-    relay's address, the token and the endpoints' models."""
+    session token, the person's secret, the session's token ceilings and circuit limits, and
+    the studies root the confined client's observations are written under, on a pipe; return
+    what the client is told: the relay's address, the token and the endpoints' models."""
     import json
     import secrets
     import subprocess
@@ -331,7 +335,11 @@ def start_relay(runtime: Path, max_tokens: int, person: str = "",
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=(runtime / "relay.log").open("ab"),
                             start_new_session=True, text=True)
-    proc.stdin.write(json.dumps({"token": token, "person": person, "max_tokens": max_tokens,
+    proc.stdin.write(json.dumps({"token": token, "person": person,
+                                 "max_tokens": session.max_tokens,
+                                 "max_uncached_tokens": session.max_uncached_tokens,
+                                 "max_stall_turns": session.max_stall_turns,
+                                 "max_repeated_refusals": session.max_repeated_refusals,
                                  "keys": keys or {}, "parent": os.getpid(),
                                  "usage": str(runtime / "relay-usage.json"),
                                  "studies_root": str(studies_root or "")}) + "\n")

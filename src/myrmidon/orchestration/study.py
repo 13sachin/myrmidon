@@ -623,13 +623,28 @@ def open_study(ctx: ToolContext, params: StudyOpenRequest) -> Observation:
                     obs.summary = f"{note}. {obs.summary}"
                 return obs
             ctx.workspace = active
-            return _positioned(_with_studies(ctx, _ws_observation(
+            return _positioned(_with_studies(ctx, _opened(
                 ctx, f"Active study: {ctx.workspace.root}{_whose(ctx.workspace)}")))
-        return _positioned(_with_studies(ctx, _ws_observation(ctx, "Study status")))
+        return _positioned(_with_studies(ctx, _opened(ctx, "Study status")))
     ws = Workspace.open(resolve_study_path(studies_dir(ctx), params.path))
     ctx.workspace = ws
     mark_active(ctx, ws)
-    return _positioned(_ws_observation(ctx, f"Study active: {ws.root}{_whose(ws)}"))
+    return _positioned(_opened(ctx, f"Study active: {ws.root}{_whose(ws)}"))
+
+
+def _opened(ctx: ToolContext, summary: str) -> Observation:
+    """The study's observation, recorded unless it repeats the ledger's last event: a study
+    opened again, at every turn of a session, with no job seen to change state between."""
+    def job_states() -> dict:
+        store = existing_jobstore(ctx.workspace)
+        return {r.job_id: r.state for r in store.list()} if store is not None else {}
+
+    last = list(ctx.workspace.ledger.events())[-1:]
+    before = job_states()
+    obs = _ws_observation(ctx, summary)  # polls the study's pending jobs
+    obs.record = not (last and last[0].tool == open_study.step.name and last[0].ok
+                      and job_states() == before)
+    return obs
 
 
 def _positioned(obs: Observation) -> Observation:

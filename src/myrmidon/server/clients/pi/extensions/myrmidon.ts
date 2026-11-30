@@ -48,7 +48,13 @@ interface ApprovalView {
 interface RelayView {
   base: string;
   token: string;
-  endpoints: { name: string; context_window?: number | null; vision?: boolean; models: string[] }[];
+  endpoints: {
+    name: string;
+    api?: "openai-completions" | "anthropic-messages";
+    context_window?: number | null;
+    vision?: boolean;
+    models: string[];
+  }[];
 }
 
 /** Where the session's relay is, as the launcher names it in MYRMIDON_RELAY; undefined for a
@@ -296,6 +302,9 @@ export default function (pi: ExtensionAPI) {
     recheck?: { tool_call_id: string; source_event?: string; identity: string } };
   const retained = new Map<string, Map<string, Retained>>();
   const indexes = new Map<string, { signature: string; reference: EvidenceReference }>();
+  // the study and digest of the messages last captured: a request retried with the same
+  // messages is one delivery, written once
+  let lastDelivery: { study: string; digest: string } | undefined;
   let lastCompaction: { reason: string; willRetry: boolean } | undefined;
   // a ready mandate the researcher has yet to be asked about, once the model's turn ends;
   // and whether the approval dialog is open now, so /approve does not open a second
@@ -313,7 +322,7 @@ export default function (pi: ExtensionAPI) {
       name: `${ep.name} (myrmidon endpoints.toml, through the session's relay)`,
       baseUrl: `${relay!.base}/${ep.name}`,
       apiKey: relay!.token,
-      api: "openai-completions",
+      api: ep.api ?? "openai-completions",
       models: ep.models.map((id) => ({
         id,
         name: id,
@@ -349,6 +358,7 @@ export default function (pi: ExtensionAPI) {
     lastCompaction = undefined;
     retained.clear();
     indexes.clear();
+    lastDelivery = undefined;
     // Custom session entries survive client compaction without becoming model messages.
     // Replay only the selected branch, so a fork cannot inherit later resolutions.
     for (const entry of ctx.sessionManager.getBranch()) {
@@ -398,10 +408,16 @@ export default function (pi: ExtensionAPI) {
     const payload = event.payload as { messages?: unknown; input?: unknown };
     const messages = Array.isArray(payload.messages) ? payload.messages : payload.input;
     if (!Array.isArray(messages)) return undefined;
+    const digest = createHash("sha256").update(stableJson(messages)).digest("hex");
+    // after a compaction every request is kept: its capture says what the compaction left
+    if (!lastCompaction && lastDelivery?.study === activeStudy && lastDelivery.digest === digest) {
+      return undefined;
+    }
     try {
       await writeObservation(activeStudy, 'delivery-pi', { boundary: "pi.before_provider_request",
         captured_at: new Date().toISOString(), compaction: lastCompaction,
         request_messages: messages });
+      lastDelivery = { study: activeStudy, digest };
     } catch (error) {
       console.warn(`Model delivery capture failed: ${String(error)}`);
       if (ctx.hasUI) ctx.ui.notify(`Model delivery capture failed: ${String(error)}`, "warning");
@@ -530,18 +546,21 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("tokens", {
-    description: "raise this session's model-token ceiling, which the relay holds: /tokens N",
+    description: "resume a session the relay stopped, raising its model-token ceiling to N and "
+      + "its uncached-token ceiling to UNCACHED_N when given: /tokens [N [UNCACHED_N]]",
     handler: async (args, ctx) => {
-      const limit = Number(args.trim());
-      if (!relay || !SECRET || !Number.isInteger(limit) || limit <= 0) {
-        ctx.ui.notify("usage: /tokens N, in a session `myrmidon` started (the relay's ceiling)", "warning");
+      const limits = args.trim().split(/\s+/).filter(Boolean).map(Number);
+      if (!relay || !SECRET || limits.length > 2 || limits.some((n) => !Number.isInteger(n) || n <= 0)) {
+        ctx.ui.notify("usage: /tokens [N [UNCACHED_N]], in a session `myrmidon` started (the relay's ceilings)", "warning");
         return;
       }
+      const [max_tokens, max_uncached_tokens] = limits;
       const answer = await fetch(`${relay.base}/_ceiling`, { method: "POST",
         headers: { "Content-Type": "application/json", "X-Myrmidon-Person": SECRET },
-        body: JSON.stringify({ max_tokens: limit }) }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
-      ctx.ui.notify(answer.max_tokens ? `the session's token ceiling is ${answer.max_tokens}`
-        : `the ceiling was not raised: ${JSON.stringify(answer).slice(0, 300)}`, answer.max_tokens ? "info" : "warning");
+        body: JSON.stringify({ max_tokens, max_uncached_tokens }) }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+      ctx.ui.notify(answer.max_tokens
+        ? `the session's token ceiling is ${answer.max_tokens}, ${answer.max_uncached_tokens} of them uncached; the relay's circuits are closed`
+        : `the session was not resumed: ${JSON.stringify(answer).slice(0, 300)}`, answer.max_tokens ? "info" : "warning");
     },
   });
   pi.registerCommand("approve", {

@@ -1,19 +1,33 @@
 """The model relay: the one network address a confined client reaches.
 
-    client ──► http://127.0.0.1:<port>/<endpoint>/<path>, Authorization: Bearer <session token>
+    client ──► http://127.0.0.1:<port>/<endpoint>/<path>, the session token as its key
       ──► relay (outside the sandbox)
             ├─ no session token ──────────────────────► 401 RELAY_TOKEN_REQUIRED
             ├─ an endpoint endpoints.toml does not name ► 403 RELAY_HOST_NOT_CONFIGURED
+            ├─ the active study's ledger repeats one refusal ► 429 REPEATED_REFUSAL_CIRCUIT_OPEN
+            ├─ the active study has not advanced in so many requests
+            │                                 ──────► 429 STALL_CIRCUIT_OPEN
             ├─ the request's tokens would pass the session's ceiling
             │                                 ──────► 429 TOKEN_CEILING_REACHED
+            ├─ the session's uncached tokens are at their ceiling
+            │                                 ──────► 429 UNCACHED_TOKEN_CEILING_REACHED
             └─ reserve its input and its capped output ──► the key added ──► the endpoint
                  ├─ no answer within the upstream timeout ► 504 UPSTREAM_TIMEOUT
                  ├─ the connection to it fails ───────────► 502 UPSTREAM_ERROR
                  └─ streamed back ──► the reservation settled to the usage the endpoint said
 
 The key never enters the sandbox; the session token is worth nothing off this host or after
-the session. Every request is counted, the client's and any the shell sends, against the
-session's ceiling (``[session] max_tokens``), which only the person raises: a ``POST
+the session. A client sends the token the way its endpoint's dialect carries a key
+(``Authorization: Bearer`` for OpenAI chat completions, ``x-api-key`` for Anthropic messages),
+and the relay puts the endpoint's key in its place. Every request is counted, the client's
+and any the shell sends, against the session's ceiling (``[session] max_tokens``); the tokens
+an endpoint did not read from its prompt cache, which are what a session costs, are counted
+against their own (``max_uncached_tokens``). A model that has lost its way spends tokens
+without passing either soon, so the relay also reads the active study before each of the
+model's turns (``Relay.circuit``): turns that leave its ledger where it was
+(``max_stall_turns``, not counted while a job of the study is queued or running), and
+refusals with one error code since the study last advanced (``max_repeated_refusals``), stop
+the session for the person. Only the person raises a ceiling or closes a circuit: a ``POST
 /_ceiling`` carrying the person's secret, never the session token. A ``POST
 /_myrmidon/observation`` with the session token writes what the confined client captured of a
 model delivery into ``<study>/observations/``, for a study under the studies root, which the
@@ -25,25 +39,32 @@ client that hangs up mid-answer closes the upstream stream at the next chunk.
 
     python -m myrmidon.server.relay     (its settings as one JSON line on stdin)
 
-prints ``{"port": …, "endpoints": [{name, models, context_window, vision}]}`` once it listens, and
-serves until the process that started it has exited.
+prints ``{"port": …, "endpoints": [{name, api, models, context_window, vision}]}`` once it
+listens, and serves until the process that started it has exited.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
 import uuid
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 TOKEN_CEILING_REACHED = "TOKEN_CEILING_REACHED"
+UNCACHED_TOKEN_CEILING_REACHED = "UNCACHED_TOKEN_CEILING_REACHED"
+STALL_CIRCUIT_OPEN = "STALL_CIRCUIT_OPEN"
+REPEATED_REFUSAL_CIRCUIT_OPEN = "REPEATED_REFUSAL_CIRCUIT_OPEN"
 RELAY_HOST_NOT_CONFIGURED = "RELAY_HOST_NOT_CONFIGURED"
 RELAY_TOKEN_REQUIRED = "RELAY_TOKEN_REQUIRED"
 UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
@@ -58,17 +79,30 @@ BYTES_PER_TOKEN = 3
 #: seconds the relay waits on an endpoint: to connect, between two chunks of its answer (a
 #: client gives up on a silent stream at 300 s), to send the request, and for a pooled connection
 UPSTREAM_TIMEOUT_S = {"connect": 30.0, "read": 330.0, "write": 60.0, "pool": 30.0}
-#: the hop-by-hop and length headers a forwarded request or response does not carry over
-_HOP = {"host", "authorization", "content-length", "connection", "keep-alive",
+#: the hop-by-hop and length headers a forwarded request or response does not carry over,
+#: and the two a client's session token arrives in
+_HOP = {"host", "authorization", "x-api-key", "content-length", "connection", "keep-alive",
         "transfer-encoding", "proxy-authorization", "accept-encoding"}
+#: the dialect whose requests name ``/v1/messages`` and carry the key as ``x-api-key``
+_ANTHROPIC = "anthropic-messages"
+#: the paths a model's turn is asked on, in either dialect: what the circuits count and stop
+_TURNS = ("chat/completions", "messages")
+#: the tools whose calls read a study and leave it where it was
+_LOOKS = frozenset({
+    "study_open", "mandate_show", "protocol_preview", "session_summary", "doctor",
+    "catalog_lookup", "knowledge_search", "skill_lookup", "lookup", "file_read", "file_check",
+    "stage_inspect"})
 
 
 @dataclass
 class Ceiling:
-    """The session's tokens: used, held by requests in flight, and the limit."""
+    """The session's tokens: used, held by requests in flight, and the limit; and of those
+    used, the ones no prompt cache answered, against their own limit."""
 
     limit: int
+    uncached_limit: int
     used: int = 0
+    uncached_used: int = 0
     held: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -82,37 +116,131 @@ class Ceiling:
             self.held += granted
             return granted
 
-    def settle(self, held: int, used: int) -> None:
+    def settle(self, held: int, used: int, uncached: int) -> None:
         with self.lock:
             self.held -= held
             self.used += used
+            self.uncached_used += uncached
 
-    def raise_to(self, limit: int) -> None:
+    def raise_to(self, limit: int, uncached_limit: int) -> None:
         with self.lock:
             self.limit = max(self.limit, limit)
+            self.uncached_limit = max(self.uncached_limit, uncached_limit)
 
 
 @dataclass
 class Relay:
-    """What the relay forwards to and holds: each endpoint's base URL and key by name, the
-    session token, the person's secret, the ceiling, and where it writes the count."""
+    """What the relay forwards to and holds: each endpoint's base URL and key by name, and
+    the dialect of those that do not speak OpenAI chat completions, the session token, the
+    person's secret, the ceiling, where it writes the count, and the limits of the circuits
+    that stop a session whose active study stalls or repeats a refusal."""
 
     bases: dict[str, str]
     keys: dict[str, str]
     token: str
     person: str
     ceiling: Ceiling
+    apis: dict[str, str] = field(default_factory=dict)
     usage: Path | None = None
     transport: object = None  # an httpx transport, for a test's fake endpoint
     upstream_timeout: dict[str, float] = field(default_factory=lambda: dict(UPSTREAM_TIMEOUT_S))
     studies_root: Path | None = None  # where a confined client's observations may be written
+    #: the requests the active study may take without advancing, and the refusals with one
+    #: error code its ledger may hold since it last advanced
+    max_stall_turns: int = 25
+    max_repeated_refusals: int = 4
+    #: the study watched and the place of the event that last advanced it, with the requests
+    #: forwarded since; the study and ledger length the person last resumed at; the ledger
+    #: last read, by its path, size and modification time
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _advanced: tuple[Path, int] | None = field(default=None, repr=False)
+    _turns: int = field(default=0, repr=False)
+    _resumed: tuple[Path, int] | None = field(default=None, repr=False)
+    _read: tuple = field(default=(), repr=False)
 
     def record(self) -> None:
         if self.usage is None:
             return
         tmp = self.usage.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"tokens": self.ceiling.used, "limit": self.ceiling.limit}))
+        ceiling = self.ceiling
+        tmp.write_text(json.dumps({
+            "tokens": ceiling.used, "uncached_tokens": ceiling.uncached_used,
+            "cached_tokens": ceiling.used - ceiling.uncached_used,
+            "limit": ceiling.limit, "uncached_limit": ceiling.uncached_limit}))
         os.replace(tmp, self.usage)
+
+    def _progress(self) -> tuple[Path, list[tuple[str, bool, str]]] | None:
+        """The active study of the project the relay was started in and each event of its
+        ledger as (tool, whether it advanced the study, the error code of a refusal or "");
+        None when no study is active or what names it cannot be read. A study advances by a
+        call that succeeded and is no look: a preview, a poll that saw a job change state and
+        a session's start are recorded under other kinds, a job's collection as a call."""
+        from myrmidon.core.provenance import LEDGER_FILENAME, ProvenanceLedger
+        from myrmidon.core.studies import active_workspace_path
+
+        try:
+            study = active_workspace_path(self.studies_root, Path.cwd())
+            if study is None:
+                return None
+            ledger = study / LEDGER_FILENAME
+            stat = ledger.stat()
+            key = (ledger, stat.st_size, stat.st_mtime_ns)
+            if self._read[:1] != (key,):
+                self._read = (key, [
+                    (ev.tool, ev.ok and ev.kind == "call" and ev.tool not in _LOOKS,
+                     ev.error.code if ev.error is not None and not ev.ok else "")
+                    for ev in ProvenanceLedger(ledger).events()])
+            return study, self._read[1]
+        except Exception:  # noqa: BLE001 — files other processes write: unread, never fatal
+            return None
+
+    def circuit(self) -> tuple[str, str] | None:
+        """The circuit that stops a request now, as (code, message); else None, with the
+        request counted against the active study's stall. Nothing stops, and nothing is
+        counted, without a study whose ledger and job store can be read."""
+        if self.studies_root is None:
+            return None
+        with self._lock:
+            read = self._progress()
+            if read is None:
+                return None
+            study, events = read
+            last = max((n for n, (_, advanced, _) in enumerate(events) if advanced), default=-1)
+            if self._advanced != (study, last):
+                self._advanced, self._turns = (study, last), 0
+            since = last + 1
+            if self._resumed is not None and self._resumed[0] == study:
+                since = max(since, self._resumed[1])
+            refused = Counter(code for _, _, code in events[since:] if code).most_common(1)
+            if refused and refused[0][1] >= self.max_repeated_refusals:
+                code, count = refused[0]
+                return REPEATED_REFUSAL_CIRCUIT_OPEN, (
+                    f"study {study.name}: {count} calls were refused with {code} since the "
+                    f"study last advanced (max_repeated_refusals = "
+                    f"{self.max_repeated_refusals}). Tell the researcher what is refused and "
+                    "why; the person resumes the session with /tokens")
+            try:
+                if _live_jobs(study):
+                    return None
+            except sqlite3.Error:
+                return None
+            if self._turns >= self.max_stall_turns:
+                tool = events[last][0] if last >= 0 else "nothing"
+                return STALL_CIRCUIT_OPEN, (
+                    f"study {study.name}: {self._turns} requests since {tool} last advanced "
+                    f"it, with no job queued or running (max_stall_turns = "
+                    f"{self.max_stall_turns}). Tell the researcher where the study stands; "
+                    "the person resumes the session with /tokens")
+            self._turns += 1
+            return None
+
+    def resume(self) -> None:
+        """The person's word that the session goes on: the stall is counted from here, and
+        the refusals from the ledger's end."""
+        with self._lock:
+            read = self._progress() if self.studies_root is not None else None
+            self._turns = 0
+            self._resumed = (read[0], len(read[1])) if read is not None else None
 
     def serve(self, port: int = 0) -> ThreadingHTTPServer:
         """Listen on the loopback address only; the caller runs ``serve_forever``."""
@@ -127,30 +255,70 @@ class Relay:
         return server
 
 
-def _usage(data: dict) -> int | None:
-    usage = data.get("usage") if isinstance(data, dict) else None
-    if not isinstance(usage, dict):
-        return None
-    total = usage.get("total_tokens")
-    if isinstance(total, int):
-        return total
-    parts = [usage.get(k) for k in ("prompt_tokens", "completion_tokens", "input_tokens",
-                                    "output_tokens")]
-    found = [p for p in parts if isinstance(p, int)]
-    return sum(found) if found else None
+def _live_jobs(study: Path) -> bool:
+    """Whether the study's job store holds a job that is queued or running, read without
+    writing to it: the relay never makes or changes a study's store."""
+    from myrmidon.core.observation import JobState
+    from myrmidon.core.workspace import STATE_DIRNAME
+    from myrmidon.execution.jobstore import JOBSTORE_FILENAME
+
+    store = study / STATE_DIRNAME / JOBSTORE_FILENAME
+    if not store.is_file():
+        return False
+    with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True,
+                                           timeout=1.0)) as conn:
+        return conn.execute("SELECT 1 FROM jobs WHERE state IN (?, ?) LIMIT 1", (
+            JobState.QUEUED.value, JobState.RUNNING.value)).fetchone() is not None
 
 
-def _said(line: bytes, used: int | None) -> int | None:
-    """The usage one line of an answer states (a server-sent event's data, or the whole JSON
-    body), else what was found before it."""
+def _upstream(base: str, rest: str, api: str) -> str:
+    """Where a request's path goes under its endpoint's base URL. An Anthropic client names
+    ``/v1/messages`` itself, so a base URL ending in ``/v1`` is not given the ``/v1`` twice."""
+    if api == _ANTHROPIC and rest.startswith("v1/"):
+        base = base.removesuffix("/v1")
+    return f"{base}/{rest}"
+
+
+def _note(line: bytes, said: dict[str, int]) -> None:
+    """Keep the usage one line of an answer states (a server-sent event's data, or the whole
+    JSON body). A count stated again replaces the one before it: an OpenAI stream states its
+    usage in its last chunk, and Anthropic's ``message_delta`` restates the output that
+    ``message_start`` counted first, beside the input it need not repeat."""
     line = line.strip().removeprefix(b"data:").strip()
     if not (line.startswith(b"{") and b'"usage"' in line):
-        return used
+        return
     try:
-        found = _usage(json.loads(line))
+        data = json.loads(line)
     except ValueError:
-        return used
-    return used if found is None else found
+        return
+    if data.get("type") == "message_start":
+        data = data.get("message")
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return
+    said.update({k: v for k, v in usage.items() if isinstance(v, int)})
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
+        said["cached_tokens"] = details["cached_tokens"]
+
+
+def _spent(said: dict[str, int], api: str) -> tuple[int, int] | None:
+    """(tokens, uncached tokens) of an answer by the usage it stated, None when it stated
+    none. Anthropic counts what it read from and wrote to its prompt cache apart from
+    ``input_tokens``; OpenAI counts what it read from the cache within ``prompt_tokens``."""
+    if api == _ANTHROPIC:
+        found = [said[k] for k in ("input_tokens", "cache_creation_input_tokens",
+                                   "output_tokens") if k in said]
+        cached = said.get("cache_read_input_tokens", 0)
+        return (sum(found) + cached, sum(found)) if found or cached else None
+    total = said.get("total_tokens")
+    if total is None:
+        found = [said[k] for k in ("prompt_tokens", "completion_tokens", "input_tokens",
+                                   "output_tokens") if k in said]
+        if not found:
+            return None
+        total = sum(found)
+    return total, total - min(total, said.get("cached_tokens", 0))
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -193,14 +361,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(403, RELAY_TOKEN_REQUIRED, "only the person raises the session's "
                          "token ceiling")
             return
-        self.relay.ceiling.raise_to(int(json.loads(body or b"{}").get("max_tokens", 0)))
+        sent = json.loads(body or b"{}")
+        ceiling = self.relay.ceiling
+        ceiling.raise_to(int(sent.get("max_tokens", 0)), int(sent.get("max_uncached_tokens", 0)))
+        self.relay.resume()
         self.relay.record()
-        self._answer(200, {"max_tokens": self.relay.ceiling.limit})
+        self._answer(200, {"max_tokens": ceiling.limit,
+                           "max_uncached_tokens": ceiling.uncached_limit})
 
     def _authorized(self) -> bool:
-        given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-        if hmac.compare_digest(given, self.relay.token):
-            return True
+        for given in (self.headers.get("Authorization", "").removeprefix("Bearer ").strip(),
+                      self.headers.get("x-api-key", "").strip()):
+            if given and hmac.compare_digest(given.encode(), self.relay.token.encode()):
+                return True
         self._refuse(401, RELAY_TOKEN_REQUIRED, "a request to the relay carries the session's "
                      "token")
         return False
@@ -253,20 +426,34 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(403, RELAY_HOST_NOT_CONFIGURED, f"{name or self.path!r} is not an "
                          f"endpoint of endpoints.toml ({', '.join(sorted(relay.bases))})")
             return
-        held, body, prompt = self._reserve(body)
+        turn = self.command == "POST" and rest.partition("?")[0].endswith(_TURNS)
+        open_circuit = relay.circuit() if turn else None
+        if open_circuit is not None:
+            self._refuse(429, *open_circuit)
+            return
+        api = relay.apis.get(name, "openai-completions")
+        held, body, prompt = self._reserve(body, api)
         if held is None:
             return
-        status, used = 0, None
+        status, used, end = 0, None, None
         try:
-            status, used = self._send(f"{relay.bases[name]}/{rest}", name, body)
+            status, used, end = self._send(_upstream(relay.bases[name], rest, api), name, api,
+                                           body)
         finally:
-            # an answer that states no usage costs what was held, but a refusal or a failure
-            # upstream generated nothing: its input alone
-            spent = used if used is not None else held if 200 <= status < 300 else prompt
-            relay.ceiling.settle(held, spent)
+            # an answer that states no usage, or is cut off before its end, costs what was
+            # held, none of it cached, but a refusal or a failure upstream generated nothing:
+            # its input alone
+            if used is None:
+                used = (held, held) if 200 <= status < 300 else (prompt, prompt)
+            relay.ceiling.settle(held, *used)
             relay.record()
+        if end is not None:  # the count is written before the client sees its answer end
+            try:
+                end()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
 
-    def _reserve(self, body: bytes) -> tuple[int | None, bytes, int]:
+    def _reserve(self, body: bytes, api: str) -> tuple[int | None, bytes, int]:
         """The request's input and its output cap held against the ceiling, the cap written
         into the request, and the input's estimate; (None, …) once refused."""
         ceiling = self.relay.ceiling
@@ -279,6 +466,13 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             return 0, body, 0
         prompt = len(body) // BYTES_PER_TOKEN + 1
+        if ceiling.uncached_used >= ceiling.uncached_limit:
+            self._refuse(429, UNCACHED_TOKEN_CEILING_REACHED, f"the session's uncached token "
+                         f"ceiling ({ceiling.uncached_limit}) is reached: "
+                         f"{ceiling.uncached_used} of the {ceiling.used} tokens used were not "
+                         "read from a prompt cache. The person raises it with /tokens N "
+                         "UNCACHED_N")
+            return None, body, prompt
         key = "max_completion_tokens" if "max_completion_tokens" in data else "max_tokens"
         asked = int(data.get(key) or DEFAULT_OUTPUT)
         held = ceiling.reserve(prompt + asked, prompt + 1)
@@ -288,20 +482,26 @@ class _Handler(BaseHTTPRequestHandler):
                          "held by requests in flight. The person raises it with /tokens N")
             return None, body, prompt
         data[key] = held - prompt
-        if data.get("stream"):
+        if data.get("stream") and api != _ANTHROPIC:  # Anthropic's stream states its usage
             data.setdefault("stream_options", {})["include_usage"] = True
         return held, json.dumps(data).encode(), prompt
 
-    def _send(self, url: str, name: str, body: bytes) -> tuple[int, int | None]:
-        """Forward with the endpoint's key, stream the answer back; its status and the tokens
-        it says it used (None when it says nothing). An endpoint that times out or fails
-        before answering is refused as 504/502; one cut off mid-answer, or a client that hangs
-        up, ends the connection with the upstream stream closed."""
+    def _send(self, url: str, name: str, api: str, body: bytes
+              ) -> tuple[int, tuple[int, int] | None, Callable[[], object] | None]:
+        """Forward with the endpoint's key, carried as its dialect carries one, and stream
+        the answer back; its status, the (tokens, uncached tokens) it says it used (None when
+        it says nothing), and the call that ends the answer to the client, left to the caller
+        (None once the connection is lost). An endpoint that times out or fails before
+        answering is refused as 504/502; one cut off mid-answer, or a client that hangs up,
+        ends the connection with the upstream stream closed, and what the answer had stated
+        by then is no count of it: an Anthropic stream states its output last."""
         import httpx
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
-        headers["Authorization"] = f"Bearer {self.relay.keys.get(name, '')}"
-        status, used = 0, None
+        secret = self.relay.keys.get(name, "")
+        headers.update({"x-api-key": secret} if api == _ANTHROPIC
+                       else {"Authorization": f"Bearer {secret}"})
+        status, said = 0, {}
         try:
             with httpx.Client(transport=self.relay.transport,
                               timeout=httpx.Timeout(**self.relay.upstream_timeout)) as client, \
@@ -317,22 +517,22 @@ class _Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     *lines, pending = (pending + chunk).split(b"\n")
                     for line in lines:
-                        used = _said(line, used)
-                self.wfile.write(b"0\r\n\r\n")
-                return status, _said(pending, used)
+                        _note(line, said)
+                _note(pending, said)
+                return status, _spent(said, api), lambda: self.wfile.write(b"0\r\n\r\n")
         except httpx.TransportError as exc:
             if status:  # the answer has begun: the client sees it cut off
                 self.close_connection = True
-                return status, used
+                return status, None, None
             timeout = isinstance(exc, httpx.TimeoutException)
             code = 504 if timeout else 502
-            self._refuse(code, UPSTREAM_TIMEOUT if timeout else UPSTREAM_ERROR,
-                         f"endpoint {name!r} {'did not answer in time' if timeout else 'failed'}: "
-                         f"{type(exc).__name__}")
-            return code, None
+            why = (f"endpoint {name!r} {'did not answer in time' if timeout else 'failed'}: "
+                   f"{type(exc).__name__}")
+            return code, None, lambda: self._refuse(
+                code, UPSTREAM_TIMEOUT if timeout else UPSTREAM_ERROR, why)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
-            return status, used
+            return status, None, None
 
 
 def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
@@ -355,15 +555,20 @@ def main() -> int:
     keys = {n: given.get(ep.key_env) or secrets.get(ep.key_env) or os.environ.get(ep.key_env, "")
             for n, ep in endpoints.items()}
     relay = Relay(bases={n: ep.api_base for n, ep in endpoints.items()}, keys=keys,
+                  apis={n: ep.api for n, ep in endpoints.items()},
                   token=settings["token"], person=settings.get("person", ""),
-                  ceiling=Ceiling(int(settings["max_tokens"])),
+                  ceiling=Ceiling(int(settings["max_tokens"]),
+                                  int(settings["max_uncached_tokens"])),
                   usage=Path(settings["usage"]) if settings.get("usage") else None,
                   studies_root=(Path(settings["studies_root"]) if settings.get("studies_root")
-                                else None))
+                                else None),
+                  max_stall_turns=int(settings["max_stall_turns"]),
+                  max_repeated_refusals=int(settings["max_repeated_refusals"]))
     server = relay.serve()
     os.environ.update({ep.key_env: keys[n] for n, ep in endpoints.items() if keys[n]})
-    listed = [{"name": n, "context_window": ep.context_window, "vision": ep.vision,
-               "models": cached_models(ep)} for n, ep in sorted(endpoints.items())]
+    listed = [{"name": n, "api": ep.api, "context_window": ep.context_window,
+               "vision": ep.vision, "models": cached_models(ep)}
+              for n, ep in sorted(endpoints.items())]
     sys.stdout.write(json.dumps({"port": server.server_address[1], "endpoints": listed}) + "\n")
     sys.stdout.flush()
     threading.Thread(target=_until_orphaned, args=(parent, server), daemon=True).start()

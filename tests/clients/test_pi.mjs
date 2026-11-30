@@ -44,10 +44,14 @@ async function setup(t) {
   const { default: register } = await import("../../src/myrmidon/server/clients/pi/extensions/myrmidon.ts");
   const hooks = new Map();
   const sessionEntries = [];
+  const commands = new Map();
+  const providers = new Map();
   const load = () => register({
     on: (name, handler) => hooks.set(name, handler),
     appendEntry: (customType, data) => sessionEntries.push({ type: "custom", customType, data }),
-    registerCommand() {}, registerProvider() {}, sendMessage() {},
+    registerCommand: (name, command) => commands.set(name, command),
+    registerProvider: (name, provider) => providers.set(name, provider),
+    sendMessage() {},
   });
   load();
   const ctx = { cwd: root, hasUI: false,
@@ -60,7 +64,13 @@ async function setup(t) {
     .filter((name) => name.startsWith("delivery-pi-"))
     .map((name) => JSON.parse(readFileSync(join(root, "observations", name), "utf8")));
   return { root, calls, hooks, ctx, sessionEntries, emit, resume, reload, captures,
-    setState: (value) => { state = value; } };
+    commands, providers, setState: (value) => { state = value; } };
+}
+
+// the session's relay as the launcher names it to the client, for one test
+function relayed(t, endpoints) {
+  process.env.MYRMIDON_RELAY = JSON.stringify({ base: "http://relay.invalid", token: "session-token", endpoints });
+  t.after(() => { delete process.env.MYRMIDON_RELAY; });
 }
 
 async function seedEvidence(env) {
@@ -288,4 +298,49 @@ test("Pi retains shortened successful evidence without findings after compaction
 test("Pi closes the descriptor that carried the session's secret once it has read it", async (t) => {
   await setup(t);
   assert.throws(() => fs.fstatSync(Number(process.env.MYRMIDON_PERSON_FD)), { code: "EBADF" });
+});
+
+test("Pi captures a request retried with the same messages once, until a compaction", async (t) => {
+  const env = await setup(t);
+  await env.resume();
+  const messages = [{ role: "user", content: "first turn" }];
+  const longer = [...messages, { role: "assistant", content: "reply" }];
+  const captured = [];
+  for (const sent of [messages, messages, longer, messages, messages]) {
+    await env.emit("before_provider_request", { payload: { messages: sent } });
+    captured.push(env.captures().length);
+  }
+  await env.emit("session_compact", { reason: "threshold", willRetry: false });
+  for (const sent of [messages, messages]) {
+    await env.emit("before_provider_request", { payload: { messages: sent } });
+    captured.push(env.captures().length);
+  }
+  assert.deepEqual(captured, [1, 1, 2, 3, 3, 4, 5]);
+});
+
+test("Pi registers each relay endpoint in the dialect it speaks", async (t) => {
+  relayed(t, [{ name: "messages", api: "anthropic-messages", models: ["m1"] },
+    { name: "completions", models: ["m2"] }]);
+  const env = await setup(t);
+  assert.deepEqual([...env.providers].map(([name, provider]) => [name, provider.api]),
+    [["messages", "anthropic-messages"], ["completions", "openai-completions"]]);
+});
+
+test("Pi resumes a stopped session at the relay with the person's secret", async (t) => {
+  relayed(t, []);
+  const env = await setup(t);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    sent.push([url, request.headers["X-Myrmidon-Person"], JSON.parse(request.body)]);
+    return { json: async () => ({ max_tokens: 30_000_000, max_uncached_tokens: 8_000_000 }) };
+  });
+  const levels = [];
+  const ctx = { ...env.ctx, ui: { notify: (_message, level) => levels.push(level) } };
+  for (const args of ["30000000 8000000", "30000000", "", "uncached 8000000", "1 2 3"]) {
+    await env.commands.get("tokens").handler(args, ctx);
+  }
+  const posted = (body) => ["http://relay.invalid/_ceiling", "the-session-secret", body];
+  assert.deepEqual(sent, [posted({ max_tokens: 30_000_000, max_uncached_tokens: 8_000_000 }),
+    posted({ max_tokens: 30_000_000 }), posted({})]);
+  assert.deepEqual(levels, ["info", "info", "info", "warning", "warning"]);
 });
