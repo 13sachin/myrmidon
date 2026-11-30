@@ -120,13 +120,15 @@ def test_a_study_opened_again_observes_an_ended_job_without_collecting_or_bookin
     monkeypatch.setattr(ws_ctx.backend, "poll",
                         lambda *a, **k: JobStatus(state=JobState.COMPLETED, exit_code=0))
     monkeypatch.setattr(ws_ctx.backend, "submit", never)
-    for _ in range(2):
+    for idx in range(2):
         ws_ctx.workspace = None
         opened = open_study(ws_ctx, StudyOpenRequest(path=str(ws.root)))
         seen = store.get(job)
-        assert (opened.ok, seen.state, seen.meta["refresh_status"],
-                bool(seen.meta.get("collected"))) == (True, JobState.COMPLETED, "observed",
-                                                      False)
-    assert ([ev for ev in ws.ledger.events()
+        assert (opened.ok, opened.record, seen.state, seen.meta["refresh_status"],
+                bool(seen.meta.get("collected"))) == (True, idx == 0, JobState.COMPLETED,
+                                                      "observed", False)
+    assert ([ev.tool for ev in ws.ledger.events()],
+            [ev for ev in ws.ledger.events()
              if f"collects:{submission.event_id}" in ev.knowledge_refs],
-            approvals(ws), len(store.list())) == ([], signed, 1)
+            approvals(ws), len(store.list())) == (
+        ["study_create", "mandate_approve", "script_run", "study_open"], [], signed, 1)

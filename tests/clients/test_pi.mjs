@@ -289,3 +289,71 @@ test("Pi closes the descriptor that carried the session's secret once it has rea
   await setup(t);
   assert.throws(() => fs.fstatSync(Number(process.env.MYRMIDON_PERSON_FD)), { code: "EBADF" });
 });
+
+test("Pi deduplicates identical delivery captures on retries and writes changed turns", async (t) => {
+  const env = await setup(t);
+  await env.resume();
+  const messages = [{ role: "user", content: "first turn" }];
+  for (let i = 0; i < 4; i++) {
+    await env.emit("before_provider_request", { payload: { messages } });
+  }
+  assert.equal(env.captures().length, 1);
+  await env.emit("before_provider_request", {
+    payload: { messages: [...messages, { role: "assistant", content: "reply" }] },
+  });
+  assert.equal(env.captures().length, 2);
+});
+
+test("Pi registers endpoint API dialect from relay view and posts ceiling raises", async (t) => {
+  const http = await import("node:http");
+  const ceilingCalls = [];
+  const relayServer = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk.toString("utf8"); });
+    req.on("end", () => {
+      ceilingCalls.push({ url: req.url, person: req.headers["x-myrmidon-person"], body: JSON.parse(body || "{}") });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ max_tokens: 20_000_000, max_uncached_tokens: 8_000_000 }));
+    });
+  });
+  await new Promise((resolve) => relayServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => relayServer.close());
+  const relayBase = `http://127.0.0.1:${relayServer.address().port}`;
+  const prevRelay = process.env.MYRMIDON_RELAY;
+  process.env.MYRMIDON_RELAY = JSON.stringify({
+    base: relayBase,
+    token: "relay-tok",
+    endpoints: [
+      { name: "anth", api: "anthropic-messages", models: ["claude-sonnet-4-5"] },
+      { name: "oai", models: ["gpt-5"] },
+    ],
+  });
+  t.after(() => {
+    if (prevRelay === undefined) delete process.env.MYRMIDON_RELAY;
+    else process.env.MYRMIDON_RELAY = prevRelay;
+  });
+  const { default: register } = await import("../../src/myrmidon/server/clients/pi/extensions/myrmidon.ts");
+  const providers = new Map();
+  const commands = new Map();
+  const notices = [];
+  register({
+    on() {},
+    appendEntry() {},
+    sendMessage() {},
+    registerProvider: (name, cfg) => providers.set(name, cfg),
+    registerCommand: (name, cmd) => commands.set(name, cmd),
+  });
+  assert.equal(providers.get("anth").api, "anthropic-messages");
+  assert.equal(providers.get("oai").api, "openai-completions");
+  const uiCtx = { hasUI: true, ui: { notify: (msg, level) => notices.push({ msg, level }) } };
+  await commands.get("tokens").handler("uncached 8000000", uiCtx);
+  await commands.get("tokens").handler("30000000 8000000", uiCtx);
+  await commands.get("tokens").handler("reset", uiCtx);
+  assert.deepEqual(ceilingCalls.map((c) => c.body), [
+    { max_uncached_tokens: 8_000_000 },
+    { max_tokens: 30_000_000, max_uncached_tokens: 8_000_000 },
+    {},
+  ]);
+  assert.ok(ceilingCalls.every((c) => c.person === "the-session-secret"));
+});
+

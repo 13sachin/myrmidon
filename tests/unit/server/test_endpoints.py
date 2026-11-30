@@ -83,3 +83,50 @@ def test_endpoint_vision_flag_defaults_true_and_parses_false(endpoints_file):
     # a client strips a figure from a request to a text-only endpoint's models
     loaded = load_endpoints(endpoints_file)
     assert (loaded["site-a"].vision, loaded["site-b"].vision) == (True, False)
+
+
+ANTHROPIC_VER = f"{2023}-{6:02d}-{1:02d}"
+ENDPOINT_APIS = [
+    ("https://api.anthropic.com/v1", None, "anthropic-messages",
+     "https://api.anthropic.com/v1/models", {"x-api-key": KEY, "anthropic-version": ANTHROPIC_VER}),
+    ("https://api.anthropic.com", None, "anthropic-messages",
+     "https://api.anthropic.com/v1/models", {"x-api-key": KEY, "anthropic-version": ANTHROPIC_VER}),
+    ("https://api.anthropic.com/v1", "openai-completions", "openai-completions",
+     "https://api.anthropic.com/v1/models", {"Authorization": f"Bearer {KEY}"}),
+    ("https://proxy.example/anthropic", "anthropic-messages", "anthropic-messages",
+     "https://proxy.example/anthropic/v1/models",
+     {"x-api-key": KEY, "anthropic-version": ANTHROPIC_VER}),
+    ("https://site-a.example/v1", None, "openai-completions",
+     "https://site-a.example/v1/models", {"Authorization": f"Bearer {KEY}"}),
+]
+
+
+@pytest.mark.parametrize("api_base,explicit,expected_api,models_url,expected_headers",
+                         ENDPOINT_APIS)
+def test_endpoint_api_dialect_inference_override_and_model_listing(
+        tmp_path, monkeypatch, api_base, explicit, expected_api, models_url, expected_headers):
+    import httpx
+
+    from myrmidon.server.endpoints import list_models, write_endpoint
+
+    path = tmp_path / "endpoints.toml"
+    api_line = f'api = "{explicit}"\n' if explicit else ""
+    path.write_text(
+        f'[endpoints.ep]\napi_base = "{api_base}"\nkey_env = "EP_KEY"\n{api_line}'
+    )
+    monkeypatch.setenv("EP_KEY", KEY)
+    ep = load_endpoints(path)["ep"]
+    assert (ep.api, ep.record()["api"]) == (expected_api, expected_api)
+    assert write_endpoint("ep", api_base, "EP_KEY", path) == "unchanged"
+    assert load_endpoints(path)["ep"].api == expected_api
+
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        httpx, "get",
+        lambda url, timeout=10.0, headers=None: (
+            seen.append((url, dict(headers or {}))) or _Resp({"data": [{"id": "m1"}]})
+        ),
+    )
+    assert [m["id"] for m in list_models(ep)] == ["m1"]
+    assert seen == [(models_url, expected_headers)]
+

@@ -623,13 +623,23 @@ def open_study(ctx: ToolContext, params: StudyOpenRequest) -> Observation:
                     obs.summary = f"{note}. {obs.summary}"
                 return obs
             ctx.workspace = active
-            return _positioned(_with_studies(ctx, _ws_observation(
-                ctx, f"Active study: {ctx.workspace.root}{_whose(ctx.workspace)}")))
-        return _positioned(_with_studies(ctx, _ws_observation(ctx, "Study status")))
+            return _dedup_open(ctx.workspace, _positioned(_with_studies(ctx, _ws_observation(
+                ctx, f"Active study: {ctx.workspace.root}{_whose(ctx.workspace)}"))))
+        return _dedup_open(ctx.workspace, _positioned(_with_studies(
+            ctx, _ws_observation(ctx, "Study status"))))
     ws = Workspace.open(resolve_study_path(studies_dir(ctx), params.path))
     ctx.workspace = ws
     mark_active(ctx, ws)
-    return _positioned(_ws_observation(ctx, f"Study active: {ws.root}{_whose(ws)}"))
+    obs = _ws_observation(ctx, f"Study active: {ws.root}{_whose(ws)}")
+    return _dedup_open(ws, _positioned(obs))
+
+
+def _dedup_open(ws: Workspace, obs: Observation) -> Observation:
+    """Skip recording another ``study_open`` row when the ledger's tail is already one."""
+    events = list(ws.ledger.events())
+    if events and events[-1].tool == "study_open" and events[-1].ok:
+        obs.record = False
+    return obs
 
 
 def _positioned(obs: Observation) -> Observation:

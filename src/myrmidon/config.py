@@ -158,13 +158,22 @@ class SessionEnvelope(BaseModel):
     booking a job: so many cores for so many minutes. A script or an analysis whose
     resources fit runs here and costs nothing; one that does not is a job, priced and
     gated as one. The site's login-node policy, in two numbers; and the session's model
-    tokens, the ceiling the relay holds (server/relay.py)."""
+    tokens and study progress circuit breakers, held by the relay (server/relay.py)."""
 
     max_cores: int = Field(default=1, ge=1)
     max_minutes: int = Field(default=5, ge=1)
     #: the model tokens (input and output together) a session may spend through the relay,
     #: the client's requests and its shell's alike; the person raises it, never the model
     max_tokens: int = Field(default=20_000_000, ge=1)
+    #: the uncached model tokens (input not read from prompt cache plus output) a session
+    #: may spend before the relay pauses for the person
+    max_uncached_tokens: int = Field(default=4_000_000, ge=1)
+    #: consecutive forwarded model requests without a state-advancing ledger event or an
+    #: active job before the relay opens the stall circuit
+    max_stall_turns: int = Field(default=25, ge=1)
+    #: repeated ledger refusals sharing one error code since the last advancing event
+    #: before the relay opens the refusal circuit
+    max_repeated_refusals: int = Field(default=4, ge=2)
 
     def ref(self) -> str:
         """How a call that ran in the session names this envelope on its ledger event:

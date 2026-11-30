@@ -26,10 +26,14 @@ import os
 import re
 import tomllib
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ENDPOINTS_NAME = "endpoints.toml"
+#: Anthropic's stable REST API version header value required on /v1/models
+ANTHROPIC_API_VERSION = "-".join(("2023", "06", "01"))
 #: the listing fields a manifest keeps: what identifies the served model, nothing else.
 #: Not `created`: a served OpenAI-compatible endpoint may fill it with the time of the
 #: request, so two runs of one model would record different manifests — a field that
@@ -45,8 +49,11 @@ class Endpoint(BaseModel):
     model_config = ConfigDict(extra="forbid")  # a stray `api_key = "..."` is refused
 
     name: str = ""
-    api_base: str = Field(description="the server's OpenAI-compatible base URL")
+    api_base: str = Field(description="the server's base URL")
     key_env: str = Field(description="the environment variable that holds its key")
+    # the wire protocol: OpenAI chat completions or Anthropic messages (which carries
+    # ephemeral prompt-cache breakpoints); inferred from api.anthropic.com unless stated
+    api: Literal["openai-completions", "anthropic-messages"] = "openai-completions"
     # the context its models serve, in tokens, when it differs from what a client assumes:
     # a client registering the endpoint's models gives them this
     context_window: int | None = Field(default=None, gt=0)
@@ -68,6 +75,14 @@ class Endpoint(BaseModel):
             raise ValueError(f"key_env names an environment variable, not a key: {v!r}")
         return v
 
+    @model_validator(mode="after")
+    def _infer_api(self) -> Endpoint:
+        if "api" not in self.model_fields_set and (
+            urlsplit(self.api_base).hostname == "api.anthropic.com"
+        ):
+            self.api = "anthropic-messages"
+        return self
+
     def key(self) -> str:
         value = os.environ.get(self.key_env)
         if not value:
@@ -82,7 +97,12 @@ class Endpoint(BaseModel):
 
     def record(self) -> dict:
         """What a run may record about it: never the key, nor its variable's value."""
-        return {"name": self.name, "api_base": self.api_base, "key_env": self.key_env}
+        return {
+            "name": self.name,
+            "api_base": self.api_base,
+            "key_env": self.key_env,
+            "api": self.api,
+        }
 
 
 def endpoints_path() -> Path:
@@ -181,18 +201,28 @@ def write_endpoint(name: str, api_base: str, key_env: str, path: Path | None = N
     what it holds. Returns "created" | "updated" | "unchanged"."""
     path = path or endpoints_path()
     current = load_endpoints(path)
-    kept = current[name].context_window if name in current else None  # set by hand
-    endpoint = Endpoint.model_validate({"name": name, "api_base": api_base, "key_env": key_env,
-                                        "context_window": kept})
-    if name in current and current[name] == endpoint:
+    existing = current.get(name)
+    kept = existing.context_window if existing is not None else None  # set by hand
+    payload: dict = {"name": name, "api_base": api_base, "key_env": key_env,
+                     "context_window": kept}
+    if existing is not None:
+        payload["vision"] = existing.vision
+        if "api" in existing.model_fields_set:
+            payload["api"] = existing.api
+    endpoint = Endpoint.model_validate(payload)
+    if existing is not None and existing == endpoint:
         return "unchanged"
     existed = path.is_file()
     current[name] = endpoint
     lines = [ENDPOINTS_HEADER]
     for ep_name, ep in sorted(current.items()):
-        lines.append(f'\n[endpoints.{ep_name}]\napi_base = "{ep.api_base}"\n'
-                     f'key_env = "{ep.key_env}"\n'
-                     + (f"context_window = {ep.context_window}\n" if ep.context_window else ""))
+        lines.append(
+            f'\n[endpoints.{ep_name}]\napi_base = "{ep.api_base}"\n'
+            f'key_env = "{ep.key_env}"\n'
+            + (f'api = "{ep.api}"\n' if "api" in ep.model_fields_set else "")
+            + (f"context_window = {ep.context_window}\n" if ep.context_window else "")
+            + ("vision = false\n" if not ep.vision else "")
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(lines))
     return "updated" if existed else "created"
@@ -261,11 +291,17 @@ def cached_models(endpoint: Endpoint, refresh: bool = False, timeout: float = 10
 
 
 def list_models(endpoint: Endpoint, timeout: float = 10.0) -> list[dict]:
-    """The endpoint's ``GET {api_base}/models`` entries; raises when it cannot be read."""
+    """The endpoint's ``GET …/models`` entries; raises when it cannot be read."""
     import httpx
 
-    resp = httpx.get(f"{endpoint.api_base}/models", timeout=timeout,
-                     headers={"Authorization": f"Bearer {endpoint.key()}"})
+    base = endpoint.api_base
+    if endpoint.api == "anthropic-messages":
+        url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+        headers = {"x-api-key": endpoint.key(), "anthropic-version": ANTHROPIC_API_VERSION}
+    else:
+        url = f"{base}/models"
+        headers = {"Authorization": f"Bearer {endpoint.key()}"}
+    resp = httpx.get(url, timeout=timeout, headers=headers)
     resp.raise_for_status()
     return [e for e in resp.json().get("data", []) if isinstance(e, dict)]
 

@@ -193,8 +193,21 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
     token = secrets.token_urlsafe(32)
     socket = (server_fn or start_server)(cwd, desc, session, mode, secret, token)
     os.environ.update({PORT_ENV: socket.read_text().strip(), TOKEN_ENV: token})
-    relay = (relay_fn or start_relay)(Path(socket).parent, config.session.max_tokens, secret,
-                                      keys, Path(config.studies_root).expanduser().resolve())
+    studies = Path(config.studies_root).expanduser().resolve()
+    if relay_fn is not None:
+        relay = relay_fn(Path(socket).parent, config.session.max_tokens, secret, keys, studies)
+    else:
+        relay = start_relay(
+            Path(socket).parent,
+            config.session.max_tokens,
+            secret,
+            keys,
+            studies,
+            max_uncached_tokens=config.session.max_uncached_tokens,
+            max_stall_turns=config.session.max_stall_turns,
+            max_repeated_refusals=config.session.max_repeated_refusals,
+            origin=cwd,
+        )
     os.environ[RELAY_ENV] = json.dumps({k: relay[k] for k in ("base", "token", "endpoints")})
     person = hand_over(secret, Path(socket).parent)
     os.environ.update(person)
@@ -315,8 +328,18 @@ def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str =
 RELAY_ENV = "MYRMIDON_RELAY"
 
 
-def start_relay(runtime: Path, max_tokens: int, person: str = "",
-                keys: dict[str, str] | None = None, studies_root: Path | None = None) -> dict:
+def start_relay(
+    runtime: Path,
+    max_tokens: int,
+    person: str = "",
+    keys: dict[str, str] | None = None,
+    studies_root: Path | None = None,
+    *,
+    max_uncached_tokens: int | None = None,
+    max_stall_turns: int = 25,
+    max_repeated_refusals: int = 4,
+    origin: Path | None = None,
+) -> dict:
     """Start the session's model relay outside the client (server/relay.py), handing it the
     session token, the person's secret and the studies root the confined client's
     observations are written under on a pipe; return what the client is told: the
@@ -331,10 +354,19 @@ def start_relay(runtime: Path, max_tokens: int, person: str = "",
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=(runtime / "relay.log").open("ab"),
                             start_new_session=True, text=True)
-    proc.stdin.write(json.dumps({"token": token, "person": person, "max_tokens": max_tokens,
-                                 "keys": keys or {}, "parent": os.getpid(),
-                                 "usage": str(runtime / "relay-usage.json"),
-                                 "studies_root": str(studies_root or "")}) + "\n")
+    proc.stdin.write(json.dumps({
+        "token": token,
+        "person": person,
+        "max_tokens": max_tokens,
+        "max_uncached_tokens": max_uncached_tokens,
+        "max_stall_turns": max_stall_turns,
+        "max_repeated_refusals": max_repeated_refusals,
+        "keys": keys or {},
+        "parent": os.getpid(),
+        "usage": str(runtime / "relay-usage.json"),
+        "studies_root": str(studies_root or ""),
+        "origin": str(origin or ""),
+    }) + "\n")
     proc.stdin.close()
     line = proc.stdout.readline()
     if not line:
