@@ -11,11 +11,14 @@ callers and the native agent loop.
 from __future__ import annotations
 
 import contextlib
+import functools
 import inspect
 import json
+import operator
 import os
 import socket
 import threading
+import types
 import typing
 import uuid
 from pathlib import Path
@@ -69,14 +72,35 @@ def build_context(config: MyrmidonConfig | None = None) -> ToolContext:
     )
 
 
+def _items_widened(annotation):
+    """A type whose list items and mapping values that are typed objects also admit the
+    string holding one, as ``lenient`` reads it."""
+    from pydantic import BaseModel
+
+    def held(item):
+        return (item | str if isinstance(item, type) and issubclass(item, BaseModel)
+                else _items_widened(item))
+
+    origin, args = typing.get_origin(annotation), typing.get_args(annotation)
+    if origin in (typing.Union, types.UnionType):
+        return functools.reduce(operator.or_, map(_items_widened, args))
+    if origin is list and args:
+        return list[held(args[0])]
+    if origin is dict and len(args) == 2:
+        return dict[args[0], held(args[1])]
+    return annotation
+
+
 def _lenient_type(annotation, metadata=()):
     """A field's type, its constraints on it, widened by the string spellings ``lenient``
     reads: the constraints stay on the type they were written for."""
-    from myrmidon.core.tool import takes_list, takes_none
+    from myrmidon.core.tool import takes_list, takes_none, takes_object
 
-    own = Annotated[(annotation, *metadata)] if metadata else annotation
-    if takes_list(annotation) or (takes_none(annotation) and annotation is not str
-                                  and str not in typing.get_args(annotation)):
+    widened = _items_widened(annotation)
+    own = Annotated[(widened, *metadata)] if metadata else widened
+    if takes_list(annotation) or takes_object(annotation) or (
+            takes_none(annotation) and annotation is not str
+            and str not in typing.get_args(annotation)):
         return own | str
     return own
 

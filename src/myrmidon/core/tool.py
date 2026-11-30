@@ -777,32 +777,72 @@ def takes_list(annotation) -> bool:
     return union and any(typing.get_origin(a) is list for a in typing.get_args(annotation))
 
 
+def takes_object(annotation) -> bool:
+    """A mapping or typed object, or a union one of whose members is one, and none of whose
+    members is a string: a string given there holds the object, never words of its own."""
+    members = (typing.get_args(annotation)
+               if typing.get_origin(annotation) in (typing.Union, types.UnionType)
+               else (annotation,))
+    return str not in members and any(
+        typing.get_origin(a) is dict or a is dict
+        or (isinstance(a, type) and issubclass(a, BaseModel)) for a in members)
+
+
+def _member(annotation, kind):
+    """The member of ``annotation`` (itself, or one of its union's) of this origin or
+    model base; None when none is."""
+    members = (typing.get_args(annotation)
+               if typing.get_origin(annotation) in (typing.Union, types.UnionType)
+               else (annotation,))
+    for a in members:
+        if typing.get_origin(a) is kind or a is kind or (
+                kind is BaseModel and isinstance(a, type) and issubclass(a, BaseModel)):
+            return a
+    return None
+
+
+def _parsed(text: str, kind: type):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, kind) else None
+
+
+def _as_meant(annotation, value):
+    """One value read as meant for ``annotation``, and each value inside it for its own."""
+    if isinstance(value, str):
+        text = value.strip()
+        if takes_none(annotation) and (text.lower() in NONE_SPELLINGS or (
+                not text and str not in typing.get_args(annotation))):
+            return None  # spelled as no value, or left empty where words are no value
+        if takes_list(annotation):
+            value = (text.startswith("[") and _parsed(text, list)) or [value]
+        elif takes_object(annotation) and text.startswith("{"):
+            value = _parsed(text, dict) or value
+    if isinstance(value, list) and (listed := _member(annotation, list)) is not None:
+        item = (typing.get_args(listed) or (object,))[0]
+        return [_as_meant(item, v) for v in value]
+    if isinstance(value, dict):
+        if (model := _member(annotation, BaseModel)) is not None:
+            return lenient(model, value)
+        if (mapping := _member(annotation, dict)) is not None and typing.get_args(mapping):
+            return {k: _as_meant(typing.get_args(mapping)[1], v) for k, v in value.items()}
+    return value
+
+
 def lenient(model: type[BaseModel], raw: dict) -> dict:
-    """A call's parameters with the spellings whose meaning is not in doubt read as meant:
-    ``"None"`` or ``"null"`` for a field that takes no value, a bare string for a list of
-    one, a string holding a JSON list for that list."""
+    """A call's parameters with the spellings whose meaning is not in doubt read as meant,
+    at any depth: ``"None"`` or ``"null"`` for a field that takes no value, a bare string
+    for a list of one, a string holding a JSON list or JSON object for that list or
+    object."""
     if not isinstance(raw, dict):
         return raw
     out = dict(raw)
     for name, value in raw.items():
         field = model.model_fields.get(name)
-        if field is None or not isinstance(value, str):
-            continue
-        annotation = field.annotation
-        if takes_none(annotation) and (value.strip().lower() in NONE_SPELLINGS or (
-                not value.strip() and str not in typing.get_args(annotation))):
-            out[name] = None  # spelled as no value, or left empty where words are no value
-        elif takes_list(annotation):
-            text = value.strip()
-            if text.startswith("["):
-                try:
-                    parsed = json.loads(text)
-                except ValueError:
-                    parsed = None
-                if isinstance(parsed, list):
-                    out[name] = parsed
-                    continue
-            out[name] = [value]
+        if field is not None:
+            out[name] = _as_meant(field.annotation, value)
     return out
 
 

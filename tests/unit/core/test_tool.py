@@ -379,7 +379,20 @@ SPELLINGS = [
     ({"question": "None"}, {"question": "None"}),  # a string field keeps its words
     ({"concentration_mol_l": ""}, {"concentration_mol_l": None}),  # left empty: no value
     ({"question": ""}, {"question": ""}),
+    # objects written as the JSON text holding them, at any depth
+    ({"overrides": '{"nstlist": "20"}'}, {"overrides": {"nstlist": "20"}}),
+    ({"basis": '{"name": "em"}'}, {"basis": {"name": "em"}}),
+    ({"basis": "null"}, {"basis": None}),
+    ({"stages": '[{"name": "em"}]'}, {"stages": [{"name": "em"}]}),
+    ({"stages": ['{"name": "em", "overrides": "{\\"nstlist\\": \\"10\\"}"}']},
+     {"stages": [{"name": "em", "overrides": {"nstlist": "10"}}]}),
+    ({"overrides": "{not json"}, {"overrides": "{not json"}),
 ]
+
+
+class _Stated(BaseModel):
+    name: str
+    overrides: dict[str, str] = {}
 
 
 @pytest.mark.parametrize("given,read", SPELLINGS)
@@ -392,6 +405,9 @@ def test_a_parameter_spelled_as_a_string_is_read_as_meant(given, read):
         question: str = ""
         questions: list[str] = []
         concentration_mol_l: float | None = 0.15
+        overrides: dict[str, str] = {}
+        basis: _Stated | None = None
+        stages: list[_Stated] = []
 
     assert lenient(Params, given) == read
 
@@ -410,6 +426,11 @@ def test_a_parameter_spelled_as_a_string_is_read_as_meant(given, read):
     # a revision states only what changes; make_ndx's own end written out
     ("mandate_write", {"revise": True, "reason": "a bigger ceiling", "ceiling_core_h": 96}),
     ("gmx_make_ndx", {"structure": "x.gro", "commands": ["q"]}),
+    # objects, and objects inside a list, written as the JSON text holding them
+    ("decision_record", {"category": "protocol", "subject": "nst", "choice": "nst=20",
+                         "reason": "step multiple", "basis": '{"says": "manual section 4"}'}),
+    ("stage_prepare", {"stage": "nvt", "overrides": '{"nstxout-compressed": "500"}'}),
+    ("protocol_write", {"stages": ['{"name": "em", "kind": "energy_minimization"}']}),
 ])
 def test_the_published_schema_admits_the_spellings_the_registry_reads(tool, args):
     """A client checks a call against the schema before the server sees it: the string
