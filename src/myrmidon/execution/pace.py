@@ -143,8 +143,11 @@ def pace_for(paces: list[Pace], rate: str, cores: int, *, booking: bool = False
              ) -> tuple[Pace | None, float]:
     """The measurement for a run on ``cores``: one on as many cores first, else the
     nearest, and the factor its rate scales by to that many — linear in cores for a price;
-    for a booking, never faster than measured, since runs do not scale perfectly."""
+    for a booking, never faster than measured, since runs do not scale perfectly. A run
+    measured without extra per-step work is taken before one whose rate is corrected for
+    it by its engine's estimate."""
     found = [p for p in paces if getattr(p, rate)]
+    found = [p for p in found if p.slowdown == 1] or found
     same = next((p for p in found if p.cores == cores), None)
     if same is not None or not found:
         return same, 1.0

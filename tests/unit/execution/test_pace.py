@@ -28,10 +28,13 @@ def test_a_stage_stated_in_steps_is_priced_at_the_settled_step():
 
 
 # (the slowdown each measured run of 4 ns/day was recorded with) -> the minutes a run of the
-# same system, cores and length is sized at: from the rate without the per-step work
+# same system, cores and length is sized at: from the rate without the per-step work, and
+# from a run measured without such work wherever one is, however recent the other
 @pytest.mark.parametrize("slowdowns,minutes", [
     ([1.0], 540.0),
     ([25.0], 21.6),
+    ([25.0, 1.0], 540.0),
+    ([1.0, 25.0], 540.0),
 ])
 def test_a_run_is_sized_from_the_rate_without_the_work_its_measure_carried(slowdowns, minutes):
     paces = [Pace(engine="gromacs", atoms=1000, cores=8, ns_per_day=4.0, slowdown=s)
