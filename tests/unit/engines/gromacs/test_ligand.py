@@ -427,3 +427,119 @@ def test_a_ligand_is_parametrised_in_the_state_it_is_given(ligand, stated, by):
 
 def test_a_collected_charge_job_hands_on_the_molecule_and_its_restraints(ws_ctx):
     assert {a.role for a in _collected(ws_ctx).artifacts} >= {"itp", "position_restraints"}
+
+
+#: the deposited heavy atoms moved as a rigid body to another pose: turned a quarter about z,
+#: then shifted (Å)
+def _moved(x: float, y: float, z: float) -> tuple[float, float, float]:
+    return (-y + 3.0, x - 2.0, z + 1.5)
+
+
+def _pose_pdb(names: dict[str, str], dropped: str = "") -> str:
+    """Another pose of the deposited ligand as a .pdb: its heavy atoms last first, each
+    renamed as ``names`` says, without the atom ``dropped``."""
+    rows = []
+    for line in reversed((LIGAND / "jz4_deposit.pdb").read_text().splitlines()[:-1]):
+        name = line[12:16].strip()
+        if name == dropped:
+            continue
+        x, y, z = _moved(*(float(line[i:i + 8]) for i in (30, 38, 46)))
+        rows.append(f"{line[:12]}{names.get(name, name):<4}{line[16:30]}"
+                    f"{x:8.3f}{y:8.3f}{z:8.3f}{line[54:]}")
+    return "\n".join([*rows, "END", ""])
+
+
+def _pose_gro() -> str:
+    """The parametrised coordinates themselves as another pose's .gro: every atom, hydrogens
+    first, shifted by 1 nm along x."""
+    rows = (LIGAND / "jz4_dictionary_GMX.gro").read_text().splitlines()
+    atoms = [f"{row[:20]}{float(row[20:28]) + 1.0:8.3f}{row[28:]}" for row in rows[2:-1]]
+    return "\n".join([rows[0], rows[1], *atoms[10:], *atoms[:10], rows[-1], ""])
+
+
+def _exchanged(text: str, *pairs: tuple[str, str]) -> str:
+    """A .gro with each pair of atom names exchanged: the names on other atoms."""
+    for a, b in pairs:
+        text = (text.replace(f"{a:>5}", "  ???", 1).replace(f"{b:>5}", f"{a:>5}", 1)
+                .replace("  ???", f"{b:>5}", 1))
+    return text
+
+
+RENAMED = {name: f"X{i}" for i, name in enumerate(
+    ("C4", "C7", "C8", "C9", "C10", "C11", "C12", "C13", "C14", "OAB"))}
+SWAPPED = {"C7": "C14", "C14": "C7"}
+
+
+def _turned(given_nm):
+    """Where the parametrised heavy atoms (nm) stand in a pose made by ``_pose_pdb``."""
+    return [[x / 10 for x in _moved(*(10 * row))] for row in given_nm]
+
+
+def _shifted(given_nm):
+    """Where they stand in a pose made by ``_pose_gro``."""
+    return given_nm + [1.0, 0.0, 0.0]
+
+
+@pytest.fixture
+def parametrised(ligand):
+    """The .itp of the ligand parametrised in the study, its parametrisation beside it."""
+    ctx, source = ligand
+    made = parametrize_ligand(ctx, _params(ctx, source))
+    return ctx.workspace.resolve(next(a.path for a in made.artifacts if a.role == "itp"))
+
+
+# (the pose's file, its text, where its heavy atoms stand, the hydrogens placed): the
+# deposit's heavy atoms in another order under their own names; the molecule's names on
+# other atoms of it (two exchanged) and names of the pose's own, both laid by the molecule's
+# graph; every parametrised atom by name in a .gro, its hydrogens kept; hydrogens named as
+# the molecule's on other heavy atoms, set aside and placed
+POSES = [
+    ("pose.pdb", _pose_pdb({}), _turned, 12),
+    ("pose.pdb", _pose_pdb(SWAPPED), _turned, 12),
+    ("pose.pdb", _pose_pdb(RENAMED), _turned, 12),
+    ("pose.gro", _pose_gro(), _shifted, 0),
+    ("pose.gro", _exchanged(_pose_gro(), ("H1", "H12"), ("H4", "H8")), _shifted, 12),
+]
+
+
+@pytest.mark.parametrize("file,text,stands,placed", POSES)
+def test_another_pose_is_laid_on_the_parametrised_molecules_atoms(parametrised, tmp_path, file,
+                                                                  text, stands, placed):
+    """The pose's heavy atoms stand where the pose puts them (nm), in the .itp's atom order
+    under its names, and every hydrogen is bonded to its own heavy atom."""
+    import numpy as np
+
+    from myrmidon.engines.gromacs.itp import connectivity, itp_rows
+    from myrmidon.engines.gromacs.ligand import posed
+    from myrmidon.engines.structure import gro
+
+    (tmp_path / file).write_text(text)
+    hydrogens = posed(tmp_path / file, parametrised, tmp_path / "posed.gro")
+    written, given = gro.read(tmp_path / "posed.gro"), gro.read(parametrised.with_suffix(".gro"))
+    bonds, _ = connectivity((s, f) for _, s, f in itp_rows(parametrised.read_text()))
+    lengths = [np.linalg.norm(written.positions_nm[a - 1] - written.positions_nm[b - 1])
+               for a, b in bonds if max(a, b) > 10]
+    assert (hydrogens, list(written.names),
+            bool(np.allclose(written.positions_nm[:10], stands(given.positions_nm[:10]),
+                             atol=2e-3)),
+            len(lengths), min(lengths) > 0.09, max(lengths) < 0.115) == (
+        placed, list(given.names), True, 12, True, True)
+
+
+# a pose short of a heavy atom is another molecule; the molecule's names on other atoms of
+# it in a .gro, which states no elements to lay its graph by
+NOT_THE_MOLECULE = [
+    ("pose.pdb", _pose_pdb({}, dropped="C4")),
+    ("pose.gro", _exchanged(_pose_gro(), ("C7", "C14"))),
+]
+
+
+@pytest.mark.parametrize("file,text", NOT_THE_MOLECULE)
+def test_a_pose_of_other_atoms_is_refused(parametrised, tmp_path, file, text):
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.gromacs.ligand import posed
+
+    (tmp_path / file).write_text(text)
+    with pytest.raises(Refused) as refusal:
+        posed(tmp_path / file, parametrised, tmp_path / "posed.gro")
+    assert [f.id for f in refusal.value.findings] == ["LIGAND_ATOMS_NOT_THE_STATES"]

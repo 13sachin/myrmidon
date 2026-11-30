@@ -206,3 +206,60 @@ def test_a_ligand_is_assembled_however_the_call_names_it(ws_ctx, named):
     made = assemble_complex(ws_ctx, ComplexRequest(
         structure=files["protein.gro"], topology=files["protein.top"], **named(files)))
     assert (made.ok, made.system_profile["ligand_atoms"]) == (True, 22)
+
+
+def _parametrised(where: Path) -> Path:
+    """JZ4 as a parametrisation leaves it in its directory: its .itp, the coordinates in the
+    .itp's order, and the bonded molecule acpype was handed, each atom named."""
+    import shutil
+
+    from rdkit import Chem
+
+    from myrmidon.engines.structure import gro
+
+    where.mkdir()
+    for suffix in (".itp", ".gro"):
+        shutil.copy(LIGAND / f"jz4_dictionary_GMX{suffix}", where / f"JZ4_GMX{suffix}")
+    mol = Chem.MolFromMol2File(str(LIGAND / "jz4_dictionary_obabel.mol2"), removeHs=False)
+    for atom, name in zip(mol.GetAtoms(), gro.read(where / "JZ4_GMX.gro").names, strict=True):
+        atom.SetProp("name", str(name))
+    Chem.CreateAtomStringPropertyList(mol, "name")
+    with Chem.SDWriter(str(where / "JZ4_h.sdf")) as writer:
+        writer.write(mol)
+    return where / "JZ4_GMX.itp"
+
+
+DEPOSIT = (LIGAND / "jz4_deposit.pdb").read_text().replace("OAB", "O1 ")
+
+
+def test_another_pose_of_a_parametrised_ligand_is_placed_on_its_parameters(host):
+    """A deposited pose of the parametrised molecule, its oxygen under another name, is laid
+    on the .itp's atoms (nm), its hydrogens placed, under the .itp's own charges."""
+    from myrmidon.engines.structure import gro
+
+    itp = _parametrised(host / "ligand")
+    (host / "pose.pdb").write_text(DEPOSIT)
+    made = _assemble(host, Component(structure=host / "pose.pdb", itp=itp))
+    written = parse_itp_atoms((host / "out" / "JZ4.itp").read_text()).value["JZ4"]
+    given = parse_itp_atoms(itp.read_text()).value["JZ4"]
+    system = gro.read(host / "out" / "complex.gro")
+    oxygen = system.positions_nm[list(system.names).index("OAB")]
+    assert (made.placed[0].atoms, made.placed[0].hydrogens_placed,
+            [round(float(x), 3) for x in oxygen], [a["charge"] for a in written]) == (
+        22, 12, [2.341, -2.354, -0.434], [a["charge"] for a in given])
+
+
+# (the pose, whether the .itp's parametrisation is beside it, why it is refused): a pose of
+# other atoms, and a pose for an .itp whose parametrisation is not beside it, are
+# coordinates that are not the .itp's
+NOT_POSED = [
+    (DEPOSIT.replace(" O  \n", " N  \n"), _parametrised, "COMPLEX_LIGAND_ATOM_ORDER"),
+    (DEPOSIT, lambda where: JZ4_ITP, "READER_DATA_UNREAD"),
+]
+
+
+@pytest.mark.parametrize("pose,itp,refused", NOT_POSED)
+def test_a_pose_that_cannot_be_laid_on_the_itp_is_refused(host, pose, itp, refused):
+    (host / "pose.pdb").write_text(pose)
+    made = _assemble(host, Component(structure=host / "pose.pdb", itp=itp(host / "ligand")))
+    assert _refused(made) == [refused]

@@ -378,14 +378,17 @@ def build_system(ctx: ToolContext, p) -> Observation:
             charge = None if placed_read.unread else charge + sum(
                 sum(a["charge"] for a in placed.get(c.molecule, [])) for c in made.placed)
         written += [(gro, "structure"), (top, "topology"),
-                    *((path, "itp") for path in made.includes)]
+                    *((path, "itp") for path in made.includes),
+                    *((path, "structure") for path in made.posed)]
         done.append("components")
         facts["components"] = [vars(c) for c in made.placed]
         facts["convention_unchecked"] = [c.molecule for c in made.placed
                                          if not c.convention_checked]
         said.append("components " + ", ".join(
             f"{c.molecule} ({c.atoms} atoms" + (f", restrained under -D{c.define}"
-                                                if c.define else "") + ")"
+                                                if c.define else "")
+            + (f", laid on its parametrised atoms from the pose {c.posed_from} with "
+               f"{c.hydrogens_placed} hydrogens placed" if c.posed_from else "") + ")"
             for c in made.placed))
     elif charge is None:
         charge_read = _net_charge(top, search)

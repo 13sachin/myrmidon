@@ -32,13 +32,19 @@ from myrmidon.engines.gromacs.itp import (
 )
 from myrmidon.engines.inputs import require_input, resolve_in_ws
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.structure import gro as coordinates
 from myrmidon.engines.structure.gro import GroUnread, header
 from myrmidon.engines.structure.prepare import parse_pdb_atoms
 from myrmidon.engines.structure.protonation import (
     ATOMIC_NUMBER,
     _complete_pdb,
+    _heavy_atoms,
+    _named,
+    _place,
+    _same_stereo,
     _session_env,
     _stated_elements,
+    atom_name,
     hydrogen_count,
     mapped_smiles,
     ph_states,
@@ -670,6 +676,160 @@ def charged(ctx: ToolContext, run: Path, facts: dict, log: str, returncode: int,
                             basis=basis),
         **base,
     )
+
+
+def parametrised_beside(itp: Path) -> tuple[Path, Path] | None:
+    """(the coordinates in the .itp's atom order, the bonded molecule acpype was handed)
+    that a parametrisation left beside its ``.itp`` (:func:`charged`: ``<name>_GMX.gro`` and
+    ``<name>_h.sdf``); None for an .itp no parametrisation here wrote."""
+    reference = itp.with_suffix(".gro")
+    bonded = itp.with_name(itp.stem.removesuffix("_GMX") + "_h.sdf")
+    return (reference, bonded) if reference.is_file() and bonded.is_file() else None
+
+
+def _not_the_molecule(message: str) -> Refused:
+    return Refused([Precondition(id="LIGAND_ATOMS_NOT_THE_STATES", message=message,
+                                 needs=["structure"])])
+
+
+def posed(pose: Path, itp: Path, out: Path) -> int:
+    """Another pose of a parametrised molecule written as coordinates its ``.itp`` reads, so
+    two poses run on one set of atom types and charges: ``out``, a .gro in nm of the .itp's
+    atoms in its order under its names. ``pose`` is a .pdb (Å) or a .gro (nm) of the same
+    molecule, its atoms in any order. Its heavy atoms are found by the .itp's atom names
+    where the atoms so named are bonded as the molecule's (RDKit's connectivity of the pose),
+    or, where a .pdb names them otherwise, by laying the parametrised molecule's graph (the
+    bonded file beside the .itp, :func:`parametrised_beside`) on the pose's connectivity as
+    RDKit perceives it — never by their position in the file — and held to the molecule's
+    stereo either way. A pose that names every atom of the molecule, each hydrogen bonded
+    as the molecule's, keeps its own hydrogens; otherwise RDKit places the molecule's
+    hydrogens on the pose's heavy atoms (``Chem.AddHs`` with coordinates). Returns the
+    number of hydrogens placed. Refused (``Refused``) as ``LIGAND_ATOMS_NOT_THE_STATES``
+    when the pose's atoms are not the molecule's, ``LIGAND_MAPPING_AMBIGUOUS`` when its
+    graph leaves open which atom carries which hydrogens, ``LIGAND_STEREO_DIFFERS`` for
+    another stereoisomer; ``GroNotWritten`` when the reference coordinates cannot be
+    rewritten."""
+    import numpy as np
+    from rdkit import Chem
+    from rdkit.Chem import rdDetermineBonds
+    from rdkit.Geometry import Point3D
+
+    beside = parametrised_beside(itp)
+    if beside is None:
+        raise _not_the_molecule(f"no parametrisation left its coordinates and bonded molecule "
+                                f"beside {itp.name} to lay the pose on")
+    reference, bonded = beside
+    given = coordinates.read(reference)
+    if isinstance(given, GroUnread):
+        raise _not_the_molecule(f"{reference.name}: {given.reason}")
+    names = [str(n).upper() for n in given.names]
+    try:
+        drawn = read_bonded(bonded)
+    except (OSError, ValueError) as exc:
+        raise _not_the_molecule(f"the bonded molecule beside {itp.name} is not read: "
+                                f"{exc}") from exc
+    index = {atom_name(a).upper(): a.GetIdx() for a in drawn.GetAtoms()}
+    if len(index) != len(names) or set(index) != set(names):
+        raise _not_the_molecule(f"{bonded.name} does not name the atoms of {reference.name}")
+    mol = Chem.RenumberAtoms(drawn, [index[n] for n in names])  # the .itp's atom order
+    heavy = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() > 1]
+
+    # the pose's atoms: name, element where the file states one, position in Å
+    if pose.suffix.lower() == ".gro":
+        read = coordinates.read(pose)
+        if isinstance(read, GroUnread):
+            raise _not_the_molecule(f"{pose.name}: {read.reason}")
+        atoms = [(str(n).upper(), None, 10.0 * xyz)
+                 for n, xyz in zip(read.names, read.positions_nm, strict=True)]
+    else:
+        records, _, _ = _complete_pdb(pose.read_text(errors="replace"), str(pose))
+        atoms = [(a.name.strip().upper(), a.element.upper(), np.array([a.x, a.y, a.z]))
+                 for a in records]
+    where = {name: xyz for name, _, xyz in atoms}
+    positions = np.zeros((len(names), 3))
+    own = {names[i] for i in heavy}
+    light = set(names) - own
+    found = [(n, el, xyz) for n, el, xyz in atoms
+             if (el not in ("H", "D") if el is not None else n not in light)]
+    state = _heavy_atoms(mol)
+    for k, atom in enumerate(state.GetAtoms()):
+        atom.SetIntProp("_itp_heavy", k)
+
+    def perceived(rows):
+        """Heavy atoms (name, atomic number, Å) with the connectivity RDKit perceives."""
+        seen = Chem.RWMol()
+        conformer = Chem.Conformer(len(rows))
+        for k, (name, number, xyz) in enumerate(rows):
+            atom = Chem.Atom(number)
+            atom.SetNoImplicit(True)
+            _named(atom, name, "LIG")  # the names an ambiguous laying is told by
+            seen.AddAtom(atom)
+            conformer.SetAtomPosition(k, Point3D(*xyz))
+        seen.AddConformer(conformer, assignId=True)
+        try:
+            rdDetermineBonds.DetermineConnectivity(seen)
+        except (ValueError, RuntimeError) as exc:
+            raise _not_the_molecule(f"{pose.name}: RDKit perceives no bonds between its "
+                                    f"atoms ({exc})") from exc
+        return seen.GetMol()
+
+    def bonds_of(m) -> set[frozenset[int]]:
+        return {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in m.GetBonds()}
+
+    # names are trusted only where the atoms they put side by side are the molecule's bonds:
+    # the same names on other atoms of it are another correspondence, not this one
+    named_as_parametrised = (
+        len(found) == len(own) and {n for n, _, _ in found} == own
+        and bonds_of(perceived([(names[i], mol.GetAtomWithIdx(i).GetAtomicNum(),
+                                 where[names[i]]) for i in heavy])) == bonds_of(state))
+    if named_as_parametrised:
+        laid = Chem.RWMol(state)
+        conformer = Chem.Conformer(laid.GetNumAtoms())
+        for k, i in enumerate(heavy):
+            conformer.SetAtomPosition(k, Point3D(*where[names[i]]))
+        laid.RemoveAllConformers()
+        laid.AddConformer(conformer, assignId=True)
+        laid = laid.GetMol()
+        _same_stereo(state, laid)
+    elif any(el is None for _, el, _ in found):
+        raise _not_the_molecule(
+            f"{pose.name} does not name the heavy atoms of {itp.name} where they are "
+            "bonded as its molecule's, and a .gro states no elements to match them by "
+            "the molecule's graph: give the pose as a .pdb")
+    else:
+        laid = _place(state, perceived([(n, ATOMIC_NUMBER.get(el, 0), xyz)
+                                        for n, el, xyz in found]), "LIG")
+    # the pose's own hydrogens are kept only where every atom it names, hydrogens included,
+    # is bonded as the molecule's: a hydrogen named as another atom's is not that atom's
+    if (named_as_parametrised and len(where) == len(atoms) == len(names)
+            and set(where) == set(names)
+            and bonds_of(perceived([(n, mol.GetAtomWithIdx(i).GetAtomicNum(), where[n])
+                                    for i, n in enumerate(names)])) == bonds_of(mol)):
+        positions[:] = [where[n] for n in names]
+        placed = 0
+    else:
+        at = {a.GetIntProp("_itp_heavy"): a.GetIdx() for a in laid.GetAtoms()}
+        whole = Chem.AddHs(laid, addCoords=True)
+        xyz = whole.GetConformer().GetPositions()
+        added: dict[int, list[int]] = {}
+        for atom in list(whole.GetAtoms())[laid.GetNumAtoms():]:
+            added.setdefault(atom.GetNeighbors()[0].GetIdx(), []).append(atom.GetIdx())
+        for k, i in enumerate(heavy):
+            positions[i] = xyz[at[k]]
+            carried = sorted(n.GetIdx() for n in mol.GetAtomWithIdx(i).GetNeighbors()
+                             if n.GetAtomicNum() == 1)
+            new = added.get(at[k], [])
+            if len(new) != len(carried):
+                raise _not_the_molecule(
+                    f"{names[i]} carries {len(carried)} hydrogens in {itp.name} and "
+                    f"{len(new)} as its valence places them on the pose")
+            for h, j in zip(carried, new, strict=True):
+                positions[h] = xyz[j]
+        placed = len(names) - len(heavy)
+    shifts = positions / 10.0 - given.positions_nm
+    coordinates.displaced(reference, {i + 1: tuple(shift) for i, shift in enumerate(shifts)},
+                          out)
+    return placed
 
 
 def record_charge_pace(ctx: ToolContext, n_atoms: int, seconds: float, run: Path) -> None:
