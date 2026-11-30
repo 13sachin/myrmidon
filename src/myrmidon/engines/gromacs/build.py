@@ -2,8 +2,25 @@
 an index, each step writing files of its own.
 
     structure ──► pdb2gmx (or the topology given, or the force field alone)
-      ──► components placed ──► editconf ──► the solvation guard ──► solvate
+      ──► components placed ──► editconf, and the translation it applied to the solute
+      ──► the box and solvation guards ──► solvate
       ──► genion (when charged or salt is asked) ──► index
+
+Where editconf moved the solute into its box by one vector, the build publishes it in the
+two forms its users need, both in nm:
+
+    box_translation_nm  = [dx, dy, dz]    = Δr = r_boxed − r_input, the translation applied
+                                            to the solute's atoms; a volume in the input
+                                            frame (a density map) moved by this same vector
+                                            lies on the boxed solute
+    map_shift_vector_nm = [−dx, −dy, −dz] = −Δr, the value of GROMACS's
+                                            density-guided-simulation-shift-vector: GROMACS
+                                            adds it to the atoms' coordinates before it
+                                            evaluates the density forces, which brings the
+                                            boxed atoms back into the frame of a map left
+                                            where the input was
+
+Neither is published where the solute was also turned.
 
 A step's files are never edited by a later one: each writes its own copy of the topology,
 so every file the ledger hashes is the file on disk. A failure at a step returns the files
@@ -169,6 +186,65 @@ def index_with(ndx: Path, groups: list[tuple[str, list[int]]], keep: bool = True
         out.append(f"[ {name} ]")
         out += [" ".join(f"{a:4d}" for a in atoms[i:i + 15]) for i in range(0, len(atoms), 15)]
     ndx.write_text("\n".join(out) + "\n")
+
+
+#: the largest per-atom deviation from one vector, in nm, that is still a pure translation:
+#: two .gro files each round a coordinate to 0.001 nm
+TRANSLATION_RESIDUAL_NM = 0.002
+
+
+def box_translation(given: Path, boxed: Path) -> list[float] | None:
+    """Δr = r_boxed − r_input in nm: the one vector editconf moved every atom of ``given``
+    by to write ``boxed`` (the module docstring states both forms it is published in). None
+    when the two files hold other atom counts or are unread, or when some atom moved
+    otherwise by ``TRANSLATION_RESIDUAL_NM`` or more — the solute was turned as well, onto
+    its principal axes say, and no translation alone relates the two frames."""
+    import numpy as np
+
+    before, after = coordinates.read(given), coordinates.read(boxed)
+    if (isinstance(before, coordinates.GroUnread) or isinstance(after, coordinates.GroUnread)
+            or before.n_atoms != after.n_atoms or not before.n_atoms):
+        return None
+    moved = after.positions_nm - before.positions_nm
+    shift = moved.mean(axis=0)
+    if np.linalg.norm(moved - shift, axis=1).max() >= TRANSLATION_RESIDUAL_NM:
+        return None
+    return [round(float(x), 3) + 0.0 for x in shift]
+
+
+#: a box larger than any solute of its size fills: its volume in nm³, and for a solute large
+#: enough to fill that, its volume per atom
+BOX_VOLUME_NM3, BOX_VOLUME_PER_ATOM_NM3 = 25_000.0, 2.0
+
+
+def box_unphysical(structure: Path) -> Precondition | None:
+    """A box far larger than its atoms fill, refused before solvate fills it with water.
+
+    Observed failure: a ligand's coordinates written in Å into the nm columns of a .gro put
+    it tens of nm from its protein; editconf boxed the two in a cube of about 100 nm on an
+    edge, and solvate, asked for tens of millions of waters, did not return. Refused when
+    the box holds more than ``BOX_VOLUME_NM3`` and more than ``BOX_VOLUME_PER_ATOM_NM3``
+    per atom. None for a physical box, or one that cannot be read (the reader's own finding
+    says so)."""
+    read, geometry = coordinates.header(structure), system.box_geometry(structure).value
+    if isinstance(read, coordinates.GroUnread) or not geometry.lengths_nm:
+        return None
+    n, fields = read.declared_atoms, read.box_fields
+    volume = fields[0] * fields[1] * fields[2]  # the box matrix is triangular
+    if volume <= max(BOX_VOLUME_NM3, BOX_VOLUME_PER_ATOM_NM3 * n):
+        return None
+    lengths = " x ".join(f"{x:.1f}" for x in geometry.lengths_nm)
+    return Precondition(
+        id="SYSTEM_BOX_UNPHYSICAL",
+        message=f"{structure.name}: a box of {lengths} nm ({volume:.0f} nm³) around {n} atoms "
+        "is far larger than they fill; a .gro states coordinates in nm, a .pdb in Å",
+        means="coordinates in Å read as nm place atoms ten times too far apart, and the box "
+        "drawn around them takes millions of waters",
+        suggestion="give each component's coordinates in the units of its format (a pose as "
+        "its .pdb, which is laid on the .itp's atoms in nm), then build again",
+        needs=["structure", "ligands"],
+        details={"box_nm": [round(x, 3) for x in geometry.lengths_nm],
+                 "volume_nm3": round(volume, 1), "atoms": n})
 
 
 def structure_findings(p) -> list[Precondition]:
@@ -407,10 +483,19 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 coordinates.with_box(gro, boxed, boxed)
             except coordinates.GroNotWritten as exc:  # No data lost: the reason stops the build
                 return stop("editconf", str(exc), code=exc.code)
+        translation = box_translation(gro, boxed)
         gro = boxed
         written.append((gro, "structure"))
         done.append("editconf")
         said.append(f"{p.box_type} box, {p.distance_nm} nm clearance: {read_gro_info(gro)[1]}")
+        if translation is not None:
+            facts["box_translation_nm"] = translation
+            facts["map_shift_vector_nm"] = [-x + 0.0 for x in translation]
+            said.append(
+                "solute translated into the box by box_translation_nm "
+                f"{translation} nm (r_boxed − r_input); map_shift_vector_nm "
+                f"{facts['map_shift_vector_nm']} nm, its negative, is the "
+                "density-guided-simulation-shift-vector for a map left in the input frame")
         if p.distance_nm < 1.0:
             findings.append(Finding(
                 id="BOX_CLEARANCE_TIGHT",
@@ -418,6 +503,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 "cutoffs the solute may see its periodic image"))
     facts["box_nm"] = read_gro_info(gro)[1]
     if p.solvate:
+        oversized = box_unphysical(gro)
+        if oversized is not None:
+            return stop("solvate", oversized.message, found=[oversized])
         density_reading = water_density(gro)
         count, name, density = density_reading.value
         findings += density_reading.findings(str(gro))
@@ -759,8 +847,8 @@ def editconf(ctx: ToolContext, params: EditconfRequest) -> Observation:
 
 
 def solvation_findings(ctx: ToolContext, structure: str) -> tuple[list[Finding], list[str]]:
-    """(findings, checks made) on solvating ``structure``: one that is already solvated is
-    refused.
+    """(findings, checks made) on solvating ``structure``: one that is already solvated, or
+    whose box is far larger than its atoms fill (:func:`box_unphysical`), is refused.
 
     A second solvation shell is not an error GROMACS reports: it wraps thousands of waters
     around a box that is already solvated, and every later step runs on a system many
@@ -784,6 +872,9 @@ def solvation_findings(ctx: ToolContext, structure: str) -> tuple[list[Finding],
             "around it",
             suggestion="the bare solute structure",
         ))
+    oversized = box_unphysical(path)
+    if oversized is not None:
+        warnings.append(oversized)
     return warnings, checked
 
 

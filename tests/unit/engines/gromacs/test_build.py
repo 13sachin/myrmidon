@@ -549,3 +549,42 @@ def test_the_ions_genion_added_are_read_from_its_output(ws_ctx, engine):
     made = genion(ws_ctx, GenionRequest(structure=ws_ctx.workspace.relpath(
         stage / "solvated.gro"), topology=ws_ctx.workspace.relpath(stage / "topol.top")))
     assert (made.ok, made.n_ions_positive, made.n_ions_negative) == (True, 1, 1)
+
+
+def _boxed(turn: bool = False, scale: float = 1.0, box: float = 2.12756) -> str:
+    """editconf's recorded output for the acetone, as another run could have left it: with x
+    and y exchanged (the solute turned, as onto its principal axes), or every length
+    multiplied (Å written where nm are read)."""
+    rows = (GMX / "build_editconf.gro").read_text().splitlines()
+    atoms = []
+    for row in rows[2:-1]:
+        x, y, z = (scale * float(row[i:i + 8]) for i in (20, 28, 36))
+        x, y = (y, x) if turn else (x, y)
+        atoms.append(f"{row[:20]}{x:8.3f}{y:8.3f}{z:8.3f}")
+    return "\n".join([*rows[:2], *atoms, f"{scale * box:10.5f}" * 3, ""])
+
+
+# (what editconf wrote, why the build stops, the translation of the solute into the box and
+# its negative for a density map left in the input frame, whether solvate ran): editconf's
+# recorded centring moves every atom by one vector, published; a solute turned as well has
+# no single translation, and none is published; a box of ~100 nm around ten atoms, as
+# coordinates in Å read as nm leave it, is refused before solvate fills it
+BOXED = [
+    (_boxed(), None, ([-0.196, -0.186, -0.173], [0.196, 0.186, 0.173]), True),
+    (_boxed(turn=True), None, (None, None), True),
+    (_boxed(scale=60.0), "SYSTEM_BOX_UNPHYSICAL", (None, None), False),
+]
+
+
+@pytest.mark.parametrize("boxed,refused,translation,solvated", BOXED)
+def test_the_box_is_held_physical_and_its_translation_of_the_solute_published(
+        ws_ctx, engine, build_inputs, boxed, refused, translation, solvated):
+    from myrmidon.engines.gromacs.build import build_system
+    from myrmidon.tools.structure import BuildParams
+
+    engine.answer("gromacs", "editconf", writes={"-o": boxed})
+    built = build_system(ws_ctx, BuildParams(**build_inputs))
+    assert (built.error.code if built.error else None,
+            (getattr(built, "box_translation_nm", None),
+             getattr(built, "map_shift_vector_nm", None)),
+            bool(engine.argv("gromacs", "solvate"))) == (refused, translation, solvated)
