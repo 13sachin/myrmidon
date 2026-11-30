@@ -140,6 +140,9 @@ def _interaction_energy(ctx, params) -> EnergyTerms:
     offered = energy_terms(ctx, resolve_in_ws(ctx, params.energy_file))
     pairs = interaction_terms(offered.value)
     notes = offered.findings(params.energy_file)
+    if not offered.value:  # its terms unread: nothing is said of its energy groups
+        return EnergyTerms(ok=False, summary="the energy file's terms could not be listed",
+                           notes=notes)
     if not pairs:
         why = ("the energy file holds no short-range energy between two energy groups: set "
                "energygrps on the stage, or evaluate its trajectory again (mdrun -rerun) "
@@ -164,8 +167,8 @@ OPTIONAL_READERS = {
         reads="energy", term=DENSITY_FITTING_TERMS[0], unit="kJ/mol", drift_per="ns",
         series=_density_fitting),
     "interaction_energy": ObservableReader(
-        reads="energy", term="Coul-SR + LJ-SR between energy groups", unit="kJ/mol",
-        drift_per="ns", series=_interaction_energy),
+        reads="energy", term="Coul-SR:*+LJ-SR:*", unit="kJ/mol", drift_per="ns",
+        series=_interaction_energy),
 }
 
 ADAPTER = EngineAdapter(
